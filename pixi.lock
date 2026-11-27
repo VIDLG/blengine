@@ -88,6 +88,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/linux-64/packer-1.16.0-h1266ff2_1.conda
       - conda: https://prefix.dev/conda-forge/linux-64/pcre2-10.47-h8b3dc9c_1.conda
       - conda: https://prefix.dev/conda-forge/linux-64/pixman-0.46.4-h54a6638_3.conda
+      - conda: https://prefix.dev/conda-forge/linux-64/pnpm-12.4.1-he83fb06_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/pthread-stubs-0.4-h7cc23a3_1004.conda
       - conda: https://prefix.dev/conda-forge/linux-64/python-3.13.15-hf47f18c_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/linux-64/readline-8.3-hd6e31c0_1.conda
@@ -230,6 +231,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-64/openjdk-17.0.18-h3ebe2c2_18.conda
       - conda: https://prefix.dev/conda-forge/osx-64/openssl-3.6.4-h332eb6d_0.conda
       - conda: https://prefix.dev/conda-forge/osx-64/packer-1.16.0-h874ed20_1.conda
+      - conda: https://prefix.dev/conda-forge/osx-64/pnpm-12.4.1-h05e90d8_0.conda
       - conda: https://prefix.dev/conda-forge/osx-64/python-3.13.15-h9dec186_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/osx-64/readline-8.3-h000c2f7_1.conda
       - conda: https://prefix.dev/conda-forge/osx-64/rtk-cli-0.46.0-he704061_0.conda
@@ -313,6 +315,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-arm64/openjdk-17.0.18-hff8554d_18.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/openssl-3.6.4-h55eecbc_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/packer-1.16.0-h71d74bb_1.conda
+      - conda: https://prefix.dev/conda-forge/osx-arm64/pnpm-12.4.1-h465deab_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/python-3.13.15-hb59dee6_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/readline-8.3-h8b90a29_1.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/rtk-cli-0.46.0-hc2d82ec_0.conda
@@ -386,6 +389,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/win-64/openjdk-17.0.18-h56f2b75_18.conda
       - conda: https://prefix.dev/conda-forge/win-64/openssl-3.6.4-hf411b9b_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/packer-1.16.0-h16da4b0_1.conda
+      - conda: https://prefix.dev/conda-forge/win-64/pnpm-12.4.1-hfe981f5_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/python-3.13.15-h254dcb4_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/win-64/rtk-cli-0.46.0-h18a1a76_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/ruff-0.16.6-hcc30601_0.conda
@@ -458,6 +462,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/linux-64/nodejs-26.8.1-ha5cdc1e_1.conda
       - conda: https://prefix.dev/conda-forge/linux-64/openssl-3.6.4-h781a0a9_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/packer-1.16.0-h1266ff2_1.conda
+      - conda: https://prefix.dev/conda-forge/linux-64/pnpm-12.4.1-he83fb06_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/python-3.13.15-hf47f18c_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/linux-64/readline-8.3-hd6e31c0_1.conda
       - conda: https://prefix.dev/conda-forge/linux-64/rhash-1.4.6-hb03c661_2.conda
@@ -586,6 +591,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-64/nodejs-26.8.1-hb4a83e6_1.conda
       - conda: https://prefix.dev/conda-forge/osx-64/openssl-3.6.4-h332eb6d_0.conda
       - conda: https://prefix.dev/conda-forge/osx-64/packer-1.16.0-h874ed20_1.conda
+      - conda: https://prefix.dev/conda-forge/osx-64/pnpm-12.4.1-h05e90d8_0.conda
       - conda: https://prefix.dev/conda-forge/osx-64/python-3.13.15-h9dec186_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/osx-64/readline-8.3-h000c2f7_1.conda
       - conda: https://prefix.dev/conda-forge/osx-64/rhash-1.4.6-ha1e9b39_2.conda
@@ -675,6 +681,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-arm64/nodejs-26.8.1-h8d74fab_1.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/openssl-3.6.4-h55eecbc_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/packer-1.16.0-h71d74bb_1.conda
+      - conda: https://prefix.dev/conda-forge/osx-arm64/pnpm-12.4.1-h465deab_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/python-3.13.15-hb59dee6_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/readline-8.3-h8b90a29_1.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/rhash-1.4.6-h84a0fba_2.conda
@@ -754,6 +761,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/win-64/nodejs-26.8.1-h80d1838_1.conda
       - conda: https://prefix.dev/conda-forge/win-64/openssl-3.6.4-hf411b9b_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/packer-1.16.0-h16da4b0_1.conda
+      - conda: https://prefix.dev/conda-forge/win-64/pnpm-12.4.1-hfe981f5_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/python-3.13.15-h254dcb4_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/win-64/rtk-cli-0.46.0-h18a1a76_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/ruff-0.16.6-hcc30601_0.conda
@@ -818,6 +826,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/linux-64/nodejs-26.8.1-ha5cdc1e_1.conda
       - conda: https://prefix.dev/conda-forge/linux-64/openssl-3.6.4-h781a0a9_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/packer-1.16.0-h1266ff2_1.conda
+      - conda: https://prefix.dev/conda-forge/linux-64/pnpm-12.4.1-he83fb06_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/python-3.13.15-hf47f18c_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/linux-64/readline-8.3-hd6e31c0_1.conda
       - conda: https://prefix.dev/conda-forge/linux-64/rtk-cli-0.46.0-hf19af3b_0.conda
@@ -932,6 +941,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-64/nodejs-26.8.1-hb4a83e6_1.conda
       - conda: https://prefix.dev/conda-forge/osx-64/openssl-3.6.4-h332eb6d_0.conda
       - conda: https://prefix.dev/conda-forge/osx-64/packer-1.16.0-h874ed20_1.conda
+      - conda: https://prefix.dev/conda-forge/osx-64/pnpm-12.4.1-h05e90d8_0.conda
       - conda: https://prefix.dev/conda-forge/osx-64/python-3.13.15-h9dec186_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/osx-64/readline-8.3-h000c2f7_1.conda
       - conda: https://prefix.dev/conda-forge/osx-64/rtk-cli-0.46.0-he704061_0.conda
@@ -1010,6 +1020,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-arm64/nodejs-26.8.1-h8d74fab_1.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/openssl-3.6.4-h55eecbc_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/packer-1.16.0-h71d74bb_1.conda
+      - conda: https://prefix.dev/conda-forge/osx-arm64/pnpm-12.4.1-h465deab_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/python-3.13.15-hb59dee6_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/readline-8.3-h8b90a29_1.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/rtk-cli-0.46.0-hc2d82ec_0.conda
@@ -1078,6 +1089,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/win-64/nodejs-26.8.1-h80d1838_1.conda
       - conda: https://prefix.dev/conda-forge/win-64/openssl-3.6.4-hf411b9b_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/packer-1.16.0-h16da4b0_1.conda
+      - conda: https://prefix.dev/conda-forge/win-64/pnpm-12.4.1-hfe981f5_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/python-3.13.15-h254dcb4_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/win-64/rtk-cli-0.46.0-h18a1a76_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/ruff-0.16.6-hcc30601_0.conda
@@ -1167,6 +1179,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/linux-64/packer-1.16.0-h1266ff2_1.conda
       - conda: https://prefix.dev/conda-forge/linux-64/pcre2-10.47-h8b3dc9c_1.conda
       - conda: https://prefix.dev/conda-forge/linux-64/pixman-0.46.4-h54a6638_3.conda
+      - conda: https://prefix.dev/conda-forge/linux-64/pnpm-12.4.1-he83fb06_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/pthread-stubs-0.4-h7cc23a3_1004.conda
       - conda: https://prefix.dev/conda-forge/linux-64/python-3.13.15-hf47f18c_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/linux-64/readline-8.3-hd6e31c0_1.conda
@@ -1305,6 +1318,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-64/openjdk-17.0.18-h3ebe2c2_18.conda
       - conda: https://prefix.dev/conda-forge/osx-64/openssl-3.6.4-h332eb6d_0.conda
       - conda: https://prefix.dev/conda-forge/osx-64/packer-1.16.0-h874ed20_1.conda
+      - conda: https://prefix.dev/conda-forge/osx-64/pnpm-12.4.1-h05e90d8_0.conda
       - conda: https://prefix.dev/conda-forge/osx-64/python-3.13.15-h9dec186_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/osx-64/readline-8.3-h000c2f7_1.conda
       - conda: https://prefix.dev/conda-forge/osx-64/rtk-cli-0.46.0-he704061_0.conda
@@ -1386,6 +1400,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-arm64/openjdk-17.0.18-hff8554d_18.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/openssl-3.6.4-h55eecbc_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/packer-1.16.0-h71d74bb_1.conda
+      - conda: https://prefix.dev/conda-forge/osx-arm64/pnpm-12.4.1-h465deab_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/python-3.13.15-hb59dee6_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/readline-8.3-h8b90a29_1.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/rtk-cli-0.46.0-hc2d82ec_0.conda
@@ -1457,6 +1472,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/win-64/openjdk-17.0.18-h56f2b75_18.conda
       - conda: https://prefix.dev/conda-forge/win-64/openssl-3.6.4-hf411b9b_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/packer-1.16.0-h16da4b0_1.conda
+      - conda: https://prefix.dev/conda-forge/win-64/pnpm-12.4.1-hfe981f5_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/python-3.13.15-h254dcb4_103_cp313.conda
       - conda: https://prefix.dev/conda-forge/win-64/rtk-cli-0.46.0-h18a1a76_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/ruff-0.16.6-hcc30601_0.conda
@@ -2370,6 +2386,21 @@ packages:
   purls: []
   size: 376704
   timestamp: 1786106621354
+- conda: https://prefix.dev/conda-forge/linux-64/pnpm-12.4.1-he83fb06_0.conda
+  sha256: 915f778070789fef8e795d6d21b339f059770c7ed9ea2d7aada154b19101615c
+  md5: bc7a0f521e93ac3466adb0de8f0796cb
+  depends:
+  - nodejs
+  - libgcc >=15
+  - __glibc >=2.17,<3.0.a0
+  - libstdcxx >=15
+  - nodejs >=26.8.1,<27.0a0
+  license: MIT
+  license_family: MIT
+  purls: []
+  run_exports: {}
+  size: 31900772
+  timestamp: 1789131070876
 - conda: https://prefix.dev/conda-forge/linux-64/pthread-stubs-0.4-h7cc23a3_1004.conda
   sha256: 4a44fd00ea73b79ca2c89b0727b9ccf61c506ead71e67a9abfa4c590042b5a4a
   md5: bb66b610707b811e3c65181a6431e7a8
@@ -3031,7 +3062,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/pluggy?source=hash-mapping
+  - pkg:pypi/pluggy?source=compressed-mapping
   run_exports: {}
   size: 30111
   timestamp: 1792063298993
@@ -3904,6 +3935,20 @@ packages:
   purls: []
   size: 33655587
   timestamp: 1787846065960
+- conda: https://prefix.dev/conda-forge/osx-64/pnpm-12.4.1-h05e90d8_0.conda
+  sha256: 520876520b6260310b27b7d0784ef0756b91869f7c99fba0aa95053ef68f9869
+  md5: 782e47eed7b33625d2c87a4a581f8040
+  depends:
+  - nodejs
+  - __osx >=11.0
+  - libcxx >=21
+  - nodejs >=26.8.1,<27.0a0
+  license: MIT
+  license_family: MIT
+  purls: []
+  run_exports: {}
+  size: 31328835
+  timestamp: 1789131163775
 - conda: https://prefix.dev/conda-forge/osx-64/python-3.13.15-h9dec186_103_cp313.conda
   build_number: 103
   sha256: 7c2db4f443d92825271b3866f393fdf0a1814fb6b9b92665bc40358c8880de7a
@@ -4455,6 +4500,20 @@ packages:
   purls: []
   size: 30704105
   timestamp: 1787846006603
+- conda: https://prefix.dev/conda-forge/osx-arm64/pnpm-12.4.1-h465deab_0.conda
+  sha256: 66654ce2c52e362b4f53f9c8e813aa5904ff33f64f60d164554c45f69eda7266
+  md5: ca954890a1bed5841841927412eda634
+  depends:
+  - nodejs
+  - __osx >=11.0
+  - libcxx >=21
+  - nodejs >=26.8.1,<27.0a0
+  license: MIT
+  license_family: MIT
+  purls: []
+  run_exports: {}
+  size: 28123563
+  timestamp: 1789131068100
 - conda: https://prefix.dev/conda-forge/osx-arm64/python-3.13.15-hb59dee6_103_cp313.conda
   build_number: 103
   sha256: a7da2b4f09ca2e5bf0fa8137bd614c6fc222b6ebef55ef09f1559dfbb8265c00
@@ -4908,6 +4967,21 @@ packages:
   purls: []
   size: 32848982
   timestamp: 1787845988418
+- conda: https://prefix.dev/conda-forge/win-64/pnpm-12.4.1-hfe981f5_0.conda
+  sha256: 223e0d266859ddd1e1c9a904676998ea74dee6007aaf5bbdec4daba9a2943b5d
+  md5: af7a8d2c523c8085505619f2699a85be
+  depends:
+  - nodejs
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35208
+  - ucrt >=10.0.20348.0
+  - nodejs >=26.8.1,<27.0a0
+  license: MIT
+  license_family: MIT
+  purls: []
+  run_exports: {}
+  size: 136601201
+  timestamp: 1789131063332
 - conda: https://prefix.dev/conda-forge/win-64/python-3.13.15-h254dcb4_103_cp313.conda
   build_number: 103
   sha256: 097e081574bf96282082915f78a83480361285137370c8cc35e2c51d693a0690

@@ -28,6 +28,7 @@ MULTIFUNCTION_CAPABILITIES = (
     "att-precommit-defer-v2",
     "att-fault-arm-timeout-10000",
     "att-fault-hold-timeout-20000",
+    "advertising-persistent-v1",
 )
 NOTIFICATION_OBSERVATION_CAPABILITY = "notification-tx-observation-v1"
 MULTIFUNCTION_CAPABILITY_VARIANTS = (
@@ -150,7 +151,7 @@ def load_contract(path: Path) -> FixtureContract:
         and tuple(capabilities) not in MULTIFUNCTION_CAPABILITY_VARIANTS
     ):
         raise FixtureContractError(
-            "multifunction-rf contract must declare exactly the eleven ordered v2 firmware "
+            "multifunction-rf contract must declare exactly the twelve ordered v2 firmware "
             "capabilities, optionally followed only by "
             + NOTIFICATION_OBSERVATION_CAPABILITY
         )

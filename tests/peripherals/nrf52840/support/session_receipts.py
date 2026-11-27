@@ -88,6 +88,7 @@ def fake_attempt(root: Path, service: str = SERVICE) -> SimpleNamespace:
             "resource_identity": plan.resource_identity,
             "contract_sha256": plan.contract_sha256,
             "profile_sha256": plan.profile_sha256,
+            "advertising_policy": plan.advertising_policy,
             "captured_at_utc": datetime.now(UTC).isoformat(),
             "installed_identity": installed,
         },

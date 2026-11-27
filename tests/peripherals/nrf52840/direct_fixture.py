@@ -43,6 +43,7 @@ from .resource_lease import DeviceLease, ResourceLeaseError, port_lease
 from .serial_transport import SerialByteTransport, open_serial
 
 if TYPE_CHECKING:
+    from .btp_commands import AdvertisingState
     from .fault_control import ArmedHold, Decision, Operation, Phase, Status
     from .fixture_session import FixtureSession
 
@@ -202,6 +203,7 @@ class DirectFixture:
         self._preserve_gatt = fixture_session is not None
         # Failed live proof must not permit even teardown commands on the wrong image.
         self._mutation_allowed = fixture_session is None
+        self._advertising_state = None
         self._close_errors: list[BaseException] | None = None
         self._attested_owner: (
             tuple[FixtureSession, BtpSession, DeviceLease, bytes] | None
@@ -436,6 +438,19 @@ class DirectFixture:
                 # subsequent advertising command remains the authoritative check.
                 if deadline is not None and not isinstance(error, BtpCommandError):
                     raise
+        # Declare the session's advertising policy after profile provisioning: a cold
+        # NrfDoctor registration re-initialises the GAP service, which restores the
+        # firmware's one-shot default. `one-shot` is that default, so only a non-default
+        # policy is sent, and the image's own read-back is the record of what applied.
+        if (
+            self._fixture_session is not None
+            and self._fixture_session.advertising_policy != "one-shot"
+        ):
+            from .btp_commands import VendorCommands
+
+            self._advertising_state = VendorCommands(self._session).set_advertising_policy(
+                self._fixture_session.advertising_policy
+            )
         self._start_advertising()
         handles = result.role_handles
         self._role_handles = handles
@@ -457,6 +472,24 @@ class DirectFixture:
         except (BtpCommandError, BtpSessionError, EOFError, TimeoutError):
             pass
         self._start_advertising()
+
+    def advertising_state(self) -> AdvertisingState:
+        """Re-read the session's advertising policy and its resume counters.
+
+        The vendor command is idempotent (it sets the same policy it is asked for), so a
+        test can call this after a connection cycle to see whether the image actually
+        resumed advertising, instead of inferring it from a scan.
+        """
+        if self._fixture_session is None:
+            raise RuntimeError(
+                "advertising state requires an attested fixture session"
+            )
+        from .btp_commands import VendorCommands
+
+        self._advertising_state = VendorCommands(self._session).set_advertising_policy(
+            self._fixture_session.advertising_policy
+        )
+        return self._advertising_state
 
     def drain_events(
         self, *, limit: int = 64, record: list[tuple[int, bytes]] | None = None
@@ -2001,8 +2034,12 @@ def serve(
         fixture._transport.require()
 
         def ready() -> None:
+            state = fixture._advertising_state
+            policy = state.policy if state is not None else "one-shot"
             print(
-                f"NRF52840_DIRECT_READY profile={fixture._profile.profile_id} handles={handles}",
+                "NRF52840_DIRECT_READY "
+                f"profile={fixture._profile.profile_id} handles={handles} "
+                f"advertising={policy}",
                 flush=True,
             )
 
@@ -2040,6 +2077,10 @@ def serve(
             elif reject_mode:
                 reject_dispatched = True
                 reject_gate.run(fixture, coordination_path, handles)
+            elif coordination_mode == "desktop-write-reject":
+                from . import desktop_fault
+
+                desktop_fault.run(fixture, coordination_path, handles)
             elif coordination_mode == "host-close":
                 fixture.run_host_close_coordination(coordination_path, handles)
             elif coordination_mode == "recovery":
@@ -2070,6 +2111,21 @@ def serve(
                         "unexpected GAP lifecycle after physical recovery close"
                     )
                 fixture._observe_gap_event(event)
+        if fixture._fixture_session is not None:
+            # Best-effort diagnostics, never evidence: report what the image itself says about
+            # the declared advertising policy and how many disconnects it resumed.
+            try:
+                state = fixture.advertising_state()
+            except BaseException as error:  # noqa: BLE001 - diagnostics must not mask exit
+                print(f"NRF52840_DIRECT_STATE unavailable: {error}", flush=True)
+            else:
+                print(
+                    "NRF52840_DIRECT_STATE "
+                    f"advertising={state.advertising} armed={state.armed} "
+                    f"restarts={state.restarts} failures={state.restart_failures} "
+                    f"last_error={state.last_resume_error}",
+                    flush=True,
+                )
     except BaseException as error:
         primary = error
         if reject_dispatched:

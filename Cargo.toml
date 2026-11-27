@@ -6,6 +6,9 @@ members = [
     "crates/bleng-supervisor",
     "crates/bleng-uniffi",
     "crates/blehub-uniffi",
+    "apps/desktop/protocol",
+    "apps/desktop/host",
+    "apps/desktop/server",
     "tests/support/blehub-testkit",
 ]
 resolver = "3"
@@ -18,6 +21,10 @@ publish = false
 
 [workspace.dependencies]
 async-trait = "=0.1.89"
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+base64 = "=0.22.1"
+bytes = "1"
+clap = { version = "=4.6.6", features = ["derive"] }
 delegate = "=0.13.5"
 derive_more = { version = "=2.1.1", default-features = false, features = ["display", "from", "into", "try_from"] }
 getset = "=0.1.7"

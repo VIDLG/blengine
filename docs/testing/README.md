@@ -205,5 +205,6 @@ caller-owned pre-registered IDs/state
 - [FFI runtime与artifact](ffi-runtime.md)：唯一production native image、exported Hub、foreign backend/sink、Swift、Android Kotlin/ART、typed error、race与packaging gate；desktop Kotlin/JVM仅保留历史证据。
 - [Apple](apple.md)：Phase 3统一Swift backend的macOS-first/iOS独立执行顺序、Stable UniFFI/XCFramework/SPM gate、设备签名前置与Android/BLESS Peripheral边界。
 - [Android native HIL](android.md)：现有 artifact consumer 的 direct Kotlin production smoke、显式设备/fixture 准入与非 RF/真实 RF 证据边界。
+- [Desktop](desktop.md)：桌面 lane 的执行指南——自动 gate（host/daemon/dashboard/插件/窗口），以及必须由人执行的窗口启动、TCC 与 RF 步骤。
 
 新增平台文档应引用本页的共享层次与 conformance 责任，只记录平台 mapping、scripted integration、HIL 环境和报告差异，避免复制公共契约。

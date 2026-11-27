@@ -534,7 +534,7 @@ class FixtureSessionTests(unittest.TestCase):
             with self.subTest(snapshot=path.name):
                 original = path.read_bytes()
                 if path == plan.request_path:
-                    self.rewrite_json(path, schema_version=2)
+                    self.rewrite_json(path, schema_version=3)
                     message = "keys/schema_version"
                 else:
                     self.overwrite(path, original + b"\n")

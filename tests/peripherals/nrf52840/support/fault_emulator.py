@@ -335,7 +335,11 @@ class Wire:
                     0,
                     PEER,
                     0,
-                    1 if committed and self.operation is Operation.READ else 0,
+                    len(self.requested)
+                    if committed and self.operation is not Operation.READ
+                    else len(self.remote_value)
+                    if committed
+                    else 0,
                     self.requested if captured else b"",
                     self.before_snapshot,
                     self.stored_value,

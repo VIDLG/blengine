@@ -41,6 +41,26 @@ from .profile import (
 from .resource_lease import DeviceLease, canonical_identity, identity_for_port
 
 SCHEMA_VERSION = 1
+# The frozen session request has its own version: it gained `advertising_policy`. The
+# attestation document keeps SCHEMA_VERSION above, which its own parser owns.
+SESSION_SCHEMA_VERSION = 2
+ADVERTISING_POLICIES = ("one-shot", "persistent")
+# The complete declared tuple of a frozen session request. Offline verifiers compare against
+# this set instead of keeping a second copy that drifts when the schema moves.
+REQUEST_KEYS = frozenset(
+    {
+        "schema_version",
+        "session_id",
+        "contract_sha256",
+        "profile_sha256",
+        "service_uuid",
+        "port",
+        "resource_identity",
+        "advertising_policy",
+    }
+)
+DEFAULT_ADVERTISING_POLICY = "one-shot"
+ADVERTISING_PERSISTENT_CAPABILITY = "advertising-persistent-v1"
 PROOF_METHOD = "btp-vendor-live-under-device-lease"
 MAX_DOCUMENT_BYTES = 1024 * 1024
 REQUEST_NAME = "fixture-request.json"
@@ -55,6 +75,14 @@ class FixtureSessionError(RuntimeError):
 
 @dataclass(frozen=True)
 class FixtureSession:
+    """One frozen fixture attempt; `advertising_policy` is what the image must apply.
+
+    `one-shot` (the BTP default) keeps advertising a per-command window; `persistent`
+    asks the image to resume the same advertisement after a link ends, which is what a
+    Central-side test that reconnects needs. The session declares it once and the
+    fixture reports what the image actually applied.
+    """
+
     session_id: str
     root: Path
     contract: FixtureContract
@@ -63,6 +91,7 @@ class FixtureSession:
     service_uuid: str
     port: str
     resource_identity: str
+    advertising_policy: str = DEFAULT_ADVERTISING_POLICY
 
     @property
     def request_path(self) -> Path:
@@ -352,15 +381,24 @@ def prepare_session(
     service_uuid: str,
     expected_attestation_path: Path | None = None,
     session_id: str | None = None,
+    advertising_policy: str = DEFAULT_ADVERTISING_POLICY,
 ) -> FixtureSession:
     """Freeze inputs and pin USB identity; no serial open, reset or flash occurs.
 
     An explicit canonical attempt UUID binds a caller's artifact/phone evidence
     to the same physical session; ordinary callers still get a fresh UUID here.
+
+    `advertising_policy` defaults to `one-shot`, i.e. the BTP behaviour every existing
+    lane already runs. `persistent` is opt-in and requires the installed contract to
+    declare the capability, so an old image fails here rather than 25 s into a scan.
     """
     if session_id is not None:
         if type(session_id) is not str or str(uuid.UUID(session_id)) != session_id:
             raise ValueError("explicit fixture session_id must be a canonical UUID")
+    if advertising_policy not in ADVERTISING_POLICIES:
+        raise ValueError(
+            "advertising_policy must be one of " + ", ".join(ADVERTISING_POLICIES)
+        )
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
     contract_bytes = _read_bytes(contract_path)
     profile_bytes = _read_bytes(profile_path)
@@ -375,14 +413,22 @@ def prepare_session(
         service_uuid=service_uuid,
         expected_attestation_path=expected_attestation_path,
     )
+    if advertising_policy == "persistent":
+        contract = load_contract(directory / CONTRACT_NAME)
+        if ADVERTISING_PERSISTENT_CAPABILITY not in contract.capabilities:
+            raise FixtureSessionError(
+                "persistent advertising requires the installed image to declare "
+                + ADVERTISING_PERSISTENT_CAPABILITY
+            )
     request = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": SESSION_SCHEMA_VERSION,
         "session_id": session_id if session_id is not None else str(uuid.uuid4()),
         "contract_sha256": _digest(contract_bytes),
         "profile_sha256": _digest(profile_bytes),
         "service_uuid": service_uuid.casefold(),
         "port": port,
         "resource_identity": identity_for_port(port),
+        "advertising_policy": advertising_policy,
     }
     _write_snapshot(
         directory / REQUEST_NAME, json.dumps(request, sort_keys=True).encode("utf-8")
@@ -397,19 +443,10 @@ def load_session(request_path: Path) -> FixtureSession:
             "fixture request must belong to a private session directory"
         )
     request = _json(_read_bytes(request_path))
-    keys = {
-        "schema_version",
-        "session_id",
-        "contract_sha256",
-        "profile_sha256",
-        "service_uuid",
-        "port",
-        "resource_identity",
-    }
     if (
-        set(request) != keys
+        set(request) != REQUEST_KEYS
         or type(request["schema_version"]) is not int
-        or request["schema_version"] != SCHEMA_VERSION
+        or request["schema_version"] != SESSION_SCHEMA_VERSION
     ):
         raise FixtureSessionError("fixture request keys/schema_version are invalid")
     try:
@@ -426,6 +463,12 @@ def load_session(request_path: Path) -> FixtureSession:
         raise FixtureSessionError("fixture request needs an explicit USB port")
     if not isinstance(request["service_uuid"], str):
         raise FixtureSessionError("fixture request service UUID must be text")
+    policy = request["advertising_policy"]
+    if not isinstance(policy, str) or policy not in ADVERTISING_POLICIES:
+        raise FixtureSessionError(
+            "fixture request advertising_policy must be one of "
+            + ", ".join(ADVERTISING_POLICIES)
+        )
     root = request_path.parent
     snapshots = {}
     for filename, field in (
@@ -440,6 +483,14 @@ def load_session(request_path: Path) -> FixtureSession:
     contract = validate_fixture_inputs(
         root / CONTRACT_NAME, root / PROFILE_NAME, service_uuid=request["service_uuid"]
     )
+    if (
+        policy == "persistent"
+        and ADVERTISING_PERSISTENT_CAPABILITY not in contract.capabilities
+    ):
+        raise FixtureSessionError(
+            "persistent advertising requires the installed image to declare "
+            + ADVERTISING_PERSISTENT_CAPABILITY
+        )
     if _json(_read_bytes(request_path)) != request or any(
         _read_bytes(root / filename) != content
         for filename, content in snapshots.items()
@@ -454,6 +505,7 @@ def load_session(request_path: Path) -> FixtureSession:
         request["service_uuid"],
         request["port"],
         request["resource_identity"],
+        policy,
     )
 
 
@@ -527,6 +579,7 @@ def attest_session(
             "resource_identity": plan.resource_identity,
             "contract_sha256": plan.contract_sha256,
             "profile_sha256": plan.profile_sha256,
+            "advertising_policy": plan.advertising_policy,
             "installed_identity": document,
         },
     )
@@ -549,6 +602,7 @@ def verify_receipt_contents(
         "resource_identity": plan.resource_identity,
         "contract_sha256": plan.contract_sha256,
         "profile_sha256": plan.profile_sha256,
+        "advertising_policy": plan.advertising_policy,
     }
     if set(receipt) != set(expected) | {"captured_at_utc", "installed_identity"}:
         raise FixtureSessionError("fixture receipt keys are invalid")

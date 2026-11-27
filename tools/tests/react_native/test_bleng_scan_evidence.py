@@ -85,6 +85,7 @@ class ScanEvidenceTests(unittest.TestCase):
                         "att-precommit-defer-v2",
                         "att-fault-arm-timeout-10000",
                         "att-fault-hold-timeout-20000",
+                        "advertising-persistent-v1",
                     ],
                 }
             ),
@@ -163,13 +164,14 @@ class ScanEvidenceTests(unittest.TestCase):
         (fixture / fixture_session.REQUEST_NAME).write_text(
             json.dumps(
                 {
-                    "schema_version": 1,
+                    "schema_version": fixture_session.SESSION_SCHEMA_VERSION,
                     "session_id": RUN,
                     "contract_sha256": hashlib.sha256(contract_bytes).hexdigest(),
                     "profile_sha256": hashlib.sha256(profile_bytes).hexdigest(),
                     "service_uuid": SERVICE,
                     "port": PORT,
                     "resource_identity": RESOURCE,
+                    "advertising_policy": "one-shot",
                 },
                 sort_keys=True,
             ),
@@ -199,6 +201,7 @@ class ScanEvidenceTests(unittest.TestCase):
             "resource_identity": RESOURCE,
             "contract_sha256": plan.contract_sha256,
             "profile_sha256": plan.profile_sha256,
+            "advertising_policy": plan.advertising_policy,
             "installed_identity": installed,
         }
         (fixture / fixture_session.RECEIPT_NAME).write_text(

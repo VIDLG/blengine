@@ -17,6 +17,7 @@
     "att-precommit-defer-v2",
     "att-fault-arm-timeout-10000",
     "att-fault-hold-timeout-20000",
+    "advertising-persistent-v1",
     "notification-tx-observation-v1"
   ],
   "settings": {

@@ -694,8 +694,10 @@ def mutation_committed(status: Status, requested: bytes) -> bool:
 
     A normal return from the target's own write path proves nothing, and a callback on its
     own proves nothing either: the receipt has to carry both plus the after-snapshot the
-    request asked for. Read completions are the separate `read_completed` case, which can
-    never be a mutation commit.
+    request asked for. `callback_result` is the callback's *return*, which for a successful
+    value write is the accepted length — the firmware's own commit condition is
+    `callback_result == observed_len`. Read completions are the separate `read_completed`
+    case, which can never be a mutation commit.
     """
     required = (
         StatusFlags.REQUEST_CAPTURED
@@ -715,7 +717,7 @@ def mutation_committed(status: Status, requested: bytes) -> bool:
         and status.outcome is Outcome.COMMITTED
         and status.flags & required == required
         and status.normal_att_result == 0
-        and status.callback_result == 0
+        and status.callback_result == len(status.observed)
         and status.observed == requested
         and status.after == requested
     )

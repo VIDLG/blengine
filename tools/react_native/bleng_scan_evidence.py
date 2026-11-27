@@ -1394,16 +1394,7 @@ def _fixture_facts(
                 fixture_session._read_bytes(root / REQUEST_NAME)
             )
             _require(
-                set(fixture_request)
-                == {
-                    "schema_version",
-                    "session_id",
-                    "contract_sha256",
-                    "profile_sha256",
-                    "service_uuid",
-                    "port",
-                    "resource_identity",
-                },
+                set(fixture_request) == fixture_session.REQUEST_KEYS,
                 "invalid partial fixture request",
             )
         if present[0]:

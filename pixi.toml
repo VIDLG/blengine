@@ -17,6 +17,7 @@ nodejs = ">=22,<27"
 rtk-cli = ">=0.46,<0.47"
 sccache = ">=0.16,<0.18"
 pytest-xdist = ">=3.6,<4"
+pnpm = ">=12.4.1,<13"
 
 [feature.rust.dependencies]
 rust = "1.95.*"

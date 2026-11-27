@@ -18,6 +18,12 @@ mod apple "just/apple/mod.just"
 # Private React Native Nitro integration and internal consumer gates.
 mod react-native "just/react-native/mod.just"
 
+# Desktop host and the first-party `blehub` CLI/server (macOS-first).
+mod desktop "just/desktop/mod.just"
+
+# ABI-freeze closed-loop checklist (offline gates runnable; device steps printed).
+mod freeze "just/freeze/mod.just"
+
 default:
     @just --list --list-submodules
 
@@ -43,7 +49,7 @@ lint-common:
 [unix]
 lint: lint-common
 
-verify: check lint test::all binding::snapshot-check
+verify: check lint test::all binding::snapshot-check binding::freeze-inventory-check
 
 docs-update:
     python tools/update_platform_docs.py

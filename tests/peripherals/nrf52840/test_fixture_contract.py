@@ -206,7 +206,7 @@ class FixtureContractTests(unittest.TestCase):
         self.assertEqual(profiles[0].characteristics, profiles[1].characteristics)
         self.assertNotEqual(profiles[0].service_uuid, profiles[1].service_uuid)
         for variant in ("a", "b"):
-            with self.assertRaisesRegex(FixtureContractError, "exactly the eleven"):
+            with self.assertRaisesRegex(FixtureContractError, "exactly the twelve"):
                 load_contract(
                     ROOT
                     / f"tests/conformance/scenarios/fixture-contracts/multifunction-rf-v1-{variant}.json"
@@ -231,7 +231,7 @@ class FixtureContractTests(unittest.TestCase):
                 self.assertTrue(profile_path.is_file())
                 service = json.loads(profile_path.read_bytes())["services"][0]["uuid"]
                 with self.assertRaisesRegex(
-                    ValueError, "explicit v2|eleven|retired v1"
+                    ValueError, "explicit v2|twelve|retired v1"
                 ):
                     validate_fixture_inputs(
                         contract_path, profile_path, service_uuid=service
@@ -280,7 +280,7 @@ class FixtureContractTests(unittest.TestCase):
                         encoding="utf-8",
                     )
                     with self.assertRaisesRegex(
-                        FixtureContractError, "exactly the eleven"
+                        FixtureContractError, "exactly the twelve"
                     ):
                         load_contract(path)
                     with self.assertRaisesRegex(

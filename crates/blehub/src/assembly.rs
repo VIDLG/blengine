@@ -12,10 +12,20 @@ struct AssemblyRegistry {
 }
 
 enum AssemblyEntry {
-    Pending { downstream: Arc<dyn BleEventSink> },
+    Pending {
+        downstream: Arc<dyn BleEventSink>,
+    },
     Attaching,
-    Attached { hub: Arc<BleHub> },
+    Attached {
+        hub: Arc<BleHub>,
+    },
     Cancelled,
+    /// A Rust host owns its own BLeng runtime and only needs the backend object,
+    /// so this slot transfers a backend without building a Hub.
+    BackendPending,
+    BackendDelivered {
+        backend: Arc<dyn BleBackend>,
+    },
 }
 
 static REGISTRY: OnceLock<AssemblyRegistry> = OnceLock::new();
@@ -100,6 +110,86 @@ impl Drop for BackendAssembly {
     }
 }
 
+/// Rust-owned guard for receiving a native backend without building a Hub.
+///
+/// A host that owns its own BLeng runtime creates this guard, hands its ticket to
+/// a native launcher, and takes the delivered backend to assemble BLeng itself -
+/// the backend-only sibling of [`BackendAssembly`]. Dropping an unfinished guard
+/// cancels the slot and disposes a backend that was delivered but never claimed.
+#[must_use = "dropping an unfinished backend handoff cancels it"]
+pub struct BackendHandoff {
+    ticket: AssemblyTicket,
+    finished: bool,
+}
+
+impl BackendHandoff {
+    pub fn new() -> Self {
+        let ticket = registry().next_ticket.fetch_add(1, Ordering::Relaxed);
+        lock_entries().insert(ticket, AssemblyEntry::BackendPending);
+        Self {
+            ticket,
+            finished: false,
+        }
+    }
+
+    pub fn ticket(&self) -> u64 {
+        self.ticket
+    }
+
+    /// Takes the delivered backend. Ownership leaves the guard on success.
+    pub fn take(mut self) -> Result<Arc<dyn BleBackend>, BleHubError> {
+        let result = take_delivered_backend(self.ticket);
+        self.finished = result.is_ok();
+        result
+    }
+}
+
+impl Default for BackendHandoff {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for BackendHandoff {
+    fn drop(&mut self) {
+        if !self.finished {
+            cancel_backend_handoff(self.ticket);
+        }
+    }
+}
+
+/// Delivers a foreign backend into a [`BackendHandoff`] slot.
+///
+/// This is the backend-only sibling of [`attach_backend`]: it stores the backend
+/// for a Rust host to take and assemble its own BLeng, instead of building a
+/// `BleHub`. It shares the same ticket registry and one-shot discipline.
+#[uniffi::export]
+pub fn deliver_backend(ticket: u64, backend: Arc<dyn BleBackend>) -> Result<(), BleHubError> {
+    let mut entries = lock_entries();
+    match entries.get_mut(&ticket) {
+        Some(entry) => match entry {
+            AssemblyEntry::BackendPending => {
+                *entry = AssemblyEntry::BackendDelivered { backend };
+                Ok(())
+            }
+            AssemblyEntry::BackendDelivered { .. } => Err(BleHubError::BackendAssembly {
+                detail: format!("backend handoff ticket {ticket} was already delivered"),
+            }),
+            AssemblyEntry::Cancelled => Err(BleHubError::BackendAssembly {
+                detail: format!("backend handoff ticket {ticket} was cancelled"),
+            }),
+            AssemblyEntry::Pending { .. }
+            | AssemblyEntry::Attaching
+            | AssemblyEntry::Attached { .. } => Err(BleHubError::BackendAssembly {
+                detail: format!("ticket {ticket} is not a backend handoff slot"),
+            }),
+        },
+        None => Err(BleHubError::BackendAssembly {
+            detail: format!("unknown backend handoff ticket {ticket}"),
+        }),
+    }
+}
+
 /// Completes an assembly slot with a foreign backend and constructs the
 /// canonical Rust-owned `BleHub`.
 ///
@@ -157,7 +247,9 @@ pub fn attach_backend(ticket: u64, backend: Arc<dyn BleBackend>) -> Result<(), B
         }
         Some(AssemblyEntry::Pending { .. })
         | Some(AssemblyEntry::Attached { .. })
-        | Some(AssemblyEntry::Attaching) => {
+        | Some(AssemblyEntry::Attaching)
+        | Some(AssemblyEntry::BackendPending)
+        | Some(AssemblyEntry::BackendDelivered { .. }) => {
             format!("backend assembly ticket {ticket} changed state unexpectedly")
         }
     };
@@ -185,6 +277,11 @@ fn take_assembled_hub(ticket: AssemblyTicket) -> Result<Arc<BleHub>, BleHubError
         Some(AssemblyEntry::Cancelled) => Err(BleHubError::BackendAssembly {
             detail: format!("backend assembly ticket {ticket} was cancelled"),
         }),
+        Some(AssemblyEntry::BackendPending) | Some(AssemblyEntry::BackendDelivered { .. }) => {
+            Err(BleHubError::BackendAssembly {
+                detail: format!("ticket {ticket} is a backend handoff, not a Hub assembly"),
+            })
+        }
         None => Err(BleHubError::BackendAssembly {
             detail: format!("unknown backend assembly ticket {ticket}"),
         }),
@@ -210,6 +307,11 @@ fn cancel_backend_assembly(ticket: AssemblyTicket) {
         Some(AssemblyEntry::Attached { hub }) => hub,
         Some(AssemblyEntry::Pending { .. }) | Some(AssemblyEntry::Cancelled) | None => return,
         Some(AssemblyEntry::Attaching) => unreachable!("attaching entry is restored above"),
+        Some(AssemblyEntry::BackendPending) => return,
+        Some(AssemblyEntry::BackendDelivered { backend }) => {
+            dispose_cancelled_backend(ticket, backend);
+            return;
+        }
     };
 
     if let Err(_error) = hub.dispose() {
@@ -219,6 +321,58 @@ fn cancel_backend_assembly(ticket: AssemblyTicket) {
             ticket,
             error_class = "backend_cleanup",
             "failed to dispose a cancelled assembled hub"
+        );
+    }
+}
+
+/// Takes a delivered backend out of its handoff slot.
+fn take_delivered_backend(ticket: AssemblyTicket) -> Result<Arc<dyn BleBackend>, BleHubError> {
+    let entry = {
+        let mut entries = lock_entries();
+        entries.remove(&ticket)
+    };
+    match entry {
+        Some(AssemblyEntry::BackendDelivered { backend }) => Ok(backend),
+        Some(AssemblyEntry::BackendPending) => Err(BleHubError::BackendAssembly {
+            detail: format!("backend handoff ticket {ticket} has not been delivered"),
+        }),
+        Some(AssemblyEntry::Cancelled) => Err(BleHubError::BackendAssembly {
+            detail: format!("backend handoff ticket {ticket} was cancelled"),
+        }),
+        Some(AssemblyEntry::Pending { .. })
+        | Some(AssemblyEntry::Attaching)
+        | Some(AssemblyEntry::Attached { .. }) => Err(BleHubError::BackendAssembly {
+            detail: format!("ticket {ticket} is not a backend handoff slot"),
+        }),
+        None => Err(BleHubError::BackendAssembly {
+            detail: format!("unknown backend handoff ticket {ticket}"),
+        }),
+    }
+}
+
+/// Cancels an unfinished backend handoff, disposing a delivered-but-unclaimed
+/// backend outside the registry lock.
+fn cancel_backend_handoff(ticket: AssemblyTicket) {
+    let delivered = {
+        let mut entries = lock_entries();
+        match entries.remove(&ticket) {
+            Some(AssemblyEntry::BackendDelivered { backend }) => Some(backend),
+            _ => None,
+        }
+    };
+    if let Some(backend) = delivered {
+        dispose_cancelled_backend(ticket, backend);
+    }
+}
+
+fn dispose_cancelled_backend(ticket: AssemblyTicket, backend: Arc<dyn BleBackend>) {
+    if let Err(_error) = backend.dispose() {
+        tracing::error!(
+            target: "blehub::assembly",
+            diagnostic = "cancelled_backend_handoff_dispose_failed",
+            ticket,
+            error_class = "backend_cleanup",
+            "failed to dispose a cancelled backend handoff"
         );
     }
 }

@@ -51,6 +51,12 @@ snapshot-check: generate
 freeze-inventory:
     python -m tools.freeze_inventory
 
+# Fail if the committed freeze inventory no longer matches a fresh render, so the
+# document a human signs cannot drift from the reviewed snapshots (or, for the D7
+# JS layer, from `pending.ts`/`index.ts`).
+freeze-inventory-check:
+    python -m tools.freeze_inventory --check
+
 # Build the formal BLeng package from its own final native-image owner.
 [private]
 bleng-build:

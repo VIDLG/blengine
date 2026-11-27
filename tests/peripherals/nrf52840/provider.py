@@ -282,6 +282,20 @@ def direct_start(
                 "ccc-disable-reject-attested requires --fixture-request and --coordination-path"
             )
         validate_control(Path(coordination_path), load_session(fixture_request))
+    if coordination_mode == "desktop-write-reject":
+        from .cancellation_control import require_multifunction
+        from .desktop_fault import REQUIRED_CAPABILITIES, load_control
+        from .fixture_session import load_session
+
+        if fixture_request is None or coordination_path is None:
+            raise Nrf52840Error(
+                "desktop-write-reject requires --fixture-request and --coordination-path"
+            )
+        require_multifunction(
+            load_session(fixture_request),
+            required_capabilities=REQUIRED_CAPABILITIES,
+        )
+        _ = load_control(Path(coordination_path))
     identity = _process_identity()
     if identity is not None:
         pid, pgid = identity
@@ -512,6 +526,7 @@ def parse_args() -> argparse.Namespace:
             "recovery-ten",
             "system-loss-attested",
             "ccc-disable-reject-attested",
+            "desktop-write-reject",
         ),
         default="notification",
     )
@@ -531,6 +546,7 @@ def parse_args() -> argparse.Namespace:
             "recovery-ten",
             "system-loss-attested",
             "ccc-disable-reject-attested",
+            "desktop-write-reject",
         ),
         default="notification",
     )

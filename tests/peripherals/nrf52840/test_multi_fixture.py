@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import unittest
@@ -252,6 +253,114 @@ class MultiFixtureControllerTests(unittest.TestCase):
             multi_fixture.MultiFixtureError, "unknown multi-DK device"
         ):
             controller.restart_device("dk_c")
+
+
+class MultiFixturePairStateTests(unittest.TestCase):
+    """The detached pair's state file: parse, report, refuse, never signal a stranger."""
+
+    def test_fixture_request_names_are_explicit_and_unique(self) -> None:
+        parsed = multi_fixture.parse_fixture_requests(
+            ["dk_a=/tmp/a.json", "dk_b=/tmp/b.json"]
+        )
+        self.assertEqual(
+            parsed, {"dk_a": Path("/tmp/a.json"), "dk_b": Path("/tmp/b.json")}
+        )
+        for bad in (["dk_c=/tmp/c.json"], ["/tmp/a.json"], ["dk_a="], ["dk_a = x"]):
+            with (
+                self.subTest(value=bad),
+                self.assertRaises(multi_fixture.MultiFixtureError),
+            ):
+                multi_fixture.parse_fixture_requests(bad)
+        with self.assertRaisesRegex(multi_fixture.MultiFixtureError, "duplicate"):
+            multi_fixture.parse_fixture_requests(
+                ["dk_a=/tmp/a.json", "dk_a=/tmp/b.json"]
+            )
+
+    def test_state_round_trip_and_malformed_documents_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            device = multi_fixture.DeviceConfig("dk_a", "a", "/dev/a", Path("a.json"))
+            owned = multi_fixture._OwnedProcess(
+                device,
+                root / "dk_a.log",
+                cast(subprocess.Popen[str], Mock()),
+                os.getpid(),
+                os.getpgid(0),
+            )
+            multi_fixture._write_state(root, (owned,))
+            entries = multi_fixture._read_state(root)
+            self.assertEqual(entries[0]["name"], "dk_a")
+            self.assertEqual(entries[0]["pid"], os.getpid())
+            state = multi_fixture._state_path(root)
+            state.write_text('{"schema_version": 99, "devices": []}', encoding="utf-8")
+            with self.assertRaisesRegex(multi_fixture.MultiFixtureError, "malformed"):
+                multi_fixture._read_state(root)
+
+    def test_status_reports_a_dead_peer_without_signalling_anything(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            device = multi_fixture.DeviceConfig("dk_a", "a", "/dev/a", Path("a.json"))
+            owned = multi_fixture._OwnedProcess(
+                device,
+                root / "dk_a.log",
+                cast(subprocess.Popen[str], Mock()),
+                2**22 + 12345,
+                2**22 + 12345,
+            )
+            multi_fixture._write_state(root, (owned,))
+            self.assertEqual(multi_fixture.status_detached(work_root=root), 1)
+
+    def test_stop_forgets_a_dead_pair_and_refuses_a_changed_process_group(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            device = multi_fixture.DeviceConfig("dk_a", "a", "/dev/a", Path("a.json"))
+            gone = multi_fixture._OwnedProcess(
+                device,
+                root / "dk_a.log",
+                cast(subprocess.Popen[str], Mock()),
+                2**22 + 12345,
+                2**22 + 12345,
+            )
+            multi_fixture._write_state(root, (gone,))
+            multi_fixture.stop_detached(work_root=root)
+            self.assertFalse(multi_fixture._state_path(root).exists())
+            self.assertIn(
+                "absent",
+                self._capture(lambda: multi_fixture.stop_detached(work_root=root)),
+            )
+            # Our own pid is alive but in a different group than the record claims.
+            stranger = multi_fixture._OwnedProcess(
+                device,
+                root / "dk_a.log",
+                cast(subprocess.Popen[str], Mock()),
+                os.getpid(),
+                os.getpgid(0) + 1,
+            )
+            multi_fixture._write_state(root, (stranger,))
+            with self.assertRaisesRegex(
+                multi_fixture.MultiFixtureError, "process group"
+            ):
+                multi_fixture.stop_detached(work_root=root)
+            self.assertTrue(multi_fixture._state_path(root).exists())
+
+    def test_start_refuses_when_a_pair_is_already_recorded(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            multi_fixture._state_path(root).write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(
+                multi_fixture.MultiFixtureError, "already recorded"
+            ):
+                multi_fixture.start_detached(work_root=root)
+
+    @staticmethod
+    def _capture(call: object) -> str:
+        import contextlib
+        import io
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            cast(object, call)()
+        return buffer.getvalue()
 
 
 if __name__ == "__main__":

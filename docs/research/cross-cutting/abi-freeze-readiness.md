@@ -15,6 +15,7 @@ ABI 未冻结。本文只回答三件事：冻结在机械上依赖什么、今�
 | Android native contract | `formal-host-android-native-test <device>` | 2026-11-26 通过 |
 | Android native lane（7 次运行） | `formal-host-android-native-*` | **2026-11-26 全过**：`notification`（single/sequence/overflow）、`adapter-transition`（radio OFF→ON，`radio=restored`）、`permission-transition`（`death_reason=8`、`hold=held`）、`multi-link`（2 peers，1 轮与 2 轮）；同一 App/测试 APK（`a1fcb8ef…` / `0578d9b2…`），见 [`2026-11-26-android-native-lanes.md`](../../testing/reports/2026-11-26-android-native-lanes.md) |
 | 包文档与示例契约 | `tools/tests/react_native/test_api_docs.py`、`pixi run just react-native quickstart-typecheck` | 2026-11-26：6 条契约通过；示例类型层通过 |
+| Freeze inventory 与源一致 | `pixi run just binding freeze-inventory-check` | 2026-11-27：`freeze_inventory=fresh`。D7 的 async/await JS 面不再是人手写死的字面量，而是由 `pending.ts` 的导出 + `index.ts` 的非 Nitro 再导出派生（`tools/tests/test_freeze_inventory.py` 同时断言二者一致） |
 
 全部证据、候选哈希与未做项见
 [`2026-11-24-freeze-closure.md`](../../testing/reports/2026-11-24-freeze-closure.md)，最新一轮序列见
@@ -64,7 +65,10 @@ D8 明确“开发阶段不承诺版本兼容性”。第 4/5/6 项的语义未�
 2. 在**同一份候选**上跑一个完整闭环：两端 managed 场景各 20 条 + 4 条 Android native lane +
    两端 artifact consumer 编译 + 九份 `snapshot-check` —— **2026-11-26 已重建一次**，见
    [`2026-11-26-closed-loop.md`](../../testing/reports/2026-11-26-closed-loop.md)。冻结前需在同一份
-   产物上重做一次，并保留该报告的形状。
+   产物上重做一次，并保留该报告的形状。有序清单与每条命令见
+   [`abi-freeze-closed-loop-runbook.md`](abi-freeze-closed-loop-runbook.md)；机读形式是
+   `pixi run just freeze::closed-loop`，离线部分一条命令跑完
+   `pixi run just freeze::closed-loop-offline`（设备/产物步骤只打印、不自动执行；跳过不等于通过）。
 3. 「更新快照需要什么评审」已写进 `AGENTS.md`（`Architecture guardrails` → 「API snapshots are the
    freeze's mechanical stand-in」）：允许的只有「被评审过的公共面变更 + 全消费者编译 + 报告」，
    不允许为了绿灯跑 `snapshot-update`。

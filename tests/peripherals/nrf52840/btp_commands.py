@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .btp_protocol import BtpFrame
@@ -39,6 +40,55 @@ GATT_START_SERVER = 0x07
 GATT_GET_ATTRIBUTES = 0x1C
 GATT_GET_ATTRIBUTE_VALUE = 0x1D
 GATT_GET_HANDLE_FROM_UUID = 0x22
+
+# BleHub vendor command: per-session advertising policy (service 0xff, opcode 0x20).
+VENDOR_SET_ADVERTISING_POLICY = 0x20
+ADVERTISING_POLICY_VERSION = 1
+ADVERTISING_POLICY_CODES = {"one-shot": 0, "persistent": 1}
+ADVERTISING_POLICY_NAMES = {code: name for name, code in ADVERTISING_POLICY_CODES.items()}
+ADVERTISING_POLICY_RESPONSE_SIZE = 9
+
+
+@dataclass(frozen=True)
+class AdvertisingState:
+    """What the image reports after applying an advertising policy.
+
+    ``armed`` is the host's declared intent (a connection does not clear it) and
+    ``advertising`` is the controller's actual state; ``restarts`` counts the
+    disconnect resumes the image performed under a persistent policy.
+    """
+
+    version: int
+    policy: str
+    armed: bool
+    advertising: bool
+    restarts: int
+    restart_failures: int
+    last_resume_error: int
+
+
+def decode_advertising_state(payload: bytes) -> AdvertisingState:
+    """Decode the eight-byte policy response, rejecting a wrong protocol version."""
+    if len(payload) != ADVERTISING_POLICY_RESPONSE_SIZE:
+        raise BtpCommandError(
+            "advertising policy response has the wrong length: "
+            f"{len(payload)} != {ADVERTISING_POLICY_RESPONSE_SIZE}"
+        )
+    version, code, armed, advertising = payload[0], payload[1], payload[2], payload[3]
+    if version != ADVERTISING_POLICY_VERSION:
+        raise BtpCommandError(f"unsupported advertising policy version {version}")
+    policy = ADVERTISING_POLICY_NAMES.get(code)
+    if policy is None:
+        raise BtpCommandError(f"firmware reported unknown advertising policy 0x{code:02x}")
+    return AdvertisingState(
+        version=version,
+        policy=policy,
+        armed=bool(armed),
+        advertising=bool(advertising),
+        restarts=int.from_bytes(payload[4:6], "little"),
+        restart_failures=int.from_bytes(payload[6:8], "little"),
+        last_resume_error=int.from_bytes(payload[8:9], "little", signed=True),
+    )
 
 
 class BtpCommandError(RuntimeError):
@@ -147,3 +197,40 @@ class VendorCommands:
                 f"status=0x{response.payload.hex()}"
             )
         return decode_attestation(response.payload)
+
+    def set_advertising_policy(self, policy: str) -> AdvertisingState:
+        """Declare the session's advertising policy and read back what was applied.
+
+        Idempotent by design: the same call is also the state read-back, so a test can
+        re-issue it after a connection cycle to see the resume counters. An image that
+        does not implement the command fails by name instead of silently staying
+        one-shot.
+        """
+        code = ADVERTISING_POLICY_CODES.get(policy)
+        if code is None:
+            raise ValueError(
+                "advertising policy must be one of "
+                + ", ".join(ADVERTISING_POLICY_CODES)
+            )
+        response = self._session.request(
+            service=VENDOR,
+            opcode=VENDOR_SET_ADVERTISING_POLICY,
+            index=INDEX_NONE,
+            payload=bytes((code,)),
+        )
+        if response.opcode == 0:
+            status = response.payload[0] if response.payload else 0xFF
+            if status == STATUS_UNKNOWN_CMD:
+                raise BtpCommandError(
+                    "fixture firmware does not implement the advertising policy "
+                    "vendor command (service=0xff opcode=0x20)"
+                )
+            raise BtpCommandError(
+                "advertising policy is unavailable: " f"status=0x{response.payload.hex()}"
+            )
+        state = decode_advertising_state(response.payload)
+        if state.policy != policy:
+            raise BtpCommandError(
+                f"firmware applied advertising policy {state.policy}, not {policy}"
+            )
+        return state

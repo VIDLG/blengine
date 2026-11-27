@@ -12,11 +12,12 @@
     "att-precommit-defer-v2",
     "att-fault-arm-timeout-10000",
     "att-fault-hold-timeout-20000",
+    "advertising-persistent-v1",
     "notification-tx-observation-v1"
   ],
   "fixture_role": "multifunction-rf",
   "image_id": "nrf-multifunction-rf-v2-b",
-  "image_sha256": "f101a5c4b13b2c869848edd6f0bd563543ade85728cd9f3fa6ffce71430e96f5",
+  "image_sha256": "f3a3ea4c27f5fd24b72f4efd91e31ec483e02d01b1158855e4bbf0e83469c205",
   "image_version": "2",
   "local_name": "BleHubMultiRfV2DKB",
   "profile_id": "blehub-nrf52840-multifunction-v2-b",

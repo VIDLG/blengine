@@ -26,6 +26,7 @@ def sample_plan(
         session_id="12345678-1234-4234-8234-123456789abc",
         port=port,
         resource_identity=resource_identity,
+        advertising_policy="one-shot",
     )
 
 

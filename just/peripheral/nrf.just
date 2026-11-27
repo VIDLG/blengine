@@ -25,6 +25,13 @@ nrf52840-doctor:
 nrf52840-multi-readiness:
     python -m tests.peripherals.nrf52840.multi_fixture readiness
 
+# Freeze one desktop radio session for a DK slot (a or b) and print its request path.
+# This is the immutable input `peripheral::nrf52840-direct-start` consumes; it never opens
+# a device. The default policy is `persistent`, so a Central that disconnects is followed
+# by the peer advertising again (see the advertising lifecycle in the tester image).
+nrf52840-desktop-session slot="a" root=".work/desktop-radio":
+    {{ nrf_control }} desktop-session --slot {{ slot }} --root {{ root }}
+
 # Start the direct provider-owned BTP fixture and wait for advertising readiness.
 nrf52840-direct-start fixture_request="":
     if test -n {{ quote(fixture_request) }}; then {{ nrf_control }} direct-start --fixture-request {{ quote(fixture_request) }}; else {{ nrf_control }} direct-start; fi

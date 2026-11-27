@@ -32,13 +32,53 @@ pub struct PlatformErrorDetails {
     pub att_code: Option<i32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, uniffi::Record)]
-#[error("{category:?}: {message}")]
+impl PlatformErrorDetails {
+    /// Stable one-line identity for log lines: `platform domain/code`, the numeric status
+    /// when there is no string code, and the ATT code when the failure came from an ATT
+    /// response. Returns `None` when the platform reported nothing assertable, so the
+    /// suffix never replaces the message with an empty marker.
+    fn identity(&self) -> Option<String> {
+        let named = match (self.name.as_deref(), self.code.as_deref()) {
+            (Some(name), Some(code)) => Some(format!("{name}/{code}")),
+            (Some(name), None) => Some(name.to_owned()),
+            (None, Some(code)) => Some(format!("code {code}")),
+            (None, None) => None,
+        };
+        let status = match (named.as_ref(), self.status) {
+            (None, Some(status)) => Some(format!("status {status}")),
+            _ => None,
+        };
+        let att = self.att_code.map(|code| format!("att {code}"));
+        let parts: Vec<String> = [named, status, att].into_iter().flatten().collect();
+        if parts.is_empty() {
+            return None;
+        }
+        Some(format!("{:?} {}", self.platform, parts.join(", ")))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct BleEventError {
     pub category: BleErrorCategory,
     pub message: String,
     pub platform_details: Option<Box<PlatformErrorDetails>>,
 }
+
+impl std::fmt::Display for BleEventError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:?}: {}", self.category, self.message)?;
+        if let Some(identity) = self
+            .platform_details
+            .as_deref()
+            .and_then(PlatformErrorDetails::identity)
+        {
+            write!(formatter, " [{identity}]")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for BleEventError {}
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum BleHubError {
@@ -62,6 +102,71 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for BleHubError {
         Self::FfiContract {
             detail: error.reason,
         }
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    fn error(details: Option<PlatformErrorDetails>) -> BleEventError {
+        BleEventError {
+            category: BleErrorCategory::Protocol,
+            message: "CoreBluetooth characteristic write with response failed".to_owned(),
+            platform_details: details.map(Box::new),
+        }
+    }
+
+    #[test]
+    fn platform_identity_keeps_the_att_code() {
+        let formatted = error(Some(PlatformErrorDetails {
+            platform: Platform::Apple,
+            code: Some("13".to_owned()),
+            name: Some("CBATTErrorDomain".to_owned()),
+            message: Some("The value's length is invalid.".to_owned()),
+            status: Some(13),
+            att_code: Some(13),
+        }))
+        .to_string();
+
+        assert_eq!(
+            formatted,
+            "Protocol: CoreBluetooth characteristic write with response failed \
+             [Apple CBATTErrorDomain/13, att 13]"
+        );
+    }
+
+    #[test]
+    fn platform_identity_falls_back_to_the_numeric_status() {
+        let formatted = error(Some(PlatformErrorDetails {
+            platform: Platform::Android,
+            code: None,
+            name: None,
+            message: None,
+            status: Some(-2147483648),
+            att_code: None,
+        }))
+        .to_string();
+
+        assert!(formatted.ends_with(" [Android status -2147483648]"));
+    }
+
+    #[test]
+    fn bare_or_absent_details_add_nothing() {
+        let bare = error(Some(PlatformErrorDetails {
+            platform: Platform::Apple,
+            code: None,
+            name: None,
+            message: None,
+            status: None,
+            att_code: None,
+        }));
+
+        assert_eq!(
+            bare.to_string(),
+            "Protocol: CoreBluetooth characteristic write with response failed"
+        );
+        assert_eq!(error(None).to_string(), bare.to_string());
     }
 }
 

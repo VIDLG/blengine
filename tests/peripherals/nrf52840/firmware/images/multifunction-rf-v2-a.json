@@ -16,7 +16,8 @@
     "att-ccc-fault-v2",
     "att-precommit-defer-v2",
     "att-fault-arm-timeout-10000",
-    "att-fault-hold-timeout-20000"
+    "att-fault-hold-timeout-20000",
+    "advertising-persistent-v1"
   ],
   "settings": {
     "CONFIG_BT_TESTING_ATT_FAULT": "y",

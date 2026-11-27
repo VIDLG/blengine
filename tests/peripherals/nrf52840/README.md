@@ -24,8 +24,10 @@ All maintained firmware JSON inputs are under this directory, not the historical
 A/B have distinct image/profile identities, service UUIDs and local names, with the
 same five characteristic roles. Select a matching declaration/profile/contract trio;
 do not infer identity from a board label, port, remembered installation or UUID alone.
-The declarations carry the exact eleven capabilities and fixed-bearer, single-connection
+The declarations carry the exact twelve capabilities and fixed-bearer, single-connection
 settings. A characteristic's CCC target is its discovered descriptor, not the first `2902`.
+Advertising is a **declared per-session policy** (`one-shot` by default; `persistent`
+resumes after a link ends), see [advertising-policy.md](advertising-policy.md).
 
 **A and B have completed real two-pass builds and contract export/check; building is
 not installed-image proof.** The independently authorized DK-B recovery, installed-image
@@ -148,6 +150,9 @@ for workbench behavior.
 Direct fixture lifecycle is exposed through `peripheral nrf52840-direct-start` with a v2
 fixture request, plus `nrf52840-status` / `nrf52840-stop`. The old `nrf52840-start` bridge
 fails closed; do not revive it or archived read-hold commands as compatibility shortcuts.
+A **detached pair** mode lives in `multi_fixture.py` (`start` / `status` / `stop` with one
+frozen session per device) for lanes that need both DKs advertising at once; it records
+`pid`/`pgid`/`log` per device and signals only groups whose identity still matches.
 Successful result pages stay visible unless closing is explicitly requested. App Passed
 is not host-gate Passed, and RN gates do not replace native HIL or clean artifact consumers.
 
@@ -158,8 +163,8 @@ reusable physical operations. `provider.py` exposes the v2 attested entries
 (`direct-start` / `direct-serve` / `ready` / `status` / `doctor` / `stop-owned`) and
 accepts only coordination modes that a maintained lane actually passes:
 `notification`, `indication`, `passive-disconnect`, `host-close`, `recovery`,
-`recovery-ios`, `recovery-ten`, `system-loss-attested` and
-`ccc-disable-reject-attested`. The retired RF-lab modes
+`recovery-ios`, `recovery-ten`, `system-loss-attested`, `ccc-disable-reject-attested`
+and `desktop-write-reject`. The retired RF-lab modes
 (`permission-transition`, `adapter-transition-attested`, `*-pending-reload`,
 `recovery-ten-attested`, `write-reject-attested`, `ccc-enable-reject-attested`,
 `rf-lab-suite`, `rf-lab-full-attested`) and their BTP simulators were deleted on
@@ -172,6 +177,9 @@ Tests follow the boundary they protect:
   boundaries, exact descriptor topology, disabled peer-specific readbacks and
   notification submission versus App receipt. Host-side runtime replay belongs to
   `tools/react_native/ccc_disable_reject_ledger`, not a second firmware codec.
+- `test_desktop_fault.py`: the desktop write-refusal executor (`desktop_fault.py`) —
+  control validation, one ARM/HELD/REJECT against the emulator, and receipt checks that
+  refuse a receipt hiding a commit.
 - `test_system_loss*`: the shared fault codec behind the Apple system-loss lanes.
 - `test_btp_*`, `test_gatt_commands.py`, `test_gap_commands.py`,
   `test_fixture_session.py`, `test_resource_lease.py`, `test_provider.py`: protocol,

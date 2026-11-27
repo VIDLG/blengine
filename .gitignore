@@ -34,6 +34,10 @@ venv/
 **/.nyc_output/
 **/coverage/
 *.tsbuildinfo
+# Playwright browser-suite artifacts (screenshots, traces, HTML reports)
+**/test-results/
+**/playwright-report/
+**/blob-report/
 /examples/tauri-blehub-internal/ui/test-results/
 /examples/tauri-blehub-internal/ui/playwright-report/
 /examples/tauri-blehub-internal/ui/blob-report/

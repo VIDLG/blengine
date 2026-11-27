@@ -13,11 +13,15 @@ from the reviewed snapshots it summarizes.
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT_ROOT = PROJECT_ROOT / "api-snapshots"
 SPEC_ROOT = PROJECT_ROOT / "integrations" / "react-native-bleng" / "specs"
+JS_SRC_ROOT = PROJECT_ROOT / "integrations" / "react-native-bleng" / "src"
+PENDING_SOURCE = JS_SRC_ROOT / "pending.ts"
+INDEX_SOURCE = JS_SRC_ROOT / "index.ts"
 FAILURE_SOURCE = (
     PROJECT_ROOT / "crates" / "bleng-supervisor" / "src" / "ffi" / "failure.rs"
 )
@@ -39,6 +43,13 @@ _DECLARATIONS = (
 _JS_INTERFACE = re.compile(r"^export interface (\w+)")
 _JS_ALIAS = re.compile(r"^export type (\w+)")
 _JS_METHOD = re.compile(r"^  (\w+)\(([^)]*)\): (.+)$")
+# A direct TypeScript declaration (not a re-export) is `export [async] function/class/...` or a
+# type alias/interface. Overloaded functions repeat the same name; callers dedupe.
+_JS_EXPORT_DECL = re.compile(r"^export (?:interface|type|function|class) (\w+)")
+# A convenience re-export in `src/index.ts`: `export { A, B } from './mod'` (values or types).
+# The `'\./(\w+)'` source specifier deliberately excludes `'../specs/*.nitro'` re-exports, so the
+# Nitro surface is never mistaken for the hand-written convenience layer.
+_INDEX_CONVENIENCE = re.compile(r"^export (?:type )?\{([^}]*)\} from '\./(\w+)'")
 _CODE = re.compile(r'"([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*)"')
 _FUNCTION = re.compile(r"^(?:pub(?:\(super\))? )?fn (\w+)")
 
@@ -100,6 +111,33 @@ def nitro_surface() -> list[
             interfaces.append((current, methods))
         specs.append((path.name.removesuffix(".nitro.ts"), interfaces, aliases))
     return specs
+
+
+def pending_exports() -> list[str]:
+    """The D7 async/await layer: names `pending.ts` actually exports, overloads deduped.
+
+    Derived from source on purpose. A hand-typed list would stop matching a rename or removal
+    in `pending.ts` without any gate noticing, which is exactly the drift a freeze forbids.
+    """
+    names: list[str] = []
+    for line in PENDING_SOURCE.read_text(encoding="utf-8").splitlines():
+        found = _JS_EXPORT_DECL.match(line)
+        if found is not None and found.group(1) not in names:
+            names.append(found.group(1))
+    return names
+
+
+def index_convenience_exports() -> dict[str, list[str]]:
+    """Non-Nitro re-exports in `src/index.ts`, grouped by source module, in file order."""
+    modules: dict[str, list[str]] = {}
+    for line in INDEX_SOURCE.read_text(encoding="utf-8").splitlines():
+        found = _INDEX_CONVENIENCE.match(line)
+        if found is None:
+            continue
+        module = found.group(2)
+        names = [name.strip() for name in found.group(1).split(",") if name.strip()]
+        modules.setdefault(module, []).extend(names)
+    return modules
 
 
 def _bodies_by_function() -> dict[str, list[str]]:
@@ -208,11 +246,18 @@ def render() -> str:
     lines += [
         "入口标识（D9）：包名 `@blengine/react-native-bleng`、`createBlengCentral()`、",
         "`getBlengCentral()`、`BlengProvider`、`BlengCentral`、`BleHubBlengEngineLifecycle`。",
-        "D7 的派生面（同一 JS 面，冻结时一并算）：`pendingOperation`、`run`、`requireAccepted`、",
-        (
-            "`requireOutcome`、`AbortSignalLike`、`BlengOperationError`、`Operation`、`OperationSubmission`、"
-            "`PendingOperation`、`isBlengFailure`、`shareLane`、`useBlengCentral`、`closeBlengCentral`。"
-        ),
+        "JS 便利面（`src/index.ts` 的非 Nitro 再导出，冻结时一并算）：",
+    ]
+    convenience = index_convenience_exports()
+    # The D7 line is the implementation's own export set, not the re-export list: if `index.ts`
+    # ever drops a name, `test_freeze_inventory` fails instead of the document quietly shrinking.
+    convenience["pending"] = pending_exports()
+    for module, names in convenience.items():
+        label = "（D7 的 async/await 派生层）" if module == "pending" else ""
+        lines.append(
+            f"- `./{module}`{label}：" + "、".join(f"`{name}`" for name in names)
+        )
+    lines += [
         "",
         "## 3. 失败 `code` 空间（D4：只允许追加）",
         "",
@@ -259,8 +304,21 @@ def render() -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
-    OUTPUT.write_text(render(), encoding="utf-8")
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    rendered = render()
+    if "--check" in args:
+        current = OUTPUT.read_text(encoding="utf-8") if OUTPUT.is_file() else ""
+        if current != rendered:
+            print(
+                "freeze_inventory=stale: regenerate with "
+                "`pixi run just binding freeze-inventory`",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"freeze_inventory=fresh path={OUTPUT.relative_to(PROJECT_ROOT)}")
+        return 0
+    OUTPUT.write_text(rendered, encoding="utf-8")
     print(f"freeze_inventory=written path={OUTPUT.relative_to(PROJECT_ROOT)}")
     return 0
 
