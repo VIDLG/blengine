@@ -125,7 +125,13 @@ pending gate into a pass.
   → only then an explicitly authorized classification read. Never whitelist a helper or toggle
   HANS globally (report `docs/testing/reports/2026-11-26-hans-rescope.md`).
 - ABI is unfrozen and review readiness is not release/Phase exit. Stress remains deferred until a
-  functionally converged, human-reviewed, release-shaped candidate exists.
+  functionally converged, human-reviewed, release-shaped candidate exists. The 2026-11-28 closed
+  loop ran 17 of 18 steps on one candidate (Android 20/20, four native lanes, the contract test and
+  all six artifact consumers); the iOS sequence never admitted a scene because the phone refused to
+  enable XCTest automation mode with every readable host switch unattended and the display lit, and
+  that state is cleared only by a human reboot + unlock. So the loop is not green and the freeze is
+  not earned — report
+  `docs/testing/reports/2026-11-28-freeze-loop-second-pass.md`.
 
 ## Architecture guardrails
 

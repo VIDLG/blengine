@@ -101,18 +101,19 @@ D8 明确“开发阶段不承诺版本兼容性”。第 4/5/6 项的语义未�
   还跑了设备生命周期测试。本轮它们在编译时真暴露了两处漂移（10 个新 `BleBackend` 成员没人实现；
   消费者把资源清单数量写死成 11），见
   [`2026-11-26-artifact-consumers.md`](../../testing/reports/2026-11-26-artifact-consumers.md)。
-- **2026-11-28 复跑时 Apple BLeng consumer 红了（未修复）**：`consumer-ios` 与 `consumer-macos`
-  通过，但 `consumer-bleng-macos` / `consumer-bleng-ios-unsigned` 编译失败——
-  `tests/consumers/apple/bleng/macos/…/TypedOperations.swift` 仍调用已移除的 scan proxy
-  （`beginScan`/`waitUntilStarted`/`nextEvent`/`cancelStart`/`ScanSessionError`），而 reviewed
-  快照（`supervisor-swift.txt`，`binding bleng-snapshot-check` 也通过）规定的是
-  `beginScanView` + `startResult`/`cancelStartResult`/`nextObservation` 和字符串码的
-  `ForeignOperationFailure`。**是 consumer 落后于已冻结的 ABI，不是 ABI 回归**；两个快照门仍绿。
-  该 consumer 是行为测试（队列、重复等待、取消身份、owner 退役投递、精确事件序列），旧的可区分
-  错误类型到新字符串码没有一一对应（如 `Delivery(.OwnerRetired)`），因此移植需要重审个别断言，
-  属于“证据变更”而非机械改名。当前状态与后续步骤见
-  [`2026-11-28-freeze-loop-first-pass.md`](../../testing/reports/2026-11-28-freeze-loop-first-pass.md)。
-  **闭环因此不绿**：第 10/11 步红，其余设备步骤未跑。
+- **2026-11-28 闭环：消费者已移植，17/18 步同候选通过；iOS 卡在设备侧（需人工重启手机）**。
+  `consumer-bleng-macos` / `consumer-bleng-ios-unsigned` 原先调用已移除的 scan proxy，现在已改到
+  reviewed 面（`beginScanView` + `startResult`/`cancelStartResult`/`nextObservation`/`beginStopView`），
+  两处失去载体的断言（取消错误里的 command 身份、stop 的 commandId）改为从后端自己的 dispatch
+  与 domain reader 收据取身份，逐条记录在报告里；另外新增一条 detach-only lane 证明
+  `delivery.detached`，并证明 `detach()` 不会覆盖更早的终态。同一次
+  `freeze::closed-loop-execute` 里 1–17 步通过（含 Android 20/20，每个 bundle 离线
+  `integrity=passed`、`cleanup_errors=[]`、`host_gate_status=pending`），第 18 步 iOS 序列在场景准入处
+  失败：`The test runner failed to initialize for UI testing … Timed out while enabling automation mode.`
+  host 三个开关均为 unattended、屏幕亮度 237、设备已启动、App 为本轮重建（树
+  `70d70dcc…`），因此这不是代码或产物问题；同一错误上次是靠**重启手机**清除的，而重启后需要人
+  解锁。**闭环因此不绿**（skip ≠ pass，iOS 未跑完）。详见
+  [`2026-11-28-freeze-loop-second-pass.md`](../../testing/reports/2026-11-28-freeze-loop-second-pass.md)。
 - 没有做压力/长稳。
 - 没有第二台非一加/非三星设备。
 - adapter 状态流已按 2026-11-24 的决定实现到 JS 面（lane + 快照），Android 后端缺少被动
