@@ -67,12 +67,20 @@ operation's double-wait and completed-cancel identity, owner-retirement delivery
 drained `ForeignScanEventEnvelope` / event sequence. The new failure surface is
 `ForeignOperationFailure { domain, code, message }` with a string vocabulary
 (`invalid_timeout`, `operation_result_consumed`, `operation_already_completed`, `timeout`,
-`cancelled`, …) — the old typed `ScanSessionError.Operation/Observation/Delivery` cases have
-**no one-to-one replacement**; for example the final `ScanSessionError.Delivery(.OwnerRetired)`
-assertion needs a decision about which code represents a retired owner.
+`cancelled`, `delivery.owner_retired`, …). Most of the port is therefore mechanical
+(`session_failure` maps each old variant to one domain + code), but two assertions have no
+equivalent in the current ABI:
 
-Porting it therefore means re-deciding a few assertions, which is a reviewed change to evidence,
-not a mechanical fix. It is the next task, scoped to that one file.
+- The old test asserts a typed `OperationAlreadyCompleted(commandId:)`, i.e. that the failure
+  *carries the command identity*; `ForeignOperationFailure` has only code and message.
+- The stop half asserts `stop.commandId()` to build the expected platform event
+  (`ScanEvent.stopped(reason: .requested(commandId:))`). The reviewed
+  `SupervisorScanStopProtocol` exposes **only** `waitResult` and `cancelResult` — no command
+  id — so the expected stop event has to be derived from the platform side instead.
+
+Both are decisions about what the consumer should now prove (weaker code-string assertions, or
+reading the identity from the backend's recorded stop command). That is why this is a reviewed
+change to evidence, not a rename, and why it was not forced through here.
 
 ## Repo-side state
 
