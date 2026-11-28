@@ -8,6 +8,7 @@ private final class TypedOperationBackend: BleBackend, @unchecked Sendable {
     enum Scenario {
         case fullFlow
         case scanProxy
+        case scanDetach
         case acceptCancellation
         case rejectCancellation
     }
@@ -19,6 +20,7 @@ private final class TypedOperationBackend: BleBackend, @unchecked Sendable {
     private var commandIds: Set<CommandId> = []
     private var scan: ScanSessionId?
     private var scanStartCommand: StartScanCommand?
+    private var scanStopCommand: StopScanCommand?
     private var connection: ConnectionId?
     private var session: GattSessionId?
     private var subscription: SubscriptionId?
@@ -51,6 +53,9 @@ private final class TypedOperationBackend: BleBackend, @unchecked Sendable {
             ]
         case .scanProxy:
             return ["initialize", "startScan", "stopScan"]
+        case .scanDetach:
+            // Detach ends observation only; it never submits a native stop.
+            return ["initialize", "startScan"]
         case .acceptCancellation, .rejectCancellation:
             return ["initialize", "connect"]
         }
@@ -129,6 +134,15 @@ private final class TypedOperationBackend: BleBackend, @unchecked Sendable {
         return command
     }
 
+    /// The stop command identity recorded at dispatch. The frozen scan-stop view exposes no
+    /// `commandId`, so this fixture's own dispatch is the remaining surface that carries it.
+    func completedScanStopCommand() throws -> StopScanCommand {
+        guard let command = lock.withLock({ scanStopCommand }) else {
+            throw ConsumerFailure.invalid("scan stop was not dispatched")
+        }
+        return command
+    }
+
     func scanAdvertisements(for scan: ScanSessionId) -> [AdvertisementObservation] {
         let service = BluetoothUuid(value: "0000180d-0000-1000-8000-00805f9b34fb")
         return [
@@ -158,6 +172,7 @@ private final class TypedOperationBackend: BleBackend, @unchecked Sendable {
     func stopScan(command: StopScanCommand) throws {
         try check(lock.withLock { scan == command.scanSessionId }, "stop targeted a different scan")
         try record("stopScan", command.commandId)
+        lock.withLock { scanStopCommand = command }
         try push(.scanStopped(
             scanId: command.scanSessionId,
             result: .ok(reason: .requested(commandId: command.commandId))
@@ -328,6 +343,8 @@ private final class TypedOperationBackend: BleBackend, @unchecked Sendable {
             throw CommandDispatchError.InvalidState(detail: "unexpected full-flow cancellation")
         case .scanProxy:
             throw CommandDispatchError.InvalidState(detail: "unexpected scan-proxy cancellation")
+        case .scanDetach:
+            throw CommandDispatchError.InvalidState(detail: "unexpected scan-detach cancellation")
         }
     }
 
@@ -851,6 +868,55 @@ private func requireEmptyScanDelivery(_ scan: SupervisedScan) throws {
     ), "scan proxy retained queued data or a pending pull: \(snapshot)")
 }
 
+/// One refusal at the view boundary: the frozen DTO carries a domain plus a stable code, not the
+/// removed typed Swift error enum.
+private func requireFailure(
+    _ failure: ForeignOperationFailure?, domain: ForeignOperationFailureDomain, code: String,
+    _ message: String
+) throws {
+    guard let failure else {
+        throw ConsumerFailure.invalid("\(message): the view reported no failure")
+    }
+    try require(failure.domain == domain && failure.code == code,
+                "\(message): got \(failure.domain)/\(failure.code) (\(failure.message))")
+}
+
+/// A refusal must not also carry delivery, and a delivery must not also carry a refusal.
+private func requireNoObservation(
+    _ observation: ForeignScanObservation, _ message: String
+) throws {
+    try require(observation.advertisement == nil && observation.ended == nil,
+                "\(message): the failure came with a delivery instead of standing alone")
+}
+
+/// Compares every frozen advertisement field, including the owner-scoped capability derived from
+/// the same peripheral. The record is not Equatable, so a whole-value compare would not compile.
+private func requireAdvertisement(
+    _ observation: ForeignScanAdvertisement?, matches expected: AdvertisementObservation,
+    _ message: String
+) throws {
+    guard let observation else {
+        throw ConsumerFailure.invalid("\(message): no advertisement was delivered")
+    }
+    try require(observation.peripheral.key() == String(expected.peripheralId.value),
+                "\(message): peripheral identity changed: \(observation.peripheral.key())")
+    try require(observation.peripheral.localName() == expected.localName,
+                "\(message): capability local name changed: " +
+                "\(String(describing: observation.peripheral.localName()))")
+    try require(observation.localName == expected.localName,
+                "\(message): local name changed: \(String(describing: observation.localName))")
+    try require(observation.advertisedServices == expected.advertisedServices.map(\.value),
+                "\(message): advertised services changed: \(observation.advertisedServices)")
+    try require(observation.manufacturerData == expected.manufacturerData,
+                "\(message): manufacturer data changed: \(observation.manufacturerData)")
+    try require(observation.serviceData == expected.serviceData,
+                "\(message): service data changed: \(observation.serviceData)")
+    try require(observation.rssi == expected.rssi,
+                "\(message): rssi changed: \(String(describing: observation.rssi))")
+    try require(observation.connectable == expected.connectable,
+                "\(message): connectable changed: \(String(describing: observation.connectable))")
+}
+
 private func runSupervisorScanProxyRegression() async throws {
     let context = ForeignOwnerContext(
         ownerId: "typed-scan-proxy-owner", backendId: "typed-scan-proxy-backend",
@@ -877,16 +943,27 @@ private func runSupervisorScanProxyRegression() async throws {
         try require(liveResources == SupervisorTypedSession.resourceNames.map {
             ForeignResourceCount(name: $0, count: 1)
         }, "scan proxy live backend/ingress/single-reader resources were not measured")
-        let scan: SupervisedScan = try supervisor.beginScan(context: context, options: ScanOptions(serviceUuids: [], namePrefix: "typed-fixture", exactName: nil, companyId: nil, minRssi: nil, manufacturerData: nil, android: nil, allowDuplicates: false))
-        for timeout: UInt64 in [0, UInt64.max] {
-            do {
-                try await scan.waitUntilStarted(timeoutMs: timeout)
-                throw ConsumerFailure.invalid("scan proxy accepted invalid start timeout: \(timeout)")
-            } catch ScanSessionError.Operation(let error) {
-                try require(error == .InvalidTimeout, "invalid start timeout lost its typed operation cause")
-            }
+        let options = ForeignScanOptions(
+            serviceUuids: [], namePrefix: "typed-fixture", exactName: nil, companyId: nil,
+            minRssi: nil, manufacturerData: nil, android: nil, allowDuplicates: false
+        )
+        let begin: ForeignScanBeginResult = supervisor.beginScanView(context: context, options: options)
+        guard let scan = begin.scan else {
+            throw ConsumerFailure.invalid(
+                "scan proxy begin returned no scan: \(String(describing: begin.failure))")
         }
-        let _: Void = try await scan.waitUntilStarted(timeoutMs: 2_000)
+        try require(begin.failure == nil, "scan proxy begin reported a scan together with a failure")
+        // The frozen view rejects an unusable timeout at its input boundary, before an operation
+        // result slot or a delivery pull exists. The following successful start proves the rejected
+        // waits touched neither.
+        for timeout: UInt64 in [0, UInt64.max] {
+            let result = await scan.startResult(timeoutMs: Double(timeout))
+            try requireFailure(result.failure, domain: .input, code: "invalid_timeout",
+                               "scan proxy accepted invalid start timeout: \(timeout)")
+        }
+        let startResult = await scan.startResult(timeoutMs: 2_000)
+        try require(startResult.failure == nil,
+                    "scan proxy start failed: \(String(describing: startResult.failure))")
         let startCommand = try backend.completedScanStartCommand()
         let advertisements = backend.scanAdvertisements(for: startCommand.scanSessionId)
         let started = ScanEvent.started(commandId: startCommand.commandId, scanId: startCommand.scanSessionId)
@@ -900,42 +977,37 @@ private func runSupervisorScanProxyRegression() async throws {
         try require(queued.queuedAdvertisements == 2 && queued.queuedBytes > 0 &&
                     queued.queuedStopBytes == 0 && !queued.pullPending,
                     "scan proxy did not queue both binary/optional callback-before-return advertisements")
-        do {
-            try await scan.waitUntilStarted(timeoutMs: 2_000)
-            throw ConsumerFailure.invalid("scan proxy delivered start result twice")
-        } catch ScanSessionError.Operation(let error) {
-            try require(error == .OperationResultConsumed, "duplicate start wait lost its typed operation cause")
-        }
-        do {
-            try await scan.cancelStart()
-            throw ConsumerFailure.invalid("scan proxy accepted completed-start cancellation")
-        } catch ScanSessionError.Operation(let error) {
-            try require(error == .OperationAlreadyCompleted(commandId: startCommand.commandId),
-                        "scan proxy completed-start cancellation lost its typed command identity")
-        }
+        let duplicateStart = await scan.startResult(timeoutMs: 2_000)
+        try requireFailure(duplicateStart.failure, domain: .operation, code: "bleng.operation_result_consumed",
+                           "scan proxy delivered start result twice")
+        // The view no longer carries a command identity on this refusal; the start identity is
+        // still asserted through the backend dispatch and the domain reader's receipts below.
+        let completedCancel = await scan.cancelStartResult()
+        try requireFailure(completedCancel.failure, domain: .operation,
+                           code: "bleng.operation_already_completed",
+                           "scan proxy accepted completed-start cancellation")
         for timeout: UInt64 in [0, UInt64.max] {
-            do {
-                _ = try await scan.nextEvent(timeoutMs: timeout)
-                throw ConsumerFailure.invalid("scan proxy accepted invalid observation timeout: \(timeout)")
-            } catch ScanSessionError.Observation(let error) {
-                try require(error == .InvalidTimeout, "invalid pull timeout lost its typed observation cause")
-            }
+            let observation = await scan.nextObservation(timeoutMs: Double(timeout))
+            try requireFailure(observation.failure, domain: .input, code: "invalid_timeout",
+                               "scan proxy accepted invalid observation timeout: \(timeout)")
+            try requireNoObservation(observation, "invalid observation timeout")
         }
         try require(scan.observationSnapshot() == queued,
                     "invalid/duplicate waits or completed cancellation damaged scan delivery")
         for advertisement in advertisements {
-            let event: ScanEvent = try await scan.nextEvent(timeoutMs: 2_000)
-            try require(event == .advertisement(advertisement: advertisement),
-                        "scan proxy changed binary/optional advertisement payload or order: \(event)")
+            let observation = await scan.nextObservation(timeoutMs: 2_000)
+            try require(observation.failure == nil && observation.ended == nil,
+                        "scan proxy pull failed or ended early: " +
+                        "\(String(describing: observation.failure))")
+            try requireAdvertisement(observation.advertisement, matches: advertisement,
+                                     "scan proxy changed binary/optional advertisement payload or order")
         }
         try requireEmptyScanDelivery(scan)
-        do {
-            _ = try await scan.nextEvent(timeoutMs: 1)
-            throw ConsumerFailure.invalid("empty scan proxy pull did not time out")
-        } catch ScanSessionError.Observation(let error) {
-            // Exercise the actual Rust-owned observation timer, not an OS/platform guess.
-            try require(error == .Timeout, "empty scan proxy pull did not return observation Timeout")
-        }
+        let emptyPull = await scan.nextObservation(timeoutMs: 1)
+        // Exercise the actual Rust-owned observation timer, not an OS/platform guess.
+        try requireFailure(emptyPull.failure, domain: .observation, code: "bleng.timeout",
+                           "empty scan proxy pull did not return the BLeng observation timeout")
+        try requireNoObservation(emptyPull, "empty scan proxy pull")
         try requireEmptyScanDelivery(scan)
         var lateAdvertisement = advertisements[0]
         lateAdvertisement.localName = "after-observation-timeout"
@@ -947,33 +1019,50 @@ private func runSupervisorScanProxyRegression() async throws {
         try require(resumed.queuedAdvertisements == 1 && resumed.queuedBytes > 0 &&
                     resumed.queuedStopBytes == 0 && !resumed.pullPending,
                     "observation timeout did not release its pull for later advertisement delivery")
-        let resumedEvent: ScanEvent = try await scan.nextEvent(timeoutMs: 2_000)
-        try require(resumedEvent == .advertisement(advertisement: lateAdvertisement),
-                    "scan proxy failed to pull new binary advertisement after observation timeout")
+        let resumedEvent = await scan.nextObservation(timeoutMs: 2_000)
+        try require(resumedEvent.failure == nil && resumedEvent.ended == nil,
+                    "scan proxy pull after observation timeout failed or ended: " +
+                    "\(String(describing: resumedEvent.failure))")
+        try requireAdvertisement(resumedEvent.advertisement, matches: lateAdvertisement,
+                                 "scan proxy failed to pull new binary advertisement after observation timeout")
         try requireEmptyScanDelivery(scan)
 
-        let stop: StopScanOperation = try scan.beginStop()
-        let _: Void = try await stop.wait(timeoutMs: 2_000)
-        do {
-            try await stop.wait(timeoutMs: 2_000)
-            throw ConsumerFailure.invalid("scan proxy original stop result was delivered twice")
-        } catch BlengError.OperationResultConsumed {}
-        do {
-            try await stop.cancel()
-            throw ConsumerFailure.invalid("scan proxy original completed stop cancellation was accepted")
-        } catch BlengError.OperationAlreadyCompleted(let id) {
-            try require(id == stop.commandId(), "scan proxy original stop cancel error lost command ID")
+        let stopBegin = scan.beginStopView()
+        guard let stop = stopBegin.operation else {
+            throw ConsumerFailure.invalid(
+                "scan proxy stop begin returned no operation: \(String(describing: stopBegin.failure))")
         }
+        try require(stopBegin.failure == nil, "scan proxy stop begin reported an operation with a failure")
+        let stopResult = await stop.waitResult(timeoutMs: 2_000)
+        try require(stopResult.failure == nil,
+                    "scan proxy original stop failed: \(String(describing: stopResult.failure))")
+        // The frozen stop view exposes no commandId, so the identity comes from the only surface
+        // that still has it: this fixture's own dispatch, read after the terminal proves it happened.
+        let stopCommand = try backend.completedScanStopCommand()
+        let duplicateStop = await stop.waitResult(timeoutMs: 2_000)
+        try requireFailure(duplicateStop.failure, domain: .operation, code: "bleng.operation_result_consumed",
+                           "scan proxy original stop result was delivered twice")
+        let stopCancel = await stop.cancelResult()
+        try requireFailure(stopCancel.failure, domain: .operation, code: "bleng.operation_already_completed",
+                           "scan proxy original completed stop cancellation was accepted")
         let stopped = ScanEvent.stopped(
-            scanId: startCommand.scanSessionId, result: .ok(reason: .requested(commandId: stop.commandId()))
+            scanId: startCommand.scanSessionId, result: .ok(reason: .requested(commandId: stopCommand.commandId))
         )
         try await platform.waitForScanEvent(stopped)
         let operationIds = [
-            CommandId(value: initialized.initializationCommandId), startCommand.commandId, stop.commandId(),
+            CommandId(value: initialized.initializationCommandId), startCommand.commandId,
+            stopCommand.commandId,
         ]
         try await platform.waitForOperationTerminals(operationIds)
-        let stopEvent: ScanEvent = try await scan.nextEvent(timeoutMs: 2_000)
-        try require(stopEvent == stopped, "scan proxy stop observation changed original stop result/identity")
+        let stopEvent = await scan.nextObservation(timeoutMs: 2_000)
+        // The identity of this stop is asserted above through the domain reader's stopping receipt;
+        // the frozen end record carries the reason and any failure, not a command id.
+        try require(stopEvent.failure == nil && stopEvent.advertisement == nil,
+                    "scan proxy stop observation carried an advertisement or a failure")
+        try require(stopEvent.ended?.reason == .requested && stopEvent.ended?.failure == nil,
+                    "scan proxy stop observation changed the original stop reason: " +
+                    "\(String(describing: stopEvent.ended))")
+        try require(!scan.isScanning(), "scan proxy still claimed a live scan after the stop receipt")
         try requireEmptyScanDelivery(scan)
 
         shutdownAttempted = true
@@ -999,23 +1088,26 @@ private func runSupervisorScanProxyRegression() async throws {
             .scanStarted(commandId: startCommand.commandId, scanId: startCommand.scanSessionId),
             .commandCompleted(commandId: startCommand.commandId, error: nil),
             .advertisementObserved(advertisement: lateAdvertisement),
-            .scanStopped(scanId: startCommand.scanSessionId, result: .ok(reason: .requested(commandId: stop.commandId()))),
-            .commandCompleted(commandId: stop.commandId(), error: nil),
+            .scanStopped(scanId: startCommand.scanSessionId, result: .ok(reason: .requested(commandId: stopCommand.commandId))),
+            .commandCompleted(commandId: stopCommand.commandId, error: nil),
         ], "scan proxy reader did not drain the exact domain/terminal sequence")
-        do {
-            _ = try await scan.nextEvent(timeoutMs: 2_000)
-            throw ConsumerFailure.invalid("retained scan proxy delivered after owner shutdown")
-        } catch ScanSessionError.Delivery(let error) {
-            try require(error == .OwnerRetired, "retired scan proxy lost its typed delivery cause")
-        }
+        let retiredObservation = await scan.nextObservation(timeoutMs: 2_000)
+        try require(retiredObservation.failure == nil && retiredObservation.advertisement == nil,
+                    "retained scan proxy delivered an advertisement or a failure after shutdown")
+        try require(retiredObservation.ended?.reason == .ownerClosed &&
+                    retiredObservation.ended?.failure == nil,
+                    "retired scan proxy did not report OwnerClosed: " +
+                    "\(String(describing: retiredObservation.ended))")
         scan.detach()
         try requireEmptyScanDelivery(scan)
-        do {
-            _ = try await scan.nextEvent(timeoutMs: 2_000)
-            throw ConsumerFailure.invalid("detach reactivated retired scan delivery")
-        } catch ScanSessionError.Delivery(let error) {
-            try require(error == .OwnerRetired, "detach concealed the earlier OwnerRetired failure")
-        }
+        let detachedObservation = await scan.nextObservation(timeoutMs: 2_000)
+        // A lane's first terminal is never rewritten. Detach ends the endpoint, but the earlier
+        // owner retirement remains what this lane reports: the frozen end record, not a new code.
+        try require(detachedObservation.failure == nil && detachedObservation.advertisement == nil,
+                    "detached scan proxy delivered an advertisement or a failure")
+        try require(detachedObservation.ended?.reason == .ownerClosed,
+                    "detach concealed the earlier owner-closed terminal: " +
+                    "\(String(describing: detachedObservation.ended))")
     } catch {
         let primary = error
         var cleanupFailures: [String] = []
@@ -1039,6 +1131,92 @@ private func runSupervisorScanProxyRegression() async throws {
     print("supervisor_scan_proxy=passed")
 }
 
+/// A detach-only lane: no stop is ever submitted, and the lane reports its own end code.
+/// The proxy scenario proves the opposite priority: an earlier owner retirement is never rewritten.
+private func runSupervisorScanDetachRegression() async throws {
+    let context = ForeignOwnerContext(
+        ownerId: "typed-scan-detach-owner", backendId: "typed-scan-detach-backend",
+        ownerGeneration: 1, recoveryAttempt: 1
+    )
+    let backend = TypedOperationBackend(.scanDetach)
+    let factory = SupervisorTypedFactory(backend: backend)
+    let supervisor = try Supervisor(factory: factory, config: ForeignSupervisorConfig(
+        recovery: ForeignRecoveryPolicyConfig(
+            initialContext: context, oldLink: nil, expectedOldOperationIds: [],
+            allowCentralRecreation: false, allowFreshOwner: false
+        ),
+        recoveryTarget: nil
+    ))
+    var shutdownAttempted = false
+    do {
+        let initialized = try await supervisor.start()
+        guard let platform = factory.createdSession() else {
+            throw ConsumerFailure.invalid("scan detach Supervisor did not create the foreign session")
+        }
+        let options = ForeignScanOptions(
+            serviceUuids: [], namePrefix: "typed-fixture", exactName: nil, companyId: nil,
+            minRssi: nil, manufacturerData: nil, android: nil, allowDuplicates: false
+        )
+        let begin: ForeignScanBeginResult = supervisor.beginScanView(context: context, options: options)
+        guard let scan = begin.scan else {
+            throw ConsumerFailure.invalid(
+                "scan detach begin returned no scan: \(String(describing: begin.failure))")
+        }
+        let startResult = await scan.startResult(timeoutMs: 2_000)
+        try require(startResult.failure == nil,
+                    "scan detach start failed: \(String(describing: startResult.failure))")
+        let startCommand = try backend.completedScanStartCommand()
+        try await platform.waitForScanEvent(
+            .started(commandId: startCommand.commandId, scanId: startCommand.scanSessionId))
+        try require(scan.isScanning(), "scan detach lane was not live before detach")
+        scan.detach()
+        try requireEmptyScanDelivery(scan)
+        let observation = await scan.nextObservation(timeoutMs: 2_000)
+        try requireFailure(observation.failure, domain: .delivery, code: "delivery.detached",
+                           "detach did not end an observation-only lane")
+        try requireNoObservation(observation, "detached observation-only lane")
+        let repeated = await scan.nextObservation(timeoutMs: 2_000)
+        try requireFailure(repeated.failure, domain: .delivery, code: "delivery.detached",
+                           "the detached lane's first failure was not stable")
+
+        shutdownAttempted = true
+        let retired = try await supervisor.shutdown()
+        try require(retired == SupervisorTypedSession.resourceNames.map {
+            ForeignResourceCount(name: $0, count: 0)
+        }, "scan detach lane did not retire its measured resources")
+        try backend.assertFinished()
+        try backend.assertCommandIds([
+            CommandId(value: initialized.initializationCommandId), startCommand.commandId,
+        ])
+        let afterRetirement = await scan.nextObservation(timeoutMs: 2_000)
+        // Detach ends observation only, so no native stop ever ran: the retirement's own code is
+        // masked by the lane's earlier terminal instead of replacing it.
+        try requireFailure(afterRetirement.failure, domain: .delivery, code: "delivery.detached",
+                           "owner retirement concealed the earlier detach failure")
+    } catch {
+        let primary = error
+        var cleanupFailures: [String] = []
+        if !shutdownAttempted {
+            do { _ = try await supervisor.shutdown() }
+            catch { cleanupFailures.append("Supervisor shutdown: \(error)") }
+        }
+        if let platform = factory.createdSession() {
+            do { try await platform.waitEventReader() }
+            catch { cleanupFailures.append("reader drain: \(error)") }
+            do {
+                let resources = try await platform.resourceSnapshot()
+                try require(resources == SupervisorTypedSession.resourceNames.map {
+                    ForeignResourceCount(name: $0, count: 0)
+                }, "scan detach cleanup resources remain: \(resources)")
+            } catch { cleanupFailures.append("resource cleanup: \(error)") }
+        }
+        if cleanupFailures.isEmpty { throw primary }
+        throw ConsumerFailure.invalid(
+            "Supervisor scan detach primary: \(primary); cleanup: \(cleanupFailures.joined(separator: "; "))")
+    }
+    print("supervisor_scan_detach=passed")
+}
+
 private func nextTypedEvent(_ owner: Bleng) async throws -> BleEvent {
     guard let event = try await owner.nextEvent(timeoutMs: 2_000) else {
         throw ConsumerFailure.invalid("typed flow event stream closed early")
@@ -1048,6 +1226,7 @@ private func nextTypedEvent(_ owner: Bleng) async throws -> BleEvent {
 
 func runTypedOperationRegression() async throws {
     try await runSupervisorScanProxyRegression()
+    try await runSupervisorScanDetachRegression()
     let firstContext = ForeignOwnerContext(
         ownerId: "typed-supervisor-owner", backendId: "typed-supervisor-backend",
         ownerGeneration: 1, recoveryAttempt: 1
