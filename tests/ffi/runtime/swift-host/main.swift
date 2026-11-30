@@ -214,7 +214,7 @@ final class TestBackend: BleBackend, @unchecked Sendable {
 
     func refreshGattCache(command: RefreshGattCacheCommand) throws {}
 
-    func cancelOperation(request: CancelOperationRequest) throws {}
+    func cancelOperation(request: CancelOperationRequest) throws -> CancelOutcome { .notInFlight }
 
     func dispose() throws {
         let root = lock.withLock { () -> BackendEventIngressHandle? in
@@ -331,7 +331,9 @@ func eventCatalog() -> [BleEvent] {
             platform: .test,
             code: "fixture-code",
             name: "FixtureError",
-            message: "fixture platform detail"
+            message: "fixture platform detail",
+            status: nil,
+            attCode: nil
         )
     )
     let advertisement = AdvertisementObservation(

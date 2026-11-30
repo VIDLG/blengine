@@ -41,17 +41,17 @@ impl ForeignPlatformOwnerSession for RejectedSession {
         panic!("a rejected session must never start its reader")
     }
 
-    async fn wait_event_reader(&self) -> Result<(), SupervisorFfiError> {
+    async fn wait_event_reader_drained(&self) -> Result<(), SupervisorFfiError> {
         panic!("an unassembled session has no reader")
     }
 
-    async fn resource_snapshot(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError> {
+    async fn resource_counts(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError> {
         panic!("rejection must not claim a resource-zero snapshot")
     }
 
     async fn execute_recovery_action(
         &self,
-        _: u64,
+        _: RecoverySequence,
         _: ForeignPlatformRecoveryAction,
     ) -> Result<ForeignPlatformActionResult, SupervisorFfiError> {
         panic!("a rejected session cannot execute recovery")

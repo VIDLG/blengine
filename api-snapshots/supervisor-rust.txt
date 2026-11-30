@@ -48,6 +48,11 @@ pub struct ForeignBondValueResult {
     pub failure: Option<ForeignOperationFailure>,
 }
 
+pub enum ForeignCancelResult {
+    Outcome {outcome: CancelOutcome},
+    Failed {failure: ForeignOperationFailure},
+}
+
 pub struct ForeignCompanionAssociationBeginResult {
     pub association: Option<Arc<SupervisedCompanionAssociation>>,
     pub failure: Option<ForeignOperationFailure>,
@@ -132,6 +137,7 @@ pub struct ForeignDeviceQueryBeginResult {
 
 pub struct ForeignDeviceRecord {
     pub key: String,
+    pub platform_id: Option<String>,
     pub local_name: Option<String>,
     pub connected: bool,
     pub bonded: bool,
@@ -261,8 +267,13 @@ pub struct ForeignPeripheralAdoptResult {
 }
 
 pub struct ForeignPlatformActionResult {
-    pub sequence: u64,
+    pub sequence: RecoverySequence,
     pub signal: ForeignRecoverySignal,
+}
+
+pub struct ForeignPlatformAdoptBeginResult {
+    pub adoption: Option<Arc<SupervisedPlatformAdoption>>,
+    pub failure: Option<ForeignOperationFailure>,
 }
 
 pub trait ForeignPlatformOwnerSession: Send + Sync {
@@ -270,6 +281,9 @@ pub trait ForeignPlatformOwnerSession: Send + Sync {
     fn backend(&self) -> Arc<dyn BleBackend>;
     fn dispose_unassembled(&self) -> Result<(), SupervisorFfiError>;
     fn start_event_reader(&self, owner: Arc<Bleng>, event_projection: Arc<SessionEventProjection>,) -> Result<(), SupervisorFfiError>;
+    async fn wait_event_reader_drained(&self) -> Result<(), SupervisorFfiError>;
+    async fn resource_counts(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError>;
+    async fn execute_recovery_action(&self, sequence: RecoverySequence, action: ForeignPlatformRecoveryAction,) -> Result<ForeignPlatformActionResult, SupervisorFfiError>;
 }
 
 pub trait ForeignPlatformOwnerSessionFactory: Send + Sync {
@@ -336,7 +350,7 @@ pub enum ForeignRecoveryOutcome {
 
 pub struct ForeignRecoveryPlan {
     pub execution_context: ForeignOwnerContext,
-    pub sequence: u64,
+    pub sequence: RecoverySequence,
     pub actions: Vec<ForeignRecoveryAction>,
     pub outcome: Option<ForeignRecoveryOutcome>,
 }
@@ -465,6 +479,10 @@ pub struct ForeignWriteBeginResult {
     pub failure: Option<ForeignOperationFailure>,
 }
 
+pub struct RecoverySequence {
+    pub value: u64,
+}
+
 pub enum ScanEvent {
     Started {command_id: CommandId, scan_id: ScanSessionId,},
     Advertisement {advertisement: AdvertisementObservation,},
@@ -481,21 +499,21 @@ pub struct SupervisedAdapterControl;
 
 impl SupervisedAdapterControl {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignOperationCommandResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedAdapterObservation;
 
 impl SupervisedAdapterObservation {
     pub fn detach(&self);
-    pub async fn next_snapshot(&self, timeout_ms: f64) -> ForeignAdapterObservation;
+    pub async fn next_adapter_observation(&self, timeout_ms: f64) -> ForeignAdapterObservation;
 }
 
 pub struct SupervisedBond;
 
 impl SupervisedBond {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignBondValueResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
     pub async fn next_state(&self, timeout_ms: f64) -> ForeignBondProgress;
 }
 
@@ -503,7 +521,7 @@ pub struct SupervisedCompanionAssociation;
 
 impl SupervisedCompanionAssociation {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignOperationCommandResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedCompanionPresenceObservation;
@@ -517,7 +535,7 @@ pub struct SupervisedConnect;
 
 impl SupervisedConnect {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignConnectResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedConnection;
@@ -542,35 +560,35 @@ pub struct SupervisedConnectionPriority;
 
 impl SupervisedConnectionPriority {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignOperationCommandResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedDescriptorRead;
 
 impl SupervisedDescriptorRead {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignDescriptorReadValueResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedDescriptorWrite;
 
 impl SupervisedDescriptorWrite {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignOperationCommandResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedDeviceQuery;
 
 impl SupervisedDeviceQuery {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignDeviceListResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedDisconnect;
 
 impl SupervisedDisconnect {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignOperationCommandResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedGattCharacteristic;
@@ -596,14 +614,14 @@ pub struct SupervisedGattDiscovery;
 
 impl SupervisedGattDiscovery {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignGattDiscoveryResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedGattService;
 
 impl SupervisedGattService {
     pub fn uuid(&self) -> BluetoothUuid;
-    pub fn primary(&self) -> Option<bool>;
+    pub fn primary(&self) -> bool;
     pub fn characteristics(&self) -> Vec<Arc<SupervisedGattCharacteristic>>;
 }
 
@@ -618,14 +636,14 @@ pub struct SupervisedMtu;
 
 impl SupervisedMtu {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignMtuValueResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedNotificationDisable;
 
 impl SupervisedNotificationDisable {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignOperationCommandResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedNotifications;
@@ -647,25 +665,32 @@ impl SupervisedPeripheral {
     pub fn local_name(&self) -> Option<String>;
 }
 
+pub struct SupervisedPlatformAdoption;
+
+impl SupervisedPlatformAdoption {
+    pub async fn wait_result(&self, timeout_ms: f64) -> ForeignPeripheralAdoptResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
+}
+
 pub struct SupervisedRead;
 
 impl SupervisedRead {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignReadValueResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedRefreshGattCache;
 
 impl SupervisedRefreshGattCache {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignOperationCommandResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedRssi;
 
 impl SupervisedRssi {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignRssiValueResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedScan;
@@ -675,7 +700,7 @@ impl SupervisedScan {
     pub fn is_scanning(&self) -> bool;
     pub fn observation_snapshot(&self) -> ForeignScanDeliverySnapshot;
     pub async fn start_result(&self, timeout_ms: f64) -> ForeignOperationCommandResult;
-    pub async fn cancel_start_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_start_result(&self) -> ForeignCancelResult;
     pub async fn next_observation(&self, timeout_ms: f64) -> ForeignScanObservation;
     pub fn begin_stop_view(&self) -> ForeignScanStopResult;
 }
@@ -684,14 +709,14 @@ pub struct SupervisedScanStop;
 
 impl SupervisedScanStop {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignOperationCommandResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct SupervisedWrite;
 
 impl SupervisedWrite {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignOperationCommandResult;
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult;
+    pub async fn cancel_result(&self) -> ForeignCancelResult;
 }
 
 pub struct Supervisor;
@@ -738,6 +763,7 @@ impl Supervisor {
     pub fn begin_refresh_gatt_cache_view(&self, context: ForeignOwnerContext, connection: ConnectionId,) -> ForeignRefreshBeginResult;
     pub fn begin_create_bond(&self, context: ForeignOwnerContext, connection: ConnectionId, pin: Option<String>,) -> Result<Arc<BondOperation>, SupervisorOperationError>;
     pub fn begin_remove_bond(&self, context: ForeignOwnerContext, connection: ConnectionId,) -> Result<Arc<BondOperation>, SupervisorOperationError>;
+    pub fn begin_adopt_platform_view(self: Arc<Self>, context: ForeignOwnerContext, platform_id: String,) -> ForeignPlatformAdoptBeginResult;
     pub fn adopt_peripheral(self: Arc<Self>, context: ForeignOwnerContext, key: String,) -> ForeignPeripheralAdoptResult;
     pub fn begin_scan_view(self: Arc<Self>, context: ForeignOwnerContext, options: ForeignScanOptions,) -> ForeignScanBeginResult;
 }
@@ -746,8 +772,21 @@ pub enum SupervisorFfiError {
     InvalidContext {detail: String},
     InvalidConfiguration {detail: String},
     NoActiveContext,
+    AlreadyActive,
+    AlreadyStarted,
+    ContextMismatch,
     Busy,
     Timeout {detail: String},
+    MissingResource {resource: String},
+    ResourcesNotZero {resources: Vec<ForeignResourceCount>,},
+    StartupCleanup {primary: String, cleanup: String},
+    RetirementCleanup {primary: String, additional: String},
+    RecoveryNotPending {action: String},
+    RecoveryNotPlatform {action: String},
+    RecoveryTargetMissing {action: String},
+    InvalidRecoveryTarget {detail: String},
+    RecoverySequenceMismatch {expected: u64, received: u64},
+    RecoveryRejected {reason: String, detail: String},
     Platform {detail: String},
 }
 

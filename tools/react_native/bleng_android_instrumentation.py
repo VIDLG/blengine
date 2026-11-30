@@ -32,11 +32,23 @@ POLL_SECONDS = 0.1
 # window is a 30 s background dwell plus one bounded pull. A minute of extra silence past
 # that is a hung test process, not a slow radio: report it instead of running out the budget.
 STAGE_STALL_SECONDS = 180.0
+# The formal App's own package: its applicationId, its Kotlin sources and the test component's
+# prefix are one identity, so a rename has to move all three together. Naming it once lets the
+# lane tests locate the instrumented sources by package instead of by a literal path.
+HOST_PACKAGE = "dev.blengine.reactnative.host"
+ANDROID_TEST_KOTLIN = Path(
+    "tests/consumers/react-native-bleng/android/app/src/androidTest/kotlin"
+)
 # The one formal-App instrumentation component; every native lane declares the same APK pair.
-TEST_COMPONENT = "com.blehubblenghost.test/androidx.test.runner.AndroidJUnitRunner"
+TEST_COMPONENT = f"{HOST_PACKAGE}.test/androidx.test.runner.AndroidJUnitRunner"
 # The host's own logcat tag: a capture created with `host_tag=HOST_MARKER_TAG` is scoped to
 # one run by a sentinel written under it, and needs no `logcat -c` to hide earlier runs.
 HOST_MARKER_TAG = "BLEHUB_RN_HOST"
+
+
+def host_test_source(repository: Path, name: str) -> Path:
+    """One instrumented test file of the formal App, located by its package, not a literal path."""
+    return repository / ANDROID_TEST_KOTLIN / Path(*HOST_PACKAGE.split(".")) / name
 
 
 def _remaining(deadline: float, label: str) -> float:

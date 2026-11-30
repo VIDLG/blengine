@@ -79,7 +79,7 @@ fn discovery_events_publish_complete_duplicate_instances_before_terminal() {
             uuid: BluetoothUuid {
                 value: "fff00000-0000-4000-8000-000000000000".to_owned(),
             },
-            primary: Some(true),
+            primary: true,
             characteristics: vec![
                 GattCharacteristic {
                     id: GattCharacteristicId { value: 11 },

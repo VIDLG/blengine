@@ -206,9 +206,10 @@ checksum = "b588b76d00fde79687d7646a9b5bdf3cc0f655e0bbd080335a95d7e96f3587da"
 
 [[package]]
 name = "blehub"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "derive_more",
+ "strum",
  "thiserror",
  "tracing",
  "uniffi",
@@ -216,58 +217,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "blehub-desktop-host"
-version = "0.0.0"
-dependencies = [
- "blehub",
- "bleng",
- "bleng-supervisor",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "blehub-desktop-protocol"
-version = "0.0.0"
-dependencies = [
- "base64",
- "blehub",
- "bytes",
- "serde",
- "serde_json",
- "tokio-util",
-]
-
-[[package]]
-name = "blehub-desktop-server"
-version = "0.0.0"
-dependencies = [
- "axum",
- "base64",
- "blehub",
- "blehub-desktop-host",
- "blehub-desktop-protocol",
- "bytes",
- "clap",
- "futures-util",
- "getrandom 0.4.3",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
-]
-
-[[package]]
 name = "blehub-testkit"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "blehub",
 ]
 
 [[package]]
 name = "blehub-uniffi"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "blehub",
  "uniffi",
@@ -275,8 +233,9 @@ dependencies = [
 
 [[package]]
 name = "bleng"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
+ "async-trait",
  "blehub",
  "blehub-testkit",
  "delegate",
@@ -292,8 +251,66 @@ dependencies = [
 ]
 
 [[package]]
+name = "bleng-desktop-cli"
+version = "0.0.1"
+dependencies = [
+ "blehub",
+ "blehub-testkit",
+ "bleng-host",
+ "bleng-protocol",
+ "bleng-server",
+ "clap",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "bleng-host"
+version = "0.0.1"
+dependencies = [
+ "blehub",
+ "blehub-testkit",
+ "bleng",
+ "bleng-protocol",
+ "bleng-supervisor",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "bleng-protocol"
+version = "0.0.1"
+dependencies = [
+ "base64",
+ "blehub",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
+name = "bleng-server"
+version = "0.0.1"
+dependencies = [
+ "axum",
+ "base64",
+ "blehub",
+ "blehub-testkit",
+ "bleng-host",
+ "bleng-protocol",
+ "bytes",
+ "futures-util",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+]
+
+[[package]]
 name = "bleng-supervisor"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "async-trait",
  "blehub",
@@ -302,6 +319,7 @@ dependencies = [
  "delegate",
  "derive_more",
  "getset",
+ "strum",
  "thiserror",
  "tokio",
  "uniffi",
@@ -309,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-uniffi"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "blehub",
  "bleng",
@@ -1270,6 +1288,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
+name = "strum"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd"
+dependencies = [
+ "strum_macros",
+]
+
+[[package]]
+name = "strum_macros"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab85eea0270ee17587ed4156089e10b9e6880ee688791d45a905f5b1ca36f664"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1308,6 +1347,15 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys",
+]
+
+[[package]]
+name = "termcolor"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
+dependencies = [
+ "winapi-util",
 ]
 
 [[package]]
@@ -1488,6 +1536,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "ts-rs"
+version = "12.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "756050066659291d47a554a9f558125db17428b073c5ffce1daf5dcb0f7231d8"
+dependencies = [
+ "thiserror",
+ "ts-rs-macros",
+]
+
+[[package]]
+name = "ts-rs-macros"
+version = "12.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38d90eea51bc7988ef9e674bf80a85ba6804739e535e9cab48e4bb34a8b652aa"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "termcolor",
 ]
 
 [[package]]
@@ -1746,6 +1816,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "998d2c24ec099a87daf9467808859f9d82b61f1d9c9701251aea037f514eae0e"
 dependencies = [
  "nom",
+]
+
+[[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

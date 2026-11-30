@@ -1,0 +1,138 @@
+"""Run one declarative scene inside a *bundled* Tauri window and judge its receipt.
+
+Why a launch through LaunchServices: macOS keys a Bluetooth grant to the **responsible client
+identity**, not to a process. A binary spawned from a terminal inherits the terminal's grant, a
+launchd job has its own, and a `.app` has another (`docs/testing/desktop.md`). So the only way to
+prove that a *bundle* can use the radio — without a person looking at a window and reading the
+adapter row — is to let LaunchServices start the bundle and have the workbench's own scene
+executor report what the pinned surface showed:
+
+```sh
+open -g -W -n BleHub.app --args --scene <plan.json> --scene-out <receipt.json>
+```
+
+`open` returns 0 once the app *launched*, not when the scene passed, so the receipt is the
+verdict: a missing receipt means the scene never finished (a pending Bluetooth consent dialog is
+the usual cause), and any step with `ok: false` is a failure.
+
+This runs the app with the real `apple` backend by default because the bundle is built with
+`--features apple-backend` (`just tauri workbench-bundle`); no environment variable is needed, and
+none can be passed this way.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+DEFAULT_TIMEOUT_SECONDS = 150.0
+
+
+class BundleSceneError(RuntimeError):
+    """The bundled app did not produce a passing receipt."""
+
+
+def validate(receipt: object) -> list[str]:
+    """Every step must exist and be `ok`; anything else is a failure this scene did not earn."""
+    if not isinstance(receipt, dict):
+        return ["the receipt is not a JSON object"]
+    steps = receipt.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return ["the receipt carries no steps"]
+    failures: list[str] = []
+    for position, step in enumerate(steps):
+        if not isinstance(step, dict):
+            failures.append(f"step {position} is not an object")
+        elif step.get("ok") is not True:
+            failures.append(
+                f"step {step.get('index', position)} ({step.get('op', '?')}) did not pass"
+            )
+    return failures
+
+
+def run(
+    app: Path,
+    scene: Path,
+    receipt: Path,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    runner=subprocess.run,
+) -> dict:
+    """Launch `app` through LaunchServices, run `scene`, and return the validated receipt."""
+    app = Path(app).resolve()
+    scene = Path(scene).resolve()
+    receipt = Path(receipt).resolve()
+    if not app.is_dir():
+        raise BundleSceneError(f"the app bundle does not exist: {app}")
+    if not scene.is_file():
+        raise BundleSceneError(f"the scene plan does not exist: {scene}")
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    receipt.unlink(missing_ok=True)
+
+    command = [
+        "open",
+        "-g",  # do not steal focus: a scene needs the window, not the foreground
+        "-W",  # wait for the app to exit, so the receipt is complete when we read it
+        "-n",  # a new instance, never a recycled running app with different arguments
+        str(app),
+        "--args",
+        "--scene",
+        str(scene),
+        "--scene-out",
+        str(receipt),
+    ]
+    try:
+        runner(command, check=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise BundleSceneError(
+            f"the bundled app did not exit within {timeout:g}s "
+            "(a Bluetooth consent dialog waiting for a person is the usual cause)"
+        ) from error
+    except subprocess.CalledProcessError as error:
+        raise BundleSceneError(
+            f"`open` failed with exit code {error.returncode}"
+        ) from error
+
+    if not receipt.is_file():
+        raise BundleSceneError(
+            f"the bundled app exited without writing a receipt: {receipt}"
+        )
+    document = json.loads(receipt.read_text(encoding="utf-8"))
+    failures = validate(document)
+    if failures:
+        raise BundleSceneError("; ".join(failures))
+    return document
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--app", required=True, type=Path, help="the .app bundle to launch"
+    )
+    parser.add_argument("--scene", required=True, type=Path, help="the scene plan JSON")
+    parser.add_argument(
+        "--scene-out", required=True, type=Path, help="where the app writes its receipt"
+    )
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
+    arguments = parser.parse_args(argv)
+    try:
+        document = run(
+            arguments.app,
+            arguments.scene,
+            arguments.scene_out,
+            timeout=arguments.timeout,
+        )
+    except BundleSceneError as error:
+        print(f"bundle_scene=failed reason={error}", file=sys.stderr)
+        return 1
+    print(
+        f"bundle_scene={document.get('scene')} steps={len(document.get('steps', []))} "
+        f"result=passed receipt={arguments.scene_out}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

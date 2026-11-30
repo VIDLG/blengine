@@ -183,7 +183,7 @@ fn sole_reader_contends_after_submission_before_delivery_installation() {
         AdapterSnapshot, AdapterState, AuthorizationState, BleEvent, InitializeCommand,
         ScanOptions, StartScanCommand, StopScanCommand,
     };
-    use blehub_testkit::{EventScenario, FakeBackend, RecordedCommand};
+    use blehub_testkit::{EventScenario, RecordedCommand, ScenarioBackend};
     use bleng::Bleng;
 
     use crate::observation::{ObservationProjectionLease, ScanInstallPause};
@@ -203,7 +203,7 @@ fn sole_reader_contends_after_submission_before_delivery_installation() {
         command_id: command.into(),
         error: None,
     };
-    let (backend, backend_handle) = FakeBackend::scripted([
+    let (backend, backend_handle) = ScenarioBackend::scripted([
         EventScenario::emit_before_return(
             RecordedCommand::Initialize(InitializeCommand {
                 command_id: 1.into(),
@@ -334,14 +334,14 @@ fn late_start_failure_registration_is_nonblocking_and_drops_with_delivery() {
     use std::{sync::Arc, sync::mpsc, thread, time::Duration};
 
     use blehub::ScanOptions;
-    use blehub_testkit::FakeBackend;
+    use blehub_testkit::ScenarioBackend;
     use bleng::{Bleng, BlengError, BlengNotReadyReason};
 
     let caller = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
     let owner = Bleng::new().unwrap();
-    let (backend, backend_handle) = FakeBackend::scripted([]);
+    let (backend, backend_handle) = ScenarioBackend::scripted([]);
     caller
         .block_on(owner.assemble_backend(Arc::new(backend)))
         .unwrap();

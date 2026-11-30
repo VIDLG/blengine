@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HOST_ROOT = ROOT / "tests/consumers/react-native-bleng"
 IOS_ROOT = HOST_ROOT / "ios"
 FORMAL_PACKAGE_ROOT = HOST_ROOT / "node_modules/@blengine/react-native-bleng"
-FORMAL_PODSPEC = FORMAL_PACKAGE_ROOT / "BleHubReactNativeBleng.podspec"
+FORMAL_PODSPEC = FORMAL_PACKAGE_ROOT / "BlengReactNative.podspec"
 RN_STAGED_ROOT = (
     Path(
         os.environ.get(
@@ -43,6 +43,13 @@ RN_STAGED_ROOT = (
     .absolute()
 )
 SPEC = IOS_ROOT / "PlatformContract/project.yml"
+# `Podfile.lock` records an external `:path` exactly as the Podfile wrote it, and that lock is
+# tracked. Passing the absolute staging root (which `RN_STAGED_ROOT` is) would pin a machine-specific
+# path into the lock: after moving or copying the checkout, `pod install --deployment` rejects it and
+# the build reads like a defect. Relative to `ios/`, the lock is checkout-independent while the
+# staged package still resolves. The Podfile's own default is the same relative spelling.
+STAGING_ROOT_FOR_PODS = os.path.relpath(RN_STAGED_ROOT, IOS_ROOT)
+XCODE_ENV_LOCAL = IOS_ROOT / ".xcode.env.local"
 SMOKE_ROOT = SPEC.parent / "Sources"
 WORK_ROOT = ROOT / ".work/react-native-bleng-ios-consumer/PlatformContract"
 RENDERED_SPEC = WORK_ROOT / "project.yml"
@@ -133,6 +140,24 @@ def _require_executable(name: str) -> str:
     return executable
 
 
+def _write_xcode_node_binary(node: str, *, path: Path = XCODE_ENV_LOCAL) -> None:
+    """Pin the node this process resolved for Xcode's Pods script phases.
+
+    React Native's build phases read ``NODE_BINARY`` from ``ios/.xcode.env.local`` — a git-ignored
+    file RN writes when the project is set up. It survives moving the checkout, and a stale
+    absolute path then fails every Pods script phase with "…/node: No such file or directory"
+    (which reads like a build defect, not a moved directory). Writing it from the node resolved
+    here keeps the value machine-correct; the tracked ``.xcode.env`` stays the fallback.
+    """
+    desired = f"export NODE_BINARY={node}\n"
+    try:
+        if path.is_file() and path.read_text(encoding="utf-8") == desired:
+            return
+    except (OSError, UnicodeError):
+        pass
+    path.write_text(desired, encoding="utf-8", newline="\n")
+
+
 def _run(
     command: list[str],
     *,
@@ -169,9 +194,7 @@ def _run(
 
 
 def validate_formal_podspec() -> None:
-    installed_spec = (
-        IOS_ROOT / "Pods/Local Podspecs/BleHubReactNativeBleng.podspec.json"
-    )
+    installed_spec = IOS_ROOT / "Pods/Local Podspecs/BlengReactNative.podspec.json"
     try:
         with installed_spec.open("rb") as stream:
             raw = stream.read(ios_pod_preparation.MAX_SNAPSHOT_BYTES + 1)
@@ -461,13 +484,15 @@ def _build(*, refresh_pods: bool, allow_podfile_change: bool = False) -> None:
             "formal host/native contract inputs are incomplete: " + ", ".join(missing)
         )
     node = _require_executable("node")
-    # Match the Podfile's override without leaking it into the controller process.
-    # Ordinary builds never reach Podfile evaluation. Explicit refresh keeps the
-    # reviewed prebuilt RN graph together; the Podfile rejects a transient mixed
-    # prebuilt/source fallback instead of sealing an ambiguous installation.
+    _write_xcode_node_binary(node)
+    # Match the Podfile's override without leaking it into the controller process. The value is
+    # relative to `ios/` on purpose: CocoaPods copies it into the tracked `Podfile.lock`, and only a
+    # relative form survives moving the checkout. Ordinary builds never reach Podfile evaluation.
+    # Explicit refresh keeps the reviewed prebuilt RN graph together; the Podfile rejects a
+    # transient mixed prebuilt/source fallback instead of sealing an ambiguous installation.
     env = dict(
         os.environ,
-        BLEHUB_APPLE_BLENG_STAGING_ROOT=str(RN_STAGED_ROOT),
+        BLEHUB_APPLE_BLENG_STAGING_ROOT=STAGING_ROOT_FOR_PODS,
         RCT_USE_RN_DEP="1",
         RCT_USE_PREBUILT_RNCORE="1",
     )

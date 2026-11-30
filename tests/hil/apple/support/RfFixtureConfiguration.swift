@@ -59,8 +59,8 @@ enum NativeProcessIdentityFiles {
 // A challenge proves a live native boot, not a BLE owner or successful cleanup.
 final class NativeProcessIdentityResponder {
     enum Namespace: String {
-        case nativeHil = "dev.blehub.native-hil"
-        case formalRN = "dev.blehub.formal-rn"
+        case nativeHil = "dev.blengine.native-hil"
+        case formalRN = "dev.blengine.formal-rn"
     }
 
     private let root: URL

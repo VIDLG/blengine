@@ -1,0 +1,50 @@
+# Desktop consumer: the daemon lane in a real browser
+
+The desktop lane's **complete** test, aligned with the other two consumers:
+
+| Consumer | What it is |
+|---|---|
+| `tests/consumers/react-native-bleng` | the RN App: one formal surface, driven in-process |
+| `tests/consumers/tauri-bleng` | the Tauri workbench: scenes over the pinned webview surface |
+| **`tests/consumers/desktop`** (this) | the daemon lane: a real browser against a real `bleng-desktop serve` |
+
+It owns no product code. It starts the published CLI, reads the URL the daemon prints (token in
+the fragment, ephemeral loopback port), and drives the shared dashboard
+([`frontends/dashboard`](../../../frontends/dashboard/README.md)) with Playwright over the
+browser carrier — the same frames, the same `data-testid` surface, the same fake peer the other
+lanes use.
+
+## Run it
+
+```sh
+pixi run just desktop::consumer-deps   # once: pnpm install in this directory
+pixi run just desktop::desktop-e2e     # builds bleng-desktop, then playwright test
+```
+
+`BLENG_DESKTOP_BIN` overrides the binary; otherwise `.work/cargo-target/debug/bleng-desktop`
+(`CARGO_TARGET_DIR` is honoured) is used.
+
+## Why here and not in `frontends/dashboard`
+
+The dashboard package must not depend on `examples/` or `tests/consumers/` (see the layering
+rules in the repository `AGENTS.md`), and a browser suite that spawns the daemon binary is exactly
+such a dependency. The UI package keeps its unit and component tests
+(`pixi run just desktop::web-gate`); the end-to-end suite lives with the consumer that runs a real
+binary.
+
+## What it proves, and what it does not
+
+- **Proves:** the WebSocket carrier and its token check, the React tree rendering real daemon
+  frames, real clicks producing real requests (scan, connect, GATT discovery, cancel), the
+  daemon's CSP intact, and the no-token refusal.
+- **Does not prove:** RF. The backend is the fake; a radio claim belongs to the macOS Tauri lane
+  or the RN device lanes.
+
+## Shared scene plans
+
+The plans live in [`tests/scenes/`](../../scenes/README.md) — lane-neutral data, not a copy owned
+here. `e2e/plan.ts` is this lane's driver: it ports the Tauri executor's step semantics verbatim,
+selects the fake-lane plans with the same prefix rule, and attaches each receipt to the test. So
+one plan change is judged by the webview executor, the mobile in-process lanes and this browser
+runner at once. The capability *catalog* (`tools/scenes/catalog.py`) records which lanes implement
+which capability, so a gap is visible rather than implied.

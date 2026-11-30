@@ -17,13 +17,13 @@ use std::{
 
 use super::scan_session::ScanSessionError;
 use crate::{
-    ForeignOperationFailure, ForeignOperationFailureDomain, ForeignOwnerContext,
-    ForeignPlatformActionResult, ForeignPlatformOwnerSession, ForeignPlatformOwnerSessionFactory,
-    ForeignPlatformRecoveryAction, ForeignRecoveryAction, ForeignRecoveryLink,
-    ForeignRecoveryPolicyConfig, ForeignRecoverySignal, ForeignResourceCount,
-    ForeignScanDeliverySnapshot, ForeignScanOptions, ForeignSupervisorConfig, ScanDeliveryError,
-    ScanEvent, SessionEventProjection, SupervisedPeripheral, SupervisedScan, Supervisor,
-    SupervisorFfiError, SupervisorOperationError,
+    ForeignCancelResult, ForeignOperationFailure, ForeignOperationFailureDomain,
+    ForeignOwnerContext, ForeignPlatformActionResult, ForeignPlatformOwnerSession,
+    ForeignPlatformOwnerSessionFactory, ForeignPlatformRecoveryAction, ForeignRecoveryAction,
+    ForeignRecoveryLink, ForeignRecoveryPolicyConfig, ForeignRecoverySignal, ForeignResourceCount,
+    ForeignScanDeliverySnapshot, ForeignScanOptions, ForeignSupervisorConfig, RecoverySequence,
+    ScanDeliveryError, ScanEvent, SessionEventProjection, SupervisedPeripheral, SupervisedScan,
+    Supervisor, SupervisorFfiError, SupervisorOperationError,
 };
 use async_trait::async_trait;
 use blehub::{
@@ -35,8 +35,8 @@ use blehub::{
     ScanStopReason, ScanStopResult, ServiceData, SetConnectionPriorityCommand, StartScanCommand,
     StopScanCommand, WriteCharacteristicCommand, WriteDescriptorCommand, WriteType,
 };
-use blehub_testkit::{EventScenario, FakeBackend, FakeBackendHandle, RecordedCommand};
-use bleng::{Bleng, BlengBusyReason, BlengError};
+use blehub_testkit::{EventScenario, RecordedCommand, ScenarioBackend, ScenarioBackendHandle};
+use bleng::{Bleng, BlengBusyReason, BlengError, CancelOutcome};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
@@ -401,11 +401,11 @@ impl ForeignPlatformOwnerSession for FakeForeignSession {
         Ok(())
     }
 
-    async fn wait_event_reader(&self) -> Result<(), SupervisorFfiError> {
+    async fn wait_event_reader_drained(&self) -> Result<(), SupervisorFfiError> {
         self.reader.join().await
     }
 
-    async fn resource_snapshot(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError> {
+    async fn resource_counts(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError> {
         assert!(self.reader.joined.load(Ordering::Acquire));
         Ok(vec![ForeignResourceCount {
             name: "callbacks".to_owned(),
@@ -415,7 +415,7 @@ impl ForeignPlatformOwnerSession for FakeForeignSession {
 
     async fn execute_recovery_action(
         &self,
-        _: u64,
+        _: RecoverySequence,
         action: ForeignPlatformRecoveryAction,
     ) -> Result<ForeignPlatformActionResult, SupervisorFfiError> {
         Err(SupervisorFfiError::Platform {
@@ -443,7 +443,7 @@ impl ForeignPlatformOwnerSessionFactory for FakeForeignFactory {
 
 struct Source {
     context: ForeignOwnerContext,
-    backend: FakeBackendHandle,
+    backend: ScenarioBackendHandle,
     receipts: mpsc::UnboundedReceiver<BleEvent>,
     reader: Arc<ReaderControl>,
 }
@@ -454,7 +454,7 @@ impl Source {
         operations: impl IntoIterator<Item = EventScenario>,
     ) -> (Self, Arc<dyn ForeignPlatformOwnerSession>) {
         let (backend, handle) =
-            FakeBackend::scripted([initialization()].into_iter().chain(operations));
+            ScenarioBackend::scripted([initialization()].into_iter().chain(operations));
         let (requests, request_rx) = mpsc::unbounded_channel();
         let (receipts, receipt_rx) = mpsc::unbounded_channel();
         let reader = Arc::new(ReaderControl {
@@ -627,8 +627,10 @@ fn callback_before_return_preserves_payload_budgets_and_original_typed_stop() {
             stop.wait(WAIT_MS).await,
             Err(BlengError::OperationResultConsumed)
         ));
-        assert!(matches!(stop.cancel().await,
-            Err(BlengError::OperationAlreadyCompleted { command_id }) if command_id == 3.into()));
+        assert!(matches!(
+            stop.cancel().await,
+            Ok(CancelOutcome::AlreadyTerminal)
+        ));
         let event: ScanEvent = scan.next_event(WAIT_MS).await.unwrap();
         assert_eq!(event, ScanEvent::Advertisement { advertisement: ad });
         assert_eq!(
@@ -731,10 +733,10 @@ fn invalid_and_duplicate_start_waits_do_not_detach_or_corrupt_delivery() {
                 error: BlengError::OperationResultConsumed
             })
         ));
-        assert!(matches!(scan.cancel_start().await,
-            Err(ScanSessionError::Operation {
-                error: BlengError::OperationAlreadyCompleted { command_id }
-            }) if command_id == 2.into()));
+        assert!(matches!(
+            scan.cancel_start().await,
+            Ok(CancelOutcome::AlreadyTerminal)
+        ));
         let second = Arc::clone(fixture.supervisor()).begin_scan_view(context(), scan_options());
         assert!(second.scan.is_none());
         assert_failure(
@@ -789,10 +791,10 @@ fn start_timeout_keeps_delivery_and_original_cancel_then_observed_started_enable
                 error: BlengError::OperationResultConsumed
             })
         ));
-        assert!(matches!(scan.cancel_start().await,
-            Err(ScanSessionError::Operation {
-                error: BlengError::OperationNotCancellable { command_id }
-            }) if command_id == 2.into()));
+        assert!(matches!(
+            scan.cancel_start().await,
+            Ok(CancelOutcome::NotCancellable)
+        ));
         let second = Arc::clone(fixture.supervisor()).begin_scan_view(context(), scan_options());
         assert!(second.scan.is_none());
         assert_failure(
@@ -824,8 +826,10 @@ fn start_timeout_keeps_delivery_and_original_cancel_then_observed_started_enable
             stop.wait(0).await,
             Err(BlengError::InvalidTimeout)
         ));
-        assert!(matches!(stop.cancel().await,
-            Err(BlengError::OperationNotCancellable { command_id }) if command_id == 3.into()));
+        assert!(matches!(
+            stop.cancel().await,
+            Ok(CancelOutcome::NotCancellable)
+        ));
         fixture.source.emit_and_observe(stopped(3, 1)).await;
         fixture.source.emit_and_observe(completed(3)).await;
         assert!(matches!(stop.wait(WAIT_MS).await, Ok(())));
@@ -1220,10 +1224,10 @@ fn detach_and_last_scan_drop_release_only_observation_not_native_scan_admission(
                 scan.detach();
                 assert_delivery(pending.await, ScanDeliveryError::Detached);
                 assert_empty(&scan);
-                assert!(matches!(scan.cancel_start().await,
-                    Err(ScanSessionError::Operation {
-                        error: BlengError::OperationAlreadyCompleted { command_id }
-                    }) if command_id == 2.into()));
+                assert!(matches!(
+                    scan.cancel_start().await,
+                    Ok(CancelOutcome::AlreadyTerminal)
+                ));
                 drop(scan);
             }
             assert_eq!(

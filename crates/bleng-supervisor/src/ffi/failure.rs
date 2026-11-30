@@ -1,17 +1,32 @@
-//! One failure projection shared by every foreign operation view.
+//! The UniFFI view of the shared failure projection.
 //!
-//! Scan and connection views report through the same fixed DTO and the same mapping from the
-//! existing Rust taxonomies. A second, view-specific failure codec would let two surfaces classify
-//! one runtime error differently.
+//! The *table* lives in [`crate::failure`] — one row per error variant, shared with `bleng-host` and
+//! with a product adapter (the Tauri plugin serializes the same fields). This module only adds what
+//! the foreign image needs: the `uniffi::Record`/`uniffi::Enum` spellings, the domain conversion,
+//! and the two helpers that exist purely for the bindings (`normalize_timeout`, `cancel_result_from`).
+//!
+//! Keeping the split here rather than duplicating the mapping is what makes "the RN bridge and a
+//! Rust host agree on a code" a build-time fact instead of a convention.
+//!
+//! ## One answer per record (the signed D5 encoding)
+//!
+//! Every outcome record is `{ <payload>: Option<...>, failure: Option<ForeignOperationFailure> }`;
+//! a stream observation carries `value`/`ended`/`advertisement`/`snapshot`/`presence` arms instead
+//! of one payload. D5 signed "an absent field *is* the branch", so the record stays flat and no
+//! discriminant is added: **exactly one arm is present**.
+//!
+//! The invariant is enforced where it is checkable. Every native bridge matches the pair and maps
+//! an impossible combination — two arms, or none — to a typed `bridgeFailure`, so a defect cannot
+//! become a silent success or a leaked handle: `HybridBlengGatt.swift`,
+//! `HybridBlengConnection.swift`, `HybridBlengGatt.kt`, `HybridBlengConnection.kt`. On the Rust
+//! side each record builds its refused arm through that record's single `failed()` constructor,
+//! which keeps the payload `None` by construction; the accepted arm is a plain literal with
+//! `failure: None`.
 
-use blehub::{
-    BleErrorCategory, BleEventError, BleHubError, CommandDispatchError, PlatformErrorDetails,
-};
-use bleng::{
-    BlengBusyReason, BlengContractFailure, BlengError, BlengNotReadyReason, BlengResource,
-};
+use blehub::{BleEventError, PlatformErrorDetails};
+use bleng::{BlengError, CancelOutcome};
 
-use crate::SupervisorOperationError;
+use crate::{FailureDomain, OperationFailure, SupervisorOperationError};
 
 /// Where in the operation path a failure was observed. This is a view projection, not a new
 /// runtime taxonomy: every variant maps from an existing Rust error.
@@ -49,7 +64,67 @@ impl ForeignOperationFailure {
     }
 }
 
+impl From<FailureDomain> for ForeignOperationFailureDomain {
+    fn from(domain: FailureDomain) -> Self {
+        match domain {
+            FailureDomain::Input => Self::Input,
+            FailureDomain::Submission => Self::Submission,
+            FailureDomain::Operation => Self::Operation,
+            FailureDomain::Observation => Self::Observation,
+            FailureDomain::Delivery => Self::Delivery,
+            FailureDomain::Lifecycle => Self::Lifecycle,
+        }
+    }
+}
+
+impl From<ForeignOperationFailureDomain> for FailureDomain {
+    fn from(domain: ForeignOperationFailureDomain) -> Self {
+        match domain {
+            ForeignOperationFailureDomain::Input => Self::Input,
+            ForeignOperationFailureDomain::Submission => Self::Submission,
+            ForeignOperationFailureDomain::Operation => Self::Operation,
+            ForeignOperationFailureDomain::Observation => Self::Observation,
+            ForeignOperationFailureDomain::Delivery => Self::Delivery,
+            ForeignOperationFailureDomain::Lifecycle => Self::Lifecycle,
+        }
+    }
+}
+
+impl From<OperationFailure> for ForeignOperationFailure {
+    fn from(failure: OperationFailure) -> Self {
+        Self {
+            domain: failure.domain.into(),
+            code: failure.code,
+            message: failure.message,
+            platform_details: failure.platform_details,
+        }
+    }
+}
+
+/// One BLeng failure in the domain of the boundary that observed it.
+pub(super) fn bleng_failure(
+    domain: ForeignOperationFailureDomain,
+    error: BlengError,
+) -> ForeignOperationFailure {
+    crate::failure::bleng_failure(domain.into(), error).into()
+}
+
+/// A BLE operation terminal, coded by the contract's own error category.
+pub(super) fn ble_failure(
+    domain: ForeignOperationFailureDomain,
+    path: &str,
+    error: BleEventError,
+) -> ForeignOperationFailure {
+    crate::failure::ble_failure(domain.into(), path, error).into()
+}
+
 /// Validates a foreign timeout before any operation takes its result slot or installs a pull.
+///
+/// `f64` is the foreign spelling of a budget (Kotlin `Double`, JS `number`), so this is the one
+/// conversion into the `u64` milliseconds every wait takes. Every exported method whose signature
+/// contains `timeout_ms: f64` must call it first; `tools/test_api_snapshots.py` scans the FFI source
+/// for a method that does not, because a raw `as u64` would silently turn `NaN`/negative into 0 ms
+/// and a huge value into a saturated budget.
 pub(super) fn normalize_timeout(value: f64) -> Result<u64, Box<ForeignOperationFailure>> {
     // u64::MAX rounds up to 2^64 as f64. Reject that exclusive upper bound before casting.
     // Integral values (including zero/over-24h) then use the original u64 validation.
@@ -75,232 +150,37 @@ impl ForeignOperationCommandResult {
     }
 }
 
+/// The typed answer to one cancellation request.
+///
+/// `Outcome` is the answer — including "already finished" and "nothing in flight" — and `Failed`
+/// is a real fault. Keeping them in one enum is what stops a normal negative from being read as a
+/// failure by a foreign caller.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ForeignCancelResult {
+    Outcome { outcome: CancelOutcome },
+    Failed { failure: ForeignOperationFailure },
+}
+
+/// Maps a BLeng cancellation answer onto the foreign cancellation receipt.
+pub(super) fn cancel_result_from(result: Result<CancelOutcome, BlengError>) -> ForeignCancelResult {
+    match result {
+        Ok(outcome) => ForeignCancelResult::Outcome { outcome },
+        Err(error) => ForeignCancelResult::Failed {
+            failure: bleng_failure(ForeignOperationFailureDomain::Operation, error),
+        },
+    }
+}
+
 // Only internal Result errors are boxed; the fixed foreign DTO layout stays unchanged.
 impl From<SupervisorOperationError> for Box<ForeignOperationFailure> {
     fn from(error: SupervisorOperationError) -> Self {
-        Box::new(ForeignOperationFailure::from(error))
+        Box::new(ForeignOperationFailure::from(OperationFailure::from(error)))
     }
 }
 
 impl From<SupervisorOperationError> for ForeignOperationFailure {
     fn from(error: SupervisorOperationError) -> Self {
-        let (code, message) = match error {
-            SupervisorOperationError::NoActiveSession => (
-                "supervisor.no_active_session",
-                "supervisor has no active session",
-            ),
-            SupervisorOperationError::StaleContext => (
-                "supervisor.stale_context",
-                "operation context does not match the active owner",
-            ),
-            SupervisorOperationError::RecoveryNotReady => (
-                "supervisor.recovery_not_ready",
-                "supervisor recovery is not ready for operations",
-            ),
-            SupervisorOperationError::SupervisorBusy => (
-                "supervisor.busy",
-                "supervisor operation is already in progress",
-            ),
-            SupervisorOperationError::SupervisorUnavailable => {
-                ("supervisor.unavailable", "supervisor is unavailable")
-            }
-            SupervisorOperationError::InvalidContext { detail } => {
-                return Self::input("supervisor.invalid_context", &detail);
-            }
-            SupervisorOperationError::Bleng { error } => {
-                return bleng_failure(ForeignOperationFailureDomain::Submission, error);
-            }
-        };
-        Self::new(ForeignOperationFailureDomain::Lifecycle, code, message)
-    }
-}
-
-pub(super) fn bleng_failure(
-    domain: ForeignOperationFailureDomain,
-    error: BlengError,
-) -> ForeignOperationFailure {
-    let (code, message) = match error {
-        BlengError::Closed => ("closed", "BLeng is closed"),
-        BlengError::Cancelled => ("cancelled", "BLeng operation was cancelled"),
-        BlengError::OperationNotFound { .. } => {
-            ("operation_not_found", "BLeng operation was not found")
-        }
-        BlengError::OperationAlreadyCompleted { .. } => (
-            "operation_already_completed",
-            "BLeng operation already completed",
-        ),
-        BlengError::OperationNotCancellable { .. } => (
-            "operation_not_cancellable",
-            "BLeng operation cannot be cancelled",
-        ),
-        BlengError::OperationResultConsumed => (
-            "operation_result_consumed",
-            "BLeng operation result was already consumed",
-        ),
-        BlengError::Disconnected => ("disconnected", "BLE connection was lost"),
-        BlengError::InvalidTimeout => {
-            return ForeignOperationFailure::input(
-                "invalid_timeout",
-                "timeout must be between 1 ms and 24 hours",
-            );
-        }
-        BlengError::NotReady { reason } => match reason {
-            BlengNotReadyReason::BackendNotAssembled => (
-                "not_ready.backend_not_assembled",
-                "no backend has been assembled",
-            ),
-            BlengNotReadyReason::NotInitialized => (
-                "not_ready.not_initialized",
-                "adapter initialization has not completed",
-            ),
-            BlengNotReadyReason::ScanNotActive => {
-                ("not_ready.scan_not_active", "scan is not active")
-            }
-            BlengNotReadyReason::ConnectionNotActive => (
-                "not_ready.connection_not_active",
-                "connection is not active",
-            ),
-            BlengNotReadyReason::GattNotReady => ("not_ready.gatt_not_ready", "GATT is not ready"),
-            BlengNotReadyReason::SubscriptionNotActive => (
-                "not_ready.subscription_not_active",
-                "subscription is not active",
-            ),
-        },
-        BlengError::Busy { reason } => match reason {
-            BlengBusyReason::Scan => ("busy.scan", "scan is busy"),
-            BlengBusyReason::Peripheral => ("busy.peripheral", "peripheral is busy"),
-            BlengBusyReason::Gatt => ("busy.gatt", "GATT is busy"),
-            BlengBusyReason::Operation => ("busy.operation", "a conflicting operation is pending"),
-            BlengBusyReason::BackendSlotOccupied => {
-                ("busy.backend_slot_occupied", "backend slot is occupied")
-            }
-        },
-        BlengError::ResourceExhausted { resource } => match resource {
-            BlengResource::PendingWaiters => (
-                "resource_exhausted.pending_waiters",
-                "pending waiter capacity exhausted",
-            ),
-            BlengResource::SubmissionQueue => (
-                "resource_exhausted.submission_queue",
-                "submission queue capacity exhausted",
-            ),
-            BlengResource::Identifiers => (
-                "resource_exhausted.identifiers",
-                "identifier capacity exhausted",
-            ),
-        },
-        BlengError::ContractFailure { reason } => match reason {
-            BlengContractFailure::InvalidCommandId => (
-                "contract_failure.invalid_command_id",
-                "invalid command identity",
-            ),
-            BlengContractFailure::DuplicateHubOwnership => (
-                "contract_failure.duplicate_hub_ownership",
-                "duplicate Hub ownership",
-            ),
-        },
-        BlengError::DispatchRejected { error } => return dispatch_failure(domain, error),
-        BlengError::Operation { error } => return ble_failure(domain, "bleng.operation", error),
-        BlengError::Assembly { error } => return hub_failure(domain, "bleng.assembly", error),
-        BlengError::Cleanup { error } => return hub_failure(domain, "bleng.cleanup", error),
-        BlengError::Timeout => ("timeout", "BLeng operation timed out"),
-        BlengError::TransportFault => ("transport_fault", "BLeng transport fault"),
-        BlengError::WorkerStopped => ("worker_stopped", "BLeng worker stopped"),
-    };
-    ForeignOperationFailure::new(domain, &format!("bleng.{code}"), message)
-}
-
-fn dispatch_failure(
-    domain: ForeignOperationFailureDomain,
-    error: CommandDispatchError,
-) -> ForeignOperationFailure {
-    let mut platform_details = None;
-    let (code, message) = match error {
-        CommandDispatchError::Closed => ("closed", "BleHub is closed".to_owned()),
-        CommandDispatchError::InvalidRequest { detail } => ("invalid_request", detail),
-        CommandDispatchError::InvalidState { detail } => ("invalid_state", detail),
-        CommandDispatchError::OperationNotFound { .. } => {
-            ("operation_not_found", "operation was not found".to_owned())
-        }
-        CommandDispatchError::OperationAlreadyCompleted { .. } => (
-            "operation_already_completed",
-            "operation already completed".to_owned(),
-        ),
-        CommandDispatchError::OperationNotCancellable { .. } => (
-            "operation_not_cancellable",
-            "operation cannot be cancelled".to_owned(),
-        ),
-        CommandDispatchError::ResourceExhausted { detail } => ("resource_exhausted", detail),
-        CommandDispatchError::BackendUnavailable {
-            detail,
-            platform_details: details,
-        } => {
-            platform_details = details;
-            ("backend_unavailable", detail)
-        }
-        CommandDispatchError::NotSupported { detail } => ("not_supported", detail),
-        CommandDispatchError::FfiContract { detail } => ("ffi_contract", detail),
-    };
-    ForeignOperationFailure {
-        domain,
-        code: format!("bleng.dispatch_rejected.{code}"),
-        message,
-        platform_details: platform_details.map(|details| *details),
-    }
-}
-
-fn hub_failure(
-    domain: ForeignOperationFailureDomain,
-    path: &str,
-    error: BleHubError,
-) -> ForeignOperationFailure {
-    let mut platform_details = None;
-    let (code, message) = match error {
-        BleHubError::BackendAssembly { detail } => ("backend_assembly", detail),
-        BleHubError::BackendCleanup {
-            detail,
-            platform_details: details,
-        } => {
-            platform_details = details;
-            ("backend_cleanup", detail)
-        }
-        BleHubError::ResourceBusy { detail } => ("resource_busy", detail),
-        BleHubError::InvalidConfiguration { detail, .. } => ("invalid_configuration", detail),
-        BleHubError::FfiContract { detail } => ("ffi_contract", detail),
-    };
-    ForeignOperationFailure {
-        domain,
-        code: format!("{path}.{code}"),
-        message,
-        platform_details: platform_details.map(|details| *details),
-    }
-}
-
-pub(super) fn ble_failure(
-    domain: ForeignOperationFailureDomain,
-    path: &str,
-    error: BleEventError,
-) -> ForeignOperationFailure {
-    let category = match error.category {
-        BleErrorCategory::Permission => "permission",
-        BleErrorCategory::AdapterUnavailable => "adapter_unavailable",
-        BleErrorCategory::InvalidState => "invalid_state",
-        BleErrorCategory::NotFound => "not_found",
-        BleErrorCategory::Timeout => "timeout",
-        BleErrorCategory::Cancelled => "cancelled",
-        BleErrorCategory::OperationAborted => "operation_aborted",
-        BleErrorCategory::Connection => "connection",
-        BleErrorCategory::Gatt => "gatt",
-        BleErrorCategory::Protocol => "protocol",
-        BleErrorCategory::NotSupported => "not_supported",
-        BleErrorCategory::Backend => "backend",
-        BleErrorCategory::Internal => "internal",
-    };
-    ForeignOperationFailure {
-        domain,
-        code: format!("{path}.{category}"),
-        message: error.message,
-        platform_details: error.platform_details.map(|details| *details),
+        OperationFailure::from(error).into()
     }
 }
 

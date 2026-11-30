@@ -24,10 +24,11 @@ pub use error::{
     BlengBusyReason, BlengContractFailure, BlengError, BlengNotReadyReason, BlengResource,
 };
 pub use facade::{
-    AssociateCompanionDeviceOperation, Bleng, BondOperation, ConnectOperation,
-    DisableNotificationsOperation, DisconnectOperation, DiscoverGattOperation,
+    AdoptPlatformOperation, AssociateCompanionDeviceOperation, Bleng, BondOperation, CancelOutcome,
+    ConnectOperation, DisableNotificationsOperation, DisconnectOperation, DiscoverGattOperation,
     EnableNotificationsOperation, InitializeOperation, MtuOperation, NotificationSubscription,
-    QueryDevicesOperation, ReadDescriptorOperation, ReadOperation, ReadRssiOperation,
-    RefreshGattCacheOperation, SetAdapterEnabledOperation, SetConnectionPriorityOperation,
-    StartScanOperation, StopScanOperation, WriteDescriptorOperation, WriteOperation,
+    PendingOperation, QueryDevicesOperation, ReadDescriptorOperation, ReadOperation,
+    ReadRssiOperation, RefreshGattCacheOperation, SetAdapterEnabledOperation,
+    SetConnectionPriorityOperation, StartScanOperation, StopScanOperation,
+    WriteDescriptorOperation, WriteOperation,
 };

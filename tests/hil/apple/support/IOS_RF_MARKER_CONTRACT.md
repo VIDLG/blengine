@@ -14,7 +14,7 @@ App 参数：
 
 省略 `--rf-scenario` 时仍为 `io`。省略 RF service 和 scenario 参数则只运行 initialization/runtime。RF scenario 参数要求同时给出 service UUID。无目标 identifier 的 `--rf-unfiltered` 仅保留 IO 历史诊断扫描用途，不产生 scenario/overall RF pass。
 
-- Bundle ID：`dev.blehub.ios-probe`。
+- Bundle ID：`dev.blengine.ios-probe`。
 - AppDelegate 通过 Foundation Documents URL 构造并传入**真实绝对路径**，不是宿主机路径：`Documents/blehub-rf-<run-id>/`。下文称 `R`。
 - run ID 必须是新的、非空、非 `missing`，最多 128 UTF-8 字节，仅字母/数字/`-`/`_`。已存在的 run 目录直接失败，绝不清空旧 marker 或历史结果。
 - **由 app 创建 `R`**，host 不预建、不覆盖整个目录、不复用上次 run ID。host 使用 `devicectl device copy from/to` 的 app data container，通过同一 run ID 的相对 Documents 路径逐文件读取/写入。不要把 Mac 文件路径作为 app 参数。
@@ -24,7 +24,7 @@ App 参数：
 - 不需要 macOS 的 `probe-pid`、`connected`、`fault-triggered` marker；本协议使用下表的 iOS marker。
 - iPhone app 必须前台、设备解锁且已授权 Bluetooth。host 负责启动前 Android Peripheral 就绪；不要在 app 发出允许切换的 marker 前停止 fixture。
 
-Fixture 来源：[android-peripheral.json](../../../conformance/scenarios/archive/android/android-peripheral.json)。`FFF2...` 是 read + notify + indicate；**indication-only 为 `FFF5...`，不是 `FFF3...`**（后者只读）。以上特征均使用 profile 的 128-bit UUID，例如 `fff50000-0000-4000-8000-000000000000`。
+Fixture 来源：[android-peripheral.json](../../../conformance/archive/android/android-peripheral.json)。`FFF2...` 是 read + notify + indicate；**indication-only 为 `FFF5...`，不是 `FFF3...`**（后者只读）。以上特征均使用 profile 的 128-bit UUID，例如 `fff50000-0000-4000-8000-000000000000`。
 
 ## IO / RSSI：没有 host 握手
 

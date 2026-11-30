@@ -9,8 +9,9 @@ use blehub::{
 use bleng::StopScanOperation;
 
 use super::failure::{
-    ForeignOperationCommandResult, ForeignOperationFailure, ForeignOperationFailureDomain,
-    ble_failure, bleng_failure, normalize_timeout,
+    ForeignCancelResult, ForeignOperationCommandResult, ForeignOperationFailure,
+    ForeignOperationFailureDomain, ble_failure, bleng_failure, cancel_result_from,
+    normalize_timeout,
 };
 use super::scan_session::ScanSessionError;
 use super::{ForeignOwnerContext, SupervisedScan, Supervisor};
@@ -293,15 +294,8 @@ impl SupervisedScanStop {
         }
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult {
-            failure: self
-                .operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        }
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -397,8 +391,13 @@ impl SupervisedScan {
         ForeignOperationCommandResult::from_scan_result(self.wait_until_started(timeout_ms).await)
     }
 
-    pub async fn cancel_start_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_scan_result(self.cancel_start().await)
+    pub async fn cancel_start_result(&self) -> ForeignCancelResult {
+        match self.cancel_start().await {
+            Ok(outcome) => ForeignCancelResult::Outcome { outcome },
+            Err(error) => ForeignCancelResult::Failed {
+                failure: session_failure(error),
+            },
+        }
     }
 
     pub async fn next_observation(&self, timeout_ms: f64) -> ForeignScanObservation {
@@ -489,61 +488,24 @@ impl SupervisedScan {
 
 fn session_failure(error: ScanSessionError) -> ForeignOperationFailure {
     use ForeignOperationFailureDomain as Domain;
-    let (code, message) = match error {
-        ScanSessionError::Submission { error } => return error.into(),
-        ScanSessionError::Operation { error } => return bleng_failure(Domain::Operation, error),
-        ScanSessionError::Observation { error } => {
-            return bleng_failure(Domain::Observation, error);
+    match error {
+        ScanSessionError::Submission { error } => {
+            crate::failure::OperationFailure::from(error).into()
         }
-        ScanSessionError::DeliveryBusy => {
-            ("delivery.busy", "another scan delivery is still attached")
-        }
-        ScanSessionError::StartNotObserved => {
-            return ForeignOperationFailure::new(
-                Domain::Submission,
-                "scan.start_not_observed",
-                "no scan identity has been confirmed or observed",
-            );
-        }
-        ScanSessionError::Delivery { error } => match error {
-            ScanDeliveryError::PullBusy => ("delivery.pull_busy", "another scan pull is pending"),
-            ScanDeliveryError::StartFailed => (
-                "delivery.start_failed",
-                "scan start failed; observation detached without native rollback",
-            ),
-            ScanDeliveryError::AdvertisementOverflow => (
-                "delivery.advertisement_overflow",
-                "scan advertisement count budget exhausted",
-            ),
-            ScanDeliveryError::ByteOverflow => (
-                "delivery.byte_overflow",
-                "scan advertisement data budget exhausted",
-            ),
-            ScanDeliveryError::StopDataOverflow => (
-                "delivery.stop_data_overflow",
-                "scan stop error data budget exhausted",
-            ),
-            ScanDeliveryError::PendingEventOverflow => (
-                "delivery.pending_event_overflow",
-                "scan end-before-start staging budget exhausted",
-            ),
-            ScanDeliveryError::OwnerRetired => {
-                ("delivery.owner_retired", "scan source owner retired")
-            }
-            ScanDeliveryError::Detached => {
-                ("delivery.detached", "scan observation endpoint detached")
-            }
-            ScanDeliveryError::Unavailable => (
-                "delivery.unavailable",
-                "scan delivery synchronization failed",
-            ),
-            ScanDeliveryError::ConflictingStart => (
-                "delivery.conflicting_start",
-                "scan start identity conflicts with its earlier binding",
-            ),
-        },
-    };
-    ForeignOperationFailure::new(Domain::Delivery, code, message)
+        ScanSessionError::Operation { error } => bleng_failure(Domain::Operation, error),
+        ScanSessionError::Observation { error } => bleng_failure(Domain::Observation, error),
+        ScanSessionError::DeliveryBusy => ForeignOperationFailure::new(
+            Domain::Delivery,
+            "delivery.busy",
+            "another scan delivery is still attached",
+        ),
+        ScanSessionError::StartNotObserved => ForeignOperationFailure::new(
+            Domain::Submission,
+            "scan.start_not_observed",
+            "no scan identity has been confirmed or observed",
+        ),
+        ScanSessionError::Delivery { error } => crate::failure::scan_delivery_failure(error).into(),
+    }
 }
 
 #[cfg(test)]

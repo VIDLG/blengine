@@ -1,0 +1,33 @@
+[package]
+name = "bleng-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "One-client typed session: dispatch, leases, bounded queues and local carriers (no binary, no UI)"
+
+[features]
+default = []
+# Forwards to the host's macOS Apple backend link. Requires a Swift toolchain and
+# BLEHUB_APPLE_UNIFFI_PACKAGE_PATH (see crates/bleng-host/build.rs).
+apple-backend = ["bleng-host/apple-backend"]
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+blehub = { path = "../blehub" }
+bleng-host = { path = "../bleng-host" }
+bleng-protocol = { path = "../bleng-protocol" }
+bytes.workspace = true
+futures-util = "0.3"
+getrandom = "=0.4.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "io-std", "sync"] }
+tokio-util = { workspace = true, features = ["codec"] }
+
+[dev-dependencies]
+tokio-tungstenite = "0.29"
+# The daemon's own tests drive the in-memory backend through the caller-supplied seam; the
+# library itself never links it.
+blehub-testkit = { path = "../../testkits/blehub-testkit" }

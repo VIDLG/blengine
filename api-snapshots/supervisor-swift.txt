@@ -48,6 +48,11 @@ struct ForeignBondValueResult {
     public var failure: ForeignOperationFailure?
 }
 
+enum ForeignCancelResult {
+    case outcome(outcome: CancelOutcome)
+    case failed(failure: ForeignOperationFailure)
+}
+
 struct ForeignCompanionAssociationBeginResult {
     public var association: SupervisedCompanionAssociation?
     public var failure: ForeignOperationFailure?
@@ -132,6 +137,7 @@ struct ForeignDeviceQueryBeginResult {
 
 struct ForeignDeviceRecord {
     public var key: String
+    public var platformId: String?
     public var localName: String?
     public var connected: Bool
     public var bonded: Bool
@@ -261,8 +267,13 @@ struct ForeignPeripheralAdoptResult {
 }
 
 struct ForeignPlatformActionResult {
-    public var sequence: UInt64
+    public var sequence: RecoverySequence
     public var signal: ForeignRecoverySignal
+}
+
+struct ForeignPlatformAdoptBeginResult {
+    public var adoption: SupervisedPlatformAdoption?
+    public var failure: ForeignOperationFailure?
 }
 
 protocol ForeignPlatformOwnerSession {
@@ -270,9 +281,9 @@ protocol ForeignPlatformOwnerSession {
     func backend() -> BleBackend
     func disposeUnassembled() throws
     func startEventReader(owner: Bleng, eventProjection: SessionEventProjection) throws
-    func waitEventReader() async throws
-    func resourceSnapshot() async throws -> [ForeignResourceCount]
-    func executeRecoveryAction(sequence: UInt64, action: ForeignPlatformRecoveryAction) async throws -> ForeignPlatformActionResult
+    func waitEventReaderDrained() async throws
+    func resourceCounts() async throws -> [ForeignResourceCount]
+    func executeRecoveryAction(sequence: RecoverySequence, action: ForeignPlatformRecoveryAction) async throws -> ForeignPlatformActionResult
 }
 
 protocol ForeignPlatformOwnerSessionFactory {
@@ -337,7 +348,7 @@ enum ForeignRecoveryOutcome {
 
 struct ForeignRecoveryPlan {
     public var executionContext: ForeignOwnerContext
-    public var sequence: UInt64
+    public var sequence: RecoverySequence
     public var actions: [ForeignRecoveryAction]
     public var outcome: ForeignRecoveryOutcome?
 }
@@ -466,6 +477,10 @@ struct ForeignWriteBeginResult {
     public var failure: ForeignOperationFailure?
 }
 
+struct RecoverySequence {
+    public var value: UInt64
+}
+
 enum ScanEvent {
     case started(commandId: CommandId, scanId: ScanSessionId)
     case advertisement(advertisement: AdvertisementObservation)
@@ -481,7 +496,7 @@ protocol SessionEventProjectionProtocol {
 class SupervisedAdapterControl : SupervisedAdapterControlProtocol
 
 protocol SupervisedAdapterControlProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult
 }
 
@@ -489,13 +504,13 @@ class SupervisedAdapterObservation : SupervisedAdapterObservationProtocol
 
 protocol SupervisedAdapterObservationProtocol {
     func detach()
-    func nextSnapshot(timeoutMs: Double) async -> ForeignAdapterObservation
+    func nextAdapterObservation(timeoutMs: Double) async -> ForeignAdapterObservation
 }
 
 class SupervisedBond : SupervisedBondProtocol
 
 protocol SupervisedBondProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func nextState(timeoutMs: Double) async -> ForeignBondProgress
     func waitResult(timeoutMs: Double) async -> ForeignBondValueResult
 }
@@ -503,7 +518,7 @@ protocol SupervisedBondProtocol {
 class SupervisedCompanionAssociation : SupervisedCompanionAssociationProtocol
 
 protocol SupervisedCompanionAssociationProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult
 }
 
@@ -517,7 +532,7 @@ protocol SupervisedCompanionPresenceObservationProtocol {
 class SupervisedConnect : SupervisedConnectProtocol
 
 protocol SupervisedConnectProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignConnectResult
 }
 
@@ -526,7 +541,7 @@ class SupervisedConnection : SupervisedConnectionProtocol
 class SupervisedConnectionPriority : SupervisedConnectionPriorityProtocol
 
 protocol SupervisedConnectionPriorityProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult
 }
 
@@ -549,28 +564,28 @@ protocol SupervisedConnectionProtocol {
 class SupervisedDescriptorRead : SupervisedDescriptorReadProtocol
 
 protocol SupervisedDescriptorReadProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignDescriptorReadValueResult
 }
 
 class SupervisedDescriptorWrite : SupervisedDescriptorWriteProtocol
 
 protocol SupervisedDescriptorWriteProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult
 }
 
 class SupervisedDeviceQuery : SupervisedDeviceQueryProtocol
 
 protocol SupervisedDeviceQueryProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignDeviceListResult
 }
 
 class SupervisedDisconnect : SupervisedDisconnectProtocol
 
 protocol SupervisedDisconnectProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult
 }
 
@@ -596,7 +611,7 @@ protocol SupervisedGattDescriptorProtocol {
 class SupervisedGattDiscovery : SupervisedGattDiscoveryProtocol
 
 protocol SupervisedGattDiscoveryProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignGattDiscoveryResult
 }
 
@@ -604,7 +619,7 @@ class SupervisedGattService : SupervisedGattServiceProtocol
 
 protocol SupervisedGattServiceProtocol {
     func characteristics() -> [SupervisedGattCharacteristic]
-    func primary() -> Bool?
+    func primary() -> Bool
     func uuid() -> BluetoothUuid
 }
 
@@ -618,14 +633,14 @@ protocol SupervisedGattSessionProtocol {
 class SupervisedMtu : SupervisedMtuProtocol
 
 protocol SupervisedMtuProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignMtuValueResult
 }
 
 class SupervisedNotificationDisable : SupervisedNotificationDisableProtocol
 
 protocol SupervisedNotificationDisableProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult
 }
 
@@ -648,24 +663,31 @@ protocol SupervisedPeripheralProtocol {
     func samePeripheral(other: SupervisedPeripheral) -> Bool
 }
 
+class SupervisedPlatformAdoption : SupervisedPlatformAdoptionProtocol
+
+protocol SupervisedPlatformAdoptionProtocol {
+    func cancelResult() async -> ForeignCancelResult
+    func waitResult(timeoutMs: Double) async -> ForeignPeripheralAdoptResult
+}
+
 class SupervisedRead : SupervisedReadProtocol
 
 protocol SupervisedReadProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignReadValueResult
 }
 
 class SupervisedRefreshGattCache : SupervisedRefreshGattCacheProtocol
 
 protocol SupervisedRefreshGattCacheProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult
 }
 
 class SupervisedRssi : SupervisedRssiProtocol
 
 protocol SupervisedRssiProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignRssiValueResult
 }
 
@@ -676,7 +698,7 @@ protocol SupervisedScanProtocol {
     func isScanning() -> Bool
     func observationSnapshot() -> ForeignScanDeliverySnapshot
     func beginStopView() -> ForeignScanStopResult
-    func cancelStartResult() async -> ForeignOperationCommandResult
+    func cancelStartResult() async -> ForeignCancelResult
     func nextObservation(timeoutMs: Double) async -> ForeignScanObservation
     func startResult(timeoutMs: Double) async -> ForeignOperationCommandResult
 }
@@ -684,14 +706,14 @@ protocol SupervisedScanProtocol {
 class SupervisedScanStop : SupervisedScanStopProtocol
 
 protocol SupervisedScanStopProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult
 }
 
 class SupervisedWrite : SupervisedWriteProtocol
 
 protocol SupervisedWriteProtocol {
-    func cancelResult() async -> ForeignOperationCommandResult
+    func cancelResult() async -> ForeignCancelResult
     func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult
 }
 
@@ -701,8 +723,21 @@ enum SupervisorFfiError {
     case InvalidContext(detail: String)
     case InvalidConfiguration(detail: String)
     case NoActiveContext
+    case AlreadyActive
+    case AlreadyStarted
+    case ContextMismatch
     case Busy
     case Timeout(detail: String)
+    case MissingResource(resource: String)
+    case ResourcesNotZero(resources: [ForeignResourceCount])
+    case StartupCleanup(primary: String, cleanup: String)
+    case RetirementCleanup(primary: String, additional: String)
+    case RecoveryNotPending(action: String)
+    case RecoveryNotPlatform(action: String)
+    case RecoveryTargetMissing(action: String)
+    case InvalidRecoveryTarget(detail: String)
+    case RecoverySequenceMismatch(expected: UInt64, received: UInt64)
+    case RecoveryRejected(reason: String, detail: String)
     case Platform(detail: String)
 }
 
@@ -734,6 +769,7 @@ protocol SupervisorProtocol {
     func shutdown() async throws -> [ForeignResourceCount]
     func shutdownView() async -> ForeignOwnerClose
     func start() async throws -> ForeignOwnerStart
+    func beginAdoptPlatformView(context: ForeignOwnerContext, platformId: String) -> ForeignPlatformAdoptBeginResult
     func beginAssociateCompanion(context: ForeignOwnerContext, serviceUuids: [String], displayName: String?, deviceProfile: String?, notifyOnDeviceNearby: Bool) throws -> SupervisedCompanionAssociation
     func beginAssociateCompanionView(context: ForeignOwnerContext, serviceUuids: [String], displayName: String?, deviceProfile: String?, notifyOnDeviceNearby: Bool) -> ForeignCompanionAssociationBeginResult
     func beginConnect(context: ForeignOwnerContext, peripheral: PeripheralId) throws -> ConnectOperation

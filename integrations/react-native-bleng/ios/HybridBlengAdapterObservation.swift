@@ -21,7 +21,7 @@ final class HybridBlengAdapterObservation: HybridBlengAdapterObservationSpec {
   func nextEvent(timeoutMs: Double) throws -> Promise<BlengAdapterNext> {
     let observation = self.observation
     return blengPromise {
-      BlengAdapterMapping.observation(await observation.nextSnapshot(timeoutMs: timeoutMs))
+      BlengAdapterMapping.observation(await observation.nextAdapterObservation(timeoutMs: timeoutMs))
     }
   }
 }

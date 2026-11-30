@@ -79,7 +79,10 @@ impl GattDatabase {
 pub struct GattService {
     pub id: GattServiceId,
     pub uuid: BluetoothUuid,
-    pub primary: Option<bool>,
+    /// Primary or secondary. Both platform contracts answer this for every discovered service
+    /// (CoreBluetooth's `isPrimary`, Android's `SERVICE_TYPE_PRIMARY`/`SERVICE_TYPE_SECONDARY`), so
+    /// an "unknown" state would only be a hole a caller has to branch on.
+    pub primary: bool,
     pub characteristics: Vec<GattCharacteristic>,
 }
 

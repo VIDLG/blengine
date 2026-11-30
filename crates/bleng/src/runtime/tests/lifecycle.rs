@@ -1,7 +1,7 @@
 use super::support::{
     Arc, AssemblyAdmissionError, BleEvent, BleHub, CommandDispatchError, CommandId, Duration,
-    EventIngressStatus, EventReadError, EventScenario, FakeBackend, Notify, RecordedCommand,
-    RuntimeOwner, ScanOptions, ScanSessionId, StartScanCommand, WaiterError, WaiterExpectation,
+    EventIngressStatus, EventReadError, EventScenario, Notify, RecordedCommand, RuntimeOwner,
+    ScanOptions, ScanSessionId, ScenarioBackend, StartScanCommand, WaiterError, WaiterExpectation,
     command_completed, event, mpsc, oneshot,
 };
 use crate::runtime::actor::HoldActor;
@@ -32,7 +32,7 @@ fn real_hub_scan_waiter_requires_domain_even_after_successful_terminal() {
     };
     let events = vec![terminal.clone(), domain.clone()];
     let (backend, handle) =
-        FakeBackend::scripted([EventScenario::complete(command, events.clone())]);
+        ScenarioBackend::scripted([EventScenario::complete(command, events.clone())]);
     owner
         .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
@@ -306,7 +306,7 @@ fn bounded_ingress_faults_instead_of_losing_key_events_silently() {
 #[test]
 fn overflow_disposes_the_owned_hub_without_explicit_close() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let hub = BleHub::new(Arc::new(backend), owner.event_sink()).unwrap();
     let late = handle.ingress_for_callback().unwrap();
     owner.attach_hub(hub).unwrap();
@@ -350,7 +350,7 @@ fn overflow_disposes_the_owned_hub_without_explicit_close() {
 fn attachment_after_fault_is_rejected_and_retired_before_close_returns() {
     let owner = RuntimeOwner::new().unwrap();
     owner.lifecycle.fault();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let hub = BleHub::new(Arc::new(backend), owner.event_sink()).unwrap();
     assert_eq!(owner.attach_hub(hub), Err(AssemblyAdmissionError::Closed));
     let host = tokio::runtime::Builder::new_multi_thread()
@@ -371,7 +371,7 @@ fn attachment_after_fault_is_rejected_and_retired_before_close_returns() {
 #[test]
 fn unexpected_actor_stop_fails_pending_waiter_and_disposes_hub() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     owner
         .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
@@ -407,7 +407,7 @@ fn unexpected_actor_stop_fails_pending_waiter_and_disposes_hub() {
 #[test]
 fn actor_panic_after_close_request_is_not_reported_as_success() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     owner
         .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
@@ -433,7 +433,7 @@ fn actor_panic_after_close_request_is_not_reported_as_success() {
 #[test]
 fn coordinator_abort_fails_close_callers_and_retires_owned_hub() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     owner
         .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();

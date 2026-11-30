@@ -27,7 +27,7 @@ final class HybridBlengScan: HybridBlengScanSpec {
 
   func cancelStart() throws -> Promise<BlengReceipt> {
     let scan = self.scan
-    return blengPromise { BlengFailureMapping.command(await scan.cancelStartResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await scan.cancelStartResult()) }
   }
 
   func nextEvent(timeoutMs: Double) throws -> Promise<BlengScanNext> {
@@ -67,6 +67,6 @@ final class HybridBlengScanStop: HybridBlengScanStopSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let operation = self.operation
-    return blengPromise { BlengFailureMapping.command(await operation.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await operation.cancelResult()) }
   }
 }

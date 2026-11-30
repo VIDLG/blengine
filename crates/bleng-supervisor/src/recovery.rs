@@ -358,7 +358,12 @@ pub enum RecoveryAction {
 }
 
 /// Errors returned when an observation violates the recovery protocol.
-#[derive(Clone, Debug, PartialEq, Eq, Error)]
+///
+/// The variant labels are the stable spelling a foreign caller reads through
+/// [`SupervisorFfiError::RecoveryRejected`], so a new variant states its own intentional spelling
+/// via `strum`'s snake_case derivation rather than accepting a default.
+#[derive(Clone, Debug, PartialEq, Eq, Error, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub enum RecoveryError {
     #[error("owner generation must be non-zero")]
     InvalidOwnerGeneration,
@@ -407,6 +412,14 @@ pub enum RecoveryError {
     PlanSequenceExhausted,
     #[error("recovery has already reached a terminal outcome")]
     AlreadyTerminal,
+}
+
+impl RecoveryError {
+    /// The stable label a foreign caller reads (`owner_generation_must_be_non_zero`…) — the
+    /// `strum`-derived snake_case of the variant, so no second spelling table can drift.
+    pub fn label(self) -> &'static str {
+        self.into()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

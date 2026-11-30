@@ -125,7 +125,7 @@ private final class ArtifactBackend: BleBackend, @unchecked Sendable {
     func createBond(command: CreateBondCommand) throws { fatalError("unused") }
     func removeBond(command: RemoveBondCommand) throws { fatalError("unused") }
     func refreshGattCache(command: RefreshGattCacheCommand) throws { fatalError("unused") }
-    func cancelOperation(request: CancelOperationRequest) throws { fatalError("unused") }
+    func cancelOperation(request: CancelOperationRequest) throws -> CancelOutcome { fatalError("unused") }
 
     func dispose() throws {
         lock.withLock {

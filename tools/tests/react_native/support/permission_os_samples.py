@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-PACKAGE = "com.blehubnitrohost"
+PACKAGE = "dev.blengine.reactnative.host"
 UID = 10234
 PID = 2345
 START_TICKS = 987654

@@ -13,6 +13,11 @@ from tools import package_bleng_android as bleng_package
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def version() -> str:
+    """The declared package version, so a version bump never breaks this boundary test."""
+    return (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+
+
 def expand(recipe: str, *arguments: str) -> list[list[str]]:
     result = subprocess.run(
         ["just", "--dry-run", "ffi", recipe, *arguments],
@@ -85,6 +90,7 @@ class AndroidBuildRecipeTests(unittest.TestCase):
         android = ROOT / "tests/consumers/android"
         self.assertFalse((android / "settings.gradle.kts").exists())
         self.assertFalse((ROOT / "tests/consumers/android-bleng").exists())
+        stamped = version()
         cases = (
             ("blehub", "settings.gradle.kts", ".work/staged/android-maven"),
             ("bleng", "settings.gradle.kts", ".work/staged/android-bleng-maven"),
@@ -97,8 +103,8 @@ class AndroidBuildRecipeTests(unittest.TestCase):
                 "bleng",
                 "app/build.gradle.kts",
                 (
-                    ".work/staged/android-bleng-maven/dev/blehub/bleng/0.0.0/"
-                    "bleng-0.0.0.aar"
+                    f".work/staged/android-bleng-maven/dev/blengine/bleng/{stamped}/"
+                    f"bleng-{stamped}.aar"
                 ),
             ),
         )
@@ -118,7 +124,9 @@ class AndroidBuildRecipeTests(unittest.TestCase):
                 )
                 self.assertNotIn("includeBuild", settings)
                 app = (project / "app/build.gradle.kts").read_text(encoding="utf-8")
-                self.assertIn(f'implementation("dev.blehub:{artifact}:0.0.0")', app)
+                self.assertIn(
+                    f'implementation("dev.blengine:{artifact}:{stamped}")', app
+                )
                 self.assertNotRegex(app, r"\b(?:project|files)\(")
                 self.assertNotIn("sourceSets", app)
 

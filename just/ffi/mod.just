@@ -94,7 +94,7 @@ android-backend-consumer-build: android-backend-publish
 # Run only the backend-AAR consumer lifecycle test through the project-owned
 # adb push + pm install instrumentation runner.
 android-backend-consumer device="physical": android-backend-consumer-build
-    {{android_run}} python -m tools.android.run_instrumentation --device {{device}} --app-apk tests/consumers/android/blehub/app/build/outputs/apk/debug/app-debug.apk --test-apk tests/consumers/android/blehub/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blehub.ffi.runtime.consumer.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blehub.ffi.runtime.consumer.PublishedArtifactConsumerTest --log .work/android-instrumentation/android-backend-consumer.log
+    {{android_run}} python -m tools.android.run_instrumentation --device {{device}} --app-apk tests/consumers/android/blehub/app/build/outputs/apk/debug/app-debug.apk --test-apk tests/consumers/android/blehub/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.consumer.blehub.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.consumer.blehub.PublishedArtifactConsumerTest --log .work/android-instrumentation/android-backend-consumer.log
 
 # Explicit clean candidate reconstruction; ordinary checks keep Cargo/Gradle incremental state.
 # Only generated bindings/JNI and the three owning Gradle build outputs are cleaned.
@@ -115,7 +115,7 @@ android-native-hil device port contract profile timeout="120":
 # Set BLEHUB_VERBOSE=true on first setup to disable rtk through the build chain.
 android device="auto": android-backend-consumer-build
     {{android_run}} python -m tools.android.run_instrumentation --device {{device}} --test-apk tests/ffi/runtime/android/bindings/build/outputs/apk/androidTest/debug/bindings-debug-androidTest.apk --test-component dev.blehub.ffi.runtime.android.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blehub.ffi.runtime.UniFfiAndroidRuntimeTest --log .work/android-instrumentation/production-bindings.log
-    {{android_run}} python -m tools.android.run_instrumentation --device {{device}} --app-apk tests/consumers/android/blehub/app/build/outputs/apk/debug/app-debug.apk --test-apk tests/consumers/android/blehub/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blehub.ffi.runtime.consumer.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blehub.ffi.runtime.consumer.PublishedArtifactConsumerTest --log .work/android-instrumentation/production-consumer.log
+    {{android_run}} python -m tools.android.run_instrumentation --device {{device}} --app-apk tests/consumers/android/blehub/app/build/outputs/apk/debug/app-debug.apk --test-apk tests/consumers/android/blehub/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.consumer.blehub.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.consumer.blehub.PublishedArtifactConsumerTest --log .work/android-instrumentation/production-consumer.log
 
 # Host-only checks for the formal BLeng package export and native-image audit.
 android-bleng-test-tools:
@@ -134,4 +134,4 @@ android-bleng-audit:
 # confirmation or Gradle streamed install is required. `device` is the ADB serial.
 android-bleng device: android-bleng-build
     test -n {{ quote(device) }}
-    {{android_run}} python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk .work/android-bleng/consumer/app/outputs/apk/debug/app-debug.apk --test-apk .work/android-bleng/consumer/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blehub.bleng.consumer.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blehub.bleng.PublishedBlengTest --log .work/android-bleng/logs/art-instrumentation.log
+    {{android_run}} python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk .work/android-bleng/consumer/app/outputs/apk/debug/app-debug.apk --test-apk .work/android-bleng/consumer/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.consumer.bleng.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.consumer.bleng.PublishedBlengTest --log .work/android-bleng/logs/art-instrumentation.log

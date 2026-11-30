@@ -1,0 +1,15 @@
+{
+  "name": "bleng-desktop-consumer",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "packageManager": "pnpm@12.4.1",
+  "description": "Desktop lane consumer: the shared dashboard in a real browser against the real daemon, over the browser carrier.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11"
+  }
+}

@@ -1,9 +1,9 @@
 use blehub::{
-    BleErrorCategory, BleEvent, BleEventError, BluetoothUuid, CharacteristicProperties,
-    CommandDispatchError, CommandId, ConnectionId, ConnectionState, ConnectionStateResult,
-    GattCharacteristic, GattCharacteristicId, GattDatabase, GattDescriptorId, GattService,
-    GattServiceId, GattSessionId, NotificationMode, NotificationModeRequest, NotificationState,
-    PeripheralId, SubscriptionId,
+    BleErrorCategory, BleEvent, BleEventError, BluetoothUuid, CancelOutcome,
+    CharacteristicProperties, CommandDispatchError, CommandId, ConnectionId, ConnectionState,
+    ConnectionStateResult, GattCharacteristic, GattCharacteristicId, GattDatabase,
+    GattDescriptorId, GattService, GattServiceId, GattSessionId, NotificationMode,
+    NotificationModeRequest, NotificationState, PeripheralId, SubscriptionId,
 };
 
 use crate::{
@@ -75,7 +75,7 @@ fn database() -> GattDatabase {
             uuid: BluetoothUuid {
                 value: "0000fff0-0000-1000-8000-00805f9b34fb".to_owned(),
             },
-            primary: Some(true),
+            primary: true,
             characteristics: vec![GattCharacteristic {
                 id: CHARACTERISTIC,
                 uuid: BluetoothUuid {
@@ -1350,7 +1350,11 @@ fn cancellation_routes_only_cancellable_connection_operations_and_waits_for_nati
         connections.request_cancellation_for_conn(CONNECTION, 4.into()),
         Some(CancellationDecision::AlreadyRequested(_))
     ));
-    assert!(connections.try_resolve_cancellation_for_conn(CONNECTION, 4.into(), Ok(())));
+    assert!(connections.try_resolve_cancellation_for_conn(
+        CONNECTION,
+        4.into(),
+        Ok(CancelOutcome::Requested)
+    ));
     connections.retire_completed();
     assert!(
         connections
@@ -1459,7 +1463,7 @@ fn subscription_retirement_removes_command_routes_independently_of_subscription_
                 assert_eq!(reservations.commands.route(command_id), Some(route));
                 assert!(!completion.is_completed());
                 assert!(matches!(receipt.has_changed(), Ok(false)));
-                let result = Err(WaiterError::OperationNotCancellable(command_id));
+                let result = Ok(CancelOutcome::NotCancellable);
                 assert!(
                     reservations
                         .resolve_cancellation_and_release_public_events(command_id, result.clone())
@@ -1546,8 +1550,12 @@ fn terminal_retirement_preserves_pending_cancellation_receipts_across_connection
                 connections.require_peripheral_available(PERIPHERAL),
                 Err(WaiterError::PeripheralBusy)
             );
-            assert!(connections.try_resolve_cancellation_for_conn(CONNECTION, 4.into(), Ok(())));
-            assert_eq!(*receipt.borrow(), Some(Ok(())));
+            assert!(connections.try_resolve_cancellation_for_conn(
+                CONNECTION,
+                4.into(),
+                Ok(CancelOutcome::Requested)
+            ));
+            assert_eq!(*receipt.borrow(), Some(Ok(CancelOutcome::Requested)));
             connections.retire_completed();
             connections.retire_completed();
             assert!(
@@ -1605,9 +1613,13 @@ fn failed_connect_retirement_preserves_pending_cancellation_receipt() {
         connections.validate_disconnect(CONNECTION),
         Err(WaiterError::ConnectionNotActive)
     );
-    assert!(connections.try_resolve_cancellation_for_conn(CONNECTION, 1.into(), Ok(())));
+    assert!(connections.try_resolve_cancellation_for_conn(
+        CONNECTION,
+        1.into(),
+        Ok(CancelOutcome::Requested)
+    ));
     connections.retire_completed();
-    assert_eq!(*receipt.borrow(), Some(Ok(())));
+    assert_eq!(*receipt.borrow(), Some(Ok(CancelOutcome::Requested)));
     assert_eq!(connections.require_peripheral_available(PERIPHERAL), Ok(()));
     assert!(
         connections

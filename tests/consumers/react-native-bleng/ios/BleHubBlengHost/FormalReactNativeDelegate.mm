@@ -1,6 +1,6 @@
 #import "FormalReactNativeDelegate.h"
 
-#import <BleHubReactNativeBleng/BlengEngineLifecycle.h>
+#import <BlengReactNative/BlengEngineLifecycle.h>
 #import <React/RCTBundleURLProvider.h>
 #import <ReactCommon/RCTTurboModule.h>
 #import <ReactAppDependencyProvider/RCTAppDependencyProvider.h>

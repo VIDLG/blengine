@@ -201,22 +201,5 @@ impl Supervisor {
 }
 
 fn presence_submission_failure(error: CompanionPresenceSubmissionError) -> ForeignOperationFailure {
-    use ForeignOperationFailureDomain as Domain;
-    match error {
-        CompanionPresenceSubmissionError::Owner(error) => ForeignOperationFailure::new(
-            Domain::Submission,
-            "companion.presence_observation_rejected",
-            &error.to_string(),
-        ),
-        CompanionPresenceSubmissionError::OwnerRetired => ForeignOperationFailure::new(
-            Domain::Lifecycle,
-            "companion.presence_owner_retired",
-            "companion presence source owner retired",
-        ),
-        CompanionPresenceSubmissionError::Unavailable => ForeignOperationFailure::new(
-            Domain::Submission,
-            "companion.presence_observation_unavailable",
-            "companion presence observation synchronization failed",
-        ),
-    }
+    crate::failure::OperationFailure::from(error).into()
 }

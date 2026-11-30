@@ -1,9 +1,17 @@
 # Reviewed BLeng Kotlin API shape; ABI remains unfrozen.
 
+class AdoptPlatformOperation : AdoptPlatformOperationInterface
+
+interface AdoptPlatformOperationInterface {
+    suspend fun cancel(): CancelOutcome
+    fun commandId(): CommandId
+    suspend fun wait(timeoutMs: ULong): PeripheralId
+}
+
 class AssociateCompanionDeviceOperation : AssociateCompanionDeviceOperationInterface
 
 interface AssociateCompanionDeviceOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong)
 }
@@ -26,9 +34,6 @@ enum class BlengContractFailure {
 sealed class BlengException {
     Closed,
     Cancelled,
-    OperationNotFound(commandId: CommandId),
-    OperationAlreadyCompleted(commandId: CommandId),
-    OperationNotCancellable(commandId: CommandId),
     OperationResultConsumed,
     Disconnected,
     InvalidTimeout,
@@ -46,7 +51,9 @@ sealed class BlengException {
 }
 
 interface BlengInterface {
+    suspend fun adoptPlatform(platformId: String, timeoutMs: ULong): PeripheralId
     suspend fun assembleBackend(backend: BleBackend)
+    fun beginAdoptPlatform(platformId: String): AdoptPlatformOperation
     fun beginAssociateCompanion(serviceUuids: List<BluetoothUuid>, displayName: String?, deviceProfile: String?, notifyOnDeviceNearby: Boolean): AssociateCompanionDeviceOperation
     fun beginConnect(peripheral: PeripheralId): ConnectOperation
     fun beginConnectWithOptions(peripheral: PeripheralId, autoConnect: Boolean): ConnectOperation
@@ -70,7 +77,7 @@ interface BlengInterface {
     fun beginStopScan(session: ScanSessionId): StopScanOperation
     fun beginWriteCharacteristic(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, value: ByteArray, writeType: WriteType): WriteOperation
     fun beginWriteDescriptor(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId, value: ByteArray): WriteDescriptorOperation
-    suspend fun cancelOperation(commandId: CommandId)
+    suspend fun cancelOperation(commandId: CommandId): CancelOutcome
     suspend fun connect(peripheral: PeripheralId, timeoutMs: ULong): ConnectionId
     suspend fun connectWithOptions(peripheral: PeripheralId, autoConnect: Boolean, timeoutMs: ULong): ConnectionId
     suspend fun createBond(connection: ConnectionId, timeoutMs: ULong): BondState
@@ -115,7 +122,7 @@ enum class BlengResource {
 class BondOperation : BondOperationInterface
 
 interface BondOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong): BondState
 }
@@ -123,7 +130,7 @@ interface BondOperationInterface {
 class ConnectOperation : ConnectOperationInterface
 
 interface ConnectOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong): ConnectionId
 }
@@ -131,7 +138,7 @@ interface ConnectOperationInterface {
 class DisableNotificationsOperation : DisableNotificationsOperationInterface
 
 interface DisableNotificationsOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong)
 }
@@ -139,7 +146,7 @@ interface DisableNotificationsOperationInterface {
 class DisconnectOperation : DisconnectOperationInterface
 
 interface DisconnectOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong)
 }
@@ -147,7 +154,7 @@ interface DisconnectOperationInterface {
 class DiscoverGattOperation : DiscoverGattOperationInterface
 
 interface DiscoverGattOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong): GattDatabase
 }
@@ -155,7 +162,7 @@ interface DiscoverGattOperationInterface {
 class EnableNotificationsOperation : EnableNotificationsOperationInterface
 
 interface EnableNotificationsOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong): NotificationSubscription
 }
@@ -163,7 +170,7 @@ interface EnableNotificationsOperationInterface {
 class InitializeOperation : InitializeOperationInterface
 
 interface InitializeOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong): AdapterSnapshot
 }
@@ -171,7 +178,7 @@ interface InitializeOperationInterface {
 class MtuOperation : MtuOperationInterface
 
 interface MtuOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong): MtuInfo
 }
@@ -184,7 +191,7 @@ data class NotificationSubscription(
 class QueryDevicesOperation : QueryDevicesOperationInterface
 
 interface QueryDevicesOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong): List<DeviceRecord>
 }
@@ -192,7 +199,7 @@ interface QueryDevicesOperationInterface {
 class ReadDescriptorOperation : ReadDescriptorOperationInterface
 
 interface ReadDescriptorOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong): ByteArray
 }
@@ -200,7 +207,7 @@ interface ReadDescriptorOperationInterface {
 class ReadOperation : ReadOperationInterface
 
 interface ReadOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong): ByteArray
 }
@@ -208,7 +215,7 @@ interface ReadOperationInterface {
 class ReadRssiOperation : ReadRssiOperationInterface
 
 interface ReadRssiOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong): Short
 }
@@ -216,7 +223,7 @@ interface ReadRssiOperationInterface {
 class RefreshGattCacheOperation : RefreshGattCacheOperationInterface
 
 interface RefreshGattCacheOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong)
 }
@@ -224,7 +231,7 @@ interface RefreshGattCacheOperationInterface {
 class SetAdapterEnabledOperation : SetAdapterEnabledOperationInterface
 
 interface SetAdapterEnabledOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong)
 }
@@ -232,7 +239,7 @@ interface SetAdapterEnabledOperationInterface {
 class SetConnectionPriorityOperation : SetConnectionPriorityOperationInterface
 
 interface SetConnectionPriorityOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong)
 }
@@ -240,7 +247,7 @@ interface SetConnectionPriorityOperationInterface {
 class StartScanOperation : StartScanOperationInterface
 
 interface StartScanOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong): ScanSessionId
 }
@@ -248,7 +255,7 @@ interface StartScanOperationInterface {
 class StopScanOperation : StopScanOperationInterface
 
 interface StopScanOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong)
 }
@@ -256,7 +263,7 @@ interface StopScanOperationInterface {
 class WriteDescriptorOperation : WriteDescriptorOperationInterface
 
 interface WriteDescriptorOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong)
 }
@@ -264,7 +271,7 @@ interface WriteDescriptorOperationInterface {
 class WriteOperation : WriteOperationInterface
 
 interface WriteOperationInterface {
-    suspend fun cancel()
+    suspend fun cancel(): CancelOutcome
     fun commandId(): CommandId
     suspend fun wait(timeoutMs: ULong)
 }

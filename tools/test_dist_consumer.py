@@ -1,0 +1,248 @@
+"""Guards the artifact-only consumer against a version bump it did not follow.
+
+`tests/consumers/packaged/package.json` names each tarball by a literal
+`file:../../../dist/<name>/<version>/<unscoped>-<version>.tgz` path, because a consumer delta is
+more readable than a generated project. The cost is that a version bump has to be written in two
+places. This check compares the consumer's paths with the *source* `package.json` versions (no
+`dist/` needed) and fails when they disagree, so the lane cannot point at a tarball that a pack
+would never produce.
+
+Run with `just package::test`.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unittest
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+CONSUMER = PROJECT_ROOT / "tests" / "consumers" / "packaged"
+
+# The packed package -> the directory whose `package.json` declares its name and version.
+SOURCES = {
+    "@blengine/bleng-protocol": "crates/bleng-protocol/ts",
+    "@blengine/react-native-bleng": "integrations/react-native-bleng",
+    "@blengine/tauri-bleng": "integrations/tauri-plugin-bleng/guest-js",
+}
+DIST = PROJECT_ROOT / "dist"
+FILE_SPEC = re.compile(r"^file:(?P<path>.+)$")
+OVERRIDE_LINE = re.compile(r'^\s+"?(?P<name>@[^"]+)"?:\s+"?(?P<spec>file:[^"]+)"?\s*$')
+
+
+def expected_spec(name: str, version: str) -> str:
+    """The `file:` spec pnpm produces for `pnpm pack` of `name@version`.
+
+    pnpm drops the leading `@` and joins scope and name with `-`, so
+    `@blengine/tauri-bleng@0.0.0` packs as `blengine-tauri-bleng-0.0.0.tgz`.
+    """
+    stem = name.removeprefix("@").replace("/", "-")
+    return f"file:../../../dist/{name}/{version}/{stem}-{version}.tgz"
+
+
+def source_version(name: str) -> str:
+    declared = json.loads(
+        (PROJECT_ROOT / SOURCES[name] / "package.json").read_text("utf-8")
+    )
+    if declared.get("name") != name:
+        raise AssertionError(
+            f"{SOURCES[name]}/package.json is {declared.get('name')!r}, not {name!r}"
+        )
+    return declared["version"]
+
+
+def consumer_dependencies() -> dict[str, str]:
+    declared = json.loads((CONSUMER / "package.json").read_text("utf-8"))
+    return {
+        name: spec for name, spec in declared["dependencies"].items() if name in SOURCES
+    }
+
+
+def consumer_overrides() -> dict[str, str]:
+    overrides: dict[str, str] = {}
+    text = (CONSUMER / "pnpm-workspace.yaml").read_text("utf-8")
+    for line in text.splitlines():
+        match = OVERRIDE_LINE.match(line)
+        if match:
+            overrides[match["name"]] = match["spec"]
+    return overrides
+
+
+class ConsumerPathTests(unittest.TestCase):
+    def test_every_packed_line_is_a_direct_dependency(self) -> None:
+        self.assertEqual(set(consumer_dependencies()), set(SOURCES))
+
+    def test_each_path_names_the_version_its_source_declares(self) -> None:
+        for name, spec in consumer_dependencies().items():
+            with self.subTest(package=name):
+                self.assertEqual(spec, expected_spec(name, source_version(name)))
+
+    def test_the_protocol_override_matches_the_direct_dependency(self) -> None:
+        # `@blengine/tauri-bleng` asks for `@blengine/bleng-protocol@0.0.0`; pnpm resolves that range
+        # independently of the direct `file:` dependency, so the override has to exist and agree.
+        overrides = consumer_overrides()
+        self.assertEqual(set(overrides), {"@blengine/bleng-protocol"})
+        self.assertEqual(
+            overrides["@blengine/bleng-protocol"],
+            consumer_dependencies()["@blengine/bleng-protocol"],
+        )
+
+    def test_a_path_points_at_a_directory_the_packer_would_create(self) -> None:
+        for name, spec in consumer_dependencies().items():
+            with self.subTest(package=name):
+                relative = FILE_SPEC.match(spec)["path"]
+                version = source_version(name)
+                self.assertTrue(
+                    relative.startswith(f"../../../dist/{name}/{version}/"),
+                    f"{name} does not point under dist/{name}/{version}/: {relative}",
+                )
+
+
+class ProgramTests(unittest.TestCase):
+    def test_each_program_imports_only_its_package(self) -> None:
+        for name, file in (
+            ("@blengine/react-native-bleng", "react-native.ts"),
+            ("@blengine/tauri-bleng", "tauri.ts"),
+        ):
+            with self.subTest(package=name):
+                program = (CONSUMER / "src" / file).read_text("utf-8")
+                self.assertIn(f"from '{name}'", program)
+                self.assertNotIn("../", program)
+
+    def test_the_tauri_program_covers_the_protocol_reexport(self) -> None:
+        # The guest imports `@blengine/bleng-protocol` by name; a downstream type must still resolve.
+        program = (CONSUMER / "src" / "tauri.ts").read_text("utf-8")
+        self.assertIn("ScanFiltersInput", program)
+
+    def test_each_package_also_has_a_runtime_proof(self) -> None:
+        # Typecheck proves the tarball compiles; a test proves the installed entry actually loads
+        # and keeps its behavior (the RN barrel and the guest both import native/API modules at
+        # load time, so this is where a packaging defect would surface).
+        for name, file in (
+            ("@blengine/react-native-bleng", "react-native.test.ts"),
+            ("@blengine/tauri-bleng", "tauri.test.ts"),
+        ):
+            with self.subTest(package=name):
+                test = (CONSUMER / "src" / file).read_text("utf-8")
+                self.assertIn(f"from '{name}'", test)
+                self.assertGreaterEqual(test.count("it("), 3)
+
+
+class JestConfigTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config = (CONSUMER / "jest.config.js").read_text("utf-8")
+
+    def test_the_packages_are_never_aliased_to_the_checkout(self) -> None:
+        # A `moduleNameMapper` entry for `@blengine/...` would resolve the source tree and turn
+        # this lane into a second source consumer.
+        mappers = [
+            line
+            for line in self.config.splitlines()
+            if "moduleNameMapper" in line or "@blengine" in line
+        ]
+        self.assertTrue(mappers)
+        self.assertNotIn("'^@blengine", self.config)
+        self.assertNotIn("'@blengine/tauri-bleng':", self.config)
+
+    def test_only_native_and_transport_modules_are_stubbed(self) -> None:
+        for stub in (
+            "'^react-native$'",
+            "'^react-native-nitro-modules$'",
+            "'^@tauri-apps/api/(core|event)$'",
+        ):
+            with self.subTest(stub=stub):
+                self.assertIn(stub, self.config)
+
+    def test_the_transform_allowlist_names_the_packed_scope(self) -> None:
+        # The packages ship TypeScript source; without this allowlist jest fails on the first
+        # `export type`. The `.pnpm` branch is what makes it work under pnpm's layout.
+        self.assertIn("@blengine", self.config)
+        self.assertIn(".pnpm", self.config)
+
+    def test_the_runtime_proof_runs_under_a_plain_node_environment(self) -> None:
+        self.assertIn("testEnvironment: 'node'", self.config)
+
+
+class LayoutTests(unittest.TestCase):
+    def test_the_consumer_has_no_source_checkout_alias(self) -> None:
+        # A `paths` alias would make this lane resolve the checkout and stop being artifact-only.
+        tsconfig = json.loads((CONSUMER / "tsconfig.json").read_text("utf-8"))
+        self.assertNotIn("paths", tsconfig["compilerOptions"])
+        self.assertNotIn("baseUrl", tsconfig["compilerOptions"])
+
+    def test_the_lockfile_is_not_tracked(self) -> None:
+        ignored = (CONSUMER / ".gitignore").read_text("utf-8")
+        self.assertIn("pnpm-lock.yaml", ignored.splitlines())
+
+    def test_the_consumer_lives_outside_the_ignored_dist_directory(self) -> None:
+        # `dist/` is ignored by `**/dist/`; a consumer inside it would be invisible to review.
+        self.assertNotIn("dist", CONSUMER.parts)
+
+
+class MavenCoverageTests(unittest.TestCase):
+    """The Android coordinates the RN module compiles against must be a package we can build.
+
+    `dist/` holds them as a local Maven repository (`kind: maven`). This guards the two halves
+    against drift: the Gradle file is what an integrator's build reads, the staged repositories are
+    what the packer merges. Parsing runs offline; discovery only when staging exists.
+    """
+
+    GRADLE = (
+        PROJECT_ROOT
+        / "integrations"
+        / "react-native-bleng"
+        / "android"
+        / "build.gradle"
+    )
+    JUST = PROJECT_ROOT / "just" / "package" / "mod.just"
+    STAGED = (
+        PROJECT_ROOT / ".work" / "staged" / "android-maven",
+        PROJECT_ROOT / ".work" / "staged" / "android-bleng-maven",
+    )
+    DECLARED = re.compile(r"api\s*\(?\s*'([\w.\-]+):([\w.\-]+):([\w.\-]+)'")
+    # Coordinates in *our* group are shipped in the local repository package; everything else
+    # (coroutines, junit, androidx, react-android) comes from a public repository, and asserting
+    # those would only pin someone else's release schedule.
+    PACKAGED_GROUP_PREFIX = "dev.blengine"
+
+    def declared(self) -> dict[str, str]:
+        text = self.GRADLE.read_text(encoding="utf-8")
+        found: dict[str, str] = {}
+        for group, artifact, version in self.DECLARED.findall(text):
+            if not group.startswith(self.PACKAGED_GROUP_PREFIX):
+                continue
+            found[f"{group}:{artifact}"] = version
+        return found
+
+    def test_the_rn_module_declares_maven_coordinates(self) -> None:
+        self.assertTrue(
+            self.declared(),
+            f"no `api 'group:artifact:version'` in the {self.PACKAGED_GROUP_PREFIX} group found",
+        )
+
+    def test_the_package_recipe_merges_the_staged_repositories(self) -> None:
+        just = self.JUST.read_text(encoding="utf-8")
+        for repo in (".work/staged/android-maven", ".work/staged/android-bleng-maven"):
+            with self.subTest(repo=repo):
+                self.assertIn(repo, just)
+
+    def test_every_declared_coordinate_is_in_the_staged_repositories(self) -> None:
+        if not all(repo.is_dir() for repo in self.STAGED):
+            self.skipTest(
+                "Android staging is absent; run the staging recipes to check coverage"
+            )
+        from tools import package_dist
+
+        available = {
+            coordinate.label
+            for repo in self.STAGED
+            for coordinate in package_dist.discover_coordinates(repo)
+        }
+        for label, version in self.declared().items():
+            with self.subTest(coordinate=label):
+                self.assertIn(f"{label}:{version}", available)
+
+
+if __name__ == "__main__":
+    unittest.main()

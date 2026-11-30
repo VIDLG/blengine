@@ -1,22 +1,30 @@
 [workspace]
 members = [
+    # contract → runtime → session orchestration (the freeze tier's libraries)
     "crates/blehub",
     "crates/bleng",
-
     "crates/bleng-supervisor",
-    "crates/bleng-uniffi",
+
+    # final Stable UniFFI images, one per package line
     "crates/blehub-uniffi",
-    "apps/desktop/protocol",
-    "apps/desktop/host",
-    "apps/desktop/server",
-    "tests/support/blehub-testkit",
+    "crates/bleng-uniffi",
+
+    # reusable host-side libraries (not part of the frozen ABI)
+    "crates/bleng-protocol",
+    "crates/bleng-host",
+    "crates/bleng-server",
+
+    # a runnable sample, and the test-only doubles every tier opts into
+    "examples/desktop/cli",
+    "testkits/blehub-testkit",
 ]
 resolver = "3"
 
 [workspace.package]
-version = "0.0.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
 publish = false
 
 [workspace.dependencies]
@@ -31,6 +39,7 @@ getset = "=0.1.7"
 kameo = "=0.22.2"
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 scopeguard = { version = "=1.2.0", default-features = false }
+strum = { version = "=0.28.0", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 tokio-util = { version = "=0.7.19", default-features = false, features = ["rt"] }

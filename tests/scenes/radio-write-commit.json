@@ -1,0 +1,24 @@
+{
+  "scene": "radio-write-commit",
+  "step_timeout_ms": 20000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "adapter-state", "equals": "powered_on", "timeout_ms": 20000 },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "contains": "BleHubMultiRfV2DKA", "timeout_ms": 25000 },
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "BleHubMultiRfV2DKA" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 25000 },
+    { "op": "sleep", "ms": 800 },
+    { "op": "tap", "text": "Discover GATT" },
+    { "op": "wait", "id": "characteristic", "min_count": 5, "timeout_ms": 25000 },
+    { "op": "type", "id": "characteristic-write", "text": "x", "within": "characteristic", "within_text": "fff10000" },
+    { "op": "tap", "text": "Write", "within": "characteristic", "within_text": "fff10000" },
+    { "op": "wait", "id": "log-line", "contains": "wrote ", "timeout_ms": 20000 },
+    { "op": "read", "id": "log-line", "contains": "wrote ", "as": "write" },
+    { "op": "tap", "text": "Read", "within": "characteristic", "within_text": "fff10000" },
+    { "op": "wait", "id": "log-line", "contains": "\"x\" (78)", "timeout_ms": 15000 },
+    { "op": "read", "id": "log-line", "contains": "\"x\" (78)", "as": "after" },
+    { "op": "tap", "text": "Disconnect" },
+    { "op": "wait", "id": "connection", "count": 0, "timeout_ms": 15000 }
+  ]
+}

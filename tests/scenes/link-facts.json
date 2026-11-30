@@ -1,0 +1,22 @@
+{
+  "scene": "link-facts",
+  "step_timeout_ms": 15000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "count": 1, "timeout_ms": 10000 },
+    { "op": "tap", "text": "Connect", "within": "advertisement" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Read RSSI" },
+    { "op": "wait", "id": "connection", "contains": "rssi -50 dBm", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Query MTU" },
+    { "op": "wait", "id": "connection", "contains": "mtu 517", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Request MTU 185" },
+    { "op": "wait", "id": "connection", "contains": "mtu 185", "timeout_ms": 10000 },
+    { "op": "tap", "text": "High priority" },
+    { "op": "wait", "id": "log-line", "contains": "connection priority requested: high", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Refresh GATT" },
+    { "op": "wait", "id": "log-line", "contains": "gatt cache refreshed", "timeout_ms": 10000 },
+    { "op": "read", "id": "connection", "as": "link" }
+  ]
+}

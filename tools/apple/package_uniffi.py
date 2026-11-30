@@ -126,6 +126,49 @@ let package = Package(
 )
 """
 
+#: Suffix of the bindings-only staging tree that sits next to a static package.
+DESKTOP_BINDINGS_SUFFIX = "-bindings"
+
+#: The C target's only compilation unit: SwiftPM needs an object per target.
+DESKTOP_BINDINGS_C_SOURCE = """/* Header-only target: the C surface is the UniFFI header, so this file exists only to
+   give SwiftPM a compilation unit. */
+"""
+
+DESKTOP_BINDINGS_MANIFEST = """// swift-tools-version: 5.9
+import PackageDescription
+
+// Bindings-only flavour of the staged UniFFI package: the Swift bindings and the C
+// header, with NO Rust archive. A Rust process that already links `blehub` and then
+// links the static flavour gets two copies of every `uniffi_*` symbol and two ticket
+// registries, so the desktop host must build against this package and let the host
+// binary supply the symbols. The RN/iOS direction keeps the static flavour.
+let package = Package(
+    name: "BleHubUniFfi",
+    platforms: [
+        .iOS(.v16),
+        .macOS(.v13),
+    ],
+    products: [
+        .library(
+            name: "BleHubUniFfi",
+            targets: ["BleHubUniFfi"]
+        ),
+    ],
+    targets: [
+        .target(
+            name: "blehubFFI",
+            path: "Sources/blehubFFI",
+            publicHeadersPath: "include"
+        ),
+        .target(
+            name: "BleHubUniFfi",
+            dependencies: ["blehubFFI"],
+            path: "Sources/BleHubUniFfi"
+        ),
+    ]
+)
+"""
+
 
 def _required_executable(name: str) -> str:
     executable = shutil.which(name)
@@ -532,6 +575,59 @@ def _write_swift_package(xcframework: Path, layout: PackageLayout) -> None:
     _validate_xcframework(xcframework, layout.components)
 
 
+def _write_desktop_bindings_package(
+    layout: PackageLayout, header_roots: dict[str, Path]
+) -> Path:
+    """Stage the bindings-only package a Rust-owned process links against.
+
+    `:param layout:` the package layout whose bindings and headers are already staged.
+    `:param header_roots:` per-slice header directories from `_stage_headers`.
+    `:returns:` the bindings-only package root.
+
+    The static package ships `libblehub_uniffi.a`, which carries its own copy of
+    `blehub` and of the UniFFI scaffolding. A Rust binary that already links `blehub`
+    and then links that archive gets two definitions of every `uniffi_*` symbol; the
+    linker keeps one of each, and the two ticket registries can disagree, so the
+    backend handoff is no longer single-owner. This package ships the Swift bindings
+    and the C header only.
+    """
+    root = layout.package_root.with_name(
+        layout.package_root.name + DESKTOP_BINDINGS_SUFFIX
+    )
+    shutil.rmtree(root, ignore_errors=True)
+
+    sources = root / "Sources" / SWIFT_MODULE_NAME
+    sources.mkdir(parents=True)
+    for component in layout.components:
+        source_name = f"{component}.swift"
+        _ = shutil.copy2(layout.bindings_root / source_name, sources / source_name)
+
+    header_target = root / "Sources" / "blehubFFI"
+    headers = header_target / "include"
+    headers.mkdir(parents=True)
+    for header in sorted(header_roots["macos"].iterdir()):
+        _ = shutil.copy2(header, headers / header.name)
+    _ = (header_target / "empty.c").write_text(
+        DESKTOP_BINDINGS_C_SOURCE, encoding="utf-8", newline="\n"
+    )
+
+    _ = (root / "Package.swift").write_text(
+        DESKTOP_BINDINGS_MANIFEST, encoding="utf-8", newline="\n"
+    )
+    _ = (root / "BleHubUniFfi.flavor").write_text(
+        "production-bindings\n", encoding="utf-8", newline="\n"
+    )
+
+    # Fail closed if a future change reintroduces a Rust archive here: this package
+    # exists precisely to contain none.
+    archives = sorted(root.rglob("*.a")) + sorted(root.rglob("*.xcframework"))
+    if archives:
+        raise RuntimeError(
+            f"the desktop bindings package must not contain a Rust archive: {archives}"
+        )
+    return root
+
+
 def main() -> int:
     if sys.platform != "darwin":
         raise SystemExit("BleHub UniFFI Apple packaging requires macOS and Xcode")
@@ -567,6 +663,9 @@ def main() -> int:
         _write_swift_package(xcframework, layout)
         flavor = "bleng" if layout.bleng else "production"
         print(f"blehub_uniffi_apple_{flavor}_package={layout.package_root}")
+        if not layout.bleng:
+            bindings = _write_desktop_bindings_package(layout, header_roots)
+            print(f"blehub_uniffi_apple_{flavor}_bindings_package={bindings}")
     return 0
 
 

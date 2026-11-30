@@ -134,11 +134,11 @@ Repository ownership is split by responsibility rather than placing guest behavi
 tests/peripherals/archive/bless/  # Archived BLESS provider and guest fixture behavior.
 tests/peripherals/android/        # Explicit-compatibility Android provider and app fixture.
 tests/peripherals/nrf52840/       # nRF52840 provider implementation.
-tests/support/peripheral/         # Shared provider process/readiness/cleanup support.
+tests/peripherals/nrf52840/support/         # Shared provider process/readiness/cleanup support.
 vm/archive/linux-peripheral/      # Archived Packer template, image locks, and guest provisioning inputs.
 ```
 
-Shared GATT scenarios remain under `tests/conformance/scenarios/`; provider code consumes those project-owned fixtures instead of duplicating UUIDs, manufacturer data, or payload contracts.
+Shared GATT scenarios remain under `tests/conformance/`; provider code consumes those project-owned fixtures instead of duplicating UUIDs, manufacturer data, or payload contracts.
 
 ### VM command namespace
 

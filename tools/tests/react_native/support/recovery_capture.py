@@ -31,7 +31,7 @@ DEVICE_ID = "official-device-identifier"
 
 IOS_URL = f"file:///private/var/containers/Bundle/Application/install/{APP_NAME}/"
 
-ANDROID_URI = "file:/data/app/~~install==/com.blehubnitrohost-code==/base.apk"
+ANDROID_URI = "file:/data/app/~~install==/dev.blengine.reactnative.host-code==/base.apk"
 
 
 def document(command: str, result: dict[str, Any]) -> dict[str, Any]:

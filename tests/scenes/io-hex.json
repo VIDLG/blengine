@@ -1,0 +1,20 @@
+{
+  "scene": "io-hex",
+  "step_timeout_ms": 15000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "count": 1, "timeout_ms": 10000 },
+    { "op": "tap", "text": "Connect", "within": "advertisement" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Discover GATT" },
+    { "op": "wait", "id": "characteristic", "contains": "fff1", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Hex", "within": "characteristic-controls" },
+    { "op": "type", "id": "characteristic-write", "text": "68 65 6c 6c 6f", "within": "characteristic", "within_text": "fff1" },
+    { "op": "tap", "text": "Write", "within": "characteristic-controls" },
+    { "op": "wait", "id": "log-line", "contains": "wrote ", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Read", "within": "characteristic-controls" },
+    { "op": "wait", "id": "log-line", "contains": "\"hello\" (68 65 6c 6c 6f)", "timeout_ms": 10000 },
+    { "op": "read", "id": "log-line", "contains": "\"hello\" (68 65 6c 6c 6f)", "as": "readback" }
+  ]
+}

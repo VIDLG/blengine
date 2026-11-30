@@ -41,7 +41,7 @@
 ## 先决条件
 
 - **原生产物**：这个包是"源码 + 预编译原生镜像"。Android 需要已发布的
-  `dev.blehub:bleng`（内含 `blehub + bleng + bleng_supervisor` 单镜像）AAR；Apple 需要已 staged
+  `dev.blengine:bleng`（内含 `blehub + bleng + bleng_supervisor` 单镜像）AAR；Apple 需要已 staged
   的 `apple-bleng` UniFFI 包。仓库内由
   [`tools/react_native/stage_bleng_apple.py`](../../tools/react_native/stage_bleng_apple.py) 与
   `pixi run just ffi android-bleng-build` 产出。

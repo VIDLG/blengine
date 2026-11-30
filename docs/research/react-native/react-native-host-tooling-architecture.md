@@ -459,7 +459,7 @@ startup-off 的实时控制 stdout 不能使用 `xcodebuild -quiet`：XCTest emi
 | `tools/tests/react_native/` | RN host 无设备回归 | 供其他测试导入的 TestCase 工厂 |
 | `tools/tests/react_native/support/` | RN-only capture/parent Harness、样本 | live authority、跨所有场景万能 Harness |
 | `tools/android/test_*control.py` | permission/radio controller OS-readback、deadline、ownership 回归 | 真实系统 mutation 或 RF 结论 |
-| `tests/support/rf_lab/` | 两侧确实共用的纯 marker/protocol 样本 | SDK 控制、RN-only Harness |
+| `testkits/rf_lab/` | 两侧确实共用的纯 marker/protocol 样本 | SDK 控制、RN-only Harness |
 | `tests/peripherals/nrf52840/support/` | BTP/Peripheral emulator、synthetic fixture receipt、资源 mock | RN tooling-only Harness、真实 provider authority |
 | `tests/peripherals/nrf52840/` 非测试模块 | 真实 fixture、lease、session、attestation | synthetic support、TestCase 依赖 |
 

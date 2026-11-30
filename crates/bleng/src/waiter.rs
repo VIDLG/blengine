@@ -17,7 +17,7 @@ use std::{
 use blehub::{
     AdapterSnapshot, BleEventError, BondState, CommandDispatchError, CommandId, ConnectionId,
     GattCharacteristicId, GattDatabase, GattDescriptorId, GattSessionId, MtuInfo, NotificationMode,
-    SubscriptionId,
+    PeripheralId, SubscriptionId,
 };
 use tokio::sync::oneshot;
 
@@ -41,6 +41,7 @@ pub(crate) enum WaiterExpectation {
     Initialized,
     AdapterControl,
     DevicesListed,
+    AdoptPlatform,
     CompanionAssociation,
     ScanStarted(blehub::ScanSessionId),
     ScanStopped(blehub::ScanSessionId),
@@ -106,6 +107,7 @@ impl WaiterExpectation {
             Self::Initialized
             | Self::AdapterControl
             | Self::DevicesListed
+            | Self::AdoptPlatform
             | Self::CompanionAssociation
             | Self::ScanStarted(_)
             | Self::ScanStopped(_)
@@ -119,6 +121,7 @@ pub(crate) enum WaiterSuccess {
     Initialized(AdapterSnapshot),
     AdapterCommandCompleted,
     DevicesListed(Vec<blehub::DeviceRecord>),
+    PlatformPeerAdopted(PeripheralId),
     CompanionAssociationRequested,
     ScanStarted(blehub::ScanSessionId),
     ScanStopped(blehub::ScanSessionId),
@@ -192,9 +195,6 @@ pub(crate) enum WaiterError {
     Disconnected,
     /// The facade has no attached Hub to which it can dispatch a command.
     BackendNotAssembled,
-    OperationNotFound(CommandId),
-    OperationAlreadyCompleted(CommandId),
-    OperationNotCancellable(CommandId),
     /// A typed operation's one-shot result receiver was already consumed.
     OperationResultConsumed,
     /// The attached Hub exists, but initialization is incomplete.
@@ -224,25 +224,6 @@ impl From<WaiterCloseReason> for WaiterError {
         match reason {
             WaiterCloseReason::Closed => Self::Closed,
             WaiterCloseReason::TransportFault => Self::TransportFault,
-        }
-    }
-}
-
-impl WaiterError {
-    /// Maps the backend receipt for an explicit cancellation request.
-    /// Ordinary operation dispatches must keep using `DispatchRejected`.
-    pub(crate) fn from_cancellation_dispatch(error: CommandDispatchError) -> Self {
-        match error {
-            CommandDispatchError::OperationNotFound { target_command_id } => {
-                Self::OperationNotFound(target_command_id)
-            }
-            CommandDispatchError::OperationAlreadyCompleted { target_command_id } => {
-                Self::OperationAlreadyCompleted(target_command_id)
-            }
-            CommandDispatchError::OperationNotCancellable { target_command_id } => {
-                Self::OperationNotCancellable(target_command_id)
-            }
-            error => Self::DispatchRejected(error),
         }
     }
 }

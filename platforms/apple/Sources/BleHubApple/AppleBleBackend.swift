@@ -285,6 +285,47 @@ public final class AppleBleBackend: NSObject, BleBackend, @unchecked Sendable {
         }
     }
 
+    /// Resolves a platform identity into this backend's peripheral id, without scanning.
+    ///
+    /// A CoreBluetooth UUID the system already knows answers with the backend's own key; an unknown
+    /// or malformed identity is a typed `NotFound` terminal and never touches the radio.
+    public func adoptPlatform(command: AdoptPlatformCommand) throws {
+        try onQueue {
+            try lifecycle.requireReady(operation: "adopt platform")
+            guard let centralManager else {
+                throw CommandDispatchError.BackendUnavailable(
+                    detail: "Apple CoreBluetooth manager is unavailable",
+                    platformDetails: nil
+                )
+            }
+            if let error = AppleEventMapper.scanAvailabilityError(
+                state: centralManager.state,
+                authorization: CBManager.authorization
+            ) {
+                push(.commandCompleted(commandId: command.commandId, error: error))
+                return
+            }
+            guard let id = scanController.adoptPlatform(centralManager, platformId: command.platformId)
+            else {
+                push(
+                    .commandCompleted(
+                        commandId: command.commandId,
+                        error: BleEventError(
+                            category: .notFound,
+                            message: "CoreBluetooth does not know this platform identity",
+                            platformDetails: nil
+                        )
+                    )
+                )
+                return
+            }
+            push(
+                .platformPeerAdopted(commandId: command.commandId, peripheralId: id),
+                .commandCompleted(commandId: command.commandId, error: nil)
+            )
+        }
+    }
+
     public func associateCompanionDevice(command: AssociateCompanionDeviceCommand) throws {
         try onQueue {
             try lifecycle.requireReady(operation: "associate companion device")
@@ -358,11 +399,16 @@ public final class AppleBleBackend: NSObject, BleBackend, @unchecked Sendable {
     public func connect(command: ConnectCommand) throws {
         try onQueue {
             try lifecycle.requireReady(operation: "connect")
-            if command.autoConnect {
-                throw CommandDispatchError.NotSupported(
-                    detail: "CoreBluetooth cannot request an auto-connect link"
-                )
-            }
+            // `autoConnect` is accepted rather than refused, because CoreBluetooth has no one-shot
+            // connect to opt out of: `connect(_:options:)` stays pending until the peripheral is
+            // connectable and is only abandoned by `cancelPeripheralConnection`. That is already the
+            // standing "link whenever the peer appears" behaviour the flag asks for.
+            //
+            // `CBConnectPeripheralOptionEnableAutoReconnect` (macOS 14/iOS 17) is deliberately NOT
+            // passed: it extends the request across a link *end*, where the system reconnects behind
+            // the app and delays the disconnect callback. This contract ends a connection for good
+            // when the link drops (Android does the same), so a peer that returns afterwards needs a
+            // new connect instead of a silent second link on a retired connection id.
             guard let centralManager else {
                 throw CommandDispatchError.BackendUnavailable(
                     detail: "Apple CoreBluetooth manager is unavailable",
@@ -761,17 +807,23 @@ public final class AppleBleBackend: NSObject, BleBackend, @unchecked Sendable {
         }
     }
 
-    public func cancelOperation(request: CancelOperationRequest) throws {
+    public func cancelOperation(request: CancelOperationRequest) throws -> CancelOutcome {
         try onQueue {
             try lifecycle.requireReady(operation: "cancel operation")
-            let connection = try AppleOperationCancellation.cancel(
+            let location: AppleConnectionCorrelation
+            switch AppleOperationCancellation.cancel(
                 commandId: request.targetCommandId,
                 connections: connectionController,
                 gatt: gattController,
                 io: gattIoController
-            )
+            ) {
+            case .answered(let outcome):
+                return outcome
+            case .requested(let connection):
+                location = connection
+            }
             gattWatchdogs.cancel(
-                connectionId: connection.connectionId,
+                connectionId: location.connectionId,
                 kind: .writeCapacity(request.targetCommandId)
             )?.cancel()
             push(
@@ -784,9 +836,10 @@ public final class AppleBleBackend: NSObject, BleBackend, @unchecked Sendable {
                     )
                 )
             )
-            if let peripheral = connection.peripheral as? CBPeripheral {
-                driveGattIo(connection: connection, peripheral: peripheral)
+            if let peripheral = location.peripheral as? CBPeripheral {
+                driveGattIo(connection: location, peripheral: peripheral)
             }
+            return .requested
         }
     }
 

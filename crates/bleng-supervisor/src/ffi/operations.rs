@@ -11,7 +11,7 @@ use blehub::{
     ScanSessionId, SubscriptionId, WriteType,
 };
 use bleng::{
-    AssociateCompanionDeviceOperation, BondOperation, ConnectOperation,
+    AdoptPlatformOperation, AssociateCompanionDeviceOperation, BondOperation, ConnectOperation,
     DisableNotificationsOperation, DisconnectOperation, DiscoverGattOperation,
     EnableNotificationsOperation, MtuOperation, QueryDevicesOperation, ReadDescriptorOperation,
     ReadOperation, ReadRssiOperation, RefreshGattCacheOperation, SetAdapterEnabledOperation,
@@ -20,9 +20,10 @@ use bleng::{
 };
 
 use super::super::failure::{
-    ForeignOperationCommandResult, ForeignOperationFailure, ForeignOperationFailureDomain,
-    bleng_failure, normalize_timeout,
+    ForeignCancelResult, ForeignOperationCommandResult, ForeignOperationFailure,
+    ForeignOperationFailureDomain, bleng_failure, cancel_result_from, normalize_timeout,
 };
+use super::super::scan_view::{ForeignPeripheralAdoptResult, SupervisedPeripheral};
 use super::super::types::ForeignOwnerContext;
 use super::{Supervisor, SupervisorState};
 use crate::{RecoveryContext, SessionSupervisor, SupervisorOperationError};
@@ -63,6 +64,7 @@ pub struct ForeignAdapterControlBeginResult {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ForeignDeviceRecord {
     pub key: String,
+    pub platform_id: Option<String>,
     pub local_name: Option<String>,
     pub connected: bool,
     pub bonded: bool,
@@ -84,6 +86,20 @@ pub struct ForeignDeviceListResult {
 #[derive(uniffi::Object)]
 pub struct SupervisedDeviceQuery {
     operation: Arc<QueryDevicesOperation>,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct ForeignPlatformAdoptBeginResult {
+    pub adoption: Option<Arc<SupervisedPlatformAdoption>>,
+    pub failure: Option<ForeignOperationFailure>,
+}
+
+/// One platform-identity resolution; its answer is a peripheral capability, not a link.
+#[derive(uniffi::Object)]
+pub struct SupervisedPlatformAdoption {
+    supervisor: std::sync::Weak<Supervisor>,
+    context: ForeignOwnerContext,
+    operation: Arc<AdoptPlatformOperation>,
 }
 
 /// One bounded GATT-cache refresh receipt.
@@ -481,6 +497,37 @@ impl Supervisor {
 }
 
 #[uniffi::export]
+impl Supervisor {
+    /// Resolves one platform identity into a peripheral capability, without scanning.
+    pub fn begin_adopt_platform_view(
+        self: Arc<Self>,
+        context: ForeignOwnerContext,
+        platform_id: String,
+    ) -> ForeignPlatformAdoptBeginResult {
+        let adoption_context = context.clone();
+        match self.submit_operation(context, move |supervisor, context| {
+            supervisor.begin_adopt_platform(context, platform_id)
+        }) {
+            Ok(operation) => ForeignPlatformAdoptBeginResult {
+                adoption: Some(Arc::new(SupervisedPlatformAdoption {
+                    supervisor: Arc::downgrade(&self),
+                    context: adoption_context,
+                    operation,
+                })),
+                failure: None,
+            },
+            Err(error) => {
+                let failure: Box<ForeignOperationFailure> = error.into();
+                ForeignPlatformAdoptBeginResult {
+                    adoption: None,
+                    failure: Some(*failure),
+                }
+            }
+        }
+    }
+}
+
+#[uniffi::export]
 impl SupervisedCompanionAssociation {
     pub async fn wait_result(&self, timeout_ms: f64) -> ForeignOperationCommandResult {
         let timeout_ms = match normalize_timeout(timeout_ms) {
@@ -496,14 +543,8 @@ impl SupervisedCompanionAssociation {
         )
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -523,14 +564,8 @@ impl SupervisedAdapterControl {
         )
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -553,6 +588,7 @@ impl SupervisedDeviceQuery {
                         .into_iter()
                         .map(|device| ForeignDeviceRecord {
                             key: device.key,
+                            platform_id: device.platform_id,
                             local_name: device.local_name,
                             connected: device.connected,
                             bonded: device.bonded,
@@ -571,14 +607,46 @@ impl SupervisedDeviceQuery {
         }
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
+    }
+}
+
+#[uniffi::export]
+impl SupervisedPlatformAdoption {
+    /// Consumes one resolved peripheral capability a normal connect can address.
+    pub async fn wait_result(&self, timeout_ms: f64) -> ForeignPeripheralAdoptResult {
+        let timeout_ms = match normalize_timeout(timeout_ms) {
+            Ok(timeout_ms) => timeout_ms,
+            Err(failure) => {
+                return ForeignPeripheralAdoptResult {
+                    peripheral: None,
+                    failure: Some(*failure),
+                };
+            }
+        };
+        match self.operation.wait(timeout_ms).await {
+            Ok(id) => ForeignPeripheralAdoptResult {
+                peripheral: Some(Arc::new(SupervisedPeripheral {
+                    supervisor: self.supervisor.clone(),
+                    context: self.context.clone(),
+                    id,
+                    local_name: None,
+                })),
+                failure: None,
+            },
+            Err(error) => ForeignPeripheralAdoptResult {
+                peripheral: None,
+                failure: Some(bleng_failure(
+                    ForeignOperationFailureDomain::Operation,
+                    error,
+                )),
+            },
+        }
+    }
+
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -598,14 +666,8 @@ impl SupervisedRefreshGattCache {
         )
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 

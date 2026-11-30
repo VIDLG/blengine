@@ -27,7 +27,8 @@
 | `beginRead` / `beginWrite`（两种写型）/ `beginReadRssi` | ✅ | ✅ `io` | | |
 | `beginSubscription` / `waitUntilEnabled` / `nextEvent` / `beginDisable` / `detach` | ✅ | ✅ `notification`/`indication` | | |
 | `BlengGattDescriptor.beginRead` / `beginWrite`（CCCD）+ `descriptorReadTotal` | ✅ `Descriptor.test.tsx` | ✅ `descriptor-io` | | Android 写 `done`；iOS 读 `done`、写为平台**类型化拒绝**（CoreBluetooth 只允许 `setNotifyValue`，直接写会断言崩溃） |
-| `beginDeviceQuery('connected')` + `BlengDeviceInfo.key` 与 `peripheral.key()` 对齐 | ✅ `Devices.test.tsx` | ✅ `devices-query` | | 两端 2026-11-26 真机通过 |
+| `beginDeviceQuery('connected')` + `BlengDeviceInfo.key` 与 `peripheral.key()` 对齐 | ✅ `Devices.test.tsx` | ✅ `devices-query` | | 两端 2026-11-26 真机通过；2026-11-29 起记录还带只读的 `platformId`（平台身份，供应用比对，不可解析/记日志） |
+| `adoptPeripheral(key)`（把一个清单 key 重新寻址为能力） | ✅ `Devices.test.tsx` | 场景已落地（`adopt`），**未跑真机** | | 同一个 `connected` 清单的 key 被重新寻址；不建链、不扫描，平台答 `done` 或自身的 `not_supported` |
 | 取消（`cancel` / 排队 / 恢复） | ✅ | ✅ `cancellation` | | |
 | `beginQueryMtu` / `beginRequestMtu` / `beginSetConnectionPriority` / `beginGattCacheRefresh` | ✅ | ✅ `link-facts` | | Android 三者 `done`；iOS 后三者 `unsupported`（两端 2026-11-26 真机通过） |
 | CCC 拒绝的两面 | ✅ | ✅ `ccc-enable-reject`/`ccc-disable-reject` | | |
@@ -55,7 +56,7 @@
 | `beginQueryDevices(companion)` | ✅ | `NotSupported`：companion 是 Android 平台特性 | ✅（同一测试覆盖无链路路径） | ✅ `devices-kinds`（两端） | — |
 | `beginCompanionAssociation` | ✅（CompanionDeviceManager） | `NotSupported` | — | — | — |
 | `beginCompanionPresence` | ✅ | 无 backend 实现 | — | — | — |
-| `adoptPeripheral(key)` | ✅ | ✅ | — | — | — |
+| `adoptPeripheral(key)` | ✅ | ✅ | ✅ `Devices.test.tsx` | 🟡 `adopt`（场景已落地，未跑真机） | — |
 | `beginQueryMtu`（`request=None`） | ✅ `route.mtu` | ✅（`mtu=nil`，给两种写上限） | — | — | — |
 | `beginRequestMtu(n)` | ✅ `requestMtu` | `NotSupported`：`CoreBluetooth does not support explicit MTU requests` | — | — | — |
 | `beginSetConnectionPriority` | ✅ | `NotSupported`：`CoreBluetooth does not expose connection priority` | — | — | — |
@@ -75,27 +76,26 @@
 | 4 | **`devices-query`** | `connected` 清单里出现本场 peer（按 owner-scoped key 比对，不是按位置或名字）；`bonded`/`companion` 在 iOS 上如实拒绝 | 已完成（1 个控件并入 scan 主行，事实走 `run-status`） | ✅ 两端真机 2026-11-26（见 `2026-11-26-ios-seven-scenes.md`） |
 | 4b | **`devices-kinds`** | 主线不需要的两种清单（`bonded` / `companion`）：**不需要对端或链路**，每个答案必须是平台自己的清单或自身的 `not_supported` | 已完成（Probe 页 2 个控件 + `devicesKind` 标量；owner 级探针记录，不依赖 `ScanRun`） | ✅ 两端真机 2026-11-26（iOS 两种清单都以平台码拒绝，见 `2026-11-26-ios-seven-scenes.md`） |
 | 5 | **`bond`** | 创建/移除配对 + `nextState` 进度；iOS 如实拒绝 | 2 个控件 + 1 个标量 | 高（fixture 需可配对，固件要加 SMP） |
-| 6 | **`auto-connect`** | Android 断链后在 peer 重新广播时自动重连；iOS 如实拒绝 | 已完成（Probe 页 1 个控件 + `auto` 标量） | ✅ 两端真机 2026-11-26（iOS 以平台码拒绝，见 `2026-11-26-ios-seven-scenes.md`） |
+| 6 | **`auto-connect`** | 请求“peer 出现就连接”的常驻链路；两端都用**等待**表达（Android `connectGatt(autoConnect=true)`，CoreBluetooth `connect` 本就挂起），但都不在已有链路结束后自动重连 | 已完成（Probe 页 1 个控件 + `auto` 标量）。2026-11-29 Apple 从「拒绝」改为「接受」（`2026-11-29-apple-auto-connect.md`）；dev fake 仍以自身理由拒绝 | ✅ macOS RF 2026-11-29；历史 iOS 设备证据（拒绝时代）见 `2026-11-26-ios-seven-scenes.md` |
 | 7 | **`companion`** | Android 关联 + presence 流；iOS 如实拒绝 | 1 个控件 + presence 标量 | 高（系统 intent + 用户确认，可能就是不该自动化的那类） |
-| 8 | **`adopt-peripheral`** | 本机作为 Peripheral 被外部 Central 连接 | 1 个控件 + 一个 peer 侧 Central | 很高（需要 Central 角色 peer：Mac/iPhone/DK tester） |
+| 8 | **`adopt`** | 一个 `connected` 清单 key 被重新寻址为能力（不建链、不扫描），平台答 `done` 或自身的 `not_supported` | 已完成（Probe 页 1 个控件 + `adopt` 标量；owner 级记录，复用最近一次清单的 key） | 场景已落地，**未跑真机** |
 
 不做成场景的：`BlengProvider`/`shareLane`/`failureReason` 这类纯 JS 派生（jest 已经是它们的正确层级），
 以及 `beginQueryMtu` 之外的纯 Rust facade 契约（`crates/bleng/src/tests/facade_tests.rs` 已覆盖）。
 
-### 明确不列成 S 级的三条（及原因）
+### 明确不列成 S 级的两条（及原因）
 
-这三条不是"还没做"，而是**按当前实验室条件不应该做成 S 级**。写成场景只会得到一条看起来通过、
+这两条不是"还没做"，而是**按当前实验室条件不应该做成 S 级**。写成场景只会得到一条看起来通过、
 实际上什么都没证明的 trace：
 
 | 能力 | 为什么不该有 S 级场景 |
 |---|---|
 | `beginBond` / `beginRemoveBond` | 固件 `multifunction-rf-v2-a` 没有 SMP/配对面，场景只能等到超时；真正要加的是固件能力和一个新 profile，不是 App 面 |
 | `beginCompanionAssociation` / `beginCompanionPresence` | 关联会弹系统 pairing/授权 intent，需要人工确认；把"人点同意"自动化会把场景结果变成对操作员的断言 |
-| `adoptPeripheral(key)` | 需要**另一个 Central 角色的 peer**（Mac/iPhone/第二个 DK）主动连本机；当前只有一个 DK 且它只作 Peripheral，造不出对端 |
 
-它们仍不落在 `—`：`beginBond`/`beginCompanionAssociation` 在 B 表有平台事实，
-`adoptPeripheral` 有 `BlengProvider` 级别的 jest 面。要升成 S 级，先补固件/第二台设备/人工确认流程，
-再回表把档位改掉。
+`adoptPeripheral(key)` 曾被列在这里，理由是"需要另一个 Central 角色的 peer"——那是对 API 的误读：
+它只把一个**清单 key** 重新寻址为能力（本机仍是 Central），既不建链也不要求第二个设备，所以现在
+有 `adopt` 场景。`beginBond`/`beginCompanionAssociation` 仍不落在 `—`：它们在 B 表有平台事实。
 
 ## D. 关于 `radio-loss-live` 的一处架构修正
 

@@ -61,10 +61,11 @@ export interface BlengGattSession extends HybridObject<{ ios: 'swift'; android: 
 }
 
 /**
- * Tri-state service kind. `unknown` means the platform did not report primary/secondary, which is
- * not the same as secondary.
+ * Service kind. Both platform contracts answer this for every discovered service
+ * (CoreBluetooth's `isPrimary`, Android's `SERVICE_TYPE_PRIMARY`/`SERVICE_TYPE_SECONDARY`), so
+ * there is no third "unknown" state to branch on.
  */
-export type BlengServiceKind = 'primary' | 'secondary' | 'unknown'
+export type BlengServiceKind = 'primary' | 'secondary'
 
 export interface BlengGattService extends HybridObject<{ ios: 'swift'; android: 'kotlin' }> {
   uuid(): string

@@ -1,6 +1,6 @@
 {
   "name": "@blengine/react-native-bleng-quickstart",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Minimal runnable example for @blengine/react-native-bleng",
   "main": "index.js",

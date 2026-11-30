@@ -198,6 +198,11 @@ pub struct ForeignResourceCount {
 }
 
 /// Recovery link identity accepted by the supervisor facade.
+///
+/// The three ids are **opaque**: they are the string form of ids the caller already holds, they are
+/// only ever compared for equality (and checked for emptiness when a link is rebuilt), and nothing
+/// here parses them back into a number. Spelling them as `u64` would make a foreign language's
+/// integer precision part of this ABI for no gain.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ForeignRecoveryLink {
     pub connection_id: String,
@@ -486,10 +491,19 @@ impl From<PlatformRecoveryAction> for ForeignPlatformRecoveryAction {
     }
 }
 
+/// A recovery fence: one number per dispatched platform action.
+///
+/// A newtype so a recovery sequence cannot be mixed with a connection, command or session id at
+/// the foreign boundary. The same sequence with the same action must be idempotent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RecoverySequence {
+    pub value: u64,
+}
+
 /// Sequence-echoed result returned by a native platform action.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ForeignPlatformActionResult {
-    pub sequence: u64,
+    pub sequence: RecoverySequence,
     pub signal: ForeignRecoverySignal,
 }
 
@@ -548,7 +562,7 @@ impl From<RecoveryOutcome> for ForeignRecoveryOutcome {
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ForeignRecoveryPlan {
     pub execution_context: ForeignOwnerContext,
-    pub sequence: u64,
+    pub sequence: RecoverySequence,
     pub actions: Vec<ForeignRecoveryAction>,
     pub outcome: Option<ForeignRecoveryOutcome>,
 }
@@ -556,7 +570,9 @@ pub struct ForeignRecoveryPlan {
 impl From<crate::recovery::RecoveryPlan> for ForeignRecoveryPlan {
     fn from(plan: crate::recovery::RecoveryPlan) -> Self {
         let execution_context = ForeignOwnerContext::from(plan.execution_context());
-        let sequence = plan.sequence();
+        let sequence = RecoverySequence {
+            value: plan.sequence(),
+        };
         let outcome = plan
             .outcome()
             .as_ref()
@@ -577,7 +593,12 @@ impl From<crate::recovery::RecoveryPlan> for ForeignRecoveryPlan {
 }
 
 /// Errors crossing the native factory/session FFI boundary.
-#[derive(Clone, Debug, Error, uniffi::Error)]
+///
+/// Every variant is an answer a foreign caller can act on without parsing a message: identity and
+/// configuration are input errors, lifecycle variants say which session state refused the call,
+/// recovery variants name the recovery step that answered, and only `Platform` is an opaque native
+/// failure. `detail`/`primary`/`additional` strings are display text, never a second classification.
+#[derive(Clone, Debug, PartialEq, Eq, Error, uniffi::Error)]
 pub enum SupervisorFfiError {
     #[error("invalid supervisor context: {detail}")]
     InvalidContext { detail: String },
@@ -585,6 +606,15 @@ pub enum SupervisorFfiError {
     InvalidConfiguration { detail: String },
     #[error("supervisor has no active owner context")]
     NoActiveContext,
+    /// A session already exists, so this admission was refused rather than raced.
+    #[error("supervisor already has an active session")]
+    AlreadyActive,
+    /// The one initial start already happened; later starts are refused instead of rebuilding.
+    #[error("supervisor has already started its initial session")]
+    AlreadyStarted,
+    /// The platform session reported a different owner context than the one requested.
+    #[error("platform session context does not match the requested context")]
+    ContextMismatch,
     /// Another lifecycle operation currently holds the supervisor. This is not a failure of the
     /// requested work: nothing was dispatched, and retrying after it finishes is the answer.
     #[error("supervisor operation is already in progress")]
@@ -593,6 +623,40 @@ pub enum SupervisorFfiError {
     /// this is a caller-visible classification, not proof that the platform stopped.
     #[error("supervisor operation timed out: {detail}")]
     Timeout { detail: String },
+    /// A required zero resource was absent from the retirement snapshot.
+    #[error("required resource is missing from the retirement snapshot: {resource}")]
+    MissingResource { resource: String },
+    /// Native resources remained after retirement. Closed is not resource-zero; this is the proof.
+    #[error("native resources remained after retirement: {resources:?}")]
+    ResourcesNotZero {
+        resources: Vec<ForeignResourceCount>,
+    },
+    /// Session startup failed *and* its cleanup failed; both legs are reported.
+    #[error("session startup failed: {primary}; cleanup failed: {cleanup}")]
+    StartupCleanup { primary: String, cleanup: String },
+    /// Owner retirement failed and further cleanup failures followed; both legs are reported.
+    #[error("owner retirement failed: {primary}; additional failures: {additional}")]
+    RetirementCleanup { primary: String, additional: String },
+    /// The requested recovery action is not the one the plan currently waits on.
+    #[error("recovery action is not pending: {action}")]
+    RecoveryNotPending { action: String },
+    /// The requested recovery action cannot be executed by the platform session at all.
+    #[error("recovery action is not executable by the platform session: {action}")]
+    RecoveryNotPlatform { action: String },
+    /// The recovery action needs a target and the configured policy has none.
+    #[error("recovery target is required for action: {action}")]
+    RecoveryTargetMissing { action: String },
+    /// The configured recovery target failed validation.
+    #[error("invalid recovery target: {detail}")]
+    InvalidRecoveryTarget { detail: String },
+    /// The action belongs to a different plan generation; the caller must re-observe.
+    #[error("recovery action sequence mismatch: expected {expected}, received {received}")]
+    RecoverySequenceMismatch { expected: u64, received: u64 },
+    /// The recovery policy rejected the operation/observation. `reason` is a stable snake_case
+    /// label from the recovery taxonomy (an open set, per the failure-code rule); `detail` explains.
+    #[error("recovery policy rejected: {reason}: {detail}")]
+    RecoveryRejected { reason: String, detail: String },
+    /// A native platform session failed in a way it cannot classify further.
     #[error("native platform session failed: {detail}")]
     Platform { detail: String },
 }
@@ -618,6 +682,10 @@ impl SupervisorFfiError {
 
     pub(super) fn from_supervisor(error: SupervisorError) -> Self {
         match error {
+            SupervisorError::AlreadyActive => Self::AlreadyActive,
+            SupervisorError::AlreadyStarted => Self::AlreadyStarted,
+            SupervisorError::NoActiveSession => Self::NoActiveContext,
+            SupervisorError::PlatformContextMismatch => Self::ContextMismatch,
             SupervisorError::RequiredResourcesNotConfigured => Self::InvalidConfiguration {
                 detail: "supervisor must configure at least one required zero resource".to_owned(),
             },
@@ -627,12 +695,61 @@ impl SupervisorFfiError {
             SupervisorError::RecoveryConfiguration(error) => Self::InvalidConfiguration {
                 detail: error.to_string(),
             },
+            SupervisorError::MissingResource { resource } => Self::MissingResource { resource },
+            SupervisorError::NativeResourcesNotZero { snapshot } => Self::ResourcesNotZero {
+                resources: snapshot
+                    .into_iter()
+                    .map(|(name, count)| ForeignResourceCount { name, count })
+                    .collect(),
+            },
+            SupervisorError::StartupCleanup {
+                primary_error,
+                cleanup_error,
+            } => Self::StartupCleanup {
+                primary: primary_error,
+                cleanup: cleanup_error,
+            },
+            SupervisorError::RetirementCleanup {
+                primary_error,
+                additional_failures,
+            } => Self::RetirementCleanup {
+                primary: primary_error,
+                additional: additional_failures,
+            },
+            SupervisorError::RecoveryActionNotPending { action } => Self::RecoveryNotPending {
+                action: action.to_owned(),
+            },
+            SupervisorError::RecoveryActionNotPlatform { action } => Self::RecoveryNotPlatform {
+                action: action.to_owned(),
+            },
+            SupervisorError::RecoveryTargetMissing { action } => Self::RecoveryTargetMissing {
+                action: action.to_owned(),
+            },
+            SupervisorError::InvalidRecoveryTarget(error) => Self::InvalidRecoveryTarget {
+                detail: error.to_string(),
+            },
+            SupervisorError::RecoveryActionSequenceMismatch { expected, received } => {
+                Self::RecoverySequenceMismatch { expected, received }
+            }
+            SupervisorError::Recovery(error) => {
+                let detail = error.to_string();
+                Self::RecoveryRejected {
+                    reason: error.label().to_owned(),
+                    detail,
+                }
+            }
             SupervisorError::Bleng(BlengError::Timeout) => Self::Timeout {
-                detail: error.to_string(),
+                detail: "supervisor operation timed out".to_owned(),
             },
-            error => Self::Platform {
-                detail: error.to_string(),
-            },
+            error @ (SupervisorError::Platform { .. } | SupervisorError::Bleng(_)) => {
+                Self::Platform {
+                    detail: error.to_string(),
+                }
+            }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/supervisor_error.rs"]
+mod supervisor_error_tests;

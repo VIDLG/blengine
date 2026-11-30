@@ -27,8 +27,8 @@ from tools.react_native.bleng_scan_evidence import (
 )
 
 DEVICE = "3ac5cc09"
-APP_ID = "com.blehubblenghost"
-ACTIVITY = "com.blehubblenghost.MainActivity"
+APP_ID = "dev.blengine.reactnative.host"
+ACTIVITY = "dev.blengine.reactnative.host.MainActivity"
 LOCAL_NAME = "BleHubMultiRfV2DKA"
 SERVICE_UUID = "fd600000-0000-4000-8000-000000000000"
 CHARACTERISTIC = "fd600000-0000-4000-8000-000000000001"

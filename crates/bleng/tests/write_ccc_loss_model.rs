@@ -7,7 +7,7 @@ use std::{
 };
 
 use blehub::*;
-use blehub_testkit::{EventScenario, FakeBackend, FakeBackendHandle, RecordedCommand};
+use blehub_testkit::{EventScenario, RecordedCommand, ScenarioBackend, ScenarioBackendHandle};
 use bleng::{
     Bleng, BlengError, BlengNotReadyReason, DisableNotificationsOperation,
     EnableNotificationsOperation, WriteOperation,
@@ -118,7 +118,7 @@ fn database(connection: u64, session: u64) -> GattDatabase {
         services: vec![GattService {
             id: 20.into(),
             uuid: BluetoothUuid::canonicalize("180d").unwrap(),
-            primary: Some(true),
+            primary: true,
             characteristics: [30, 31]
                 .into_iter()
                 .map(|id| GattCharacteristic {
@@ -209,10 +209,10 @@ fn domain(command: &RecordedCommand) -> BleEvent {
     }
 }
 
-// This lane is deliberately test-owned. FakeBackend still checks the exact
+// This lane is deliberately test-owned. ScenarioBackend still checks the exact
 // public dispatch transcript; BLeng does not own or prove native FIFO scheduling.
 struct LaneBackend {
-    inner: FakeBackend,
+    inner: ScenarioBackend,
     lane: Arc<Mutex<VecDeque<RecordedCommand>>>,
     accepted: mpsc::UnboundedSender<RecordedCommand>,
 }
@@ -225,6 +225,14 @@ impl LaneBackend {
 }
 
 impl BleBackend for LaneBackend {
+    fn adopt_platform(
+        &self,
+        _command: blehub::AdoptPlatformCommand,
+    ) -> Result<(), blehub::CommandDispatchError> {
+        Err(blehub::CommandDispatchError::NotSupported {
+            detail: "this backend cannot resolve a platform identity".to_owned(),
+        })
+    }
     delegate::delegate! {
         to self.inner {
             fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
@@ -247,7 +255,7 @@ impl BleBackend for LaneBackend {
             fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError>;
             fn read_descriptor(&self, command: blehub::ReadDescriptorCommand) -> Result<(), CommandDispatchError>;
             fn write_descriptor(&self, command: blehub::WriteDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<(), CommandDispatchError>;
+            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
             fn dispose(&self) -> Result<(), BleHubError>;
         }
     }
@@ -322,7 +330,7 @@ async fn bounded<T>(future: impl Future<Output = T>) -> T {
         .expect("model progress deadline")
 }
 
-fn emit(handle: &FakeBackendHandle, event: BleEvent) {
+fn emit(handle: &ScenarioBackendHandle, event: BleEvent) {
     assert_eq!(handle.emit(event), EventIngressStatus::Delivered);
 }
 
@@ -433,7 +441,7 @@ async fn run(case: Case) {
             },
         )),
     ]);
-    let (inner, handle) = FakeBackend::scripted(scenarios);
+    let (inner, handle) = ScenarioBackend::scripted(scenarios);
     let lane = Arc::new(Mutex::new(VecDeque::new()));
     let (accepted, mut accepted_rx) = mpsc::unbounded_channel();
     let bleng = Bleng::new().unwrap();

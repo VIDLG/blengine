@@ -27,6 +27,16 @@ export function ProbeConsole({ scan }: { scan: Controller }): React.JSX.Element 
           onPress={() => { void scan.queryDevices('bonded') }} disabled={!scan.canQueryInventory} />
         <CommandButton identifier={Ids.controls.devicesCompanion} title="Companion inventory"
           onPress={() => { void scan.queryDevices('companion') }} disabled={!scan.canQueryInventory} />
+        {/* Adopt re-addresses one key the last inventory reported. It lives on this page with
+            the other capability probes because it is not an observation step, and because the
+            Current run console's height is fixed budget that seventeen scenes depend on. */}
+        <CommandButton identifier={Ids.controls.adoptPeripheral} title="Adopt"
+          onPress={scan.adoptPeripheral} disabled={!scan.canAdopt} />
+        {/* The no-scan path: adopt re-addresses the linked peer by its platform identity, which
+            is a backend operation (it has a wait). It answers `not_found` when the platform does
+            not know the identity, so the scene can assert the platform's own answer. */}
+        <CommandButton identifier={Ids.controls.adoptPlatform} title="Adopt platform"
+          onPress={() => { void scan.adoptPlatform() }} disabled={!scan.canAdoptPlatform} />
       </View>
       {/* Radio power. Both platforms refuse this on the devices we test (Android: any app
           targeting API 33+ that is not DO/PO/system; Apple: CoreBluetooth exposes no radio
@@ -40,7 +50,9 @@ export function ProbeConsole({ scan }: { scan: Controller }): React.JSX.Element 
       </View>
       <Text style={styles.note}>
         Auto-connect is a standing request: the scene asks while the peer is absent, then proves
-        the link appears only after the peer returns. Unsupported is a platform answer.
+        the link appears only after the peer returns. Unsupported is a platform answer. Adopt turns
+        one key from the last inventory you listed into a peripheral capability; it connects nothing.
+        Adopt platform re-addresses the same peer by the platform's own identity, without scanning.
       </Text>
     </View>
   )

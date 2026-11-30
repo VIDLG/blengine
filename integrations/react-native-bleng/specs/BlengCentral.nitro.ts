@@ -80,6 +80,18 @@ export type BlengDeviceQueryKind = 'connected' | 'bonded' | 'companion'
 export interface BlengDeviceInfo {
   /** Opaque and owner-scoped; comparable with `peripheral.key()` for the same peer. */
   key: string
+  /**
+   * The platform's own identity for this peer, when the platform exposes one.
+   *
+   * Android reports the device address; Apple reports the `CBPeripheral` identifier. Treat it as
+   * opaque: store it and compare it, never parse it, never log it. It is not promised stable across
+   * platforms, OS versions or app reinstalls — a matching hint for your own storage, not a device
+   * identity contract. `undefined` when the platform withholds one.
+   *
+   * Adoption still takes a `key` from an inventory this owner answered: a `platformId` alone cannot
+   * address a peer yet.
+   */
+  platformId?: string
   localName?: string
   connected: boolean
   bonded: boolean
@@ -109,6 +121,32 @@ export interface BlengPeripheralAdoptAccepted {
 }
 
 export type BlengPeripheralAdoptSubmission = BlengPeripheralAdoptAccepted | BlengFailure
+
+/** The peripheral a platform identity resolved to; nothing is connected here. */
+export interface BlengPlatformAdoptOutcome {
+  peripheral: BlengPeripheral
+}
+
+/** A resolved peripheral capability or a typed failure. */
+export type BlengPlatformAdoptResult = BlengPlatformAdoptOutcome | BlengFailure
+
+/**
+ * One platform-identity resolution; `wait` yields an adopted peripheral capability.
+ *
+ * Unlike `adoptPeripheral`, resolving a platform id is a backend command: it asks the platform
+ * whether it knows that identity, so it settles asynchronously and can fail with a typed
+ * `not_found` when the platform does not.
+ */
+export interface BlengPlatformAdopt extends HybridObject<{ ios: 'swift'; android: 'kotlin' }> {
+  wait(timeoutMs: number): Promise<BlengPlatformAdoptResult>
+  cancel(): Promise<BlengReceipt>
+}
+
+export interface BlengPlatformAdoptAccepted {
+  adoption: BlengPlatformAdopt
+}
+
+export type BlengPlatformAdoptSubmission = BlengPlatformAdoptAccepted | BlengFailure
 
 /**
  * Apple/Android typed session bridge backed by the Rust Supervisor.
@@ -175,6 +213,18 @@ export interface BlengCentral extends HybridObject<{ ios: 'swift'; android: 'kot
    * re-addressed after relaunch, without making every inventory record implicitly connectable.
    */
   adoptPeripheral(key: string): BlengPeripheralAdoptSubmission
+  /**
+   * Resolves a platform identity (an inventory record's `platformId`) into a peripheral capability,
+   * without scanning.
+   *
+   * This is how a peer the platform already knows — an Android bonded device after a reboot, or an
+   * iOS device the system still holds — is re-addressed after a relaunch. It is a backend command:
+   * `wait` settles with `{ peripheral }` when the platform resolves the identity, or a typed
+   * `not_found` when it does not. A backend that cannot resolve identities at all refuses with
+   * `bleng.dispatch_rejected.not_supported`. Nothing is connected; submit `beginConnect()` on the
+   * returned capability.
+   */
+  adoptPlatform(platformId: string): BlengPlatformAdoptSubmission
   /** The adapter's own reported state, as a stream; observation only. */
   beginAdapterObservation(): BlengAdapterObservationSubmission
   /**

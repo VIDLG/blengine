@@ -134,6 +134,18 @@ impl<L: OwnerLane> LaneSet<L> {
             lane.close();
         }
     }
+
+    /// Visits every lane that still has a holder, dropping the ones nobody kept.
+    ///
+    /// For marks that a submission must apply to the lanes it affects *before* it is submitted —
+    /// the alternative would be a lane that learns about the request after the terminal it should
+    /// have attributed to it.
+    fn for_each_live(&mut self, mut visit: impl FnMut(Arc<L>)) {
+        self.live.retain(|entry| entry.strong_count() > 0);
+        for lane in self.live.iter().filter_map(|entry| entry.upgrade()) {
+            visit(lane);
+        }
+    }
 }
 
 impl OwnerLane for NotificationDelivery {
@@ -363,7 +375,18 @@ impl SessionObservationProjection {
         Ok(ConnectionHandoff { operation, lane })
     }
 
-    /// Installs the bond-progress lane atomically with the original bond submission, so the
+    /// Tells every lane that could end that this capability is about to disconnect `connection`.
+    ///
+    /// Marked *before* the disconnect is submitted: the platform may publish the resulting terminal
+    /// while the command is still in flight, and attribution is decided when that event is offered.
+    /// Lanes tracking another link ignore the mark, and a lane whose end is already retained keeps
+    /// it.
+    pub(crate) fn expect_operator_disconnect(&self, connection: blehub::ConnectionId) {
+        let mut lanes = self.lock_connections();
+        lanes.for_each_live(|lane| lane.expect_operator_disconnect(connection));
+    }
+
+    /// Installs the connection-end lane atomically with the original connect submission, so the
     /// first platform-reported state cannot slip in between.
     pub(crate) fn submit_bond(
         &self,

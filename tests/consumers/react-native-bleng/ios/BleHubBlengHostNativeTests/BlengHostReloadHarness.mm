@@ -1,7 +1,7 @@
 #import "BlengHostReloadHarness.h"
 #import "../BleHubBlengHost/FormalReactNativeDelegate.h"
 
-#import <BleHubReactNativeBleng/BlengEngineLifecycle.h>
+#import <BlengReactNative/BlengEngineLifecycle.h>
 #import <React/RCTAssert.h>
 #import <React/RCTBridgeModule.h>
 #import <React/RCTBundleManager.h>

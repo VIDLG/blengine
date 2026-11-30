@@ -18,8 +18,14 @@ mod apple "just/apple/mod.just"
 # Private React Native Nitro integration and internal consumer gates.
 mod react-native "just/react-native/mod.just"
 
-# Desktop host and the first-party `blehub` CLI/server (macOS-first).
+# Desktop daemon/CLI sample and the shared dashboard (macOS-first).
 mod desktop "just/desktop/mod.just"
+
+# Tauri sample host, framework adapter and the consumer scene lane.
+mod tauri "just/tauri/mod.just"
+
+# Distributable packages under `dist/` (the deliverable an integrator consumes).
+mod package "just/package/mod.just"
 
 # ABI-freeze closed-loop checklist (offline gates runnable; device steps printed).
 mod freeze "just/freeze/mod.just"
@@ -30,8 +36,8 @@ default:
 fmt:
     rtk cargo fmt --all
 
-    ruff check --fix tools tests/support/rf_lab tests/peripherals/nrf52840/support
-    ruff format tools tests/support/rf_lab tests/peripherals/nrf52840/support
+    ruff check --fix tools testkits/rf_lab tests/peripherals/nrf52840/support
+    ruff format tools testkits/rf_lab tests/peripherals/nrf52840/support
     just --fmt
 
 check:
@@ -43,13 +49,13 @@ lint-common:
     rtk cargo fmt --all -- --check
 
     rtk cargo clippy --workspace --all-targets -- -D warnings
-    ruff check tools tests/support/rf_lab tests/peripherals/nrf52840/support
+    ruff check tools testkits/rf_lab tests/peripherals/nrf52840/support
     just peripheral profiles-check
 
 [unix]
 lint: lint-common
 
-verify: check lint test::all binding::snapshot-check binding::freeze-inventory-check
+verify: check lint test::all binding::snapshot-check binding::freeze-inventory-check package::gate
 
 docs-update:
     python tools/update_platform_docs.py

@@ -34,7 +34,7 @@ fn database(connection: u64, session: u64) -> GattDatabase {
         services: vec![GattService {
             id: GattServiceId::from(501),
             uuid: gatt_uuid("0000180d-0000-1000-8000-00805f9b34fb"),
-            primary: Some(true),
+            primary: true,
             characteristics: vec![GattCharacteristic {
                 id: GattCharacteristicId::from(CHARACTERISTIC),
                 uuid: gatt_uuid("00002a37-0000-1000-8000-00805f9b34fb"),

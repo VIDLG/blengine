@@ -7,7 +7,7 @@
 #include "HybridBlengCentralSpecSwift.hpp"
 
 using namespace facebook;
-using margelo::nitro::blehubreactnativebleng::HybridBlengCentralSpecSwift;
+using margelo::nitro::blengreactnative::HybridBlengCentralSpecSwift;
 
 @interface BlengEngineLifecycle () <RCTBridgeModule, RCTTurboModule, RCTTurboModuleWithJSIBindings, RCTInvalidating>
 @end

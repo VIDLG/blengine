@@ -129,6 +129,8 @@ export const Ids = frozen({
     priorityHigh: 'priority-high',
     refreshGatt: 'refresh-gatt',
     devicesQuery: 'devices-query',
+    adoptPeripheral: 'adopt-peripheral',
+    adoptPlatform: 'adopt-platform',
     devicesBonded: 'devices-bonded',
     devicesCompanion: 'devices-companion',
     autoConnect: 'auto-connect',

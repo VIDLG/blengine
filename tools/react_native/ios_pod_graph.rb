@@ -202,10 +202,11 @@ module IosPodGraph
         metadata[path.to_s] = digest(path)
       end
       # Include imported TS types/helpers as well as *.nitro.ts membership.
-      # Nitrogen's default base is the package root; native build directories
-      # cannot be skipped if they contain schema inputs. Generated native bytes
-      # are not hashed, and node_modules is covered separately below.
-      walk(root, excluded: %w[node_modules .git], directory_links: true) do |path|
+      # Nitrogen's default base is the package root. Generated native *bytes* are not hashed, and
+      # native **build output** is excluded: `android/build/reports/**` contains `.js` files, and
+      # hashing them made the iOS Pods receipt depend on whether an Android test had run.
+      # `node_modules` is covered separately below.
+      walk(root, excluded: %w[node_modules .git build .gradle .cxx .work .cache coverage], directory_links: true) do |path|
         if %w[.ts .tsx .mts .cts .js .jsx .mjs .cjs].include?(path.extname) || path.basename.to_s == 'nitro.json'
           metadata[path.to_s] = digest(path)
         end

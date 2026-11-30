@@ -17,7 +17,7 @@ from tools.react_native.android_bluetooth_permissions import (
 
 RUN = "21d6a93c-fc94-47cd-9863-e76f654b3c67"
 DEVICE = "formal-permission-phone"
-PACKAGE = "com.blehubformalhost"
+PACKAGE = "dev.blengine.reactnative.host"
 UID = 10421
 
 

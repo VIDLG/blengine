@@ -47,7 +47,27 @@ export interface BlengFailure {
   failure: BlengFailureInfo
 }
 
-/** Absence of failure means this call succeeded; cancel is a receipt, not remote rollback. */
+/**
+ * The typed answer to one cancellation request.
+ *
+ * `requested` is the only value where a controller accepted the request (and the operation's own
+ * terminal still follows). The other arms are answers, not failures: the operation was already
+ * terminal, nothing of that kind was in flight, the capability cannot be cancelled, or the owner is
+ * closing. A real fault arrives as `failure` instead.
+ */
+export type BlengCancelOutcome =
+  | 'requested'
+  | 'alreadyTerminal'
+  | 'notInFlight'
+  | 'notCancellable'
+  | 'ownerUnavailable'
+
+/**
+ * Absence of failure means this call succeeded; cancel is a receipt, not remote rollback.
+ *
+ * `outcome` is present only on a cancel receipt; `wait` and other claims leave it undefined.
+ */
 export interface BlengReceipt {
   failure?: BlengFailureInfo
+  outcome?: BlengCancelOutcome
 }

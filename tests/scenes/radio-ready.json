@@ -1,0 +1,13 @@
+{
+  "scene": "radio-ready",
+  "step_timeout_ms": 20000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "host-platform", "equals": "apple", "timeout_ms": 10000 },
+    { "op": "read", "id": "adapter-name", "as": "adapter_name", "optional": true },
+    { "op": "read", "id": "scan-auth", "as": "scan_authorization" },
+    { "op": "read", "id": "link-auth", "as": "connection_authorization" },
+    { "op": "read", "id": "adapter-state", "as": "adapter_state" },
+    { "op": "wait", "id": "adapter-state", "equals": "powered_on", "timeout_ms": 20000 }
+  ]
+}

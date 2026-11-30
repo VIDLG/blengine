@@ -527,6 +527,8 @@ def parse_args() -> argparse.Namespace:
             "system-loss-attested",
             "ccc-disable-reject-attested",
             "desktop-write-reject",
+            "desktop-ccc-enable-reject",
+            "desktop-ccc-disable-reject",
         ),
         default="notification",
     )
@@ -547,6 +549,8 @@ def parse_args() -> argparse.Namespace:
             "system-loss-attested",
             "ccc-disable-reject-attested",
             "desktop-write-reject",
+            "desktop-ccc-enable-reject",
+            "desktop-ccc-disable-reject",
         ),
         default="notification",
     )

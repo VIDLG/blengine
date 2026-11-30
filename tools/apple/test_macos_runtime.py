@@ -25,11 +25,7 @@ HIL_ROOT = PROJECT_ROOT / "tests" / "hil" / "apple" / "macos"
 HIL_SUPPORT_ROOT = PROJECT_ROOT / "tests" / "hil" / "apple" / "support"
 # Historical compatibility metadata, never a live RF default or authorization.
 HISTORICAL_NRF_PROFILE_PATH = (
-    PROJECT_ROOT
-    / "tests"
-    / "conformance"
-    / "scenarios"
-    / "blehub-nrf-indication-v2.json"
+    PROJECT_ROOT / "tests" / "conformance" / "blehub-nrf-indication-v2.json"
 )
 APPLE_SOURCE_ROOT = PROJECT_ROOT / "platforms" / "apple" / "Sources" / "BleHubApple"
 PRODUCTION_PACKAGE_ROOT = PROJECT_ROOT / ".work" / "staged" / "apple-production"

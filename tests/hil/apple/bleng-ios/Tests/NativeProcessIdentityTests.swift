@@ -17,7 +17,7 @@ final class NativeProcessIdentityTests: XCTestCase {
 
   private var context: NativeProcessIdentityContext {
     NativeProcessIdentityContext(
-      bundleId: "dev.blehub.identity-tests", executable: "/test/NativeHost",
+      bundleId: "dev.blengine.identity-tests", executable: "/test/NativeHost",
       pid: 123, makeBootId: { self.bootId }
     )
   }
@@ -75,7 +75,7 @@ final class NativeProcessIdentityTests: XCTestCase {
       )
       CFNotificationCenterPostNotification(
         CFNotificationCenterGetDarwinNotifyCenter(),
-        CFNotificationName("dev.blehub.formal-rn.\(runId).\(bootId).inspect" as CFString), nil, nil, true
+        CFNotificationName("dev.blengine.formal-rn.\(runId).\(bootId).inspect" as CFString), nil, nil, true
       )
       RunLoop.current.run(until: Date().addingTimeInterval(0.15))
       XCTAssertEqual(try object(response)["challenge"] as? String, challenge)
@@ -101,7 +101,7 @@ final class NativeProcessIdentityTests: XCTestCase {
     try withDocuments { documents in
       var boots = 0
       let context = NativeProcessIdentityContext(
-        bundleId: "dev.blehub.identity-tests", executable: "/test/NativeHost", pid: 123,
+        bundleId: "dev.blengine.identity-tests", executable: "/test/NativeHost", pid: 123,
         makeBootId: { boots += 1; return self.bootId }
       )
       let responder = try NativeProcessIdentityResponder(
@@ -143,7 +143,7 @@ final class NativeProcessIdentityTests: XCTestCase {
       )
       CFNotificationCenterPostNotification(
         CFNotificationCenterGetDarwinNotifyCenter(),
-        CFNotificationName("dev.blehub.formal-rn.\(runId).\(bootId).inspect" as CFString), nil, nil, true
+        CFNotificationName("dev.blengine.formal-rn.\(runId).\(bootId).inspect" as CFString), nil, nil, true
       )
       RunLoop.current.run(until: Date().addingTimeInterval(0.15))
       XCTAssertEqual(try object(response)["challenge"] as? String, challenge)
@@ -162,7 +162,7 @@ final class NativeProcessIdentityTests: XCTestCase {
   func testFormalStartupDoesNotOverwriteMalformedHistoricalInspection() throws {
     let oldIdentity: [String: Any] = [
       "run_id": runId, "boot_id": challenge, "pid": 42,
-      "bundle_id": "dev.blehub.identity-tests", "executable": "/test/NativeHost",
+      "bundle_id": "dev.blengine.identity-tests", "executable": "/test/NativeHost",
     ]
     let originalIdentity = try JSONSerialization.data(withJSONObject: oldIdentity, options: [.sortedKeys])
     let invalidObjects: [[String: Any]] = [
@@ -227,7 +227,7 @@ final class NativeProcessIdentityTests: XCTestCase {
       let response = directory.appendingPathComponent("native-inspection.json")
       let initialInspection = try Data(contentsOf: response)
       XCTAssertTrue(try object(response)["challenge"] is NSNull)
-      let name = "dev.blehub.formal-rn.\(runId).\(bootId).inspect"
+      let name = "dev.blengine.formal-rn.\(runId).\(bootId).inspect"
       func post(_ payload: Data, namespace: String = name) throws {
         try payload.write(to: request, options: .atomic)
         CFNotificationCenterPostNotification(
@@ -248,7 +248,7 @@ final class NativeProcessIdentityTests: XCTestCase {
         try post(invalid)
         XCTAssertEqual(try Data(contentsOf: response), initialInspection)
       }
-      try post(valid, namespace: "dev.blehub.native-hil.\(runId).\(bootId).inspect")
+      try post(valid, namespace: "dev.blengine.native-hil.\(runId).\(bootId).inspect")
       XCTAssertEqual(try Data(contentsOf: response), initialInspection)
       try post(valid + Data(repeating: 32, count: 1024 - valid.count))
       let reply = try object(response)
@@ -296,7 +296,7 @@ final class NativeProcessIdentityTests: XCTestCase {
         try Data(payload.utf8).write(to: request, options: .atomic)
         CFNotificationCenterPostNotification(
           CFNotificationCenterGetDarwinNotifyCenter(),
-          CFNotificationName("dev.blehub.formal-rn.\(runId).\(bootId).inspect" as CFString), nil, nil, true
+          CFNotificationName("dev.blengine.formal-rn.\(runId).\(bootId).inspect" as CFString), nil, nil, true
         )
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         XCTAssertEqual(try Data(contentsOf: response), initialInspection, label)
@@ -390,7 +390,7 @@ final class NativeProcessIdentityTests: XCTestCase {
       func post() {
         CFNotificationCenterPostNotification(
           CFNotificationCenterGetDarwinNotifyCenter(),
-          CFNotificationName("dev.blehub.formal-rn.\(runId).\(bootId).inspect" as CFString), nil, nil, true
+          CFNotificationName("dev.blengine.formal-rn.\(runId).\(bootId).inspect" as CFString), nil, nil, true
         )
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
       }
@@ -436,7 +436,7 @@ final class NativeProcessIdentityTests: XCTestCase {
       func post(_ boot: String) {
         CFNotificationCenterPostNotification(
           CFNotificationCenterGetDarwinNotifyCenter(),
-          CFNotificationName("dev.blehub.formal-rn.\(runId).\(boot).inspect" as CFString), nil, nil, true
+          CFNotificationName("dev.blengine.formal-rn.\(runId).\(boot).inspect" as CFString), nil, nil, true
         )
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
       }
@@ -477,7 +477,7 @@ final class NativeProcessIdentityTests: XCTestCase {
       try data.write(to: documents.appendingPathComponent("identity-request.json"), options: .atomic)
       CFNotificationCenterPostNotification(
         CFNotificationCenterGetDarwinNotifyCenter(),
-        CFNotificationName("dev.blehub.native-hil.\(runId).\(bootId).inspect" as CFString), nil, nil, true
+        CFNotificationName("dev.blengine.native-hil.\(runId).\(bootId).inspect" as CFString), nil, nil, true
       )
       RunLoop.current.run(until: Date().addingTimeInterval(0.2))
       XCTAssertEqual(try object(documents.appendingPathComponent("native-inspection.json"))["challenge"] as? String, challenge)

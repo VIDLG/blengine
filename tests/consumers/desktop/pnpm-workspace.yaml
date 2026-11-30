@@ -1,0 +1,11 @@
+# pnpm settings (pnpm >= 11 reads settings from this file, not from package.json).
+#
+# pnpm blocks dependency build scripts by default; `allowBuilds` is the explicit decision list.
+# This consumer needs exactly one: `esbuild` selects its platform binary when Playwright's
+# transitive tooling installs it. No browser download is involved — the suite drives the system
+# Chrome (`channel: "chrome"` in `playwright.config.ts`), so `playwright install` is never needed.
+#
+# Nothing else may run a script at install time. A new entry here is a reviewed decision, the
+# same way a tracked lockfile change is.
+allowBuilds:
+  esbuild: true

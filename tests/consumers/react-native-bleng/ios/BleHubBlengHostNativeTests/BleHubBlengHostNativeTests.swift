@@ -1,7 +1,7 @@
 import BleHubUniFfi
 import NitroModules
 import XCTest
-@testable import BleHubReactNativeBleng
+@testable import BlengReactNative
 
 final class BleHubBlengHostNativeTests: XCTestCase {
   func testDrainBlengEventsDeliversEventsAfterObservationTimeoutsUntilEOF() async throws {
@@ -207,6 +207,18 @@ final class BleHubBlengHostNativeTests: XCTestCase {
     }
   }
 
+  /// State restoration is only legal for a process whose bundle declares the mode; asking the
+  /// bundle is what keeps a test bundle or a host App without the key from crashing in CoreBluetooth.
+  func testRestoreIdentifierRequiresTheBackgroundMode() {
+    XCTAssertNil(ApplePlatformSession.restoreIdentifier(backgroundModes: nil))
+    XCTAssertNil(ApplePlatformSession.restoreIdentifier(backgroundModes: []))
+    XCTAssertNil(ApplePlatformSession.restoreIdentifier(backgroundModes: ["audio"]))
+    XCTAssertEqual(
+      ApplePlatformSession.restoreIdentifier(backgroundModes: ["bluetooth-central"]),
+      ApplePlatformSession.defaultRestoreIdentifier
+    )
+  }
+
   func testSingleReaderFeedsScanSinkWithoutLosingLegacyTerminals() async throws {
     let backend = ScanWiringBackend()
     let evidence = ScanWiringEvidence()
@@ -240,10 +252,10 @@ final class BleHubBlengHostNativeTests: XCTestCase {
     await fulfillment(of: [scansDelivered], timeout: 2)
     // This is the legacy inbox, not another nextEvent reader.
     let terminal = try await session.executeRecoveryAction(
-      sequence: 7, action: .awaitOldOperationTerminals(remaining: [String(stop.commandId().value)])
+      sequence: RecoverySequence(value: 7), action: .awaitOldOperationTerminals(remaining: [String(stop.commandId().value)])
     )
     XCTAssertEqual(terminal, ForeignPlatformActionResult(
-      sequence: 7, signal: .oldOperationTerminal(operationId: String(stop.commandId().value))
+      sequence: RecoverySequence(value: 7), signal: .oldOperationTerminal(operationId: String(stop.commandId().value))
     ))
     let snapshot = evidence.snapshot()
     XCTAssertEqual(snapshot.scans, [
@@ -305,7 +317,7 @@ final class BleHubBlengHostNativeTests: XCTestCase {
     let options = ScanOptions(serviceUuids: [], namePrefix: nil, exactName: nil, companyId: nil, minRssi: nil, manufacturerData: nil, android: nil, allowDuplicates: false)
     // Exercise production capture cleanup before startScan fails, not Rust recovery policy or RF.
     let failedRecovery = try await session.executeRecoveryAction(
-      sequence: 8,
+      sequence: RecoverySequence(value: 8),
       action: .attemptSameOwnerRecovery(
         afterCentralRecreation: false,
         target: ForeignRecoveryTarget(
@@ -317,7 +329,7 @@ final class BleHubBlengHostNativeTests: XCTestCase {
         )
       )
     )
-    XCTAssertEqual(failedRecovery.sequence, 8)
+    XCTAssertEqual(failedRecovery.sequence, RecoverySequence(value: 8))
     guard case let .sameOwnerRecoveryFailed(reason) = failedRecovery.signal else {
       return XCTFail("Expected the fixture's recovery scan rejection, got \(failedRecovery)")
     }
@@ -340,10 +352,10 @@ final class BleHubBlengHostNativeTests: XCTestCase {
     try await stop.wait(timeoutMs: 2_000)
     // Operation wait is not a reader flush. Consume the real stop terminal via the original inbox.
     let terminal = try await session.executeRecoveryAction(
-      sequence: 9, action: .awaitOldOperationTerminals(remaining: [String(stop.commandId().value)])
+      sequence: RecoverySequence(value: 9), action: .awaitOldOperationTerminals(remaining: [String(stop.commandId().value)])
     )
     XCTAssertEqual(terminal, ForeignPlatformActionResult(
-      sequence: 9, signal: .oldOperationTerminal(operationId: String(stop.commandId().value))
+      sequence: RecoverySequence(value: 9), signal: .oldOperationTerminal(operationId: String(stop.commandId().value))
     ))
     let snapshot = evidence.snapshot()
     let advertisements = (UInt8(0)..<65).map { backend.advertisement(scan, sequence: $0) }
@@ -406,7 +418,7 @@ final class BleHubBlengHostNativeTests: XCTestCase {
     let options = ScanOptions(serviceUuids: [], namePrefix: nil, exactName: nil, companyId: nil, minRssi: nil, manufacturerData: nil, android: nil, allowDuplicates: false)
     let recovery = Task {
       try await session.executeRecoveryAction(
-        sequence: 10,
+        sequence: RecoverySequence(value: 10),
         action: .attemptSameOwnerRecovery(
           afterCentralRecreation: false,
           target: ForeignRecoveryTarget(
@@ -460,10 +472,10 @@ final class BleHubBlengHostNativeTests: XCTestCase {
     XCTAssertEqual(cleanupStop.0, recoveryStart.1)
     // A cancelled action must not close the owner's terminal history with its capture.
     let cleanupTerminal = try await session.executeRecoveryAction(
-      sequence: 11, action: .awaitOldOperationTerminals(remaining: [String(cleanupStop.1.value)])
+      sequence: RecoverySequence(value: 11), action: .awaitOldOperationTerminals(remaining: [String(cleanupStop.1.value)])
     )
     XCTAssertEqual(cleanupTerminal, ForeignPlatformActionResult(
-      sequence: 11, signal: .oldOperationTerminal(operationId: String(cleanupStop.1.value))
+      sequence: RecoverySequence(value: 11), signal: .oldOperationTerminal(operationId: String(cleanupStop.1.value))
     ))
     let recoverySnapshot = evidence.snapshot()
     XCTAssertEqual(recoverySnapshot.raw, [
@@ -501,10 +513,10 @@ final class BleHubBlengHostNativeTests: XCTestCase {
     let stop = try owner.supervisor.beginStopScan(context: initialized.context, session: scan)
     try await stop.wait(timeoutMs: 2_000)
     let terminal = try await session.executeRecoveryAction(
-      sequence: 12, action: .awaitOldOperationTerminals(remaining: [String(stop.commandId().value)])
+      sequence: RecoverySequence(value: 12), action: .awaitOldOperationTerminals(remaining: [String(stop.commandId().value)])
     )
     XCTAssertEqual(terminal, ForeignPlatformActionResult(
-      sequence: 12, signal: .oldOperationTerminal(operationId: String(stop.commandId().value))
+      sequence: RecoverySequence(value: 12), signal: .oldOperationTerminal(operationId: String(stop.commandId().value))
     ))
     let advertisements = (UInt8(0)..<65).map { backend.advertisement(scan, sequence: $0) }
     let snapshot = evidence.snapshot()
@@ -1388,8 +1400,8 @@ final class BleHubBlengHostNativeTests: XCTestCase {
       XCTAssertEqual($0.failure?.code, "bleng.operation_result_consumed")
     }
     await assertSettlement(try scan.cancelStart()) {
-      XCTAssertEqual($0.failure?.domain.stringValue, "operation")
-      XCTAssertEqual($0.failure?.code, "bleng.operation_already_completed")
+      XCTAssertNil($0.failure)
+      XCTAssertEqual($0.outcome?.stringValue, "alreadyTerminal")
     }
     await assertSettlement(try scan.nextEvent(timeoutMs: 2_000)) {
       guard case .first = $0 else { return XCTFail("Invalid/duplicate wait must not detach observations") }
@@ -1468,7 +1480,8 @@ final class BleHubBlengHostNativeTests: XCTestCase {
       XCTAssertEqual($0.failure?.code, "bleng.operation_result_consumed")
     }
     await assertSettlement(try accepted.stop.cancel()) {
-      XCTAssertEqual($0.failure?.code, "bleng.operation_already_completed")
+      XCTAssertNil($0.failure)
+      XCTAssertEqual($0.outcome?.stringValue, "alreadyTerminal")
     }
     await assertSettlement(try scan.nextEvent(timeoutMs: 2_000)) {
       guard case let .second(event) = $0 else { return XCTFail("Expected actual requested end") }
@@ -1993,9 +2006,10 @@ private final class ScanWiringBackend: BleBackend, @unchecked Sendable {
   func removeBond(command: RemoveBondCommand) throws { throw unexpected() }
   func setAdapterEnabled(command: SetAdapterEnabledCommand) throws { throw unexpected() }
   func queryDevices(command: QueryDevicesCommand) throws { throw unexpected() }
+  func adoptPlatform(command: AdoptPlatformCommand) throws { throw unexpected() }
   func associateCompanionDevice(command: AssociateCompanionDeviceCommand) throws {
     throw unexpected()
   }
   func refreshGattCache(command: RefreshGattCacheCommand) throws { throw unexpected() }
-  func cancelOperation(request: CancelOperationRequest) throws { throw unexpected() }
+  func cancelOperation(request: CancelOperationRequest) throws -> CancelOutcome { throw unexpected() }
 }

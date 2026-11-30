@@ -1,7 +1,7 @@
 #import "BlengEngineRuntimeHarness.h"
-#import <BleHubReactNativeBleng/BlengEngineLifecycle.h>
+#import <BlengReactNative/BlengEngineLifecycle.h>
 #import <ReactCommon/RCTTurboModuleManager.h>
-#include <BleHubReactNativeBleng/HybridBlengCentralSpecSwift.hpp>
+#include <BlengReactNative/HybridBlengCentralSpecSwift.hpp>
 #include <NitroModules/InstallNitro.hpp>
 #include <hermes/hermes.h>
 #include <cstring>
@@ -9,7 +9,7 @@
 #include <memory>
 
 using namespace facebook;
-using margelo::nitro::blehubreactnativebleng::HybridBlengCentralSpecSwift;
+using margelo::nitro::blengreactnative::HybridBlengCentralSpecSwift;
 
 namespace {
 constexpr const char *moduleName = "BleHubBlengEngineLifecycle";
@@ -128,8 +128,8 @@ NSDictionary<NSString *, NSNumber *> *bindingChecks(
 - (instancetype)initWithFirstOwner:(void *)firstOwner secondOwner:(void *)secondOwner {
   // Consume BOTH incoming retains before any runtime setup can fail. These are the generated
   // Swift wrappers supplied by the test, not a factory-created replacement session owner.
-  auto firstSwiftPart = BleHubReactNativeBleng::HybridBlengCentralSpec_cxx::fromUnsafe(firstOwner);
-  auto secondSwiftPart = BleHubReactNativeBleng::HybridBlengCentralSpec_cxx::fromUnsafe(secondOwner);
+  auto firstSwiftPart = BlengReactNative::HybridBlengCentralSpec_cxx::fromUnsafe(firstOwner);
+  auto secondSwiftPart = BlengReactNative::HybridBlengCentralSpec_cxx::fromUnsafe(secondOwner);
   if ((self = [super init])) {
     try {
       auto firstNativeOwner = std::make_shared<HybridBlengCentralSpecSwift>(firstSwiftPart);
@@ -173,7 +173,7 @@ NSDictionary<NSString *, NSNumber *> *bindingChecks(
 }
 
 - (BOOL)rejectsBindingAfterFirstInvalidation:(void *)owner {
-  auto swiftPart = BleHubReactNativeBleng::HybridBlengCentralSpec_cxx::fromUnsafe(owner);
+  auto swiftPart = BlengReactNative::HybridBlengCentralSpec_cxx::fromUnsafe(owner);
   if (!_firstInvalidated || !_firstRuntime) {
     @throw [NSException exceptionWithName:NSInternalInconsistencyException
                                  reason:@"Expected an invalidated manager with its old runtime still alive"

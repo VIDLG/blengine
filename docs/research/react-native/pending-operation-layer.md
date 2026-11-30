@@ -9,7 +9,9 @@
    仍是独立的两步。这层只把"接受 → 等待 → 处理失败"包成可组合的派生形状。
 2. **取消永远是显式的**：丢弃 `result` promise 不构成取消，也不会被悄悄升级成取消。只有
    `pending.cancel()`（或绑定到它的 `AbortSignal`）会提交取消；返回的 receipt 原样交还，取消请求
-   的 receipt 不是回滚证明。
+   的 receipt 不是回滚证明。取消回执用 `outcome` 回答（`requested` | `alreadyTerminal` |
+   `notInFlight` | `notCancellable` | `ownerUnavailable`），只有 `requested` 表示请求送达了
+   controller；`wasCancelRequested(receipt)` 是这个判断的唯一入口。
 3. **失败不重新命名**：被拒的提交与结算后的失败都抛 `BlengOperationError`，内部持有原生
    `BlengFailureInfo`；`code`（配合闭合的 `domain`）是唯一可做控制流的字段，`message` 只用于展示。
 4. **两条 lane 不覆盖**：`beginScan()` / `beginSubscription()` 用自己的控制名
@@ -71,7 +73,8 @@
 `pendingOperation` 返回 `{ result, cancel }`，`result` 结算成该 operation 的 **outcome 或 receipt**：
 
 - `{ connection }` / `{ value }` 这类命名 outcome；
-- 写、MTU、adapter control 这类结算成 `BlengReceipt`，成功形态就是 `{}`（"没有 failure 就是成功"）。
+- 写、MTU、adapter control 这类结算成 `BlengReceipt`，成功形态就是 `{}`（"没有 failure 就是成功"）；
+  只有取消产生的 receipt 才带 `outcome`，`wait` 的 receipt 永远不带。
 
 它刻意不是裸 payload：
 

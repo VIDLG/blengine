@@ -30,7 +30,8 @@ pub use connection_view::{
     SupervisedConnection, SupervisedDisconnect,
 };
 pub use failure::{
-    ForeignOperationCommandResult, ForeignOperationFailure, ForeignOperationFailureDomain,
+    ForeignCancelResult, ForeignOperationCommandResult, ForeignOperationFailure,
+    ForeignOperationFailureDomain,
 };
 pub use gatt_view::{
     ForeignBondBeginResult, ForeignBondProgress, ForeignBondValueResult,
@@ -54,8 +55,9 @@ pub use object::{
     operations::{
         ForeignAdapterControlBeginResult, ForeignCompanionAssociationBeginResult,
         ForeignDeviceListResult, ForeignDeviceQueryBeginResult, ForeignDeviceRecord,
-        ForeignRefreshBeginResult, SupervisedAdapterControl, SupervisedCompanionAssociation,
-        SupervisedDeviceQuery, SupervisedRefreshGattCache,
+        ForeignPlatformAdoptBeginResult, ForeignRefreshBeginResult, SupervisedAdapterControl,
+        SupervisedCompanionAssociation, SupervisedDeviceQuery, SupervisedPlatformAdoption,
+        SupervisedRefreshGattCache,
     },
 };
 pub use scan::{ForeignScanEventEnvelope, SessionEventProjection};
@@ -72,7 +74,7 @@ pub use types::{
     ForeignPlatformRecoveryAction, ForeignRecoveryAction, ForeignRecoveryLink, ForeignRecoveryMode,
     ForeignRecoveryObservation, ForeignRecoveryOutcome, ForeignRecoveryPlan,
     ForeignRecoveryPolicyConfig, ForeignRecoverySignal, ForeignRecoveryTarget,
-    ForeignResourceCount, ForeignSupervisorConfig, SupervisorFfiError,
+    ForeignResourceCount, ForeignSupervisorConfig, RecoverySequence, SupervisorFfiError,
 };
 
 // FFI-surface integration suites live inside the crate: they drive the exported objects but also

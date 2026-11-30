@@ -58,6 +58,13 @@ KEYS: tuple[str, ...] = (
     "devicesCount",
     "devicesPeer",
     "devicesKind",
+    # Adopting one inventory key: the answer the platform gave. A submission with no wait, and
+    # `unsupported` is an answer (a platform that refuses the key), never a timeout.
+    "adopt",
+    # The platform-identity adopt lane: a backend operation (it has a wait), plus whether the
+    # resolved capability names the same key as the live link.
+    "platformAdopt",
+    "platformAdoptMatches",
     # The standing "connect when the peer appears" lane; `unsupported` is a platform answer.
     "auto",
     # Radio control: the terminal plus which direction was asked. `unsupported` is the expected

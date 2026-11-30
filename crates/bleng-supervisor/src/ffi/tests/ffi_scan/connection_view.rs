@@ -77,10 +77,14 @@ fn connect_and_disconnect_are_owner_scoped_capabilities_with_typed_receipts() {
         );
         let done = disconnect.wait_result(WAIT_MS as f64).await;
         assert!(done.failure.is_none(), "{:?}", done.failure);
-        assert_failure(
-            disconnect.cancel_result().await.failure,
-            ForeignOperationFailureDomain::Operation,
-            "bleng.operation_already_completed",
+        assert!(
+            matches!(
+                disconnect.cancel_result().await,
+                ForeignCancelResult::Outcome {
+                    outcome: CancelOutcome::AlreadyTerminal
+                }
+            ),
+            "a completed operation must answer with a typed outcome, not a failure"
         );
         assert_failure(
             disconnect.wait_result(WAIT_MS as f64).await.failure,

@@ -46,7 +46,7 @@ final class ArtifactBackend: BleBackend {
     func createBond(command: CreateBondCommand) throws {}
     func removeBond(command: RemoveBondCommand) throws {}
     func refreshGattCache(command: RefreshGattCacheCommand) throws {}
-    func cancelOperation(request: CancelOperationRequest) throws {}
+    func cancelOperation(request: CancelOperationRequest) throws -> CancelOutcome { .notInFlight }
     func dispose() throws {
         disposeCount += 1
         ingress = nil

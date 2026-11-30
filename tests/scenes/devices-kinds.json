@@ -1,0 +1,13 @@
+{
+  "scene": "devices-kinds",
+  "step_timeout_ms": 15000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "host-platform", "equals": "test", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Bonded" },
+    { "op": "wait", "id": "device", "count": 0, "timeout_ms": 10000 },
+    { "op": "tap", "text": "Companion" },
+    { "op": "wait", "id": "log-line", "contains": "query_devices(companion)", "timeout_ms": 10000 },
+    { "op": "read", "id": "log-line", "contains": "query_devices(companion)", "as": "companion_refusal" }
+  ]
+}

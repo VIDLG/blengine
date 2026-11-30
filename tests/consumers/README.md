@@ -13,6 +13,15 @@ staged production image; an RN source-checkout host does not replace an artifact
 | `apple/blehub/ios`, `apple/blehub/macos` | Apple BleHub package and production backend consumers | Native test harness, not RN UI |
 | `apple/bleng/ios`, `apple/bleng/macos` | Combined Apple BLeng package consumers | Native test harness, not RN UI |
 | [`react-native-bleng/`](react-native-bleng/README.md) | Formal JS API and its Nitro/native bridge | **Only RN App** |
+| [`tauri-bleng/`](tauri-bleng/README.md) | Tauri adapter (`integrations/tauri-plugin-bleng`) driven by the workbench app on macOS, iOS and Android | **Only Tauri workbench App**; the usage demo is `examples/tauri-quickstart` |
+| [`desktop/`](desktop/README.md) | The daemon lane's browser carrier: real Chrome against a real `bleng-desktop serve` | **Only desktop browser suite**; the CLI sample is `examples/desktop/cli` |
+| [`packaged/`](packaged/README.md) | The packed JavaScript package line: installs the tarballs from `dist/`, then compiles **and runs** a downstream program against them | No UI; artifact-only |
+
+The `packaged` lane is the JavaScript counterpart of "consumers resolve artifacts, not backend
+sources". It exists *beside* `react-native-bleng/`, not instead of it: that App is a source-checkout
+host (an edit is testable immediately), while `packaged/` answers "did the packed artifact keep
+working?" and deliberately repacks first (`just package::smoke`). One directory cannot be both
+without either slowing the inner loop or letting the artifact proof go stale.
 
 The maintained native layout is now platform → package line → OS target where needed. Android
 `blehub` and `bleng` remain independent Gradle roots, not modules of a shared consumer project.
@@ -55,8 +64,31 @@ consumers/
 │   ├── src/
 │   ├── android/
 │   └── ios/
+├── tauri-bleng/                # Tauri workbench App: Rust + React/Astryx surface, mobile shells
+│   ├── src/
+│   └── android/
+├── desktop/                    # desktop lane consumer: Playwright + real Chrome against `bleng-desktop serve`
+│   ├── e2e/
+│   └── playwright.config.ts
+├── packaged/                  # artifact-only consumer: typechecks the tarballs in `dist/`
+│   └── src/
 └── archive/                    # historical lanes, not active gates
 ```
+
+The three UI consumers own one product surface each: the RN App, the Tauri workbench and the
+desktop browser suite. The desktop suite lives here rather than in `frontends/dashboard` because
+it spawns the `bleng-desktop` binary, and the UI package may not depend on `examples/` or on a
+consumer.
+
+The Tauri lane is the one consumer that does **not** resolve a published package: no
+`tauri-plugin-bleng` artifact exists yet, so the workbench app itself is the system under test,
+driven over its real command surface. It must switch to the artifact once one is published; the
+demo in `examples/tauri-quickstart` then stays a demo and never becomes a second build of the plugin.
+The workbench is self-contained (its own crate, shell and mobile bootstrap) and consumes
+packages only: `crates/`, `integrations/` and the shared `frontends/dashboard` UI. It never
+depends on `examples/`, and the demo never depends on it. Scene plans are **not** a consumer
+asset any more: they are lane-neutral data in [`tests/scenes/`](../scenes/README.md), read by the
+Tauri executor, the mobile in-process lanes and the desktop consumer's Playwright runner alike.
 
 The `react-native-internal` package and host were deleted on 2026-11-22 once their last C-class
 scene moved to the formal App lane; `pixi run just react-native formal-host-install` asserts that no
@@ -70,7 +102,9 @@ local Pods-preparation receipt; `true` is the explicit refresh and passes Python
 Missing/stale preparation fails closed without adoption or fallback, and dependency installation
 remains explicit. Podspec dependency validation remains ahead of these builds; the host must not
 mask a missing formal package dependency or use a requested prebuilt React Native source fallback.
-This is a source/local-package compile gate, not a clean npm-tarball packaging proof. The narrow
+That build is a source/local-package compile gate, not a clean npm-tarball packaging proof — the
+latter is [`packaged/`](packaged/README.md) (`just package::smoke`), which installs the packed
+tarballs from `dist/` and typechecks a downstream program with no alias back into the checkout. The narrow
 CocoaPods snapshot captures local resource drift but is not universal dependency analysis or
 complete initial resource-integration proof; see the [preparation boundary](../../tools/react_native/README.md#formal-ios-pods-preparation-boundary)
 and [candidate report](../../docs/testing/reports/2026-11-11-ios-pod-preparation-boundary.md).
@@ -264,6 +298,8 @@ Encoding: `key=value` pairs joined by `;`, in this order.
 | `devices` | The `connected` inventory query's terminal: `none`, `pending`, `done`, `unsupported` or `failed`. |
 | `devicesCount` | Entries the completed inventory returned, or `none` before one. |
 | `devicesPeer` | Whether that inventory contained the peer this run is linked to (`yes`/`no`), or `none` before a query. A list that omits the peer is a divergence, not a success. |
+| `devicesKind` | Which inventory the last completed query asked for: `connected`, `bonded`, `companion`, or `none`. |
+| `adopt` | The adopt lane's answer: `none`, `pending`, `done`, `unsupported` or `failed`. Adopting one inventory key is a *submission* with no wait, so the answer is the platform's own; `unsupported` is a refusal, never a timeout. |
 | `auto` | The standing "connect when the peer appears" lane: `none`, `pending`, `done`, `unsupported` or `failed`. `unsupported` is a platform answer (CoreBluetooth has no auto-connect), never a timeout. |
 | `failure` | The failure the run is showing: `<platform>/<platform code>` when the platform reported one, else `<domain>/<code>`, else `none`. The sentence itself stays in the panel a human reads, so an unbounded string can never push a command out of the screen. |
 

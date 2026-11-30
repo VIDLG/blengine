@@ -20,11 +20,16 @@ export type {
   BlengInitializeResult,
   BlengPeripheralAdoptAccepted,
   BlengPeripheralAdoptSubmission,
+  BlengPlatformAdopt,
+  BlengPlatformAdoptAccepted,
+  BlengPlatformAdoptOutcome,
+  BlengPlatformAdoptResult,
+  BlengPlatformAdoptSubmission,
   BlengCentral,
 } from '../specs/BlengCentral.nitro'
 
 export type {
-  BlengFailure, BlengFailureDomain, BlengFailureInfo, BlengReceipt,
+  BlengCancelOutcome, BlengFailure, BlengFailureDomain, BlengFailureInfo, BlengReceipt,
   BlengPlatform, BlengPlatformDetails,
 } from '../specs/BlengFailure.nitro'
 
@@ -84,11 +89,13 @@ export type {
   BlengGattCacheRefresh, BlengGattCacheRefreshAccepted, BlengGattCacheRefreshSubmission,
 } from '../specs/BlengConnection.nitro'
 
-export { BlengOperationError, pendingOperation, run, isBlengFailure, requireAccepted, requireOutcome } from './pending'
+export { BlengOperationError, pendingOperation, run, isBlengFailure, wasCancelRequested, requireAccepted, requireOutcome } from './pending'
 export type { AbortSignalLike, Operation, OperationSubmission, PendingOperation } from './pending'
 export { failureReason } from './reason'
 export { BlengProvider, useBlengCentral } from './provider'
 export { closeBlengCentral, createBlengCentral, getBlengCentral } from './central'
 export { shareLane } from './share'
+export { watchAdapter, watchEnd } from './watch'
+export type { StopWatching } from './watch'
 
 

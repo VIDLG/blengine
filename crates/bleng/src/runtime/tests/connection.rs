@@ -2,8 +2,8 @@ use super::support::{
     Arc, BleErrorCategory, BleEvent, BleEventError, BleHub, BlockedDispatch,
     BlockingDispatchBackend, CommandDispatchError, CommandId, ConnectCommand, ConnectionId,
     ConnectionState, ConnectionStateResult, DiscoverGattCommand, Duration, EventIngressStatus,
-    EventScenario, FakeBackend, GattCharacteristicId, GattSessionId, HoldActor, Mutex, Notify,
-    PeripheralId, RecordedCommand, RuntimeOwner, WaiterError, WaiterSuccess, WriteType,
+    EventScenario, GattCharacteristicId, GattSessionId, HoldActor, Mutex, Notify, PeripheralId,
+    RecordedCommand, RuntimeOwner, ScenarioBackend, WaiterError, WaiterSuccess, WriteType,
     command_completed, connect_scenario, connected_event, disconnect_command, disconnected_event,
     mpsc, passive_disconnect_error_event, read_command, read_discovery, rssi_command,
     write_command,
@@ -96,7 +96,7 @@ fn disconnect_requires_exact_domain_and_terminal_then_allows_reconnect() {
         } else {
             events.extend([matching_domain, matching_terminal]);
         }
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             connect_scenario(1, 1, 10),
             EventScenario::emit_before_return(disconnect_command(2, 1), events),
             connect_scenario(3, 2, 10),
@@ -139,7 +139,7 @@ fn disconnect_terminal_failure_preserves_active_connection_for_retry() {
         message: "disconnect failed".to_owned(),
         platform_details: None,
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::emit_before_return(
             disconnect_command(2, 1),
@@ -197,7 +197,7 @@ fn disconnect_pre_dispatch_callbacks_and_rejection_fail_closed() {
         } else {
             vec![domain, terminal]
         };
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             connect_scenario(1, 1, 10),
             EventScenario::emit_before_reject(disconnect_command(2, 1), events, rejection.clone()),
         ]);
@@ -231,7 +231,7 @@ fn disconnect_rejection_without_callbacks_preserves_active_connection_for_retry(
     let rejection = CommandDispatchError::InvalidState {
         detail: "disconnect rejected without callbacks".to_owned(),
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::reject(disconnect_command(2, 1), rejection.clone()),
         EventScenario::emit_before_return(
@@ -278,7 +278,7 @@ fn passive_disconnect_before_rejected_disconnect_retires_connection_for_reconnec
     let rejection = CommandDispatchError::InvalidState {
         detail: "disconnect rejected after passive loss".to_owned(),
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::emit_before_reject(
             disconnect_command(2, 1),
@@ -318,7 +318,7 @@ fn passive_disconnect_before_rejected_disconnect_retires_connection_for_reconnec
 #[test]
 fn disconnecting_pending_connect_retires_connect_waiter_and_allows_reconnect() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::accept(RecordedCommand::Connect(ConnectCommand {
             auto_connect: false,
             command_id: CommandId { value: 1 },
@@ -447,7 +447,7 @@ fn passive_disconnect_before_rejected_read_gatt_rssi_or_write_preserves_rejectio
             _ => unreachable!(),
         };
         let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-        let (backend, handle) = FakeBackend::scripted(scenarios);
+        let (backend, handle) = ScenarioBackend::scripted(scenarios);
         owner
             .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
@@ -519,7 +519,7 @@ fn passive_disconnect_before_rejected_read_gatt_rssi_or_write_preserves_rejectio
 #[test]
 fn disconnect_rejects_while_sibling_rssi_dispatch_is_awaiting_dispatch_result() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::accept(rssi_command(2, 1)),
     ]);
@@ -576,7 +576,7 @@ fn disconnect_rejects_while_sibling_rssi_dispatch_is_awaiting_dispatch_result() 
 #[test]
 fn read_characteristic_rejects_while_sibling_rssi_dispatch_is_awaiting_dispatch_result() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         read_discovery(2),
         EventScenario::accept(rssi_command(3, 1)),
@@ -648,7 +648,7 @@ fn wrong_command_passive_disconnect_before_rejected_read_keeps_connection_active
     let rejection = CommandDispatchError::InvalidState {
         detail: "read rejected after wrong disconnect callback".to_owned(),
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         read_discovery(2),
         EventScenario::emit_before_reject(
@@ -700,7 +700,7 @@ fn wrong_command_passive_disconnect_before_rejected_read_keeps_connection_active
 #[test]
 fn disconnect_timeout_holds_connection_until_late_domain_and_terminal() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::accept(disconnect_command(2, 1)),
         connect_scenario(5, 2, 10),
@@ -761,7 +761,7 @@ fn disconnect_timeout_holds_connection_until_late_domain_and_terminal() {
 #[test]
 fn passive_disconnect_racing_accepted_disconnect_waits_for_terminal_and_retires_other_waiters() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::accept(rssi_command(2, 1)),
         EventScenario::accept(disconnect_command(3, 1)),
@@ -818,7 +818,7 @@ fn passive_disconnect_racing_accepted_disconnect_waits_for_terminal_and_retires_
 #[test]
 fn disconnect_wrong_command_or_connection_cannot_finish_waiter() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::accept(disconnect_command(2, 1)),
     ]);
@@ -876,7 +876,7 @@ fn disconnect_wrong_command_or_connection_cannot_finish_waiter() {
 #[test]
 fn connect_keeps_peripheral_lifecycles_independent_and_retires_passive_disconnect() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         connect_scenario(3, 2, 20),
         connect_scenario(4, 3, 10),
@@ -941,7 +941,7 @@ fn connect_failure_releases_peripheral_and_timeout_keeps_native_reservation() {
         message: "connection failed".to_owned(),
         platform_details: None,
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::emit_before_return(
             RecordedCommand::Connect(ConnectCommand {
                 auto_connect: false,
@@ -1033,7 +1033,7 @@ fn connect_dispatch_rejection_with_callback_fails_closed() {
     let rejection = CommandDispatchError::InvalidState {
         detail: "connect rejected".to_owned(),
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::emit_before_reject(
             RecordedCommand::Connect(ConnectCommand {
                 auto_connect: false,
@@ -1070,7 +1070,7 @@ fn connect_dispatch_rejection_with_callback_fails_closed() {
 #[test]
 fn cancelling_begin_connect_before_actor_handles_it_never_dispatches() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     owner
         .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
@@ -1124,7 +1124,7 @@ fn explicit_disconnect_completes_after_passive_error_and_allows_reconnect() {
         } else {
             vec![domain, terminal]
         };
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             connect_scenario(1, 1, 10),
             EventScenario::emit_before_return(disconnect_command(2, 1), events),
             connect_scenario(3, 2, 10),

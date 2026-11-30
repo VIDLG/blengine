@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for the macOS app bundle. The bundle is not sandboxed today, so the
+  Bluetooth key is inert; it is declared because a sandboxed build (App Store, or any
+  hardened distribution that enables the sandbox) cannot reach CoreBluetooth without it.
+  Codesigning identity, notarization and `tccutil reset` remain human steps.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.bluetooth</key>
+    <true/>
+</dict>
+</plist>

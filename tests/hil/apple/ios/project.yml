@@ -28,7 +28,7 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: BleHubAppleIOSProbe/Info.plist
         MARKETING_VERSION: 0.1.1
-        PRODUCT_BUNDLE_IDENTIFIER: dev.blehub.ios-probe
+        PRODUCT_BUNDLE_IDENTIFIER: dev.blengine.ios-probe
         PRODUCT_NAME: BleHubAppleIOSProbe
         SUPPORTED_PLATFORMS: iphoneos
         SUPPORTS_MACCATALYST: NO

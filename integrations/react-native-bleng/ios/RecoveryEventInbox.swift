@@ -87,7 +87,7 @@ final class AppleRecoveryEventInbox: @unchecked Sendable {
   }
 
   func waitForRadioOn(
-    sequence: UInt64,
+    sequence: RecoverySequence,
     timeoutNanoseconds: UInt64 = 30_000_000_000
   ) async throws -> ForeignPlatformActionResult {
     try await withCancellationClosingInbox {
@@ -99,7 +99,7 @@ final class AppleRecoveryEventInbox: @unchecked Sendable {
   }
 
   private func waitForRadioOnUncancellable(
-    sequence: UInt64,
+    sequence: RecoverySequence,
     timeoutNanoseconds: UInt64
   ) async throws -> ForeignPlatformActionResult {
     try await withThrowingTaskGroup(of: ForeignPlatformActionResult.self) { group in

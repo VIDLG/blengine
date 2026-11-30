@@ -25,8 +25,8 @@ from tools.android import adb
 from tools.react_native import run_android_scene_driver as driver
 
 SERIAL = "3ac5cc09"
-APP_ID = "com.blehubblenghost"
-ACTIVITY = "com.blehubblenghost.MainActivity"
+APP_ID = "dev.blengine.reactnative.host"
+ACTIVITY = "dev.blengine.reactnative.host.MainActivity"
 STEPS: tuple[dict[str, str], ...] = ({"op": "activate"}, {"op": "tap", "id": "start"})
 DRIVER_PID = 9002
 HOST_PID = 7001

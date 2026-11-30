@@ -477,5 +477,8 @@ private final class NotificationScenarioBackend: BleBackend, @unchecked Sendable
     func createBond(command: CreateBondCommand) throws { try unexpected() }
     func removeBond(command: RemoveBondCommand) throws { try unexpected() }
     func refreshGattCache(command: RefreshGattCacheCommand) throws { try unexpected() }
-    func cancelOperation(request: CancelOperationRequest) throws { try unexpected() }
+    func cancelOperation(request: CancelOperationRequest) throws -> CancelOutcome {
+        try unexpected()
+        return .notInFlight
+    }
 }

@@ -13,7 +13,7 @@ production BLE dependency. Runtime BTP control belongs to this provider.
 ## Canonical inputs and evidence boundary
 
 All maintained firmware JSON inputs are under this directory, not the historical
-`tests/conformance/scenarios/fixture-contracts/` location:
+`tests/conformance/fixture-contracts/` location:
 
 | Input | A | B |
 |---|---|---|

@@ -1,8 +1,10 @@
 use crate::waiter::WaiterError;
+use blehub::CancelOutcome;
 use tokio::sync::watch;
 
-pub(in crate::runtime) type CancellationReceiver = watch::Receiver<Option<Result<(), WaiterError>>>;
-type CancellationReceiptSender = watch::Sender<Option<Result<(), WaiterError>>>;
+pub(in crate::runtime) type CancellationReceiver =
+    watch::Receiver<Option<Result<CancelOutcome, WaiterError>>>;
+type CancellationReceiptSender = watch::Sender<Option<Result<CancelOutcome, WaiterError>>>;
 
 // The cancellation request has two independent dimensions:
 //
@@ -15,7 +17,7 @@ type CancellationReceiptSender = watch::Sender<Option<Result<(), WaiterError>>>;
 // original command dispatch is rejected, so these facts must not be collapsed
 // into one linear phase enum.
 pub(super) struct CancellationRequest {
-    control_result: Option<Result<(), WaiterError>>,
+    control_result: Option<Result<CancelOutcome, WaiterError>>,
     native_dispatch_claimed: bool,
     receipt: CancellationReceiptSender,
 }
@@ -27,6 +29,16 @@ pub(super) enum CancellationState {
     // One allocation per request cycle keeps every idle command compact.
     // Transitions reuse this block; clear/retirement releases it and its sender.
     Requested(Box<CancellationRequest>),
+}
+
+/// What the actor answers for one cancellation request.
+///
+/// `Pending` means a controller still owes the caller a receipt; `Answered` is already the answer
+/// (`AlreadyTerminal` / `NotInFlight` / `NotCancellable`), so awaiting it would invent a wait that
+/// does not exist.
+pub(in crate::runtime) enum CancellationStart {
+    Pending(CancellationReceiver),
+    Answered(CancelOutcome),
 }
 
 pub(in crate::runtime) enum CancellationDecision {
@@ -43,7 +55,10 @@ impl CancellationState {
     }
 
     pub(super) fn is_accepted(&self) -> bool {
-        matches!(self, Self::Requested(request) if request.control_result == Some(Ok(())))
+        matches!(
+            self,
+            Self::Requested(request) if request.control_result == Some(Ok(CancelOutcome::Requested))
+        )
     }
 
     pub(super) fn is_awaiting_result(&self) -> bool {
@@ -57,7 +72,7 @@ impl CancellationState {
         }
     }
 
-    pub(super) fn resolve(&mut self, result: Result<(), WaiterError>) {
+    pub(super) fn resolve(&mut self, result: Result<CancelOutcome, WaiterError>) {
         let Self::Requested(request) = self else {
             return;
         };

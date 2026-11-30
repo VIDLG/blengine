@@ -323,7 +323,10 @@ impl RuntimeOwner {
 
     /// Linearizes cancellation on the actor. This control request has no
     /// independent waiter or timeout and does not imply native completion.
-    pub(crate) async fn cancel_operation(&self, command_id: CommandId) -> Result<(), WaiterError> {
+    pub(crate) async fn cancel_operation(
+        &self,
+        command_id: CommandId,
+    ) -> Result<blehub::CancelOutcome, WaiterError> {
         OperationControl {
             actor: self.actor.clone(),
             lifecycle: Arc::clone(&self.lifecycle),

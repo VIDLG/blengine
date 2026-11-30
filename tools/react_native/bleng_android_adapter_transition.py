@@ -47,9 +47,9 @@ from .scene_targets import read_write_target
 
 SCOPE = "formal-android-native-adapter-transition"
 MARKER_TAG = "BLEHUB_RN_ADAPTER"
-TEST_CLASS = "com.blehubblenghost.BlengAdapterTransitionInstrumentedTest"
-TEST_PACKAGE = "com.blehubblenghost.test"
-APP_PACKAGE = "com.blehubblenghost"
+TEST_CLASS = "dev.blengine.reactnative.host.BlengAdapterTransitionInstrumentedTest"
+TEST_PACKAGE = "dev.blengine.reactnative.host.test"
+APP_PACKAGE = "dev.blengine.reactnative.host"
 METHOD = "refusedScanRecoversThroughRetryOnceTheAdapterIsBack"
 READ_WRITE_ROLE = "read-write"
 # The App reports the refused scan; only then does the host turn the radio back on, so the

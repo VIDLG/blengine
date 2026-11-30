@@ -48,7 +48,7 @@ final class SystemLossWitnessBackend: BleBackend, @unchecked Sendable {
     func createBond(command: CreateBondCommand) throws { try delegate.createBond(command: command) }
     func removeBond(command: RemoveBondCommand) throws { try delegate.removeBond(command: command) }
     func refreshGattCache(command: RefreshGattCacheCommand) throws { try delegate.refreshGattCache(command: command) }
-    func cancelOperation(request: CancelOperationRequest) throws { try delegate.cancelOperation(request: request) }
+    func cancelOperation(request: CancelOperationRequest) throws -> CancelOutcome { try delegate.cancelOperation(request: request) }
     func dispose() throws {
         guard witness.willDispose() else { return }
         try delegate.dispose()

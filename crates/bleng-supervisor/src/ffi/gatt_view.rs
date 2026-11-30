@@ -22,8 +22,9 @@ use bleng::{
 };
 
 use super::failure::{
-    ForeignOperationCommandResult, ForeignOperationFailure, ForeignOperationFailureDomain,
-    ble_failure, bleng_failure, normalize_timeout,
+    ForeignCancelResult, ForeignOperationCommandResult, ForeignOperationFailure,
+    ForeignOperationFailureDomain, ble_failure, bleng_failure, cancel_result_from,
+    normalize_timeout,
 };
 use super::{
     ForeignOwnerContext, ForeignRefreshBeginResult, SupervisedConnection,
@@ -244,19 +245,7 @@ impl ForeignBondProgress {
 
 impl From<BondSubmissionError> for ForeignOperationFailure {
     fn from(error: BondSubmissionError) -> Self {
-        match error {
-            BondSubmissionError::Owner { error } => error.into(),
-            BondSubmissionError::OwnerRetired => ForeignOperationFailure::new(
-                ForeignOperationFailureDomain::Lifecycle,
-                "delivery.owner_retired",
-                "bond source owner retired",
-            ),
-            BondSubmissionError::Unavailable => ForeignOperationFailure::new(
-                ForeignOperationFailureDomain::Delivery,
-                "delivery.unavailable",
-                "bond progress lane synchronization failed",
-            ),
-        }
+        crate::failure::OperationFailure::from(error).into()
     }
 }
 
@@ -330,7 +319,7 @@ pub struct SupervisedGattSession {
 #[derive(uniffi::Object)]
 pub struct SupervisedGattService {
     uuid: BluetoothUuid,
-    primary: Option<bool>,
+    primary: bool,
     characteristics: Vec<Arc<SupervisedGattCharacteristic>>,
 }
 
@@ -731,14 +720,8 @@ impl SupervisedGattDiscovery {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -762,8 +745,8 @@ impl SupervisedGattService {
         self.uuid.clone()
     }
 
-    /// `None` means the platform did not report primary/secondary.
-    pub fn primary(&self) -> Option<bool> {
+    /// Primary or secondary. The platform answers this for every discovered service.
+    pub fn primary(&self) -> bool {
         self.primary
     }
 
@@ -919,14 +902,8 @@ impl SupervisedDescriptorRead {
         }
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -949,14 +926,8 @@ impl SupervisedDescriptorWrite {
         )
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -979,14 +950,8 @@ impl SupervisedRead {
         }
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -1009,14 +974,8 @@ impl SupervisedWrite {
         )
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -1036,14 +995,8 @@ impl SupervisedConnectionPriority {
         )
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -1066,14 +1019,8 @@ impl SupervisedBond {
         }
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 
     /// Cancel-safe progress pull. The terminal bond receipt still comes from `wait_result`; this
@@ -1132,14 +1079,8 @@ impl SupervisedRssi {
         }
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -1162,13 +1103,7 @@ impl SupervisedMtu {
         }
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }

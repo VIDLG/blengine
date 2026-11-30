@@ -8,20 +8,20 @@ use blehub::{
     CommandId, InitializeCommand, NotificationModeRequest, ScanOptions, ScanSessionId,
     StartScanCommand,
 };
-use blehub_testkit::{EventScenario, FakeBackend, FakeBackendHandle, RecordedCommand};
+use blehub_testkit::{EventScenario, RecordedCommand, ScenarioBackend, ScenarioBackendHandle};
 use bleng::Bleng;
 use bleng_supervisor::{
     ForeignExternalRecoverySignal, ForeignOwnerContext, ForeignPlatformActionResult,
     ForeignPlatformOwnerSession, ForeignPlatformOwnerSessionFactory, ForeignPlatformRecoveryAction,
     ForeignRecoveryAction, ForeignRecoveryLink, ForeignRecoveryObservation,
     ForeignRecoveryPolicyConfig, ForeignRecoverySignal, ForeignRecoveryTarget,
-    ForeignResourceCount, ForeignSupervisorConfig, Supervisor, SupervisorFfiError,
-    SupervisorOperationError,
+    ForeignResourceCount, ForeignSupervisorConfig, RecoverySequence, Supervisor,
+    SupervisorFfiError, SupervisorOperationError,
 };
 use bleng_supervisor::{OwnerGeneration, RecoveryAttemptId};
 
-fn scripted_backend() -> (FakeBackend, FakeBackendHandle) {
-    FakeBackend::scripted([initialization_scenario()])
+fn scripted_backend() -> (ScenarioBackend, ScenarioBackendHandle) {
+    ScenarioBackend::scripted([initialization_scenario()])
 }
 
 fn initialization_scenario() -> EventScenario {
@@ -89,17 +89,17 @@ impl ForeignPlatformOwnerSession for FakeForeignSession {
         Ok(())
     }
 
-    async fn wait_event_reader(&self) -> Result<(), SupervisorFfiError> {
+    async fn wait_event_reader_drained(&self) -> Result<(), SupervisorFfiError> {
         Ok(())
     }
 
-    async fn resource_snapshot(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError> {
+    async fn resource_counts(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError> {
         Ok(self.resources.clone())
     }
 
     async fn execute_recovery_action(
         &self,
-        sequence: u64,
+        sequence: RecoverySequence,
         action: ForeignPlatformRecoveryAction,
     ) -> Result<ForeignPlatformActionResult, SupervisorFfiError> {
         let signal = match action {
@@ -194,7 +194,7 @@ fn public_operations_fence_context_before_dispatch_and_reuse_the_bleng_handle() 
         scan_session_id: ScanSessionId { value: 1 },
         options: ScanOptions::default(),
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         initialization_scenario(),
         EventScenario::emit_before_return(
             RecordedCommand::StartScan(scan.clone()),
@@ -271,7 +271,7 @@ fn public_operations_fence_context_before_dispatch_and_reuse_the_bleng_handle() 
     ));
     assert!(matches!(
         runtime.block_on(operation.cancel()),
-        Err(bleng::BlengError::OperationAlreadyCompleted { command_id }) if command_id == scan.command_id
+        Ok(bleng::CancelOutcome::AlreadyTerminal)
     ));
     supervisor
         .observe_external_signal(ForeignExternalRecoverySignal::RadioLost)
@@ -484,6 +484,6 @@ fn public_supervisor_returns_fenced_observation_plan() {
         })
         .unwrap();
 
-    assert_eq!(plan.sequence, 1);
+    assert_eq!(plan.sequence, RecoverySequence { value: 1 });
     assert_eq!(plan.execution_context, context());
 }

@@ -163,6 +163,15 @@ TYPED_OPERATIONS = (
         "[DeviceRecord]",
     ),
     (
+        # A resolved platform identity into an addressable peripheral id.
+        "AdoptPlatformOperation",
+        "begin_adopt_platform",
+        "beginAdoptPlatform",
+        "PeripheralId",
+        "PeripheralId",
+        "PeripheralId",
+    ),
+    (
         # Receipt only; the platform chooser outcome is the whole evidence.
         "AssociateCompanionDeviceOperation",
         "begin_associate_companion",
@@ -188,6 +197,14 @@ OPERATION_FAILURE_SIGNATURE = (
 OPERATION_FAILURE_DECLARATIONS = {
     "OperationFailureObserver",
     "OperationFailureRegistration",
+}
+# Rust-only declarations carry no UniFFI attribute: they exist in `bleng-rust.txt` and in no
+# binding. `PendingOperation` is what lets a Rust host hold "the operation in flight" as
+# `Arc<dyn PendingOperation>` instead of re-listing every operation type. (`CancelOutcome` is not
+# Rust-only and does not live in this crate: the canonical type is declared by `blehub` and shows
+# up in the blehub snapshot, on every foreign cancel receipt.)
+RUST_ONLY_DECLARATIONS = {
+    "PendingOperation",
 }
 OPERATION_FAILURE_SOURCE = """pub trait OperationFailureObserver: Send + Sync {
     fn operation_failed(&self);
@@ -230,6 +247,7 @@ def expected_declarations(language: str) -> set[str]:
     )
     if language == "rust":
         names |= OPERATION_FAILURE_DECLARATIONS
+        names |= RUST_ONLY_DECLARATIONS
     elif language == "kotlin":
         names = (names - {"BlengError"}) | {"BlengException", "BlengInterface"}
         names |= {f"{row[0]}Interface" for row in TYPED_OPERATIONS}
@@ -265,6 +283,7 @@ public interface BlengInterface {
     fun `beginReadCharacteristic`(`connection`: ConnectionId, `session`: GattSessionId, `characteristic`: GattCharacteristicId): ReadOperation
     fun `beginSetAdapterEnabled`(`enabled`: kotlin.Boolean): SetAdapterEnabledOperation
     fun `beginQueryDevices`(`kind`: DeviceQueryKind, `serviceUuids`: List<BluetoothUuid>): QueryDevicesOperation
+    fun `beginAdoptPlatform`(`platformId`: kotlin.String): AdoptPlatformOperation
     fun `beginAssociateCompanion`(`serviceUuids`: List<kotlin.String>, `displayName`: kotlin.String?, `deviceProfile`: kotlin.String?): AssociateCompanionDeviceOperation
     fun `beginRefreshGattCache`(`connection`: ConnectionId): RefreshGattCacheOperation
     suspend fun `cancelOperation`(`commandId`: CommandId)
@@ -311,9 +330,6 @@ data class NotificationSubscription(
 sealed class BlengException {
     class Closed() : BlengException()
     class Cancelled() : BlengException()
-    data class OperationNotFound(val `commandId`: CommandId) : BlengException()
-    data class OperationAlreadyCompleted(val `commandId`: CommandId) : BlengException()
-    data class OperationNotCancellable(val `commandId`: CommandId) : BlengException()
     class OperationResultConsumed() : BlengException()
 }
 """
@@ -339,6 +355,7 @@ SWIFT_SOURCE = """public protocol BlengProtocol: AnyObject, Sendable {
     func beginReadCharacteristic(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId) throws -> ReadOperation
     func beginSetAdapterEnabled(enabled: Bool) throws -> SetAdapterEnabledOperation
     func beginQueryDevices(kind: DeviceQueryKind, serviceUuids: [BluetoothUuid]) throws -> QueryDevicesOperation
+    func beginAdoptPlatform(platformId: String) throws -> AdoptPlatformOperation
     func beginAssociateCompanion(serviceUuids: [String], displayName: String?, deviceProfile: String?) throws -> AssociateCompanionDeviceOperation
     func beginRefreshGattCache(connection: ConnectionId) throws -> RefreshGattCacheOperation
     func cancelOperation(commandId: CommandId) async throws
@@ -385,12 +402,6 @@ public
     enum BlengError {
     case Closed
     case Cancelled
-    case OperationNotFound(commandId: CommandId
-    )
-    case OperationAlreadyCompleted(commandId: CommandId
-    )
-    case OperationNotCancellable(commandId: CommandId
-    )
     case OperationResultConsumed
 }
 """
@@ -445,20 +456,17 @@ class BlengComponentTests(unittest.TestCase):
     ) -> None:
         snapshot, declarations = api_snapshots._rust_snapshot(bleng=True)
         self.assertIn("ReadOperation", declarations)
-        self.assertIn("pub async fn cancel(&self) -> Result<(), BlengError>;", snapshot)
+        self.assertIn(
+            "pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;", snapshot
+        )
         self.assertIn(
             "pub async fn wait(&self, timeout_ms: u64) -> Result<Vec<u8>, BlengError>;",
             snapshot,
         )
         self.assertIn("pub fn begin_read_characteristic(", snapshot)
         self.assertIn("pub async fn cancel_operation(", snapshot)
-        for variant in (
-            "OperationNotFound",
-            "OperationAlreadyCompleted",
-            "OperationNotCancellable",
-            "OperationResultConsumed",
-        ):
-            self.assertIn(variant, snapshot)
+        self.assertIn("pub trait PendingOperation: Send + Sync {", snapshot)
+        self.assertIn("OperationResultConsumed", snapshot)
         self.assertSetEqual(declarations, expected_declarations("rust"))
         self.assertSetEqual(api_snapshots.BLENG_DECLARATIONS["rust"], declarations)
         for handle, begin, _, result, _, _ in TYPED_OPERATIONS:
@@ -472,7 +480,7 @@ class BlengComponentTests(unittest.TestCase):
                     ]
                     + [
                         "    pub fn command_id(&self) -> CommandId;",
-                        "    pub async fn cancel(&self) -> Result<(), BlengError>;",
+                        "    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;",
                         f"    pub async fn wait(&self, timeout_ms: u64) -> Result<{result}, BlengError>;",
                     ],
                 )
@@ -515,9 +523,6 @@ class BlengComponentTests(unittest.TestCase):
                     self.assertIn(wait, snapshot)
                     self.assertIn("beginReadCharacteristic(", snapshot)
                     self.assertIn("cancelOperation(", snapshot)
-                    self.assertIn(
-                        "OperationNotCancellable(commandId: CommandId)", snapshot
-                    )
                     self.assertSetEqual(declarations, expected_declarations(language))
                     self.assertSetEqual(
                         declarations, api_snapshots.BLENG_DECLARATIONS[language]
@@ -1062,6 +1067,7 @@ class RustDeclarationBoundaryTests(unittest.TestCase):
 
 # Independent of the production allowlist; operation handles remain BLeng-owned.
 SUPERVISOR_RECORDS = {
+    "RecoverySequence",
     "ForeignExternalRecoverySignal",
     "ForeignOwnerClose",
     "ForeignOwnerCloseFailure",
@@ -1082,6 +1088,7 @@ SUPERVISOR_RECORDS = {
     "ForeignRecoveryPlan",
     "ForeignScanEventEnvelope",
     "ForeignScanDeliverySnapshot",
+    "ForeignCancelResult",
 }
 # Product contract: Rust field, foreign field, Rust/Kotlin/Swift types.
 ADAPTER_DELIVERY_ERRORS = (
@@ -1338,6 +1345,13 @@ PRODUCT_RECORD_FIELDS = {
     ),
     "ForeignDeviceRecord": (
         ("key", "key", "String", "String", "String"),
+        (
+            "platform_id",
+            "platformId",
+            "Option<String>",
+            "String?",
+            "String?",
+        ),
         ("local_name", "localName", "Option<String>", "String?", "String?"),
         ("connected", "connected", "bool", "Boolean", "Bool"),
         ("bonded", "bonded", "bool", "Boolean", "Bool"),
@@ -1365,6 +1379,22 @@ PRODUCT_RECORD_FIELDS = {
             "Option<Vec<ForeignDeviceRecord>>",
             "List<ForeignDeviceRecord>?",
             "[ForeignDeviceRecord]?",
+        ),
+        (
+            "failure",
+            "failure",
+            "Option<ForeignOperationFailure>",
+            "ForeignOperationFailure?",
+            "ForeignOperationFailure?",
+        ),
+    ),
+    "ForeignPlatformAdoptBeginResult": (
+        (
+            "adoption",
+            "adoption",
+            "Option<Arc<SupervisedPlatformAdoption>>",
+            "SupervisedPlatformAdoption?",
+            "SupervisedPlatformAdoption?",
         ),
         (
             "failure",
@@ -1917,9 +1947,9 @@ PRODUCT_OBJECT_METHODS = {
             "func detach()",
         ),
         (
-            "pub async fn next_snapshot(&self, timeout_ms: f64) -> ForeignAdapterObservation",
-            "suspend fun nextSnapshot(timeoutMs: Double): ForeignAdapterObservation",
-            "func nextSnapshot(timeoutMs: Double) async -> ForeignAdapterObservation",
+            "pub async fn next_adapter_observation(&self, timeout_ms: f64) -> ForeignAdapterObservation",
+            "suspend fun nextAdapterObservation(timeoutMs: Double): ForeignAdapterObservation",
+            "func nextAdapterObservation(timeoutMs: Double) async -> ForeignAdapterObservation",
         ),
     ),
     "SupervisedCompanionPresenceObservation": (
@@ -1941,9 +1971,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedCompanionAssociation": (
@@ -1953,9 +1983,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedDeviceQuery": (
@@ -1965,9 +1995,21 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignDeviceListResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
+        ),
+    ),
+    "SupervisedPlatformAdoption": (
+        (
+            "pub async fn wait_result(&self, timeout_ms: f64) -> ForeignPeripheralAdoptResult",
+            "suspend fun waitResult(timeoutMs: Double): ForeignPeripheralAdoptResult",
+            "func waitResult(timeoutMs: Double) async -> ForeignPeripheralAdoptResult",
+        ),
+        (
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedRefreshGattCache": (
@@ -1977,9 +2019,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedPeripheral": (
@@ -2011,9 +2053,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignConnectResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedConnection": (
@@ -2090,9 +2132,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedGattDiscovery": (
@@ -2102,9 +2144,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignGattDiscoveryResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedGattSession": (
@@ -2126,9 +2168,9 @@ PRODUCT_OBJECT_METHODS = {
             "func uuid() -> BluetoothUuid",
         ),
         (
-            "pub fn primary(&self) -> Option<bool>",
-            "fun primary(): Boolean?",
-            "func primary() -> Bool?",
+            "pub fn primary(&self) -> bool",
+            "fun primary(): Boolean",
+            "func primary() -> Bool",
         ),
         (
             "pub fn characteristics(&self) -> Vec<Arc<SupervisedGattCharacteristic>>",
@@ -2175,9 +2217,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignReadValueResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedWrite": (
@@ -2187,9 +2229,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedNotifications": (
@@ -2226,9 +2268,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedRssi": (
@@ -2238,9 +2280,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignRssiValueResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedGattDescriptor": (
@@ -2267,9 +2309,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignDescriptorReadValueResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedDescriptorWrite": (
@@ -2279,9 +2321,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedConnectionPriority": (
@@ -2291,9 +2333,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedBond": (
@@ -2303,9 +2345,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignBondValueResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
         (
             "pub async fn next_state(&self, timeout_ms: f64) -> ForeignBondProgress",
@@ -2320,9 +2362,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignMtuValueResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
     "SupervisedScanStop": (
@@ -2332,9 +2374,9 @@ PRODUCT_OBJECT_METHODS = {
             "func waitResult(timeoutMs: Double) async -> ForeignOperationCommandResult",
         ),
         (
-            "pub async fn cancel_result(&self) -> ForeignOperationCommandResult",
-            "suspend fun cancelResult(): ForeignOperationCommandResult",
-            "func cancelResult() async -> ForeignOperationCommandResult",
+            "pub async fn cancel_result(&self) -> ForeignCancelResult",
+            "suspend fun cancelResult(): ForeignCancelResult",
+            "func cancelResult() async -> ForeignCancelResult",
         ),
     ),
 }
@@ -2345,9 +2387,9 @@ SUPERVISED_SCAN_VIEW_METHODS = (
         "func startResult(timeoutMs: Double) async -> ForeignOperationCommandResult",
     ),
     (
-        "pub async fn cancel_start_result(&self) -> ForeignOperationCommandResult",
-        "suspend fun cancelStartResult(): ForeignOperationCommandResult",
-        "func cancelStartResult() async -> ForeignOperationCommandResult",
+        "pub async fn cancel_start_result(&self) -> ForeignCancelResult",
+        "suspend fun cancelStartResult(): ForeignCancelResult",
+        "func cancelStartResult() async -> ForeignCancelResult",
     ),
     (
         "pub async fn next_observation(&self, timeout_ms: f64) -> ForeignScanObservation",
@@ -2429,7 +2471,11 @@ SUPERVISOR_HANDLE_ALIASES = {
     "SetAdapterEnabledOperation": "SupervisedAdapterControl",
     "AssociateCompanionDeviceOperation": "SupervisedCompanionAssociation",
 }
-SUPERVISOR_VIEW_ONLY_HANDLES = {"QueryDevicesOperation", "RefreshGattCacheOperation"}
+SUPERVISOR_VIEW_ONLY_HANDLES = {
+    "QueryDevicesOperation",
+    "RefreshGattCacheOperation",
+    "AdoptPlatformOperation",
+}
 SUPERVISOR_OPERATIONS = tuple(
     (SUPERVISOR_HANDLE_ALIASES.get(handle, handle), *rest)
     for handle, *rest in TYPED_OPERATIONS[1:]  # Initialization remains lifecycle-owned.
@@ -2442,6 +2488,7 @@ SUPERVISOR_SECONDARY_BEGINS = {
     "begin_remove_bond",
     "begin_set_adapter_enabled_view",
     "begin_query_devices_view",
+    "begin_adopt_platform_view",
     "begin_associate_companion_view",
     "begin_refresh_gatt_cache_view",
 }
@@ -2512,6 +2559,7 @@ pub struct ForeignCompanionAssociationBeginResult {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ForeignDeviceRecord {
     pub key: String,
+    pub platform_id: Option<String>,
     pub local_name: Option<String>,
     pub connected: bool,
     pub bonded: bool,
@@ -2529,9 +2577,22 @@ pub struct ForeignDeviceListResult {
     pub failure: Option<ForeignOperationFailure>,
 }
 
+#[derive(Clone, uniffi::Record)]
+pub struct ForeignPlatformAdoptBeginResult {
+    pub adoption: Option<Arc<SupervisedPlatformAdoption>>,
+    pub failure: Option<ForeignOperationFailure>,
+}
+
 #[derive(uniffi::Object)]
 pub struct SupervisedDeviceQuery {
     operation: Arc<QueryDevicesOperation>,
+}
+
+#[derive(uniffi::Object)]
+pub struct SupervisedPlatformAdoption {
+    supervisor: std::sync::Weak<Supervisor>,
+    context: ForeignOwnerContext,
+    operation: Arc<AdoptPlatformOperation>,
 }
 
 #[derive(uniffi::Object)]
@@ -2551,7 +2612,7 @@ impl SupervisedCompanionAssociation {
         todo!()
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
         todo!()
     }
 }
@@ -2562,7 +2623,7 @@ impl SupervisedAdapterControl {
         todo!()
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
         todo!()
     }
 }
@@ -2573,7 +2634,18 @@ impl SupervisedDeviceQuery {
         todo!()
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        todo!()
+    }
+}
+
+#[uniffi::export]
+impl SupervisedPlatformAdoption {
+    pub async fn wait_result(&self, timeout_ms: f64) -> ForeignPeripheralAdoptResult {
+        todo!()
+    }
+
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
         todo!()
     }
 }
@@ -2584,7 +2656,7 @@ impl SupervisedRefreshGattCache {
         todo!()
     }
 
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
         todo!()
     }
 }
@@ -2658,6 +2730,8 @@ def _rust_view_source(name: str) -> str:
         "ForeignDeviceRecord",
         "ForeignDeviceQueryBeginResult",
         "ForeignDeviceListResult",
+        "SupervisedPlatformAdoption",
+        "ForeignPlatformAdoptBeginResult",
         "SupervisedRefreshGattCache",
         "ForeignRefreshBeginResult",
     }:
@@ -2784,6 +2858,11 @@ class SupervisorComponentTests(unittest.TestCase):
                 "service_uuids: Vec<String>) -> ForeignDeviceQueryBeginResult { todo!() }"
             )
             operations.append(
+                "        pub fn begin_adopt_platform_view(self: Arc<Self>, "
+                "context: ForeignOwnerContext, platform_id: String) -> "
+                "ForeignPlatformAdoptBeginResult { todo!() }"
+            )
+            operations.append(
                 "        pub fn begin_refresh_gatt_cache_view(&self, "
                 "context: ForeignOwnerContext, connection: ConnectionId) -> "
                 "ForeignRefreshBeginResult { todo!() }"
@@ -2857,6 +2936,9 @@ class SupervisorComponentTests(unittest.TestCase):
                 "    fun `beginQueryDevicesView`(`context`: ForeignOwnerContext, `kind`: DeviceQueryKind, `serviceUuids`: List<kotlin.String>): ForeignDeviceQueryBeginResult"
             )
             kotlin_methods.append(
+                "    fun `beginAdoptPlatformView`(`context`: ForeignOwnerContext, `platformId`: kotlin.String): ForeignPlatformAdoptBeginResult"
+            )
+            kotlin_methods.append(
                 "    fun `beginRefreshGattCacheView`(`context`: ForeignOwnerContext, `connection`: ConnectionId): ForeignRefreshBeginResult"
             )
             kotlin_methods.append(
@@ -2897,6 +2979,9 @@ class SupervisorComponentTests(unittest.TestCase):
             )
             swift_methods.append(
                 "    func beginQueryDevicesView(context: ForeignOwnerContext, kind: DeviceQueryKind, serviceUuids: [String]) -> ForeignDeviceQueryBeginResult"
+            )
+            swift_methods.append(
+                "    func beginAdoptPlatformView(context: ForeignOwnerContext, platformId: String) -> ForeignPlatformAdoptBeginResult"
             )
             swift_methods.append(
                 "    func beginRefreshGattCacheView(context: ForeignOwnerContext, connection: ConnectionId) -> ForeignRefreshBeginResult"
@@ -3370,6 +3455,48 @@ class SupervisorComponentTests(unittest.TestCase):
     def test_fixture_scan_proxy_methods_and_arc_receiver_are_complete(self) -> None:
         with self.representative_bindings():
             self.assert_scan_proxy(api_snapshots._generate_supervisor())
+
+    def test_every_exported_timeout_goes_through_one_gate(self) -> None:
+        """`timeout_ms: f64` is the foreign spelling of a `u64` budget; `normalize_timeout` is
+        the only conversion.
+
+        The check is textual because the failure mode is a *missing* call: a new `wait_*`/`next_*`
+        that casts the raw `f64` would turn `NaN` or a negative value into `0` ms and a huge value
+        into a saturated budget, and no device test would necessarily notice. Keeping it here means
+        the method that forgets fails in CI, before any consumer is rebuilt.
+        """
+        seen: list[str] = []
+        offenders: list[str] = []
+        for path in sorted(
+            (api_snapshots.PROJECT_ROOT / "crates/bleng-supervisor/src/ffi").glob(
+                "*.rs"
+            )
+        ):
+            text = path.read_text(encoding="utf-8")
+            for match in re.finditer(
+                r"pub async fn (\w+)\(&self, timeout_ms: f64\)[^{]*\{", text
+            ):
+                method = f"{path.name}::{match.group(1)}"
+                seen.append(method)
+                # Bound the body to this method: two adjacent methods are routinely both
+                # `timeout_ms: f64`, and a wide window would read the *next* one's gate.
+                ends = [
+                    offset
+                    for offset in (
+                        text.find("\n    }\n", match.end()),
+                        text.find("\n    pub ", match.end()),
+                    )
+                    if offset != -1
+                ]
+                body = text[match.end() : min(ends) if ends else len(text)]
+                if "normalize_timeout(timeout_ms)" not in body:
+                    offenders.append(method)
+        self.assertGreaterEqual(
+            len(seen), 20, f"the scan must actually see the exported waits, saw {seen}"
+        )
+        self.assertEqual(
+            offenders, [], "these cast a raw f64 instead of normalizing it"
+        )
 
     def test_split_nested_impls_and_foreign_errors_are_fully_extracted(self) -> None:
         with self.representative_bindings():

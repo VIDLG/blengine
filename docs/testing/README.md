@@ -31,7 +31,7 @@
 
 - `crates/`: canonical Rust contract, Hub, and Stable UniFFI production image.
 - `platforms/`: production platform backends and their deterministic native tests.
-- `tests/support/`: reusable Rust testkit; `tests/ffi/`: production-ABI runtime gates; `tests/hil/`: explicit hardware runners; `tests/consumers/`: staged artifact-only consumers; `tests/peripherals/`: managed RF Peripheral providers; `tests/conformance/`: shared profile/scenario data.
+- `testkits/`: reusable test doubles and support (a Rust testkit, Python marker samples); `tests/ffi/`: production-ABI runtime gates; `tests/hil/`: explicit hardware runners; `tests/consumers/`: staged artifact-only consumers; `tests/peripherals/`: managed RF Peripheral providers; `tests/conformance/`: shared profile/scenario data.
 - `tools/`: project orchestration, toolchain checks, packaging, and fixture controllers. It must not become a second production backend or a second test API.
 - `just/`: public recipe facades grouped by domain; retired commands are removed rather than kept as aliases.
 - `.work/`: the only project work-artifact root. It contains ignored build, staging, derived-data, RF runtime, and Windows VM state; no `tests/.work` or per-test work root is maintained.
@@ -95,7 +95,7 @@ Android mechanism/instrumentation recipe 默认使用 `auto` 模式：先采用 
 
 ### `FakeBackend`
 
-`FakeBackend` 位于 `tests/support/blehub-testkit`，是测试基础设施，不是 production backend。它应：
+`FakeBackend` 位于 `testkits/blehub-testkit`，是测试基础设施，不是 production backend。它应：
 
 - 记录完整 backend command，供测试断言 typed ID、payload 和调用顺序。
 - 保存真实`Arc<BackendEventIngressHandle>`root，并只通过production `handle.push(event)`注入`BleEvent`，不得绕过weak state、shape validation或sink boundary；`dispose()`在所有返回路径释放root。
@@ -138,7 +138,7 @@ caller-owned pre-registered IDs/state
 | `fixtures.rs` | advertisement、GATT 与完整 event catalog DTO | backend 执行与 ingress integration |
 | `recording_sink.rs` | downstream accept/reject/panic 观察器 | scenario 与 contract 判断 |
 
-`src`中的私有单元测试只验证 oracle/projection 的内部纯逻辑；经过真实 `BleHub -> BackendEventIngressHandle -> BleEventSink` 的场景放在 `tests/support/blehub-testkit/tests/`，按 `runner`、`fake_backend`、`conformance_dispatch`、`conformance_operations`、`projection`和`fixtures`分组。共享 helper 只保留机械构造与重复推进，不承载规范性断言。
+`src`中的私有单元测试只验证 oracle/projection 的内部纯逻辑；经过真实 `BleHub -> BackendEventIngressHandle -> BleEventSink` 的场景放在 `testkits/blehub-testkit/tests/`，按 `runner`、`fake_backend`、`conformance_dispatch`、`conformance_operations`、`projection`和`fixtures`分组。共享 helper 只保留机械构造与重复推进，不承载规范性断言。
 
 ### 共享 backend conformance
 
@@ -206,5 +206,6 @@ caller-owned pre-registered IDs/state
 - [Apple](apple.md)：Phase 3统一Swift backend的macOS-first/iOS独立执行顺序、Stable UniFFI/XCFramework/SPM gate、设备签名前置与Android/BLESS Peripheral边界。
 - [Android native HIL](android.md)：现有 artifact consumer 的 direct Kotlin production smoke、显式设备/fixture 准入与非 RF/真实 RF 证据边界。
 - [Desktop](desktop.md)：桌面 lane 的执行指南——自动 gate（host/daemon/dashboard/插件/窗口），以及必须由人执行的窗口启动、TCC 与 RF 步骤。
+- [移动场景 lane](mobile-scene-lanes.md)：两条移动 lane（Tauri workbench / RN formal managed）各自证明什么、接上手机或模拟器后的执行顺序、判读规则与今天明确未跑的项。
 
 新增平台文档应引用本页的共享层次与 conformance 责任，只记录平台 mapping、scripted integration、HIL 环境和报告差异，避免复制公共契约。

@@ -30,13 +30,19 @@ pub trait ForeignPlatformOwnerSession: Send + Sync {
         event_projection: Arc<SessionEventProjection>,
     ) -> Result<(), SupervisorFfiError>;
 
-    async fn wait_event_reader(&self) -> Result<(), SupervisorFfiError>;
+    /// Waits until the platform's event reader has drained after owner shutdown.
+    async fn wait_event_reader_drained(&self) -> Result<(), SupervisorFfiError>;
 
-    async fn resource_snapshot(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError>;
+    /// Native resource counts the platform still owns; zero after retirement.
+    async fn resource_counts(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError>;
 
+    /// Executes one platform-specific recovery action, fenced by `sequence`.
+    ///
+    /// Same sequence + same action is idempotent: return the same evidence instead of
+    /// re-executing the platform work.
     async fn execute_recovery_action(
         &self,
-        sequence: u64,
+        sequence: RecoverySequence,
         action: ForeignPlatformRecoveryAction,
     ) -> Result<ForeignPlatformActionResult, SupervisorFfiError>;
 }
@@ -141,25 +147,25 @@ impl PlatformOwnerSession for ForeignPlatformOwnerSessionAdapter {
             .map_err(SupervisorFfiError::into_supervisor)
     }
 
-    fn wait_event_reader(
+    fn wait_event_reader_drained(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<(), SupervisorError>> + Send + '_>> {
         let session = Arc::clone(&self.session);
         Box::pin(async move {
             session
-                .wait_event_reader()
+                .wait_event_reader_drained()
                 .await
                 .map_err(SupervisorFfiError::into_supervisor)
         })
     }
 
-    fn resource_snapshot(
+    fn resource_counts(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<ResourceSnapshot, SupervisorError>> + Send + '_>> {
         let session = Arc::clone(&self.session);
         Box::pin(async move {
             let counts = session
-                .resource_snapshot()
+                .resource_counts()
                 .await
                 .map_err(SupervisorFfiError::into_supervisor)?;
             let mut snapshot = BTreeMap::new();
@@ -186,11 +192,11 @@ impl PlatformOwnerSession for ForeignPlatformOwnerSessionAdapter {
         let session = Arc::clone(&self.session);
         Box::pin(async move {
             let result = session
-                .execute_recovery_action(sequence, action.into())
+                .execute_recovery_action(RecoverySequence { value: sequence }, action.into())
                 .await
                 .map_err(SupervisorFfiError::into_supervisor)?;
             Ok(PlatformActionResult {
-                sequence: result.sequence,
+                sequence: result.sequence.value,
                 signal: result
                     .signal
                     .try_into()

@@ -7,10 +7,11 @@ use std::sync::{
 
 use blehub::{
     BackendCapabilities, BackendEventIngressHandle, BleBackend, BleEvent, BleEventSink, BleHub,
-    BleHubError, CancelOperationRequest, CommandDispatchError, CommandId, ConnectCommand,
-    DisconnectCommand, DiscoverGattCommand, EventIngressStatus, EventSinkError, InitializeCommand,
-    Platform, ReadCharacteristicCommand, ReadRssiCommand, ScanOptions, ScanSessionId,
-    SetNotificationsCommand, StartScanCommand, StopScanCommand, WriteCharacteristicCommand,
+    BleHubError, CancelOperationRequest, CancelOutcome, CommandDispatchError, CommandId,
+    ConnectCommand, DisconnectCommand, DiscoverGattCommand, EventIngressStatus, EventSinkError,
+    InitializeCommand, Platform, ReadCharacteristicCommand, ReadRssiCommand, ScanOptions,
+    ScanSessionId, SetNotificationsCommand, StartScanCommand, StopScanCommand,
+    WriteCharacteristicCommand,
 };
 use blehub_windows::WindowsBackend;
 
@@ -58,6 +59,15 @@ impl ConsumerBackend {
 }
 
 impl BleBackend for ConsumerBackend {
+
+    fn adopt_platform(
+        &self,
+        _command: blehub::AdoptPlatformCommand,
+    ) -> Result<(), blehub::CommandDispatchError> {
+        Err(blehub::CommandDispatchError::NotSupported {
+            detail: "this backend cannot resolve a platform identity".to_owned(),
+        })
+    }
     fn capabilities(&self) -> Result<BackendCapabilities, BleHubError> {
         Ok(BackendCapabilities::new(Platform::Test))
     }
@@ -142,11 +152,9 @@ impl BleBackend for ConsumerBackend {
 
     fn cancel_operation(
         &self,
-        request: CancelOperationRequest,
-    ) -> Result<(), CommandDispatchError> {
-        Err(CommandDispatchError::OperationNotCancellable {
-            target_command_id: request.target_command_id,
-        })
+        _request: CancelOperationRequest,
+    ) -> Result<CancelOutcome, CommandDispatchError> {
+        Ok(CancelOutcome::NotCancellable)
     }
 
     fn dispose(&self) -> Result<(), BleHubError> {

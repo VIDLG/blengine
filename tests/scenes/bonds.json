@@ -1,0 +1,20 @@
+{
+  "scene": "bonds",
+  "step_timeout_ms": 15000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "count": 1, "timeout_ms": 10000 },
+    { "op": "tap", "text": "Connect", "within": "advertisement" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Bond" },
+    { "op": "wait", "id": "connection", "contains": "bond bonded", "timeout_ms": 10000 },
+    { "op": "read", "id": "connection", "as": "bonded_link" },
+    { "op": "tap", "text": "Bonded" },
+    { "op": "wait", "id": "device", "contains": "FakePeripheral", "timeout_ms": 10000 },
+    { "op": "wait", "id": "device", "contains": "connected bonded", "timeout_ms": 10000 },
+    { "op": "read", "id": "device", "as": "bonded_inventory" },
+    { "op": "tap", "text": "Remove bond" },
+    { "op": "wait", "id": "connection", "contains": "bond none", "timeout_ms": 10000 }
+  ]
+}

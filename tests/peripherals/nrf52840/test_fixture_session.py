@@ -56,7 +56,7 @@ from .profile import ProfileError, load_profile
 from .resource_lease import DeviceLease, ResourceLeaseError
 
 ROOT = Path(__file__).resolve().parents[3]
-PROFILE = ROOT / "tests/conformance/scenarios/blehub-nrf-indication-v2.json"
+PROFILE = ROOT / "tests/conformance/blehub-nrf-indication-v2.json"
 MULTIFUNCTION_PROFILE = (
     ROOT / "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-b.json"
 )

@@ -1,0 +1,18 @@
+{
+  "scene": "adopt-platform",
+  "step_timeout_ms": 15000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "host-platform", "equals": "test", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "contains": "FakePeripheral", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakePeripheral" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Connected" },
+    { "op": "wait", "id": "device", "contains": "connected", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Adopt platform", "within": "device", "within_text": "connected" },
+    { "op": "wait", "id": "platform-adopt", "contains": "matches=yes", "timeout_ms": 10000 },
+    { "op": "wait", "id": "connection", "contains": "connection" },
+    { "op": "read", "id": "platform-adopt", "as": "platform_adopt" }
+  ]
+}

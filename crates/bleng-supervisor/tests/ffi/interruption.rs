@@ -73,24 +73,24 @@ impl ForeignPlatformOwnerSession for InterruptedSession {
         Ok(())
     }
 
-    async fn wait_event_reader(&self) -> Result<(), SupervisorFfiError> {
+    async fn wait_event_reader_drained(&self) -> Result<(), SupervisorFfiError> {
         if !matches!(self.entry, Entry::CloseSnapshot) {
             self.barrier.wait(self.panic_after_release).await;
         }
         Ok(())
     }
 
-    async fn resource_snapshot(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError> {
+    async fn resource_counts(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError> {
         self.snapshots.fetch_add(1, Ordering::SeqCst);
         if matches!(self.entry, Entry::CloseSnapshot) {
             self.barrier.wait(self.panic_after_release).await;
         }
-        self.session.resource_snapshot().await
+        self.session.resource_counts().await
     }
 
     async fn execute_recovery_action(
         &self,
-        sequence: u64,
+        sequence: RecoverySequence,
         action: ForeignPlatformRecoveryAction,
     ) -> Result<ForeignPlatformActionResult, SupervisorFfiError> {
         self.barrier.wait(self.panic_after_release).await;
@@ -132,7 +132,7 @@ fn fixture(
     panic_after_release: bool,
 ) -> (
     Arc<Supervisor>,
-    FakeBackendHandle,
+    ScenarioBackendHandle,
     Arc<Barrier>,
     Arc<AtomicUsize>,
 ) {

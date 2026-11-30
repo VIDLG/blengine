@@ -8,10 +8,11 @@ use crate::{
     waiter::{WaiterError, WaiterSuccess},
 };
 use blehub::{
-    AdapterSnapshot, AdapterState, AuthorizationState, BleEvent, CommandId, ConnectionId,
-    EventIngressStatus, InitializeCommand, ScanOptions, ScanSessionId, StartScanCommand,
+    AdapterSnapshot, AdapterState, AuthorizationState, BleEvent, CancelOutcome, CommandId,
+    ConnectionId, EventIngressStatus, InitializeCommand, ScanOptions, ScanSessionId,
+    StartScanCommand,
 };
-use blehub_testkit::{EventScenario, FakeBackend, RecordedCommand};
+use blehub_testkit::{EventScenario, RecordedCommand, ScenarioBackend};
 
 use kameo::prelude::{Context, Message};
 use std::{sync::Arc, time::Duration};
@@ -65,7 +66,7 @@ fn unexpected_success_variant_or_resource_faults_owner_and_disposes_hub() {
         WaiterSuccess::Connected(2.into()),
     ] {
         let owner = RuntimeOwner::new().unwrap();
-        let (backend, handle) = FakeBackend::scripted([]);
+        let (backend, handle) = ScenarioBackend::scripted([]);
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
             .build()
@@ -143,7 +144,7 @@ impl Message<BeginDelayedResult> for BlengActor {
 #[test]
 fn convenience_operation_spends_one_absolute_deadline_across_handoff_and_wait() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, _) = FakeBackend::scripted([]);
+    let (backend, _) = ScenarioBackend::scripted([]);
     let host = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -220,7 +221,7 @@ fn cancellation_after_registration_before_claim_delivers_immediately_and_prevent
             .build()
             .unwrap();
         let owner = RuntimeOwner::new().unwrap();
-        let (backend, handle) = FakeBackend::scripted([]);
+        let (backend, handle) = ScenarioBackend::scripted([]);
         host.block_on(async {
             owner.assemble_backend(Arc::new(backend)).await.unwrap();
             let (entered, entered_rx) = tokio::sync::oneshot::channel();
@@ -242,7 +243,7 @@ fn cancellation_after_registration_before_claim_delivers_immediately_and_prevent
                 tokio::time::timeout(Duration::from_secs(2), control.cancel(id))
                     .await
                     .unwrap(),
-                Ok(())
+                Ok(CancelOutcome::Requested)
             );
             // The actor still owns a registered waiter and is held before claim.
             // Cancellation must use the sole original sender, not wait for its mailbox.
@@ -270,7 +271,7 @@ fn dispatch_claim_winner_uses_native_not_cancellable_policy_even_before_native_e
         .build()
         .unwrap();
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([EventScenario::accept(
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(
         RecordedCommand::Initialize(InitializeCommand {
             command_id: 1.into(),
         }),
@@ -299,7 +300,7 @@ fn dispatch_claim_winner_uses_native_not_cancellable_policy_even_before_native_e
             tokio::time::timeout(Duration::from_secs(2), control.cancel(id))
                 .await
                 .unwrap(),
-            Err(WaiterError::OperationNotCancellable(id))
+            Ok(CancelOutcome::NotCancellable)
         );
         tokio::time::timeout(Duration::from_secs(2), async {
             while handle.commands().is_empty() {
@@ -313,10 +314,7 @@ fn dispatch_claim_winner_uses_native_not_cancellable_policy_even_before_native_e
             slot.wait(Duration::from_millis(1)).await,
             Err(WaiterError::Timeout)
         );
-        assert_eq!(
-            control.cancel(id).await,
-            Err(WaiterError::OperationNotCancellable(id))
-        );
+        assert_eq!(control.cancel(id).await, Ok(CancelOutcome::NotCancellable));
         owner.close().await.unwrap();
     });
 }
@@ -328,7 +326,7 @@ fn concurrent_synchronous_entries_share_one_non_reusing_allocator_and_bounded_ma
         .build()
         .unwrap();
     let owner = Arc::new(RuntimeOwner::new().unwrap());
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     host.block_on(async {
         owner.assemble_backend(Arc::new(backend)).await.unwrap();
         let release = owner.hold_actor_for_test().await;
@@ -366,7 +364,7 @@ fn concurrent_synchronous_entries_share_one_non_reusing_allocator_and_bounded_ma
             Err(WaiterError::SubmissionQueueFull)
         ));
         for (id, control, slot) in entries {
-            assert_eq!(control.cancel(id).await, Ok(()));
+            assert_eq!(control.cancel(id).await, Ok(CancelOutcome::Requested));
             assert_eq!(
                 slot.wait(Duration::from_secs(2)).await,
                 Err(WaiterError::Cancelled)
@@ -395,7 +393,7 @@ fn local_admission_error_wins_against_cancellation_that_already_observed_pending
         .build()
         .unwrap();
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     host.block_on(async {
         owner.assemble_backend(Arc::new(backend)).await.unwrap();
         let release = owner.hold_actor_for_test().await;
@@ -417,10 +415,7 @@ fn local_admission_error_wins_against_cancellation_that_already_observed_pending
             slot.wait(Duration::from_secs(2)).await,
             Err(WaiterError::NotInitialized)
         );
-        assert_eq!(
-            control.cancel(id).await,
-            Err(WaiterError::OperationAlreadyCompleted(id))
-        );
+        assert_eq!(control.cancel(id).await, Ok(CancelOutcome::AlreadyTerminal));
         owner.request_close();
         release.notify_one();
         owner.close().await.unwrap();
@@ -444,7 +439,7 @@ fn cleanup_before_launch_finishes_registered_waiter_without_reserving_or_false_f
         (RuntimePhase::Closed, WaiterError::Closed),
         (RuntimePhase::Faulted, WaiterError::TransportFault),
     ] {
-        let (backend, handle) = FakeBackend::scripted([]);
+        let (backend, handle) = ScenarioBackend::scripted([]);
         let owner = RuntimeOwner::new().unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -481,7 +476,7 @@ fn cleanup_before_launch_finishes_registered_waiter_without_reserving_or_false_f
 
 #[test]
 fn shared_owner_assembles_and_runs_real_initialization_and_scan() {
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::emit_before_return(
             RecordedCommand::Initialize(InitializeCommand {
                 command_id: CommandId { value: 1 },
@@ -548,7 +543,7 @@ fn shared_owner_assembles_and_runs_real_initialization_and_scan() {
 
 #[test]
 fn bounded_event_reader_times_out_without_faulting_the_owner() {
-    let (backend, _handle) = FakeBackend::scripted([]);
+    let (backend, _handle) = ScenarioBackend::scripted([]);
     let owner = Arc::new(RuntimeOwner::new().unwrap());
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -570,7 +565,7 @@ fn bounded_event_reader_times_out_without_faulting_the_owner() {
 
 #[test]
 fn bounded_event_reader_reports_close_as_end_of_stream() {
-    let (backend, _handle) = FakeBackend::scripted([]);
+    let (backend, _handle) = ScenarioBackend::scripted([]);
     let owner = Arc::new(RuntimeOwner::new().unwrap());
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -585,7 +580,7 @@ fn bounded_event_reader_reports_close_as_end_of_stream() {
 
 #[test]
 fn concurrent_close_retires_pending_operation_and_blocked_event_reader() {
-    let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_return(
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_return(
         RecordedCommand::Initialize(InitializeCommand {
             command_id: CommandId { value: 1 },
         }),

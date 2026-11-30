@@ -118,6 +118,14 @@ impl Drop for ReentrantDropSink {
 }
 
 impl BleBackend for Backend {
+    fn adopt_platform(
+        &self,
+        _command: crate::AdoptPlatformCommand,
+    ) -> Result<(), crate::CommandDispatchError> {
+        Err(crate::CommandDispatchError::NotSupported {
+            detail: "this backend cannot resolve a platform identity".to_owned(),
+        })
+    }
     fn capabilities(&self) -> Result<BackendCapabilities, BleHubError> {
         if let Some(gate) = &self.capabilities_gate {
             gate.entered.send(()).unwrap();
@@ -230,7 +238,10 @@ impl BleBackend for Backend {
         unreachable!()
     }
 
-    fn cancel_operation(&self, _: CancelOperationRequest) -> Result<(), CommandDispatchError> {
+    fn cancel_operation(
+        &self,
+        _: CancelOperationRequest,
+    ) -> Result<crate::CancelOutcome, CommandDispatchError> {
         unreachable!()
     }
 

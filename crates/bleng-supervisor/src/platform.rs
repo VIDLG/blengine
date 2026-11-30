@@ -90,19 +90,28 @@ pub trait PlatformOwnerSession: Send + Sync {
     ) -> Result<(), SupervisorError>;
 
     /// Waits until the event reader has drained after owner shutdown.
-    fn wait_event_reader(
+    ///
+    /// "Drained" is the whole contract: no in-flight callback may still be delivered once this
+    /// returns. A platform implements it with a bounded wait; it must never block its callback
+    /// thread indefinitely.
+    fn wait_event_reader_drained(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<(), SupervisorError>> + Send + '_>>;
 
-    fn resource_snapshot(
+    /// The platform-owned native resources that must reach zero after retirement.
+    ///
+    /// The name says *counts*: the Rust side validates them against the factory's declared
+    /// vocabulary. It is not the assembled `ResourceSnapshot` type.
+    fn resource_counts(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<ResourceSnapshot, SupervisorError>> + Send + '_>>;
 
     /// Executes one platform-specific recovery action and returns its evidence.
     ///
-    /// The returned signal is later fenced with this session's context by the
-    /// Rust supervisor. Platform code must not relabel an old callback using a
-    /// newer context and must return bounded failure as a recovery signal.
+    /// `sequence` is a fence: repeating the same sequence with the same action must be
+    /// idempotent (return the same evidence, or a typed "already applied"), never re-execute the
+    /// platform work. The returned signal is later fenced with this session's context by the Rust
+    /// supervisor; platform code must not relabel an old callback using a newer context.
     fn execute_recovery_action(
         &self,
         sequence: u64,

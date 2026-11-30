@@ -18,7 +18,7 @@ from tools.tests.react_native.support import permission_os_samples as samples
 
 RUN = "21d6a93c-fc94-47cd-9863-e76f654b3c67"
 DEVICE = "permission-test-phone"
-FORMAL_PACKAGE = "com.blehubformalhost"
+FORMAL_PACKAGE = "dev.example.formalhost"
 
 
 class FakePhone:
@@ -153,8 +153,8 @@ class FakePhone:
 
 
 class PermissionParsingTests(unittest.TestCase):
-    def test_default_api_and_mutation_still_use_legacy_package(self) -> None:
-        self.assertEqual(pc.PACKAGE, "com.blehubnitrohost")
+    def test_default_api_and_mutation_use_the_formal_host_package(self) -> None:
+        self.assertEqual(pc.PACKAGE, "dev.blengine.reactnative.host")
         self.assertEqual(
             pc.permission_mutation_arguments("grant", pc.SCAN, use_root=False),
             ("pm", "grant", "--user", "0", pc.PACKAGE, pc.SCAN),
@@ -280,7 +280,7 @@ class PermissionParsingTests(unittest.TestCase):
             raw.replace("realUid=", "wrongUid="),
             raw.replace("state=empty trace=null", ""),
             raw + "... truncated ...\n",
-            raw.replace("package: com.blehubnitrohost", "package: other"),
+            raw.replace(f"package: {pc.PACKAGE}", "package: other"),
             samples.exit_dump(samples.exit_record(), samples.exit_record(index=1)),
             raw.replace("PROCESS EXIT INFO", "PROCESS EXIT"),
         ):

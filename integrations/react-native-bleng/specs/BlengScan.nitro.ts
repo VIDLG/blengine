@@ -79,8 +79,9 @@ export interface BlengPeripheral extends HybridObject<{ ios: 'swift'; android: '
   /**
    * Asks the platform to establish the link whenever the peer becomes available.
    *
-   * Android can express this natively. Apple has no equivalent, so it refuses with
-   * `bleng.dispatch_rejected.not_supported` instead of silently connecting once.
+   * Both platforms express this by waiting: Android passes `autoConnect = true` to `connectGatt`,
+   * and CoreBluetooth's `connect` stays pending until the peripheral is connectable. Neither
+   * reconnects after an established link ends — a peer that returns later needs a new connect.
    */
   beginAutoConnect(): BlengConnectSubmission
 }

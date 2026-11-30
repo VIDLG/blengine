@@ -9,6 +9,7 @@ mod bond_progress;
 mod companion_presence;
 mod connection_delivery;
 mod error;
+mod failure;
 mod notification_delivery;
 mod observation;
 mod platform;
@@ -38,6 +39,15 @@ pub use connection_delivery::{
     ConnectionSubmissionError,
 };
 pub use error::{RecoveryTargetError, SupervisorError, SupervisorOperationError};
+/// The one failure projection every surface renders (FFI views, a Rust host, a product adapter).
+///
+/// Only the rows an outside crate actually calls are re-exported: `dispatch_failure` and
+/// `hub_failure` are internal steps of `bleng_failure`, and `ble_failure` is reached through the FFI
+/// views' wrapper. A speculative `pub` here would widen the crate's API for nothing.
+pub use failure::{
+    FailureDomain, OperationFailure, bleng_failure, bond_progress_failure,
+    companion_presence_delivery_failure, notification_delivery_failure, scan_delivery_failure,
+};
 pub use notification_delivery::{
     MAX_NOTIFICATION_BYTES, MAX_NOTIFICATION_VALUES, NotificationDelivery,
     NotificationDeliveryError, NotificationDeliverySnapshot, NotificationEnd,
@@ -61,7 +71,7 @@ pub use supervisor::{OwnerStart, SessionSupervisor, SupervisorConfig};
 pub use ffi::{
     ForeignAdapterControlBeginResult, ForeignAdapterEnd, ForeignAdapterEndReason,
     ForeignAdapterObservation, ForeignAdapterObservationBeginResult, ForeignAndroidScanOptions,
-    ForeignBondBeginResult, ForeignBondProgress, ForeignBondValueResult,
+    ForeignBondBeginResult, ForeignBondProgress, ForeignBondValueResult, ForeignCancelResult,
     ForeignCompanionAssociationBeginResult, ForeignCompanionPresence,
     ForeignCompanionPresenceBeginResult, ForeignCompanionPresenceEnd,
     ForeignCompanionPresenceEndReason, ForeignCompanionPresenceObservation,
@@ -76,23 +86,24 @@ pub use ffi::{
     ForeignNotificationSubscribeBeginResult, ForeignNotificationSubscribeResult,
     ForeignOperationCommandResult, ForeignOperationFailure, ForeignOperationFailureDomain,
     ForeignOwnerContext, ForeignOwnerStart, ForeignPeripheralAdoptResult,
-    ForeignPlatformActionResult, ForeignPlatformOwnerSession, ForeignPlatformOwnerSessionFactory,
-    ForeignPlatformOwnerSessionFactoryAdapter, ForeignPlatformRecoveryAction,
-    ForeignPriorityBeginResult, ForeignReadBeginResult, ForeignReadValueResult,
-    ForeignRecoveryAction, ForeignRecoveryLink, ForeignRecoveryMode, ForeignRecoveryObservation,
-    ForeignRecoveryOutcome, ForeignRecoveryPlan, ForeignRecoveryPolicyConfig,
-    ForeignRecoverySignal, ForeignRecoveryTarget, ForeignRefreshBeginResult, ForeignResourceCount,
-    ForeignRssiBeginResult, ForeignRssiValueResult, ForeignScanAdvertisement,
-    ForeignScanBeginResult, ForeignScanDeliverySnapshot, ForeignScanEnd, ForeignScanEndReason,
-    ForeignScanEventEnvelope, ForeignScanObservation, ForeignScanOptions, ForeignScanStopResult,
-    ForeignSupervisorConfig, ForeignWriteBeginResult, SessionEventProjection,
-    SupervisedAdapterControl, SupervisedAdapterObservation, SupervisedBond,
-    SupervisedCompanionAssociation, SupervisedCompanionPresenceObservation, SupervisedConnect,
-    SupervisedConnection, SupervisedConnectionPriority, SupervisedDescriptorRead,
-    SupervisedDescriptorWrite, SupervisedDeviceQuery, SupervisedDisconnect,
-    SupervisedGattCharacteristic, SupervisedGattDescriptor, SupervisedGattDiscovery,
-    SupervisedGattService, SupervisedGattSession, SupervisedMtu, SupervisedNotificationDisable,
-    SupervisedNotifications, SupervisedPeripheral, SupervisedRead, SupervisedRefreshGattCache,
+    ForeignPlatformActionResult, ForeignPlatformAdoptBeginResult, ForeignPlatformOwnerSession,
+    ForeignPlatformOwnerSessionFactory, ForeignPlatformOwnerSessionFactoryAdapter,
+    ForeignPlatformRecoveryAction, ForeignPriorityBeginResult, ForeignReadBeginResult,
+    ForeignReadValueResult, ForeignRecoveryAction, ForeignRecoveryLink, ForeignRecoveryMode,
+    ForeignRecoveryObservation, ForeignRecoveryOutcome, ForeignRecoveryPlan,
+    ForeignRecoveryPolicyConfig, ForeignRecoverySignal, ForeignRecoveryTarget,
+    ForeignRefreshBeginResult, ForeignResourceCount, ForeignRssiBeginResult,
+    ForeignRssiValueResult, ForeignScanAdvertisement, ForeignScanBeginResult,
+    ForeignScanDeliverySnapshot, ForeignScanEnd, ForeignScanEndReason, ForeignScanEventEnvelope,
+    ForeignScanObservation, ForeignScanOptions, ForeignScanStopResult, ForeignSupervisorConfig,
+    ForeignWriteBeginResult, RecoverySequence, SessionEventProjection, SupervisedAdapterControl,
+    SupervisedAdapterObservation, SupervisedBond, SupervisedCompanionAssociation,
+    SupervisedCompanionPresenceObservation, SupervisedConnect, SupervisedConnection,
+    SupervisedConnectionPriority, SupervisedDescriptorRead, SupervisedDescriptorWrite,
+    SupervisedDeviceQuery, SupervisedDisconnect, SupervisedGattCharacteristic,
+    SupervisedGattDescriptor, SupervisedGattDiscovery, SupervisedGattService,
+    SupervisedGattSession, SupervisedMtu, SupervisedNotificationDisable, SupervisedNotifications,
+    SupervisedPeripheral, SupervisedPlatformAdoption, SupervisedRead, SupervisedRefreshGattCache,
     SupervisedRssi, SupervisedScan, SupervisedScanStop, SupervisedWrite, Supervisor,
     SupervisorFfiError,
 };

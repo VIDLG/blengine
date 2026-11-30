@@ -1,0 +1,47 @@
+[default]
+description = "Default permissions for the Bleng (BLeng) plugin: the whole typed command surface of one BLE owner."
+
+# One `allow-<command>` per line of `commands.txt` (Tauri spells `_` as `-`). The list is the
+# plugin's whole surface: there is no wildcard, so a command added without a permission here is
+# refused by the ACL instead of quietly becoming reachable.
+permissions = [
+  "allow-initialize",
+  "allow-status",
+  "allow-adapter-next",
+  "allow-shutdown",
+  "allow-begin-adapter-control",
+  "allow-begin-scan",
+  "allow-wait-scan-started",
+  "allow-scan-next",
+  "allow-begin-scan-stop",
+  "allow-begin-connect",
+  "allow-begin-auto-connect",
+  "allow-wait-connect",
+  "allow-connection-end",
+  "allow-begin-disconnect",
+  "allow-begin-discover-gatt",
+  "allow-begin-read-characteristic",
+  "allow-begin-write-characteristic",
+  "allow-begin-read-descriptor",
+  "allow-begin-write-descriptor",
+  "allow-begin-read-rssi",
+  "allow-begin-query-mtu",
+  "allow-begin-request-mtu",
+  "allow-begin-set-connection-priority",
+  "allow-begin-gatt-cache-refresh",
+  "allow-begin-bond",
+  "allow-begin-remove-bond",
+  "allow-bond-next",
+  "allow-begin-device-query",
+  "allow-adopt-peripheral",
+  "allow-adopt-platform",
+  "allow-begin-companion-association",
+  "allow-begin-companion-presence",
+  "allow-companion-presence-next",
+  "allow-begin-subscription",
+  "allow-wait-subscription-enabled",
+  "allow-subscription-next",
+  "allow-begin-disable-subscription",
+  "allow-wait-operation",
+  "allow-cancel-operation",
+]

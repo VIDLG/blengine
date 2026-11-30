@@ -16,13 +16,11 @@ from tests.peripherals.nrf52840.profile import (
 PROFILE = (
     Path(__file__).parents[2]
     / "conformance"
-    / "scenarios"
     / "blehub-nrf-indication-v2.json"
 )
 INDICATION_PROFILE = (
     Path(__file__).parents[2]
     / "conformance"
-    / "scenarios"
     / "blehub-nrf-indication-v2.json"
 )
 LIVE_PROFILES = (

@@ -1,6 +1,7 @@
 use blehub::{
-    BleErrorCategory, BleEvent, BleEventError, CommandId, ConnectionId, GattCharacteristicId,
-    GattSessionId, NotificationMode, NotificationModeRequest, NotificationState, SubscriptionId,
+    BleErrorCategory, BleEvent, BleEventError, CancelOutcome, CommandId, ConnectionId,
+    GattCharacteristicId, GattSessionId, NotificationMode, NotificationModeRequest,
+    NotificationState, SubscriptionId,
 };
 
 use crate::waiter::{WaiterError, WaiterSuccess};
@@ -387,7 +388,7 @@ fn retirement_waits_for_cancellation_and_reports_the_completed_command() {
         assert!(!completion.is_completed());
         assert!(matches!(receipt.has_changed(), Ok(false)));
 
-        let cancellation = Err(WaiterError::OperationNotCancellable(5.into()));
+        let cancellation = Ok(CancelOutcome::NotCancellable);
         route
             .progress_mut()
             .unwrap()
@@ -979,7 +980,7 @@ fn collection_failed_disable_retains_local_route_only_after_cancel_receipt_resol
     assert_eq!(subscriptions.transition_count(), 1);
     assert!(!completion.is_completed());
     assert!(matches!(receipt.has_changed(), Ok(false)));
-    let cancellation = Err(WaiterError::OperationNotCancellable(6.into()));
+    let cancellation = Ok(CancelOutcome::NotCancellable);
     subscriptions
         .progress_for_cmd_mut(6.into())
         .unwrap()

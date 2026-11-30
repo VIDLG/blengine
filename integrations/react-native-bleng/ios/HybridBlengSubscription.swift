@@ -151,6 +151,6 @@ final class HybridBlengSubscriptionDisable: HybridBlengSubscriptionDisableSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let operation = self.operation
-    return blengPromise { BlengFailureMapping.command(await operation.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await operation.cancelResult()) }
   }
 }

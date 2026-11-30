@@ -2,7 +2,7 @@
 
 This is a physical-device Kotlin/Android Framework GATT Server fixture that originated in Phase 2 Windows Central development and is now an explicit-compatibility fixture driven by `just peripheral android-*`. See [`docs/testing/android-peripheral.md`](../../../docs/testing/android-peripheral.md) for setup, controls, and validation.
 
-The Gradle project packages the complete Android Peripheral profile from [`tests/conformance/scenarios/archive/android/android-peripheral.json`](../../../tests/conformance/scenarios/archive/android/android-peripheral.json) as an APK asset (asset root `tests/conformance/scenarios`, so the in-APK path keeps the `archive/android/` prefix). It contains both the ordinary `updates` characteristic and the dedicated `indication-updates` characteristic, so Notification and strict Indication are tested on one GATT database. Its roles and properties stay aligned with the QEMU profile, while its advertised service UUID remains Android-specific so concurrent fixtures cannot be confused.
+The Gradle project packages the complete Android Peripheral profile from [`tests/conformance/archive/android/android-peripheral.json`](../../../tests/conformance/archive/android/android-peripheral.json) as an APK asset (asset root `tests/conformance`, so the in-APK path keeps the `archive/android/` prefix). It contains both the ordinary `updates` characteristic and the dedicated `indication-updates` characteristic, so Notification and strict Indication are tested on one GATT database. Its roles and properties stay aligned with the QEMU profile, while its advertised service UUID remains Android-specific so concurrent fixtures cannot be confused.
 
 Build through the repository entry point:
 

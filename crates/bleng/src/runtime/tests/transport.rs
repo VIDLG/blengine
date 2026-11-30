@@ -1,11 +1,11 @@
 use super::support::{
     Arc, BackendCapabilities, BackendEventIngressHandle, BleBackend, BleHub, BleHubError,
-    CancelOperationRequest, CommandDispatchError, ConnectCommand, DisconnectCommand,
-    DiscoverGattCommand, Duration, EventIngressStatus, EventReadError, EventScenario, FakeBackend,
+    CancelOperationRequest, CancelOutcome, CommandDispatchError, ConnectCommand, DisconnectCommand,
+    DiscoverGattCommand, Duration, EventIngressStatus, EventReadError, EventScenario,
     InitializeCommand, Mutex, Notify, ReadCharacteristicCommand, ReadRssiCommand, RecordedCommand,
-    RuntimeOwner, ScanOptions, SetNotificationsCommand, StartScanCommand, StopScanCommand,
-    WaiterError, WriteCharacteristicCommand, connect_scenario, connected_event, event,
-    event_with_message, mpsc, rssi_command, rssi_terminal, rssi_value,
+    RuntimeOwner, ScanOptions, ScenarioBackend, SetNotificationsCommand, StartScanCommand,
+    StopScanCommand, WaiterError, WriteCharacteristicCommand, connect_scenario, connected_event,
+    event, event_with_message, mpsc, rssi_command, rssi_terminal, rssi_value,
 };
 use crate::runtime::messages::{BeginConnect, BeginRssi, BeginScan};
 use std::{
@@ -17,7 +17,7 @@ use std::{
 // Legal production backends must not panic. This injects a Rust unwind at the
 // foreign dispatch boundary to test retirement, not recovery from arbitrary FFI panics.
 struct PanickingDispatchBackend {
-    inner: FakeBackend,
+    inner: ScenarioBackend,
     panic_entered: Arc<Notify>,
     panic_release: Mutex<mpsc::Receiver<()>>,
     rssi_entered: Arc<Notify>,
@@ -27,6 +27,14 @@ struct PanickingDispatchBackend {
 }
 
 impl BleBackend for PanickingDispatchBackend {
+    fn adopt_platform(
+        &self,
+        _command: blehub::AdoptPlatformCommand,
+    ) -> Result<(), blehub::CommandDispatchError> {
+        Err(blehub::CommandDispatchError::NotSupported {
+            detail: "this backend cannot resolve a platform identity".to_owned(),
+        })
+    }
     delegate::delegate! {
         to self.inner {
             fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
@@ -43,7 +51,7 @@ impl BleBackend for PanickingDispatchBackend {
             fn read_characteristic(&self, command: ReadCharacteristicCommand) -> Result<(), CommandDispatchError>;
             fn write_characteristic(&self, command: WriteCharacteristicCommand) -> Result<(), CommandDispatchError>;
             fn set_notifications(&self, command: SetNotificationsCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<(), CommandDispatchError>;
+            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
         }
     }
 
@@ -125,7 +133,7 @@ fn foreign_dispatch_panic_retires_all_pending_and_reader_without_worker_restart(
         connection_id: 3.into(),
         peripheral_id: 20.into(),
     });
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::emit_before_return(
             rssi_command(2, 1),
@@ -267,7 +275,7 @@ fn foreign_dispatch_panic_retires_all_pending_and_reader_without_worker_restart(
 #[test]
 fn concurrent_event_readers_consume_one_shared_fifo_without_duplication() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, backend_handle) = FakeBackend::scripted([]);
+    let (backend, backend_handle) = ScenarioBackend::scripted([]);
     let hub = BleHub::new(Arc::new(backend), owner.event_sink()).unwrap();
     owner.attach_hub(hub).unwrap();
     let first = event_with_message("first");
@@ -304,7 +312,7 @@ fn concurrent_event_readers_consume_one_shared_fifo_without_duplication() {
 #[test]
 fn real_hub_ingress_reaches_bounded_actor_transport_and_closes() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, backend_handle) = FakeBackend::scripted([]);
+    let (backend, backend_handle) = ScenarioBackend::scripted([]);
     let sink = owner.event_sink();
     let hub = BleHub::new(Arc::new(backend), Arc::clone(&sink)).unwrap();
     let late = backend_handle.ingress_for_callback().unwrap();

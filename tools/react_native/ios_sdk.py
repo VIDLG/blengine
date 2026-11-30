@@ -916,7 +916,7 @@ def read_app_identity(
     sdk(
         devicectl_post_notification(
             device,
-            f"dev.blehub.formal-rn.{run_id}.{boot_id}.inspect",
+            f"dev.blengine.formal-rn.{run_id}.{boot_id}.inspect",
             evidence / "04-post.json",
             timeout=sdk_timeout(),
         )

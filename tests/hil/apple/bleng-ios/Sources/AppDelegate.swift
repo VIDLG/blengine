@@ -4,7 +4,7 @@ import UIKit
 
 // The initialization-only path never starts RF; scan is an explicit opt-in HIL mode.
 private func verifyAppleInitialization() async throws -> AdapterSnapshot {
-    let backend = try AppleBleBackend(queueLabel: "dev.blehub.bleng.ios-init-probe")
+    let backend = try AppleBleBackend(queueLabel: "dev.blengine.hil.ios-init-probe")
     do {
         let owner = try Bleng()
         do {

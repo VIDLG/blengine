@@ -37,7 +37,7 @@ The host declares it in the frozen session request (`advertising_policy`), and
 ```text
 pixi run just peripheral::nrf52840-desktop-session a
 # or, from the desktop lane, one command that mints and starts it:
-pixi run just desktop::radio-fixture a
+pixi run just tauri::radio-fixture a
 ```
 
 One-shot remains what every other lane runs, so an existing flow's BTP conversation is

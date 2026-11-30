@@ -125,7 +125,10 @@ impl SupervisedAdapterObservation {
     }
 
     /// At most one pending pull. A deadline is the caller's bound and does not end the stream.
-    pub async fn next_snapshot(&self, timeout_ms: f64) -> ForeignAdapterObservation {
+    ///
+    /// Named for what it returns (`ForeignAdapterObservation`), not for the `AdapterSnapshot` type
+    /// it is not.
+    pub async fn next_adapter_observation(&self, timeout_ms: f64) -> ForeignAdapterObservation {
         let timeout_ms = match normalize_timeout(timeout_ms) {
             Ok(timeout_ms) => timeout_ms,
             Err(failure) => return ForeignAdapterObservation::failed(*failure),
@@ -178,22 +181,5 @@ impl Supervisor {
 }
 
 fn adapter_submission_failure(error: AdapterSubmissionError) -> ForeignOperationFailure {
-    use ForeignOperationFailureDomain as Domain;
-    match error {
-        AdapterSubmissionError::Owner(error) => ForeignOperationFailure::new(
-            Domain::Submission,
-            "adapter.observation_rejected",
-            &error.to_string(),
-        ),
-        AdapterSubmissionError::OwnerRetired => ForeignOperationFailure::new(
-            Domain::Lifecycle,
-            "adapter.owner_retired",
-            "adapter source owner retired",
-        ),
-        AdapterSubmissionError::Unavailable => ForeignOperationFailure::new(
-            Domain::Submission,
-            "adapter.observation_unavailable",
-            "adapter observation synchronization failed",
-        ),
-    }
+    crate::failure::OperationFailure::from(error).into()
 }

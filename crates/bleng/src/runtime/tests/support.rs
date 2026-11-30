@@ -30,8 +30,8 @@ pub(super) use blehub::{
     AdapterSnapshot, AdapterState, AdvertisementObservation, AuthorizationState,
     BackendCapabilities, BackendEventIngressHandle, BleBackend, BleErrorCategory, BleEvent,
     BleEventError, BleEventSink, BleHub, BleHubError, BluetoothUuid, CancelOperationRequest,
-    CharacteristicProperties, CommandDispatchError, CommandId, ConnectCommand, ConnectionId,
-    ConnectionState, ConnectionStateResult, DisconnectCommand, DiscoverGattCommand,
+    CancelOutcome, CharacteristicProperties, CommandDispatchError, CommandId, ConnectCommand,
+    ConnectionId, ConnectionState, ConnectionStateResult, DisconnectCommand, DiscoverGattCommand,
     EventIngressStatus, GattCharacteristic, GattCharacteristicId, GattDatabase, GattService,
     GattServiceId, GattSessionId, InitializeCommand, NotificationAction, NotificationMode,
     NotificationModeRequest, NotificationState, PeripheralId, ReadCharacteristicCommand,
@@ -39,7 +39,9 @@ pub(super) use blehub::{
     SetNotificationsCommand, StartScanCommand, StopScanCommand, SubscriptionId,
     WriteCharacteristicCommand, WriteType,
 };
-pub(super) use blehub_testkit::{CancellationPolicy, EventScenario, FakeBackend, RecordedCommand};
+pub(super) use blehub_testkit::{
+    CancellationPolicy, EventScenario, RecordedCommand, ScenarioBackend,
+};
 pub(super) use std::{
     sync::{Arc, Mutex, mpsc},
     time::Duration,
@@ -372,7 +374,7 @@ pub(super) enum BlockedDispatch {
 }
 
 pub(super) struct BlockingDispatchBackend {
-    pub(super) inner: FakeBackend,
+    pub(super) inner: ScenarioBackend,
     pub(super) blocked: BlockedDispatch,
     pub(super) entered: Arc<Notify>,
     pub(super) release_rx: Arc<Mutex<mpsc::Receiver<()>>>,
@@ -392,6 +394,14 @@ impl BlockingDispatchBackend {
 }
 
 impl BleBackend for BlockingDispatchBackend {
+    fn adopt_platform(
+        &self,
+        _command: blehub::AdoptPlatformCommand,
+    ) -> Result<(), blehub::CommandDispatchError> {
+        Err(blehub::CommandDispatchError::NotSupported {
+            detail: "this backend cannot resolve a platform identity".to_owned(),
+        })
+    }
     delegate::delegate! {
         to self.inner {
             fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
@@ -408,7 +418,7 @@ impl BleBackend for BlockingDispatchBackend {
             fn discover_gatt(&self, command: DiscoverGattCommand) -> Result<(), CommandDispatchError>;
             fn read_characteristic(&self, command: ReadCharacteristicCommand) -> Result<(), CommandDispatchError>;
             fn write_characteristic(&self, command: WriteCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<(), CommandDispatchError>;
+            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
             fn dispose(&self) -> Result<(), BleHubError>;
         }
     }
@@ -631,7 +641,7 @@ pub(super) fn read_database() -> GattDatabase {
             uuid: BluetoothUuid {
                 value: "0000180d-0000-1000-8000-00805f9b34fb".to_owned(),
             },
-            primary: Some(true),
+            primary: true,
             characteristics: vec![GattCharacteristic {
                 id: GattCharacteristicId { value: 30 },
                 uuid: BluetoothUuid {

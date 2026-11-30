@@ -9,13 +9,15 @@ ABI 未冻结。本文只回答三件事：冻结在机械上依赖什么、今�
 |---|---|---|
 | BleHub 已审公共 API 形状 | `pixi run just binding snapshot-check` | `verified 3 reviewed API snapshots` |
 | BLeng + supervisor 已审形状 | `pixi run just binding bleng-snapshot-check` | `verified 6 reviewed API snapshots` |
-| Android managed 场景（全部 20 条，一次运行） | `formal-host-android-managed-sequence` | **20/20 通过**（2026-11-26，11.9 min，20 份 bundle 离线 `integrity=passed`、`cleanup_errors=[]`） |
-| iOS managed 场景（全部 20 条，一次运行） | `pixi run -e apple-ci python -m tools.react_native.run_bleng_ios_scenes` | **20/20 通过**（2026-11-26，33.4 min，App 树 `662451e7…`，20 份 bundle 离线 `integrity=passed`、`cleanup_errors=[]`）；`devices-kinds` 一次 553 s（自动化通道降级，见闭环报告） |
+| Android managed 场景（历史上 20 条，一次运行） | `formal-host-android-managed-sequence` | **20/20 通过**（2026-11-26，11.9 min，20 份 bundle 离线 `integrity=passed`、`cleanup_errors=[]`）；**2026-11-29 已按当前候选重跑 21/21**（含 `adopt`，12.3 min，21 份 bundle `cleanup_errors=[]`，`host_gate=pending`） |
+| iOS managed 场景（历史上 20 条，一次运行） | `pixi run -e apple-ci python -m tools.react_native.run_bleng_ios_scenes` | **20/20 通过**（2026-11-26，33.4 min，App 树 `662451e7…`，20 份 bundle 离线 `integrity=passed`、`cleanup_errors=[]`）；`devices-kinds` 一次 553 s（自动化通道降级，见闭环报告）；本候选未重跑，`adopt` 无 iOS 运行 |
 | 两端 artifact consumer（6 个） | `ffi android-backend-consumer(-build)`、`ffi android-bleng-build`、`apple consumer-ios`、`consumer-macos`、`consumer-bleng-macos`、`consumer-bleng-ios-unsigned` | 2026-11-26 全部通过；Android 消费者另跑设备生命周期 `android_instrumentation=passed` |
 | Android native contract | `formal-host-android-native-test <device>` | 2026-11-26 通过 |
 | Android native lane（7 次运行） | `formal-host-android-native-*` | **2026-11-26 全过**：`notification`（single/sequence/overflow）、`adapter-transition`（radio OFF→ON，`radio=restored`）、`permission-transition`（`death_reason=8`、`hold=held`）、`multi-link`（2 peers，1 轮与 2 轮）；同一 App/测试 APK（`a1fcb8ef…` / `0578d9b2…`），见 [`2026-11-26-android-native-lanes.md`](../../testing/reports/2026-11-26-android-native-lanes.md) |
 | 包文档与示例契约 | `tools/tests/react_native/test_api_docs.py`、`pixi run just react-native quickstart-typecheck` | 2026-11-26：6 条契约通过；示例类型层通过 |
 | Freeze inventory 与源一致 | `pixi run just binding freeze-inventory-check` | 2026-11-27：`freeze_inventory=fresh`。D7 的 async/await JS 面不再是人手写死的字面量，而是由 `pending.ts` 的导出 + `index.ts` 的非 Nitro 再导出派生（`tools/tests/test_freeze_inventory.py` 同时断言二者一致） |
+| 公共面不变量守卫 | `pixi run python -m unittest tools.test_api_snapshots` | 2026-11-29：33 tests OK。含「每个 `timeout_ms: f64` 方法必须先过 `normalize_timeout`」的源码扫描（现状 25 个方法），以及每个记录逐语言的字段钉死（`PRODUCT_RECORD_FIELDS`） |
+| iOS 模拟器 native contract | `react-native::formal-host-ios-native-test <simulator>` | 2026-11-29：**48/48**（两个 `BlengHostReload` 用例原本是测试资产把「fulfilled 的 `{failure}` 臂」当成成功启动，已修；模拟器通过不是 RF 证据），见 [`2026-11-29-ios-native-contract-48.md`](../../testing/reports/2026-11-29-ios-native-contract-48.md) |
 
 全部证据、候选哈希与未做项见
 [`2026-11-24-freeze-closure.md`](../../testing/reports/2026-11-24-freeze-closure.md)，最新一轮序列见
@@ -50,12 +52,25 @@ ABI 未冻结。本文只回答三件事：冻结在机械上依赖什么、今�
 D8 明确“开发阶段不承诺版本兼容性”。第 4/5/6 项的语义未变，只是多了 D7 这一条派生面；
 冻结前该层必须已经存在并且纳入快照。
 
+## 2.1 已签取舍（冻结时随行，不再讨论形状）
+
+这些不是待办，而是**已经拍板、冻结后必须被理解为承诺**的编码选择。每一条都写明了它的替代方案为什么更差，以及今天由什么机械地挡住漂移。
+
+| 项 | 形状 | 为什么不是别的 | 机械保证 |
+|---|---|---|---|
+| 超时预算 | foreign 面 `timeout_ms: f64`，`normalize_timeout` 是唯一转换，内部一律 `u64` 毫秒 | Kotlin `Double` / JS `number` 只能安全地接收 `f64`；`u64` 在 JS 上会变成 BigInt。转换点有上界（1 ms–24 h）、整数与有限性校验 | `tools/test_api_snapshots.py::test_every_exported_timeout_goes_through_one_gate` 扫描 FFI 源码，漏调 `normalize_timeout` 即失败（现状 25 个方法全部通过） |
+| 结果记录的双臂 | `{ <payload>: Option<...>, failure: Option<ForeignOperationFailure> }`，**恰好一臂存在**；观察流用 `value`/`ended`/`advertisement`/`snapshot`/`presence` 替代单一 payload | D5 已签「缺省字段即该分支」：加判别字段会把每条记录再拆一层，而 native 侧本来就按臂取用 | `PRODUCT_RECORD_FIELDS` 把每个记录的字段名与类型逐语言钉死；RN 四份 bridge（`HybridBlengGatt.{swift,kt}`、`HybridBlengConnection.{swift,kt}`）对不可能组合（两臂或零臂）一律映射为 `bridgeFailure`，不会静默成功或漏出 handle |
+| 恢复链身份 | `ForeignRecoveryLink { connection_id, gatt_session_id, subscription_id }` 全是 `String`，**不透明** | 它们只是调用方已持有 id 的字符串形式：只做相等比较与非空校验，从不解析回数字。写成 `u64` 会把外部语言的整数精度写进 ABI | `TryFrom<ForeignRecoveryLink>` 统一走 `RecoveryLink::new`（空字段 → `RecoveryError::InvalidLinkField`），没有任何数字解析路径 |
+| 恢复失败的可编程答案 | `SupervisorFfiError` 的恢复类变体各自成形；`RecoveryRejected { reason }` 的 `reason` 是 `RecoveryError` 的稳定 snake_case 标签（**开集** code），`Platform { detail }` 只留给真正无法分类的原生失败 | 恢复动作天然有「不是待办那一步 / 平台做不到 / 目标缺失 / 目标非法 / 计划代次不匹配」这些可编程答案；折成字符串等于让每个消费者自己解析 | `bleng-supervisor/tests` 的 `supervisor_error_tests`（6 例）逐变体断言映射，并断言只有原生/BLeng 失败才落进 `Platform` |
+| lane 拉取命名 | `next_state` / `next_event` / `next_observation` / `next_adapter_observation` / `await_end` | `next_adapter_observation` 与它返回的 `ForeignAdapterObservation` 同名同形；`await_end` 不是改名遗漏，它与 RN 的 `connection.awaitEnd` 逐字对齐，改名要动已评审的 JS 面而收益低 | 九份快照 + `PRODUCT_OBJECT_METHODS`（每条方法三语言签名） |
+
 ## 3. 明确不属于冻结条件的项
 
 - **压力/长稳**：仍后置，冻结前只要求功能收敛的真机证据。
 - **第二台 OEM 设备**：`expected_local_name` / service UUID 已经让 fixture 与机型解耦，但一台三星或
   一加之外的设备从未跑过；这属于覆盖缺口，不是冻结阻塞。
-- **Windows / Tauri / 旧 Appium lane**：已归档，不因冻结复活。
+- **Windows / Linux backend**：延后（用户 2026-11-28 决定：本机只有 macOS，未装 target），不因冻结复活；
+  **桌面样例 lane（macOS）是活的**，但它是样例不是发布，`tauri::quickstart-bundle` 在门禁之外。
 - **并行执行**：两条 lane 可以并行（两台 DK），这是执行效率，不改变任何证据含义。
 
 ## 4. 冻结前建议的收尾顺序

@@ -55,6 +55,7 @@ pub enum CommandKind {
     Initialize,
     SetAdapterEnabled,
     QueryDevices,
+    AdoptPlatform,
     AssociateCompanionDevice,
     StartScan,
     StopScan,
@@ -291,6 +292,45 @@ pub struct CancelOperationRequest {
     pub target_command_id: CommandId,
 }
 
+/// The typed answer to one cancellation request.
+///
+/// A cancellation is a *request*, so "already finished" and "nothing in flight" are answers about
+/// the target, not failures; a real dispatch/ownership fault stays on the `Err` side of the same
+/// call. Only [`CancelOutcome::Requested`] means a controller accepted the request, and the target's
+/// own terminal still follows. The same vocabulary is used by the backend boundary, the runtime, the
+/// product facades and the local wire, so no layer has to reclassify one answer as another's failure.
+///
+/// The label spelling is the `strum`-derived snake_case of each variant; a new variant must state an
+/// intentional wire spelling here because the label is a wire/log contract, not a local detail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
+pub enum CancelOutcome {
+    /// The request reached the operation's controller; the terminal still follows.
+    Requested,
+    /// The operation was already terminal; there was nothing to interrupt.
+    AlreadyTerminal,
+    /// No operation of this kind is in flight for this owner.
+    NotInFlight,
+    /// The operation exists but this capability cannot be cancelled.
+    NotCancellable,
+    /// The owner is closing; the request cannot be delivered.
+    OwnerUnavailable,
+}
+
+impl CancelOutcome {
+    /// Whether a controller accepted the request (the only case that answers `cancelled: true`).
+    pub fn was_requested(self) -> bool {
+        matches!(self, Self::Requested)
+    }
+
+    /// The stable label a wire/log consumer reads (`requested`, `already_terminal`, …).
+    ///
+    /// Pinned by the contract test beside this enum; the derive only saves the repetition.
+    pub fn label(self) -> &'static str {
+        self.into()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct InitializeCommand {
     pub command_id: CommandId,
@@ -309,6 +349,12 @@ pub struct SetAdapterEnabledCommand {
 
 /// Bounded length for a host-supplied Android companion-device profile identifier.
 pub const MAX_COMPANION_PROFILE_BYTES: usize = 128;
+
+/// Bounds for the platform identity a caller may submit (`adopt_platform`).
+///
+/// Apple's identifier is a 36-character UUID and Android's address is 17 bytes, so this is a
+/// generous ceiling that still refuses an unbounded string before it reaches a backend.
+pub const MAX_PLATFORM_ID_BYTES: usize = 128;
 
 /// One companion-device association request.
 ///
@@ -383,6 +429,32 @@ pub enum DeviceQueryKind {
 /// Apple's connected query requires at least one service UUID and has no bonded or companion
 /// inventory; Android accepts all kinds and ignores `service_uuids`.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AdoptPlatformCommand {
+    pub command_id: CommandId,
+    /// The platform's own identity for one peer, as an inventory record reported it.
+    pub platform_id: String,
+}
+
+impl AdoptPlatformCommand {
+    pub(crate) fn validated(mut self) -> Result<Self, CommandDispatchError> {
+        self.platform_id = self.platform_id.trim().to_owned();
+        if self.platform_id.is_empty() {
+            return Err(CommandDispatchError::InvalidRequest {
+                detail: "the platform identity is empty".to_owned(),
+            });
+        }
+        if self.platform_id.len() > MAX_PLATFORM_ID_BYTES {
+            return Err(CommandDispatchError::InvalidRequest {
+                detail: format!(
+                    "the platform identity exceeds {MAX_PLATFORM_ID_BYTES} UTF-8 bytes"
+                ),
+            });
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct QueryDevicesCommand {
     pub command_id: CommandId,
     pub kind: DeviceQueryKind,
@@ -402,6 +474,16 @@ pub struct DeviceRecord {
     /// Opaque and owner-scoped. Comparable with `peripheral.key()` when the same peer was scanned,
     /// but it cannot address native state on its own.
     pub key: String,
+    /// The platform's own durable identity for this peer, when the platform exposes one.
+    ///
+    /// Android reports the device address; Apple reports the `CBPeripheral` identifier. Opaque to
+    /// callers: store it and compare it, never parse it, and never log it. `None` when the platform
+    /// withholds an identity (a privacy address it will not reveal) or this backend has none.
+    ///
+    /// Not promised stable across platforms, OS versions or app reinstalls: it is a matching hint
+    /// for the app's own storage, not a device-identity contract. Adoption still takes a `key` from
+    /// an inventory this owner answered — a `platform_id` alone cannot address a peer yet.
+    pub platform_id: Option<String>,
     pub local_name: Option<String>,
     pub connected: bool,
     pub bonded: bool,
@@ -433,8 +515,15 @@ pub struct ConnectCommand {
     pub connection_id: ConnectionId,
     pub peripheral_id: PeripheralId,
     /// Ask the platform to establish the link whenever the peer becomes available, instead of a
-    /// one-shot connect attempt. Where the platform cannot express this, the backend rejects the
-    /// command with `CommandDispatchError::NotSupported` rather than silently connecting once.
+    /// one-shot connect attempt.
+    ///
+    /// Both current platforms express this by **waiting** rather than retrying: Android passes
+    /// `autoConnect = true` to `connectGatt`, and CoreBluetooth's `connect` stays pending until the
+    /// peripheral is connectable. Neither promises a reconnect *after* the link ended — a connection
+    /// id is terminal here, and a peer that returns later needs a new connect. (Apple's
+    /// `CBConnectPeripheralOptionEnableAutoReconnect` is a post-link extension this contract does not
+    /// model, so it is not used.) A backend that has only a time-limited attempt refuses the command
+    /// with `CommandDispatchError::NotSupported` rather than silently connecting once.
     pub auto_connect: bool,
 }
 

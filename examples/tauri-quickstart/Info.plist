@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Merged into the app bundle's Info.plist by Tauri (it looks for an Info.plist next to
+  tauri.conf.json). CoreBluetooth refuses to start, and macOS terminates the process with a
+  TCC violation, when the responsible app has no usage description. The bundled app grants
+  the permission on first launch instead of crashing; a stable signing identity is the other
+  half of a permanent authorization and stays a human step.
+-->
+<plist version="1.0">
+<dict>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>BleHub uses Bluetooth to scan for, connect to and exchange data with Bluetooth Low Energy peripherals.</string>
+    <key>NSBluetoothPeripheralUsageDescription</key>
+    <string>BleHub uses Bluetooth to scan for, connect to and exchange data with Bluetooth Low Energy peripherals.</string>
+</dict>
+</plist>

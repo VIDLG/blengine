@@ -1,15 +1,15 @@
 use super::support::{
     Arc, BleErrorCategory, BleEvent, BleEventError, BleHub, CommandDispatchError, ConnectionId,
     ConnectionState, ConnectionStateResult, Duration, EventIngressStatus, EventReadError,
-    EventScenario, FakeBackend, GattCharacteristicId, GattSessionId, PeripheralId, RuntimeOwner,
-    WaiterError, WriteType, connect_scenario, read_command, read_discovery, read_terminal,
-    read_value, write_command, written,
+    EventScenario, GattCharacteristicId, GattSessionId, PeripheralId, RuntimeOwner,
+    ScenarioBackend, WaiterError, WriteType, connect_scenario, read_command, read_discovery,
+    read_terminal, read_value, write_command, written,
 };
 
 #[test]
 fn write_both_modes_require_exact_domain_and_terminal_and_keep_payload() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(2, 1, 10),
         read_discovery(4),
         EventScenario::emit_before_return(
@@ -93,7 +93,7 @@ fn write_timeout_does_not_block_sibling_failure_or_later_retry() {
         message: "write failed".to_owned(),
         platform_details: None,
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         read_discovery(2),
         EventScenario::accept(write_command(3, &[1], WriteType::WithResponse)),
@@ -182,7 +182,7 @@ fn write_predispatch_disconnect_and_rejected_callback_fail_closed() {
         .build()
         .unwrap();
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         read_discovery(2),
         EventScenario::emit_before_return(
@@ -233,7 +233,7 @@ fn write_predispatch_disconnect_and_rejected_callback_fail_closed() {
     assert_eq!(handle.commands().len(), 4);
 
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         read_discovery(2),
         EventScenario::emit_before_reject(
@@ -283,7 +283,7 @@ fn write_predispatch_disconnect_and_rejected_callback_fail_closed() {
 fn read_requires_committed_gatt_identity_and_preserves_binary_value() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let value = [0, 255, 128, 0x41];
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(2, 1, 10),
         read_discovery(4),
         EventScenario::emit_before_return(
@@ -363,7 +363,7 @@ fn read_requires_committed_gatt_identity_and_preserves_binary_value() {
 #[test]
 fn read_timeout_retains_slot_until_late_domain_and_terminal() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         read_discovery(2),
         EventScenario::accept(read_command(3)),
@@ -436,7 +436,7 @@ fn read_failure_releases_only_its_reservation_and_siblings_complete_independentl
         message: "read failed".to_owned(),
         platform_details: None,
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         read_discovery(2),
         EventScenario::emit_before_return(
@@ -531,7 +531,7 @@ fn read_predispatch_disconnect_releases_connection_and_callback_rejection_faults
         },
     ] {
         let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             connect_scenario(1, 1, 10),
             read_discovery(2),
             EventScenario::emit_before_return(read_command(3), vec![disconnected]),
@@ -572,7 +572,7 @@ fn read_predispatch_disconnect_releases_connection_and_callback_rejection_faults
     }
 
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         read_discovery(2),
         EventScenario::emit_before_reject(

@@ -1,11 +1,12 @@
 use super::support::{
     Arc, AssemblyAdmissionError, BackendCapabilities, BackendEventIngressHandle, BleBackend,
-    BleEvent, BleHubError, CancelOperationRequest, CommandDispatchError, CommandId, ConnectCommand,
-    DisconnectCommand, DiscoverGattCommand, Duration, EventIngressStatus, EventScenario,
-    FakeBackend, InitializeCommand, Mutex, ReadCharacteristicCommand, ReadRssiCommand,
-    RecordedCommand, RuntimeOwner, ScanOptions, ScanSessionId, SetNotificationsCommand,
-    StartScanCommand, StopScanCommand, WaiterError, WriteCharacteristicCommand, command_completed,
-    init_command, init_snapshot, init_snapshot_event,
+    BleEvent, BleHubError, CancelOperationRequest, CancelOutcome, CommandDispatchError, CommandId,
+    ConnectCommand, DisconnectCommand, DiscoverGattCommand, Duration, EventIngressStatus,
+    EventScenario, InitializeCommand, Mutex, ReadCharacteristicCommand, ReadRssiCommand,
+    RecordedCommand, RuntimeOwner, ScanOptions, ScanSessionId, ScenarioBackend,
+    SetNotificationsCommand, StartScanCommand, StopScanCommand, WaiterError,
+    WriteCharacteristicCommand, command_completed, init_command, init_snapshot,
+    init_snapshot_event,
 };
 use crate::runtime::{AssemblyError, RuntimeLifecycle};
 use blehub::{BLEHUB_CONTRACT_VERSION, Platform};
@@ -34,7 +35,7 @@ fn lifecycle_rejects_admission_after_close_or_fault_without_running_foreign_work
 #[test]
 fn owned_assembly_routes_production_hub_events_into_the_runtime() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::emit_before_return(
             init_command(1),
             vec![init_snapshot_event(Some(1)), command_completed(1, None)],
@@ -87,7 +88,7 @@ fn owned_assembly_routes_production_hub_events_into_the_runtime() {
 #[test]
 fn rejected_owned_assembly_rolls_back_without_attaching_a_half_hub() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted_with_capabilities(
+    let (backend, handle) = ScenarioBackend::scripted_with_capabilities(
         BackendCapabilities {
             contract_version: BLEHUB_CONTRACT_VERSION + 1,
             ..BackendCapabilities::new(Platform::Test)
@@ -109,7 +110,7 @@ fn rejected_owned_assembly_rolls_back_without_attaching_a_half_hub() {
             owner.initialize(Duration::from_millis(20)).await,
             Err(WaiterError::BackendNotAssembled)
         );
-        let (replacement, replacement_handle) = FakeBackend::scripted([]);
+        let (replacement, replacement_handle) = ScenarioBackend::scripted([]);
         owner.assemble_backend(Arc::new(replacement)).await.unwrap();
         owner.close().await.unwrap();
         owner.close().await.unwrap();
@@ -126,13 +127,21 @@ enum AssemblyFailure {
 }
 
 struct FailingAssemblyBackend {
-    inner: FakeBackend,
+    inner: ScenarioBackend,
     gate: Gate,
     failure: AssemblyFailure,
     dispose_attempts: Arc<AtomicUsize>,
 }
 
 impl BleBackend for FailingAssemblyBackend {
+    fn adopt_platform(
+        &self,
+        _command: blehub::AdoptPlatformCommand,
+    ) -> Result<(), blehub::CommandDispatchError> {
+        Err(blehub::CommandDispatchError::NotSupported {
+            detail: "this backend cannot resolve a platform identity".to_owned(),
+        })
+    }
     fn capabilities(&self) -> Result<BackendCapabilities, BleHubError> {
         if matches!(self.failure, AssemblyFailure::CapabilitiesPanic) {
             self.gate.wait();
@@ -166,7 +175,7 @@ impl BleBackend for FailingAssemblyBackend {
             fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError>;
             fn read_descriptor(&self, command: blehub::ReadDescriptorCommand) -> Result<(), CommandDispatchError>;
             fn write_descriptor(&self, command: blehub::WriteDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<(), CommandDispatchError>;
+            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
         }
     }
 
@@ -192,7 +201,7 @@ fn assert_failed_assembly_is_retained(
     use std::{future::Future, task::Poll};
 
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, _) = FakeBackend::scripted([]);
+    let (backend, _) = ScenarioBackend::scripted([]);
     let dispose_attempts = Arc::new(AtomicUsize::new(0));
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
@@ -290,7 +299,7 @@ fn assert_failed_assembly_is_retained(
                 "failure={failure:?}, drop_waiter={drop_waiter}, concurrent_close={concurrent_close}"
             );
         }
-        let (replacement, replacement_handle) = FakeBackend::scripted([]);
+        let (replacement, replacement_handle) = ScenarioBackend::scripted([]);
         assert_eq!(
             owner.assemble_backend(Arc::new(replacement)).await,
             Err(AssemblyError::Admission(AssemblyAdmissionError::Closed))
@@ -363,7 +372,7 @@ impl Gate {
 }
 
 struct GatedAssemblyBackend {
-    inner: FakeBackend,
+    inner: ScenarioBackend,
     capabilities_gate: Option<Gate>,
     dispose_gate: Option<Gate>,
 }
@@ -382,6 +391,7 @@ impl BleBackend for GatedAssemblyBackend {
             fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError>;
             fn set_adapter_enabled(&self, command: blehub::SetAdapterEnabledCommand) -> Result<(), CommandDispatchError>;
             fn query_devices(&self, command: blehub::QueryDevicesCommand) -> Result<(), CommandDispatchError>;
+            fn adopt_platform(&self, command: blehub::AdoptPlatformCommand) -> Result<(), CommandDispatchError>;
             fn associate_companion_device(&self, command: blehub::AssociateCompanionDeviceCommand) -> Result<(), CommandDispatchError>;
             fn refresh_gatt_cache(&self, command: blehub::RefreshGattCacheCommand) -> Result<(), CommandDispatchError>;
             fn start_scan(&self, command: StartScanCommand) -> Result<(), CommandDispatchError>;
@@ -399,7 +409,7 @@ impl BleBackend for GatedAssemblyBackend {
             fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError>;
             fn read_descriptor(&self, command: blehub::ReadDescriptorCommand) -> Result<(), CommandDispatchError>;
             fn write_descriptor(&self, command: blehub::WriteDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<(), CommandDispatchError>;
+            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
         }
     }
 
@@ -415,7 +425,7 @@ impl BleBackend for GatedAssemblyBackend {
 fn close_waits_for_admitted_foreign_attach_and_rejects_late_assembly() {
     let owner = RuntimeOwner::new().unwrap();
     let port = owner.backend_port();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let assembling = port.clone();
@@ -431,7 +441,7 @@ fn close_waits_for_admitted_foreign_attach_and_rejects_late_assembly() {
     });
     entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
 
-    let (duplicate, _) = FakeBackend::scripted([]);
+    let (duplicate, _) = ScenarioBackend::scripted([]);
     assert_eq!(
         port.assemble_backend(Arc::new(duplicate)),
         Err(AssemblyError::Admission(
@@ -449,7 +459,7 @@ fn close_waits_for_admitted_foreign_attach_and_rejects_late_assembly() {
                 .is_err()
         );
     });
-    let (late_backend, late_handle) = FakeBackend::scripted([]);
+    let (late_backend, late_handle) = ScenarioBackend::scripted([]);
     assert_eq!(
         port.assemble_backend(Arc::new(late_backend)),
         Err(AssemblyError::Admission(AssemblyAdmissionError::Closed))
@@ -474,7 +484,7 @@ fn close_waits_for_admitted_foreign_attach_and_rejects_late_assembly() {
 fn assembly_rejects_hub_when_phase_closes_before_cleanup_starts() {
     let owner = RuntimeOwner::new().unwrap();
     let port = owner.backend_port();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let assembling = port.clone();
@@ -512,7 +522,7 @@ fn assembly_rejects_hub_when_phase_closes_before_cleanup_starts() {
 fn transport_fault_waits_for_admitted_foreign_attach() {
     let owner = RuntimeOwner::new().unwrap();
     let port = owner.backend_port();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let assembling = port.clone();
@@ -528,7 +538,7 @@ fn transport_fault_waits_for_admitted_foreign_attach() {
     });
     entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     owner.lifecycle.fault();
-    let (late_backend, late_handle) = FakeBackend::scripted([]);
+    let (late_backend, late_handle) = ScenarioBackend::scripted([]);
     assert_eq!(
         port.assemble_backend(Arc::new(late_backend)),
         Err(AssemblyError::Admission(AssemblyAdmissionError::Closed))
@@ -562,7 +572,7 @@ fn transport_fault_waits_for_admitted_foreign_attach() {
 #[test]
 fn cancelled_close_waiter_does_not_cancel_owner_shutdown() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     owner
@@ -610,7 +620,7 @@ fn cancelled_close_waiter_does_not_cancel_owner_shutdown() {
 #[test]
 fn cancelled_assembly_waiter_leaves_admitted_attach_owned_by_close() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let host = tokio::runtime::Builder::new_multi_thread()
@@ -635,7 +645,7 @@ fn cancelled_assembly_waiter_leaves_admitted_attach_owned_by_close() {
         );
     });
     entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    let (duplicate, duplicate_handle) = FakeBackend::scripted([]);
+    let (duplicate, duplicate_handle) = ScenarioBackend::scripted([]);
     host.block_on(async {
         assert_eq!(
             owner.assemble_backend(Arc::new(duplicate)).await,
@@ -664,7 +674,7 @@ fn cancelled_assembly_waiter_leaves_admitted_attach_owned_by_close() {
 fn close_waits_for_foreign_assembly_failure_rollback() {
     let owner = RuntimeOwner::new().unwrap();
     let port = owner.backend_port();
-    let (backend, handle) = FakeBackend::scripted_with_capabilities(
+    let (backend, handle) = ScenarioBackend::scripted_with_capabilities(
         BackendCapabilities {
             contract_version: BLEHUB_CONTRACT_VERSION + 1,
             ..BackendCapabilities::new(Platform::Test)

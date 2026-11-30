@@ -115,7 +115,7 @@ func verifyAppleCentralRecoverySpike(
     let service = BluetoothUuid(value: uuid.uuidString.lowercased())
     let ownerId = UUID().uuidString.lowercased()
     let backendId = UUID().uuidString.lowercased()
-    let backend = try AppleBleBackend(queueLabel: "dev.blehub.bleng.ios-central-recovery-spike")
+    let backend = try AppleBleBackend(queueLabel: "dev.blengine.hil.ios-central-recovery-spike")
 
     do {
         let owner = try Bleng()

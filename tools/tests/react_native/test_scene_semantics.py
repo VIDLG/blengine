@@ -35,6 +35,8 @@ from tests.peripherals.nrf52840.fault_control import REJECT_ATT_RESULT
 from tools.react_native import run_status
 from tools.react_native.bleng_scan_evidence import (
     ADAPTER_CONTROL_SCENE,
+    ADOPT_PLATFORM_SCENE,
+    ADOPT_SCENE,
     AUTO_CONNECT_SCENE,
     BACKGROUND_SCENE,
     CANCELLATION_SCENE,
@@ -59,6 +61,8 @@ from tools.react_native.bleng_scan_evidence import (
 from tools.react_native.scene_native import (
     _PASSIVE_LEDGER,
     _RECOVERY_CYCLE_LEDGER,
+    ADOPT_LEDGER,
+    ADOPT_PLATFORM_LEDGER,
     AUTO_CONNECT_LEDGER,
     CANCELLATION_LEDGER_PREFIX,
     CONNECT_FAILURE_LEDGER,
@@ -458,6 +462,67 @@ def _devices_query_projection(
                 devices=devices,
                 devicesCount=count,
                 devicesPeer=peer,
+            ),
+            "closed": _frame(state="closed", link="connected"),
+        }
+    }
+
+
+def _adopt_projection(
+    *, adopt: str = "done", failure: str = "none", link: str = "connected"
+) -> dict[str, dict[str, dict[str, str]]]:
+    """One live link whose inventory names a key, then the adopt answer on that key."""
+    return {
+        "adopt": {
+            "initial": _frame(state="idle", scan="idle"),
+            "started": _frame(state="started", scan="idle"),
+            "scanning": _frame(state="started", scan="running", scanTotal="2"),
+            "stopped": _frame(state="started", scan="stopped"),
+            "linked": _frame(state="started", link="connected"),
+            "devices": _frame(
+                state="started",
+                link="connected",
+                devices="done",
+                devicesCount="1",
+                devicesPeer="yes",
+            ),
+            "adopt": _frame(
+                state="started", link=link, devices="done", adopt=adopt, failure=failure
+            ),
+            "closed": _frame(state="closed", link="connected"),
+        }
+    }
+
+
+def _adopt_platform_projection(
+    *,
+    answer: str = "done",
+    matches: str = "yes",
+    failure: str = "none",
+    link: str = "connected",
+) -> dict[str, dict[str, dict[str, str]]]:
+    """One live link whose inventory names a platform identity, then its resolution."""
+    return {
+        "adopt-platform": {
+            "initial": _frame(state="idle", scan="idle"),
+            "started": _frame(state="started", scan="idle"),
+            "scanning": _frame(state="started", scan="running", scanTotal="2"),
+            "stopped": _frame(state="started", scan="stopped"),
+            "linked": _frame(state="started", link="connected"),
+            "devices": _frame(
+                state="started",
+                link="connected",
+                devices="done",
+                devicesCount="1",
+                devicesPeer="yes",
+            ),
+            "platformAdopt": _frame(
+                state="started",
+                link=link,
+                devices="done",
+                platformAdopt=answer,
+                platformAdoptMatches=matches,
+                failure=failure,
             ),
             "closed": _frame(state="closed", link="connected"),
         }
@@ -2753,6 +2818,129 @@ class SceneSemanticsTests(unittest.TestCase):
         driver, _, options = self._devices_query(ledger=_ledger(*missing))
         with self.assertRaisesRegex(RuntimeError, "do not describe this scene"):
             driver.drive(DEVICES_QUERY_SCENE, options)
+
+    # -- the adopt scene ------------------------------------------------------------
+
+    def _adopt(
+        self,
+        *,
+        projections: dict[str, dict] | None = None,
+        ledger: str | None = None,
+    ) -> tuple[_ScriptedDriver, _Peer, dict[str, Any]]:
+        """One live link, the inventory that names its key, then the adopt answer."""
+        driver = self._scripted(
+            ADOPT_SCENE,
+            projections or _adopt_projection(),
+            ledgers={"adopt": ledger or _ledger(*ADOPT_LEDGER)},
+        )
+        fixture = _Peer()
+        options = self._options()
+        options.update(fixture=fixture)
+        return driver, fixture, options
+
+    def test_the_adopt_scene_needs_the_inventory_and_answers_the_platform(self) -> None:
+        driver, fixture, options = self._adopt()
+        driver.drive(ADOPT_SCENE, options)
+        self.assertEqual(options["observations"], list(ADOPT_SCENE.trace))
+        # Adopting re-addresses a key; it acts on no peer.
+        self.assertEqual(fixture.calls, [])
+
+    def test_a_platform_that_refuses_the_key_is_an_answer_not_a_failure(self) -> None:
+        driver, _, options = self._adopt(
+            projections=_adopt_projection(
+                adopt="unsupported",
+                failure="submission/" + UNSUPPORTED_CODE,
+            )
+        )
+        driver.drive(ADOPT_SCENE, options)
+        self.assertEqual(options["observations"], list(ADOPT_SCENE.trace))
+
+    def test_an_adopt_answer_that_never_arrived_cannot_pass(self) -> None:
+        driver, _, options = self._adopt(projections=_adopt_projection(adopt="failed"))
+        with self.assertRaisesRegex(RuntimeError, "never answered"):
+            driver.drive(ADOPT_SCENE, options)
+
+    def test_an_unsupported_adopt_must_name_the_platform_refusal(self) -> None:
+        driver, _, options = self._adopt(
+            projections=_adopt_projection(
+                adopt="unsupported", failure="operation/timeout"
+            )
+        )
+        with self.assertRaisesRegex(RuntimeError, "only the platform's own refusal"):
+            driver.drive(ADOPT_SCENE, options)
+
+    def test_an_adopt_that_claims_the_link_ended_cannot_pass(self) -> None:
+        # The command re-addresses a key; it cannot sever the link it was adopted beside.
+        driver, _, options = self._adopt(
+            projections=_adopt_projection(link="disconnected")
+        )
+        with self.assertRaisesRegex(RuntimeError, "adopt.link is 'disconnected'"):
+            driver.drive(ADOPT_SCENE, options)
+
+    def test_an_adopt_record_must_name_the_key_it_adopted(self) -> None:
+        missing = list(ADOPT_LEDGER)
+        missing.remove("adopt")
+        driver, _, options = self._adopt(ledger=_ledger(*missing))
+        with self.assertRaisesRegex(RuntimeError, "do not describe this scene"):
+            driver.drive(ADOPT_SCENE, options)
+
+    # -- the no-scan adopt scene ------------------------------------------------
+
+    def _adopt_platform(
+        self,
+        *,
+        projections: dict[str, dict] | None = None,
+        ledger: str | None = None,
+    ) -> tuple[_ScriptedDriver, _Peer, dict[str, Any]]:
+        """One live link, the inventory that names its platform identity, then the resolution."""
+        driver = self._scripted(
+            ADOPT_PLATFORM_SCENE,
+            projections or _adopt_platform_projection(),
+            ledgers={"adopt-platform": ledger or _ledger(*ADOPT_PLATFORM_LEDGER)},
+        )
+        fixture = _Peer()
+        options = self._options()
+        options.update(fixture=fixture)
+        return driver, fixture, options
+
+    def test_the_adopt_platform_scene_names_the_linked_peer_without_scanning(
+        self,
+    ) -> None:
+        driver, fixture, options = self._adopt_platform()
+        driver.drive(ADOPT_PLATFORM_SCENE, options)
+        self.assertEqual(options["observations"], list(ADOPT_PLATFORM_SCENE.trace))
+        # Resolving an identity acts on no peer: no second link is created.
+        self.assertEqual(fixture.calls, [])
+
+    def test_a_resolved_identity_that_names_another_peer_cannot_pass(self) -> None:
+        driver, _, options = self._adopt_platform(
+            projections=_adopt_platform_projection(matches="no")
+        )
+        with self.assertRaisesRegex(RuntimeError, "does not name the live link"):
+            driver.drive(ADOPT_PLATFORM_SCENE, options)
+
+    def test_an_unanswered_platform_adopt_cannot_pass(self) -> None:
+        driver, _, options = self._adopt_platform(
+            projections=_adopt_platform_projection(answer="failed")
+        )
+        with self.assertRaisesRegex(RuntimeError, "was never answered"):
+            driver.drive(ADOPT_PLATFORM_SCENE, options)
+
+    def test_an_unsupported_platform_adopt_must_name_the_platform_refusal(self) -> None:
+        driver, _, options = self._adopt_platform(
+            projections=_adopt_platform_projection(
+                answer="unsupported", failure="operation/timeout"
+            )
+        )
+        with self.assertRaisesRegex(RuntimeError, "only the platform's own refusal"):
+            driver.drive(ADOPT_PLATFORM_SCENE, options)
+
+    def test_the_platform_adopt_record_must_show_its_wait(self) -> None:
+        missing = list(ADOPT_PLATFORM_LEDGER)
+        missing.remove("adopt-platform-wait")
+        driver, _, options = self._adopt_platform(ledger=_ledger(*missing))
+        with self.assertRaisesRegex(RuntimeError, "do not describe this scene"):
+            driver.drive(ADOPT_PLATFORM_SCENE, options)
 
     # -- the standing-request scene ------------------------------------------------
 

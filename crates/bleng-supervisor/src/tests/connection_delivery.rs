@@ -123,7 +123,7 @@ fn the_first_terminal_wins_over_a_later_operator_request() {
     lane.offer(&connected(Some(CONNECT), CONNECTION));
     lane.offer(&error(None, CONNECTION));
     // A disconnect submitted after the link already ended cannot re-label that end.
-    lane.expect_operator_disconnect();
+    lane.expect_operator_disconnect(CONNECTION.into());
     lane.offer(&disconnected(Some(CONNECT + 1), CONNECTION));
 
     let end = next_ready(&lane).expect("retained end");
@@ -140,11 +140,48 @@ fn the_first_terminal_wins_over_a_later_operator_request() {
 fn a_submitted_disconnect_attributes_the_terminal_to_the_operator() {
     let lane = lane();
     lane.offer(&connected(Some(CONNECT), CONNECTION));
-    lane.expect_operator_disconnect();
+    lane.expect_operator_disconnect(CONNECTION.into());
     lane.offer(&disconnected(Some(CONNECT + 4), CONNECTION));
     let end = next_ready(&lane).expect("retained end");
     assert_eq!(end.by, ConnectionEndBy::Operator);
     assert!(end.error.is_none());
+}
+
+/// The mark names a connection, not a lane: a disconnect for one link must not make another link's
+/// end look like this capability's request.
+#[test]
+fn a_disconnect_mark_for_another_connection_is_ignored() {
+    let lane = lane();
+    lane.offer(&connected(Some(CONNECT), CONNECTION));
+    lane.expect_operator_disconnect((CONNECTION + 1).into());
+    lane.offer(&disconnected(None, CONNECTION));
+    assert_eq!(
+        next_ready(&lane).expect("retained end").by,
+        ConnectionEndBy::Unrequested
+    );
+}
+
+/// A lane still `Connecting` when the disconnect is submitted remembers the connection and
+/// attributes its terminal only if that is the link it binds to.
+#[test]
+fn a_disconnect_marked_while_connecting_attributes_only_the_matching_link() {
+    let marked = lane();
+    marked.expect_operator_disconnect(CONNECTION.into());
+    marked.offer(&connected(Some(CONNECT), CONNECTION));
+    marked.offer(&disconnected(None, CONNECTION));
+    assert_eq!(
+        next_ready(&marked).expect("retained end").by,
+        ConnectionEndBy::Operator
+    );
+
+    let other = lane();
+    other.expect_operator_disconnect(CONNECTION.into());
+    other.offer(&connected(Some(CONNECT), CONNECTION + 1));
+    other.offer(&disconnected(None, CONNECTION + 1));
+    assert_eq!(
+        next_ready(&other).expect("retained end").by,
+        ConnectionEndBy::Unrequested
+    );
 }
 
 #[test]

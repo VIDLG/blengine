@@ -2,6 +2,10 @@
 
 **Status:** approved design direction; implementation is partial and remains unfrozen.
 
+**2026-11-29 update:** the "cannot cancel" answer is now the typed `blehub::CancelOutcome::NotCancellable`
+returned from `cancel_operation` (an answer, not a `CommandDispatchError`); the same enum is the one
+vocabulary on every layer. The rest of this document still holds.
+
 ## Scope
 
 BLeng exposes operation-level cancellation, while native backends also need connection-level disconnect and backend-wide disposal. These actions share driver infrastructure but do not share public semantics.

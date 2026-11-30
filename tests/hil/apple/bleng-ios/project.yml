@@ -31,7 +31,7 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Info.plist
         MARKETING_VERSION: 0.1.0
-        PRODUCT_BUNDLE_IDENTIFIER: dev.blehub.bleng-apple-ios-probe
+        PRODUCT_BUNDLE_IDENTIFIER: dev.blengine.bleng-apple-ios-probe
         PRODUCT_NAME: BlengAppleIOSProbe
         SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         SUPPORTS_MACCATALYST: NO
@@ -58,7 +58,7 @@ targets:
       base:
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: dev.blehub.bleng-apple-ios-probe-tests
+        PRODUCT_BUNDLE_IDENTIFIER: dev.blengine.bleng-apple-ios-probe-tests
         SWIFT_VERSION: 5.0
         TARGETED_DEVICE_FAMILY: 1
     dependencies:
@@ -76,7 +76,7 @@ targets:
       base:
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: dev.blehub.bleng-apple-ios-probe-uitests
+        PRODUCT_BUNDLE_IDENTIFIER: dev.blengine.bleng-apple-ios-probe-uitests
         SWIFT_VERSION: 5.0
         TARGETED_DEVICE_FAMILY: 1
         TEST_TARGET_NAME: BlengAppleIOSProbe
@@ -100,7 +100,7 @@ targets:
       base:
         CODE_SIGNING_ALLOWED: NO
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: dev.blehub.bleng-apple-recovery-host-tests
+        PRODUCT_BUNDLE_IDENTIFIER: dev.blengine.bleng-apple-recovery-host-tests
         SWIFT_VERSION: 5.0
         TEST_HOST: ""
         BUNDLE_LOADER: ""

@@ -48,7 +48,7 @@ from .scene_plans import plans
 from .scene_receipt import ANDROID_RECEIPT_SCOPE, decode_projection, require_receipt
 
 SCOPE = "formal-android-scene-driver"
-TEST_CLASS = "com.blehubblenghost.BlengSceneDriverInstrumentedTest"
+TEST_CLASS = "dev.blengine.reactnative.host.BlengSceneDriverInstrumentedTest"
 METHOD = "scenePlan"
 # The instrumentation process runs as the App under test, so the driver publishes into the
 # App's external files directory and the host reads it back as the shell user. Nothing depends

@@ -305,8 +305,9 @@ a synthetic BLE fault into core ingress.
 | Frontend sees acknowledgement without terminal/domain | Keep waiting under caller policy | Example command tracker, fresh string IDs, typed state/error matching |
 
 This does not recall events already emitted to the WebView, nor does it require
-core to drain a downstream queue. See [plugin source](../../../integrations/archive/tauri-plugin-blehub/plugins/blehub/src/events.rs)
-and [lifecycle wiring](../../../integrations/archive/tauri-plugin-blehub/plugins/blehub/src/lib.rs).
+core to drain a downstream queue. See the retired `tauri-plugin-blehub` sources in git history
+(`plugins/blehub/src/events.rs` for the sink, `src/lib.rs` for lifecycle wiring); no copy remains in
+the tree.
 
 ## 12. Test strategy
 

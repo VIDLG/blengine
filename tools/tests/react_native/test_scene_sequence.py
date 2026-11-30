@@ -417,7 +417,8 @@ class OrderVocabularyTests(unittest.TestCase):
         self.assertLess(position["disconnect"], position["descriptor-io"])
         self.assertLess(position["descriptor-io"], position["devices-query"])
         self.assertLess(position["devices-query"], position["devices-kinds"])
-        self.assertLess(position["devices-kinds"], position["connect-failure"])
+        self.assertLess(position["devices-kinds"], position["adopt"])
+        self.assertLess(position["adopt"], position["connect-failure"])
         self.assertLess(position["connect-failure"], position["auto-connect"])
         self.assertLess(position["auto-connect"], position["cancellation"])
         self.assertLess(position["io"], position["disconnect"])
@@ -488,7 +489,8 @@ class AndroidBindingTests(unittest.TestCase):
         self.assertIn("scene_sequence=failed scene=notification passed=scan", stderr)
         self.assertIn(
             "skipped=indication,background,io,link-facts,disconnect,descriptor-io,devices-query,"
-            "devices-kinds,adapter-control,connect-failure,auto-connect,cancellation,",
+            "devices-kinds,adopt,adopt-platform,adapter-control,connect-failure,auto-connect,"
+            "cancellation,",
             stderr,
         )
 

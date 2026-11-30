@@ -14,6 +14,11 @@ pub enum AdapterState {
     PoweredOn,
 }
 
+pub struct AdoptPlatformCommand {
+    pub command_id: CommandId,
+    pub platform_id: String,
+}
+
 pub struct AdvertisementObservation {
     pub scan_session_id: ScanSessionId,
     pub peripheral_id: PeripheralId,
@@ -106,6 +111,7 @@ pub trait BleBackend: Send + Sync {
     fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError>;
     fn set_adapter_enabled(&self, command: SetAdapterEnabledCommand,) -> Result<(), CommandDispatchError>;
     fn query_devices(&self, command: QueryDevicesCommand) -> Result<(), CommandDispatchError>;
+    fn adopt_platform(&self, command: AdoptPlatformCommand) -> Result<(), CommandDispatchError>;
     fn associate_companion_device(&self, command: AssociateCompanionDeviceCommand,) -> Result<(), CommandDispatchError>;
     fn start_scan(&self, command: StartScanCommand) -> Result<(), CommandDispatchError>;
     fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError>;
@@ -123,7 +129,7 @@ pub trait BleBackend: Send + Sync {
     fn create_bond(&self, command: CreateBondCommand) -> Result<(), CommandDispatchError>;
     fn remove_bond(&self, command: RemoveBondCommand) -> Result<(), CommandDispatchError>;
     fn refresh_gatt_cache(&self, command: RefreshGattCacheCommand,) -> Result<(), CommandDispatchError>;
-    fn cancel_operation(&self, request: CancelOperationRequest) -> Result<(), CommandDispatchError>;
+    fn cancel_operation(&self, request: CancelOperationRequest,) -> Result<CancelOutcome, CommandDispatchError>;
     fn dispose(&self) -> Result<(), BleHubError>;
 }
 
@@ -159,6 +165,7 @@ pub enum BleEvent {
     RssiRead {command_id: CommandId, connection_id: ConnectionId, rssi: i16,},
     MtuRead {command_id: CommandId, connection_id: ConnectionId, info: MtuInfo,},
     DevicesListed {command_id: CommandId, devices: Vec<DeviceRecord>,},
+    PlatformPeerAdopted {command_id: CommandId, peripheral_id: PeripheralId,},
     CompanionPresenceChanged {present: bool, key: String, local_name: Option<String>,},
     BondStateChanged {command_id: Option<CommandId>, connection_id: ConnectionId, state: BondState,},
     CommandCompleted {command_id: CommandId, error: Option<BleEventError>,},
@@ -187,6 +194,7 @@ impl BleHub {
     pub fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError>;
     pub fn set_adapter_enabled(&self, command: SetAdapterEnabledCommand,) -> Result<(), CommandDispatchError>;
     pub fn query_devices(&self, command: QueryDevicesCommand) -> Result<(), CommandDispatchError>;
+    pub fn adopt_platform(&self, command: AdoptPlatformCommand,) -> Result<(), CommandDispatchError>;
     pub fn associate_companion_device(&self, command: AssociateCompanionDeviceCommand,) -> Result<(), CommandDispatchError>;
     pub fn start_scan(&self, command: StartScanCommand) -> Result<(), CommandDispatchError>;
     pub fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError>;
@@ -204,7 +212,7 @@ impl BleHub {
     pub fn create_bond(&self, command: CreateBondCommand) -> Result<(), CommandDispatchError>;
     pub fn remove_bond(&self, command: RemoveBondCommand) -> Result<(), CommandDispatchError>;
     pub fn refresh_gatt_cache(&self, command: RefreshGattCacheCommand,) -> Result<(), CommandDispatchError>;
-    pub fn cancel_operation(&self, target_command_id: crate::CommandId,) -> Result<(), CommandDispatchError>;
+    pub fn cancel_operation(&self, target_command_id: crate::CommandId,) -> Result<CancelOutcome, CommandDispatchError>;
     pub fn dispose(&self) -> Result<(), BleHubError>;
 }
 
@@ -234,6 +242,19 @@ pub struct CancelOperationRequest {
     pub target_command_id: CommandId,
 }
 
+pub enum CancelOutcome {
+    Requested,
+    AlreadyTerminal,
+    NotInFlight,
+    NotCancellable,
+    OwnerUnavailable,
+}
+
+impl CancelOutcome {
+    pub fn was_requested(self) -> bool;
+    pub fn label(self) -> &'static str;
+}
+
 pub struct CharacteristicProperties {
     pub readable: bool,
     pub writable_with_response: bool,
@@ -246,9 +267,6 @@ pub enum CommandDispatchError {
     Closed,
     InvalidRequest {detail: String},
     InvalidState {detail: String},
-    OperationNotFound {target_command_id: super::CommandId},
-    OperationAlreadyCompleted {target_command_id: super::CommandId},
-    OperationNotCancellable {target_command_id: super::CommandId},
     ResourceExhausted {detail: String},
     BackendUnavailable {detail: String, platform_details: Option<Box<PlatformErrorDetails>>,},
     NotSupported {detail: String},
@@ -263,6 +281,7 @@ pub enum CommandKind {
     Initialize,
     SetAdapterEnabled,
     QueryDevices,
+    AdoptPlatform,
     AssociateCompanionDevice,
     StartScan,
     StopScan,
@@ -325,6 +344,7 @@ pub enum DeviceQueryKind {
 
 pub struct DeviceRecord {
     pub key: String,
+    pub platform_id: Option<String>,
     pub local_name: Option<String>,
     pub connected: bool,
     pub bonded: bool,
@@ -382,7 +402,7 @@ pub struct GattDescriptorId {
 pub struct GattService {
     pub id: GattServiceId,
     pub uuid: BluetoothUuid,
-    pub primary: Option<bool>,
+    pub primary: bool,
     pub characteristics: Vec<GattCharacteristic>,
 }
 
@@ -403,6 +423,8 @@ pub const MAX_COMPANION_PROFILE_BYTES: usize = 128;
 pub const MAX_LOCAL_NAME_BYTES: usize = 248;
 
 pub const MAX_MTU: u16 = 517;
+
+pub const MAX_PLATFORM_ID_BYTES: usize = 128;
 
 pub const MAX_SCAN_REPORT_DELAY_MS: u32 = 5000;
 

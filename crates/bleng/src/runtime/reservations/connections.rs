@@ -421,7 +421,7 @@ impl ConnectionReservations {
         &mut self,
         connection_id: ConnectionId,
         command_id: CommandId,
-        result: Result<(), WaiterError>,
+        result: Result<blehub::CancelOutcome, WaiterError>,
     ) -> bool {
         self.reserved_for_conn_mut(connection_id)
             .is_some_and(|connection| connection.try_resolve_cancellation(command_id, result))

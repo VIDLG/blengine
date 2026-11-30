@@ -18,10 +18,9 @@ enum BlengGattMapping {
     )
   }
 
-  /// Absence of a platform report is its own state, not "secondary".
-  static func kind(_ primary: Bool?) -> BlengServiceKind {
-    guard let primary else { return .unknown }
-    return primary ? .primary : .secondary
+  /// The platform answers primary/secondary for every discovered service, so this is total.
+  static func kind(_ primary: Bool) -> BlengServiceKind {
+    primary ? .primary : .secondary
   }
 
   static func writeType(_ value: BlengWriteType) -> WriteType {
@@ -237,7 +236,7 @@ final class HybridBlengGattDiscovery: HybridBlengGattDiscoverySpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let discovery = self.discovery
-    return blengPromise { BlengFailureMapping.command(await discovery.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await discovery.cancelResult()) }
   }
 }
 
@@ -366,7 +365,7 @@ final class HybridBlengRead: HybridBlengReadSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let read = self.read
-    return blengPromise { BlengFailureMapping.command(await read.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await read.cancelResult()) }
   }
 }
 
@@ -385,7 +384,7 @@ final class HybridBlengWrite: HybridBlengWriteSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let write = self.write
-    return blengPromise { BlengFailureMapping.command(await write.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await write.cancelResult()) }
   }
 }
 
@@ -404,7 +403,7 @@ final class HybridBlengRssi: HybridBlengRssiSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let rssi = self.rssi
-    return blengPromise { BlengFailureMapping.command(await rssi.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await rssi.cancelResult()) }
   }
 }
 
@@ -460,7 +459,7 @@ final class HybridBlengDescriptorRead: HybridBlengDescriptorReadSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let read = self.read
-    return blengPromise { BlengFailureMapping.command(await read.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await read.cancelResult()) }
   }
 }
 
@@ -481,7 +480,7 @@ final class HybridBlengDescriptorWrite: HybridBlengDescriptorWriteSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let write = self.write
-    return blengPromise { BlengFailureMapping.command(await write.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await write.cancelResult()) }
   }
 }
 
@@ -500,6 +499,6 @@ final class HybridBlengMtu: HybridBlengMtuSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let mtu = self.mtu
-    return blengPromise { BlengFailureMapping.command(await mtu.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await mtu.cancelResult()) }
   }
 }

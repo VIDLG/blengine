@@ -1,0 +1,27 @@
+{
+  "scene": "descriptor",
+  "step_timeout_ms": 15000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "count": 1, "timeout_ms": 10000 },
+    { "op": "tap", "text": "Connect", "within": "advertisement" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Discover GATT" },
+    { "op": "wait", "id": "descriptor", "contains": "2902", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Read", "within": "descriptor" },
+    { "op": "wait", "id": "descriptor", "contains": "00 00", "timeout_ms": 10000 },
+    { "op": "read", "id": "descriptor", "as": "cccd_initial" },
+    { "op": "tap", "text": "Subscribe", "within": "characteristic-controls" },
+    { "op": "wait", "id": "log-line", "contains": "subscribed 2", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Read", "within": "descriptor" },
+    { "op": "wait", "id": "descriptor", "contains": "01 00", "timeout_ms": 10000 },
+    { "op": "read", "id": "descriptor", "as": "cccd_subscribed" },
+    { "op": "type", "id": "descriptor-write", "text": "x" },
+    { "op": "tap", "text": "Write", "within": "descriptor" },
+    { "op": "wait", "id": "log-line", "contains": "wrote descriptor 3", "timeout_ms": 10000 },
+    { "op": "tap", "text": "Read", "within": "descriptor" },
+    { "op": "wait", "id": "descriptor", "contains": "78", "timeout_ms": 10000 },
+    { "op": "read", "id": "descriptor", "as": "cccd_written" }
+  ]
+}

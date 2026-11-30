@@ -8,26 +8,26 @@ final class AppleOperationCancellationTests: XCTestCase {
         for completes in [false, true] {
             let fixture = Fixture()
             let connection = try fixture.begin()
-            fixture.assertRejected(1, live: true)
-            fixture.assertRejected(1, live: true)
-            fixture.assertRejected(999, live: false)
+            fixture.assertAnswered(1, .notCancellable)
+            fixture.assertAnswered(1, .notCancellable)
+            fixture.assertAnswered(999, .notInFlight)
             XCTAssertEqual(fixture.connections.activeCount, 1)
             if completes {
                 _ = fixture.connections.didConnect(peripheral: fixture.peripheral)
-                fixture.assertRejected(1, live: false)
+                fixture.assertAnswered(1, .notInFlight)
             }
             _ = try fixture.connections.beginDisconnect(command: DisconnectCommand(
                 commandId: CommandId(value: 2), connectionId: connection.connectionId
             ))
-            fixture.assertRejected(1, live: !completes)
+            fixture.assertAnswered(1, completes ? .notInFlight : .notCancellable)
             XCTAssertNotNil(fixture.connections.didDisconnect(peripheral: fixture.peripheral))
-            fixture.assertRejected(1, live: false)
+            fixture.assertAnswered(1, .notInFlight)
             XCTAssertEqual(fixture.connections.activeCount, 0)
         }
         let failed = Fixture()
         _ = try failed.begin()
         XCTAssertNotNil(failed.connections.didFailToConnect(peripheral: failed.peripheral))
-        failed.assertRejected(1, live: false)
+        failed.assertAnswered(1, .notInFlight)
     }
 
     func testLiveDiscoveryIsNotCancellableUntilCompletionFailureOrRetirement() throws {
@@ -40,10 +40,10 @@ final class AppleOperationCancellationTests: XCTestCase {
                 gattSessionId: GattSessionId(value: 20)
             )
             _ = try fixture.gatt.begin(command: command, connection: connection)
-            fixture.assertRejected(3, live: true)
-            fixture.assertRejected(3, live: true)
-            fixture.assertRejected(1, live: false)
-            fixture.assertRejected(999, live: false)
+            fixture.assertAnswered(3, .notCancellable)
+            fixture.assertAnswered(3, .notCancellable)
+            fixture.assertAnswered(1, .notInFlight)
+            fixture.assertAnswered(999, .notInFlight)
             XCTAssertTrue(fixture.gatt.hasPendingDiscovery(connection: connection))
             XCTAssertEqual(fixture.gatt.pendingCount, 1)
             XCTAssertEqual(fixture.connections.activeCount, 1)
@@ -58,7 +58,7 @@ final class AppleOperationCancellationTests: XCTestCase {
             default:
                 XCTAssertEqual(fixture.gatt.retire(connection: connection), command)
             }
-            fixture.assertRejected(3, live: false)
+            fixture.assertAnswered(3, .notInFlight)
             XCTAssertFalse(fixture.gatt.hasPendingDiscovery(connection: connection))
             XCTAssertEqual(fixture.gatt.pendingCount, 0)
             XCTAssertEqual(fixture.connections.activeCount, 1)
@@ -78,13 +78,16 @@ final class AppleOperationCancellationTests: XCTestCase {
             connection: connection, canSendWriteWithoutResponse: true,
             maximumWriteWithResponse: 512, maximumWriteWithoutResponse: 512
         ) else { return XCTFail("RSSI did not become active") }
-        fixture.assertRejected(4, live: true)
+        fixture.assertAnswered(4, .notCancellable)
         XCTAssertEqual(fixture.io.pendingCount, 2)
-        XCTAssertEqual(try fixture.cancel(5), connection)
+        guard case .requested(let cancelled) = fixture.cancel(5) else {
+            return XCTFail("queued RSSI was not cancelled")
+        }
+        XCTAssertEqual(cancelled, connection)
         XCTAssertEqual(fixture.io.pendingCount, 1)
-        fixture.assertRejected(5, live: false)
-        fixture.assertRejected(999, live: false)
-        fixture.assertRejected(4, live: true)
+        fixture.assertAnswered(5, .notInFlight)
+        fixture.assertAnswered(999, .notInFlight)
+        fixture.assertAnswered(4, .notCancellable)
         XCTAssertEqual(fixture.io.pendingCount, 1)
         XCTAssertEqual(fixture.connections.activeCount, 1)
     }
@@ -106,24 +109,21 @@ final class AppleOperationCancellationTests: XCTestCase {
             ), peripheral: peripheral)
         }
 
-        func cancel(_ id: UInt64) throws -> AppleConnectionCorrelation {
-            try AppleOperationCancellation.cancel(
+        func cancel(_ id: UInt64) -> AppleOperationCancellation.Decision {
+            AppleOperationCancellation.cancel(
                 commandId: CommandId(value: id), connections: connections, gatt: gatt, io: io
             )
         }
 
-        func assertRejected(
-            _ id: UInt64, live: Bool, file: StaticString = #filePath, line: UInt = #line
+        func assertAnswered(
+            _ id: UInt64, _ expected: CancelOutcome, file: StaticString = #filePath,
+            line: UInt = #line
         ) {
-            XCTAssertThrowsError(try cancel(id), file: file, line: line) { error in
-                switch error {
-                case CommandDispatchError.OperationNotCancellable(let target) where live:
-                    XCTAssertEqual(target, CommandId(value: id), file: file, line: line)
-                case CommandDispatchError.OperationNotFound(let target) where !live:
-                    XCTAssertEqual(target, CommandId(value: id), file: file, line: line)
-                default:
-                    XCTFail("unexpected cancellation rejection: \(error); live=\(live)", file: file, line: line)
-                }
+            switch cancel(id) {
+            case .answered(let outcome):
+                XCTAssertEqual(outcome, expected, "id=\(id)", file: file, line: line)
+            case .requested:
+                XCTFail("id=\(id) was cancelled; expected \(expected)", file: file, line: line)
             }
         }
     }

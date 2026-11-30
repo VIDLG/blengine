@@ -1,0 +1,18 @@
+{
+  "scene": "radio-connect",
+  "step_timeout_ms": 20000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "host-platform", "equals": "apple", "timeout_ms": 10000 },
+    { "op": "wait", "id": "adapter-state", "equals": "powered_on", "timeout_ms": 20000 },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "contains": "BleHubMultiRfV2DK", "timeout_ms": 25000 },
+    { "op": "read", "id": "advertisement", "contains": "BleHubMultiRfV2DK", "as": "peer" },
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "BleHubMultiRfV2DK" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 25000 },
+    { "op": "read", "id": "connection", "as": "connection" },
+    { "op": "tap", "text": "Disconnect" },
+    { "op": "wait", "id": "connection", "count": 0, "timeout_ms": 15000 },
+    { "op": "read", "id": "phase", "as": "phase" }
+  ]
+}

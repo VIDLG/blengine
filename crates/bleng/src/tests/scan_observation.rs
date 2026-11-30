@@ -10,9 +10,9 @@ use blehub::{
     AdapterSnapshot, AdapterState, AuthorizationState, BleEvent, EventIngressStatus,
     InitializeCommand, ScanOptions, StartScanCommand,
 };
-use blehub_testkit::{EventScenario, FakeBackend, FakeBackendHandle, RecordedCommand};
+use blehub_testkit::{EventScenario, RecordedCommand, ScenarioBackend, ScenarioBackendHandle};
 
-use crate::{Bleng, BlengError};
+use crate::{Bleng, BlengError, CancelOutcome};
 
 // Model a foreign executor with neither a Tokio runtime nor a timer driver.
 fn block_on_without_runtime<T>(future: impl Future<Output = T>) -> T {
@@ -37,7 +37,7 @@ fn block_on_without_runtime<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-fn scan_fixture(complete_scan: bool) -> (Arc<Bleng>, FakeBackendHandle) {
+fn scan_fixture(complete_scan: bool) -> (Arc<Bleng>, ScenarioBackendHandle) {
     let scan = RecordedCommand::StartScan(StartScanCommand {
         command_id: 2.into(),
         scan_session_id: 1.into(),
@@ -62,8 +62,8 @@ fn scan_fixture(complete_scan: bool) -> (Arc<Bleng>, FakeBackendHandle) {
     })
 }
 
-fn scan_fixture_with_scenario(scan: EventScenario) -> (Arc<Bleng>, FakeBackendHandle) {
-    let (backend, handle) = FakeBackend::scripted([
+fn scan_fixture_with_scenario(scan: EventScenario) -> (Arc<Bleng>, ScenarioBackendHandle) {
+    let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::emit_before_return(
             RecordedCommand::Initialize(InitializeCommand {
                 command_id: 1.into(),
@@ -147,7 +147,7 @@ fn timeout_uses_private_timer_with_timerless_caller_runtimes() {
     for caller in callers {
         caller.block_on(async {
             let bleng = Bleng::new().unwrap();
-            let (backend, _) = FakeBackend::scripted([]);
+            let (backend, _) = ScenarioBackend::scripted([]);
             bleng.assemble_backend(Arc::new(backend)).await.unwrap();
             let operation = bleng.begin_start_scan(ScanOptions::default()).unwrap();
             assert!(matches!(
@@ -277,7 +277,7 @@ fn pending_observation_and_handle_do_not_keep_hub_lifecycle_open() {
     ));
     assert!(matches!(
         block_on_without_runtime(operation.cancel()),
-        Err(BlengError::Closed)
+        Ok(CancelOutcome::OwnerUnavailable)
     ));
     block_on_without_runtime(async {
         while handle.dispose_count() != 1 {
@@ -407,7 +407,7 @@ fn scan_start_failure_without_ble_events_is_observed_for_admission_and_dispatch_
                 },
             ))
         } else {
-            let (backend, handle) = FakeBackend::scripted([]);
+            let (backend, handle) = ScenarioBackend::scripted([]);
             let bleng = Bleng::new().unwrap();
             block_on_without_runtime(bleng.assemble_backend(Arc::new(backend))).unwrap();
             (bleng, handle)

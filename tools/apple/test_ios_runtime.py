@@ -28,11 +28,7 @@ from tools.local_config import resolve_local_value
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_ROOT = PROJECT_ROOT / "tests" / "hil" / "apple" / "ios"
 NRF_PROFILE_PATH = (
-    PROJECT_ROOT
-    / "tests"
-    / "conformance"
-    / "scenarios"
-    / "blehub-nrf-indication-v2.json"
+    PROJECT_ROOT / "tests" / "conformance" / "blehub-nrf-indication-v2.json"
 )
 PROJECT_PATH = PACKAGE_ROOT / "BleHubAppleIOSProbe.xcodeproj"
 PROJECT_SPEC = PACKAGE_ROOT / "project.yml"

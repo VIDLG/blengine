@@ -8,9 +8,12 @@ require Pod::Executable.execute_command("node", [
 platform :ios, "16.0"
 prepare_react_native_project!
 
+# `Podfile.lock` records an external `:path` exactly as written here, and that lock is tracked, so
+# the default is relative to this Podfile: an absolute path there would pin the lock to one machine
+# and break after the checkout moves. `BLEHUB_APPLE_BLENG_STAGING_ROOT` is used verbatim when set.
 apple_staged_root = ENV.fetch(
   "BLEHUB_APPLE_BLENG_STAGING_ROOT",
-  File.expand_path("../../../../.work/staged/apple-bleng-react-native", __dir__)
+  "../../../../.work/staged/apple-bleng-react-native"
 )
 
 linkage = ENV["USE_FRAMEWORKS"]
@@ -60,7 +63,7 @@ end
 
 target "BleHubBlengHostNativeTests" do
   inherit! :complete
-  pod "BleHubReactNativeBleng", :path => "../node_modules/@blengine/react-native-bleng"
+  pod "BlengReactNative", :path => "../node_modules/@blengine/react-native-bleng"
   pod "BleHubApple", :path => File.join(apple_staged_root, "BleHubApple")
   pod "BleHubUniFfi", :path => File.join(apple_staged_root, "BleHubUniFfi")
 end

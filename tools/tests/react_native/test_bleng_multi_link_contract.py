@@ -13,6 +13,7 @@ import unittest
 import uuid
 from pathlib import Path
 
+from tools.react_native.bleng_android_instrumentation import host_test_source
 from tools.react_native.bleng_multi_link_contract import (
     FAULT_WRITE_REJECT,
     MARKER_TAG,
@@ -29,11 +30,7 @@ from tools.react_native.bleng_multi_link_contract import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-KOTLIN_TEST = (
-    PROJECT_ROOT
-    / "tests/consumers/react-native-bleng/android/app/src/androidTest/kotlin"
-    / "com/blehubblenghost/BlengMultiLinkInstrumentedTest.kt"
-)
+KOTLIN_TEST = host_test_source(PROJECT_ROOT, "BlengMultiLinkInstrumentedTest.kt")
 SWIFT_TEST = (
     PROJECT_ROOT
     / "tests/consumers/react-native-bleng/ios/BleHubBlengHostDeviceTests"

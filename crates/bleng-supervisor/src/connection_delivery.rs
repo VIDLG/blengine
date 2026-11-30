@@ -10,11 +10,14 @@
 //! connections of one owner cannot observe each other's end, and an unrelated connection ending
 //! cannot make this one look finished.
 //!
-//! Attribution is a fact about this capability, never a guess about the peer. A terminal caused by
-//! a disconnect this capability submitted is `Operator`; any other terminal is `Unrequested`,
-//! because "the link ended and we did not ask" is all a central can know. A platform error is
-//! carried exactly as reported; its absence is not evidence of a clean peer request.
-
+/// Attribution is a fact about this capability, never a guess about the peer. A terminal caused by
+/// a disconnect this capability submitted is `Operator`; any other terminal is `Unrequested`,
+/// because "the link ended and we did not ask" is all a central can know. A platform error is
+/// carried exactly as reported; its absence is not evidence of a clean peer request.
+///
+/// The capability tells the lane *before* it submits the disconnect
+/// ([`ConnectionLane::expect_operator_disconnect`]), because the platform can publish the resulting
+/// terminal while the command is still being submitted.
 use std::sync::{Arc, Mutex, MutexGuard, atomic::AtomicBool};
 
 use blehub::{
@@ -90,8 +93,12 @@ enum Phase {
 #[derive(Debug)]
 struct LaneState {
     phase: Phase,
-    /// Set only after a disconnect of this capability was submitted to the platform.
-    operator_requested: bool,
+    /// Set only after a disconnect of this capability was marked for submission.
+    ///
+    /// It carries the connection the operator asked to end, not just a flag: a lane that is still
+    /// `Connecting` when the disconnect is submitted must not attribute *another* connection's end
+    /// to this capability.
+    operator_disconnect: Option<ConnectionId>,
 }
 
 /// One owner/connection-bound end observation endpoint.
@@ -125,7 +132,7 @@ impl ConnectionLane {
             connect_command_id,
             state: Mutex::new(LaneState {
                 phase: Phase::Connecting,
-                operator_requested: false,
+                operator_disconnect: None,
             }),
             changed: Notify::new(),
             pulling: AtomicBool::new(false),
@@ -157,13 +164,13 @@ impl ConnectionLane {
             return;
         };
         let mut state = self.lock();
-        let operator_requested = state.operator_requested;
+        let operator_disconnect = state.operator_disconnect;
         let next = transition(
             &state.phase,
             *command_id == Some(self.connect_command_id),
             *connection_id,
             result,
-            operator_requested,
+            operator_disconnect,
         );
         let Some(next) = next else { return };
         state.phase = next;
@@ -172,17 +179,23 @@ impl ConnectionLane {
         self.changed.notify_one();
     }
 
-    /// Records that this capability submitted a disconnect for this link.
+    /// Records that this capability is about to submit a disconnect for `connection`.
     ///
-    /// Called after bounded submission returned, so the flag describes a request the platform
-    /// received. A terminal that is already retained keeps its own attribution: the first end is
-    /// the truth, and a later request cannot re-label it.
-    pub(crate) fn expect_operator_disconnect(&self) {
+    /// Called *before* the submission returns — the platform may publish the resulting terminal
+    /// while the command is still in flight — so the flag describes a request, not a receipt.
+    ///
+    /// A lane whose end is already retained keeps its own attribution (the first terminal is the
+    /// truth), and a lane tracking a different link ignores the mark. A lane still `Connecting`
+    /// remembers the connection instead: its terminal is attributed only if it links to exactly
+    /// that connection.
+    pub(crate) fn expect_operator_disconnect(&self, connection: ConnectionId) {
         let mut state = self.lock();
-        if matches!(state.phase, Phase::Ended(_) | Phase::Closed) {
-            return;
+        match state.phase {
+            Phase::Ended(_) | Phase::Closed => return,
+            Phase::Linked(linked) if linked != connection => return,
+            Phase::Connecting | Phase::Linked(_) => {}
         }
-        state.operator_requested = true;
+        state.operator_disconnect = Some(connection);
     }
 
     /// The owner retired: this capability cannot observe anything further.
@@ -241,9 +254,9 @@ fn transition(
     is_own_connect: bool,
     connection_id: ConnectionId,
     result: &ConnectionStateResult,
-    operator_requested: bool,
+    operator_disconnect: Option<ConnectionId>,
 ) -> Option<Phase> {
-    let by = if operator_requested {
+    let by = if operator_disconnect == Some(connection_id) {
         ConnectionEndBy::Operator
     } else {
         ConnectionEndBy::Unrequested

@@ -153,6 +153,7 @@ internal final class AppleScanController {
             peripheralsById[id] = peripheral
             return DeviceRecord(
                 key: String(id.value),
+                platformId: peripheral.identifier.uuidString,
                 localName: peripheral.name,
                 connected: true,
                 bonded: false
@@ -162,6 +163,24 @@ internal final class AppleScanController {
 
     func existingPeripheralId(for identifier: UUID) -> PeripheralId? {
         peripheralIdsByIdentifier[identifier]
+    }
+
+    /// Resolves a platform identity (the CoreBluetooth UUID an inventory record reported) into this
+    /// backend's own peripheral id, without scanning.
+    ///
+    /// `retrievePeripherals(withIdentifiers:)` returns a `CBPeripheral` only for a UUID the system
+    /// already knows; an unknown or malformed identity answers nil, which the backend reports as a
+    /// typed `NotFound` instead of touching the radio. The peer is retained under its key so an
+    /// explicit `connect` can address it; resolution creates no link.
+    func adoptPlatform(_ central: CBCentralManager, platformId: String) -> PeripheralId? {
+        guard let identifier = UUID(uuidString: platformId) else { return nil }
+        guard let peripheral = central.retrievePeripherals(withIdentifiers: [identifier]).first
+        else {
+            return nil
+        }
+        guard let id = peripheralId(for: peripheral.identifier) else { return nil }
+        peripheralsById[id] = peripheral
+        return id
     }
 
     func peripheralId(for identifier: UUID) -> PeripheralId? {

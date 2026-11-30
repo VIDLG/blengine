@@ -1,6 +1,6 @@
 use super::support::{
     Arc, BleHub, ConnectCommand, ConnectionId, Duration, EventIngressStatus, EventScenario,
-    FakeBackend, RecordedCommand, RuntimeOwner, command_completed, connect_scenario,
+    RecordedCommand, RuntimeOwner, ScenarioBackend, command_completed, connect_scenario,
     connected_event,
 };
 use crate::runtime::actor::CheckConsumedIds;
@@ -28,7 +28,7 @@ fn equal_valued_command_and_connection_ids_still_require_exact_correlation() {
             connection_id: 2.into(),
             peripheral_id: 20.into(),
         });
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             connect_scenario(1, 1, 10),
             EventScenario::accept(second_connect.clone()),
         ]);

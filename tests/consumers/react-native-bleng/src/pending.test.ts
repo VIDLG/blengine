@@ -22,7 +22,7 @@ for (const directory of [consumerDirectory, packageSourceDirectory]) {
   jest.doMock(resolveModule('react-native', { paths: [directory] }), () => reactNativeMock)
   jest.doMock(resolveModule('react-native-nitro-modules', { paths: [directory] }), () => nitroMock)
 }
-const { BlengOperationError, pendingOperation, run, isBlengFailure, requireAccepted, requireOutcome } =
+const { BlengOperationError, pendingOperation, run, isBlengFailure, wasCancelRequested, requireAccepted, requireOutcome } =
   jest.requireActual<typeof import('@blengine/react-native-bleng')>('@blengine/react-native-bleng')
 
 /**
@@ -140,6 +140,16 @@ describe('pendingOperation', () => {
     const pending = pendingOperation(submission(read), 30_000)
     await expect(pending.cancel()).resolves.toBe(receipt)
     expect(read.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the cancel answer instead of treating a quiet receipt as success', () => {
+    expect(wasCancelRequested({ outcome: 'requested' })).toBe(true)
+    for (const outcome of ['alreadyTerminal', 'notInFlight', 'notCancellable', 'ownerUnavailable'] as const) {
+      expect(wasCancelRequested({ outcome })).toBe(false)
+    }
+    // A `wait` receipt has no outcome at all, and a failed cancel carries only `failure`.
+    expect(wasCancelRequested({})).toBe(false)
+    expect(wasCancelRequested({ failure: cancelled })).toBe(false)
   })
 
   it('keeps two pending operations independent', async () => {

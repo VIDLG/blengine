@@ -12,7 +12,6 @@ from tests.peripherals.nrf52840.profile import load_profile
 PROFILE = (
     Path(__file__).parents[2]
     / "conformance"
-    / "scenarios"
     / "blehub-nrf-indication-v2.json"
 )
 

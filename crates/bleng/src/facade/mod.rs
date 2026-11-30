@@ -19,13 +19,15 @@ use super::{error::BlengError, runtime};
 mod operations;
 
 use operations::OperationAdapter;
+use operations::cancel_outcome;
 pub use operations::{
-    AssociateCompanionDeviceOperation, BondOperation, ConnectOperation,
-    DisableNotificationsOperation, DisconnectOperation, DiscoverGattOperation,
+    AdoptPlatformOperation, AssociateCompanionDeviceOperation, BondOperation, CancelOutcome,
+    ConnectOperation, DisableNotificationsOperation, DisconnectOperation, DiscoverGattOperation,
     EnableNotificationsOperation, InitializeOperation, MtuOperation, NotificationSubscription,
-    QueryDevicesOperation, ReadDescriptorOperation, ReadOperation, ReadRssiOperation,
-    RefreshGattCacheOperation, SetAdapterEnabledOperation, SetConnectionPriorityOperation,
-    StartScanOperation, StopScanOperation, WriteDescriptorOperation, WriteOperation,
+    PendingOperation, QueryDevicesOperation, ReadDescriptorOperation, ReadOperation,
+    ReadRssiOperation, RefreshGattCacheOperation, SetAdapterEnabledOperation,
+    SetConnectionPriorityOperation, StartScanOperation, StopScanOperation,
+    WriteDescriptorOperation, WriteOperation,
 };
 
 const MAX_TIMEOUT_MS: u64 = 86_400_000;
@@ -333,6 +335,22 @@ impl Bleng {
         Ok(OperationAdapter::new(Arc::clone(&self.owner), pending))
     }
 
+    fn submit_adopt_platform(
+        &self,
+        platform_id: String,
+        preserve_completed_result_on_close: bool,
+    ) -> Result<OperationAdapter<runtime::BeginAdoptPlatform>, BlengError> {
+        let pending =
+            self.owner
+                .submit_operation(preserve_completed_result_on_close, |submission| {
+                    runtime::BeginAdoptPlatform {
+                        submission,
+                        platform_id,
+                    }
+                })?;
+        Ok(OperationAdapter::new(Arc::clone(&self.owner), pending))
+    }
+
     fn submit_set_connection_priority(
         &self,
         connection: ConnectionId,
@@ -487,18 +505,25 @@ impl Bleng {
     }
 
     /// Cancels by ID when the typed operation handle is unavailable. Prefer
-    /// `handle.cancel()` when possible: it can win before actor admission and
-    /// distinguish a completed, retired operation from an unknown ID.
-    /// This path requires actor-owned state; an unadmitted or retired ID may be
-    /// `OperationNotFound`. It does not shut down this BLeng instance.
-    /// Success acknowledges cancellation handling, not native teardown or remote
-    /// rollback; the original operation's late evidence remains asynchronous.
-    pub async fn cancel_operation(&self, command_id: CommandId) -> Result<(), BlengError> {
+    /// `handle.cancel()` when possible: it can win before actor admission, and it can tell a
+    /// completed operation (`AlreadyTerminal`) from one this owner never admitted (`NotInFlight`).
+    /// This path only knows actor-owned reservations, so a completed-and-retired id answers
+    /// `NotInFlight` where the handle would answer `AlreadyTerminal`; both mean "nothing was
+    /// withdrawn" and neither shuts down this BLeng instance.
+    /// A `Requested` receipt acknowledges cancellation handling, not native teardown or remote
+    /// rollback; the original operation's late evidence remains asynchronous. A real runtime or
+    /// dispatch failure (not an answer about the target) still returns `Err`.
+    pub async fn cancel_operation(
+        &self,
+        command_id: CommandId,
+    ) -> Result<CancelOutcome, BlengError> {
         let owner = Arc::clone(&self.owner);
-        self.owner
+        let result = self
+            .owner
             .run_task(async move { owner.cancel_operation(command_id).await })
             .await?
-            .map_err(BlengError::from)
+            .map_err(BlengError::from);
+        cancel_outcome(result)
     }
 
     /// Eagerly submits to the bounded actor mailbox without waiting for admission.
@@ -763,6 +788,21 @@ impl Bleng {
         }))
     }
 
+    /// Resolves one platform identity into this backend's own peripheral id, without scanning.
+    ///
+    /// The id is a capability a normal connect can address; nothing is scanned or connected here.
+    /// A backend that does not know the identity answers with a typed `NotFound` terminal, and one
+    /// that cannot resolve identities at all rejects the command with `NotSupported`. The identity
+    /// itself is opaque and never echoed into logs.
+    pub fn begin_adopt_platform(
+        &self,
+        platform_id: String,
+    ) -> Result<Arc<AdoptPlatformOperation>, BlengError> {
+        Ok(Arc::new(AdoptPlatformOperation {
+            operation: self.submit_adopt_platform(platform_id, true)?,
+        }))
+    }
+
     /// Requests one companion-device association where the platform supports it.
     ///
     /// `device_profile` is the host's own platform profile choice; the library declares no
@@ -892,6 +932,17 @@ impl Bleng {
     ) -> Result<Vec<DeviceRecord>, BlengError> {
         let deadline = completion_deadline(timeout_ms)?;
         let operation = self.submit_query_devices(kind, service_uuids, false)?;
+        operation.wait_until(deadline).await
+    }
+
+    /// One-shot variant of [`Self::begin_adopt_platform`].
+    pub async fn adopt_platform(
+        &self,
+        platform_id: String,
+        timeout_ms: u64,
+    ) -> Result<PeripheralId, BlengError> {
+        let deadline = completion_deadline(timeout_ms)?;
+        let operation = self.submit_adopt_platform(platform_id, false)?;
         operation.wait_until(deadline).await
     }
 

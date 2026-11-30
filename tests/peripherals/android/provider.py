@@ -15,7 +15,7 @@ from tools.android_toolchain import adb_environment, adb_executable, select_test
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 APK = REPO_ROOT / "tests/peripherals/android/app/build/outputs/apk/debug/app-debug.apk"
-PACKAGE = "dev.blehub.fixture.peripheral"
+PACKAGE = "dev.blengine.fixture.peripheral"
 ACTIVITY_CLASS = f"{PACKAGE}.MainActivity"
 ADB_COMPONENT = f"{PACKAGE}/{ACTIVITY_CLASS}"
 LOG_TAG = "BleHubPeripheral"

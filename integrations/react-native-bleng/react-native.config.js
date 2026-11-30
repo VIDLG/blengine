@@ -3,7 +3,7 @@ module.exports = {
     platforms: {
       android: {
         sourceDir: 'android',
-        packageName: 'com.margelo.nitro.blehubreactnativebleng',
+        packageName: 'com.margelo.nitro.blengreactnative',
       },
       ios: {},
     },

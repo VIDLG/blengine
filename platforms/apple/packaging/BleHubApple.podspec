@@ -1,11 +1,11 @@
 Pod::Spec.new do |spec|
   spec.name         = "BleHubApple"
-  spec.version      = "0.0.0"
+  spec.version      = "0.0.1"
   spec.summary      = "BleHub production Apple CoreBluetooth backend"
   spec.description  = "The repository-owned production Apple backend package."
   spec.homepage     = "https://github.com/VIDLG/blehub"
   spec.authors      = "BleHub contributors"
-  spec.license      = { :type => "UNLICENSED" }
+  spec.license      = { :type => "MIT" }
   spec.source       = { :path => "." }
 
   spec.platforms    = { :ios => "16.0" }

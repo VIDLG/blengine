@@ -301,6 +301,15 @@ impl WindowsBackend {
 }
 
 impl BleBackend for WindowsBackend {
+
+    fn adopt_platform(
+        &self,
+        _command: blehub::AdoptPlatformCommand,
+    ) -> Result<(), blehub::CommandDispatchError> {
+        Err(blehub::CommandDispatchError::NotSupported {
+            detail: "this backend cannot resolve a platform identity".to_owned(),
+        })
+    }
     fn capabilities(&self) -> Result<BackendCapabilities, BleHubError> {
         Ok(BackendCapabilities {
             supports_duplicate_scan_results: true,

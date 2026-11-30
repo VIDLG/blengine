@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+description = "Session orchestration above one BLeng owner: recovery policy, owner fencing and bounded observation lanes"
 
 [features]
 default = []
@@ -18,7 +19,8 @@ blehub = { path = "../blehub" }
 bleng = { path = "../bleng" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
+strum.workspace = true
 uniffi = { workspace = true, optional = true }
 
 [dev-dependencies]
-blehub-testkit = { path = "../../tests/support/blehub-testkit" }
+blehub-testkit = { path = "../../testkits/blehub-testkit" }

@@ -1,0 +1,20 @@
+{
+  "scene": "scan-filter",
+  "step_timeout_ms": 15000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "host-platform", "equals": "test", "timeout_ms": 10000 },
+
+    { "op": "type", "id": "scan-service", "text": "1815" },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "scan-note", "equals": "scan finished", "timeout_ms": 15000 },
+    { "op": "wait", "id": "advertisement", "count": 0 },
+    { "op": "read", "id": "scan-note", "as": "filtered" },
+
+    { "op": "type", "id": "scan-service", "text": "fff0" },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "count": 1, "timeout_ms": 15000 },
+    { "op": "wait", "id": "advertisement", "contains": "FakePeripheral" },
+    { "op": "read", "id": "advertisement", "as": "matched" }
+  ]
+}

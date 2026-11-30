@@ -23,7 +23,7 @@ from tools.android.run_instrumentation import has_root
 from tools.android.run_instrumentation import install_apk as install_apk_via_adb
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-ANDROID_PACKAGE = "com.blehubnitrohost"
+ANDROID_PACKAGE = "dev.blengine.reactnative.host"
 
 # The SDK boundary seals transport failures so callers handle one Android-lane error
 # type; `adb.AdbError` stays the parent for callers that own the boundary directly.

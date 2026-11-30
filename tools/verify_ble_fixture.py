@@ -17,7 +17,6 @@ DEFAULT_FIXTURE = (
     Path(__file__).resolve().parent.parent
     / "tests"
     / "conformance"
-    / "scenarios"
     / "archive"
     / "android"
     / "android-peripheral.json"

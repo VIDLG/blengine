@@ -395,3 +395,20 @@ fn write_value_enforces_wire_guard() {
         "value contains 513 bytes; maximum is 512",
     );
 }
+
+/// The labels are the wire/log vocabulary (Tauri's `CancelView` and the daemon log read them), so
+/// a spelling change is a contract change, not a refactor.
+#[test]
+fn cancellation_outcome_labels_and_acceptance_are_one_stable_contract() {
+    let cases = [
+        (CancelOutcome::Requested, "requested", true),
+        (CancelOutcome::AlreadyTerminal, "already_terminal", false),
+        (CancelOutcome::NotInFlight, "not_in_flight", false),
+        (CancelOutcome::NotCancellable, "not_cancellable", false),
+        (CancelOutcome::OwnerUnavailable, "owner_unavailable", false),
+    ];
+    for (outcome, label, requested) in cases {
+        assert_eq!(outcome.label(), label);
+        assert_eq!(outcome.was_requested(), requested);
+    }
+}

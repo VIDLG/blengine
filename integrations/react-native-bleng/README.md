@@ -24,7 +24,7 @@ Swift/Kotlin test targets, not in this library.
 The maintained mobile modules consume only published production artifacts:
 
 ```text
-Android: standard RN Android library module + dev.blehub:bleng:0.0.0 + dev.blehub:blehub-android:0.0.0
+Android: standard RN Android library module + dev.blengine:bleng:0.0.1 + dev.blengine:blehub-android:0.0.1
 Apple:   staged combined apple-bleng UniFFI package + BleHubApple
 ```
 
@@ -209,10 +209,10 @@ topology at admission (`bleng.not_ready.gatt_not_ready`) with nothing dispatched
   test that rediscovers and then addresses the retired topology.
 - **Descriptors are data only.** Nothing in BleHub's contract reads or writes a descriptor, so the
   projection is `{ uuid }` and the descriptor handle is dropped rather than exported for symmetry.
-- **Tri-state service kind.** `primary: Option<bool>` is projected as
-  `'primary' | 'secondary' | 'unknown'` rather than a nullable boolean, because the rest of this
-  surface uses `undefined` for absence and `null` at the Nitro boundary would be a second
-  convention.
+- **Two-state service kind.** Both platform contracts answer primary/secondary for every
+  discovered service (CoreBluetooth's `isPrimary`, Android's
+  `SERVICE_TYPE_PRIMARY`/`SERVICE_TYPE_SECONDARY`), so `primary: bool` projects as
+  `'primary' | 'secondary'` with no third `unknown` state to branch on.
 - **Absence is distinct from a value.** `BlengReadResult` carries the bytes, so a zero-length read
   is a success; `BlengRssiResult` carries the reading, so `0` and negative dBm are real values.
   Both are tested.
@@ -390,7 +390,7 @@ try {
   }
 }
 // Cancellation is always explicit: dropping `result` never cancels.
-const receipt = await pending.cancel()
+const receipt = await pending.cancel() // receipt.outcome says whether a controller accepted it
 ```
 
 Three rules make this derived rather than a second operation model: it settles only through the

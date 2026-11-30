@@ -18,9 +18,10 @@ use blehub::{
     StopScanCommand,
 };
 use blehub_testkit::{
-    BackendContractViolation, EventScenario, FakeBackend, FakeBackendHandle, RecordedCommand,
+    BackendContractViolation, EventScenario, RecordedCommand, ScenarioBackend,
+    ScenarioBackendHandle,
 };
-use bleng::{Bleng, BlengBusyReason, BlengError};
+use bleng::{Bleng, BlengBusyReason, BlengError, CancelOutcome};
 use bleng_supervisor::{
     MAX_SCAN_ADVERTISEMENTS, MAX_SCAN_DATA_BYTES, OwnerBackendIdentity, OwnerGeneration,
     PlatformActionResult, PlatformOwnerSession, PlatformOwnerSessionFactory,
@@ -115,7 +116,7 @@ impl PlatformOwnerSession for FakeSession {
         Ok(())
     }
 
-    fn wait_event_reader(&self) -> PlatformFuture<'_, ()> {
+    fn wait_event_reader_drained(&self) -> PlatformFuture<'_, ()> {
         Box::pin(async move {
             let reader = self.reader.lock().unwrap().take().expect("reader started");
             // Owner shutdown closes the stream; this is not a FIFO flush or an abort.
@@ -127,7 +128,7 @@ impl PlatformOwnerSession for FakeSession {
         })
     }
 
-    fn resource_snapshot(&self) -> PlatformFuture<'_, ResourceSnapshot> {
+    fn resource_counts(&self) -> PlatformFuture<'_, ResourceSnapshot> {
         Box::pin(async move {
             assert!(self.joined.load(Ordering::Acquire));
             Ok([("callbacks".to_owned(), 0)].into_iter().collect())
@@ -166,7 +167,7 @@ impl PlatformOwnerSessionFactory for FakeFactory {
 
 struct Fixture {
     supervisor: SessionSupervisor,
-    backend: FakeBackendHandle,
+    backend: ScenarioBackendHandle,
     receipts: mpsc::UnboundedReceiver<BleEvent>,
     reader: Arc<Mutex<Option<ReaderTask>>>,
     owner: Arc<Mutex<Weak<Bleng>>>,
@@ -192,7 +193,8 @@ impl Fixture {
                 completed(1),
             ],
         );
-        let (backend, handle) = FakeBackend::scripted([initialize].into_iter().chain(operations));
+        let (backend, handle) =
+            ScenarioBackend::scripted([initialize].into_iter().chain(operations));
         let (receipts, receiver) = mpsc::unbounded_channel();
         let joined = Arc::new(AtomicBool::new(false));
         let reader = Arc::new(Mutex::new(None));
@@ -469,8 +471,10 @@ fn original_start_handle_keeps_independent_cancel_and_single_consumer_wait() {
             .begin_scan_view(&context(), ScanOptions::default())
             .unwrap();
         fixture.observed(started(2, 1)).await;
-        assert!(matches!(handoff.operation.cancel().await,
-            Err(BlengError::OperationNotCancellable { command_id }) if command_id == CommandId::from(2)));
+        assert!(matches!(
+            handoff.operation.cancel().await,
+            Ok(CancelOutcome::NotCancellable)
+        ));
         assert!(matches!(
             fixture
                 .supervisor

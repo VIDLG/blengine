@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "category": "adapter",
+  "code": "scan_active",
+  "message": "a scan lane is already open in this window; stop it first"
+}

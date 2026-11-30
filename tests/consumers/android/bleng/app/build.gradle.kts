@@ -6,16 +6,16 @@ plugins {
 }
 
 android {
-    namespace = "dev.blehub.bleng.consumer"
+    namespace = "dev.blengine.consumer.bleng"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "dev.blehub.bleng.consumer"
+        applicationId = "dev.blengine.consumer.bleng"
         minSdk = 24
         targetSdk = 36
         versionCode = 1
-        versionName = "0.0.0"
+        versionName = "0.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -34,7 +34,7 @@ kotlin {
 }
 
 dependencies {
-    implementation("dev.blehub:bleng:0.0.0")
+    implementation("dev.blengine:bleng:0.0.1")
     androidTestImplementation("androidx.test.ext:junit-ktx:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation(kotlin("test"))
@@ -48,12 +48,13 @@ val verifyBlengArtifact by tasks.registering {
         }
         check(projectDependencies.isEmpty()) { "consumer must not resolve source project dependencies" }
         val blengArtifacts = runtime.resolvedConfiguration.resolvedArtifacts.filter {
-            it.moduleVersion.id.group == "dev.blehub"
+            it.moduleVersion.id.group == "dev.blengine"
         }
         check(blengArtifacts.size == 1) { "expected only the isolated BLeng Maven artifact" }
         val artifact = blengArtifacts.single()
         check(artifact.moduleVersion.id.name == "bleng" && artifact.type == "aar")
-        val staged = rootProject.file("../../../../.work/staged/android-bleng-maven/dev/blehub/bleng/0.0.0/bleng-0.0.0.aar")
+        val staged =
+            rootProject.file("../../../../.work/staged/android-bleng-maven/dev/blengine/bleng/0.0.1/bleng-0.0.1.aar")
         check(artifact.file.canonicalFile == staged.canonicalFile) {
             "consumer resolved BLeng package outside the isolated Maven staging root: ${artifact.file}"
         }

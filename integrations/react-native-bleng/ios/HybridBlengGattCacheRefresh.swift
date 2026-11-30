@@ -19,6 +19,6 @@ final class HybridBlengGattCacheRefresh: HybridBlengGattCacheRefreshSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let refresh = self.refresh
-    return blengPromise { BlengFailureMapping.command(await refresh.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await refresh.cancelResult()) }
   }
 }

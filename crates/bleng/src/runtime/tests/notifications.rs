@@ -2,9 +2,9 @@ use super::support::{
     Arc, BleErrorCategory, BleEvent, BleEventError, BleHub, BlockedDispatch,
     BlockingDispatchBackend, BluetoothUuid, CommandDispatchError, CommandId, ConnectionId,
     ConnectionState, ConnectionStateResult, DiscoverGattCommand, Duration, EventIngressStatus,
-    EventReadError, EventScenario, FakeBackend, GattCharacteristicId, GattSessionId, Mutex,
-    NotificationAction, NotificationMode, NotificationModeRequest, NotificationState, Notify,
-    PeripheralId, ReadCharacteristicCommand, RecordedCommand, RuntimeOwner,
+    EventReadError, EventScenario, GattCharacteristicId, GattSessionId, Mutex, NotificationAction,
+    NotificationMode, NotificationModeRequest, NotificationState, Notify, PeripheralId,
+    ReadCharacteristicCommand, RecordedCommand, RuntimeOwner, ScenarioBackend,
     SetNotificationsCommand, SubscriptionId, WaiterError, WriteType, connect_scenario,
     gatt_scenario, mpsc, notification_command, notification_discovery,
     notification_enabled_scenario, notification_state, notification_value, read_command,
@@ -34,7 +34,7 @@ fn disable_active_subscription_rejects_during_other_characteristic_enable_dispat
             mode: NotificationModeRequest::PlatformDefault,
         },
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::emit_before_return(
             RecordedCommand::DiscoverGatt(DiscoverGattCommand {
@@ -162,7 +162,7 @@ fn disable_active_subscription_rejects_during_other_characteristic_enable_dispat
 #[test]
 fn notification_enable_requires_state_and_terminal_and_value_does_not_complete_it() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
         EventScenario::accept(notification_command(
@@ -242,7 +242,7 @@ fn notification_enable_requires_state_and_terminal_and_value_does_not_complete_i
 #[test]
 fn notification_transition_blocks_read_and_write_and_read_or_write_blocks_enable() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
         EventScenario::accept(notification_command(
@@ -431,7 +431,7 @@ fn notification_disable_failure_releases_transition_for_retry() {
         message: "disable failed".to_owned(),
         platform_details: None,
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
         EventScenario::emit_before_return(
@@ -550,7 +550,7 @@ fn notification_enable_timeout_keeps_native_slot_until_late_failure_then_retries
         message: "late enable failed".to_owned(),
         platform_details: None,
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
         EventScenario::accept(notification_command(
@@ -647,7 +647,7 @@ fn notification_enable_timeout_keeps_native_slot_until_late_failure_then_retries
 #[test]
 fn notification_enable_is_completed_as_disconnected_and_connection_is_retired() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
         EventScenario::accept(notification_command(
@@ -753,7 +753,7 @@ fn notification_callbacks_before_rejected_enable_or_disable_fail_closed() {
                 detail: "notification transition rejected after callback".to_owned(),
             },
         ));
-        let (backend, handle) = FakeBackend::scripted(scenarios);
+        let (backend, handle) = ScenarioBackend::scripted(scenarios);
         owner
             .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
@@ -831,7 +831,7 @@ fn notification_disconnect_before_rejected_enable_preserves_rejection_and_allows
     let rejection = CommandDispatchError::InvalidState {
         detail: "enable rejected after passive disconnect".to_owned(),
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
         EventScenario::emit_before_reject(
@@ -896,7 +896,7 @@ fn notification_disconnect_before_rejected_enable_preserves_rejection_and_allows
 #[test]
 fn notification_require_indication_mismatch_faults_instead_of_succeeding() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
         EventScenario::emit_before_return(
@@ -958,7 +958,7 @@ fn notification_require_indication_mismatch_faults_instead_of_succeeding() {
 #[test]
 fn stale_notification_after_disable_cannot_revive_route_or_complete_read() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
         notification_enabled_scenario(3, 3),
@@ -1047,7 +1047,7 @@ fn notification_rediscovery_invalidates_old_subscription_and_gatt_session() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let mut database = read_database();
     database.gatt_session_id = GattSessionId { value: 4 };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
         notification_enabled_scenario(3, 3),
@@ -1209,7 +1209,7 @@ fn notification_rediscovery_waits_for_late_disable_without_blocking_other_device
     for cancelled in [false, true] {
         for state_first in [false, true] {
             let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-            let (backend, handle) = FakeBackend::scripted([
+            let (backend, handle) = ScenarioBackend::scripted([
                 connect_scenario(1, 1, 10),
                 notification_discovery(2),
                 notification_enabled_scenario(3, 3),
@@ -1361,7 +1361,7 @@ fn notification_rediscovery_waits_for_late_disable_without_blocking_other_device
 #[test]
 fn notification_active_route_blocks_read_but_allows_both_write_modes() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
         notification_enabled_scenario(3, 3),
@@ -1468,7 +1468,7 @@ fn notification_active_route_blocks_read_but_allows_both_write_modes() {
 fn notification_disable_timeout_retains_transition_until_late_state_and_terminal() {
     for state_first in [false, true] {
         let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             connect_scenario(1, 1, 10),
             notification_discovery(2),
             notification_enabled_scenario(3, 3),

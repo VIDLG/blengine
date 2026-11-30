@@ -10,8 +10,9 @@ use blehub::ConnectionId;
 use bleng::{ConnectOperation, DisconnectOperation};
 
 use super::failure::{
-    ForeignOperationCommandResult, ForeignOperationFailure, ForeignOperationFailureDomain,
-    ble_failure, bleng_failure, normalize_timeout,
+    ForeignCancelResult, ForeignOperationCommandResult, ForeignOperationFailure,
+    ForeignOperationFailureDomain, ble_failure, bleng_failure, cancel_result_from,
+    normalize_timeout,
 };
 use super::{ForeignOwnerContext, SupervisedPeripheral, Supervisor};
 use crate::{
@@ -194,14 +195,8 @@ impl SupervisedConnect {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
@@ -238,9 +233,10 @@ impl SupervisedConnection {
             |supervisor, context| supervisor.begin_disconnect(context, self.id),
         ) {
             Ok(operation) => {
-                // Which command produced a terminal is attribution, not a guess: only a request
-                // that reached the platform may label this link's end as operator-requested.
-                self.lane.expect_operator_disconnect();
+                // Attribution is the supervisor's, not this capability's: `begin_disconnect` marks
+                // this owner's connection lanes with "the operator asked" *before* it submits, which
+                // is the only ordering that cannot lose a terminal the platform publishes while the
+                // command is still in flight.
                 ForeignDisconnectBeginResult {
                     disconnect: Some(Arc::new(SupervisedDisconnect { operation })),
                     failure: None,
@@ -297,32 +293,14 @@ impl SupervisedDisconnect {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }
 
 impl From<ConnectionSubmissionError> for ForeignOperationFailure {
     fn from(error: ConnectionSubmissionError) -> Self {
-        match error {
-            ConnectionSubmissionError::Owner { error } => error.into(),
-            ConnectionSubmissionError::OwnerRetired => ForeignOperationFailure::new(
-                ForeignOperationFailureDomain::Lifecycle,
-                "delivery.owner_retired",
-                "connection source owner retired",
-            ),
-            ConnectionSubmissionError::Unavailable => ForeignOperationFailure::new(
-                ForeignOperationFailureDomain::Delivery,
-                "delivery.unavailable",
-                "connection lane synchronization failed",
-            ),
-        }
+        crate::failure::OperationFailure::from(error).into()
     }
 }
 

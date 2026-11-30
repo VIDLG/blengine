@@ -32,7 +32,7 @@ from tools.file_digest import sha256_file
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT / ".work/validation/android-native-hil"
-APP = "dev.blehub.ffi.runtime.consumer"
+APP = "dev.blengine.consumer.blehub"
 COMPONENT = APP + ".test/androidx.test.runner.AndroidJUnitRunner"
 TEST_CLASS = APP + ".NativeHilSmokeTest"
 NATIVE_HIL_MODE = "writes-v2"

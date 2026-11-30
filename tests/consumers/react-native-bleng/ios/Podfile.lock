@@ -1,14 +1,14 @@
 PODS:
-  - BleHubApple (0.0.0):
+  - BleHubApple (0.0.1):
     - BleHubUniFfi
-  - BleHubReactNativeBleng (0.0.0):
+  - BleHubUniFfi (0.0.1)
+  - BlengReactNative (0.0.1):
     - BleHubApple
     - BleHubUniFfi
     - NitroModules
     - React-Core
     - React-jsi
     - ReactCommon/turbomodule/core
-  - BleHubUniFfi (0.0.0)
   - boost (1.84.0):
     - ReactNativeDependencies
   - DoubleConversion (1.1.6):
@@ -1712,9 +1712,9 @@ PODS:
     - React-Core-prebuilt
 
 DEPENDENCIES:
-  - BleHubApple (from `/Users/vision/projects/blehub/.work/staged/apple-bleng-react-native/BleHubApple`)
-  - "BleHubReactNativeBleng (from `../node_modules/@blengine/react-native-bleng`)"
-  - BleHubUniFfi (from `/Users/vision/projects/blehub/.work/staged/apple-bleng-react-native/BleHubUniFfi`)
+  - BleHubApple (from `../../../../.work/staged/apple-bleng-react-native/BleHubApple`)
+  - BleHubUniFfi (from `../../../../.work/staged/apple-bleng-react-native/BleHubUniFfi`)
+  - "BlengReactNative (from `../node_modules/@blengine/react-native-bleng`)"
   - boost (from `build/rndeps-facades/boost`)
   - DoubleConversion (from `build/rndeps-facades/DoubleConversion`)
   - fast_float (from `build/rndeps-facades/fast_float`)
@@ -1806,11 +1806,11 @@ DEPENDENCIES:
 
 EXTERNAL SOURCES:
   BleHubApple:
-    :path: "/Users/vision/projects/blehub/.work/staged/apple-bleng-react-native/BleHubApple"
-  BleHubReactNativeBleng:
-    :path: "../node_modules/@blengine/react-native-bleng"
+    :path: "../../../../.work/staged/apple-bleng-react-native/BleHubApple"
   BleHubUniFfi:
-    :path: "/Users/vision/projects/blehub/.work/staged/apple-bleng-react-native/BleHubUniFfi"
+    :path: "../../../../.work/staged/apple-bleng-react-native/BleHubUniFfi"
+  BlengReactNative:
+    :path: "../node_modules/@blengine/react-native-bleng"
   boost:
     :path: build/rndeps-facades/boost
   DoubleConversion:
@@ -1988,9 +1988,9 @@ EXTERNAL SOURCES:
     :path: build/rncore-facades/Yoga
 
 SPEC CHECKSUMS:
-  BleHubApple: 0624b81f331d9817763a93eeb2ef4ba0a362493b
-  BleHubReactNativeBleng: 129a08e5b19074ed3e3ee83c02d645b7786d193e
-  BleHubUniFfi: 741cde67338ceedec170ca010eacdb88bf3adc3f
+  BleHubApple: 2029699e42a47d53e8150e4b388e35e30f01779b
+  BleHubUniFfi: 91f1d80849d058d185df7dd18c5cbde6d48a3f93
+  BlengReactNative: eaf073f42b5d7029c9feb52d52619696e7c16326
   boost: 8502bfdc46e2804408af2e163049ece181009af4
   DoubleConversion: 501a575c40c0b50c89685762dd3e415e6bb26fb0
   fast_float: 7c925d1cebf8328d4018d061f49377e9f887e3b4
@@ -2079,6 +2079,6 @@ SPEC CHECKSUMS:
   SocketRocket: 37aec555668fb852ec12e3c0de59a86ca58f0871
   Yoga: d1c536142c5ff8ec8cd856ab2a7c227a1d875c8e
 
-PODFILE CHECKSUM: 328271c212310c6ceba0d5840cb12c8fbb5fa5da
+PODFILE CHECKSUM: cc722638ecddd0020a55a01c75393f739c097681
 
 COCOAPODS: 1.17.0

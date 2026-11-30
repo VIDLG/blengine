@@ -5,8 +5,8 @@ use crate::{
     waiter::{WaiterOutcome, WaiterSender, WaiterSuccess},
 };
 use blehub::{
-    BleErrorCategory, BleEventError, CommandId, ConnectionState, ConnectionStateResult,
-    ScanSessionId,
+    BleErrorCategory, BleEventError, CancelOutcome, CommandId, ConnectionState,
+    ConnectionStateResult, ScanSessionId,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{mpsc, oneshot};
@@ -437,7 +437,7 @@ fn rssi_observation_passive_loss_preserves_deferred_native_outcome_until_control
             drop(token);
             let token = observation.register(Arc::downgrade(&sink)).unwrap();
             assert_eq!(counter.0.load(Ordering::SeqCst), 0);
-            let rejection = Err(WaiterError::OperationAlreadyCompleted(submission.id));
+            let rejection = Ok(CancelOutcome::AlreadyTerminal);
             actor.handle_cancellation_result(submission.id, rejection.clone());
             assert_eq!(*receipt.borrow(), Some(rejection.clone()));
             let failures = usize::from(!success);
@@ -556,9 +556,9 @@ fn scan_start_failure_control_decides_pruned_native_result_before_observer_repla
             actor.handle_cancellation_result(
                 1.into(),
                 if cancel_accepted {
-                    Ok(())
+                    Ok(CancelOutcome::Requested)
                 } else {
-                    Err(WaiterError::OperationNotCancellable(1.into()))
+                    Ok(CancelOutcome::NotCancellable)
                 },
             );
             let failed = usize::from(cancel_accepted || !native_success);
@@ -618,9 +618,9 @@ fn scan_start_failure_control_before_native_result_preserves_acceptance_and_reje
         actor.handle_cancellation_result(
             1.into(),
             if accepted {
-                Ok(())
+                Ok(CancelOutcome::Requested)
             } else {
-                Err(WaiterError::OperationNotCancellable(1.into()))
+                Ok(CancelOutcome::NotCancellable)
             },
         );
         let counter = Arc::new(Counter::default());
@@ -715,7 +715,7 @@ impl kameo::prelude::Message<ScanBeforeDispatch> for BlengActor {
 #[test]
 fn scan_start_lifecycle_rejection_at_hub_acquisition_does_not_notify() {
     use crate::runtime::RuntimeOwner;
-    use blehub_testkit::FakeBackend;
+    use blehub_testkit::ScenarioBackend;
     use std::time::Duration;
 
     let caller = tokio::runtime::Builder::new_current_thread()
@@ -725,7 +725,7 @@ fn scan_start_lifecycle_rejection_at_hub_acquisition_does_not_notify() {
     caller.block_on(async {
         for fault in [false, true] {
             let owner = RuntimeOwner::new().unwrap();
-            let (backend, handle) = FakeBackend::scripted([]);
+            let (backend, handle) = ScenarioBackend::scripted([]);
             owner.assemble_backend(Arc::new(backend)).await.unwrap();
             let (entered, entered_rx) = oneshot::channel();
             let (release_tx, release) = oneshot::channel();

@@ -16,7 +16,7 @@ PERIPHERAL = ROOT / "tests/peripherals/nrf52840"
 ANDROID = ROOT / "tools/android"
 SUPPORT = (
     TESTS / "support",
-    ROOT / "tests/support/rf_lab",
+    ROOT / "testkits/rf_lab",
     PERIPHERAL / "support",
 )
 CLI = {

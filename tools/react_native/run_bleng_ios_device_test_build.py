@@ -26,7 +26,7 @@ from tools.react_native.bleng_ios_multi_link import TEST_BUNDLE
 from tools.react_native.bleng_ios_native_common import tree_sha256
 
 DERIVED_DATA = IOS_ROOT / "build" / "device-derived"
-# Debug, not Release: this target uses `@testable import BleHubReactNativeBleng`, which needs a
+# Debug, not Release: this target uses `@testable import BlengReactNative`, which needs a
 # module built with `-enable-testing`. A Release pod has testability off by construction, and the
 # failure reads as "Unable to resolve Swift module dependency to a compatible module" — i.e. it
 # looks like a missing slice, not a configuration choice. Testability is a property of the test

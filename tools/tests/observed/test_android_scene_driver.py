@@ -27,18 +27,18 @@ PREVIOUS_SCENE_TAIL = (
     marker("step:60:read", pid=9001),
     marker("step:61:read", pid=9001),
     marker(
-        "receipt:/storage/emulated/0/Android/data/com.blehubblenghost/files/scene-receipt.json",
+        "receipt:/storage/emulated/0/Android/data/dev.blengine.reactnative.host/files/scene-receipt.json",
         pid=9001,
     ),
     marker(
-        "hierarchy:/storage/emulated/0/Android/data/com.blehubblenghost/files/scene-hierarchy.xml",
+        "hierarchy:/storage/emulated/0/Android/data/dev.blengine.reactnative.host/files/scene-hierarchy.xml",
         pid=9001,
     ),
     marker("result:passed", pid=9001),
 )
 # `adb exec-out cat` on a file that does not exist: the shell's complaint, and exit 0.
 MISSING_RECEIPT_ANSWER = (
-    "cat: /sdcard/Android/data/com.blehubblenghost/files/scene-receipt.json: "
+    "cat: /sdcard/Android/data/dev.blengine.reactnative.host/files/scene-receipt.json: "
     "No such file or directory\n"
 )
 

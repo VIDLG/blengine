@@ -82,7 +82,7 @@ func verifyAppleRecoveryRf(
         throw ScanProbeFailure.invalid("recovery requires a fixture UUID, EF notification and 00 read")
     }
     let service = BluetoothUuid(value: uuid.uuidString.lowercased())
-    let backend = try AppleBleBackend(queueLabel: "dev.blehub.bleng.ios-recovery-probe")
+    let backend = try AppleBleBackend(queueLabel: "dev.blengine.hil.ios-recovery-probe")
     do {
         let owner = try Bleng()
         do {

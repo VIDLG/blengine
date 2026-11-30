@@ -24,7 +24,7 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Info.plist
         MARKETING_VERSION: 0.1.0
-        PRODUCT_BUNDLE_IDENTIFIER: dev.blehub.bleng-ios-artifact-consumer
+        PRODUCT_BUNDLE_IDENTIFIER: dev.blengine.bleng-ios-artifact-consumer
         PRODUCT_NAME: BlengIOSArtifactConsumer
         SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         SUPPORTS_MACCATALYST: NO

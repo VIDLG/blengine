@@ -1,10 +1,11 @@
 # Tauri Plugin Feasibility Spike
 
 - Date: 2026-09-05
-- Status: historical spike evidence plus the current user-authorized integration
-  decision. Maintained code lives under `integrations/tauri-plugin-blehub` and
-  `examples/tauri-blehub-internal`. Historical passes below are not refactor reruns;
-  current release-candidate RF/soak evidence must be recorded separately.
+- Status: historical spike evidence. **The maintained implementation this document described
+  (`integrations/tauri-plugin-blehub` + `examples/tauri-blehub-internal`, later archived under
+  `integrations/archive/` and `examples/archive/`) was retired on 2026-11-28** and lives only in git
+  history; the current adapter is `integrations/tauri-plugin-bleng`. Historical passes below are not
+  refactor reruns; current release-candidate RF/soak evidence must be recorded separately.
 - Scope: Tauri 2 plugin loading, `BleHub` assembly, visible React/Astryx
   basic-flow command coverage, synchronous command acknowledgement, bounded
   event handoff, event projection, and dispose
@@ -17,9 +18,9 @@
 
 The historical fixture is archived under
 [`spikes/archive/tauri-downstream/`](../../../spikes/archive/tauri-downstream/).
-The maintained Cargo workspace is split between
-[`integrations/archive/tauri-plugin-blehub/`](../../../integrations/archive/tauri-plugin-blehub/)
-and [`examples/archive/tauri-blehub-internal/`](../../../examples/archive/tauri-blehub-internal/).
+The Cargo workspace this document describes (`integrations/archive/tauri-plugin-blehub` plus
+`examples/archive/tauri-blehub-internal`) was **retired on 2026-11-28**; recover it from git history
+if a reproduction is ever needed.
 
 ```text
 spikes/archive/tauri-downstream/
@@ -160,7 +161,12 @@ not inline in the sink, and adds no plugin-owned OS thread. Execution may
 interleave with the sink's return; queue handoff is not a global scheduling
 barrier or a frontend-delivery guarantee. Core still owns no runtime.
 
-## Decision
+## Decision (retired 2026-11-28)
+
+The decisions below describe the archived `tauri-plugin-blehub`. That implementation, its example and
+its archived just recipes were **retired on 2026-11-28** in favour of
+`integrations/tauri-plugin-bleng` (typed commands over `bleng-host`, no frame tunnel). The section
+remains the record of why the earlier shape existed; it is not a description of current code.
 
 The user-authorized refactor keeps the promoted integration and example in
 their own workspaces and fixes these current decisions:
@@ -200,9 +206,9 @@ their own workspaces and fixes these current decisions:
 The [Plan dependency diagram](../../../.plan/PLAN.md#551-tauri-薄适配器装配) distinguishes
 canonical API ownership, the single-image shell, generated binding consumption,
 and foreign trait implementation; callback direction does not create a reverse
-Cargo dependency. Operational details and commands live in the
-[plugin README](../../../integrations/archive/tauri-plugin-blehub/README.md) and
-[example README](../../../examples/archive/tauri-blehub-internal/README.md).
+Cargo dependency. Operational details were documented in the plugin and example READMEs, which
+were retired with the code on 2026-11-28 (recover them from git history if the reproduction is
+ever needed).
 
 This update records decisions, not new passes. The coordinating agent records
 final refactor results. `tauri::tauri-rust-test` explicitly runs the nonnative

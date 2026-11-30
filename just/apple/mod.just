@@ -347,14 +347,14 @@ bleng-ios-fresh-owner-lifecycle:
 # Peripheral-triggered loss with an active EF Notification, stale-handle rejection,
 # reconnect/discovery/readback. Build/install precedes owned provider startup.
 [macos]
-bleng-ios-rf-passive-disconnect profile="tests/conformance/scenarios/blehub-nrf-indication-v2.json" notification_value_hex="ef" initial_hex="00":
+bleng-ios-rf-passive-disconnect profile="tests/conformance/blehub-nrf-indication-v2.json" notification_value_hex="ef" initial_hex="00":
     pixi run just ffi apple-bleng-package
     {{apple_run}} python -m tools.apple.bleng_ios_backend rf-passive-disconnect --profile {{quote(profile)}} --notification-value-hex {{quote(notification_value_hex)}} --initial-hex {{quote(initial_hex)}}
 
 # Three recovery-ios cycles on one BLeng owner; the recovered connection remains
 # live into the next cycle. Explicit RF opt-in, PID-scoped fixture cleanup.
 [macos]
-bleng-ios-rf-recovery profile="tests/conformance/scenarios/blehub-nrf-indication-v2.json" notification_value_hex="ef" initial_hex="00":
+bleng-ios-rf-recovery profile="tests/conformance/blehub-nrf-indication-v2.json" notification_value_hex="ef" initial_hex="00":
     pixi run just ffi apple-bleng-package
     {{apple_run}} python -m tools.apple.bleng_ios_backend rf-recovery --profile {{quote(profile)}} --notification-value-hex {{quote(notification_value_hex)}} --initial-hex {{quote(initial_hex)}}
 

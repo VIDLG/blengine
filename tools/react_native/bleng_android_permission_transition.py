@@ -52,9 +52,9 @@ from .scene_targets import read_write_target
 
 SCOPE = "formal-android-native-permission-transition"
 MARKER_TAG = "BLEHUB_RN_PERMISSION"
-TEST_CLASS = "com.blehubblenghost.BlengPermissionTransitionInstrumentedTest"
-TEST_PACKAGE = "com.blehubblenghost.test"
-APP_PACKAGE = "com.blehubblenghost"
+TEST_CLASS = "dev.blengine.reactnative.host.BlengPermissionTransitionInstrumentedTest"
+TEST_PACKAGE = "dev.blengine.reactnative.host.test"
+APP_PACKAGE = "dev.blengine.reactnative.host"
 READ_WRITE_ROLE = "read-write"
 PHASES = ("denied", "active", "restored")
 SCENES: dict[str, tuple[str, tuple[str, ...]]] = {

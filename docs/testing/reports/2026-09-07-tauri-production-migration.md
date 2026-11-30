@@ -41,7 +41,7 @@ assembly consumes the staged production Apple package.
 The migrated Tauri host was built as:
 
 ```text
-.work/cargo-target/debug/blehub-tauri-internal
+.work/cargo-target/debug/bleng-desktop-tauri-internal
 ```
 
 Observed results:

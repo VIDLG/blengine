@@ -3,6 +3,7 @@ package dev.blehub.android
 import android.bluetooth.BluetoothGatt
 import dev.blehub.BleEvent
 import dev.blehub.BleEventError
+import dev.blehub.CancelOutcome
 import dev.blehub.CommandDispatchException
 import dev.blehub.CommandId
 import dev.blehub.ConnectCommand
@@ -69,22 +70,30 @@ internal class AndroidConnectionLifecycle(
         byPeripheral.clear()
     }
 
-    /** Called under the backend stateLock; only queued I/O can be removed. */
-    fun cancelOperation(commandId: CommandId) {
+    /**
+     * Called under the backend stateLock; only queued I/O can be withdrawn.
+     *
+     * The answer is the canonical outcome: an active connect/discovery and an unknown command are
+     * answers about the target, never a thrown dispatch failure.
+     */
+    fun cancelOperation(commandId: CommandId): CancelOutcome {
         val route = byId.values.firstOrNull { it.pendingIo.contains(commandId) } ?: run {
             if (byId.values.any {
                     (!it.connectCompleted && it.command.commandId == commandId) ||
                             it.pendingDiscovery?.command?.commandId == commandId
                 }) {
-                throw CommandDispatchException.OperationNotCancellable(commandId)
+                return CancelOutcome.NOT_CANCELLABLE
             }
-            throw CommandDispatchException.OperationNotFound(commandId)
+            return CancelOutcome.NOT_IN_FLIGHT
         }
         if (route.pendingIo.isActive(commandId)) {
-            throw CommandDispatchException.OperationNotCancellable(commandId)
+            return CancelOutcome.NOT_CANCELLABLE
         }
-        route.pendingIo.removeQueued(commandId)
-            ?: throw CommandDispatchException.OperationNotFound(commandId)
+        return if (route.pendingIo.removeQueued(commandId) != null) {
+            CancelOutcome.REQUESTED
+        } else {
+            CancelOutcome.NOT_IN_FLIGHT
+        }
     }
 
     fun retireGattState(

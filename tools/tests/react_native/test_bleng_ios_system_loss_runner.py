@@ -236,7 +236,7 @@ class SystemLossXctestRunTests(unittest.TestCase):
                 source,
                 root / "staged.xctestrun",
                 app=app,
-                bundle_id="dev.blehub.bleng-apple-ios-probe",
+                bundle_id="dev.blengine.bleng-apple-ios-probe",
                 environment={"BLEHUB_SYSTEM_LOSS_UI_RUN": "1"},
             )
             document = plistlib.loads(staged.read_bytes())

@@ -395,7 +395,10 @@ function SnapshotCard({ snapshot, prefix = '', compact = false }: {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#f7f8fa' },
-  container: { flex: 1, padding: 12, gap: 6 },
+  // The pinned block has a hard budget: everything a scene reads or taps must fit the screen,
+  // because Android omits off-viewport children from the accessibility tree. These gaps are the
+  // slack that keeps a grown projection or ledger on screen; a new pinned control spends it.
+  container: { flex: 1, padding: 8, gap: 4 },
   content: { gap: 12, paddingBottom: 24 },
   navigation: { flexDirection: 'row', justifyContent: 'space-between' },
   sessionControls: { flexDirection: 'row', gap: 8 },
@@ -415,10 +418,11 @@ const styles = StyleSheet.create({
   snapshotLabel: { color: '#50545a', flexShrink: 1 },
   snapshotValue: { color: '#15171a', flexShrink: 1, textAlign: 'right' },
   status: { color: '#15171a', fontSize: 22, fontWeight: '600' },
-  // Machine-read: small on purpose. It is a projection, not a headline.
-  projection: { color: '#383d45', fontSize: 10, lineHeight: 13 },
+  // Machine-read: small on purpose. It is a projection, not a headline, and every line it
+  // takes is a line the ledger below it cannot use.
+  projection: { color: '#383d45', fontSize: 9, lineHeight: 11 },
   // Machine surface: small, monospaced-feeling, one line per recorded action.
-  ledger: { color: '#383d45', fontSize: 9, lineHeight: 11 },
+  ledger: { color: '#383d45', fontSize: 8, lineHeight: 9 },
   error: { color: '#b42318', fontSize: 14 },
   actions: { gap: 8 },
 })

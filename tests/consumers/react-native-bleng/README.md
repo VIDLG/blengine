@@ -211,7 +211,7 @@ Every managed scene is one host-owned run against the formal App, and the App is
 no helper APK, no WebDriverAgent, no tunnel and no attach-only web session in either lane; the
 Appium chain was deleted on 2026-11-23.
 
-One host entry point covers all eleven scenes:
+One host entry point covers all twenty-one scenes:
 
 ```sh
 pixi run just react-native formal-host-android-managed-scan --help
@@ -348,19 +348,31 @@ One exercise function per scene, one evidence vocabulary per scene, one recipe p
 |---|---|---|
 | `scan` | `managed-scan` | one advertisement pulled through the bounded manual scan |
 | `notification` / `indication` | `managed-notification` / `-indication` | a subscription's actual mode and a host-emitted value reaching the App |
+| `background` | `managed-background` | the link and its subscription outlive a background/foreground cycle; the value is only observable after the App returns |
 | `io` | `managed-io` | read → write → read-back (a receipt is not a stored value) → RSSI |
+| `link-facts` | `managed-link-facts` | MTU query/request, connection priority and GATT-cache refresh: done, or the platform's own `not_supported` |
+| `disconnect` | `managed-disconnect` | the operator's own end: `requested` attribution, the subscription retires with the link, link controls withdraw |
+| `descriptor-io` | `managed-descriptor-io` | the peer's CCCD across a subscription's life (off → on → cleared → written back), each read its own command |
+| `devices-query` | `managed-devices-query` | the platform's `connected` inventory contains the peer this run holds, matched by the owner-scoped key rather than by position or name |
+| `devices-kinds` | `managed-devices-kinds` | the `bonded`/`companion` inventories with no peer and no link: the platform's list, or its own refusal |
+| `adopt` | `managed-adopt` | one key from that inventory re-addressed as a capability; nothing connected, and the platform answers `done` or its own refusal |
+| `adapter-control` | `managed-adapter-control` | radio power in both directions, reported as the platform's answer (both platforms this project tests refuse) |
+| `connect-failure` | `managed-connect-failure` | a connect the peer cannot answer is reported as a failure, never as a timeout |
+| `auto-connect` | `managed-auto-connect` | a standing request links only after the withdrawn peer returns; `unsupported` is a platform answer |
 | `cancellation` | `managed-cancellation` | a queued read cancelled while the peer holds the active one, then recovery |
-| `passive-disconnect` | `managed-passive-disconnect` | the peer ends the link and the App announces it itself, with no command submitted |
-| `recovery` / `recovery-ten` | `managed-recovery` / `managed-recovery-ten` | the same cycle 3 / 10 times on one owner: scan, link, discover, read, then a peer end the App announces |
 | `write-reject` | `managed-write-reject` | the peer refuses the exact write; nothing moved; the same write then succeeds |
 | `ccc-enable-reject` | `managed-ccc-enable-reject` | a refused enable is a failed subscription; a retry subscribes and delivers |
 | `ccc-disable-reject` | `managed-ccc-disable-reject` | a refused disable leaves the subscription delivering; a retry retires it |
+| `passive-disconnect` | `managed-passive-disconnect` | the peer ends the link and the App announces it itself, with no command submitted |
+| `recovery` / `recovery-ten` | `managed-recovery` / `managed-recovery-ten` | the same cycle 3 / 10 times on one owner: scan, link, discover, read, then a peer end the App announces |
 
-The last three **arm a fault**, so they stay separate entries instead of joining a normal-path
-sequence: the fixture parks the exact request inside the firmware and the host resolves it with the
-peer's own decision. A scene never treats a platform error as a peer refusal, nor an enabled
-subscription as a delivered value; each claim comes from the side that can make it. Semantics and
-offline evidence are recorded in the [fault-reject report](../../../docs/testing/reports/2026-11-20-managed-fault-reject-scenes.md).
+The fault-armed scenes are entries in the same order rather than a separate lane: `cancellation`
+holds a read, `write-reject` and the two `ccc-*-reject` scenes park an exact request in the
+firmware, and `passive-disconnect` makes the peer end the link. Each keeps its own entry so a
+failure names the claim that broke. A scene never treats a platform error as a peer refusal, nor an
+enabled subscription as a delivered value; each claim comes from the side that can make it.
+Semantics and offline evidence are recorded in the
+[fault-reject report](../../../docs/testing/reports/2026-11-20-managed-fault-reject-scenes.md).
 
 The two link-end scenes are host-driven in the opposite direction: the peer ends its own link, so the
 App may only *observe* it. They are separate entries because the claim is about what the App can know

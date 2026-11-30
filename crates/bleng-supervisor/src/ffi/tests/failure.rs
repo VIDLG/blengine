@@ -1,5 +1,5 @@
 use super::*;
-use blehub::{BleErrorCategory, CommandDispatchError, Platform};
+use blehub::{BleErrorCategory, CancelOutcome, CommandDispatchError, Platform};
 use bleng::{BlengBusyReason, BlengContractFailure, BlengNotReadyReason, BlengResource};
 
 fn details() -> blehub::PlatformErrorDetails {
@@ -14,53 +14,32 @@ fn details() -> blehub::PlatformErrorDetails {
 }
 
 #[test]
-fn command_id_errors_are_redacted_at_both_typed_nesting_levels() {
-    for id in [1, 9_007_199_254_740_999, u64::MAX] {
-        let command_id = id.into();
-        for (error, suffix) in [
-            (
-                BlengError::OperationNotFound { command_id },
-                "operation_not_found",
-            ),
-            (
-                BlengError::OperationAlreadyCompleted { command_id },
-                "operation_already_completed",
-            ),
-            (
-                BlengError::OperationNotCancellable { command_id },
-                "operation_not_cancellable",
-            ),
-            (
-                BlengError::DispatchRejected {
-                    error: CommandDispatchError::OperationNotFound {
-                        target_command_id: command_id,
-                    },
-                },
-                "dispatch_rejected.operation_not_found",
-            ),
-            (
-                BlengError::DispatchRejected {
-                    error: CommandDispatchError::OperationAlreadyCompleted {
-                        target_command_id: command_id,
-                    },
-                },
-                "dispatch_rejected.operation_already_completed",
-            ),
-            (
-                BlengError::DispatchRejected {
-                    error: CommandDispatchError::OperationNotCancellable {
-                        target_command_id: command_id,
-                    },
-                },
-                "dispatch_rejected.operation_not_cancellable",
-            ),
-        ] {
-            let failure = bleng_failure(ForeignOperationFailureDomain::Submission, error);
-            assert_eq!(failure.code, format!("bleng.{suffix}"));
-            assert!(!failure.message.contains(&id.to_string()));
-            assert!(!failure.message.contains("CommandId"));
-            assert!(failure.platform_details.is_none());
-        }
+fn cancellation_answers_are_receipts_and_only_real_faults_are_failures() {
+    for outcome in [
+        CancelOutcome::Requested,
+        CancelOutcome::AlreadyTerminal,
+        CancelOutcome::NotInFlight,
+        CancelOutcome::NotCancellable,
+        CancelOutcome::OwnerUnavailable,
+    ] {
+        assert_eq!(
+            cancel_result_from(Ok(outcome)),
+            ForeignCancelResult::Outcome { outcome }
+        );
+    }
+    let cases: [fn() -> BlengError; 3] = [
+        || BlengError::Closed,
+        || BlengError::TransportFault,
+        || BlengError::DispatchRejected {
+            error: CommandDispatchError::Closed,
+        },
+    ];
+    for case in cases {
+        let expected = bleng_failure(ForeignOperationFailureDomain::Operation, case());
+        assert_eq!(
+            cancel_result_from(Err(case())),
+            ForeignCancelResult::Failed { failure: expected }
+        );
     }
 }
 

@@ -49,11 +49,9 @@ internal fun buildAndroidGattDraft(
         services += GattService(
             id = serviceId,
             uuid = BluetoothUuid(service.uuid.toString()),
-            primary = when (service.type) {
-                BluetoothGattService.SERVICE_TYPE_PRIMARY -> true
-                BluetoothGattService.SERVICE_TYPE_SECONDARY -> false
-                else -> null
-            },
+            // The framework defines exactly two service types, so this is a total answer rather
+            // than a guess: anything the stack does not mark secondary is a primary service.
+            primary = service.type != BluetoothGattService.SERVICE_TYPE_SECONDARY,
             characteristics = gattCharacteristics,
         )
     }

@@ -80,7 +80,7 @@ impl CommandProgress {
             #[call(is_awaiting_result)]
             pub(super) fn is_awaiting_cancellation_result(&self) -> bool;
             #[call(resolve)]
-            pub(super) fn resolve_cancellation(&mut self, result: Result<(), WaiterError>);
+            pub(super) fn resolve_cancellation(&mut self, result: Result<blehub::CancelOutcome, WaiterError>);
             #[call(clear)]
             pub(super) fn clear_cancellation(&mut self);
         }
@@ -216,6 +216,9 @@ impl CommandProgress {
     /// or a terminal success with all required correlated domain evidence.
     /// Keep the receipt owner alive if native evidence beats its cancellation
     /// control result. This neither depends on a live waiter nor proves native rollback.
+    /// The pending cancellation receipt gates completeness because resolving it is what releases
+    /// the scope's buffered public events in order; [`crate::BleBackend::cancel_operation`] is
+    /// therefore required to return rather than wait for native teardown.
     pub(super) fn is_complete(&self, domain_evidence_ready: bool) -> bool {
         if !self.dispatch_accepted || self.is_awaiting_cancellation_result() {
             return false;

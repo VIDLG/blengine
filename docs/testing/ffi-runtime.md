@@ -43,7 +43,7 @@ The repository owners for this graph are:
 
 - `crates/blehub`: canonical definitions and exports for production `BleHub`, foreign `BleBackend`, foreign `BleEventSink`, direct ingress, commands, events, and errors;
 - `crates/blehub-uniffi`: the only production final native image, locked bindgen entry, and production package staging;
-- `tests/support/blehub-testkit`: reusable Rust-only test support;
+- `testkits/blehub-testkit`: reusable Rust-only test support;
 `tests/ffi/runtime`: Swift and Android Kotlin code that directly implements test backend/sink objects and executes the production ABI.
 
 Test behavior is supplied in the consuming language, not injected through a Rust test component. Every runtime process loads the same production image shape that ships; no production module or long-lived test depends on `spikes/`.

@@ -76,7 +76,7 @@ class SyntheticHold:
     inventory: Inventory
 
 
-def bind(root: Path, *, connected: bool = True) -> SyntheticHold:
+def bind(root: Path, *, connected: bool = True, role: str = ROLE) -> SyntheticHold:
     """One fixture whose BTP session is the synthetic v2 firmware, not a serial port.
 
     `root` is an empty directory the caller owns: the session receipt lives there, so the
@@ -98,7 +98,7 @@ def bind(root: Path, *, connected: bool = True) -> SyntheticHold:
     fixture._stopping = False
     fixture._stop_requested = False
     fixture._mutation_allowed = True
-    fixture._role_handles = {ROLE: VALUE_HANDLE}
+    fixture._role_handles = {role: VALUE_HANDLE}
     # The provider observes the connection before any host ARM, exactly as the firmware
     # requires: GET_LIMITS is the receipt that carries the live peer.
     FaultController(fixture._session, attempt.plan.session_id).get_limits()

@@ -38,6 +38,7 @@ import dev.blehub.AdapterState
 import dev.blehub.AdvertisementObservation
 import dev.blehub.AndroidScanMode
 import dev.blehub.AssociateCompanionDeviceCommand
+import dev.blehub.AdoptPlatformCommand
 import dev.blehub.AndroidScanPhy
 import dev.blehub.AuthorizationState
 import dev.blehub.BackendCapabilities
@@ -50,6 +51,7 @@ import dev.blehub.BleHubException
 import dev.blehub.BluetoothUuid
 import dev.blehub.blehubContractVersion
 import dev.blehub.CancelOperationRequest
+import dev.blehub.CancelOutcome
 import dev.blehub.CommandDispatchException
 import dev.blehub.CommandId
 import dev.blehub.ConnectCommand
@@ -81,6 +83,8 @@ import dev.blehub.NotificationMode
 import dev.blehub.NotificationModeRequest
 
 import dev.blehub.Platform
+
+import dev.blehub.PeripheralId
 
 import dev.blehub.QueryDevicesCommand
 
@@ -296,6 +300,16 @@ public class AndroidBleBackend(
         if (!handler.post { queryDevicesOnHandler(command) }) {
             throw CommandDispatchException.BackendUnavailable(
                 "Android backend handler rejected a device query",
+                platformDetails(null, "Handler", "post returned false"),
+            )
+        }
+    }
+
+    override fun adoptPlatform(command: AdoptPlatformCommand) {
+        synchronized(stateLock) { requireOpenAndReady() }
+        if (!handler.post { adoptPlatformOnHandler(command) }) {
+            throw CommandDispatchException.BackendUnavailable(
+                "Android backend handler rejected a platform adoption",
                 platformDetails(null, "Handler", "post returned false"),
             )
         }
@@ -993,10 +1007,14 @@ public class AndroidBleBackend(
         else -> BondState.NONE
     }
 
-    override fun cancelOperation(request: CancelOperationRequest) {
-        synchronized(stateLock) {
+    override fun cancelOperation(request: CancelOperationRequest): CancelOutcome {
+        val outcome = synchronized(stateLock) {
             requireOpenAndReady()
             connections.cancelOperation(request.targetCommandId)
+        }
+        if (outcome != CancelOutcome.REQUESTED) {
+            // An answer is not a fault: nothing was withdrawn, so there is no terminal to invent.
+            return outcome
         }
         val event = BleEvent.CommandCompleted(
             request.targetCommandId,
@@ -1011,6 +1029,7 @@ public class AndroidBleBackend(
             // directly is safer than returning success without a terminal event.
             push(event)
         }
+        return CancelOutcome.REQUESTED
     }
 
     override fun dispose() {
@@ -2453,6 +2472,58 @@ public class AndroidBleBackend(
     }
 
     /**
+     * Resolves a platform identity into a peripheral key without scanning.
+     *
+     * The address must already be one this backend or the platform knows (a cached peer, a bonded
+     * device or a GATT-connected device). Android's `getRemoteDevice` only validates format and would
+     * turn a mistyped address into a real connection attempt, so an unknown identity is a typed
+     * `NotFound` and is never registered as a capability.
+     */
+    private fun adoptPlatformOnHandler(command: AdoptPlatformCommand) {
+        synchronized(stateLock) {
+            if (lifecycle == Lifecycle.CLOSED || lifecycle == Lifecycle.CLOSING) return
+        }
+        val adapter = bluetoothAdapter
+        if (adapter == null) {
+            push(
+                BleEvent.CommandCompleted(
+                    command.commandId,
+                    adapterUnavailable("Bluetooth adapter is unavailable"),
+                ),
+            )
+            return
+        }
+        val address = command.platformId
+        val known = try {
+            synchronized(stateLock) { address in peripheralIds } ||
+                    bluetoothManager
+                        ?.getConnectedDevices(BluetoothProfile.GATT)
+                        .orEmpty()
+                        .any { it.address == address } ||
+                    adapter.bondedDevices.orEmpty().any { it.address == address }
+        } catch (error: SecurityException) {
+            push(BleEvent.CommandCompleted(command.commandId, permissionError(error.message)))
+            return
+        }
+        if (!known) {
+            push(
+                BleEvent.CommandCompleted(
+                    command.commandId,
+                    notFoundError("Android does not know this platform identity"),
+                ),
+            )
+            return
+        }
+        val id = synchronized(stateLock) {
+            val allocated = peripheralIds.getOrPut(address) { nextPeripheralId++ }
+            peripheralAddresses[allocated] = address
+            allocated
+        }
+        push(BleEvent.PlatformPeerAdopted(command.commandId, PeripheralId(id)))
+        push(BleEvent.CommandCompleted(command.commandId, null))
+    }
+
+    /**
      * Reads one system inventory. The returned keys reuse the scan peer cache, so they equal
      * `peripheral.key()` for the same address and never expose the address itself. The address is
      * registered under that key so an explicit `adoptPeripheral(key)` can connect it; the inventory
@@ -2477,6 +2548,7 @@ public class AndroidBleBackend(
             }
             DeviceRecord(
                 key = key.toString(),
+                platformId = address,
                 localName = runCatching { device.name }.getOrNull(),
                 connected = address in connectedAddresses,
                 bonded = runCatching {
@@ -2516,6 +2588,7 @@ public class AndroidBleBackend(
             }
             DeviceRecord(
                 key = key.toString(),
+                platformId = normalized,
                 localName = name,
                 connected = false,
                 bonded = false,

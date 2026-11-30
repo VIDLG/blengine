@@ -166,10 +166,14 @@ fn projected_original_slots_bytes_optionals_and_requested_stop_are_preserved() {
                 .failure
                 .is_none()
         );
-        assert_failure(
-            scan.cancel_start_result().await.failure,
-            ForeignOperationFailureDomain::Operation,
-            "bleng.operation_already_completed",
+        assert!(
+            matches!(
+                scan.cancel_start_result().await,
+                ForeignCancelResult::Outcome {
+                    outcome: CancelOutcome::AlreadyTerminal
+                }
+            ),
+            "a completed start must answer with a typed outcome"
         );
         let observation = scan.next_observation(WAIT_MS as f64).await;
         assert!(observation.failure.is_none() && observation.ended.is_none());
@@ -224,10 +228,14 @@ fn projected_original_slots_bytes_optionals_and_requested_stop_are_preserved() {
                 .failure
                 .is_none()
         );
-        assert_failure(
-            stop.cancel_result().await.failure,
-            ForeignOperationFailureDomain::Operation,
-            "bleng.operation_already_completed",
+        assert!(
+            matches!(
+                stop.cancel_result().await,
+                ForeignCancelResult::Outcome {
+                    outcome: CancelOutcome::AlreadyTerminal
+                }
+            ),
+            "a completed operation must answer with a typed outcome, not a failure"
         );
         assert_failure(
             stop.wait_result(WAIT_MS as f64).await.failure,
@@ -307,10 +315,14 @@ fn projected_start_failure_is_not_timeout_and_releases_only_its_delivery() {
             ForeignOperationFailureDomain::Observation,
             "bleng.timeout",
         );
-        assert_failure(
-            scan.cancel_start_result().await.failure,
-            ForeignOperationFailureDomain::Operation,
-            "bleng.operation_not_cancellable",
+        assert!(
+            matches!(
+                scan.cancel_start_result().await,
+                ForeignCancelResult::Outcome {
+                    outcome: CancelOutcome::NotCancellable
+                }
+            ),
+            "a non-cancellable start must answer with a typed outcome"
         );
         fixture.shutdown().await;
     });

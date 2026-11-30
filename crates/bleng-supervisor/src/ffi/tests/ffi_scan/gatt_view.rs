@@ -39,7 +39,7 @@ fn database(connection: u64, session: u64) -> GattDatabase {
     let service = |id: u64, primary: bool, characteristic: u64, descriptor: u64| GattService {
         id: GattServiceId::from(id),
         uuid: service_uuid.clone(),
-        primary: Some(primary),
+        primary,
         characteristics: vec![GattCharacteristic {
             id: GattCharacteristicId::from(characteristic),
             uuid: characteristic_uuid.clone(),
@@ -337,8 +337,8 @@ fn discovery_projects_the_exact_snapshot_as_capabilities_without_handles() {
             services[0].uuid().value,
             "0000180d-0000-1000-8000-00805f9b34fb"
         );
-        assert_eq!(services[0].primary(), Some(true));
-        assert_eq!(services[1].primary(), Some(false));
+        assert!(services[0].primary());
+        assert!(!services[1].primary());
         let characteristics = services[0].characteristics();
         assert_eq!(characteristics.len(), 1);
         assert_eq!(
@@ -395,10 +395,14 @@ fn characteristic_read_and_write_are_single_consumer_receipts() {
             .expect("write submission");
         let receipt = write.wait_result(WAIT_MS as f64).await;
         assert!(receipt.failure.is_none(), "{:?}", receipt.failure);
-        assert_failure(
-            write.cancel_result().await.failure,
-            ForeignOperationFailureDomain::Operation,
-            "bleng.operation_already_completed",
+        assert!(
+            matches!(
+                write.cancel_result().await,
+                ForeignCancelResult::Outcome {
+                    outcome: CancelOutcome::AlreadyTerminal
+                }
+            ),
+            "a completed operation must answer with a typed outcome, not a failure"
         );
 
         // An empty value is a real read outcome, not a missing one.
@@ -472,10 +476,14 @@ fn rssi_is_a_bounded_receipt_that_preserves_zero_and_negative_values() {
         let negative = connection.begin_read_rssi().rssi.expect("rssi submission");
         assert_eq!(negative.wait_result(WAIT_MS as f64).await.rssi, Some(-71));
         // Cancelling an already-completed operation is a typed receipt, not a rollback claim.
-        assert_failure(
-            reading.cancel_result().await.failure,
-            ForeignOperationFailureDomain::Operation,
-            "bleng.operation_already_completed",
+        assert!(
+            matches!(
+                reading.cancel_result().await,
+                ForeignCancelResult::Outcome {
+                    outcome: CancelOutcome::AlreadyTerminal
+                }
+            ),
+            "a completed operation must answer with a typed outcome, not a failure"
         );
         fixture.shutdown().await;
     });
@@ -528,10 +536,14 @@ fn mtu_query_and_request_report_platform_limits_without_echoing_the_input() {
         assert!(snapshot.failure.is_none());
         assert_eq!(snapshot.info.expect("request receipt").mtu, Some(185));
         // Cancelling an already-completed operation is a typed receipt, not a rollback claim.
-        assert_failure(
-            request.cancel_result().await.failure,
-            ForeignOperationFailureDomain::Operation,
-            "bleng.operation_already_completed",
+        assert!(
+            matches!(
+                request.cancel_result().await,
+                ForeignCancelResult::Outcome {
+                    outcome: CancelOutcome::AlreadyTerminal
+                }
+            ),
+            "a completed operation must answer with a typed outcome, not a failure"
         );
         fixture.shutdown().await;
     });
@@ -576,10 +588,14 @@ fn descriptor_read_and_write_are_single_consumer_capability_receipts() {
             .expect("descriptor write submission");
         let receipt = write.wait_result(WAIT_MS as f64).await;
         assert!(receipt.failure.is_none());
-        assert_failure(
-            write.cancel_result().await.failure,
-            ForeignOperationFailureDomain::Operation,
-            "bleng.operation_already_completed",
+        assert!(
+            matches!(
+                write.cancel_result().await,
+                ForeignCancelResult::Outcome {
+                    outcome: CancelOutcome::AlreadyTerminal
+                }
+            ),
+            "a completed operation must answer with a typed outcome, not a failure"
         );
         fixture.shutdown().await;
     });
@@ -602,10 +618,14 @@ fn connection_priority_is_a_typed_terminal_receipt_without_a_link_mode() {
         let result = receipt.wait_result(WAIT_MS as f64).await;
         // The platform reports no effective mode, so the receipt is failure-free with no value.
         assert!(result.failure.is_none());
-        assert_failure(
-            receipt.cancel_result().await.failure,
-            ForeignOperationFailureDomain::Operation,
-            "bleng.operation_already_completed",
+        assert!(
+            matches!(
+                receipt.cancel_result().await,
+                ForeignCancelResult::Outcome {
+                    outcome: CancelOutcome::AlreadyTerminal
+                }
+            ),
+            "a completed operation must answer with a typed outcome, not a failure"
         );
         fixture.shutdown().await;
     });

@@ -140,6 +140,34 @@ enum BlengAdapterMapping {
     }
   }
 
+  static func platformAdoptSubmission(
+    _ value: ForeignPlatformAdoptBeginResult
+  ) -> BlengPlatformAdoptSubmission {
+    switch (value.adoption, value.failure) {
+    case let (.some(adoption), nil):
+      return .first(
+        BlengPlatformAdoptAccepted(adoption: HybridBlengPlatformAdopt(adoption: adoption)))
+    case let (nil, .some(error)):
+      return .second(BlengFailure(failure: BlengFailureMapping.failure(error)))
+    default:
+      return .second(BlengFailure(failure: bridgeFailure()))
+    }
+  }
+
+  static func platformAdoptResult(
+    _ value: ForeignPeripheralAdoptResult
+  ) -> BlengPlatformAdoptResult {
+    switch (value.peripheral, value.failure) {
+    case let (.some(peripheral), nil):
+      return .first(
+        BlengPlatformAdoptOutcome(peripheral: HybridBlengPeripheral(peripheral: peripheral)))
+    case let (nil, .some(error)):
+      return .second(BlengFailure(failure: BlengFailureMapping.failure(error)))
+    default:
+      return .second(BlengFailure(failure: bridgeFailure()))
+    }
+  }
+
   static func deviceList(_ value: ForeignDeviceListResult) -> BlengDeviceQueryResult {
     switch (value.devices, value.failure) {
     case let (.some(devices), nil):
@@ -148,6 +176,7 @@ enum BlengAdapterMapping {
           devices: devices.map {
             BlengDeviceInfo(
               key: $0.key,
+              platformId: $0.platformId,
               localName: $0.localName,
               connected: $0.connected,
               bonded: $0.bonded

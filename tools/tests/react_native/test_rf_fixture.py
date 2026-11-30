@@ -12,7 +12,7 @@ from tests.peripherals.nrf52840 import fixture_contract, fixture_session
 from tools.react_native import rf_fixture as api
 
 ROOT = Path(__file__).resolve().parents[3]
-SCENARIOS = ROOT / "tests/conformance/scenarios"
+SCENARIOS = ROOT / "tests/conformance"
 
 
 class FixturePreflightTests(unittest.TestCase):

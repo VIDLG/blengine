@@ -21,7 +21,7 @@ pixi run just apple rf-ios-external /absolute/path/to/profile.json 10 ab
 
 ## 支持的 profile 子集
 
-使用 active [`blehub-nrf-indication-v2.json`](../../../conformance/scenarios/blehub-nrf-indication-v2.json) 的结构，但不要求 Android provider、名称或服务 UUID：
+使用 active [`blehub-nrf-indication-v2.json`](../../../conformance/blehub-nrf-indication-v2.json) 的结构，但不要求 Android provider、名称或服务 UUID：
 
 - `schema_version=1`；`profile_id` 为 1–128 个字母、数字、`_`、`-`。
 - `advertising.service_uuids` 恰好一个合法 UUID；`services` 中恰好一个同 UUID 的 `primary: true` 服务。

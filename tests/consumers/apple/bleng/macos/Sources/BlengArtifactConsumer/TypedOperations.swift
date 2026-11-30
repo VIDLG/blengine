@@ -326,7 +326,7 @@ private final class TypedOperationBackend: BleBackend, @unchecked Sendable {
         try complete(command.commandId)
     }
 
-    func cancelOperation(request: CancelOperationRequest) throws {
+    func cancelOperation(request: CancelOperationRequest) throws -> CancelOutcome {
         try lock.withLock {
             try check(calls == ["initialize", "connect"], "cancellation outside pending-connect scenario")
             try check(pendingConnect?.commandId == request.targetCommandId, "cancellation target changed")
@@ -336,9 +336,9 @@ private final class TypedOperationBackend: BleBackend, @unchecked Sendable {
         switch scenario {
         case .acceptCancellation:
             // Acceptance is a control receipt, not a fabricated native terminal/rollback.
-            return
+            return .requested
         case .rejectCancellation:
-            throw CommandDispatchError.OperationNotCancellable(targetCommandId: request.targetCommandId)
+            return .notCancellable
         case .fullFlow:
             throw CommandDispatchError.InvalidState(detail: "unexpected full-flow cancellation")
         case .scanProxy:
@@ -479,7 +479,7 @@ private final class SupervisorTypedSession: ForeignPlatformOwnerSession, @unchec
         }
     }
 
-    func waitEventReader() async throws {
+    func waitEventReaderDrained() async throws {
         guard let task = lock.withLock({ reader }) else { return }
         do {
             try await task.value
@@ -489,7 +489,7 @@ private final class SupervisorTypedSession: ForeignPlatformOwnerSession, @unchec
         }
     }
 
-    func resourceSnapshot() async throws -> [ForeignResourceCount] {
+    func resourceCounts() async throws -> [ForeignResourceCount] {
         let activeReader: UInt64 = lock.withLock { reader != nil && !readerDrained ? 1 : 0 }
         let backendResources = try fixture.resourceSnapshot()
         return (backendResources + [
@@ -498,7 +498,7 @@ private final class SupervisorTypedSession: ForeignPlatformOwnerSession, @unchec
     }
 
     func executeRecoveryAction(
-        sequence: UInt64, action: ForeignPlatformRecoveryAction
+        sequence: RecoverySequence, action: ForeignPlatformRecoveryAction
     ) async throws -> ForeignPlatformActionResult {
         throw SupervisorFfiError.Platform(detail: "unexpected recovery in typed operation flow: \(sequence) \(action)")
     }
@@ -627,7 +627,7 @@ private func runSupervisorTypedOperationRegression(
         guard let platform = factory.createdSession() else {
             throw ConsumerFailure.invalid("Supervisor did not create the foreign session")
         }
-        let liveResources = try await platform.resourceSnapshot()
+        let liveResources = try await platform.resourceCounts()
         try require(liveResources == SupervisorTypedSession.resourceNames.map {
             ForeignResourceCount(name: $0, count: 1)
         }, "typed Supervisor live resources were not measured")
@@ -723,12 +723,10 @@ private func runSupervisorTypedOperationRegression(
             _ = try await read.wait(timeoutMs: 2_000)
             throw ConsumerFailure.invalid("Supervisor typed read result was delivered twice")
         } catch BlengError.OperationResultConsumed {}
-        do {
-            try await read.cancel()
-            throw ConsumerFailure.invalid("Supervisor completed read cancellation was accepted")
-        } catch BlengError.OperationAlreadyCompleted(let id) {
-            try require(id == read.commandId(), "Supervisor completed-read cancel error lost command ID")
-        }
+        let completedCancel = try await read.cancel()
+        try require(
+            completedCancel == .alreadyTerminal,
+            "Supervisor completed read cancellation was accepted: \(completedCancel)")
         let write: WriteOperation = try supervisor.beginWriteCharacteristic(
             context: context, connection: connection, session: session, characteristic: characteristic,
             value: backend.writeValue, writeType: .withResponse
@@ -845,10 +843,10 @@ private func runSupervisorTypedOperationRegression(
         }
         // Even a failed Rust retirement must not hide reader/snapshot cleanup evidence.
         if let platform = factory.createdSession() {
-            do { try await platform.waitEventReader() }
+            do { try await platform.waitEventReaderDrained() }
             catch { cleanupFailures.append("reader drain: \(error)") }
             do {
-                let resources = try await platform.resourceSnapshot()
+                let resources = try await platform.resourceCounts()
                 try require(resources == SupervisorTypedSession.resourceNames.map {
                     ForeignResourceCount(name: $0, count: 0)
                 }, "typed Supervisor cleanup resources remain: \(resources)")
@@ -879,6 +877,19 @@ private func requireFailure(
     }
     try require(failure.domain == domain && failure.code == code,
                 "\(message): got \(failure.domain)/\(failure.code) (\(failure.message))")
+}
+
+/// A cancel receipt answers with an outcome; a fault is the only other arm.
+private func requireCancel(
+    _ result: ForeignCancelResult, _ outcome: CancelOutcome, _ message: String
+) throws {
+    switch result {
+    case let .outcome(actual):
+        try require(actual == outcome, "\(message): got \(actual)")
+    case let .failed(failure):
+        throw ConsumerFailure.invalid(
+            "\(message): cancel failed at \(failure.domain)/\(failure.code) (\(failure.message))")
+    }
 }
 
 /// A refusal must not also carry delivery, and a delivery must not also carry a refusal.
@@ -939,7 +950,7 @@ private func runSupervisorScanProxyRegression() async throws {
         guard let platform = factory.createdSession() else {
             throw ConsumerFailure.invalid("scan proxy Supervisor did not create the foreign session")
         }
-        let liveResources = try await platform.resourceSnapshot()
+        let liveResources = try await platform.resourceCounts()
         try require(liveResources == SupervisorTypedSession.resourceNames.map {
             ForeignResourceCount(name: $0, count: 1)
         }, "scan proxy live backend/ingress/single-reader resources were not measured")
@@ -983,9 +994,9 @@ private func runSupervisorScanProxyRegression() async throws {
         // The view no longer carries a command identity on this refusal; the start identity is
         // still asserted through the backend dispatch and the domain reader's receipts below.
         let completedCancel = await scan.cancelStartResult()
-        try requireFailure(completedCancel.failure, domain: .operation,
-                           code: "bleng.operation_already_completed",
-                           "scan proxy accepted completed-start cancellation")
+        try requireCancel(
+            completedCancel, .alreadyTerminal,
+            "scan proxy accepted completed-start cancellation")
         for timeout: UInt64 in [0, UInt64.max] {
             let observation = await scan.nextObservation(timeoutMs: Double(timeout))
             try requireFailure(observation.failure, domain: .input, code: "invalid_timeout",
@@ -1043,8 +1054,9 @@ private func runSupervisorScanProxyRegression() async throws {
         try requireFailure(duplicateStop.failure, domain: .operation, code: "bleng.operation_result_consumed",
                            "scan proxy original stop result was delivered twice")
         let stopCancel = await stop.cancelResult()
-        try requireFailure(stopCancel.failure, domain: .operation, code: "bleng.operation_already_completed",
-                           "scan proxy original completed stop cancellation was accepted")
+        try requireCancel(
+            stopCancel, .alreadyTerminal,
+            "scan proxy original completed stop cancellation was accepted")
         let stopped = ScanEvent.stopped(
             scanId: startCommand.scanSessionId, result: .ok(reason: .requested(commandId: stopCommand.commandId))
         )
@@ -1116,10 +1128,10 @@ private func runSupervisorScanProxyRegression() async throws {
             catch { cleanupFailures.append("Supervisor shutdown: \(error)") }
         }
         if let platform = factory.createdSession() {
-            do { try await platform.waitEventReader() }
+            do { try await platform.waitEventReaderDrained() }
             catch { cleanupFailures.append("reader drain: \(error)") }
             do {
-                let resources = try await platform.resourceSnapshot()
+                let resources = try await platform.resourceCounts()
                 try require(resources == SupervisorTypedSession.resourceNames.map {
                     ForeignResourceCount(name: $0, count: 0)
                 }, "scan proxy cleanup resources remain: \(resources)")
@@ -1201,10 +1213,10 @@ private func runSupervisorScanDetachRegression() async throws {
             catch { cleanupFailures.append("Supervisor shutdown: \(error)") }
         }
         if let platform = factory.createdSession() {
-            do { try await platform.waitEventReader() }
+            do { try await platform.waitEventReaderDrained() }
             catch { cleanupFailures.append("reader drain: \(error)") }
             do {
-                let resources = try await platform.resourceSnapshot()
+                let resources = try await platform.resourceCounts()
                 try require(resources == SupervisorTypedSession.resourceNames.map {
                     ForeignResourceCount(name: $0, count: 0)
                 }, "scan detach cleanup resources remain: \(resources)")
@@ -1318,12 +1330,10 @@ func runTypedOperationRegression() async throws {
         guard readCompleted, let completedRead = readEvidence else {
             throw ConsumerFailure.invalid("completed read evidence was missing")
         }
-        do {
-            try await read.cancel()
-            throw ConsumerFailure.invalid("completed read cancellation was accepted")
-        } catch BlengError.OperationAlreadyCompleted(let id) {
-            try require(id == read.commandId() && id == completedRead.commandId, "completed read cancellation identity changed")
-        }
+        let completedCancel = try await read.cancel()
+        try require(
+            completedCancel == .alreadyTerminal,
+            "completed read cancellation was accepted: \(completedCancel)")
 
         let write: WriteOperation = try owner.beginWriteCharacteristic(
             connection: connection, session: session, characteristic: characteristic,
@@ -1444,20 +1454,19 @@ func runTypedOperationRegression() async throws {
             waiter = waiting
             try await waitForSignal(waiterStarted, "typed connect waiter did not start")
             if acceptsCancellation {
-                let _: Void = try await connect.cancel()
+                let outcome = try await connect.cancel()
+                try require(outcome == .requested, "accepted connect cancellation was not delivered: \(outcome)")
                 try backend.assertCancellation(connectId)
                 do {
                     _ = try await waiting.value
                     throw ConsumerFailure.invalid("accepted connect cancellation did not cancel its waiter")
                 } catch BlengError.Cancelled {}
             } else {
-                do {
-                    try await connect.cancel()
-                    throw ConsumerFailure.invalid("unsupported native cancellation was reported as accepted")
-                } catch BlengError.OperationNotCancellable(let id) {
-                    try require(id == connectId, "cancel error did not match operation identity")
-                    try backend.assertCancellation(id)
-                }
+                let outcome = try await connect.cancel()
+                try require(
+                    outcome == .notCancellable,
+                    "unsupported native cancellation was reported as \(outcome)")
+                try backend.assertCancellation(connectId)
                 // Rejection must leave the sole typed result available to the concurrent waiter.
                 try backend.finishConnect()
                 let connection: ConnectionId = try await waiting.value

@@ -47,7 +47,7 @@ backend and UniFFI/native image transitively from the staged Maven artifacts; no
 or generated-bindings dependency is added to its Gradle project.
 
 The phone must be powered on and already grant this consumer package
-(`dev.blehub.ffi.runtime.consumer`) `BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT` on API 31+,
+(`dev.blengine.consumer.blehub`) `BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT` on API 31+,
 or `ACCESS_FINE_LOCATION` on API 24–30. A first install with missing grants fails before launch
 and needs explicit setup, not automatic grants/revokes or an automatic retry. With user authorization,
 ADB/root may perform this preparation and read back both user-0 grants; the ordinary RF runner

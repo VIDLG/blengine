@@ -124,9 +124,10 @@ content 里有 `scan-state` / `link-state` / `gatt-state` / `notify-state`，pin
    **探针的归属是 owner，不是 `ScanRun`** —— 第一次实现借用 `runRef.current`，而没有扫描就没有 run，
    于是按钮 enabled、处理器直接返回。凡“不属于某条链路”的能力（清单、radio、配对）都用 owner 级记录 +
    `centralRef.current` 身份栅栏，绝不能隐含要求场景先扫描（见 R6）。
-5. `bond` / `companion` / `adopt-peripheral` 在矩阵里显式记为“不进 S 档 + 原因”（固件 SMP /
-   系统确认 / 需要 Central 角色 peer），不做假场景。见
-   [`api-coverage-matrix.md`](api-coverage-matrix.md#明确不列成-s-级的三条及原因)。
+5. `bond` / `companion` 在矩阵里显式记为“不进 S 档 + 原因”（固件 SMP / 系统确认），不做假场景；
+   `adopt` 则**已落地**：它只是把一个清单 key 重新寻址为能力（本机仍是 Central，不需要第二个设备），
+   控件在 Probe 页的 inventory strip，事实走 `adopt` 标量。见
+   [`api-coverage-matrix.md`](api-coverage-matrix.md#明确不列成-s-级的两条及原因)。
 
 ## 5. 明确不做
 

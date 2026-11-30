@@ -1,10 +1,10 @@
 # BleHub 项目计划
 
-**状态：已批准；RN/Nitro 移动端是当前优先 consumer lane（不改变 Phase 3→4→5 顺序）。桌面端 lane 已按 2026-11-27 用户决定重新纳入：一个 Rust host core + 一个二进制（一次性 CLI 与 `serve` daemon 合二为一）+ 一个可发布的 Tauri 插件，macOS 优先，Windows/Linux 延后；独立 RN macOS 宿主仍保持归档。**
+**状态：已批准；RN/Nitro 移动端是当前优先 consumer lane（不改变 Phase 3→4→5 顺序）。桌面端 lane 已按 2026-11-27 用户决定重新纳入：一个 Rust host core + 一个二进制（一次性 CLI 与 `serve` daemon 合二为一）+ 一个可发布的 Tauri 插件，仅 macOS；**2026-11-28 用户决定：本项目的开发与验证环境只有 macOS，桌面 Windows/Linux 支持无限期延后（不安装 target、不建 lane、不承诺可移植性验证），mobile lane 随后转入 active。** 独立 RN macOS 宿主仍保持归档。**
 
 **日期：2026-08-30**
 
-**当前阶段：Phase 0、Phase 1与Phase 2已完成；public ABI仍未冻结。经用户批准，维护基线顺序为Phase 3统一Apple backend（macOS先行、随后iOS）、Phase 4 Android backend、Phase 5 Apple + Android v0.1/production ABI freeze；当前active implementation lane为Phase 3 Apple。RN/Nitro 移动端是优先 consumer/integration lane，但 RN 不替代上述 native production backend 与其退出 gate；桌面端按 2026-11-27 决定重新纳入（一个 Rust host core + 单二进制 CLI/daemon + Tauri 插件，macOS 优先，见 §5.7 与 Phase 7），Windows backend lane 与独立 RN macOS 宿主仍归档。归档源码和专用入口保留为显式历史兼容材料，既有本机构建缓存不随源码迁移。**
+**当前阶段：Phase 0、Phase 1与Phase 2已完成；public ABI仍未冻结。经用户批准，维护基线顺序为Phase 3统一Apple backend（macOS先行、随后iOS）、Phase 4 Android backend、Phase 5 Apple + Android v0.1/production ABI freeze（发布形态只含包、不含 App，见 §1.6）；当前active implementation lane为Phase 3 Apple。RN/Nitro 移动端是优先 consumer/integration lane，但 RN 不替代上述 native production backend 与其退出 gate；桌面端按 2026-11-27 决定重新纳入（一个 Rust host core + 单二进制 CLI/daemon + Tauri 插件，**仅 macOS**，见 §5.7 与 Phase 7），**Windows/Linux 桌面按 2026-11-28 用户决定无限期延后（本机只有 macOS，无 target 安装）**，Windows backend lane 与独立 RN macOS 宿主仍归档。归档源码和专用入口保留为显式历史兼容材料，既有本机构建缓存不随源码迁移。**
 
 **阅读约定：**下列2026-08/09日期段落是当时candidate与provider的历史执行快照，不定义当前维护拓扑或Phase 5默认门槛；当前基线以本计划较新的已批准provider决定、各阶段退出条件及具名报告为准。历史结果不因后续通过而自动升级为同candidate证据。
 
@@ -195,20 +195,20 @@ BLEngine 是一个以 Rust 为核心、面向 Apple + Android mobile 产品面�
 ### 1.2 设计时预留，但不阻塞 v0.1
 
 - 维护中的宿主集成优先 RN New Architecture + Nitro；以同一 production `BleHub` artifact 验证 internal low-level bridge，`bleng`可验证后再建立正式 UI-facing surface。RN mobile 的 feasibility、artifact-only consumer、生命周期与 RF 证据独立取得，不取代 Apple/Android native HIL、nRF provider 或 Phase 3/4/5 gate，详见5.6.1。
-- Tauri plugin 与 reference app 从维护路线归档并暂停：不再要求 macOS/iOS/Android/Windows/Linux 的 Tauri assembly、RF、压力/故障/soak 或扩平台工作。此前通过的 Tauri 结果保留其原始 candidate/provider/host 范围，仅作历史证据；不构成 RN/Nitro RF、Apple native HIL 或 nRF provider 的通过。Tauri 手写源码和专用 recipe 已迁入各自归档目录，活跃 Just 入口已移除；历史报告原样保留，忽略的本机构建产物不纳入归档。
-- 宿主框架适配层归入`integrations/`，下游应用与独立 consumer 分别归入`examples/`和`tests/consumers/`；`platforms/`只放生产 BLE backend。Tauri 为归档历史，未来 Flutter 仅在独立评审后按需启动；任何 active integration 都不得复制 BleHub contract 或拥有第二个 production native image。
+- Tauri plugin 与 reference app 于 2026-09 归档，2026-11-27 按用户决定重新纳入桌面样例 lane（§5.7），2026-11-29 拆为工作台 `tests/consumers/tauri-bleng` 与桌面演示 `examples/tauri-quickstart`（共享前端在 `frontends/dashboard`）。归档期间的通过结果保留其原始 candidate/provider/host 范围，仅作历史证据；复活后的 lane 须重新实现与验证，不复用旧 archive 源码，也不因此宣称 RN/Nitro RF、Apple native HIL 或 nRF provider 的通过。
+- 宿主框架适配层归入`integrations/`，下游应用与独立 consumer 分别归入`examples/`和`tests/consumers/`；`platforms/`只放生产 BLE backend。Tauri 为已复活的桌面/移动样例 lane（§5.7），未来 Flutter 仅在独立评审后按需启动；任何 active integration 都不得复制 BleHub contract 或拥有第二个 production native image。
 - 按真实产品需求增加Kotlin/Swift convenience adapter（例如`Flow`或`AsyncStream`）；production `BleHub`与foreign `BleEventSink`已经是native application的统一入口，adapter只能包装同一API且由调用方拥有queue/runtime，不能建立第二套command/event contract
 - Android PHY
 - service changed 与 GATT cache invalidation
 - background scan / background connection
 - Linux 多 adapter
-- 持久化设备身份恢复
+- 持久化设备身份恢复（库内存储/恢复；应用自己保存 `platformId` 并调用 `adoptPlatform` 不属此限，见 §1.3.1）
 
 ### 1.3 明确不做
 
 - 把 BLE Peripheral / GATT Server 作为 BleHub 发布给下游的产品能力；`tests/peripherals/` 中仅服务于 Central 验证的项目测试 fixture 不受此限制
 - Classic Bluetooth
-- 用 MAC 地址承诺跨平台、跨安装或长期稳定的设备身份
+- 用 MAC 地址承诺跨平台、跨安装或长期稳定的设备身份（§1.3.1 的 `platformId` 只暴露平台线索，明确不作此承诺）
 - 把所有平台错误压扁成字符串
 - 在公共 API 暴露 WinRT、Android、CoreBluetooth 或 D-Bus 对象
 - 在 backend trait 中暴露 `Future`、Rust stream 或平台 async 类型
@@ -220,7 +220,35 @@ BLEngine 是一个以 Rust 为核心、面向 Apple + Android mobile 产品面�
 - 通用异步 `ShutdownCommand`；四个平台都没有统一的整体 BLE shutdown completion，v0.1 只提供本地幂等 `dispose/close`
 - 等所有平台完整后才发布第一个版本
 - 用 Tauri mobile plugin 的 JSON command/event bridge 替代统一 `BleBackend`、UniFFI foreign trait object 或 backend event ingress
-- 在 v0.1 发布通用 `tauri-plugin-blehub`或`flutter_blehub`；Tauri 已归档、暂停维护，不是 v0.1 交付物。未来新 integration 是否发布须在真实项目、跨平台复用、版本兼容、artifact loading 和生命周期证据通过后另行评审
+- 在 v0.1 发布通用 `tauri-plugin-blehub`或`flutter_blehub`；Tauri 已按 §5.7 以 `tauri-plugin-bleng` 复活为样例 lane，但**不发布**、不是 v0.1 交付物。未来新 integration 是否发布须在真实项目、跨平台复用、版本兼容、artifact loading 和生命周期证据通过后另行评审
+
+#### 1.3.1 已实现（2026-11-29）：平台持久身份 `platformId` 与免扫描重连
+
+现状：地址/平台 UUID 按设计不跨公共边界，`key` 只在 owner 生命周期内有效，所以应用或手机重启后
+无法重新寻址“之前连过的设备”。Android 只能借 `bonded` 清单重新拿 `key`；iOS 连 `bonded` 都没有，
+重启后 `connected` 为空。用户 2026-11-29 提出“地址直连也可以”，故记录并已实现（一次已评审的 ABI 变更）：
+
+- 在设备清单记录上增加**只读、不透明、可缺省**的 `platformId`（iOS
+  `CBPeripheral.identifier`；Android 平台给出时取 `BluetoothDevice.address`）；不承诺跳平台/
+  OS 版本/重装稳定，不进入日志与 `run-status`。
+- 新增 `adoptPlatform(platformId)` 与后端命令 `BleBackend::adopt_platform`（答案为 `PlatformPeerAdopted`）：
+  iOS 用 `retrievePeripherals(withIdentifiers:)` 解析（未知即类型化 `NotFound`）；Android 只在平台/
+  后端**已知**的地址（缓存 peer、`bonded`、`connected`）中解析，未知即 `NotFound`，**绝不**连接任意地址。
+- `PeripheralId`/`key` 语义不变；开机自启、重连退避、session orchestration 仍属应用或平台
+  （§1.2/§1.3 不变）。本项是 ABI 变更，需已评审的 DTO/快照更新，不能为过门禁直接 `snapshot-update`。
+- 2026-11-29 增补（同一提案的收尾）：三条 carrier 都有入口——RN 是 `central.adoptPlatform`，
+  Tauri 插件是 `adopt_platform` + `wait_operation`，桌面是 `ClientRequest::AdoptPlatform`。桌面回执
+  `peripheral_adopted` 新增 `source`（`key`/`platform`），使客户端不必靠请求顺序区分“本地 key 认领”
+  与“后端解析”。workbench 的 `Adopt platform` 控件 + 共享计划
+  `tests/scenes/adopt-platform.json`（机器面 `platform-adopt ... matches=yes`）覆盖这份 UI 面；
+  macOS 窗口与浏览器 lane 已通过，Android 真机的证据仍只来自 RN managed 场景。
+- 竞品（`react-native-ble-manager` / `-ble-nitro` / `-ble-plx`）都把平台 id 当 JS 身份并支持
+  connect-by-id（本地 checkout 核对，见设计笔记 §9）；本提案补上同等“重启后可重新寻址”的能力，
+  但保留后端校验与类型化失败，而不是让任意字符串直连。
+- 竞品的其余便利（connect 配置包、订阅监听、拓扑融合）不需 ABI 变更，只在 JS 层组合
+  `begin*/wait`；不得另立 native API（见 `docs/research/react-native/api-competitor-comparison.md` §10）。
+
+设计与取舍、平台事实、待评审问题：[`docs/research/cross-cutting/device-identity.md`](../docs/research/cross-cutting/device-identity.md)。
 
 ---
 
@@ -268,6 +296,48 @@ Recovery 的用户操作语义已经确定：Android 用户打开系统 Bluetoot
 
 当前架构收紧顺序（2026-11-02）：**production native wrapper 只保留 lifecycle 和平台 adapter；platform progress 只能由 Rust action loop 回传，external host input 与 platform result 使用不同 typed boundary；HIL-only raw observation seam 不得进入 Nitro/JS。formal `react-native-bleng` 的旧 Apple supervisor 已删除，Android formal owner 已只保留 lifecycle；`react-native-internal` 的默认 Android probe 已通过 internal-only `ForeignPlatformOwnerSessionFactory` 接到 Rust `SessionSupervisor`，并使用 BLeng typed operation；deterministic/resource-accounting 构造仍明确保留 test-only direct path。旧 `platforms/android` `AndroidBleSessionSupervisor` 及其专属测试已删除。下一步迁移 iOS probe 的同类 session/test seam，随后清理 Android/iOS probe 的低层 Nitro protocol，最后再评审高层 JS recovery surface。
 
+### 1.6 发布形态：发布的是包，不是 App（2026-11-29 用户确认）
+
+本项目的交付物是 **库/包**，不是任何 App：
+
+| 交付物 | 形态 | 现状 |
+|---|---|---|
+| `@blengine/protocol` | npm 包（ts-rs 生成的 wire 类型，所有 TS 消费者共享） | `private: true`，未发布 |
+| `@blengine/react-native-bleng` | npm 包（Nitro spec + JS；iOS Pod / Android AAR 由集成方编进自己的 App） | `private: true`，未发布 |
+| `@blengine/tauri-bleng` + `integrations/tauri-plugin-bleng` | npm guest 包 + Rust crate（当前以 path 依赖消费） | 均为 `private`；按 §5.7 为样例 lane，**v0.1 不发布**（§1.3） |
+| `crates/blehub` / `bleng` / `bleng-supervisor` + 两个 UniFFI image | 冻结层的库与最终 native image | 全部 `publish = false`：**冻结的是 ABI，不是 crates.io 发布** |
+
+`examples/*`（quickstart）与 `tests/consumers/*`（workbench、artifact consumer）永远是样例与测试宿主，
+不发布；桌面 lane 的 `bleng-desktop`（CLI/daemon）同样是样例（§5.7）。
+
+**交付物是包，不是 artifact。** `.work/staged/*` 里的 XCFramework、AAR、SwiftPM 装配结果是**构建输入**
+（无 manifest、不可安装、可随时删）；能装进集成方生态工具的**包**才是交付物。包可以包含 artifact
+（vendored）或按坐标引用它，两者都算包，裸 artifact 不算。原生件的包形态选项、实测尺寸与推荐
+（Apple：podspec × 2 + 保留 SwiftPM 包，90 MB 二进制不进 npm；Android：Maven 坐标为终局，冻结前用
+`dist/` 里的本地 Maven 仓库）见
+[`native-package-channels.md`](../docs/research/integrations/native-package-channels.md)。
+
+因此 **App 层面的签名与公证不是本项目交付物**，属于集成方：他们用**自己的**证书/keystore/profile
+签名发布**自己的** App，并在**自己的** `Info.plist` / `AndroidManifest.xml` 里声明蓝牙用途与权限
+（`NSBluetoothAlwaysUsageDescription`、`BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT`、后台订阅所需的
+`connectedDevice` 前台服务等）；这些义务已写在 `integrations/react-native-bleng/API.md`。
+Ad-hoc（linker-signed）签名只服务本机样例；**开发签名**（Apple Development 证书）仍是把测试 App
+装到实体 iPhone 所必需的人力步骤（keychain 授权）。
+
+包发布的前提仍是 ABI 冻结：已发布的 npm 包不能悄悄改 DTO / 错误 / handle 形状，所以 Phase 5 的
+Apple + Android ABI freeze 仍先于任何包发布，且发布本身按 §1.3 需要独立评审。
+
+包的形态、`files` 白名单、生成物（`nitrogen/generated` 已 tracked）与 `dist/` 布局见
+[`docs/research/integrations/packaging.md`](../docs/research/integrations/packaging.md)。
+开发阶段不发官方源：`just package::all` 把三条 npm 包线（`@blengine/protocol`、
+`@blengine/react-native-bleng`、`@blengine/tauri-bleng`）打成 `dist/<name>/<version>/`；有原生 staging 时
+`package::maven` 与 `package::apple` 再产出两种原生**包**（`bleng-android`，`kind: maven`；`bleng-apple`，
+`kind: podspec`）。版本统一在仓库根 `VERSION`（当前 `0.0.1`），license 统一 MIT；`tools/test_versions.py` 在
+每个声明处（npm/Gradle/podspec/artifact 路径/消费者路径）比对。`package::smoke` 先 repack 再把 tarball
+装进 `tests/consumers/packaged/`，然后 `tsc --noEmit` 与 `jest`（只消费产物、没有回指 checkout 的别名），
+`package::release` 把 `dist/` 变成一份可直接上传 GitHub Release 的文件集（`SHA256SUMS` + `RELEASE.md`），
+`package::gate` 已挂在 `just verify` 里。
+
 ## 2. 已确定技术方案
 
 | 领域 | 决策 |
@@ -287,7 +357,7 @@ Recovery 的用户操作语义已经确定：Android 用户打开系统 Bluetoot
 | Apple | Swift + CoreBluetooth + Stable UniFFI foreign trait |
 | Linux | Rust + `dbus-rs` + BlueZ D-Bus |
 | Consumer validation | 维护中的 Apple/Android/RN consumer 使用独立、只消费 staged/release artifact 的 clean consumer；不允许源码路径、Gradle project dependency 或未打包本地产物掩盖 packaging 问题；Windows consumer 已归档 |
-| 宿主集成 | 当前优先 RN New Architecture + Nitro；按5.6.1验证 internal low-level `BleHub` bridge，再评审`bleng`正式 UI surface。桌面端 lane 2026-11-27 重新纳入：一个 Rust host core + 单二进制（一次性 CLI 与 `serve` daemon 合二为一）+ Tauri 插件，macOS 优先，Windows/Linux 延后，见 §5.7；归档 plugin/app 源码仅作历史参考，复活须重新验证；Flutter 仅保留独立评审可能性。integration不进入BleHub core/backend contract，不复制 native image或逐BLE-operation协议 |
+| 宿主集成 | 当前优先 RN New Architecture + Nitro；按5.6.1验证 internal low-level `BleHub` bridge，再评审`bleng`正式 UI surface。桌面端 lane 2026-11-27 重新纳入：一个 Rust host core + 单二进制（一次性 CLI 与 `serve` daemon 合二为一）+ Tauri 插件，macOS 优先，Windows/Linux 延后，见 §5.7；已退役的 Tauri 低层 plugin/app 源码（2026-11-28 删除）仅存于 git 历史，复活须重新验证；Flutter 仅保留独立评审可能性。integration不进入BleHub core/backend contract，不复制 native image或逐BLE-operation协议 |
 | Rust 依赖 | Cargo |
 | 外部工具 | Pixi |
 | 项目 recipes | 根 Justfile；Just 由 Pixi 提供 |
@@ -804,7 +874,7 @@ pub trait BleEventSink: Send + Sync {
 
 Tauri plugin、reference app与移动端/Windows扩展均已归档、暂停维护，不是当前架构的consumer或Phase 3/4/5验收门槛。历史实现曾使用同一production `BleHub`/UniFFI image、薄Rust plugin和平台assembly：`invoke`成功只表示dispatch accepted，domain/terminal另由event交付；这些Tauri专属IPC、队列、构建、权限和生命周期细节不得用于定义RN/BLeng contract。历史单image验证不证明当前candidate的RN或原生Apple package。
 
-历史macOS Tauri到standalone nRF的internal low-level RF运行记录为6 passing / 0 skipped，覆盖当时的scan/connect/GATT/read、被动断连与dispose；它不是BLeng、RN、原生Apple或Phase 5通过，也不证明iOS/Windows、连续soak或归档后candidate。完整装配设计、TCC/签名探索与执行边界分别见[归档研究](../docs/research/integrations/tauri-plugin-spike.md)、[历史nRF报告](../docs/testing/reports/2026-09-13-tauri-macos-nrf-rf.md)和[归档integration说明](../integrations/archive/tauri-plugin-blehub/README.md)。2026-11-27 已按用户决定重新纳入桌面 lane（见 §5.7 与 Phase 7）；本节仍只作归档历史，旧 must/不得 要求不从本段恢复，复活路径须重新实现与验证。
+历史macOS Tauri到standalone nRF的internal low-level RF运行记录为6 passing / 0 skipped，覆盖当时的scan/connect/GATT/read、被动断连与dispose；它不是BLeng、RN、原生Apple或Phase 5通过，也不证明iOS/Windows、连续soak或归档后candidate。完整装配设计、TCC/签名探索与执行边界分别见[归档研究](../docs/research/integrations/tauri-plugin-spike.md)与[历史nRF报告](../docs/testing/reports/2026-09-13-tauri-macos-nrf-rf.md)；当时的集成说明随插件于 2026-11-28 退役，只能从 git 历史取回。2026-11-27 已按用户决定重新纳入桌面 lane（见 §5.7 与 Phase 7）；本节仍只作归档历史，旧 must/不得 要求不从本段恢复，复活路径须重新实现与验证。
 
 ### 5.6 Consumer 拓扑与可选 convenience adapter
 
@@ -831,6 +901,8 @@ UniFFI导出是同一canonical Rust API的production语言边界，不会替换�
 
 #### 5.6.1 React Native 到 Rust 的桥接选择
 
+**状态（2026-11-28）：**桌面 macOS lane 收尾（窗口真实启动 + 真机 RF + 归档退役）后，**mobile lane 转入 active**。可离线/可自动化的入口：`react-native::formal-host-check`、`formal-host-test`、`bleng-android-unit-test`、`formal-host-android-build`、`formal-host-ios-build`、`quickstart-{typecheck,compile}`、`api-site-check`；需真实设备的入口：`formal-host-android-native-test`（本机已接 OnePlus `3ac5cc09`/Android 16）、`formal-host-android-managed-*`（需 nRF52840 广播 fixture）与 `formal-host-ios-*`。本轮已跑：上述离线门 + 真机原生契约测试 + **完整 20-scene Android 序列（20/20 passed，724 s）**；iOS 侧：受版本控的 `ios/Podfile.lock` 已改为相对 `:path`（跨 checkout 可复现）、`ios/.xcode.env.local` 由工具重新生成、`ApplePlatformSession` 仅在 bundle 声明 `bluetooth-central` 时请求状态恢复；模拟器原生契约测试 48 项中 **45 通过**，2 条 reload 测试（旧 cleanup 失败时拒绝新 JS 启动）仍失败且未定位。报告 `docs/testing/reports/2026-11-28-mobile-lane-restart.md`。
+
 本节确定 Tauri 归档后优先推进的多平台 RN integration 桥接路线，不改变 Phase 3/4/5 顺序，也不把尚未实现的`bleng`或 RN 接入记录为已通过。正式 RN UI 作为未来`bleng`应用层 contract consumer：正式 UI-facing surface 默认只暴露`bleng`，不把完整`BleHub` low-level contract 暴露给普通 UI；Rust/native application、conformance、FFI runtime 和明确的 expert/diagnostic consumer 仍可直接使用`BleHub`。在`bleng`实现之前，允许 RN 提供 repository-owned、不可发布的 internal low-level integration，直接消费同一 production `BleHub` artifact/contract 用于端到端与 RF 验证；该 internal surface 不是普通 UI API，不复制 native image、backend 或第二套 BLE 状态。底层与上层 view 的具体形状及共同资源 ownership 另行设计；这不意味着发布第二个 RN 包。
 
 RN 当前维护目标为 iOS 与 Android 移动端，两者各自取得正式 gate；独立 RN macOS 宿主已完成一次有界 feasibility（含签名运行与 UI 可访问性检查）后归档，不再维护其单独的 RN 0.81.x/Podfile/签名/运行门禁。Windows RN 保留独立 desktop feasibility 评审可能；Linux RN 是否纳入由 Phase 6 结合 Linux backend 与目标 RN desktop 宿主另行决定。归档 RN macOS 不影响生产 macOS CoreBluetooth backend、Swift package consumer、原生 Apple HIL 或 iPhone RN Swift adapter；若要恢复 RN macOS 维护，须先明确产品需求并重新评审与验证。已有平台 backend 或非 RN Swift/Rust consumer 的通过证据，不能直接重标为对应 RN host 通过。
@@ -842,7 +914,7 @@ RN 当前维护目标为 iOS 与 Android 移动端，两者各自取得正式 ga
 - **两层语义不能混淆。** BleHub方法即使因RN调度包装为Promise，其成功仍只表示dispatch accepted，BLE结果仍通过canonical事件交付；BLeng操作的Promise才按该操作定义等待相应domain/terminal结果。Promise本身不代表原生取消，BLeng超时/取消也不自动等于空口操作撤销。所有`u64` IDs须采用无损投影，不能经JavaScript `Number`舍入；二进制和错误字段映射在锁定Nitro/Nitrogen版本后验证，不预先假定所有Rust类型可直接映射。
 - **事件和关闭以正确性优先。** 不从foreign sink同步执行JS；由integration拥有的有界交接路径转投RN运行线程，明确顺序、溢出和运行时销毁策略。仅在消费者需要时建立JS事件投影，不为未使用的API层建立额外queue/serialization；但移除JS listener不能丢弃BLeng完成pending operation所需的内部事件。关闭须先停止新投递并退役listener/Promise路由，再按owner规则完成engine/Hub清理；阻塞的`BleHub::dispose()`必须隔离执行并等待其完成，不依赖JS GC、Swift ARC或Kotlin finalizer代替显式关闭。RN reload/invalidation与晚到callback必须独立验证。
 - **Nitro替代方案已选定，TurboModule仅作为已评估备选。** TurboModule同样使用JSI，不将其等同旧JSON Bridge；但本项目选择Nitro是因为它能以静态生成绑定直接承载Swift/Kotlin HybridObject，并继续消费现有Stable UniFFI，而不要求新增Rust C ABI。不得同时维护TurboModule和Nitro两套桥，不预建通用transport框架。纯C++/JSI直连Rust或新增FFI机制须单独审计和评审。Nitro的选择仍须由本项目最小spike验证类型、分配、二进制传输、生命周期和构建/符号边界；桥接microbenchmark不能推断BLE RF吞吐收益。
-- **目录与发布边界：保留`integrations/`并分离 module 与 host。** 正式 BLeng RN 接入位于`integrations/react-native-bleng/`（`integrations/react-native-internal/`已于 2026-11-22 删除），与已归档的历史`integrations/archive/tauri-plugin-blehub/`同属宿主边界，但不依赖它。`integrations/react-native-bleng/`只承载repository-owned、`private: true`的Nitro module（npm package、单一`specs/`、TypeScript包装和按平台拆分的薄adapter），正式 package 可包含经过 BLeng/API review 批准的平台目录，但不承载 RN 应用、Metro 配置、签名或 emulator/device workflow。正式 RN 下游 consumer host 位于`tests/consumers/react-native-bleng/`；公开演示才放`examples/`（目前仅 `examples/archive/`）；历史 Tauri plugin/app 原有分层仅作归档记录，源码已分别迁入`integrations/archive/`与`examples/archive/`；独立 RN macOS 宿主保存于`tests/consumers/archive/react-native-macos/`，不在活跃 module/host 的构建门禁中。RN 可以复用与宿主无关的 contract 测试规则，但不得依赖 Tauri 源码或生命周期 glue。正式包保持 repository-owned、npm `private: true`，生成 glue 和 build 产物不作为手写源码维护；正式包名为 `@blengine/react-native-bleng`，operation/event surface 仍须经过 BLeng/API 与准入评审。公开包的 native 标识在实现时核对。
+- **目录与发布边界：保留`integrations/`并分离 module 与 host。** 正式 BLeng RN 接入位于`integrations/react-native-bleng/`（`integrations/react-native-internal/`已于 2026-11-22 删除；历史`integrations/archive/tauri-plugin-blehub/`已于 2026-11-28 退役）。`integrations/react-native-bleng/`只承载repository-owned、`private: true`的Nitro module（npm package、单一`specs/`、TypeScript包装和按平台拆分的薄adapter），正式 package 可包含经过 BLeng/API review 批准的平台目录，但不承载 RN 应用、Metro 配置、签名或 emulator/device workflow。正式 RN 下游 consumer host 位于`tests/consumers/react-native-bleng/`；公开演示才放`examples/`（目前为 `examples/archive/windows-central/`、`examples/desktop/cli` 与 `examples/tauri-quickstart`）；被多个宿主共用的 React 前端是 `frontends/dashboard`（`frontends/` 层，可被 `examples/` 与 `tests/consumers/` 消费，但不得反向依赖它们）；历史 Tauri plugin/app 已于 2026-11-28 退役，源码只存于 git 历史（复活的是新的 `integrations/tauri-plugin-bleng` 与 `examples/tauri-quickstart`，不复用 archive）；独立 RN macOS 宿主保存于`tests/consumers/archive/react-native-macos/`，不在活跃 module/host 的构建门禁中。RN 可以复用与宿主无关的 contract 测试规则，但不得依赖 Tauri 源码或生命周期 glue。正式包保持 repository-owned、npm `private: true`，生成 glue 和 build 产物不作为手写源码维护；正式包名为 `@blengine/react-native-bleng`，operation/event surface 仍须经过 BLeng/API 与准入评审。公开包的 native 标识在实现时核对。
 - **Nitro spike 与正式准入验证：** 先在`spikes/react-native-nitro/`建立 repository-owned、不可发布的最小 spike，并保持`module/`与`host/`分离：`module/`只验证一个 HybridObject、一个`BleHub` command、一个`BleHub` event、无损`u64` ID、bytes payload、typed error、listener 注册/移除和显式 close；`host/`只作为下游 RN consumer 验证 JavaScript 调用、New Architecture/autolinking、reload/invalidation 与应用生命周期。spike 必须使用真实 production `BleHub`/UniFFI image 边界，不得用第二个 Rust image 或假定 BLeng 已经存在；未实现`bleng`时仅证明 internal low-level bridge。Android production Central backend 在 Phase 4 之前未实现时，可在 spike module 内使用显式标记的 Swift/Kotlin 测试 backend 驱动真实 production Hub/ingress 验证机制，但不得视为 production backend 或 RF 证据，不因此提前实现 Phase 4。长期 integration 和测试不得依赖`spikes/`；spike 通过后，经过 review 的 private module 实现须迁入`integrations/react-native-internal/`；正式 package 已建立于`integrations/react-native-bleng/`并保持 lifecycle-only surface；host/test 实现须位于`tests/consumers/react-native-bleng/`，不把下游应用代码带入 integration。
 
   正式 RN integration 按平台独立准入：iOS 与 Android 首批要求 native package、最终 app single-image/symbol、generated binding、artifact-only consumer、类型/错误/ID/bytes 往返、两种操作语义、初始化 rollback、close/reload、晚到 callback、队列溢出、无未决 Promise 泄漏及 RF 证据；Windows 已归档，不加入当前 RN mobile gate；如未来经独立 feasibility/产品评审重新纳入，必须重新建立适用的 build/package/runtime/lifecycle gate。macOS RN feasibility 是已归档历史，不是当前或未来默认 gate；Linux 只有在 Phase 6 纳入 RN 后才建立对应 gate。任何平台的非 RN backend、SwiftPM probe 或其他 host 证据都不能替代该平台的 RN gate。未使用`bleng`时无 actor/mailbox/timer/task 和额外事件投影是可测的运行时目标，不等同于零安装包体积或零 native library 加载成本；版本、裁剪和具体资源计数门槛在实施时记录。
@@ -916,9 +988,37 @@ RN 当前维护目标为 iOS 与 Android 移动端，两者各自取得正式 ga
 | 本地 daemon（`serve`） | 长驻、多客户端 | 浏览器 / Zed·VSCode / DSH 插件 | 是 |
 | Tauri 插件 | 在宿主 App 内嵌 webview | 宿主 App 前端 | 是（插件 Rust 侧即 host） |
 
-`cli` 与 daemon **合二为一**：同一个二进制（如 `blehub`）用子命令区分——`blehub serve` 起 daemon，`blehub scan|connect|...` 是一次性 CLI；两者都构建在同一个 `apps/desktop/host` 库之上，不维护两套入口或第二套 BLE 逻辑。Tauri 也只是同一 host core 的另一个 carrier/UI 附着。**Tauri 采用插件形态**（`tauri-plugin-*`，便于发布与跨 App 复用）：插件拥有 host core、assembly/lifecycle、IPC/命令、typed projection 与 capabilities/permissions；宿主 App 拥有窗口、配置与前端。新的 maintained 插件命名为 `tauri-plugin-bleng`（基于 BLeng 的高层 surface）；归档的 `tauri-plugin-blehub` 是旧的低层插件、仅作形状参考，不继承其通过。macOS 优先；Windows/Linux 延后。
+`cli` 与 daemon **合二为一**：同一个二进制（`bleng-desktop`）用子命令区分——`bleng-desktop serve` 起 daemon，`bleng-desktop scan|connect|...` 是一次性 CLI；两者都构建在同一个 `crates/bleng-host` 库之上，不维护两套入口或第二套 BLE 逻辑。Tauri 也只是同一 host core 的另一个 carrier/UI 附着。**Tauri 采用插件形态**（`tauri-plugin-*`，便于发布与跨 App 复用）：插件是**框架适配器**，依赖 `crates/bleng-{protocol,host}`（绝不依赖 `examples/`），宿主 App 拥有窗口、配置与前端。新的 maintained 插件命名为 `tauri-plugin-bleng`（基于 BLeng 的高层 surface）；旧的 `tauri-plugin-blehub` 已于 2026-11-28 退役（源码仅存于 git 历史），其通过不予继承。macOS 优先；Windows/Linux 延后。
 
-**范围：**`tauri-plugin-bleng` 是 **Tauri 框架适配器，不锁死为桌面专属**。当前实现范围是桌面端（macOS 优先，Windows/Linux 延后）；移动端 integration 当前由 RN/Nitro 负责。未来若产品要做 Tauri 手机端，应在**同一个 `tauri-plugin-bleng`** 上扩展（而不是新建第二个插件），但 Tauri 移动端不是当前交付，也不自动复活归档的 iOS/Android glue。macOS 桌面仍复用 `platforms/apple` 的 Swift `AppleBleBackend`（transport），这是 Apple backend 的复用，不等于 Tauri 承担移动端。
+**定位（2026-11-28）：**桌面 lane 是**样例/参考实现**，不是发布物：不打包、不签名、不公证、不发布，`tauri::quickstart-bundle` 只是可选的人工演示步骤，不在任何门里；所有 crate 均 `publish = false`，也不属于冻结的 ABI。
+
+**范围：**`tauri-plugin-bleng` 是 **Tauri 框架适配器，不锁死为桌面专属**。桌面实现范围是 **仅 macOS**（Windows/Linux 按 2026-11-28 决定无限期延后，不排期、不保留半成品 lane）。2026-11-29 起同一个插件由两个 App 消费：**工作台** `tests/consumers/tauri-bleng` 承担桌面/iOS/Android 三目标、场景执行器与移动端证据，**演示** `examples/tauri-quickstart` 只是一个桌面窗口；两者都不发布，但**正式移动端交付仍是 RN/Nitro**；Tauri 移动端在真实设备上跑通 BLE 之前不得称为通过，也不自动复活已退役的 iOS/Android glue。macOS 与 iOS 都复用 `platforms/apple` 的 Swift `AppleBleBackend`（transport），这是 Apple backend 的复用，不等于 Tauri 承担了移动端交付。
+
+**适配器分层与移动端路线（2026-11-28）：**插件只依赖 `bleng-host`（装配 + typed 操作）与 `bleng-protocol`（schema），**不依赖 `bleng-server`**——后者是应用层（daemon 的 lease/carrier/多客户端策略），由 `examples/desktop/cli` 消费。Tauri 移动端与桌面是同一个 crate：Tauri 手机端同样在进程内运行 Rust，差别只在“谁创建 backend”——桌面上插件可选（fake/apple）并自行链接 Swift 包，iOS/Android 上由 App 的平台侧通过已有的 `BackendAssembly` ticket + `deliver_backend` 交接（与 RN 同一机制），因此 `assembled.rs`/`mobile.rs` 分开、JS 面不变。UniFFI 只在“外语言边界”出现（RN、以及移动端平台侧），**不夹在插件与 core 之间**。差异与理由见
+[`docs/research/integrations/tauri-and-react-native-adapters.md`](../docs/research/integrations/tauri-and-react-native-adapters.md)。
+
+**Tauri 移动端与桌面的复用（2026-11-28）：**移动端没有自己的“造电台”路径。`bleng_host::provider::backend(BackendChoice::Apple)` 是唯一的 Apple 构造入口：桌面 `Host::assemble(Apple)` 与移动样例的 `install_apple_owner`（→ `provider::backend` → `Host::assemble_with` → `deliver_backend`）共用它，差别只在**装配时机**；Swift rpath 那一行链接契约也在两个最终链接 crate 里镜像（``tests/consumers/tauri-bleng/build.rs``）。已实测：`cargo test --manifest-path tests/consumers/tauri-bleng/Cargo.toml --features apple-backend` 的 `the_real_apple_backend_is_built_through_the_desktop_provider_seam` 构建真实 adapter（`PoweredOn`）并以 `callbacks: 0` 退出。该 feature 故意仅限 macOS：在 iOS/Android target 上打开会命中 `bleng-host/build.rs` 的具名 panic，不会假装链接了 Swift。iOS 的正确形态是 **Xcode 工程链接 SwiftPM 包、Rust 只声明 `@cdecl` 符号**（Cargo 无法为 iOS 目标构建 SwiftPM）。
+
+**一个样例 crate（2026-11-28；2026-11-29 已拆为下一条的两个 App）：**原先的 `examples/desktop/tauri` 与 `examples/tauri-quickstart-mobile` 已合并为唯一的 `examples/tauri-quickstart`（crate `bleng-tauri`）：桌面窗口与 iOS/Android 共用同一份 `tauri.conf.json`、同一套 capability、同一套 consumer-owned 场景计划（`tests/consumers/tauri-bleng/scenes/`）与同一套 `plugins/` 注册，差别只在入口——桌面走 `src/main.rs`，移动走 `src/lib.rs` 的 `run()`/`install_*_owner`。桌面 bin 名保持 `bleng-desktop-window`（recipe 与报告按此名），crate 名改成框架级 `bleng-tauri`，因为它不再只服务桌面。两个旧目录删除后，`examples/` 只剩 `desktop/{cli,ui}`（桌面前端/daemon 样例）与 `tauri`。2026-11-29 再拆为两个 App（见下）。
+
+**两个 App 与 `frontends/` 层（2026-11-29，用户批准）：**插件不变，宿主拆成两份，各自自包含：
+
+- `tests/consumers/tauri-bleng`：**工作台**（crate `bleng-tauri`，lib `bleng_tauri_lib`，桌面 bin `bleng-desktop-window`）。桌面/iOS/Android 三目标、场景执行器、pinned surface、Kotlin bootstrap 与规范场景计划都在这里；它只消费包（`crates/`、`integrations/`、`frontends/dashboard`），不依赖 `examples/`。
+- `examples/tauri-quickstart`：**使用演示**（crate `bleng-tauri-quickstart`，bin `bleng-tauri-quickstart`）。一个窗口、无场景装置、仅桌面；演示注册插件并在 `RunEvent::Exit` 释放 owner。
+- `frontends/dashboard`：共享前端包（React + TypeScript + Astryx，`frontends/` 层的标准），被 daemon 样例、演示与工作台共同消费；它不依赖 `examples/` 或 `tests/consumers/`。抽出的原因：dashboard 既不是样例也不是测试，若留在 `examples/` 会让 consumer 反向依赖样例。
+- Just 同名拆分：`just/tauri` 的 `workbench-*`（工作台）、`quickstart-*`（快速开始）、`tauri::gate`（离线合并门）；`just/desktop` 只管 daemon/CLI 与共享 dashboard 构建。
+
+**拆分后复验（2026-11-29）：**`tauri::gate`、15 个 fake 场景、65 个 dashboard 单测与 82 个 daemon 测试全绿；移动工作台重建后，Android 真机的 `radio-gatt`、`mobile-radio-notify`（每次运行用新的 coordination 目录）与 peer 决定的 `android-write-reject`/`android-write-commit` 再次 `scene=passed`，iOS 模拟器重建并读到 `bootstrap=installed adapter=unavailable`。拆分拓到三个真实缺陷：Tauri 的 `beforeBuildCommand` 不在 App 目录运行（实测 cwd 为 `tests/consumers`）且非 pixi 的 `PATH` 没有 `pnpm`，现在 hook 用 `git rev-parse --show-toplevel` + `pixi run pnpm`；`gen` 补丁曾是 presence-only，现已比较并原地改写陈旧路径；`desktop_bundle` 仍读旧 UI 路径，已修正。报告 `docs/testing/reports/2026-11-29-tauri-consumer-split.md`。
+
+**iOS 进程内场景 lane（2026-11-29）：**iOS 仍无 adb 式推文件，但 `simctl get_app_container` 能到达 app 容器：host 写入 `Documents/bleng-scene.json`，用 `SIMCTL_CHILD_BLENG_SCENE_PLAN` 与 `SIMCTL_CHILD_BLENG_SCENE_BACKEND=fake` 启动，app 用 `testkits/blehub-testkit` 的 `environment` 半（iOS target 的 `dev-fake-backend` 可选依赖）经**同一个** `install_owner` seam 装配内存 backend，并运行共享的 `scene.rs`，回执与桌面/Android 同一 JSON；`tools/tauri_mobile/ios_scene.py` + `tauri::ios-scene` 是 host 侧，不装 helper、不跑 WDA。模拟器上 11 个 fake 场景全部通过（每个场景一次启动，因为执行器结束时释放 owner）；Apple owner 仍由 `tauri::ios-bootstrap` 证明 `bootstrap=installed adapter=unavailable`。不证明 RF：iOS 真机仍需签名。报告 `docs/testing/reports/2026-11-29-tauri-ios-scene-lane.md`。
+
+**测试资产归属与 Just 分层（2026-11-29）：**场景计划是**消费者资产**，与 RN 的 App/test 资产同构，位于 `tests/consumers/tauri-bleng/scenes/`；工作台自己拥有执行器（`--scene <plan>` 接受任意路径、不内嵌计划），演示没有 `--scene`。consumer README 声明证据等级与“通过”不等于什么。Tauri lane 是当前唯一**不**解析已发布产物的 consumer：插件尚未发布，它通过真实命令面（`plugin:bleng|bleng_send` + `bleng://frame`）驱动自身；插件一旦发布，本 lane 必须切到产物，演示不得变成插件的第二份构建。Just 按同一所有权拆分：`just/desktop` 只管 daemon/CLI 与共享 dashboard（`web` 仍是所有宿主共同的前端构建），`just/tauri` 管工作台、演示、插件与场景 gate（`tauri::gate`），跨模块依赖用 `just desktop::web` / `just desktop::tool-test` 显式表达，不复制 recipe。
+
+**Tauri 移动端准备状态（2026-11-28）：**插件侧已有 `mobile.rs`（`init_deferred` 装空 owner，`deliver_backend` 接收平台自建的 owner），工作台 `tests/consumers/tauri-bleng` 提供 `install_owner`/`install_apple_owner` 与 deferred-owner 契约（3 项 mock-runtime 测试 + 1 项真实 Apple seam 测试）。**已落地**：`tauri-cli 2.12.6` 安装在仓库内 `.work/tools/tauri-cli` 并链到 `/opt/homebrew/bin/cargo-tauri`（Xcode 的 `cargo tauri ios xcode-script` 阶段需要在 PATH 上）；`ios init`/`android init` 生成 git-ignored 的 `gen/apple`、`gen/android`；iOS 模拟器 debug 构建产出 `Bleng.app` 并在 iPhone 17 Pro 模拟器启动成功，Android universal debug APK 已用 `tools.android.install_apk`（root `pm install -r`）装到 OnePlus PHB15 并启动，WebView 已起。移动端 launcher 的平台面已打开：`crates/bleng-host/apple-launcher` 的 SwiftPM 包声明 `.iOS(.v16)`，`bleng-host/build.rs` 在 iOS target 上不再发 macOS link flag，`mod apple` 的 cfg 扩到 `any(macos, ios)`；`tools/tauri_mobile/ios_apple_link.py` 可重放地把 SwiftPM 包、target 依赖、两条 Bluetooth usage string 与 **iOS deployment target 16.0**（Tauri 模板是 15.0，而包声明 `.iOS(.v16)`）补进 `gen/apple/project.yml`，补丁后**必须** `xcodegen generate`（Tauri 的 archive 不重生成工程）。iOS 的 bootstrap 已真实执行：`run()` 的 `setup` 调 `install_apple_owner` → `provider::backend(Apple)` → `Host::assemble_with` → `deliver_backend`，模拟器上通过 `tauri::ios-bootstrap` 读到 `bootstrap=installed`（2026-11-28）；iOS 不另需 Swift bootstrap 文件，App target 链接同一个 SwiftPM 包，Rust 只声明 `@_cdecl` 符号。**Android 已实现并有真机 BLE 证据**：`tests/consumers/tauri-bleng/android/src/main/kotlin` 的 `BlengBootstrap` 在自有 looper 线程构造 `AndroidBleBackend`，经 `BackendHandoff` ticket 交回 Rust（JNI 在 `src/android.rs`；请求可先于 `setup` 到达，由 `setup` 兑现，返回 `2`=deferred，不做 sleep-retry）；`tools/tauri_mobile/android_owner_bootstrap.py` 可重放地补 Gradle repo/依赖、tracked Kotlin 源目录、打包排除 AAR 的 `libblehub_uniffi.so`、Bluetooth 权限与 `MainActivity` 调用。**一个 Rust image 已证**：`libbleng_tauri_lib.so` 导出 `ffi_blehub_uniffi_contract_version` 与 `uniffi_blehub_fn_*`，AAR 的 Kotlin 通过 `uniffi.component.blehub.libraryOverride=bleng_tauri_lib` 加载它（同时装两个 `.so` 会是两个 ticket registry）。真机结果（OnePlus PHB110，Android 16）：`tauri::android-scene` 输出 `android_bootstrap=installed adapter=powered_on`；`… radio-gatt.json` 让真实 dashboard 扫到真实广播、连接（`connection 2`）、发现 21 个 characteristic、读出 fixture 的 `BleHub` 字节并断开（`scene=passed`）。该 lane 拓到两个真实缺陷：`BLUETOOTH_SCAN` 缺 `usesPermissionFlags="neverForLocation"` 时 Android 12+ 会“扫到但不返回结果”（补上后 19 条广播）；adapter lane 首个 snapshot 有顺序依赖（改为先记 assembly snapshot 再交付，重复行折叠）。**仍未完成**：iOS 物理设备 RF（签名是人工步骤；模拟器永远无蓝牙）与 Android 的 background/soak lane。Android app 已自行请求运行期权限：缺失时弹系统请求，拒绝也照常安装 owner（dialog 的 "Allow" 仍是人工点击，所以 lab 机用 `su -c pm grant` 预授权；实测 logcat 有 `requesting Bluetooth permissions: …` 且随后 `bootstrap=installed`）。同一 driver 还让 `radio-io`（`cli` 写入 → 回读 `63 6c 69`）、`radio-write-commit`（`wrote 22 (3)` → 回读 `x`）、真实通知（`radio-fixture a <dir>` 开启 fixture 的 `subscription-enabled` 握手，`mobile-radio-notify.json` 得到 `notification=applied`）、描述符 I/O（`mobile-radio-descriptor.json`：`fff20000` 的 CCCD 订阅前读 `00 00`、订阅后读 `01 00`）与 12 s 后台窗口（`--background-after/--background-for`：时间戳证明通知与取消订阅在宿主 resume 之前完成，同一 pid；样例没有 `connectedDevice` 前台服务，因此不声称长时/Doze/soak）在真机通过。报告 `docs/testing/reports/2026-11-28-tauri-ios-bootstrap.md` 与 `docs/testing/reports/2026-11-28-tauri-android-bootstrap.md`。
+
+**两个已实测的坑（2026-11-28）：**（1）`cargo tauri ios build` 下 SwiftPM 的 manifest 评估**看不到调用方环境变量**（能见到 `TAURI_*` 与 `CARGO_TARGET_DIR`，见不到 `BLEHUB_APPLE_UNIFFI_PACKAGE_PATH`），因此两份 `Package.swift` 都是“环境变量存在且可用时优先、否则回退到仓库 staging 目录”；（2）manifest **绝不能 `fatalError`**——断言在 SwiftPM 捕获的输出中触发时，manifest 进程会以 ~45% CPU 空转（`sample` 热帧是 `_assertionFailure`）而不是报错；缺失本地包路径会在毫秒内失败并点名路径。`xcodebuild` 带 `-quiet`，冷编译看起来像卡死，实际约一分钟。
+
+**iOS 观测面（2026-11-28 实测）：**模拟器上 `tauri::ios-bootstrap` 读到 `bootstrap=installed adapter=unavailable` —— bootstrap 是真的；`adapter` 是交付前 assembly 时 backend 自己的答案（`Host::start` 已问过），模拟器无 `bluetoothd`，所以是 `unavailable`，lane 之后不会再补第二个状态。另：iOS 应用的 stderr **会**进统一日志（`log show` 可见 `[stderr] bleng: …`），只有 `simctl launch --console` 收不到；receipt 仍是脚本读的稳定通道。Apple 的 `no restore identifier` 警告是“仅在 bundle 声明 `bluetooth-central` 时才传 restore identifier”这一决定的必然伴生（否则 CoreBluetooth 会 abort），是日志行不是行为变更。
 
 选择理由：
 
@@ -930,40 +1030,100 @@ RN 当前维护目标为 iOS 与 Android 移动端，两者各自取得正式 ga
 
 **分层：**
 
-- `crates/blehub` / `crates/bleng` / `crates/bleng-supervisor`：**不变**；桌面不是新契约，`Platform::{Windows,Linux,Apple}` 已存在。桌面 host/plugin 直接依赖这些 Rust 库，app-facing surface 用 BLeng（必要时加 Supervisor），不直接暴露低层 BleHub。
+- `crates/blehub` / `crates/bleng` / `crates/bleng-supervisor`：**契约不变**；桌面不是新契约，`Platform::{Windows,Linux,Apple}` 已存在。桌面 host/plugin 直接依赖这些 Rust 库，app-facing surface 用 BLeng（必要时加 Supervisor），不直接暴露低层 BleHub。唯一的公开形状新增是 `bleng` 的 Rust-only `PendingOperation` trait（无 UniFFI 属性，只进 `bleng-rust.txt`）：它让 `bleng-host` 把“进行中的操作”存成 `Arc<dyn PendingOperation>`，操作清单只在 `bleng` 出现一次，见 `docs/testing/reports/2026-11-28-bleng-pending-operation.md`。
 - `crates/blehub-uniffi` / `crates/bleng-uniffi`：是外语言 consumer（RN 的 Swift/Kotlin）用的 production image，桌面 Rust host/plugin 不经过它们；桌面路径唯一使用 UniFFI 的地方是 macOS 复用 Swift `AppleBleBackend` 时的 `BackendAssembly`/`attach_backend`。
 - `platforms/apple`：macOS 复用 Swift `AppleBleBackend`，经 `BackendAssembly` ticket + `attach_backend` 进入 Rust 拥有的 Hub；**不新增 `platforms/macos` Rust CoreBluetooth backend**。
-- `integrations/tauri-plugin-bleng`：可发布的 **Tauri 插件**（`tauri-plugin-*` 形状；当前桌面，未来可扩 Tauri 移动端），复用 `apps/desktop/host`；插件拥有 host/assembly/IPC/permissions，宿主 App 拥有窗口与前端。
-- `apps/desktop/host`：第一方共享库（crate `blehub-desktop-host`），拥有 assembly/lifecycle、client session/lease、typed projection、carrier 抽象；不定义第二套 command/event/DTO。workspace 内部 crate（`publish = false`）。
-- `apps/desktop/server`：第一方单二进制（crate `blehub-desktop-server`，命令名 `blehub`），用子命令区分一次性 CLI 与 `serve` daemon，复用 `desktop/host`。
-- `apps/desktop/protocol`（可选）：客户端 typed protocol 的单一来源（Rust 定义 + 生成 schema/TS），server 与各前端共用；不手抄第二份 DTO。
+- `integrations/tauri-plugin-bleng`：**Tauri 插件**（`tauri-plugin-*` 形状；当前桌面，未来可扩 Tauri 移动端），只依赖 `crates/bleng-{protocol,host}`，**绝不依赖 `examples/`**；backend 由宿主以参数传入（`init(Backend)`），因此同一适配器可被窗口 App、其他宿主或未来的移动宿主复用。
+- `crates/bleng-host`：第一方共享库（`publish = false`，非契约），**组合根**：backend 选择、supervisor 装配、生命周期、typed BLE 操作（scan/connect/GATT/descriptor/notifications/link facts/bonds/库存/adapter）；**不拥有传输、协议分帧、客户端、UI、定时器或 canonical 状态**。`InFlightOperation` 是一个 wire `kind` 加 `Arc<dyn bleng::PendingOperation>`，不是每个操作一个枚举臂——`record(kind, handle)` 时由提交方法自己说出 kind（它是唯一知道的人），因此 `bleng` 不能让 `OperationKindDto` 下移。
+- `testkits/blehub-testkit`（`environment` 半）：**测试/样例专用**的内存 `BleBackend`（`publish = false`，非契约、非 RF 证据）。单独成 crate 的原因：任何 production 库都不该“顺手”携带假电台——`bleng-host` 只命名它能真机装配的 backend（`BackendChoice::Apple`），需要 fake 的调用方经与手机相同的注入缝（`Host::assemble_with`）把它交进来；daemon 侧对应 `serve::OwnerSource::{Production, Backend}`，样例/测试显式构造。
+- `crates/bleng-protocol`：**唯一 typed client protocol**（`publish = false`）：`ClientRequest`/`ServerFrame`、u64→十进制字符串、bytes→base64、版本号，以及**封闭集合一律是 DTO 枚举**（`From` 契约值、`Display` 与 serde 同一拼写，测试锁定；`OperationKindDto` 直接由 `bleng-host` 的 `InFlightOperation::kind()` 返回，`ConnectionEndByDto`/`NotificationEndReasonDto` 的源枚举在 `bleng-supervisor`，由 `bleng-host` 的 `connection_end_by`/`notification_end_reason` 做唯一映射——不把 host 生命周期词汇下移进 `blehub` 契约）；长度前缀分帧（`JsonCodec`/`FrameError`）在 `bleng-server::frame`，因为它属于 carrier。daemon、CLI、Tauri 插件与其测试共用同一份 wire 词汇。
+- `crates/bleng-server`：**daemon 库**（无二进制、无 UI）。拥有**四种 carrier**（UDS / stdio / loopback HTTP+WS / **进程内 pipe**）、lease/grace/reattach、每客户端有界队列与 fan-out，以及一次性客户端（`src/client.rs`，即编辑器插件路径）；进程内 carrier（`src/inproc.rs`）把 socket 换成 `tokio::io::duplex`，跑的是同一个 `Daemon::serve_stream`，不是第二套 dispatch；它属于**应用层**，Tauri 插件不用它（插件直接 typed 调用 `bleng-host`），由 daemon 自己的测试与进程内前端消费。dashboard 由前端通过 `serve_config_with_dashboard` 注入，库自身不嵌入任何 UI。平台边界：`Daemon`/`serve_stream`/`serve_stdio`/`inproc`/`protocol` 不再被 `cfg(unix)` 圈住，只有 socket carrier（listener 与 `probe_owner`）和 `client` 仍是 unix，`http` 仅因 token 文件 0600 而 unix；因此插件所用的一半在所有目标上都没有 Unix 依赖。**Windows 尚未构建**（本机未安装该 target）：这是结构性可移植，不是已验证。
+- `examples/desktop/cli`：**前端**（crate `bleng-desktop-cli`，bin `bleng-desktop`）：一次性 CLI 子命令（`scan`/`doctor` 在进程内装配后端，`status` 是纯客户端）、`serve`、launchd 声明（`agent install` 只写 plist，`launchctl` 是人工步骤），并在自己的 `build.rs` 里把 `ui/dist` 嵌成 dashboard 注入 session。跨进程集成测试在 `examples/desktop/cli/tests/`。
+- `examples/desktop/ui`：**前端源码**，React + TypeScript（Vite）。Node 仅为构建期工具：`npm run build` 产出 `ui/dist`，由 CLI 的 `build.rs` 嵌入（未构建时 daemon 服务占位页，`/ws` 仍可用），并作为 Tauri 窗口的 `frontendDist`。无 SPA 路由，bundle 无 inline script，以遵守严格 CSP。`src/transport.ts` 是唯一的传输缝：浏览器用同源 WebSocket（帧），Tauri webview 用插件 `guest-js` 的 typed API（`invoke` + `Channel`），由样例侧的一层薄适配器把 typed 结果折回帧再喂给同一套 reducer——样例有权把两种 carrier 归一，插件本身保持 typed、不提供帧隧道。
+- `tests/consumers/tauri-bleng`：**Tauri 工作台 App**（crate `bleng-tauri`，lib `bleng_tauri_lib`，桌面 bin `bleng-desktop-window`，lib `staticlib`+`cdylib`+`rlib`，独立 workspace）。一个 crate 三个目标：桌面窗口、iOS、Android，共用同一份 JS 面。桌面只做四件事：选 backend（`BLENG_DESKTOP_BACKEND=fake|apple`）、注册插件、嵌入 `frontends/dashboard/dist`、在 `RunEvent::Exit` 释放 owner；移动端由 `install_owner`/`install_apple_owner` 接收平台自建的 owner。窗口图标由 `tools/make_desktop_icon.py` 生成并有 `--check`。目录名选 `tests/consumers/tauri-bleng` 而不是 `examples/desktop/tauri`：它是消费者自己的工作台，不只服务桌面；`examples/tauri-quickstart` 是同一插件的桌面演示（crate `bleng-tauri-quickstart`，无场景装置）。
+- `crates/bleng-host/apple-launcher`：Apple 平台专用的 SwiftPM 包（`.macOS(.v13)` + `.iOS(.v16)`），导出 `@_cdecl("bleng_desktop_apple_launch_backend")`，依赖 `platforms/apple`。它**既不放 `platforms/apple`**（那个包也会编进移动 App，`@_cdecl` 入口不应进入发布物），**也不放 `examples/`**（`crates/bleng-host` 的 build script 才是运行 `swift build` 的人——库不得构建样例）；同目录名保持 `apple-launcher`，因为 SwiftPM 的 package identity 取目录名，与 `platforms/apple` 同名会循环依赖。桌面由 Rust 链接该包；iOS 由 App 的 Xcode 工程信任 SwiftPM 链接同一包，Rust 侧只留 `@cdecl` 声明。
+
+**`host` 的位置（2026-11-27 评审 → 2026-11-28 推翻）：**最初判断是保持在 `crates/bleng-host`，理由是把“仍在变动的组合根”放进 `crates/` 会带来额外冻结负担。2026-11-28 复核后改动，理由是**依赖方向**：`integrations/tauri-plugin-bleng` 当时 path-depend 到 `crates/bleng-server`，即**适配器依赖样例**——样例可被搬动/删除而适配器感知不到自己的接口变了，这比“多一个未发布 crate”更糟。现在的规则是单向的：
+
+1. `crates/bleng-{protocol,host,server}` 是可复用库（`publish = false`、无契约快照、**不属于冻结 ABI**）；
+2. `examples/desktop/cli`（daemon）、`examples/tauri-quickstart`（Tauri 桌面演示）与 `frontends/dashboard`（共享 React + Astryx 前端）是可运行/可消费的公开面，但**不发布**；`tests/consumers/tauri-bleng` 是自包含的工作台，不属于样例。
+3. `integrations/tauri-plugin-bleng` 只依赖 `crates/`，从不依赖 `examples/`。
+
+同时把 UI 嵌入从前端反向依赖中拆掉：`bleng-server` 不再 embed dashboard，由 CLI 的 `build.rs` 生成 asset table 并注入。
 - `tests/consumers/desktop/{cli,macos}`：只消费 staged 产物。
 
 **Surface 与机制：**app-facing surface 是 **BLeng（必要时 BLeng + Supervisor）**，不是低层 `BleHub`——与 RN 同一条规则（正式 UI surface 默认只暴露 BLeng，低层 BleHub 只作 expert/diagnostic/conformance 视图）。差别在机制：Tauri 插件与 daemon 是 Rust，直接依赖 `crates/bleng`（+ `crates/bleng-supervisor`）；RN 是外语言，走 `bleng-uniffi`（组合 `blehub + bleng + bleng-supervisor`）生成的 Swift/Kotlin binding。
 
-**首个落地切片（2026-11-27）：**`apps/desktop/host` 通过 `SessionSupervisor` 装配单一 `PlatformOwnerSession`（`PlatformOwnerSessionFactory::create` 一次性创建），由 supervisor 拥有 BLeng、assembly、initialize 与 resource-zero shutdown；一次 CLI（`blehub scan|doctor`）与 `serve` 共用同一 host core，不各自重建装配。首个 wired backend 是 `dev-fake-backend`（不碰 radio、非 RF 证据），`scan`/`doctor` 已跑通；macOS 真实 backend 仍是 `platforms/apple` 的 Swift `AppleBleBackend`，其 Rust 链接是下一片。`serve` 目前只装配并报告 ready，carrier（UDS/loopback HTTP）与多客户端 lease 仍按 §5.7.1 后续落地。
+**首个落地切片（2026-11-27）：**`crates/bleng-host` 通过 `SessionSupervisor` 装配单一 `PlatformOwnerSession`（`PlatformOwnerSessionFactory::create` 一次性创建），由 supervisor 拥有 BLeng、assembly、initialize 与 resource-zero shutdown；一次 CLI（`bleng-desktop scan|doctor`）与 `serve` 共用同一 host core，不各自重建装配。首个 wired backend 是内存 fake（现住 `crates/blehub-fake`，经 `assemble_with` 注入；不碰 radio、非 RF 证据），`scan`/`doctor` 已跑通；macOS 真实 backend 仍是 `platforms/apple` 的 Swift `AppleBleBackend`，其 Rust 链接是下一片。`serve` 已是多客户端 UDS 骨架：单 `Host`；scan 为 backend singleton、单 lease 拥有并可被其他 lease 观察；`HELLO <id>` + grace + reattach 保留 scan 归属/观察；owner 的 grace 到期会停 scan；每客户端有界队列，溢出即 fail-closed 关闭该 session（owner 则同时停 scan），写停滞 5s 也关闭连接。typed 帧与版本握手已落地（长度前缀 JSON + `hello`，u64 用十进制字符串、字节用 base64）；connection/GATT（含 descriptor 读写与 connected RSSI）、notifications、passive connection-end 推送与 grace/逐出时的连接/订阅清搆（best-effort）已入协议。macOS Apple backend 的 Rust 链接走 `deliver_backend`（`attach_backend` 的 backend-only 兄弟，共享同一 ticket registry/一次性取消语义）：Swift `@_cdecl` launcher 创建 `AppleBleBackend` 并回调 Rust，host 取回原始 backend 交给 `Bleng::assemble_backend`，因此 `bleng` 与 `bleng-supervisor` 原样复用。该路径由默认关闭的 `apple-backend` feature 提供，默认构建不需要 Swift 工具链；单符号所有者可用 `desktop::apple-verify` 机械核验（仍需在真实链接产物上运行），TCC 归因、签名与 RF 仍是人工/设备门（报告 `docs/testing/reports/2026-11-27-desktop-apple-backend-handoff.md`）。
 
-**目录布局：`integrations/` 放宿主框架适配器，`apps/` 放第一方可运行宿主。**
+**框架选择（2026-11-27）：**carrier 层与前端都不自搓。HTTP/WS 用 tokio 官方的 **axum**（`=0.8.9`，`default-features = false` + `http1`/`tokio`/`ws`；握手、升级、分帧、掩码、ping/pong 全由 hyper/tungstenite 负责）；UDS 的长度前缀分帧用 `tokio-util` 的 `LengthDelimitedCodec`（protocol 层只加 JSON，不自己处理缓冲/半包/上限）；字节 payload 用 `base64` crate（`STANDARD`，要求规范 padding）；CLI 参数用 **clap** derive（不再手写解析，用法错误统一 exit 2）；dashboard 用 **React + TypeScript + Vite + Astryx**（`@astryxdesign/core` 组件库 + StyleX；`astryxStylex` 源码构建把 library 规则编进 `astryx-base` 层、产品规则进 `product` 层，`runtimeInjection: false` 保证样式全部落在产出的样式表里；Node 仅构建期，包管理用 **pnpm**（版本由 `package.json#packageManager` 与 pixi 共同固定；仓库只保留 `pnpm-lock.yaml`，`pnpm-workspace.yaml` 以 `allowBuilds` 显式列出**仅有的三个**允许安装脚本的依赖，并为 `vite@8.4.0` 记一条 `minimumReleaseAgeExclude`，不把镜像源写进仓库）；产物 `ui/dist` 被嵌入二进制；严格 CSP 下无 inline script、无 inline style、无运行时 CSS-in-JS —— Astryx 会向 `index.html` 前置一条 `@layer` 顺序声明，构建期把它移进已链接的样式表，因此 `style-src 'self'` 不需要 hash 或 `unsafe-inline`）。2026-11-27 已从 Tailwind + shadcn/ui 迁移到 Astryx（控件不再自搓/自带，见 `docs/testing/reports/2026-11-27-desktop-astryx-migration.md`）。tokio 的 **Topcoat**（`tokio-rs/topcoat`，0.12.1，`view!`/SSR/组件/Tailwind/asset pipeline/客户端运行时）已评估并**不采用**：它是 server-rendered 全栈框架，官方自述 "Early-stage and experimental. Expect breaking changes."（7 个月 25 个版本），而本 daemon 只需要一个 WS JSON 端点 + 静态前端 + token/Origin 校验；SSR、组件、资源管线、l10n、session 全部用不上。若将来要做服务端渲染的本地页面，那是独立 App 的选型，不进入 daemon 的 carrier 层。
+
+**CLI 作为完整 daemon 客户端（2026-11-27）：**`crates/bleng-server/src/client.rs` 从单一 `status` 交易扩成真正的 session（`open/send/next/expect/close`，新增 `Timeout` 以区分“安静的订阅”与失败；`expect` 跳过 adapter 快照/notification/subscription 结束这些非应答帧）。流程全部在同一处：`resolve_peer`（id 或按名字扫描并 drain 扫描终态）、`connect_peer`、`discover_gatt`、`find_characteristic`、读写、订阅、库存、adapter。CLI 暴露 `gatt`/`read`/`write`/`subscribe`/`devices --service`/`adapter on|off`，每条都 `--socket`/`--json`，并可用 `--peripheral` 或 `--name`（扫描→解析→连接在同一 lease 内）。**这是前端切片**：不动协议、不动 host、不新增 ABI。真机验证（DK-A）：`gatt --name BleHubMultiRfV2DKA` 打出完整拓扑（含 5 个 fixture characteristic），`read fff30000` → `"BleHub" (42 6c 65 48 75 62)`，`devices connected --service fd600000…` 与 `adapter` 正常。**发现并修复**：短 UUID 只按 Bluetooth base 展开，导致 `read fff30000`（自定义 128-bit）失败，现同时接受 base 别名与自定义前缀，歧义仍报错并提示 `--service`。**当时记录为 open 的写失败已定位并修复（见下）：**Apple 路径的特征写失败（CLI：`CoreBluetooth characteristic write with response failed`；`radio-io` 在 App 路径复现，写 `fff10000` 后读回仍为 `00`）根因**不在** desktop host 或 Swift backend，而在测试固件：tester 的 `gatt_value` 把“当前长度”与“存储容量”合为一个字段，长度超过建属性时的初值即由对端 ATT server 返回 **0x0D**。修复后 `radio-io` 通过。报告 `docs/testing/reports/2026-11-27-desktop-cli-client.md` 与 `docs/testing/reports/2026-11-27-fixture-gatt-write-capacity.md`。
+
+**Browser carrier 落地（2026-11-27）：**`serve` 现可同时暴露 UDS 与 loopback HTTP/WS，两者**共享同一 `bleng-protocol` 词汇与同一 lease/grace/reattach 状态**，因此客户端可在 carrier 之间切换并 reattach。daemon 自托管同源 dashboard（`ui/dist` 由 `examples/desktop/cli/build.rs` 以 asset table 嵌入二进制，无 Node 运行时）与 `/ws`（一条消息一个 JSON 对象；UDS 继续用长度前缀 JSON）。安全边界全部 fail-closed：拒绝绑定非 loopback；所有路由校验 `Host` 必须为 loopback authority（防 DNS rebinding）；WS 校验 `Origin` 必须是 daemon 自身页面（其它网页无法驱动 radio）；per-install token 经 `Sec-WebSocket-Protocol: blehub-token.<t>` 传输而**不进入 URL**，页面从 URL fragment（浏览器不会发给服务器）取得 token 再回填，token 文件 `0600` 供 CLI/编辑器插件读取；不发 CORS 头，同源限定。页面 CSP 为 `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'`（`font-src` 是 Astryx 主题自带字体所需，仍是同源 hashed 资源）；`http_tests` 在嵌入的 `dist` 上同时断言没有 inline `<style>`、`font-src` 在场。协议版本升至 **2**：`event` 帧增补 `peripheral` 与 `services`，使浏览器能对发现的设备发起 connect（此前只有 `rssi`/`name`，不足以寻址）。HTTP 状态只表示 carrier 层结果，BLE 结果一律走帧（两阶段语义不变）。报告 `docs/testing/reports/2026-11-27-desktop-http-websocket-carrier.md`。
+
+**daemon surface 第二批（2026-11-27）：**在已有 scan/connect/GATT 读写/notification 之上，daemon 现还承载 **link facts**（`query_mtu`/`request_mtu`、`set_connection_priority`、`refresh_gatt_cache`）、**descriptor 读写**（对端自己的 CCCD；enable 后的 CCCD 变化可见）、**connected RSSI**、**bond/unbond**（终端是平台报告的 `BondState`，不是加密承诺）、**设备库存**（`query_devices{connected|bonded|companion}`，`companion` 在不支持的平台上是 typed refusal 而非空列表）、**adapter 实时状态**（`observe_adapter` lane 一个 pump 广播给所有已连接 lease；`hello` 带当前快照，`adapter` 帧只在变化时推送；`set_adapter_enabled` 的 `adapter_set` 只表示接受，实际状态看 `adapter` 帧）与 **stdio carrier**。fake backend 同步具备这些能力（含可开关的 radio、CCCD 随订阅翻转、可 bond/unbond、connected/bonded 库存），因此整条链路可在无射频环境下回归。注意：`MtuInfo` 的缺字段在协议里保留为 `null`（= 平台未报告，不是 0）；`adapter` 帧是 unsolicited，客户端不得拿它当任何请求的应答。报告 `docs/testing/reports/2026-11-27-desktop-daemon-surface.md`。
+
+**Tauri 插件与窗口落地（2026-11-27）：**wire 词汇已独立为 `crates/bleng-protocol`，daemon 与插件共用，不再由插件依赖 daemon 的模块布局。`crates/bleng-server/src/inproc.rs` 提供**进程内 carrier**：`InProcessSession::start` 用 `Daemon::new` 装配同一个 host 并在 `tokio::io::duplex` 上跑同一个 `serve_stream`；`split()` 给出请求发送端、帧接收端与 `InProcessGuard`（`shutdown()` 发 `Quit`、停 pump、返回 supervisor 的 `ResourceSnapshot`）。`integrations/tauri-plugin-bleng` 只暴露一个命令（`plugin:bleng|bleng_send`，参数 `{ request }`）与一个事件（`bleng://frame`），ACL key 为 `bleng`（crate 名去掉 `tauri-plugin-`），权限集 `bleng:default → allow-bleng-send`；`init(BackendChoice)` 在 Tauri `setup` 里启会话，`shutdown(&AppHandle)` 显式释放并报告 resource-zero（重复调用是 no-op）。`examples/tauri-quickstart` 是第一个消费它的宿主 App：`frontendDist = ../ui/dist`（相对配置文件目录）、capability 授 `bleng:default`、`BLENG_DESKTOP_BACKEND=fake|apple`、未知值 exit 2；`custom-protocol` 设为默认 feature（没有它 Tauri 进入 dev 模式、不嵌入资源、窗口空白，`build.rs` 直接拒绝）。两者都是**独立 workspace**，Tauri 依赖图不进根 `Cargo.lock`。该切片抓到一个真实缺陷：`transport.ts` 原本 `invoke("bleng_send")`，而 Tauri 只路由 `plugin:<name>|` 前缀，请求会在真实窗口里被 `Command not found` 拒绝；现由 Rust 侧 `PLUGIN_NAME + SEND_COMMAND` 组合、JS 侧字面量双向锁定。证据（`tauri::test::MockRuntime` 下的 setup/命令/emit 路径、真实 `@tauri-apps/api` 的 JS 传输、构建期 ACL manifest、二进制链接）见 `docs/testing/reports/2026-11-27-desktop-tauri-plugin.md`；**未证明**：窗口创建、webview 资源加载、真实 IPC 穿越与任何射频行为（人工/设备门）。
+
+**插件表面修订（2026-11-28，用户批准）：**帧隧道（`plugin:bleng|bleng_send` + `bleng://frame`）被**删除**，理由与 RN/Nitro 同理——把 daemon 的协议塞进插件等于让适配器依赖应用层，JS 侧还要自己拆帧、再实现一遍“begin/wait/cancel”语义。现在插件直接 typed 调用 `crates/bleng-host`：命令名与 RN 词汇对齐（`initialize`/`status`/`scanBegin`+`scanStop`/`connect`+`connectWait`+`cancel`/`discoverGatt`/`subscribe`…），promise 解析即 BLE terminal，会持续产出的 lane（scan 广告、notification value）走该次 invoke 自建 `tauri::ipc::Channel`，只有两条真正全局的事实是窗口事件（`bleng://adapter`、`bleng://connection-ended`）。因此插件**不再依赖 `bleng-server`**（lease/carrier/多客户端是应用层），`bleng-protocol` 只提供 schema 投影与 label；`guest-js` 是插件的 TS 面（复用 `crates/bleng-protocol/ts/` 生成的 DTO 类型，不手抄第二份）。`examples/desktop/ui` 的 Tauri 分支经样例侧薄适配器把 typed 结果折回帧，浏览器/daemon 分支（帧）保持不变；RN 侧不动（共享的是约定，不是类型包）。
+
+**Apple 真实链接与单符号所有者（2026-11-27）：**`crates/bleng-host` 的 `apple-backend` 已在当前 worktree 的 Apple staging 上真实构建并链接（`python -m tools.apple.package_uniffi`，5 个 Rust target，component symbols 与 xcframework slices 校验通过）。首次链接暴露一个结构性问题：静态 staging 包内含 `libblehub_uniffi.a`（`blehub` + uniffi scaffolding 的完整副本），而 Rust 二进制本身就链接 `blehub`，于是最终链接出现重复的 `uniffi_blehub_*` 与 `_rust_eh_personality` 符号——`ld` 各留一份，但两份 ticket registry 并不相同，“handoff 是否可用”变成链接顺序的偶然（并且当时的 `desktop_apple_link` 门只查符号存在与 dylib，查不到静态重复）。修复：staging 同时产出 **bindings-only** 包（`apple-production-bindings`：Swift bindings + C header，无 archive；SwiftPM 需要 `empty.c` 才有编译单元），desktop 只链接该包；`host/build.rs` 遇到静态包直接 panic 并说明原因（fail closed）；`platforms/apple/Package.swift` 无需改动（同名 product/target）。结果：`blehub` 与 `blehub-desktop` 两个二进制都在无 duplicate symbol 的情况下链接，`tools.desktop_apple_link verify` 均通过（117 个相关导出，无 uniffi dylib）；iOS/RN 方向仍用静态包。随后又发现静态链接**不会**自动加 `LC_RPATH`，而 `libswift_Concurrency` 是唯一使用 `@rpath/` 安装名的 Swift 运行时 dylib（其余是 `/usr/lib/swift/…` 绝对路径，由 dyld shared cache 解析），于是链接成功的二进制启动即 `Library not loaded: @rpath/libswift_Concurrency.dylib`；现在每个最终链接的 crate（`examples/tauri-quickstart`、`crates/bleng-server`，以及 host 自身测试）都加 `-Wl,-rpath,/usr/lib/swift`，并且 `desktop_apple_link` 新增 `@rpath` 覆盖检查（对修复前二进制返回 exit 1）——链接成功不等于能加载。仍未证明：运行时 handoff、TCC 归因、签名与任何 RF（人工/设备门）。报告 `docs/testing/reports/2026-11-27-desktop-apple-window-link.md`。
+
+**浏览器前端自动化（2026-11-27）：**用户批准 Playwright/WDA 后评估结论：Playwright **不能**驱动 Tauri 窗口（`WKWebView` 既无 CDP 也无 WebDriver 端点，`tauri-driver` 仅 Linux/Windows），WDA 只适用于 iOS（macOS 对应 Appium `mac2` 已随 Appium 删除），因此窗口只能走进程内 `webview.eval` scene 路线（后续），而 **daemon 的 browser carrier** 可以真自动化：`examples/desktop/ui/e2e/` 用 Playwright + 系统 Chrome，起一个真的 `bleng-desktop serve`（`--no-socket --http 127.0.0.1:0`，端口 0 → 临时端口，token 从 daemon 自己打印的 `#token=` 行取），断言 hello→host/adapter、点击 Scan→广告行、Connect→GATT、无 token 时拒绝；`just desktop::web-e2e`。为此加了 pinned `data-testid` 表面（`phase`/`host-platform`/`adapter-name`/`advertisement`/`connection`），与将来的进程内 scene driver 共用同一词汇；命名上 `*.test.ts` 归 Vitest、`e2e/*.e2e.ts` 归 Playwright（否则 Vitest 默认 include 会抢）。报告 `docs/testing/reports/2026-11-27-desktop-browser-e2e.md`。
+
+**窗口进程内 scene driver（2026-11-27）：**`blehub-desktop --scene <plan.json> --scene-out <receipt.json>`（或 `just tauri::scenes`）在**真实 Wry/WKWebView 窗口**里执行宿主持有的计划：步题词与移动端一致（`wait`/`tap`/`read`/`type`/`sleep`），执行器换成 webview —— 每步用一条固定的小 DOM 查询 + `eval_with_callback` 回读，计划数据**不会变成脚本**（只有 `data-testid`、按钮文案和期望文本进入查询，且已 JSON 转义）；`tap` 可用 `within` + `within_text` 限定到“某个 testid 中文本包含标记的第一个节点”（多个 characteristic 共用同一 testid 时需要），`type` 用原生 value setter + `input` 事件让 React 的 `onChange` 触发，`read.contains` 记录第一个命中节点的文本。八份计划覆盖全部功能面且**全部通过**：`scan`(8 步 236 ms)、`gatt`(9/365)、`io`(16/524，`"hello"`→ write `world` → read-back `"world" (77 6f 72 6c 64)`)、`notify`(13/470，收到 `"notify"` 且按钮翻为 Unsubscribe)、`descriptor`(21/616，CCCD `00 00`→订阅后 `01 00`→写入后 `"x" (78)`)、`link-facts`(16/584，`rssi -50 dBm mtu 185 (write 182/182)`)、`bonds`(14/473，`bond bonded` 且库存 `connected bonded`)、`adapter`(7/307，`powered_off`→`powered_on`)；每份 receipt 都带 `verdict=passed` 与 `resources.callbacks=0`，总 3.6 s。单测 13 条。首次实跑抓到真问题：scene 从 `setup` 启动可能早于页面加载，`wry` 会丢弃回调 —— 现在把“无应答”当作“尚未就绪”在步预算内重试。仍需 GUI 会话；默认 `BLENG_DESKTOP_BACKEND=fake`（无射频、无 TCC，全自动）；真实射频仍只差那一次人工授权。报告 `docs/testing/reports/2026-11-27-desktop-scene-driver.md`。
+
+**桌面真机射频 scene（2026-11-27）：**同一驱动跑在 **production Swift `AppleBleBackend` + Mac 自带 controller** 上（`just tauri::scenes-radio`，`--features apple-backend` + bindings-only staging）。`radio-ready`（7 步 183 ms）记录 `adapter_state=powered_on`、`scan_authorization=authorized`、`connection_authorization=authorized`、`adapter_name=null`（CoreBluetooth 不提供 controller 名，计划用 `read … optional` 记 `null` 而不是编造）；`radio-scan`（8 步 5.2 s）真实扫到 2 个未命名广播并等到 `scan finished`；两份 receipt 均 `verdict=passed` / `callbacks=0`。**未连接任何外设**：本轮证明的是“窗口→插件→Swift backend→CoreBluetooth→帧→DOM→receipt”这条真射频路径。**同日后续（对端已接）**：把 DK-A 经 canonical fixture 拉起（`prepare_session` 冻结 v2-a contract/profile，`peripheral::nrf52840-direct-start` 做 BTP 实机 attestation 后广播 `BleHubMultiRfV2DKA` / `fd600000…`），`radio-connect`（12 步 1.96 s）与 `radio-gatt`（15 步 2.80 s）在真机通过：后者 `gatt: 2 service(s)`、发现 5 个本 fixture characteristic，读 `fff30000` 得 `BleHub`（`42 6c 65 48 75 62`），两份 receipt 均 `verdict=passed` / `resources.callbacks=0`。**实测事实**：该 image 原本每个 fixture 进程只广播一次，Central 断开后不自动续播（断开后 25 s 扫描无重播）——这是 BTP 的一次性语义，不是 bug。**同日根因修复（固件，仍是同一张多功能镜像）**：广播改成**按 session 声明的策略**（vendor opcode `0x20`：`one-shot` 默认，保持 conformance 语义；`persistent` 供 Central 侧重连场景）。`start advertising` 变为幂等重声明（不再 `-EALREADY`），`stop advertising` 撤回声明；`persistent` 在断链时**从 system workqueue 延后 10 ms 重播同一份广告数据**（不能在断链回调里直接开可连接广播：唯一连接对象尚未释放，实测 `-ENOMEM` = `-12`），并把 `restarts`/`restart_failures`/`last_resume_error` 与原样 state 一起回读。会话层在 `fixture_session.advertising_policy` 冻结该声明，契约无 `advertising-persistent-v1` 时在**建会话**就 fail-closed。固件基线提到 `VIDLG/zephyr` `cc7f86a9`（nrftest pin 同步），A/B 重新构建→export contract→显式 provisioning→安装镜像 attestation 均通过。真机证据（Mac controller + Swift backend）：**同一个 fixture 进程**依次通过 `radio-connect`(12 步 1.23 s)、`radio-reconnect`(14 步 1.75 s)、`radio-gatt`(15 步 1.75 s)，fixture 退出时 `restarts=6 failures=0 last_error=0`。流程固化为 `tauri::radio-fixture <a|b>`（冻结 persistent session + 启 fixture）与 `tauri::scenes-radio-peer`；**双 fixture 也已接线**：`multi_fixture` 新增 detached 双启动（每个 DK 一个冻结 session，状态文件记录 pid/pgid，`stop` 只信号自己启动且 pgid 未变的进程），`tauri::radio-fixtures` / `-status` / `-stop` 对应之。`radio-two-peers` 真机通过（16 步 1.62 s：连接 A → 断开 → 连接 B；A `restarts=7`、B `restarts=1`、两边 `failures=0`）。报告 `docs/testing/reports/2026-11-27-nrf-advertising-persistent.md`（前一日的 `2026-11-27-desktop-radio-peer.md` 记录的是修复前的 one-shot 实测）。
+
+**蓝牙授权（TCC）与“永久”：实测无弹窗，且跨多次重编译仍为 authorized。**因为现在不打包（`bundle.active=false`）并从终端启动，macOS 把**终端**当责任进程，授权记在终端上 → 对每次重编的二进制都永久有效；发布形态需要授权记在 App 上，因此仓库现在带 `examples/tauri-quickstart/Info.plist`（`NSBluetoothAlwaysUsageDescription` + 旧键），Tauri 会合并进 bundle 的 Info.plist（缺它时系统会直接终止而非询问）。打包后的 TCC 键是 bundle id + 代码签名：ad-hoc/未签名重编会重新询问，**稳定签名身份**才能跨重编保留——这半属于人工签名步骤；`tccutil reset Bluetooth <id>` 同样是人工动作，任何 recipe 都不执行。报告 `docs/testing/reports/2026-11-27-desktop-radio-scenes.md`。
+
+**对端 lane（connect/GATT）已写好，但实测对端当前不在广播：**`radio-connect`/`radio-gatt` 按声明身份找广播（A：`BleHubMultiRfV2DKA`/`fd600000-…`；B：`BleHubMultiRfV2DKB`/`fd700000-…`），然后 Connect → Discover GATT → 读只读特征 `fff30000-…`（初值 `BleHub` = `42 6c 65 48 75 62`）。实测 fail closed：daemon 扫描 31/28/38 个广播，`tools.scan_ble`（独立 CoreBluetooth 扫描）45 个设备/16 个具名，均无 `BleHubMultiRfV2DK*`，也无 `fd600000`/`fd700000` 被广播 —— 两个独立扫描器一致，排除“我们过滤掉了”，结论是 **DK 没在广播**（可能正被其他 central 连接，或固件未启动/被 BTP 控制住）。仓库不刷写/不重置固件、不接管未持有 lease 的 BTP 会话去查，因此这需要物理侧确认（上电且广播、哪块板 A/B）。同时修了驱动的一个真实缺口：失败的 `wait` 以前把整个观测塞进消息、receipt 里 `observed=null`；现在 receipt 带 `observed`（如 `count: 38` 加节点文本），消息截断。报告 `docs/testing/reports/2026-11-27-desktop-radio-scenes.md`。
+
+**Tester 属性值按容量增长（2026-11-27，固件；同一张多功能镜像）：**独立 Central（bleak，真实 CoreBluetooth，单一连接）矩阵把上一节记录为 open 的写失败定到对端：1 字节写成功、2/3/8 字节写**带响应**一律 `CBATTErrorDomain Code=13`（ATT 0x0D），而同一长度不带响应可写——错误由 tester 的 ATT server 产生。`btp_gatt.c` 原先用 `struct gatt_value.len` 同时表示“当前长度”和“建属性时分配的存储大小”，`write_value` 以 `offset + len > value->len` 拒绝，因此从 1 字节初值起步的 characteristic 永远写不长；RTT/AutoPTS 从未触发，因为 conformance 写入的长度与已 provision 的初值一致。修复（`VIDLG/zephyr` `main` `cd51f1f728cdb689f71c24924fcf073c9e9c0ff6`）：`gatt_value` 增加独立的 `capacity`，`value_ensure_capacity()` 从同一 `server_buf` 按几何增长到 `BT_ATT_MAX_ATTRIBUTE_LEN`（512）且从不收缩；写回调接受任意 `offset + len <= 512` 并置 `len = offset + len`；`alloc_value`（`BTP_GATT_SET_VALUE` 与 fixture 自身的 provision）接受长度变化；错误语义保留（`offset > len` → 0x07，超 512 → 0x0D，tester 存储耗尽 → **0x11**）；增长用互斥量串行化，因为 BTP 命令线程与 ATT 回调线程都从同一个 `net_buf` 分配。镜像家族、声明 capability、`one-shot` 会话与广播策略均不变。nrftest pin 同步到该 commit；`blehub` 的两个 tracked contract 只改 `image_sha256`。A/B 均重新构建 → export contract → 显式 provisioning（A `1050252028` HEX `d63b9598…` 归一化 `7eec5c77…`；B `1050251479` HEX `a18f5841…` 归一化 `f3a3ea4c…`）→ 安装镜像 attestation 通过；B 的第一次尝试误用 A 的 HEX 摘要，在**刷写前**被确认门拒绝。真机证据：同一 fixture 进程下 `radio-io`（16 步 2 223 ms）写 `cli`（3 字节带响应）并读回 `63 6c 69`，`radio-connect`/`radio-reconnect`/`radio-gatt` 仍全部通过（1 433/2 881/1 929 ms），fixture 退出 `restarts=12 failures=0`；CLI（daemon over UDS）写 9 字节与 20 字节带响应均读回一致；独立 bleak 矩阵 1/2/3/8/20/64 字节带响应全部 commit。**未跑**：该镜像版本上的 RN lane（其会话是 `one-shot`，BTP 对话未变但未逐字节复核）、`radio-two-peers`、AutoPTS conformance（PTS 仅 Windows）。报告 `docs/testing/reports/2026-11-27-fixture-gatt-write-capacity.md`。
+
+**错误文本与场景定位（2026-11-27，两个小遗留关闭）：**`BleEventError` 的 `Display` 在 backend 报过 `platform_details` 时追加稳定身份 `[{Platform} {domain}/{code}, att N]`（无字符串 code 时退回 `status N`；三者都缺则不追加，避免空标记顶掉消息），因此 CLI 的 `BLeng operation failed: …` 不再丢掉唯一可断言的 ATT 码；`PlatformErrorDetails` 本就被 Apple mapper 填充，记录形状与快照都不变（`Display` 不进快照）。场景驱动的 `type` 步获得与 `tap` 相同的 `within`/`within_text` 定位：`radio-io`/`io` 现在显式声明“写哪一行”（`within=characteristic`、`within_text=fff10000`），共享的 `data-testid` 保持角色名，不再需要把 UUID 塞进 testid。实跑同时确认一个 host 行为：写前会按已发现属性预检，向只读特征 `fff30000` 写在本机以 `characteristic does not advertise the Write property` 在 dispatch 就拒绝、根本不到对端，因此真 ATT 错误只能经 fixture 的 fault injection 触发（desktop lane 尚未驱动 `att-write-fault-v2`）。验证：tauri workspace 14 个单测、8 个 fake scene 全过（`io` 530 ms）、真机 `radio-io` 2 203 ms 通过、`tauri::gate` 通过。报告 `docs/testing/reports/2026-11-27-desktop-scene-driver.md` 与 `docs/testing/reports/2026-11-27-desktop-cli-client.md`。
+
+**对端拒绝场景（2026-11-27，真机）：**desktop 的 Central 是 daemon、BTP owner 是 fixture 进程，所以“拒绝”必须由 fixture 自己执行：场景先声明它将发送的精确请求（control 文档），fixture 在链路建立后绑定该请求 → 等固件 `HELD` → `REJECT`，并发布对端自己的回执（before/after、winner、outcome）。新增 `tests/peripherals/nrf52840/desktop_fault.py`（control 校验、执行器、receipt 校验、`python -m ...desktop_fault {control,verify}`）、coordination mode `desktop-write-reject`、场景 `radio-write-reject` 与配方 `tauri::radio-write-reject <a|b>`（自起自停 fixture）。真机（DK-A，write-capacity 镜像）：场景 18 步 2 907 ms 通过，App 侧错误为 `… CoreBluetooth characteristic write with response failed [Apple CBATTErrorDomain/14, att 14]`，fixture 回执 `winner=REJECT outcome=INJECTED_REJECT before=00 after=00 observed=78 committed=false`——两条证据分别属于对端与 App，互不冒充。**实测到的引擎契约**：ARM 要求被捕获写的长度 ≤ 当前值长度（`fault_control.ArmRequest.encode` 与固件 `subsys/bluetooth/host/att_fault.inc` 同规则，`after_len = before_len`），所以拒绝场景写 1 字节；更长的写已由 `radio-io`（3 字节）、CLI（9/20 字节）与 bleak（≤64 字节）覆盖，拒绝更长写需要单独改固件。离线：nRF52840 套件 378 项（新增 7 项），`ruff` 与 `just --fmt --check` 干净。**未跑**：`commit` 决策的真机路径、desktop 的 read/CCC hold。报告 `docs/testing/reports/2026-11-27-desktop-write-reject.md`。
+
+**CLI 完整面、hex 写入与打包链路（2026-11-27）：**daemon 早已支持的操作现在都有 CLI 前端：`descriptor read|write`、`rssi`、`mtu [--request]`、`priority`、`refresh-cache`、`bond|unbond`（均支持 `--json`）。真机（DK-A）：descriptor 读出对端 CCCD `00 00`、`rssi` -38 dBm、`mtu: unknown (write 512/20)`，`priority`/`bond`/`unbond`/`refresh-cache` 均为平台 typed refusal。过程中修掉三个真实缺陷：① client 的等待预算与 daemon 操作超时相等，会把 daemon 的真实答复伪装成 client 超时（`priority` 实际是 1.5 s 的类型拒绝）；现在 client 预算 = daemon 超时 + 5 s。② 失败路径不 `release()`，链路被留到 daemon grace 到期（默认 15 s），下一条扫描因此会漏掉已重播的广播；现在所有 peer 命令经 `with_peer!`，无论成败都断开并释放。③ 静默扫描窗口被报成 `timed out waiting for the daemon`，现在诚实报 `no advertisement matched … within Ns`。同一轮还发现共享判定 `mutation_committed` 要求 `callback_result == 0`，而固件记录的是写回调的返回值（=实际长度，`callback_result == observed_len` 才置 COMMIT），离线仿真器也照拄了错误模型——已按固件规则修正，commit/reject 两种决策均在真机通过（`winner=COMMIT outcome=COMMITTED before=00 after=78` 与 `winner=REJECT outcome=INJECTED_REJECT after=00`）。UI 写入新增 Hex 模式（`parseHexBytes` 拒绝空/奇数位/非 hex，非法时禁用 Write），`io-hex` 场景在 fake 上写 `68 65 6c 6c 6f` 并读回 `"hello"`；`tauri::scenes` 现为 9 个场景。打包链路：`bundle.active=true`、`targets=["app"]`、`identifier=dev.blehub.desktop`、`minimumSystemVersion 13.0`、`Entitlements.plist`（蓝牙 entitlement）、`icons/icon.icns`（带 PNG 摘要标记，陈旧转换会让 `icon-check` 失败）、`Info.plist` 蓝牙用途说明；`tools/desktop_bundle.py` 提供 13 项离线不变量与 7 个单测，`tauri::quickstart-bundle` 在缺少人工安装的 Tauri CLI 时 fail-closed 并给出安装命令（当前 Mac 即此状态）；签名、公证与 TCC 重置仍为人工步骤。报告 `docs/testing/reports/2026-11-27-desktop-cli-surface-and-bundle.md`。
+
+**daemon 诊断（`bleng-desktop serve --verbose`，2026-11-27）：**“CLI 执行了但没反应”这类问题需要 daemon 自己的会话视图，不是抓包。`--verbose` 现在每次生命周期事实向 **stderr** 写一行紧凑记录（`daemon.start`、`client.hello|grace|expired|release`、`scan.start|stop|busy|stop.rejected`、`connect[.failed]`、`disconnect[.failed]`），字段只有 id、session 号、计数与调用方已经收到的 typed 错误——**绝不含** characteristic/descriptor 值、对端地址或广播字节，因此答的是“daemon 看到了什么”，不是“线上跑过什么”。写到 stderr 是为了让 `--stdio` carrier 继续独占 stdout 的定长帧，不污染编辑器插件通道；默认关闭。进程边界测试 `verbose_serve_logs_lifecycle_facts_on_stderr` 跑真实二进制并断言生命周期行出现且 stdout 为空；真机一轮 8 次调用（每次 1-2 s）`client.hello`/`connect`/`client.release` 全部成对，说明之前“被拒命令后 ~10 s 才扫到对端”在 release 修复后不再复现（fixture `restarts` 存在、`failures=0`，真实漏扫时诚实消息会点名）。不改协议、host 或 BLE 行为。
+
+**`auto_connect` 贯通（2026-11-27）：**桌面 lane 此前把契约里的 `ConnectCommand.auto_connect` 直接丢掉（host 固定一次性），调用方无法请求“standing link”。现在协议为 `connect{peripheral, auto_connect?}`（`#[serde(default)]`，默认 `false`，向后兼容，`PROTOCOL_VERSION` 仍为 2）→ `Host::begin_connect(peripheral, auto_connect)` → `begin_connect_view_with_options` → BLeng → backend；CLI 每个 peer 命令获得 `--auto-connect`，UI 的 Scan 区获得 Auto-connect 复选框。语义诚实：macOS CoreBluetooth 与 dev fake 都无法表达 standing link，二者都在 backend dispatch 返回 typed `NotSupported`（`backend does not support this operation: …`），因此答案是拒绝而不是静默 one-shot——平台不能表达就不冒充成功（与 adapter-control 同一规则：Apple 在 dispatch、Android 在 operation terminal 拒绝）。证据（离线）：protocol round-trip 单测（省略字段解为 `false`、`true` 能回环），serve 单测（`auto_connect=true` 得到 typed 拒绝，同一 session 下 `auto_connect=false` 仍 `Connected`，证明 flag 被转发而非丢弃）。**未做真机**：该能力在 macOS 恒拒绝，成功路径需要支持 auto-connect 的平台（未来的 Windows/BlueZ backend）。报告 `docs/testing/reports/2026-11-27-desktop-auto-connect.md`。真实 GUI 路径在同一天重跑：`tauri::scenes`（真实 Tauri 窗口，9 个 fake 场景全部 `passed`、`resources at exit: {}`）与 `desktop::web-e2e`（4 条 Playwright，对真实 `bleng-desktop serve`）均通过，Auto-connect 复选框正常渲染、Connect 仍走默认一次性路径，无场景回归。（**2026-11-29 修正**：Apple backend 已改为**接受** `auto_connect`——CoreBluetooth `connect` 本身就是“peer 可连时才完成”的挂起请求，拒绝是错的；只有 dev fake 仍以自己的理由拒绝。macOS RF 证据见 `docs/testing/reports/2026-11-29-apple-auto-connect.md`。本文“macOS 恒拒绝”的描述仅描述 2026-11-27 当时的实现。）
+
+**扫描过滤器贯通（2026-11-27）：**此前 daemon 的 `scan_start` 只有 `millis`，浏览器/编辑器插件/CLI 客户端都无法表达过滤条件——CLI 只能在扫描全部广播后按名字子串自己挑（`resolve_peer`），dashboard 更是只能全量接收。现在 `scan_start{millis?, filters?}` 携带 **`ScanFilters`**（`service_uuids`、`name_prefix`、`exact_name`、`min_rssi`、`company_id`、`manufacturer_data{company_id, data, mask}`、`allow_duplicates`），在 daemon 内映射成 `blehub::ScanOptions` 交给 **backend 的扫描谓词**，不是投递后再筛：被电台排除的对端根本不会变成 `event` 帧，因此客户端不会把“过滤”误解成“流被截断”。语义边界三条：① 省略 `filters`（或 `{}`）就是旧客户端已经发送的无过滤扫描，`PROTOCOL_VERSION` 仍为 **2**；② 不可用的过滤器（非法 UUID、非规范 base64）是 **`request` 错误帧**，绝不降级成静默全扫；mask 与 data 长度不一致由 scan 契约在 dispatch 拒绝（映射层不复制这条规则）；③ `serve --verbose` 只记谓词**数量**（`filters=<n>`），不回显调用方给的服务 UUID/名字/厂商数据。dev-fake backend 现在也真的执行 `ScanOptions::matches`，所以过滤链路可在无射频下回归（此前它会接受过滤器然后无视）。前端：`bleng-desktop discover` 是**纯 daemon 客户端**（不装配第二个 host），带 `--service/--name-prefix/--exact-name/--min-rssi/--duplicates/--timeout/--json`，本地先校验过滤器（不可用即 exit 2）；dashboard 的 Scan 区获得 service / name prefix / min RSSI / duplicates 四个控件，`buildScanFilters` 把“字段为空 = 无谓词、字段填了但不可用 = 错误并禁用 Scan”写成一条规则（不再静默丢弃）。证据（全离线）：protocol 8 项单测（旧客户端解码、`{}` 等价、完整回环、映射成规范 UUID/base64、不可用即 Err）；daemon 单测 `scan_filters_reach_the_platform_predicate`（被排除的服务跑完无任何 `event`、同一对端在匹配过滤下仍上报、非法 UUID 得到 `request` 错误）；2 项进程边界 CLI 测试（`discover --service fff0` → 1 条、`1815` → `0 advertisement(s)`、`--json` 形状、非法值 exit 2 且不扫描）；Playwright 5 项（含过滤器排除后同一表单再匹配）；真实窗口 10 个 scene 全过（新增 `scan-filter` 12 步 5.3 s，`resources at exit: {}`）。报告 `docs/testing/reports/2026-11-27-desktop-scan-filters.md`。
+
+**wire v4 → v5 与“生产库不携带假后端”（2026-11-28）：**两处形状性收口。① `ServerFrame::Hello` 的四个散字段（`scan_authorization`、`connection_authorization`、`adapter_name`、`platform` 旁的适配器事实）收成**一个嵌套 `adapter: AdapterDto`**，`ServerFrame::Adapter` 也从 `#[serde(flatten)]` 改为嵌套 `adapter` —— “一个事实一个形状”，`hello`、`adapter` 帧与宿主 `initialize` 的结果是同一个 struct；`cancel`/`cancel_result` 的 `operation` 从 `Option<String>` 升为 `Option<OperationKindDto>`（`InFlightOperation::kind()` 直接返回该 DTO 枚举，不再经映射函数）。② `ServerFrame::Error` 从 `{category: String, message}` 升为 `{category: ErrorCategoryDto, code: Option<String>, message}`：**`category` 封闭**（谁回答的：`protocol`/`identity`/`request`/`connect`/`notify`/`scan`/`host`/`adapter`，前端可 switch，dashboard 视 `protocol`/`identity` 为 fatal），**`code` 开放**（该边界自己的细分码，daemon 从不填写，只有适配器投影 typed 命令失败时才填，如 `scan_active`）。HTTP carrier 的准入拒绝字段改名为 `reason`，因为它不是帧词汇。两处都是 `PROTOCOL_VERSION` 升级（4→5），`hello` 仍精确匹配版本。同时修掉一个真实 bug：owner 探针曾把契约版本印在 `protocol v` 后面（`protocol v1`），现在是 `protocol v5, contract v1`。② 的附带决定是**把 fake 踢出所有生产库**：新增 `crates/blehub-fake`（只依赖 `blehub`），`bleng-host` 删除 `dev_fake` 模块、`dev-fake-backend` feature 与 `BackendChoice::Fake`（只剩 `Apple`），`bleng-server` 以 `serve::OwnerSource::{Production(BackendChoice), Backend(Arc<dyn BleBackend>, label)}` 接收调用方自建 backend（库自身不再携带测试替身，fake 只作样例/测试的 dev-dependency）；`tauri-plugin-bleng` 与样例 CLI 各自保留自己的 `Backend` 枚举与 feature，默认后端为 **apple**。证据：`desktop::check`/`test`（82 passed, 1 ignored）/`lint`、`plugin-check`/`plugin-test`(15)/`plugin-lint`、`app-test`(3)、`web-gate`(58)、11 个 fake 窗口 scene、7 条 Playwright 全绿。
+
+> 曾把 `PROTOCOL_VERSION` 写成 `2` 的历史段落（`auto_connect`、扫描过滤器、取消、HTTP carrier）记录的是当时状态：取消/过滤器/自动连接确实都是 additive，版本当时未动；v3 起才因形状变更开始逐版递增。
+
+**真机射频复验（2026-11-28）：**wire v5、fake 移出生产库、`bleng::PendingOperation` 三处改动之后，在**当前 tree** 上重跑全部 radio lane（同一 Mac controller、同一 Swift `AppleBleBackend`、DK-A/B 两枚物理 nRF52840，`persistent` 会话重新冻结）：8 个场景全过（`radio-ready` 7 步、`radio-scan` 见到 DK-B `-39 dBm`、`radio-connect` 12 步 1.5 s、`radio-reconnect` 14 步 6.3 s、`radio-gatt` 15 步读到 `BleHub`、`radio-io` 16 步写 `cli` 读回 `63 6c 69`、`radio-two-links` 15 步两链路并存、`radio-two-peers` 16 步 A→B），每份 receipt 都是 `verdict=passed` 且 `resources.callbacks=0`；两条对端决定的写故障也过：`radio-write-reject` 对端 `winner=REJECT outcome=INJECTED_REJECT before=00 after=00`，`radio-write-commit` 对端 `winner=COMMIT outcome=COMMITTED before=00 after=78`。授权来源仍是**终端**（未打包、从 shell 启动），所以这条证据不能替代 bundle 自己的 TCC 身份；launchd agent 的授权仍等人工。fixture 对已 `stop`、无残留进程。报告 `docs/testing/reports/2026-11-28-desktop-real-rf-verification.md`（second pass）。
 
 ```text
-integrations/
-  tauri-plugin-bleng/           # Tauri 插件（当前桌面，未来可扩 Tauri 移动端；复用 apps/desktop/host）
-  react-native-bleng/           # 移动端 integration（不变）
-  archive/tauri-plugin-blehub/  # 历史，仅参考（含已废弃的移动端 glue）
+crates/
+  bleng-protocol/            # 唯一 typed client protocol（DTO 词汇 + `ts/` 生成物 + fixtures）
+  bleng-host/                # 后端核心：装配/生命周期、typed BLE 操作；无传输、无客户端、无 fake
+  bleng-server/              # daemon 库：carriers（UDS/stdio/HTTP+WS/进程内）、lease、client.rs
+  testkits/
+    blehub-testkit/          # 测试/样例专用内存 backend + 契约 prober，只被 examples/dev-deps/可选 feature 依赖
 
-apps/
-  desktop/
-    README.md      # ownership、构建/运行、发布边界
-    host/          # 库：assembly/lifecycle、session/lease、projection、carrier
-    server/        # 二进制：`blehub`（一次性 CLI + `serve` daemon）
-    protocol/      # 可选：typed client protocol 单一来源（schema/TS 生成）
+examples/desktop/
+  README.md                  # ownership、层次（前端/后端）、构建/运行、边界
+  cli/                       # `bleng-desktop` 二进制：一次性 CLI + `serve` daemon（前端）
+  ui/                        # 前端源码：React + TypeScript + Vite + Astryx，产出 ui/dist
+  tauri/                     # 可运行的 Tauri 宿主窗口样例（独立 workspace，复用插件 + ui）
+
+integrations/
+  tauri-plugin-bleng/        # Tauri 框架适配器（typed 命令 + Channel + 两个事件；独立 workspace）
+  react-native-bleng/        # 移动端 integration（不变）
 ```
 
-配套资料去向：插件代码在 `integrations/tauri-plugin-bleng`，第一方宿主代码在 `apps/desktop/{host,server,protocol}`；Just 用 `just/desktop/mod.just`（facade `desktop::*`，归档 `just/tauri` 保持历史）；架构文档放 `docs/research/desktop/*`；执行指南放 `docs/testing/desktop.md`，候选报告放 `docs/testing/reports/`；消费门在 `tests/consumers/desktop/{cli,macos}`；platform backend 仍在 `platforms/*`。
+配套资料去向：插件代码在 `integrations/tauri-plugin-bleng`，可复用的第一方库在 `crates/bleng-{protocol,host,server}`（testkit 在 `testkits/blehub-testkit`），共享前端在 `frontends/dashboard`，可运行演示在 `examples/desktop/cli`（daemon）与 `examples/tauri-quickstart`（桌面 Tauri 演示），工作台在 `tests/consumers/tauri-bleng`；Just 用 `just/tauri/mod.just`（facade `tauri::*`）与 `just/desktop/mod.just`（facade `desktop::*`）；架构与职责文档是 `examples/desktop/README.md`、`tests/consumers/tauri-bleng/README.md` 与插件 README；执行指南 `docs/testing/desktop.md`，候选报告放 `docs/testing/reports/`；platform backend 仍在 `platforms/*`。
 
-**复用与发布边界：**CLI 与 daemon 的复用依靠同一 workspace 的 path 依赖，**不需要发布 crate**。`apps/desktop/host` 是第一方宿主内部库，不是 public ABI；当前 workspace 全部 `publish = false`、ABI 未冻结，不对外发布。若未来要让第三方 Rust App 直接嵌入、或把 Tauri 插件分发到 crates.io，需单独评审发布链（`apps/desktop/host` 能否发布、semver/license/ABI gate、provenance 与可复现构建），不得把 integration 形态当成 public 契约。
+**复用与发布边界：**CLI 与 daemon 的复用依靠同一 workspace 的 path 依赖，**不需要发布 crate**。`crates/bleng-host` 是第一方宿主内部库，不是 public ABI；当前 workspace 全部 `publish = false`、ABI 未冻结，不对外发布。若未来要让第三方 Rust App 直接嵌入、或把 Tauri 插件分发到 crates.io，需单独评审发布链（`crates/bleng-host` 能否发布、semver/license/ABI gate、provenance 与可复现构建），不得把 integration 形态当成 public 契约。
 
-**归档退休条件：**`tauri-plugin-bleng` 实现并重新取得其适用 gate 后，`integrations/archive/tauri-plugin-blehub`（连同归档的 `just/tauri` 与 example）可退休删除；在此之前保留作历史参考，不长期维护两份 Tauri 实现。
+**归档退休（2026-11-28 已执行）：**`tauri-plugin-bleng` 通过它自己的 gate 后，`integrations/archive/tauri-plugin-blehub`、`just/archive/tauri` 与 `examples/archive/tauri-blehub-internal` 已于 2026-11-28 一并删除（连同 `.gitignore` 中的生成物规则）；设计记录保留在 `docs/research/integrations/tauri-{plugin-spike,apple-assembly-ecosystem}.md`，源码从 git 历史取回。仓库不再维护两份 Tauri 实现。
 
 **运行时约束（沿用 §5.5）：**
 
@@ -972,11 +1132,23 @@ apps/
 - 一次性 CLI 与 daemon 的 request 成功只表示 dispatch accepted；BLE 结果由事件交付。
 - 每个已安装的插件实例只允许一个 Hub；重启需要新 App/新插件实例，不复用已关闭状态。
 
-**验收边界：**桌面 macOS lane 可与 mobile 收敛并行启动，**不改变 Phase 3→4→5 顺序，也不改变 mobile ABI freeze 条件**。Windows 桌面依赖 Phase 2 backend 复活、Linux 桌面依赖 Phase 6 backend，均需其 backend 重新纳入后单独评审。任何 command/event/DTO/capability 变更仍走 ABI review 与快照更新。
+**验收边界：**桌面 macOS lane 可与 mobile 收敛并行启动，**不改变 Phase 3→4→5 顺序，也不改变 mobile ABI freeze 条件**。**Windows/Linux 桌面已按 2026-11-28 用户决定无限期延后**：其 backend 如需复活（Windows 依赖 Phase 2 backend、Linux 依赖 Phase 6），须先单独评审并以新 lane 重新纳入，当前不预留“以后再做”的默认承诺。任何 command/event/DTO/capability 变更仍走 ABI review 与快照更新。
 
 #### 5.7.1 本地 daemon / server 模式（浏览器 / 编辑器插件客户端）
 
 **形态：**一个本地 BLE daemon 进程拥有唯一 `BleHub`/BLeng 与平台 backend；前端是进程外客户端：浏览器（loopback HTTP+WS）、Zed/VSCode 插件（stdio 或 UDS 上的 JSON-RPC）、桌面 shell/DSH 插件（UDS/WS）。Tauri 可视为"进程内 webview 客户端"，与本模式共享同一 host core。
+
+**状态（2026-11-27）：**浏览器 carrier 已实现（daemon 自托管同源页面 + `/ws`，token/Origin/Host 校验，见 §5.7）；UDS carrier 已实现多客户端 lease/grace/reattach；**stdio carrier 已实现**（`serve --stdio`：一个客户端，stdout 只走帧、诊断走 stderr，与 UDS/浏览器共用同一会话循环与同一 `bleng-protocol` 词汇）。一次性 `bleng-desktop status` 客户端已落地（`crates/bleng-server/src/client.rs` 复用 `ClientCodec`）——这正是编辑器插件接入的路径：连接已在运行的 daemon，跑完一次就到点离开 lease，不再自己装配第二个 host。
+
+**常驻生命周期与单例（2026-11-27）：**daemon 模式真正可用的两个前提以前都缺：进程中不重生、且 TCC 必须归因到 daemon 自己。现在 `bleng-desktop agent install|status|uninstall` 拥有 macOS launchd 声明：`install` 写 `~/Library/LaunchAgents/dev.blehub.desktop.plist`（绝对 binary 路径 + `serve --backend <install 时选择>` + 固定的 `~/Library/Application Support/blehub/desktop.sock`；`RunAtLoad`、`KeepAlive{SuccessfulExit:false}` 即崩溃重启但尊重主动停止、`ProcessType Interactive` 避开 launchd 对后台任务的节流、两个流写 `~/Library/Logs/blehub/`），并**只打印** `launchctl bootstrap gui/$(id -u) "…"`：加载登录项会改变蓝牙授权的责任进程，属于人工步骤（与签名、keychain、TCC 同级），任何 recipe 都不执行 launchctl。`agent status` 把“plist 已安装”与“daemon 正在应答”保持为两个事实（后者的探测就是同一个 `hello`），而不是一个猜测；plist 已安装但无人应答时它还会指出 job 自己的日志。**2026-11-28 已真实安装并 `launchctl bootstrap` 加载**：launchd 接受声明、按 `KeepAlive` 监管、捕获两个流；**首次启动阻塞在蓝牙授权提示**（`tccd: AUTHREQ_PROMPTING service=kTCCServiceBluetoothAlways`）——终端的授权不会传给 launchd job，因为责任进程不同；同一次运行还实测到 debug 二进制的陷阱：`.work` 里的 binary 会被后续普通 `cargo build` 覆盖（`apple-backend` 非默认 feature），job 于是 `runs=7 / exit code 1` 崩溃重启，直到重新链接 Apple staging 才恢复——因此长期安装应指向稳定路径的 release 构建，且未签名重建是新的 TCC 身份（提示会再来）。报告 `docs/testing/reports/2026-11-28-desktop-agent-load.md`。**单例**不再只是“绑定失败”：第二个 `serve` 会向已占用的 socket 发一次 `hello`，并在错误里点名活着的 owner（`already in use by a running bleng-desktop serve (client c1, platform test, protocol v2)`）；一个无人应答的残留文件会被报为可能陈旧且**从不被删除**。socket 路径硬限制也前移到安装时：`sockaddr_un` 只有 104 字节，超长 home 产生的不可绑定路径在 `install` 就报错并提示 `--socket`，而不是写出一份永远起不来的 plist。`BLEHUB_SOCKET` 成为每个命令的 `--socket` 回退值，所以 install 打印的那条 `export` 就是让 CLI 找到 agent 的完整契约。证据（全离线）：agent 单元 6 项（plist 内容/XML 转义/权限 0600→0700 目录/超长路径拒绝/安装-卸载幂等）、daemon 单测 2 项（占用时点名 owner、陈旧文件不接管）、进程边界 3 项（临时 HOME 下 install→status→真实 daemon 应答→uninstall；`--directory`/`--json`；第二个 daemon 的报错）。报告 `docs/testing/reports/2026-11-27-desktop-agent-and-singleton.md`。
+
+**请求取消（2026-11-27）：**此前 daemon 对每个客户端同一时刻只有一个 in-flight 请求，dispatch inline await 到 terminal（上限 `OPERATION_TIMEOUT_MS`=10 s），客户端因此**无法中止**一个进行中的操作。现在 daemon 的四个 carrier 共用同一个 `run_session`（byte carrier 直接用 `FramedRead`，WebSocket 经 `ws_requests` 适配成同一 `Stream<Item = Result<ClientRequest, String>>`）：**一个 dispatch 等待操作期间继续读入**，`cancel{operation?}` 立即被应答（`cancel_result{operation, cancelled}`），其他请求按到达顺序进有界队列（上限 64，超限是 `request` 错误而不是静默丢弃），`quit` 直接结束会话；carrier 在此期间消失**不会抛弃**已提交的操作（与 inline await 时期一致）。机制落在 host 的 **operation slot**（`InFlightOperation` 每个 BLeng 操作类型一个可克隆分支 + `kind()` + `cancel()`；每个 host 方法与 daemon 自己 await 的 `connect`/`scan_start`/`subscribe` 在等待前登记、结束后清除），因此 cancel 不需要拿 host 锁（锁正被它要打断的等待持有）。**跨客户端隔离**：会等待操作的请求共用一个 `dispatch_guard`（host 锁本来就把它们串行化了，时序无变化），于是 in-flight 操作唯一属于一个 lease，别的客户端发 `cancel` 得到 `cancelled: false` 而不会打断别人的 connect。契约不变：取消不是回滚、terminal 仍是平台报的那个（fake 用 `Cancelled` 终结，不会伪造成功）、每客户端仍只有一个 in-flight、不为排队客户端重放事件；协议 additive，`PROTOCOL_VERSION` 仍为 2；`--verbose` 只记 `cancel`/`cancel.failed` 与操作名。dev-fake 新增一个永不应答的对端（`BLOCKED_PERIPHERAL_ID`）与真实的 `cancel_operation`，所以整条机制在无射频下可回归。仪表盘只在 `connect` 未被应答时提供 Cancel（那是 dashboard 自己会发出的唯一长等待），daemon 对所有操作都接受 `cancel`，将来加控件不是协议变更。**未做**：逐请求 id/乱序 terminal、host 的 typed outcome 枚举、CLI 的信号处理（一次性 CLI 没有自己的 in-flight 操作）以及排队客户端的事件重放；**未证明**：真实 CoreBluetooth connect 的取消、以及 Cancel 按钮的窗口场景（fake 的阻塞对端不广播，加一个会破坏所有现有 `count: 1` 断言）。报告 `docs/testing/reports/2026-11-27-desktop-cancellation.md`，设计记录 `docs/research/cross-cutting/desktop-request-cancellation.md`。
+
+**companion 关联贯通（2026-11-27）：**契约里最后一个没有桌面入口的命令补上了：`associate_companion{service_uuids?, display_name?}` → `Host::associate_companion`（`device_profile` 传 `None`、`notify_on_device_nearby` 固定 `false`——后者是给 App 的唤醒特权，必须由宿主自己选择，库不代劳）→ 新回执帧 `companion_associated`；协议 additive，v2 不变。它与已有的读侧 `query_devices{kind: companion}` 成对：**回执不是设备、也不是链路**，列表仍是 inventory 查询。macOS 与 dev-fake 没有 companion-device manager，答案是 typed refusal（不是空成功）；dispatch 先规范化每个 service UUID，不可用即 `request` 错误，不会到 backend。前端：CLI `bleng-desktop companion --service … [--display-name …]`（本地先校验，不可用 exit 2）与 dashboard Inventory 区的 Companion 库存按钮 + Associate companion 控件（拒绕入口可见，而不是无路可走）。证据：protocol 1 项、daemon 1 项（拒绝 + 非法 UUID 先拒 + 会话仍可用）、进程边界 1 项（拒绝 exit 1、非法值 exit 2）、10 个 scene 全过。报告 `docs/testing/reports/2026-11-27-desktop-companion-association.md`。
+
+**多连接 dashboard（2026-11-27）：**daemon 一直允许一个 lease 多条连接（BLeng 本就是多设备），缺的是前端：`DaemonState` 原先只有单个 `connection`、一棵 `services`、一份 `subscriptions`/`values`，有连接时 Connect 还被禁用。现在状态是 **`ConnectionView { connection, gattSession, services, subscriptions, values }`** 的映射 + `activeConnection`（只是视图选择，不是 daemon 请求）；每条按连接的帧只改**自己那个 view**（`gatt`/`read`/`notification`/`descriptor_read`/`rssi`/`mtu`/`bond_state`/`gatt_cache_refreshed` 仍丢陈旧拓扑但保留 link facts/`subscribed`/`unsubscribed`），`hello` 按 `connections[]` 重建并把重连回来的订阅挂到各自连接；`withView` 对“页面没记过的连接”也建 view（丢值就是静默丢失），`withoutView` 在连接消失时把选择移到仍存在的那条。UI 多于一条时出现 tab 条，`ServiceView`/`CharacteristicView`/`DescriptorView` 改收 `ConnectionView`。**顺带得到一个真实的引擎事实**：对**同一个**对端的第二次 connect 被 BLeng 拒绝（`BLeng operation is busy: Peripheral`）——这是一对端一线的正确 BLE 语义；dashboard 现在把它如实显示、并保留已有连接（浏览器测试断言这一点）。evidence：21 项 reducer 单测（新增双连接独立视图/读数、断开一条不影响另一条）、6 项 Playwright（新增“第二次连同一对端被拒绝、首个连接与 phase 不变、不出现 tab”）、10 个 scene 全过（`data-testid="connection"` 仍渲染活动连接）。**未证明**：同一 dashboard 里的两条活链路（需要两个广播对端；fake 只广播一个，`radio-two-peers` 目前是 A 断开再连 B），以及多连接 lease 的 reattach。报告 `docs/testing/reports/2026-11-27-desktop-multi-connection-dashboard.md`。
+
+**carrier 选择（2026-11-27）：**原生本机客户端（一次性 CLI、Zed/VSCode/DSH 插件）走 **UDS**：不占网络命名空间（浏览器/其他机器连尝试的机会都没有）、socket 文件强制 `0600` 即访问边界（无需 token）、路径本身兼作单例锁；默认路径 macOS 为 `$TMPDIR/blehub-desktop.sock`，Linux 为 `$XDG_RUNTIME_DIR/blehub/desktop.sock`（缺失时由 daemon 以 `0700` 创建；Linux 桌面本身已无限期延后，此处只保留设计）。**只有浏览器**走 loopback HTTP/WS——浏览器无法开 UDS，所以该 carrier 不是可选项，它承担 token/Origin/Host 三重校验。同一用户的本机进程在两种 carrier 上等价（都能读 token 文件），UDS 的优势是“更小的暴露面 + 文件权限 + 无端口管理”，不是加密。Windows 桌面不在本阶段：届时用 named pipe（与 UDS 对齐）或复用 loopback HTTP/WS，单独评审。
 
 **协议：**
 
@@ -2396,9 +2568,12 @@ blehub/
 │   │   └── Tests/BleHubAppleTests/     # deterministic private state/mapping tests
 │   └── linux/                          # Phase 6：Rust + dbus-rs/BlueZ backend
 │
+├── testkits/
+│   └── blehub-testkit/                 # Rust-only reusable fake/scenario/sink/projection
+│
 ├── tests/
 │   ├── support/
-│   │   └── blehub-testkit/             # Rust-only reusable fake/scenario/sink/projection
+│   │   └── rf_lab/                     # Python marker helpers shared by host tooling
 │   ├── ffi/
 │   │   └── runtime/                    # Swift/Kotlin/Android直接验证production ABI；无Rust test image
 │   ├── conformance/
@@ -2438,35 +2613,16 @@ blehub/
 │
 ├── integrations/                       # 宿主框架适配层；不拥有第二套BLE contract
 │   ├── react-native-bleng/              # 当前正式 private RN/Nitro module；host在tests/consumers/react-native-bleng
-│   ├── tauri-plugin-bleng/              # Tauri 插件（当前桌面，未来可扩 Tauri 移动端）；复用 apps/desktop/host
+│   ├── tauri-plugin-bleng/              # Tauri 插件（当前桌面，未来可扩 Tauri 移动端）；复用 crates/bleng-host
 │   │   ├── Cargo.toml
 │   │   ├── build.rs                     # 单 target 一个 Swift/link owner
 │   │   ├── src/                         # Rust commands、sink、projection、lifecycle
 │   │   ├── permissions/                 # capabilities/permissions
 │   │   └── assembly/                    # macOS Apple backend composition；不复制BLE operation协议
-│   ├── archive/
-│   │   └── tauri-plugin-blehub/         # 旧的低层Tauri插件（已归档；含废弃的移动端glue）
 │   └── flutter-blehub/                  # future only：产品评审前不得创建
 │
-├── apps/                               # 第一方可运行宿主与共享库（非宿主框架适配层）
-│   └── desktop/
-│       ├── host/                        # 库：assembly/lifecycle、session/lease、projection、carrier
-│       ├── server/                      # 二进制 `blehub`：一次性 CLI + `serve` daemon
-│       └── protocol/                    # 可选：客户端 typed protocol 单一来源（schema/TS 生成）
-│
 ├── examples/
-│   ├── archive/windows-central/         # archived Phase 2 Rust-first caller-owned example
-│   └── archive/tauri-blehub-internal/   # 已归档的历史E2E/RF app
-│       ├── package.json                # 官方Tauri CLI与scripts.tauri
-│       ├── package-lock.json
-│       ├── ui/                         # 独立frontend manifest/lock；不直接调用native backend
-│       └── src-tauri/
-│           ├── Cargo.toml
-│           ├── capabilities/
-│           ├── src/                    # product wiring；消费 integrations/archive/tauri-plugin-blehub
-│           └── gen/
-│               ├── android/            # Tauri CLI 管理的 app/bootstrap project
-│               └── apple/              # 官方Tauri ignored生成物；不手改project.yml
+│   └── archive/windows-central/         # archived Phase 2 Rust-first caller-owned example
 │
 ├── just/                               # Rust式recipe module tree；mod.just为namespace facade
 │   ├── binding/mod.just
@@ -2510,7 +2666,7 @@ blehub/
 flowchart TB
     Core[crates/blehub: canonical contract, Hub, ingress]
     ProductionImage[crates/blehub-uniffi: only production native image]
-    Testkit[tests/support/blehub-testkit: Rust test support]
+    Testkit[testkits/blehub-testkit: Rust test support]
 
     Apple[platforms/apple: shared Swift CoreBluetooth backend]
     Android[platforms/android: Phase 4 Kotlin backend]
@@ -2547,12 +2703,12 @@ flowchart TB
 - `crates/blehub`只拥有统一公共契约、exported production `BleHub` object、foreign `BleBackend`/`BleEventSink`、FFI/event ingress、薄facade和本地lifecycle；不得拥有平台API、业务状态、runtime、timer、queue、worker或测试fake。全部UniFFI annotations/scaffolding与canonical定义共置，避免复制第二套wire contract。
 - `crates/blehub-uniffi`不定义第二套API；它只重导出`blehub`并拥有唯一production `staticlib/cdylib`、锁定bindgen入口与production package staging。artifact必须断言只含canonical `blehub` component，不含fixture、testkit或test-only export。
 - `platforms/{windows,apple,android,linux}` 统一承载 production backend，与实现语言无关。Windows/Linux Rust backend直接依赖`blehub`；Apple/Android backend消费由同一 production image生成的Swift/Kotlin binding。平台 native 类型不得泄漏到公共DTO，平台 package不得依赖`tests/`或`spikes/`。
-- `tests/support/blehub-testkit`、`tests/conformance` 和平台 private mapping fixture 共同复用一套可观察 contract，不得复制第二套 command、event、error 或 backend lifecycle。`blehub-testkit`可作为workspace member接受常规检查，但任何production crate/package不得依赖它。
+- `testkits/blehub-testkit`、`tests/conformance` 和平台 private mapping fixture 共同复用一套可观察 contract，不得复制第二套 command、event、error 或 backend lifecycle。`blehub-testkit`可作为workspace member接受常规检查，但任何production crate/package不得依赖它。
 - `tests/ffi/runtime`不拥有Rust crate或native image。Swift/Kotlin runtime代码直接消费`crates/blehub-uniffi`的production binding/artifact，在语言侧实现可控test `BleBackend`与`BleEventSink`，并通过exported production `BleHub`验证foreign traits、binding、异常、线程、ARC/JNA、close/dispose、event wire和artifact装载。它直接验证production ABI，但仍不宣称CoreBluetooth/Android BLE或RF。
 - `tests/hil/<platform>`承载显式真实OS/device/RF runner。Apple HIL只消费staged production XCFramework/Swift package，直接使用production `AppleBleBackend`与Swift `BleEventSink`实现并调用exported `BleHub`；不得源码替换、测试image或第二个BleHub symbol owner。HIL必须作为独立build graph并只由Just显式硬件lane调用；普通workspace测试不得执行。涉及radio、USB passthrough或破坏性故障注入的case必须独占资源并保存可追踪报告。HIL不替代artifact-only consumer，也不作为用户示例发布。
 - `tests/peripherals`只实现Central验证所需的GATT Server测试行为，不进入BleHub发布物，也不依赖production Android Central backend或UniFFI generated binding。当前active nRF profile由`tests/conformance/scenarios/`提供；归档Android/BLESS profile只用于显式兼容复现。并行广播的provider必须有互不冲突的profile ID、local name和advertised/root service UUID，Central smoke按目标provider的service UUID过滤；不靠RSSI或发现顺序猜测。共享schema/角色/属性语义不得因provider私有控制能力漂移。
 - `tests/consumers/<platform>` 是发布与 packaging gate，不是共享实现：每个 consumer 有独立 manifest/lock/build graph，只消费 recipe staged 的 crate/AAR/XCFramework/Swift Package 等产物，不得引用 `crates/`、`platforms/` 或 `generated/` 源码路径，不得使用 Gradle `project(...)` 依赖，也不得依赖 workspace feature unification。嵌套 Cargo consumer 必须从根 workspace 排除或声明独立 workspace。
-- `integrations/archive/tauri-plugin-blehub`与`examples/archive/tauri-blehub-internal`是已落地的归档 ownership；原 plugin/app、专用 assembly、Tauri spike/recipe 与依赖暂停维护，不属于 active consumer、默认测试、production package 或 Phase 3/4/5 交付。`tests/consumers/archive/react-native-macos`保存独立 RN macOS 宿主的历史 feasibility 源码，不再作为 RN 移动端依赖或未来默认 gate。历史 RF 与 macOS RN 报告保留原处与原证据范围。2026-11-27 用户批准重新纳入桌面端：一套第一方 `apps/desktop/{host,server}`（库 + 单二进制，一次性 CLI 与 `serve` daemon 合二为一，`publish = false`）+ 可发布的 `integrations/tauri-plugin-bleng` Tauri 插件（当前桌面，未来可扩 Tauri 移动端），consumer 位于 `tests/consumers/desktop/{cli,macos}`；归档 plugin/app 仍只作历史参考，复活须重新验证，Windows/Linux 桌面在各自 backend 重新纳入后再评审。
+- `integrations/archive/tauri-plugin-blehub`与`examples/archive/tauri-blehub-internal`（已于 2026-11-28 退役删除，源码仅存于 git 历史）曾是归档 ownership；原 plugin/app、专用 assembly、Tauri spike/recipe 与依赖暂停维护，不属于 active consumer、默认测试、production package 或 Phase 3/4/5 交付。`tests/consumers/archive/react-native-macos`保存独立 RN macOS 宿主的历史 feasibility 源码，不再作为 RN 移动端依赖或未来默认 gate。历史 RF 与 macOS RN 报告保留原处与原证据范围。2026-11-27 用户批准重新纳入桌面端：一套第一方 `examples/desktop/{host,server}`（库 + 单二进制，一次性 CLI 与 `serve` daemon 合二为一，`publish = false`）+ 可发布的 `integrations/tauri-plugin-bleng` Tauri 插件（当前桌面，未来可扩 Tauri 移动端），consumer 位于 `tests/consumers/desktop/{cli,macos}`；已退役的 Tauri plugin/app 仍只作历史记录（git 历史），复活须重新验证，Windows/Linux 桌面在各自 backend 重新纳入后再评审。
 - ~~优先 private RN/Nitro module `integrations/react-native-internal` 与独立下游 host `tests/consumers/react-native-internal`~~ —— **2026-11-22 已物理删除**：C 类场景全部迁入正式 App lane 后，internal package/host、其专属 tools 与 Just recipe 一并移除；正式 RN 唯一入口为 `integrations/react-native-bleng` + `tests/consumers/react-native-bleng`。`integrations/react-native` 仅预留给BLeng/API review后的future public package；5.6.1 的机制与分平台 gate 不得用 Tauri 或 native Apple 结果代替。Flutter 仅在产品需求与独立评审后启动，不为已归档 Tauri 保持共用 host 生命周期 glue。
 - `tests/peripherals`与`vm`是测试基础设施，不是BleHub Peripheral产品能力：active `tests/peripherals/nrf52840`拥有standalone nRF + BTP/隔离AutoPTS provider，`tests/support/peripheral`只做通用进程/readiness/cleanup/报告机制；`tests/peripherals/archive/{android,bless}`与`vm/archive/linux-peripheral`只保留历史/optional compatibility 实现和输入，不进入active conformance/default HIL。归档按各自 ownership 边界与 active 目录同级，不在 provider 内嵌 archive，也不把不同领域混入仓库根级总 archive；历史报告留在`docs/testing/reports/`。顶层`tools/`不承载provider-specific实现。`vm/linux-central`和`blehub-linux`到Phase 6才启动。
 - `spikes/` 只保存尚未提升的最小能力探针与 `spikes/archive/` 历史证据；一旦机制进入 `crates/`、`platforms/`、`integrations/`、`tests/ffi` 或长期HIL，active spike必须归档。Production、长期测试、examples与工具不得反向依赖spike路径。Durable结论写入`docs/research/`，规范性变化仍须回到本Plan评审。
@@ -2793,7 +2949,7 @@ Android Stable Kotlin/JNA 相对 direct JNI 的已知开销已作为框架选择
 
 **2026-09-13 当前测试架构修订（已批准方向；后补多 DK 边界）：**主动 RF provider 收敛为项目管理的 standalone nRF52840 DK Hardware Reference Peripheral；单设备与双设备 RF 分别以一块和至少两块独立 DK 验收，只有一块时双设备 gate 未验证，不使用手机或现有 Dongle 补足；Android Peripheral、QEMU/Linux/BlueZ/BLESS及其面向BLESS的scenario输入逐步迁移到集中历史归档，不再被active macOS/iOS/Windows/RN RF路径调用；Tauri RF 本身另行归档。归档使用唯一仓库内分层：`tests/peripherals/archive/bless/`、`tests/conformance/scenarios/archive/android/`、`tests/conformance/scenarios/archive/bless/`和`vm/archive/linux-peripheral/`，不在每个provider目录下继续嵌套`archive`，也不建立混合ownership的根级archive。Android provider 自身仍是显式兼容 fixture，位于 `tests/peripherals/android/`（见 Phase 2 术语表）。历史报告可以保留原始结果，但必须明确标注为historical，不能重标为nRF或当前candidate证据。
 
-nRF provider位于`tests/peripherals/nrf52840/`，通过USB CDC/BTP由provider独占串口；固件被视为已准备好的外部硬件前置条件，BleHub production crate不依赖nrftest，也不在普通测试中烧录、reset或维护固件。nrftest/AutoPTS可以继续作为黄金参考和显式fixture控制来源，但不进入production dependency graph。历史Tauri `examples/archive/tauri-blehub-internal`曾由nRF provider-owned BTP coordination控制RF；该报告保留为历史Tauri low-level证据，不能冒充`crates/bleng`、RN Nitro low-level bridge、当前candidate的Apple native/nRF HIL或未来产品high-level API通过。RN仍采用`BLeng + Nitro Modules + TypeScript HybridObject spec + Stable UniFFI + 薄平台adapter`的后续 lane：当前维护的移动端iOS使用Swift、Android使用Kotlin；独立RN macOS宿主已归档，Windows与未来Linux须单独feasibility/准入；只有BLeng语义完成后才建立独立high-level RF gate。当前`blehub-nrf-indication-v2` profile含纯`indicate` characteristic；严格Indication在双`notify + indicate` characteristic上的`NotSupported`策略与纯Indication characteristic上的成功证据必须分开，私有RN iPhone通过只证明其实际执行路径，不是BLeng或Phase 3/5通过。见[RN严格Indication报告](../docs/testing/reports/2026-09-26-react-native-ios-nrf-indication.md)。
+nRF provider位于`tests/peripherals/nrf52840/`，通过USB CDC/BTP由provider独占串口；固件被视为已准备好的外部硬件前置条件，BleHub production crate不依赖nrftest，也不在普通测试中烧录、reset或维护固件。nrftest/AutoPTS可以继续作为黄金参考和显式fixture控制来源，但不进入production dependency graph。历史Tauri `examples/archive/tauri-blehub-internal`（2026-11-28 退役删除）曾由nRF provider-owned BTP coordination控制RF；该报告保留为历史Tauri low-level证据，不能冒充`crates/bleng`、RN Nitro low-level bridge、当前candidate的Apple native/nRF HIL或未来产品high-level API通过。RN仍采用`BLeng + Nitro Modules + TypeScript HybridObject spec + Stable UniFFI + 薄平台adapter`的后续 lane：当前维护的移动端iOS使用Swift、Android使用Kotlin；独立RN macOS宿主已归档，Windows与未来Linux须单独feasibility/准入；只有BLeng语义完成后才建立独立high-level RF gate。当前`blehub-nrf-indication-v2` profile含纯`indicate` characteristic；严格Indication在双`notify + indicate` characteristic上的`NotSupported`策略与纯Indication characteristic上的成功证据必须分开，私有RN iPhone通过只证明其实际执行路径，不是BLeng或Phase 3/5通过。见[RN严格Indication报告](../docs/testing/reports/2026-09-26-react-native-ios-nrf-indication.md)。
 
 历史provider证据（非当前要求）：Phase 2 的 QEMU/Linux/BlueZ/BLESS + USB controller 曾以 Packer 三层镜像/fixture 部署完成 Windows RF、故障和 soak；Android Kotlin GATT Server 曾提供独立的开发 RF，macOS 原生 BLESS 与 Mac QEMU 探索后来退休。它们的旧 profile、USB 身份、部署、fallback 与 WinRT/BLESS spike 细节只供显式兼容复现，不是 Phase 4 前置或 Phase 5/nRF 同 candidate 证据；详见[managed Peripheral 历史执行指南](../docs/testing/managed-peripheral.md)、[Phase 2 退出审查](../docs/testing/reports/2026-09-02-windows-phase2-exit-review.md)和[Apple BLESS 历史研究](../docs/testing/reports/2026-09-03-apple-native-macos-bless-design.md)。当前 standalone nRF provider 负责独立 RF、BTP/profile readiness、故障恢复与 soak，具体 gate 以本章 active 决定及第 15 节为准；改刷为 QEMU HCI firmware 与 standalone 互斥，不把旧 BLESS gate 当作前置。
 
@@ -2970,25 +3126,26 @@ Phase 6是完整Linux backend的产品化阶段。它在Phase 3 Apple、Phase 4 
 
 ### Phase 7：桌面端（macOS 优先；Windows/Linux 延后；2026-11-27 用户批准）
 
-**状态：已批准方向，待实施。** 可与 mobile 功能收敛/人工 review 收尾并行启动 macOS；不改变 Phase 3→4→5 顺序或 mobile ABI freeze 条件。
+**状态：实施中（2026-11-27 起，2026-11-28 插件表面修订）。** 可与 mobile 功能收敛/人工 review 收尾并行启动 macOS；不改变 Phase 3→4→5 顺序或 mobile ABI freeze 条件。已落地：`crates/bleng-{protocol,host,server}` 与 `examples/desktop/cli`（CLI/daemon）、`examples/tauri-quickstart`（桌面演示）、`tests/consumers/tauri-bleng`（工作台：桌面 + iOS/Android）（早期路径 `examples/desktop/{protocol,host,server}` 已迁出，`bleng-ipc`/`bleng-session` 已改名为 `bleng-protocol`/`bleng-server`）、一次性 CLI（clap：`scan`/`doctor`/`status`/`serve`）、多客户端 UDS daemon、stdio carrier、loopback HTTP/WS browser carrier（自托管 React+TS 同源页面 + token/Origin/Host 校验）、完整 daemon BLE surface（scan/connect/GATT 读写/descriptor/notifications/RSSI/MTU/priority/cache refresh/bond/设备库存/adapter 实时状态）、Apple backend-only handoff（默认关闭的 `apple-backend` feature）、**`tauri-plugin-bleng` typed 命令面（`guest-js`，ACL `bleng:default`）+ 可运行的 `bleng-desktop-window` 窗口**、**Apple 真实链接（CLI 与窗口两个二进制，bindings-only staging，单符号所有者）**；单元测试按 owner 拆到 `*_tests.rs`，跨进程测试在 `examples/desktop/cli/tests/`，插件测试用 `tauri::test::MockRuntime`，UI 传输契约测试用真实 `@tauri-apps/api`。仍未覆盖：iOS 真机 RF（签名是人工步骤）、sleep/wake 映射、Android background/soak；Windows/Linux 按 2026-11-28 决定无限期延后。
 
 工作：
 
-- 建立第一方 `apps/desktop/host`（assembly/lifecycle、client session/lease、typed projection、carrier 抽象），并由**一个二进制** `apps/desktop/server` 用子命令提供一次性 CLI 与 `serve` daemon；两者合二为一，不维护两套入口。
-- `integrations/tauri-plugin-bleng` 以**可发布的 Tauri 插件**形态复用同一 `apps/desktop/host`（拥有 host/assembly/IPC/permissions），便于被多个 App 复用；当前桌面实现，未来可同一插件扩展 Tauri 移动端，宿主 App 拥有窗口与前端。
-- 范围限桌面端（macOS/Windows/Linux）；iOS/Android integration 由 RN/Nitro 负责，Tauri 不覆盖移动端，也不复活归档的 Tauri iOS/Android glue。
-- macOS 复用 `platforms/apple` Swift backend，经 `BackendAssembly`/`attach_backend`，并做单 image / 单 symbol owner 断言；不新增 Rust CoreBluetooth backend。
-- daemon：单一 typed client protocol 走 stdio/UDS/loopback HTTP+WS；scan 为 backend singleton、connection/subscription 按 client lease 归属、per-client 有界 fail-closed 事件；**lease + grace 支持客户端重连并与既有 lease reattach，daemon 崩溃不续接、离线事件不重放**；单例、TCC 归因、loopback 安全边界须验证。
+- 建立第一方共享库：`crates/bleng-protocol`（wire 词汇）、`crates/bleng-host`（backend 选择、supervisor 装配、typed BLE 操作、operation slot）、`crates/bleng-server`（daemon：lease/carrier/dispatch/一次性客户端）；**一个二进制** `bleng-desktop` 位于 `examples/desktop/cli`，用子命令提供一次性 CLI 与 `serve`，两者复用同一 host core，不维护两套入口。
+- `integrations/tauri-plugin-bleng` 以**可发布的 Tauri 插件**形态复用同一 `crates/bleng-host`：插件拥有命令面/`guest-js`/permissions，宿主 App 拥有窗口与前端。当前实现是桌面端 typed 命令面（26 个命令、每条 lane 用调用方自建 `Channel`、两条全局事件 `bleng://adapter` / `bleng://connection-ended`）；`init_deferred()` + `deliver_backend` 是同一 crate 的移动端入口，不新建第二个插件。**已落地（2026-11-27，2026-11-28 修订）**：typed 命令取代帧隧道，`tauri::test::MockRuntime` 测试；窗口样例在 `examples/tauri-quickstart`。
+- 集成范围：桌面端（macOS 优先；Windows/Linux 各自 backend 重新纳入后单独评审）。Tauri 移动端**不是当前交付**——iOS/Android integration 由 RN/Nitro 负责——但插件形状不锁死桌面：`tests/consumers/tauri-bleng` 只验证 deferred-owner 路径能编译（`tauri::mobile-check`），平台侧 bootstrap 待人工 `tauri ios/android init` 后落地。
+- macOS 复用 `platforms/apple` Swift backend，经 `BackendAssembly`/`attach_backend`，并做单 image / single symbol owner 断言；不新增 Rust CoreBluetooth backend。
+- daemon：单一 typed client protocol 走 stdio/UDS/loopback HTTP+WS/**进程内 pipe**（四种 carrier 共享同一 `crates/bleng-protocol` 与同一 dispatch）；scan 为 backend singleton、connection/subscription 按 client lease 归属、per-client 有界 fail-closed 事件；**lease + grace 支持客户端重连并与既有 lease reattach，daemon 崩溃不续接、离线事件不重放**；单例、TCC 归因、loopback 安全边界须验证。
 - 插件本身是 Rust，不引入 Node；前端由宿主 App 自备（静态资源即可），不新增 Node/napi 绑定。
 - 实现 sleep/wake 与前后台映射、显式 cleanup。
 - `tests/consumers/desktop/{cli,macos}` 只消费 staged 产物（CLI 用 staged crate，macOS 用 staged Apple package + 插件）。
 - 真实 RF：macOS 真实 controller + standalone nRF52840 DK，不以模拟器替代。
+- **2026-11-28 审计增量**：插件 `status`/`initialize` 报告 adapter lane 的最新观测（装配时快照只作种子）；`OperationSlot` 改为 token 作用域的 `SlotGuard`，wait future 被丢弃时不再留下可被 `cancel` 命中的幽灵操作；`begin_disconnect` 在提交前把断开归属写入连接 lane，因此用户主动断开的 `by` 从 `unrequested` 纠正为 `operator`（`ConnectionLane` 按 connection id 归因）。报告 `docs/testing/reports/2026-11-28-protocol-host-audit.md`。
 
 退出条件：
 
 - macOS 桌面宿主不修改核心语义即可完成 scan/connect/GATT/read/write/notify/disconnect 闭环。
 - 一次性 CLI 与 `serve` daemon 复用同一 host core；桌面产物通过单 image / 单 symbol owner 断言；consumer 不依赖源码树。
-- `tauri-plugin-bleng` 以官方 plugin 形状发布（含 permissions/capabilities），可被多个宿主 App 复用，不为每个 App 复制 BLE 逻辑；取得 gate 后归档的 `integrations/archive/tauri-plugin-blehub`（及归档 just/example）可退休。
+- `tauri-plugin-bleng` 以官方 plugin 形状发布（含 permissions/capabilities），可被多个宿主 App 复用，不为每个 App 复制 BLE 逻辑；归档的 `integrations/archive/tauri-plugin-blehub`（及归档 just/example）**已于 2026-11-28 退役删除**。**当前**：插件形状与 capability 解析已机械验证，窗口真实启动/IPC 与 RF 也已在 2026-11-28 真机通过（报告 `docs/testing/reports/2026-11-28-desktop-real-rf-verification.md`，second pass）。
 - daemon 只绑 loopback、带 token/Origin 校验，不默认暴露到 LAN/公网；前端都不直接访问 BLE。
 - 客户端断开后按 lease + grace 保留资源，grace 内可 reattach，grace 到期有界拆除；daemon 崩溃后客户端重新 scan/connect，不伪造续接。
 - 无已知 callback/handle 泄漏；sleep/wake 与前后台事件不伪造 ID。

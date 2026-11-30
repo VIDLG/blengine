@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 V2_PROFILE = (
     ROOT / "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-a.json"
 )
-HISTORICAL_PROFILE = ROOT / "tests/conformance/scenarios/blehub-nrf-indication-v2.json"
+HISTORICAL_PROFILE = ROOT / "tests/conformance/blehub-nrf-indication-v2.json"
 SHORTCUTS = {
     "rf-macos-nrf52840": "io",
     "rf-macos-nrf52840-notification": "notification",

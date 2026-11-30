@@ -14,9 +14,9 @@
 //! operation data and completion arrive through correlated callback evidence.
 
 use blehub::{
-    AdapterSnapshot, AssociateCompanionDeviceCommand, BleEvent, BluetoothUuid, BondState,
-    CommandDispatchError, CommandId, ConnectCommand, ConnectionId, ConnectionPriority,
-    CreateBondCommand, DeviceQueryKind, DisconnectCommand, DiscoverGattCommand,
+    AdapterSnapshot, AdoptPlatformCommand, AssociateCompanionDeviceCommand, BleEvent,
+    BluetoothUuid, BondState, CommandDispatchError, CommandId, ConnectCommand, ConnectionId,
+    ConnectionPriority, CreateBondCommand, DeviceQueryKind, DisconnectCommand, DiscoverGattCommand,
     GattCharacteristicId, GattDatabase, GattDescriptorId, GattSessionId, InitializeCommand,
     MtuCommand, MtuInfo, NotificationAction, NotificationMode, NotificationModeRequest,
     PeripheralId, QueryDevicesCommand, ReadCharacteristicCommand, ReadDescriptorCommand,
@@ -38,7 +38,9 @@ mod io;
 mod scan;
 mod subscription;
 
-pub(crate) use adapter::{BeginInitialize, BeginQueryDevices, BeginSetAdapterEnabled};
+pub(crate) use adapter::{
+    BeginAdoptPlatform, BeginInitialize, BeginQueryDevices, BeginSetAdapterEnabled,
+};
 pub(crate) use companion::BeginAssociateCompanion;
 pub(crate) use connection::{
     BeginConnect, BeginCreateBond, BeginDisconnect, BeginDiscoverGatt, BeginMtu,
@@ -108,10 +110,10 @@ impl Message<DispatchResolved> for BlengActor {
 // Native cancellation acknowledgement.
 
 /// Native cancellation acknowledgement returned through the actor mailbox.
-/// The result covers backend acceptance of the control request, not BLE teardown.
+/// The result is the backend's typed answer, not BLE teardown.
 pub(super) struct CancellationResolved {
     pub(super) id: CommandId,
-    pub(super) result: Result<(), WaiterError>,
+    pub(super) result: Result<blehub::CancelOutcome, WaiterError>,
 }
 
 impl Message<CancellationResolved> for BlengActor {
@@ -132,7 +134,7 @@ pub(super) struct RequestCancellation {
 }
 
 impl Message<RequestCancellation> for BlengActor {
-    type Reply = Result<super::reservations::CancellationReceiver, WaiterError>;
+    type Reply = Result<super::reservations::CancellationStart, WaiterError>;
 
     async fn handle(
         &mut self,

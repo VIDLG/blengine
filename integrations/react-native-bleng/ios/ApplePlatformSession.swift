@@ -88,6 +88,17 @@ final class ApplePlatformSession: ForeignPlatformOwnerSession, @unchecked Sendab
   /// keeps the restored peers native until the host explicitly adopts an inventory key.
   static let defaultRestoreIdentifier = "dev.blehub.react-native-bleng.central"
 
+  /// The restore identifier to request, or `nil` when this process may not have one.
+  ///
+  /// CoreBluetooth raises `NSInternalInconsistencyException` ("State restoration of
+  /// CBCentralManager is only allowed for applications that have specified the
+  /// bluetooth-central background mode") when the option is passed without that mode. A test
+  /// bundle, or a host App that never declared the mode, would then read as a backend crash
+  /// rather than as a missing plist key, so the platform's own rule is consulted first.
+  static func restoreIdentifier(backgroundModes: [String]?) -> String? {
+    (backgroundModes ?? []).contains("bluetooth-central") ? defaultRestoreIdentifier : nil
+  }
+
   init(
     context: ForeignOwnerContext,
     lease: ApplePlatformBackendLease,
@@ -160,7 +171,7 @@ final class ApplePlatformSession: ForeignPlatformOwnerSession, @unchecked Sendab
     }
   }
 
-  func waitEventReader() async throws {
+  func waitEventReaderDrained() async throws {
     let reader = withEventReaderLock {
       let reader = eventReader
       eventReader = nil
@@ -178,7 +189,7 @@ final class ApplePlatformSession: ForeignPlatformOwnerSession, @unchecked Sendab
   }
 
   func executeRecoveryAction(
-    sequence: UInt64,
+    sequence: RecoverySequence,
     action: ForeignPlatformRecoveryAction
   ) async throws -> ForeignPlatformActionResult {
     switch action {
@@ -235,7 +246,7 @@ final class ApplePlatformSession: ForeignPlatformOwnerSession, @unchecked Sendab
   }
 
   private func recoverTarget(
-    sequence: UInt64,
+    sequence: RecoverySequence,
     target: ForeignRecoveryTarget,
     freshOwner: Bool
   ) async throws -> ForeignPlatformActionResult {
@@ -323,7 +334,7 @@ final class ApplePlatformSession: ForeignPlatformOwnerSession, @unchecked Sendab
     }
   }
 
-  private func waitForRadioOn(sequence: UInt64) async throws -> ForeignPlatformActionResult {
+  private func waitForRadioOn(sequence: RecoverySequence) async throws -> ForeignPlatformActionResult {
     try await recoveryEvents.waitForRadioOn(sequence: sequence)
   }
 
@@ -334,7 +345,7 @@ final class ApplePlatformSession: ForeignPlatformOwnerSession, @unchecked Sendab
     return body()
   }
 
-  func resourceSnapshot() async throws -> [ForeignResourceCount] {
+  func resourceCounts() async throws -> [ForeignResourceCount] {
     let snapshot = await snapshotResources()
     let counts = try snapshot.map { name, count in
       guard count >= 0 else {
@@ -386,7 +397,9 @@ final class ApplePlatformSessionFactory: ForeignPlatformOwnerSessionFactory, @un
   ) throws -> ApplePlatformBackendLease {
     let native = try AppleBleBackend(
       queueLabel: queueLabel,
-      restoreIdentifier: ApplePlatformSession.defaultRestoreIdentifier,
+      restoreIdentifier: ApplePlatformSession.restoreIdentifier(
+        backgroundModes: Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
+      ),
     )
     return ApplePlatformBackendLease(
       backend: native,

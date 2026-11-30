@@ -1,0 +1,24 @@
+{
+  "scene": "mobile-radio-descriptor",
+  "step_timeout_ms": 20000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "adapter-state", "equals": "powered_on", "timeout_ms": 20000 },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "contains": "BleHubMultiRfV2DK", "timeout_ms": 30000 },
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "BleHubMultiRfV2DK" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 25000 },
+    { "op": "tap", "text": "Discover GATT" },
+    { "op": "wait", "id": "descriptor", "contains": "fff20000", "timeout_ms": 25000 },
+    { "op": "tap", "text": "Read", "within": "descriptor", "within_text": "fff20000" },
+    { "op": "wait", "id": "descriptor", "contains": "00 00", "timeout_ms": 20000 },
+    { "op": "read", "id": "descriptor", "contains": "fff20000", "as": "cccd_before" },
+    { "op": "tap", "text": "Subscribe", "within": "characteristic", "within_text": "fff20000" },
+    { "op": "wait", "id": "log-line", "contains": "subscribed", "timeout_ms": 20000 },
+    { "op": "tap", "text": "Read", "within": "descriptor", "within_text": "fff20000" },
+    { "op": "wait", "id": "descriptor", "contains": "01 00", "timeout_ms": 20000 },
+    { "op": "read", "id": "descriptor", "contains": "fff20000", "as": "cccd_subscribed" },
+    { "op": "tap", "text": "Unsubscribe", "within": "characteristic", "within_text": "fff20000" },
+    { "op": "wait", "id": "log-line", "contains": "unsubscribed", "timeout_ms": 20000 }
+  ]
+}

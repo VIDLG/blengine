@@ -20,7 +20,7 @@ from tools.react_native import bleng_scan_evidence as evidence
 
 RUN = "12345678-1234-4234-8234-123456789abc"
 DEVICE = "TESTPHYSICAL42"
-APP = "dev.blehub.formal"
+APP = "dev.blengine.formal"
 SERVICE = "12345678-1234-4234-8234-123456789abc"
 RESOURCE = "nrf-usb:SCANFIXTURE"
 PORT = "/dev/scan-fixture"
@@ -56,7 +56,7 @@ class ScanEvidenceTests(unittest.TestCase):
             archive.writestr("assets/index.android.bundle", b"bundle")
             archive.writestr("classes.dex", b"dex")
             archive.writestr("lib/arm64-v8a/libbleng_uniffi.so", b"elf")
-            archive.writestr("lib/arm64-v8a/libBleHubReactNativeBleng.so", b"elf")
+            archive.writestr("lib/arm64-v8a/libBlengReactNative.so", b"elf")
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def _make_fixture(self) -> dict:
@@ -354,8 +354,8 @@ class ScanEvidenceTests(unittest.TestCase):
                 "device": DEVICE,
                 "app_id": APP,
                 "test_apk_sha256": TEST_APK,
-                "test_component": "dev.blehub.formal.test/androidx.test.runner.AndroidJUnitRunner",
-                "test_class": "dev.blehub.formal.BlengSceneDriverInstrumentedTest",
+                "test_component": "dev.blengine.formal.test/androidx.test.runner.AndroidJUnitRunner",
+                "test_class": "dev.blengine.formal.BlengSceneDriverInstrumentedTest",
                 "plan": "scan",
                 "phases": [
                     {

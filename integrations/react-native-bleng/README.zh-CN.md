@@ -18,7 +18,7 @@ Refresh 会保留同一个 central 和活着的 capability。完整 reload 是�
 被维护的移动模块只消费已发布的产物：
 
 ```text
-Android: 标准 RN Android library module + dev.blehub:bleng:0.0.0 + dev.blehub:blehub-android:0.0.0
+Android: 标准 RN Android library module + dev.blengine:bleng:0.0.1 + dev.blengine:blehub-android:0.0.1
 Apple:   已 staged 的 combined apple-bleng UniFFI 包 + BleHubApple
 ```
 
@@ -170,9 +170,9 @@ Jest Workbench 测试覆盖 JS 路径；正式 App 与 `androidTest` APK 编译�
   已退休拓扑来验证。
 - **描述符只是数据。** BleHub 契约里没有任何东西读写描述符，所以投影只是 `{ uuid }`，描述符
   句柄被丢弃，而不是为了对称导出去。
-- **服务类型是三态。** `primary: Option<bool>` 被投影成 `'primary' | 'secondary' | 'unknown'`，
-  而不是可空布尔：这个面的其余部分用 `undefined` 表示缺失，Nitro 边界上的 `null` 会成为第二种
-  约定。
+- **服务类型是二态。** 平台对每个被发现的服务都会答主/次（CoreBluetooth 的 `isPrimary`、
+  Android 的 `SERVICE_TYPE_PRIMARY`/`SERVICE_TYPE_SECONDARY`），所以 `primary: bool` 直接投影成
+  `'primary' | 'secondary'`；没有第三种 `unknown` 让调用方去分支。
 - **缺失与值不同。** `BlengReadResult` 携带字节，所以零长度读是成功；`BlengRssiResult` 携带读数，
   所以 `0` 与负 dBm 都是真实值。两者都有测试。
 - **写是回执。** 成功的写等待意味着 BLeng 观察到完成，而不是对端已存储该值；Workbench 正是这样
@@ -325,7 +325,7 @@ try {
   }
 }
 // 取消永远是显式的：丢弃 `result` 不会取消。
-const receipt = await pending.cancel()
+const receipt = await pending.cancel() // receipt.outcome 说明 controller 是否收下了请求
 ```
 
 三条规则让它成为派生的，而不是第二个操作模型：它只通过该操作自己的有界 `wait` 结算；取消只通过

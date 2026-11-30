@@ -1,0 +1,32 @@
+[package]
+name = "bleng-desktop-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The `bleng-desktop` sample front end: one-shot CLI plus the `serve` daemon"
+
+[[bin]]
+name = "bleng-desktop"
+path = "src/main.rs"
+
+[features]
+default = []
+# Forwards to the host's macOS Apple backend link. Requires a Swift toolchain and
+# BLEHUB_APPLE_UNIFFI_PACKAGE_PATH (see crates/bleng-host/build.rs).
+apple-backend = ["bleng-host/apple-backend", "bleng-server/apple-backend"]
+
+[dependencies]
+blehub = { path = "../../../crates/blehub" }
+# This binary is the sample harness for the offline scenes, so it links the in-memory backend
+# itself. A real run uses `--backend apple`; the fake never touches a radio and is not RF evidence.
+blehub-testkit = { path = "../../../testkits/blehub-testkit" }
+bleng-host = { path = "../../../crates/bleng-host" }
+bleng-protocol = { path = "../../../crates/bleng-protocol" }
+bleng-server = { path = "../../../crates/bleng-server" }
+clap.workspace = true
+serde_json = "1.0.151"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "io-std", "sync"] }
+
+[dev-dependencies]
+serde_json = "1.0.151"

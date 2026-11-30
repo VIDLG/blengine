@@ -1,12 +1,12 @@
 use super::support::{
     AdvertisementObservation, Arc, BleEvent, BleHub, CommandId, ConnectionId, DiscoverGattCommand,
-    Duration, EventIngressStatus, EventScenario, FakeBackend, GattCharacteristicId, GattSessionId,
+    Duration, EventIngressStatus, EventScenario, GattCharacteristicId, GattSessionId,
     NotificationAction, NotificationMode, NotificationModeRequest, NotificationState, PeripheralId,
     ReadCharacteristicCommand, RecordedCommand, RuntimeOwner, ScanOptions, ScanSessionId,
-    ScanStopReason, ScanStopResult, SetNotificationsCommand, StartScanCommand, StopScanCommand,
-    SubscriptionId, WaiterError, WriteCharacteristicCommand, WriteType, command_completed,
-    connect_scenario, disconnected_event, init_command, init_snapshot, init_snapshot_event,
-    read_database,
+    ScanStopReason, ScanStopResult, ScenarioBackend, SetNotificationsCommand, StartScanCommand,
+    StopScanCommand, SubscriptionId, WaiterError, WriteCharacteristicCommand, WriteType,
+    command_completed, connect_scenario, disconnected_event, init_command, init_snapshot,
+    init_snapshot_event, read_database,
 };
 
 #[test]
@@ -27,7 +27,7 @@ fn one_hub_two_peripherals_keep_gatt_operations_and_notification_routes_independ
         .notifiable = true;
     let a = GattCharacteristicId { value: 30 };
     let b = GattCharacteristicId { value: 31 };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::emit_before_return(
             init_command(1),
             vec![init_snapshot_event(Some(1)), command_completed(1, None)],

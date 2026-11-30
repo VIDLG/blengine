@@ -34,6 +34,12 @@ export const RUN_STATUS_KEYS = [
   // returned, and whether the peer this run is linked to appears among them. A count alone
   // would not say the inventory describes *this* link.
   'devices', 'devicesCount', 'devicesPeer', 'devicesKind',
+  // The platform-identity adopt lane: the async terminal, and whether the resolved capability
+  // names the same key as the live link (`yes|no|none`).
+  'platformAdopt', 'platformAdoptMatches',
+  // Adopting one inventory key: the answer the platform gave (`none|pending|done|unsupported|failed`).
+  // It is a submission with no wait, and `unsupported` is an answer, not a failure.
+  'adopt',
   // The standing "connect when the peer appears" lane: `none|pending|done|unsupported|failed`.
   // `unsupported` is a platform answer (CoreBluetooth has no auto-connect), not a failure.
   'auto',
@@ -126,6 +132,12 @@ export interface RunStatusInput {
     devicePeer?: boolean
     /** Which inventory the completed query asked for: `connected`, `bonded` or `companion`. */
     deviceKind?: string
+    /** The adopt lane's terminal (`none|pending|done|unsupported|failed`). */
+    adoptPhase: string
+    /** The platform-identity adopt lane's terminal, same vocabulary (it has a wait). */
+    platformAdoptPhase: string
+    /** Whether the resolved capability names the live link's key; absent until it settles. */
+    platformAdoptMatches?: boolean
     /** The auto-connect lane's terminal (`none|pending|done|unsupported|failed`). */
     autoPhase: string
     /** The radio-control lane's terminal, same vocabulary. */
@@ -223,6 +235,11 @@ export function runStatusFacts(input: RunStatusInput): RunStatusFacts {
       ? RUN_STATUS_NONE
       : view.devicePeer ? 'yes' : 'no',
     devicesKind: view.deviceKind ?? RUN_STATUS_NONE,
+    adopt: view.adoptPhase,
+    platformAdopt: view.platformAdoptPhase,
+    platformAdoptMatches: view.platformAdoptMatches === undefined
+      ? RUN_STATUS_NONE
+      : view.platformAdoptMatches ? 'yes' : 'no',
     auto: view.autoPhase,
     radio: view.radioPhase,
     radioTarget: view.radioTarget ?? RUN_STATUS_NONE,

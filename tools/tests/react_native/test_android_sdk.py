@@ -173,10 +173,10 @@ class AndroidPermissionTests(unittest.TestCase):
 
 class _IdentitySdkCase(unittest.TestCase):
     serial = "synthetic-phone"
-    package = "com.blehubblenghost"
+    package = "dev.blengine.reactnative.host"
     digest = "ab" * 32
     boot = "11111111-2222-4333-8444-555555555555"
-    apk = "/data/app/~~token==/com.blehubblenghost-token==/base.apk"
+    apk = "/data/app/~~token==/dev.blengine.reactnative.host-token==/base.apk"
 
     def setUp(self) -> None:
         self.clock = 100.0

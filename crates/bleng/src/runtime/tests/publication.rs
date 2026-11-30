@@ -3,14 +3,14 @@ use super::BlengActor;
 use crate::{
     runtime::{
         RuntimeLifecycle, RuntimePhase,
-        reservations::{CancellationDecision, CancellationReceiver},
+        reservations::{CancellationDecision, CancellationReceiver, CancellationStart},
         shared::IdGenerator,
     },
     waiter::{WaiterError, WaiterExpectation, WaiterOutcome, WaiterSuccess},
 };
 use blehub::{
-    BleEvent, CommandId, ConnectionId, ConnectionState, ConnectionStateResult, PeripheralId,
-    ScanStopReason, ScanStopResult,
+    BleEvent, CancelOutcome, CommandId, ConnectionId, ConnectionState, ConnectionStateResult,
+    PeripheralId, ScanStopReason, ScanStopResult,
 };
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -149,11 +149,11 @@ fn cancel(actor: &mut BlengActor, command_id: CommandId) -> CancellationReceiver
     receipt
 }
 
-fn control(command_id: CommandId, accepted: bool) -> Result<(), WaiterError> {
+fn control(_command_id: CommandId, accepted: bool) -> Result<CancelOutcome, WaiterError> {
     if accepted {
-        Ok(())
+        Ok(CancelOutcome::Requested)
     } else {
-        Err(WaiterError::OperationAlreadyCompleted(command_id))
+        Ok(CancelOutcome::AlreadyTerminal)
     }
 }
 
@@ -881,7 +881,7 @@ fn publication_order_dispatch_rejection_finishes_pending_control_without_strandi
             }),
             prepared.actor_ref().clone(),
         );
-        assert_eq!(*receipt_a.borrow(), Some(Ok(())));
+        assert_eq!(*receipt_a.borrow(), Some(Ok(CancelOutcome::Requested)));
         assert_eq!(result_a.try_recv(), Ok(Err(WaiterError::Cancelled)));
         if let Some((b, _result_b, receipt_b)) = sibling {
             assert!(
@@ -1241,7 +1241,7 @@ fn read_result_after_rejected_control(stages: &[u8]) {
         }
         assert!(drain(&mut rx).is_empty());
         assert!(receipt.borrow().is_none());
-        let rejection = Err(WaiterError::OperationNotCancellable(id));
+        let rejection = Ok(CancelOutcome::NotCancellable);
         actor.handle_cancellation_result(id, rejection.clone());
         assert_eq!(*receipt.borrow(), Some(rejection.clone()));
         if let Some(expected) = expected {
@@ -1323,8 +1323,8 @@ fn cancel_loss_cancelled_terminal_before_loss_preserves_target_without_delaying_
         }
         assert!(receipt.borrow().is_none());
         assert!(drain(&mut rx).is_empty());
-        actor.handle_cancellation_result(target, Ok(()));
-        assert_eq!(*receipt.borrow(), Some(Ok(())));
+        actor.handle_cancellation_result(target, Ok(CancelOutcome::Requested));
+        assert_eq!(*receipt.borrow(), Some(Ok(CancelOutcome::Requested)));
         if terminal_first {
             assert_eq!(target_result.try_recv(), Ok(Err(WaiterError::Cancelled)));
         }
@@ -1340,7 +1340,7 @@ fn cancel_loss_cancelled_terminal_before_loss_preserves_target_without_delaying_
                 .require_peripheral_available(20.into()),
             Ok(())
         );
-        actor.handle_cancellation_result(target, Ok(()));
+        actor.handle_cancellation_result(target, Ok(CancelOutcome::Requested));
         assert!(drain(&mut rx).is_empty());
         assert_eq!(
             target_result.try_recv(),
@@ -1384,7 +1384,7 @@ fn cancel_loss_completed_disconnect_is_completed_while_sibling_control_retains_r
         };
         assert!(matches!(
             request_cancel(&mut actor),
-            Err(WaiterError::OperationNotCancellable(id)) if id == disconnect
+            Ok(CancellationStart::Answered(CancelOutcome::NotCancellable))
         ));
         let completion = actor.reservations.completion_observer(disconnect).unwrap();
         let domain = BleEvent::ConnectionStateChanged {
@@ -1406,7 +1406,7 @@ fn cancel_loss_completed_disconnect_is_completed_while_sibling_control_retains_r
         );
         assert!(matches!(
             request_cancel(&mut actor),
-            Err(WaiterError::OperationNotCancellable(id)) if id == disconnect
+            Ok(CancellationStart::Answered(CancelOutcome::NotCancellable))
         ));
         actor.handle_ingress_event(events[1].clone());
         assert_eq!(
@@ -1424,10 +1424,10 @@ fn cancel_loss_completed_disconnect_is_completed_while_sibling_control_retains_r
             Err(WaiterError::PeripheralBusy),
             "the unresolved sibling receipt still owns the retired connection root"
         );
-        assert_eq!(
-            request_cancel(&mut actor).err(),
-            Some(WaiterError::OperationAlreadyCompleted(disconnect))
-        );
+        assert!(matches!(
+            request_cancel(&mut actor),
+            Ok(CancellationStart::Answered(CancelOutcome::AlreadyTerminal))
+        ));
         assert!(drain(&mut rx).is_empty());
         actor.handle_cancellation_result(read, control(read, false));
         assert_eq!(*receipt.borrow(), Some(control(read, false)));

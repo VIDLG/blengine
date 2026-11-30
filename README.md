@@ -51,7 +51,10 @@ flowchart TD
 | `crates/bleng-supervisor` | Session/owner lifecycle, recovery policy, bounded observation lanes. |
 | `crates/blehub-uniffi`, `crates/bleng-uniffi` | One Stable UniFFI image per package line. |
 | `platforms/apple`, `platforms/android` | Production backends: CoreBluetooth, Android framework BLE. |
-| `integrations/react-native-bleng` | The React Native (Nitro) package and its pinned specs. |
+| `integrations/react-native-bleng`, `integrations/tauri-plugin-bleng` | Framework adapters: the RN (Nitro) package and the Tauri 2 plugin. |
+| `frontends/dashboard` | The shared React + Astryx front end consumed by the daemon sample, the Tauri quickstart and the Tauri workbench. |
+| `examples/desktop/cli`, `examples/tauri-quickstart`, `examples/react-native-bleng-quickstart` | Runnable samples: the daemon/CLI, the Tauri usage quickstart and the React Native usage quickstart. Never released. |
+| `tests/consumers/tauri-bleng` | Self-contained Tauri workbench: scene executor, pinned surface, mobile shells and scene plans. |
 | `api-snapshots/` | Reviewed public API shape; the mechanical stand-in for a freeze. |
 | `tests/` | Conformance, FFI/package consumers, HIL lanes, peripheral fixtures, shared support. |
 | `tools/` | Host tooling: builds, evidence capture, device and radio leases. |
@@ -109,7 +112,7 @@ separate, explicitly leased step.
 |---|---|
 | `cargo test --workspace` | Contract, runtime, supervisor policy and fake-backend conformance. |
 | `cargo test -p bleng-supervisor --features ffi` | The exported FFI surface itself, which only compiles under that feature. |
-| `tests/consumers/` | A published artifact compiles and links in a clean host. |
+| `tests/consumers/` | A published artifact (or, for Tauri, the workbench) compiles, links and runs in a self-contained host. |
 | Native UI scenes | In-process XCTest / instrumented scenes drive the real App and return one receipt. |
 | RF lanes | The real radio, peer and fixture, per run, under an explicit lease. |
 

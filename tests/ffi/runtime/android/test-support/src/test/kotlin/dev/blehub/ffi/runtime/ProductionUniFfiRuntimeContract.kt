@@ -2,6 +2,7 @@ package dev.blehub.ffi.runtime
 
 import dev.blehub.AdapterSnapshot
 import dev.blehub.AdapterState
+import dev.blehub.AdoptPlatformCommand
 import dev.blehub.AdvertisementObservation
 import dev.blehub.AssociateCompanionDeviceCommand
 import dev.blehub.AuthorizationState
@@ -16,6 +17,7 @@ import dev.blehub.BleHub
 import dev.blehub.BleHubException
 import dev.blehub.BluetoothUuid
 import dev.blehub.CancelOperationRequest
+import dev.blehub.CancelOutcome
 import dev.blehub.CharacteristicProperties
 import dev.blehub.CommandDispatchException
 import dev.blehub.CommandId
@@ -570,11 +572,13 @@ private class TestBackend(
 
     override fun queryDevices(command: QueryDevicesCommand) = Unit
 
+    override fun adoptPlatform(command: AdoptPlatformCommand) = Unit
+
     override fun associateCompanionDevice(command: AssociateCompanionDeviceCommand) = Unit
 
     override fun refreshGattCache(command: RefreshGattCacheCommand) = Unit
 
-    override fun cancelOperation(request: CancelOperationRequest) = Unit
+    override fun cancelOperation(request: CancelOperationRequest) = CancelOutcome.REQUESTED
 
     override fun dispose() {
         disposeCount.incrementAndGet()

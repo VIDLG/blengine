@@ -80,6 +80,7 @@ mod device_query;
 mod gatt;
 mod initialization;
 mod io;
+mod platform_adoption;
 mod publication;
 mod scan;
 mod subscription;
@@ -89,7 +90,9 @@ mod top_level;
 #[cfg(test)]
 mod tests;
 
-pub(super) use cancellation::{CancellationDecision, CancellationReceiver};
+#[cfg(test)]
+pub(super) use cancellation::CancellationReceiver;
+pub(super) use cancellation::{CancellationDecision, CancellationStart};
 use command_progress::{BufferedEventDisposition, CommandProgress};
 pub(super) use command_progress::{DispatchAction, DispatchResolution, ReconciliationFault};
 
@@ -99,6 +102,7 @@ pub(super) use adapter_control::AdapterControlState;
 pub(super) use companion_association::CompanionAssociationState;
 pub(super) use device_query::DeviceQueryState;
 pub(super) use initialization::InitializationState;
+pub(super) use platform_adoption::PlatformAdoptionState;
 pub(super) use publication::PublicationDecision;
 use publication::{PublicationGate, PublicationRelease, ScopedPublication};
 pub(super) use scan::ScanState;
@@ -123,6 +127,7 @@ pub(super) struct ReservationCoordinator {
     initialization: InitializationState,
     adapter: AdapterControlState,
     devices: DeviceQueryState,
+    adoption: PlatformAdoptionState,
     companion: CompanionAssociationState,
     scan: ScanState,
     connections: ConnectionReservations,
@@ -175,6 +180,13 @@ impl ReservationCoordinator {
             pub(super) fn require_devices_query_available(&self) -> Result<(), WaiterError>;
             #[call(reserve)]
             pub(super) fn reserve_device_query(&mut self, command_id: CommandId);
+        }
+
+        to self.adoption {
+            #[call(require_available)]
+            pub(super) fn require_platform_adoption_available(&self) -> Result<(), WaiterError>;
+            #[call(reserve)]
+            pub(super) fn reserve_platform_adoption(&mut self, command_id: CommandId);
         }
 
         to self.companion {
@@ -332,6 +344,7 @@ impl ReservationCoordinator {
             CommandRoute::Initialization => self.initialization.completion_observer(command_id),
             CommandRoute::AdapterControl => self.adapter.completion_observer(command_id),
             CommandRoute::DevicesQuery => self.devices.completion_observer(command_id),
+            CommandRoute::AdoptPlatform => self.adoption.completion_observer(command_id),
             CommandRoute::CompanionAssociation => self.companion.completion_observer(command_id),
             CommandRoute::ScanStart | CommandRoute::ScanStop => {
                 self.scan.completion_observer(command_id)
@@ -366,6 +379,7 @@ impl ReservationCoordinator {
             CommandRoute::Initialization => Some(CancellationDecision::NotCancellable),
             CommandRoute::AdapterControl => self.adapter.request_cancellation(command_id),
             CommandRoute::DevicesQuery => self.devices.request_cancellation(command_id),
+            CommandRoute::AdoptPlatform => self.adoption.request_cancellation(command_id),
             CommandRoute::CompanionAssociation => self.companion.request_cancellation(command_id),
             CommandRoute::ScanStart | CommandRoute::ScanStop => {
                 self.scan.request_cancellation(command_id)
@@ -392,6 +406,7 @@ impl ReservationCoordinator {
             CommandRoute::Initialization => false,
             CommandRoute::AdapterControl => false,
             CommandRoute::DevicesQuery => false,
+            CommandRoute::AdoptPlatform => false,
             CommandRoute::CompanionAssociation => false,
             #[cfg(test)]
             CommandRoute::Test => false,
@@ -401,7 +416,7 @@ impl ReservationCoordinator {
     fn try_resolve_cancellation(
         &mut self,
         command_id: CommandId,
-        result: Result<(), WaiterError>,
+        result: Result<blehub::CancelOutcome, WaiterError>,
     ) -> bool {
         let Some(route) = self.commands.route(command_id) else {
             return false;
@@ -416,6 +431,7 @@ impl ReservationCoordinator {
             CommandRoute::Initialization => false,
             CommandRoute::AdapterControl => false,
             CommandRoute::DevicesQuery => false,
+            CommandRoute::AdoptPlatform => false,
             CommandRoute::CompanionAssociation => false,
             #[cfg(test)]
             CommandRoute::Test => false,
@@ -436,6 +452,7 @@ impl ReservationCoordinator {
             CommandRoute::Initialization => false,
             CommandRoute::AdapterControl => false,
             CommandRoute::DevicesQuery => false,
+            CommandRoute::AdoptPlatform => false,
             CommandRoute::CompanionAssociation => false,
             #[cfg(test)]
             CommandRoute::Test => false,
@@ -456,6 +473,7 @@ impl ReservationCoordinator {
             CommandRoute::Initialization => false,
             CommandRoute::AdapterControl => false,
             CommandRoute::DevicesQuery => false,
+            CommandRoute::AdoptPlatform => false,
             CommandRoute::CompanionAssociation => false,
             #[cfg(test)]
             CommandRoute::Test => false,
@@ -476,6 +494,7 @@ impl ReservationCoordinator {
             CommandRoute::Initialization => Vec::new(),
             CommandRoute::AdapterControl => Vec::new(),
             CommandRoute::DevicesQuery => Vec::new(),
+            CommandRoute::AdoptPlatform => Vec::new(),
             CommandRoute::CompanionAssociation => Vec::new(),
             #[cfg(test)]
             CommandRoute::Test => Vec::new(),
@@ -488,7 +507,7 @@ impl ReservationCoordinator {
     pub(super) fn resolve_cancellation_and_release_public_events(
         &mut self,
         command_id: CommandId,
-        result: Result<(), WaiterError>,
+        result: Result<blehub::CancelOutcome, WaiterError>,
     ) -> Vec<BleEvent> {
         self.try_resolve_cancellation(command_id, result);
         self.take_cancellation_public_events(command_id)
@@ -509,6 +528,7 @@ impl ReservationCoordinator {
             Some(CommandRoute::Initialization) => PublicationTarget::Publish,
             Some(CommandRoute::AdapterControl) => PublicationTarget::Publish,
             Some(CommandRoute::DevicesQuery) => PublicationTarget::Publish,
+            Some(CommandRoute::AdoptPlatform) => PublicationTarget::Publish,
             Some(CommandRoute::CompanionAssociation) => PublicationTarget::Publish,
             #[cfg(test)]
             Some(CommandRoute::Test) => PublicationTarget::Publish,
@@ -536,6 +556,7 @@ impl ReservationCoordinator {
                 }
                 BleEvent::AdapterSnapshotChanged { .. }
                 | BleEvent::DevicesListed { .. }
+                | BleEvent::PlatformPeerAdopted { .. }
                 | BleEvent::CompanionPresenceChanged { .. }
                 | BleEvent::BackendError { .. } => PublicationTarget::Publish,
             },
@@ -576,6 +597,7 @@ impl ReservationCoordinator {
             }
             (event, Some(CommandRoute::AdapterControl)) => self.adapter.gate_event(event)?,
             (event, Some(CommandRoute::DevicesQuery)) => self.devices.gate_event(event)?,
+            (event, Some(CommandRoute::AdoptPlatform)) => self.adoption.gate_event(event)?,
             (event, Some(CommandRoute::CompanionAssociation)) => {
                 self.companion.gate_event(event)?
             }
@@ -594,6 +616,7 @@ impl ReservationCoordinator {
         match event {
             BleEvent::AdapterSnapshotChanged { .. } => self.initialization.record_event(event),
             BleEvent::DevicesListed { .. } => self.devices.record_event(event),
+            BleEvent::PlatformPeerAdopted { .. } => self.adoption.record_event(event),
             BleEvent::ScanStarted { .. } | BleEvent::ScanStopped { .. } => {
                 self.scan.record_event(event)
             }
@@ -627,6 +650,13 @@ impl ReservationCoordinator {
             }
             CommandRoute::DevicesQuery => {
                 let resolution = self.devices.resolve_dispatch(command_id, result);
+                if result.is_err() && resolution.is_some() {
+                    self.remove_commands([command_id]);
+                }
+                resolution.unwrap_or_default()
+            }
+            CommandRoute::AdoptPlatform => {
+                let resolution = self.adoption.resolve_dispatch(command_id, result);
                 if result.is_err() && resolution.is_some() {
                     self.remove_commands([command_id]);
                 }
@@ -679,6 +709,9 @@ impl ReservationCoordinator {
             CommandRoute::DevicesQuery => {
                 self.devices.record_terminal(command_id, &result);
             }
+            CommandRoute::AdoptPlatform => {
+                self.adoption.record_terminal(command_id, &result);
+            }
             CommandRoute::CompanionAssociation => {
                 self.companion.record_terminal(command_id, &result);
             }
@@ -700,6 +733,7 @@ impl ReservationCoordinator {
             CommandRoute::Initialization => self.initialization.waiter_result(command_id),
             CommandRoute::AdapterControl => self.adapter.waiter_result(command_id),
             CommandRoute::DevicesQuery => self.devices.waiter_result(command_id),
+            CommandRoute::AdoptPlatform => self.adoption.waiter_result(command_id),
             CommandRoute::CompanionAssociation => self.companion.waiter_result(command_id),
             CommandRoute::ScanStart | CommandRoute::ScanStop => self.scan.waiter_result(command_id),
             CommandRoute::Connection { connection_id } => self
@@ -727,6 +761,7 @@ impl ReservationCoordinator {
         }
         retired.extend(self.adapter.retire_completed());
         retired.extend(self.devices.retire_completed());
+        retired.extend(self.adoption.retire_completed());
         retired.extend(self.companion.retire_completed());
         retired.extend(self.connections.retire_completed());
         retired.extend(self.scan.retire_completed());

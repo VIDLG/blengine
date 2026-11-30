@@ -202,6 +202,18 @@ export function isBlengFailure(value: unknown): value is BlengFailure {
 }
 
 /**
+ * Whether a cancel receipt says a controller accepted the request.
+ *
+ * `requested` is the only arm that means the request was delivered to the engine. Every other arm
+ * is an answer (`alreadyTerminal`, `notInFlight`, `notCancellable`, `ownerUnavailable`), and a real
+ * fault arrives as `failure` instead of an outcome. Delivery is still not rollback: the operation's
+ * own terminal follows.
+ */
+export function wasCancelRequested(receipt: BlengReceipt): boolean {
+  return receipt.failure === undefined && receipt.outcome === 'requested'
+}
+
+/**
  * Accept one `begin*` result and describe how to await it.
  *
  * A refused submission is a synchronous fact, so it throws here instead of returning a promise

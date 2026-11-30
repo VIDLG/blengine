@@ -31,8 +31,8 @@ from tools.react_native.bleng_scan_evidence import (
 from tools.react_native.bleng_scan_runner import MAX_SCENE_SECONDS, PreparedScanHandoff
 
 DEVICE = "3ac5cc09"
-APP_ID = "com.blehubblenghost"
-ACTIVITY = "com.blehubblenghost.MainActivity"
+APP_ID = "dev.blengine.reactnative.host"
+ACTIVITY = "dev.blengine.reactnative.host.MainActivity"
 FIXTURE_PORT = "/dev/cu.usbmodem0010502520281"
 FIXTURE_IDENTITY = "jlink:1050252028"
 SERVICE_UUID = "fff00000-0000-4000-8000-000000000000"
@@ -49,7 +49,7 @@ def _release_shaped_apk(path: Path) -> str:
             ("assets/index.android.bundle", b"bundle"),
             ("classes.dex", b"dex"),
             ("lib/arm64-v8a/libbleng_uniffi.so", b"so"),
-            ("lib/arm64-v8a/libBleHubReactNativeBleng.so", b"so"),
+            ("lib/arm64-v8a/libBlengReactNative.so", b"so"),
         ):
             archive.writestr(name, payload)
     return hashlib.sha256(path.read_bytes()).hexdigest()

@@ -2,16 +2,41 @@
 
 use std::{future::Future, sync::Arc};
 
+use async_trait::async_trait;
 use tokio::time::Instant;
 
 use blehub::{
     AdapterSnapshot, BondState, CommandId, ConnectionId, GattDatabase, MtuInfo, NotificationMode,
-    ScanSessionId, SubscriptionId,
+    PeripheralId, ScanSessionId, SubscriptionId,
 };
 
 use crate::{error::BlengError, runtime};
 
 use super::completion_deadline;
+
+/// The typed answer to one cancellation request lives in the canonical crate, so the backend
+/// boundary, the runtime and every product facade share one vocabulary instead of reclassifying
+/// the same answer at each layer. `pub use` also brings the name into this module.
+pub use blehub::CancelOutcome;
+
+/// An operation somebody is waiting on: identifiable, and cancellable without consuming its result.
+///
+/// This is the type-erased half of the concrete handles above, so a Rust host can hold "the
+/// operation in flight" without re-listing every operation type. It is Rust-only (no UniFFI
+/// attribute): a foreign caller already holds the concrete handle, and the bindings gain nothing
+/// from a trait nobody there can hold as a trait object.
+///
+/// `async_trait` rather than a native `async fn`: the trait is used as `Arc<dyn PendingOperation>`,
+/// and a native `async fn` is not dyn-compatible. The expansion is the same boxed future either
+/// way; this spelling keeps the trait and its impls reading as ordinary async code.
+#[async_trait]
+pub trait PendingOperation: Send + Sync {
+    /// Stable command ID, not proof of admission or BLE success.
+    fn command_id(&self) -> CommandId;
+
+    /// Requests cancellation without consuming the result; no remote rollback.
+    async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
+}
 
 // Foreign tasks and caller runtimes share one private implementation; public
 // objects remain concrete so UniFFI and source-level API tools see every method.
@@ -43,21 +68,22 @@ impl<M: runtime::OperationSpec> OperationAdapter<M> {
     /// Wins locally before dispatch claim, or waits for actor/backend control
     /// acknowledgement after claim. Neither path consumes the result or proves
     /// native teardown; dropping the caller's waiter does not request cancellation.
-    async fn cancel(&self) -> Result<(), BlengError> {
+    async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
         let control = self.control.clone();
         let command_id = self.command_id;
-        let result = self
-            .owner
-            .run_task(async move { control.cancel(command_id).await })
-            .await?
-            .map_err(BlengError::from);
-        match result {
-            Err(BlengError::OperationNotFound { command_id })
-                if self.result_slot.is_completed() =>
-            {
-                Err(BlengError::OperationAlreadyCompleted { command_id })
+        let outcome = cancel_outcome(
+            self.owner
+                .run_task(async move { control.cancel(command_id).await })
+                .await?
+                .map_err(BlengError::from),
+        )?;
+        // The runtime no longer tracks a completed result after retirement; the facade's own
+        // completed slot is the authority for "there was nothing to interrupt".
+        match outcome {
+            CancelOutcome::NotInFlight if self.result_slot.is_completed() => {
+                Ok(CancelOutcome::AlreadyTerminal)
             }
-            result => result,
+            outcome => Ok(outcome),
         }
     }
 
@@ -110,8 +136,8 @@ impl InitializeOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -160,8 +186,8 @@ impl StartScanOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -184,8 +210,8 @@ impl StopScanOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -223,8 +249,8 @@ impl ConnectOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -247,8 +273,8 @@ impl DisconnectOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -271,8 +297,8 @@ impl DiscoverGattOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -295,8 +321,8 @@ impl ReadOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -319,8 +345,8 @@ impl WriteOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -370,8 +396,8 @@ impl EnableNotificationsOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -400,8 +426,8 @@ impl DisableNotificationsOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -424,8 +450,8 @@ impl ReadRssiOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -448,8 +474,8 @@ impl ReadDescriptorOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -472,8 +498,8 @@ impl WriteDescriptorOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one receipt; a receipt is not a read-back.
@@ -496,8 +522,8 @@ impl MtuOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one result; timeout starts when wait is called.
@@ -520,8 +546,8 @@ impl SetConnectionPriorityOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one receipt; the platform reports no effective link mode.
@@ -543,12 +569,35 @@ impl QueryDevicesOperation {
     }
 
     /// Requests cancellation without consuming the result; a read-only query has no native work.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one inventory snapshot.
     pub async fn wait(&self, timeout_ms: u64) -> Result<Vec<blehub::DeviceRecord>, BlengError> {
+        self.operation.wait(timeout_ms).await
+    }
+}
+
+/// One identity resolution into a backend peripheral id, and independent cancellation capability.
+#[derive(uniffi::Object)]
+pub struct AdoptPlatformOperation {
+    pub(super) operation: OperationAdapter<runtime::BeginAdoptPlatform>,
+}
+
+#[uniffi::export]
+impl AdoptPlatformOperation {
+    pub fn command_id(&self) -> CommandId {
+        self.operation.command_id
+    }
+
+    /// Requests cancellation without consuming the result; resolution has no native work.
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
+    }
+
+    /// Consumes one resolved peripheral id a normal connect can address.
+    pub async fn wait(&self, timeout_ms: u64) -> Result<PeripheralId, BlengError> {
         self.operation.wait(timeout_ms).await
     }
 }
@@ -566,8 +615,8 @@ impl RefreshGattCacheOperation {
     }
 
     /// Requests cancellation without consuming the result; a completed refresh has no rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one receipt; success means the platform accepted the refresh and the engine
@@ -591,8 +640,8 @@ impl SetAdapterEnabledOperation {
     }
 
     /// Requests cancellation without consuming the result; a power request has no rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one receipt; the new adapter state arrives through the adapter lane.
@@ -616,8 +665,8 @@ impl AssociateCompanionDeviceOperation {
     }
 
     /// Requests cancellation without consuming the result; a chooser request has no rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        self.operation.cancel().await
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(self.operation.cancel().await)
     }
 
     /// Consumes one receipt; the association list arrives through the companion inventory query.
@@ -686,11 +735,11 @@ impl BondOperation {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel(&self) -> Result<(), BlengError> {
-        match &self.direction {
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(match &self.direction {
             BondDirection::Create(operation) => operation.cancel().await,
             BondDirection::Remove(operation) => operation.cancel().await,
-        }
+        })
     }
 
     /// Consumes one terminal bond state; `Bonded` for create, `None` for removal.
@@ -699,5 +748,81 @@ impl BondOperation {
             BondDirection::Create(operation) => operation.wait(timeout_ms).await,
             BondDirection::Remove(operation) => operation.wait(timeout_ms).await,
         }
+    }
+}
+
+/// Maps a concrete adapter's answer onto the host-facing outcome.
+///
+/// The adapters already answer with [`CancelOutcome`]; this helper adds the one fact the facade
+/// owns: a closed owner means the request could not be delivered, which is an answer and not a
+/// failure of the caller's call. This is the single place that rule lives.
+pub(super) fn cancel_outcome(
+    result: Result<CancelOutcome, BlengError>,
+) -> Result<CancelOutcome, BlengError> {
+    match result {
+        Err(BlengError::Closed) => Ok(CancelOutcome::OwnerUnavailable),
+        result => result,
+    }
+}
+
+/// Implements [`PendingOperation`] for a handle that wraps exactly one adapter.
+macro_rules! pending_operations {
+    ($($operation:ident),+ $(,)?) => {$(
+        #[::async_trait::async_trait]
+        impl PendingOperation for $operation {
+            fn command_id(&self) -> CommandId {
+                self.operation.command_id
+            }
+
+            async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+                // The adapter's own `cancel`, not this method.
+                cancel_outcome(self.operation.cancel().await)
+            }
+        }
+    )+};
+}
+
+// One row per operation a host can submit — the only list of them in the tree, and it sits beside
+// the types it names. `InitializeOperation` is absent on purpose: the wire's `OperationKindDto` has
+// no `initialize` arm (a host initialises before any lease can be asked to cancel it), so a host
+// never records it as "in flight". `MtuOperation` is one row although a host submits it for both a
+// query and a request — one type, one wire kind.
+pending_operations!(
+    AdoptPlatformOperation,
+    AssociateCompanionDeviceOperation,
+    ConnectOperation,
+    DisableNotificationsOperation,
+    DisconnectOperation,
+    DiscoverGattOperation,
+    EnableNotificationsOperation,
+    MtuOperation,
+    QueryDevicesOperation,
+    ReadDescriptorOperation,
+    ReadOperation,
+    ReadRssiOperation,
+    RefreshGattCacheOperation,
+    SetAdapterEnabledOperation,
+    SetConnectionPriorityOperation,
+    StartScanOperation,
+    StopScanOperation,
+    WriteDescriptorOperation,
+    WriteOperation,
+);
+
+/// Bonding is the one handle that wraps two adapters, so it is the one hand-written impl.
+#[async_trait]
+impl PendingOperation for BondOperation {
+    fn command_id(&self) -> CommandId {
+        match &self.direction {
+            BondDirection::Create(operation) => operation.command_id,
+            BondDirection::Remove(operation) => operation.command_id,
+        }
+    }
+
+    async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
+        cancel_outcome(match &self.direction {
+            BondDirection::Create(operation) => operation.cancel().await,
+            BondDirection::Remove(operation) => operation.cancel().await,
+        })
     }
 }

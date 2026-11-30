@@ -41,7 +41,16 @@ internal fun operationAbortedError(message: String) = BleEventError(
 internal fun gattError(message: String, status: Int? = null) = BleEventError(
     category = BleErrorCategory.GATT,
     message = message,
-    platformDetails = platformDetails(status?.toString(), "BluetoothGatt", null, status),
+    platformDetails = platformDetails(
+        status?.toString(),
+        "BluetoothGatt",
+        null,
+        status,
+        // A remote ATT error arrives as its own GATT status (0x01-0x11). Stack-level `GATT_*`
+        // codes (133, 257, …) are not ATT responses and must not claim to be one; the raw value
+        // stays in `status` either way.
+        attCode = status?.takeIf { it in 1..0x11 },
+    ),
 )
 
 internal fun permissionError(message: String?) = BleEventError(
@@ -52,6 +61,12 @@ internal fun permissionError(message: String?) = BleEventError(
 
 internal fun notSupportedError(message: String) = BleEventError(
     category = BleErrorCategory.NOT_SUPPORTED,
+    message = message,
+    platformDetails = platformDetails(null, "AndroidBleBackend", null),
+)
+
+internal fun notFoundError(message: String) = BleEventError(
+    category = BleErrorCategory.NOT_FOUND,
     message = message,
     platformDetails = platformDetails(null, "AndroidBleBackend", null),
 )

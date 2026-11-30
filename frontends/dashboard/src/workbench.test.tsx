@@ -1,0 +1,212 @@
+/**
+ * The dashboard's rendering contract, with its state injected.
+ *
+ * This is the component-test layer the React Native consumer also has: render a canned state and
+ * assert the pinned surface, without a socket, a webview or a BLE owner. The scene executor drives
+ * the same surface in the real window; these tests catch a projection that renders the wrong fact.
+ */
+import { Theme } from "@astryxdesign/core/theme";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { Workbench } from "./App";
+import { defaultThemeSlug, themes } from "./astryx-themes";
+import { initialState, type DaemonState } from "./useDaemon";
+
+function state(overrides: Partial<DaemonState> = {}): DaemonState {
+  return { ...initialState(), ...overrides };
+}
+
+function render(view: DaemonState): string {
+  return renderToStaticMarkup(
+    <Theme theme={themes[defaultThemeSlug]}>
+      <Workbench token="token" state={view} send={() => {}} select={() => {}} />
+    </Theme>,
+  );
+}
+
+const HOST = { client: "c1", platform: "test", contract: 1 };
+const ADAPTER = {
+  state: "powered_on",
+  scanAuth: "authorized",
+  linkAuth: "authorized",
+  name: "Fake Adapter",
+};
+
+describe("the dashboard surface", () => {
+  it("renders the phase, host and adapter facts it was given", () => {
+    const html = render(state({ phase: "connected", host: HOST, adapter: ADAPTER }));
+    expect(html).toContain('data-testid="phase"');
+    expect(html).toContain('data-testid="host-platform"');
+    expect(html).toContain(">test<");
+    expect(html).toContain('data-testid="adapter-state"');
+    expect(html).toContain(">powered_on<");
+    expect(html).toContain('data-testid="adapter-name"');
+    expect(html).toContain("Fake Adapter");
+  });
+
+  it("renders one advertisement row with its name and a Connect control", () => {
+    const html = render(
+      state({
+        phase: "connected",
+        host: HOST,
+        advertisements: [
+          { peripheral: "1", name: "FakePeripheral", rssi: -40, services: [], count: 2 },
+        ],
+      }),
+    );
+    expect(html).toContain('data-testid="advertisement"');
+    expect(html).toContain("FakePeripheral");
+    expect(html).toContain("Connect");
+  });
+
+  it("renders the auto-connect control the scene lane taps", () => {
+    expect(render(state())).toContain('data-testid="auto-connect"');
+  });
+
+  it("renders a pending connect with Cancel instead of an empty connection", () => {
+    const html = render(state({ phase: "connected", host: HOST, pending: "connect" }));
+    expect(html).toContain('data-testid="pending-operation"');
+    expect(html).toContain("Cancel");
+  });
+
+  it("renders one link without tabs and two links with a tab each", () => {
+    const link = (id: string) => ({
+      connection: id,
+      gattSession: null,
+      services: [],
+      subscriptions: {},
+      values: {},
+    });
+    const one = render(
+      state({
+        phase: "connected",
+        host: HOST,
+        connections: { "2": link("2") },
+        activeConnection: "2",
+      }),
+    );
+    expect(one).toContain('data-testid="connection"');
+    expect(one).toContain("connection 2");
+    expect(one).not.toContain('data-testid="connection-tabs"');
+
+    const two = render(
+      state({
+        phase: "connected",
+        host: HOST,
+        connections: { "2": link("2"), "3": link("3") },
+        activeConnection: "3",
+      }),
+    );
+    expect(two).toContain('data-testid="connection-tabs"');
+    expect(two.match(/data-testid="connection-tab"/g)).toHaveLength(2);
+  });
+
+  it("renders an inventory answer or its empty note", () => {
+    const empty = render(state({ phase: "connected", host: HOST, devicesKind: "bonded" }));
+    expect(empty).toContain("No bonded devices.");
+
+    const filled = render(
+      state({
+        phase: "connected",
+        host: HOST,
+        devicesKind: "connected",
+        devices: [
+          {
+            key: "1",
+            platform_id: null,
+            local_name: "FakePeripheral",
+            connected: true,
+            bonded: false,
+          },
+        ],
+      }),
+    );
+    expect(filled).toContain('data-testid="device"');
+    expect(filled).toContain("FakePeripheral");
+    expect(filled).toContain("connected");
+  });
+
+  it("offers a platform adoption only for a record that reports an identity", () => {
+    const record = {
+      key: "1",
+      local_name: "FakePeripheral",
+      connected: true,
+      bonded: false,
+    };
+    const keyOnly = render(
+      state({
+        phase: "connected",
+        host: HOST,
+        devicesKind: "connected",
+        devices: [{ ...record, platform_id: null }],
+      }),
+    );
+    expect(keyOnly).toContain("Adopt");
+    expect(keyOnly).not.toContain("Adopt platform");
+
+    const withPlatform = render(
+      state({
+        phase: "connected",
+        host: HOST,
+        devicesKind: "connected",
+        devices: [{ ...record, platform_id: "fake-platform-peer" }],
+      }),
+    );
+    expect(withPlatform).toContain("Adopt platform");
+  });
+
+  it("renders the platform adoption fact a scene reads", () => {
+    const answered = render(
+      state({
+        phase: "connected",
+        host: HOST,
+        devicesKind: "connected",
+        devices: [
+          {
+            key: "1",
+            platform_id: "fake-platform-peer",
+            local_name: "FakePeripheral",
+            connected: true,
+            bonded: false,
+          },
+        ],
+        platformAdopt: {
+          platformId: "fake-platform-peer",
+          phase: "answered",
+          key: "1",
+          detail: null,
+        },
+      }),
+    );
+    expect(answered).toContain('data-testid="platform-adopt"');
+    // The page's own comparison: the identity it asked about belongs to key 1.
+    expect(answered).toContain("matches=yes");
+
+    const failed = render(
+      state({
+        phase: "connected",
+        host: HOST,
+        platformAdopt: {
+          platformId: "AA:BB:CC",
+          phase: "failed",
+          key: null,
+          detail: "the platform never allocated this identity",
+        },
+      }),
+    );
+    expect(failed).toContain("platform adoption failed");
+    expect(failed).toContain("never allocated");
+  });
+
+  it("renders the log lines a scene reads", () => {
+    const html = render(
+      state({
+        phase: "connected",
+        host: HOST,
+        log: [{ at: "12:00:00", text: "scan started: session 1" }],
+      }),
+    );
+    expect(html).toContain('data-testid="log-line"');
+    expect(html).toContain("scan started: session 1");
+  });
+});

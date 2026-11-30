@@ -1,9 +1,9 @@
 use super::support::{
-    Arc, BleErrorCategory, BleEvent, BleEventError, BleHub, CommandDispatchError, CommandId,
-    ConnectionId, ConnectionState, ConnectionStateResult, DiscoverGattCommand, Duration,
-    EventIngressStatus, EventScenario, FakeBackend, GattDatabase, GattSessionId,
-    NotificationAction, NotificationMode, NotificationModeRequest, NotificationState, Notify,
-    PeripheralId, RecordedCommand, RuntimeOwner, SetNotificationsCommand, WaiterError,
+    Arc, BleErrorCategory, BleEvent, BleEventError, BleHub, CancelOutcome, CommandDispatchError,
+    CommandId, ConnectionId, ConnectionState, ConnectionStateResult, DiscoverGattCommand, Duration,
+    EventIngressStatus, EventScenario, GattDatabase, GattSessionId, NotificationAction,
+    NotificationMode, NotificationModeRequest, NotificationState, Notify, PeripheralId,
+    RecordedCommand, RuntimeOwner, ScenarioBackend, SetNotificationsCommand, WaiterError,
     WaiterExpectation, command_completed, connect_scenario, gatt_scenario, init_command, mpsc,
     notification_command, notification_discovery, notification_enabled_scenario,
     notification_state, oneshot, read_command, read_database, read_discovery, read_value,
@@ -19,7 +19,7 @@ use crate::runtime::{
 #[test]
 fn dropping_wait_after_dispatch_claim_retires_delivery_without_faulting() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([EventScenario::accept(init_command(1))]);
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(init_command(1))]);
     owner
         .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
@@ -97,7 +97,7 @@ fn rejected_or_failed_rediscovery_preserves_committed_database_for_reads() {
                 ],
             )
         };
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             connect_scenario(1, 1, 10),
             read_discovery(2),
             rediscovery,
@@ -151,7 +151,7 @@ fn rejected_or_failed_rediscovery_preserves_committed_database_for_reads() {
 #[test]
 fn rediscovery_keeps_first_success_terminal_until_database_arrives() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         read_discovery(2),
         EventScenario::accept(RecordedCommand::DiscoverGatt(DiscoverGattCommand {
@@ -230,7 +230,7 @@ fn rediscovery_keeps_first_success_terminal_until_database_arrives() {
 #[test]
 fn pending_rediscovery_blocks_enable_until_commit_after_subscription_retirement() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
         notification_enabled_scenario(3, 3),
@@ -412,7 +412,7 @@ fn pending_rediscovery_blocks_enable_until_commit_after_subscription_retirement(
 #[test]
 fn prelaunch_rediscovery_cancellation_preserves_committed_database_for_reads() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         read_discovery(2),
         EventScenario::emit_before_return(
@@ -451,7 +451,7 @@ fn prelaunch_rediscovery_cancellation_preserves_committed_database_for_reads() {
             .await
             .unwrap();
         let (id, control, slot) = pending.into_parts();
-        assert_eq!(control.cancel(id).await, Ok(()));
+        assert_eq!(control.cancel(id).await, Ok(CancelOutcome::Requested));
         assert_eq!(slot.wait(deadline).await, Err(WaiterError::Cancelled));
         release.notify_one();
         let (command_id, discarded_session) = tokio::time::timeout(deadline, checked_rx)
@@ -489,7 +489,7 @@ fn prelaunch_rediscovery_cancellation_preserves_committed_database_for_reads() {
 fn connection_leaf_prelaunch_cancellations_preserve_siblings_database_and_active_subscription() {
     for leaf in 0..6 {
         let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             connect_scenario(1, 1, 10),
             notification_discovery(2),
             notification_enabled_scenario(3, 3),
@@ -556,7 +556,7 @@ fn connection_leaf_prelaunch_cancellations_preserve_siblings_database_and_active
                 .await
                 .unwrap();
             let (id, control, slot) = pending.into_parts();
-            assert_eq!(control.cancel(id).await, Ok(()));
+            assert_eq!(control.cancel(id).await, Ok(CancelOutcome::Requested));
             assert_eq!(slot.wait(deadline).await, Err(WaiterError::Cancelled));
             release.notify_one();
             tokio::time::timeout(deadline, checked_rx)
@@ -579,7 +579,7 @@ fn connection_leaf_prelaunch_cancellations_preserve_siblings_database_and_active
 #[test]
 fn discover_gatt_binds_session_to_connection_and_disconnect_retires_it() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         gatt_scenario(2, 1, 2),
         gatt_scenario(3, 1, 3),
@@ -672,7 +672,7 @@ fn discover_gatt_binds_session_to_connection_and_disconnect_retires_it() {
 #[test]
 fn disconnect_before_gatt_dispatch_return_completes_discovery_as_disconnected() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::emit_before_return(
             RecordedCommand::DiscoverGatt(DiscoverGattCommand {
@@ -728,7 +728,7 @@ fn failed_gatt_discovery_releases_only_the_pending_session() {
         message: "discovery failed".to_owned(),
         platform_details: None,
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::emit_before_return(
             RecordedCommand::DiscoverGatt(DiscoverGattCommand {

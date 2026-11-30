@@ -20,11 +20,13 @@ from tools.react_native.bleng_android_candidate import AndroidCandidateOwner
 
 class AndroidCandidateTests(unittest.TestCase):
     serial = "synthetic-physical-phone"
-    package = "com.blehubblenghost"
-    activity = "com.blehubblenghost.MainActivity"
+    package = "dev.blengine.reactnative.host"
+    activity = "dev.blengine.reactnative.host.MainActivity"
     run_id = "12345678-1234-4234-8234-123456789abc"
     boot = "23456789-2345-4345-8345-23456789abcd"
-    installed_apk = "/data/app/~~candidate==/com.blehubblenghost-token==/base.apk"
+    installed_apk = (
+        "/data/app/~~candidate==/dev.blengine.reactnative.host-token==/base.apk"
+    )
 
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -93,7 +95,7 @@ class AndroidCandidateTests(unittest.TestCase):
         elif argv[1:3] == ["dump", "xmltree"]:
             code, output = (
                 0,
-                'N: android=http://schemas.android.com/apk/res/android\n  E: manifest (line=1)\n    A: package="com.blehubblenghost"\n',
+                'N: android=http://schemas.android.com/apk/res/android\n  E: manifest (line=1)\n    A: package="dev.blengine.reactnative.host"\n',
             )
         else:
             self.assertEqual(argv[:3], ["/sdk/adb", "-s", self.serial])

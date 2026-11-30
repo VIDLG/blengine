@@ -1,13 +1,14 @@
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use crate::{
-    AssociateCompanionDeviceCommand, BackendCapabilities, BackendEventIngressHandle, BleBackend,
-    BleEventSink, BleHubError, CancelOperationRequest, CommandDispatchError, ConnectCommand,
-    CreateBondCommand, DisconnectCommand, DiscoverGattCommand, InitializeCommand, MtuCommand,
-    QueryDevicesCommand, ReadCharacteristicCommand, ReadDescriptorCommand, ReadRssiCommand,
-    RefreshGattCacheCommand, RemoveBondCommand, SetAdapterEnabledCommand,
-    SetConnectionPriorityCommand, SetNotificationsCommand, StartScanCommand, StopScanCommand,
-    WriteCharacteristicCommand, WriteDescriptorCommand, ingress::EventIngressState,
+    AdoptPlatformCommand, AssociateCompanionDeviceCommand, BackendCapabilities,
+    BackendEventIngressHandle, BleBackend, BleEventSink, BleHubError, CancelOperationRequest,
+    CancelOutcome, CommandDispatchError, ConnectCommand, CreateBondCommand, DisconnectCommand,
+    DiscoverGattCommand, InitializeCommand, MtuCommand, QueryDevicesCommand,
+    ReadCharacteristicCommand, ReadDescriptorCommand, ReadRssiCommand, RefreshGattCacheCommand,
+    RemoveBondCommand, SetAdapterEnabledCommand, SetConnectionPriorityCommand,
+    SetNotificationsCommand, StartScanCommand, StopScanCommand, WriteCharacteristicCommand,
+    WriteDescriptorCommand, ingress::EventIngressState,
 };
 
 #[derive(uniffi::Object)]
@@ -53,10 +54,10 @@ fn dispose_after_assembly_failure(
 impl BleHub {
     /// Holds the command-gate read guard through the backend call so dispose's
     /// write guard cannot remove or dispose the backend during dispatch.
-    fn with_backend(
+    fn with_backend<T>(
         &self,
-        dispatch: impl FnOnce(&dyn BleBackend) -> Result<(), CommandDispatchError>,
-    ) -> Result<(), CommandDispatchError> {
+        dispatch: impl FnOnce(&dyn BleBackend) -> Result<T, CommandDispatchError>,
+    ) -> Result<T, CommandDispatchError> {
         let backend = self.backend.read().map_err(|_error| {
             tracing::error!(
                 target: "blehub::lifecycle",
@@ -145,6 +146,16 @@ impl BleHub {
     pub fn query_devices(&self, command: QueryDevicesCommand) -> Result<(), CommandDispatchError> {
         let command = command.validated()?;
         self.with_backend(|backend| backend.query_devices(command))
+    }
+
+    /// Resolves one platform identity into this backend's own peripheral id. Nothing is scanned or
+    /// connected: the answer is an id a normal `connect` may address.
+    pub fn adopt_platform(
+        &self,
+        command: AdoptPlatformCommand,
+    ) -> Result<(), CommandDispatchError> {
+        let command = command.validated()?;
+        self.with_backend(|backend| backend.adopt_platform(command))
     }
 
     pub fn associate_companion_device(
@@ -246,14 +257,20 @@ impl BleHub {
     }
 
     /// Requests cancellation of an existing operation by its original ID.
-    /// Success only means that the backend accepted the control request.
+    ///
+    /// The answer is the typed [`CancelOutcome`]: a finished or unknown target is an answer, not a
+    /// failure, and a hub that has already retired its backend answers `OwnerUnavailable` instead
+    /// of turning the caller's cancel into a dispatch error.
     pub fn cancel_operation(
         &self,
         target_command_id: crate::CommandId,
-    ) -> Result<(), CommandDispatchError> {
-        self.with_backend(|backend| {
+    ) -> Result<CancelOutcome, CommandDispatchError> {
+        match self.with_backend(|backend| {
             backend.cancel_operation(CancelOperationRequest { target_command_id })
-        })
+        }) {
+            Err(CommandDispatchError::Closed) => Ok(CancelOutcome::OwnerUnavailable),
+            result => result,
+        }
     }
 
     /// Stops dispatch, drains admitted sink calls, and performs backend cleanup once.

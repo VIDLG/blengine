@@ -67,6 +67,13 @@ ORDER: tuple[str, ...] = (
     "devices-query",
     # The inventories the main line never needs: `bonded` and `companion`, no peer required.
     "devices-kinds",
+    # Re-address one key the `connected` inventory just reported. It needs the live link that
+    # made the key comparable with `peripheral.key()`, and it connects nothing, so it runs with
+    # the other inventory answers and before any scene that arms a peer fault.
+    "adopt",
+    # The no-scan path: the same inventory names the peer's platform identity, which a backend
+    # operation resolves. It also needs the live link the identity describes.
+    "adopt-platform",
     # Radio power, both directions: another adapter fact with no peer. It runs here so a
     # platform that really can change the radio leaves it ON before the peer scenes start.
     "adapter-control",

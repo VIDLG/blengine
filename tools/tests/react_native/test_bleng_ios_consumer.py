@@ -67,7 +67,7 @@ class BlengIOSConsumerTests(unittest.TestCase):
             "HOST_LOG": self.root / "logs/native-test-build.log",
         }
         paths["FORMAL_PODSPEC"] = (
-            paths["FORMAL_PACKAGE_ROOT"] / "BleHubReactNativeBleng.podspec"
+            paths["FORMAL_PACKAGE_ROOT"] / "BlengReactNative.podspec"
         )
         for name, value in paths.items():
             self.stack.enter_context(patch.object(consumer, name, value))
@@ -119,7 +119,7 @@ class BlengIOSConsumerTests(unittest.TestCase):
             ],
         }
         self.installed_podspec = (
-            ios / "Pods/Local Podspecs/BleHubReactNativeBleng.podspec.json"
+            ios / "Pods/Local Podspecs/BlengReactNative.podspec.json"
         )
         self.put(self.installed_podspec, json.dumps(self.spec))
         self.preparation = self.stack.enter_context(
@@ -582,7 +582,7 @@ class BlengIOSConsumerTests(unittest.TestCase):
             self.preparation.call_args.kwargs["environment"],
             dict(
                 previous_env,
-                BLEHUB_APPLE_BLENG_STAGING_ROOT=str(consumer.RN_STAGED_ROOT),
+                BLEHUB_APPLE_BLENG_STAGING_ROOT=consumer.STAGING_ROOT_FOR_PODS,
                 RCT_USE_RN_DEP="1",
                 RCT_USE_PREBUILT_RNCORE="1",
             ),
@@ -1418,9 +1418,9 @@ class DeviceSigningBundleIdTests(unittest.TestCase):
     def test_an_explicit_identifier_is_used_exactly(self) -> None:
         self.assertEqual(
             consumer.signed_bundle_id(
-                {"application_identifier": "dev.blehub.bleng-rn-host"}
+                {"application_identifier": "dev.blengine.reactnative.host"}
             ),
-            "dev.blehub.bleng-rn-host",
+            "dev.blengine.reactnative.host",
         )
 
     def test_a_nested_wildcard_is_also_extended(self) -> None:
@@ -1466,6 +1466,35 @@ class AppleBackendStagingTests(unittest.TestCase):
             self.assertRaises(consumer.BlengIOSConsumerError),
         ):
             self.build(Path(directory), source="fix", staged=None)
+
+
+class XcodeNodeBinaryTests(unittest.TestCase):
+    """`ios/.xcode.env.local` is git-ignored and survives a move of the checkout."""
+
+    def test_a_stale_node_path_is_replaced_by_the_resolved_one(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".xcode.env.local"
+            path.write_text(
+                "export NODE_BINARY=/old/checkout/.pixi/envs/apple-ci/bin/node\n",
+                encoding="utf-8",
+            )
+            consumer._write_xcode_node_binary("/current/node", path=path)
+            self.assertEqual(
+                path.read_text(encoding="utf-8"),
+                "export NODE_BINARY=/current/node\n",
+            )
+
+    def test_a_matching_file_is_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".xcode.env.local"
+            consumer._write_xcode_node_binary("/current/node", path=path)
+            before = path.stat().st_mtime_ns
+            consumer._write_xcode_node_binary("/current/node", path=path)
+            self.assertEqual(path.stat().st_mtime_ns, before)
+            self.assertEqual(
+                path.read_text(encoding="utf-8"),
+                "export NODE_BINARY=/current/node\n",
+            )
 
 
 if __name__ == "__main__":

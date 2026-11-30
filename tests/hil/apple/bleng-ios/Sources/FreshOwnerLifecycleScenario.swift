@@ -10,7 +10,7 @@ func verifyAppleFreshOwnerLifecycle(
     status: (@Sendable (String) -> Void)? = nil
 ) async throws -> String {
     let supervisor = try AppleRustSupervisorOwner(
-        queueLabel: "dev.blehub.bleng.ios-fresh-owner",
+        queueLabel: "dev.blengine.hil.ios-fresh-owner",
         allowCentralRecreation: false,
         allowFreshOwner: true
     )

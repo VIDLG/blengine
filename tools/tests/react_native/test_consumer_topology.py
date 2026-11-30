@@ -88,7 +88,7 @@ runCLI({
         tests = (
             FORMAL / "ios/BleHubBlengHostNativeTests/BleHubBlengHostNativeTests.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn("@testable import BleHubReactNativeBleng", tests)
+        self.assertIn("@testable import BlengReactNative", tests)
         self.assertIn(
             "testFormalRustSupervisorOwnerStartsAndClosesWithoutProbeSurface", tests
         )
@@ -98,7 +98,7 @@ runCLI({
         self.assertNotIn("XCTAssertTrue(true)", tests)
         podfile = (FORMAL / "ios/Podfile").read_text(encoding="utf-8")
         native_target = podfile.split('target "BleHubBlengHostNativeTests" do', 1)[1]
-        self.assertIn('pod "BleHubReactNativeBleng"', native_target)
+        self.assertIn('pod "BlengReactNative"', native_target)
 
     def test_formal_ios_contract_does_not_require_a_second_consumer_source_root(
         self,

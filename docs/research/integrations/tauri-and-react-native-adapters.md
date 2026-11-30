@@ -1,0 +1,240 @@
+# Tauri and React Native adapters: one runtime, two bindings
+
+Two framework adapters expose the same BLE owner. This page records what they share, what they
+deliberately do differently, where the local `session` belongs, and why UniFFI appears on one side
+of the boundary and not the other. It exists so the Tauri plugin can be judged against the right
+yardstick instead of against the daemon next to it.
+
+Related: [`tauri-plugin-spike.md`](tauri-plugin-spike.md),
+[`tauri-apple-assembly-ecosystem.md`](tauri-apple-assembly-ecosystem.md),
+[`../../react-native/pending-operation-layer.md`](../../react-native/pending-operation-layer.md).
+
+## Scope
+
+- **In scope:** the two adapters (`integrations/react-native-bleng`, `integrations/tauri-plugin-bleng`),
+  their Rust bases, their JS surfaces, and the Tauri mobile shape.
+- **Out of scope:** any second BLE implementation. Neither adapter owns BLE logic; both end at
+  `crates/bleng-supervisor`.
+
+## The shape
+
+```mermaid
+graph TD
+    sup["bleng-supervisor: runtime, recovery, delivery, resource-zero (frozen)"]
+    host["bleng-host: assemble one owner + typed operations"]
+    ipc["bleng-protocol: serde + TypeScript schema (ts-rs)"]
+    uniffi["bleng-uniffi: Stable image (frozen)"]
+
+    rn["react-native-bleng: Nitro begin/wait/cancel + nextEvent"]
+    plugin["tauri-plugin-bleng: commands + Channel + guest-js"]
+    cli["examples/desktop/cli: daemon carriers, leases, CLI"]
+    sess["bleng-server: local single-client session (application layer)"]
+
+    sup --> uniffi --> rn
+    sup --> host
+    host --> plugin
+    ipc --> plugin
+    host --> sess --> cli
+```
+
+`bleng-host` is the Rust-native sibling of `bleng-uniffi`: both compose the supervisor for a kind
+of host (Rust front end vs foreign-language front end). Everything above them is a binding.
+
+## Same, because it is not the framework's property
+
+| Axis | Both adapters |
+|---|---|
+| Role | **Adapter**, not backend: no BLE logic, no second dispatch |
+| Base | The same `bleng-supervisor` runtime and the same failure taxonomy |
+| Submission | `begin*` → capability → `wait(ms)` / `cancel()`; acceptance is not completion |
+| Failures | Data, not exceptions: same `domain` / `code` / `message` / platform details |
+| Streams | Lane-named controls (`waitUntilStarted`/`cancelStart`, `waitUntilEnabled`) plus `nextEvent` |
+| Owner | One owner per host; backend chosen by the host, never guessed by the adapter |
+| Teardown | Explicit `close`/`shutdown` that reports resource-zero |
+
+## Different, because the binding differs
+
+| Axis | React Native (Nitro) | Tauri |
+|---|---|---|
+| Crossing | Rust ↔ **Swift/Kotlin** through `bleng-uniffi` | Rust is already in-process; JS ↔ Rust is Tauri IPC (JSON commands, `Channel`) |
+| Handles | Native objects (`HybridObject`) with methods | Serializable id + follow-up commands (`{operation}` → `wait`/`cancel`) |
+| `begin*` | Synchronous, returns the submission | `invoke` is async; returns a promise (rule: **always `await begin*`**) |
+| Streams | Native pull (`nextEvent(ms)`) | Push: each item is delivered to the callback the caller passed to `beginScan`/`subscribe` |
+| Lifetime | JS-runtime scoped: a full reload invalidates the native engine | Owner lives in the app process: a webview reload does not recreate it |
+| Platforms | iOS + Android | Desktop today; mobile is designed below |
+| Audience | Public npm API for third-party apps | First-party adapter for our own hosts |
+
+The first five are binding artifacts. The last two are real differences and must not be hidden.
+
+## Decision: `bleng-server` is application layer
+
+`bleng-server` contains two kinds of code with different owners:
+
+| Content | Owner |
+|---|---|
+| Leases, grace, reattach, per-client bounded queues, UDS/stdio/HTTP carriers, the one-shot client | **The application** (a daemon that serves several out-of-process clients) |
+| "One in-flight operation at a time", correlated to the command that submitted it | Every adapter needs it, but it is ~150 lines of handle table |
+
+Requiring the plugin to depend on the session made the adapter pay for the application's policy and
+inherit a wire protocol it does not use. The rule that follows:
+
+- an adapter depends on `bleng-host` (assembly + typed operations) and, when it speaks JSON,
+  `bleng-protocol` (the schema);
+- `bleng-server` is consumed by the daemon (`examples/desktop/cli`); if another local host needs
+  multi-client semantics, that is another application, still not an adapter dependency;
+- the plugin implements only the small handle table, the same way the Nitro adapter's native side
+  holds UniFFI objects.
+
+This is also what makes the plugin portable: the daemon's carriers and lease policy are exactly the
+parts a mobile app has no use for.
+
+## Decision: where UniFFI belongs
+
+UniFFI is the right tool for a **foreign-language** boundary and the wrong tool between two Rust
+layers. In the plugin it would:
+
+- sit between Rust and Rust (extra ticket/registry indirection, no new capability);
+- expose a **frozen image designed for Swift/Kotlin** (`Foreign*` view objects, only what a foreign
+  caller needs) as if it were the internal API;
+- not help the webview at all: JS still crosses Tauri IPC, so the UniFFI hop would be pure cost.
+
+Its legitimate places are:
+
+1. React Native (today): `bleng-uniffi` produces the Swift/Kotlin surface;
+2. a Tauri **mobile** app's platform side (below), where Swift/Kotlin must hand a backend to Rust;
+3. never between the Tauri plugin and the core on desktop.
+
+A concrete guard already exists: `crates/bleng-host/build.rs` refuses the static UniFFI staging
+package because linking it into a process that already owns `blehub` would duplicate every
+`uniffi_*` symbol and create two ticket registries. Adding UniFFI to the plugin would reintroduce
+that class of risk for nothing.
+
+## Decision: one schema, generated
+
+`crates/bleng-protocol` is the single source of the wire vocabulary:
+
+- it is the serde projection of the contract (the contract types are UniFFI-only and frozen);
+- `cargo test -p bleng-protocol -- --ignored` regenerates `crates/bleng-protocol/ts/` with `ts-rs`;
+  the ordinary test run fails when the checked-in files are stale;
+- consumers — the daemon, the dashboard, the Tauri guest-js — import the generated files; nobody
+  hand-maintains a copy.
+
+`u64` is exported as `number`, not `bigint`: the wire carries a JSON number and `JSON.stringify` on
+a `bigint` throws at the call site.
+
+React Native keeps its own Nitro-generated types; the two type sets are aligned by **convention**
+(the vocabulary section below), not by a shared package. Extracting a shared package is revisited
+only when a second real Tauri consumer exists or a Tauri mobile app genuinely wants one codebase
+across both adapters.
+
+## Decision: JS vocabulary alignment, not a shared package
+
+The adapter-facing JS API uses the same verbs and the same failure shape as Nitro:
+
+```ts
+await initialize();                       // idempotent on Tauri: returns the live state
+const scan = accepted(await beginScan(options));
+await scan.waitUntilStarted(5_000);
+const advertisement = await scan.nextEvent(5_000);
+const connect = accepted(await peripheral.beginConnect());
+const connection = await connect.wait(5_000);
+```
+
+Rules and their reasons:
+
+- **always `await begin*`** — RN returns a value, Tauri returns a promise; `await` is a no-op on a
+  value, so one call site works on both;
+- **lanes are callbacks in Tauri, pull in RN** — this is the one deliberate divergence. A Tauri
+  `Channel` pushes, so `beginScan(onEvent)`/`subscribe(…, onEvent)` hand each item to a callback;
+  buffering it into a pull API would add a queue nobody asked for and hide backpressure. Code that
+  only `await`s `begin*`/`wait`/`cancel` stays portable; a stream consumer declares its idiom once,
+  at the edge where it was chosen;
+- **failures are data** with the same fields, so `isBlengFailure`-style branching is shared
+  knowledge even without a shared type;
+- the shared thing is a **documented convention**, not a checked-in interface: the two type sources
+  differ, and a "compatible but not identical" contract would advertise portability it cannot keep.
+
+## Tauri mobile
+
+Tauri mobile apps also run the Rust core in-process; `run_mobile_plugin` exists to delegate to
+platform code, not to replace Rust. That makes the plugin the same crate on desktop and mobile, with
+one genuinely platform-specific input: **who creates the backend**.
+
+| Platform | Backend | How the plugin gets it |
+|---|---|---|
+| macOS | `platforms/apple` Swift `AppleBleBackend`, or the dev fake | Chosen by the plugin (`init(BackendChoice)`) and linked by `crates/bleng-host/build.rs` |
+| iOS | `platforms/apple` — the same package already declares `.iOS(.v16)` | Delivered by the app's Swift side through the existing assembly ticket |
+| Android | `platforms/android` Kotlin backend (the one React Native uses) | Delivered by the app's Kotlin side through the same ticket/UniFFI image |
+| Windows/Linux | none yet | — |
+
+The delivery mechanism already exists and is what React Native uses: `BackendAssembly::ticket()` plus
+the one-shot `deliver_backend` handoff. On mobile the platform code owns the native object (it must:
+CoreBluetooth and the Android framework live there) and hands it to Rust; on macOS the plugin can
+create it itself because it links the Swift package.
+
+Consequences for the plugin:
+
+- `desktop.rs` / `mobile.rs` split, following the official plugin layout: desktop assembles from a
+  `BackendChoice`; mobile waits for the platform-delivered backend and then assembles the host around
+  it. `init` therefore has a desktop form and a mobile form instead of one constructor that guesses.
+- No `bleng-server` on mobile (it was the daemon's carriers and lease policy).
+- iOS keeps `bleng-host`'s Apple link; Android needs the Kotlin bootstrap equivalent of
+  `AndroidPlatformSession.kt` inside the Tauri app's Android project — the same reference
+  implementation React Native already ships.
+- Permissions/capabilities stay per platform; the JS surface does not change.
+
+What does **not** change on mobile: the command surface, the pull cursors, the schema, the
+`guest-js` package, and the handle model. That is the point of keeping the adapter above
+`bleng-host`.
+
+## Open items
+
+1. ~~The plugin still has to be rewritten~~ — **done (2026-11-28)**: `integrations/tauri-plugin-bleng`
+   now depends on `bleng-host` + `bleng-protocol` only (no `bleng-server`) and exposes typed
+   commands from `commands.txt`. **Updated 2026-11-29**: the surface is the React Native operation
+   model verb for verb — every operation has a `begin_*` submission, the generic `wait_operation` /
+   `cancel_operation` pair, and three lane-bound `wait_*`; streams are pull cursors
+   (`scan_next`, `subscription_next`, `companion_presence_next`, `bond_next`, `adapter_next`) and
+   there are **no event topics** (`bleng://adapter` / `bleng://connection` were retired). 38
+   commands, 22 mock-runtime tests, 71 dashboard unit tests, the same window scenes.
+2. Tauri mobile has a real-device pass: Android assembled the Kotlin backend and passed
+   `radio-gatt`, `radio-io`, `radio-write-commit`, `mobile-radio-notify`,
+   `mobile-radio-descriptor` and a 12 s `mobile-radio-background` window. iOS has assembly and
+   in-process fake-backend scenes on a simulator; physical-device iOS BLE is still open.
+3. Windows/Linux need a backend before the question is interesting.
+4. The RN side is intentionally untouched: the shared contract is a convention, and RN's behaviour
+   tests stay authoritative for its own surface.
+
+## Test coverage next to RN (2026-11-29)
+
+Same shape, not yet the same depth:
+
+| | RN consumer | Tauri consumer |
+|---|---|---|
+| App | `tests/consumers/react-native-bleng` | `tests/consumers/tauri-bleng` |
+| Plans | 20 managed scenes, one vocabulary | 14 fake-backend plans + radio variants |
+| UI driver | in-process XCTest / instrumentation | in-process webview executor (`--scene`), no WDA/Appium |
+| Real RF | Android sequence 20/20; iOS sequence 20/20 (re-passed on the current image) | macOS: 8 radio scenes + 2 peer-decided write faults; Android: gatt / io / write-commit / notify / descriptor / 12 s background / peer-decided write-reject and write-commit |
+| iOS | XCTest scenes on a physical phone | 14 fake-backend scenes on the simulator, plus the Apple bootstrap; **no physical RF** |
+| Native contract | 4 native lanes + 6 artifact consumers | plugin's 15 mock-runtime tests; no published artifact to consume yet |
+| Guards | Jest, workbench-id guard, API doc guard | 17 workbench tests, plan ↔ `data-testid` guard, `commands.txt` ↔ `guest-js` ↔ `API.md`/`API.zh.md` guard |
+
+The gap to 1:1 is scene breadth, not architecture: `passive-disconnect`, the `ccc-*-reject`
+descriptor refusals, `recovery`/`recovery-ten`, and iOS physical RF. None of those changes the
+ABI or the package boundary.
+
+The cross-lane decision record (shared contract, different schemas, shared guards) is
+[`scene-plan-architecture.md`](../cross-cutting/scene-plan-architecture.md).
+
+## One failure table, two transports
+
+The two surfaces share more than a vocabulary now: the *projection* is one module.
+`crates/bleng-supervisor/src/failure.rs` (FFI-free) owns `FailureDomain`, `OperationFailure` and one
+row per error type; the UniFFI views convert it to `ForeignOperationFailure`, and `bleng-host`
+implements `From<HostError>` over the same table. A product adapter therefore renders a failure
+without classifying anything itself — the Tauri plugin only adds the codes a *window* can produce on
+its own (an unknown operation id, a second scan, its own idle bound).
+
+The two transports stay different, on purpose: React Native resolves with a `{ failure }` arm,
+Tauri rejects, and the rejection payload is the failure object. Same fields, same `domain`, same
+`code`; only the place it arrives differs.

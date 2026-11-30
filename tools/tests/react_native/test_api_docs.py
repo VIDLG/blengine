@@ -109,6 +109,30 @@ class ApiDocTests(unittest.TestCase):
                     phrase, text, f"{language}: derived claim missing ({phrase})"
                 )
 
+    def test_both_docs_carry_the_use_case_sections(self) -> None:
+        # A capability list cannot tell a caller how to keep listening or notice a lost link; the
+        # recipes are part of the reference on both surfaces, in both languages.
+        required = {
+            "API.md": (
+                "## Common tasks",
+                "nextEvent",
+                "unrequested",
+                "beginAdapterObservation",
+                "overflowed",
+            ),
+            "API.zh.md": (
+                "## 常见任务",
+                "nextEvent",
+                "unrequested",
+                "beginAdapterObservation",
+                "overflowed",
+            ),
+        }
+        for language, text in self.references.items():
+            path = REFERENCES[language]
+            for needle in required[path.name]:
+                self.assertIn(needle, text, f"{language}: missing {needle!r}")
+
     def test_every_readme_links_its_mirror(self) -> None:
         for language, path in READMES.items():
             mirrors = [other.name for other in READMES.values() if other != path]
@@ -133,12 +157,13 @@ class ApiDocTests(unittest.TestCase):
         missing = [name for name in exported_values() if name not in known]
         self.assertEqual(missing, [], f"exports missing from both documents: {missing}")
 
-    def test_every_example_is_reachable_from_the_package_readme(self) -> None:
-        # An example nobody links is dead weight: a new consumer starts at the package README, so
-        # each live example directory must be named there and explain itself in its own README.
-        # `examples/archive` is history by convention (like `docs/research/archive`), so it is out
-        # of scope: those lanes were retired, not offered.
-        readme = (PACKAGE / "README.md").read_text(encoding="utf-8")
+    def test_every_example_is_reachable_from_the_repository_readme(self) -> None:
+        # An example nobody links is dead weight: a new consumer starts at the repository README,
+        # so each live example directory must be named there and explain itself in its own README.
+        # `examples/` is repo-level (desktop CLI, Tauri quickstart, RN quickstart), so the index is
+        # the root README, not this package's. `examples/archive` is history by convention (like
+        # `docs/research/archive`), so it is out of scope: those lanes were retired, not offered.
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
         examples = ROOT / "examples"
         unreachable = [
             path.name
@@ -151,7 +176,7 @@ class ApiDocTests(unittest.TestCase):
         self.assertEqual(
             unreachable,
             [],
-            f"examples not linked from the package README: {unreachable}",
+            f"examples not linked from the repository README: {unreachable}",
         )
 
 

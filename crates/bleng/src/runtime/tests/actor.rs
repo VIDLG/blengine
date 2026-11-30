@@ -3,7 +3,7 @@ use crate::{
     runtime::{RuntimeLifecycle, shared::IdGenerator},
     waiter::{WaiterError, WaiterExpectation},
 };
-use blehub::{BleEvent, GattCharacteristicId, GattSessionId, PeripheralId};
+use blehub::{BleEvent, CancelOutcome, GattCharacteristicId, GattSessionId, PeripheralId};
 use std::sync::Arc;
 
 #[path = "publication.rs"]
@@ -63,7 +63,11 @@ fn explicit_cancellation_retains_pre_dispatch_reservation_until_dispatch_resolve
 #[test]
 fn cancellation_receipt_survives_cancelled_terminal_before_control_returns() {
     for terminal_first in [false, true] {
-        cancellation_receipt_survives_early_terminal(Ok(()), terminal_first, true);
+        cancellation_receipt_survives_early_terminal(
+            Ok(CancelOutcome::Requested),
+            terminal_first,
+            true,
+        );
     }
 }
 
@@ -71,7 +75,7 @@ fn cancellation_receipt_survives_cancelled_terminal_before_control_returns() {
 fn cancellation_rejection_preserves_read_completed_before_control_returns() {
     for terminal_first in [false, true] {
         cancellation_receipt_survives_early_terminal(
-            Err(WaiterError::OperationAlreadyCompleted(1.into())),
+            Ok(CancelOutcome::AlreadyTerminal),
             terminal_first,
             false,
         );
@@ -84,9 +88,9 @@ fn typed_boundary_pending_cancel_preserves_public_evidence_until_accept_or_rejec
         for accepted in [false, true] {
             cancellation_receipt_survives_early_terminal(
                 if accepted {
-                    Ok(())
+                    Ok(CancelOutcome::Requested)
                 } else {
-                    Err(WaiterError::OperationNotCancellable(1.into()))
+                    Ok(CancelOutcome::NotCancellable)
                 },
                 terminal_first,
                 false,
@@ -96,7 +100,7 @@ fn typed_boundary_pending_cancel_preserves_public_evidence_until_accept_or_rejec
 }
 
 fn cancellation_receipt_survives_early_terminal(
-    control_result: Result<(), WaiterError>,
+    control_result: Result<CancelOutcome, WaiterError>,
     terminal_first: bool,
     cancelled_terminal: bool,
 ) {
@@ -210,7 +214,7 @@ fn cancellation_receipt_survives_early_terminal(
         "pending control must not prematurely publish target evidence"
     );
     actor.handle_cancellation_result(command_id, control_result.clone());
-    let expected_events = if control_result.is_ok() {
+    let expected_events = if matches!(control_result, Ok(CancelOutcome::Requested)) {
         vec![terminal.clone(), terminal.clone()]
     } else if terminal_first {
         vec![terminal.clone(), domain.clone(), terminal.clone()]
@@ -231,7 +235,7 @@ fn cancellation_receipt_survives_early_terminal(
     );
     assert_eq!(*receipt.borrow(), Some(control_result.clone()));
     assert_eq!(*repeated_receipt.borrow(), Some(control_result.clone()));
-    let expected = if control_result.is_ok() {
+    let expected = if matches!(control_result, Ok(CancelOutcome::Requested)) {
         Err(WaiterError::Cancelled)
     } else {
         Ok(WaiterSuccess::CharacteristicRead {
@@ -329,10 +333,7 @@ fn typed_boundary_pending_public_evidence_and_release_overflow_fail_closed() {
                 error: None,
             });
             assert!(lifecycle.is_open());
-            actor.handle_cancellation_result(
-                command_id,
-                Err(WaiterError::OperationNotCancellable(command_id)),
-            );
+            actor.handle_cancellation_result(command_id, Ok(CancelOutcome::NotCancellable));
             assert_eq!(event_rx.try_recv(), Ok(unrelated));
         } else {
             for _ in 0..64 {

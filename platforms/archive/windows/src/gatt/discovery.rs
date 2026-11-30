@@ -73,7 +73,7 @@ impl DiscoveryDraft {
             public_services.push(GattService {
                 id: service.id,
                 uuid: service.uuid,
-                primary: Some(true),
+                primary: true,
                 characteristics: public_characteristics,
             });
             native_services.insert(service.id, service.native);

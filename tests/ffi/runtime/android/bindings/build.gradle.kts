@@ -55,9 +55,9 @@ dependencies {
 publishing {
     publications {
         register<MavenPublication>("release") {
-            groupId = "dev.blehub"
+            groupId = "dev.blengine"
             artifactId = "blehub-uniffi"
-            version = "0.0.0"
+            version = "0.0.1"
             afterEvaluate {
                 from(components["release"])
             }

@@ -419,7 +419,7 @@ class NativeSmoke:
             encoding="utf-8",
         )
         self.copy_to(path)
-        name = f"dev.blehub.native-hil.{self.run_id}.{self.boot['boot_id']}.inspect"
+        name = f"dev.blengine.native-hil.{self.run_id}.{self.boot['boot_id']}.inspect"
         self.sdk(
             [
                 "xcrun",

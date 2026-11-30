@@ -1,0 +1,20 @@
+{
+  "scene": "mobile-radio-indication",
+  "step_timeout_ms": 20000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "adapter-state", "equals": "powered_on", "timeout_ms": 20000 },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "contains": "BleHubMultiRfV2DK", "timeout_ms": 30000 },
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "BleHubMultiRfV2DK" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 25000 },
+    { "op": "tap", "text": "Discover GATT" },
+    { "op": "wait", "id": "characteristic", "contains": "fff50000", "timeout_ms": 25000 },
+    { "op": "tap", "text": "Subscribe", "within": "characteristic", "within_text": "fff50000" },
+    { "op": "wait", "id": "log-line", "contains": "subscribed", "timeout_ms": 20000 },
+    { "op": "wait", "id": "characteristic", "contains": "ef", "timeout_ms": 120000 },
+    { "op": "read", "id": "characteristic", "contains": "fff50000", "as": "indication" },
+    { "op": "tap", "text": "Unsubscribe", "within": "characteristic", "within_text": "fff50000" },
+    { "op": "wait", "id": "log-line", "contains": "unsubscribed", "timeout_ms": 20000 }
+  ]
+}

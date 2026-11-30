@@ -17,6 +17,6 @@ final class HybridBlengDeviceQuery: HybridBlengDeviceQuerySpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let query = self.query
-    return blengPromise { BlengFailureMapping.command(await query.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await query.cancelResult()) }
   }
 }

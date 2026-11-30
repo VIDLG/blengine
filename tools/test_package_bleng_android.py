@@ -13,64 +13,13 @@ from unittest.mock import patch
 from tools import build_uniffi_android as native
 from tools import package_bleng_android as package
 
-# Reviewed generated contract; fixtures must not follow the package allowlist.
-TYPED_OPERATIONS = {
-    "InitializeOperation": "begin_initialize",
-    "StartScanOperation": "begin_start_scan",
-    "StopScanOperation": "begin_stop_scan",
-    "ConnectOperation": "begin_connect",
-    "DisconnectOperation": "begin_disconnect",
-    "DiscoverGattOperation": "begin_discover_gatt",
-    "ReadOperation": "begin_read_characteristic",
-    "WriteOperation": "begin_write_characteristic",
-    "EnableNotificationsOperation": "begin_enable_notifications",
-    "DisableNotificationsOperation": "begin_disable_notifications",
-    "ReadRssiOperation": "begin_read_rssi",
-    "MtuOperation": "begin_request_mtu",
-    "SetConnectionPriorityOperation": "begin_set_connection_priority",
-    "BondOperation": "begin_create_bond",
-    "ReadDescriptorOperation": "begin_read_descriptor",
-    "WriteDescriptorOperation": "begin_write_descriptor",
-    "SetAdapterEnabledOperation": "begin_set_adapter_enabled",
-    "QueryDevicesOperation": "begin_query_devices",
-    "RefreshGattCacheOperation": "begin_refresh_gatt_cache",
-}
-BLENG_METHODS = (
-    {
-        "assemble_backend",
-        "cancel_operation",
-        "initialize",
-        "start_scan",
-        "stop_scan",
-        "connect",
-        "disconnect",
-        "discover_gatt",
-        "read_characteristic",
-        "write_characteristic",
-        "enable_notifications",
-        "disable_notifications",
-        "read_rssi",
-        "request_mtu",
-        "query_mtu",
-        "set_connection_priority",
-        "create_bond",
-        "remove_bond",
-        "read_descriptor",
-        "write_descriptor",
-        "next_event",
-        "shutdown",
-    }
-    | set(TYPED_OPERATIONS.values())
-    | {
-        "begin_query_mtu",
-        "begin_remove_bond",
-        "begin_connect_with_options",
-        "connect_with_options",
-        "set_adapter_enabled",
-        "query_devices",
-        "refresh_gatt_cache",
-    }
-)
+# One reviewed contract, one copy. The audit constants live in `package_bleng_android`; this fixture
+# used to duplicate them and drifted (it missed `AdoptPlatform` / `AssociateCompanionDevice`, so a
+# correct AAR looked broken). The audit's *correctness* against a real AAR is proven by
+# `ffi::android-bleng-build`, which inspects the freshly packaged artifact — not by this unit test,
+# whose job is the audit's parsing/classification logic.
+TYPED_OPERATIONS = package.TYPED_OPERATIONS
+BLENG_METHODS = package.BLENG_METHODS
 TYPED_EXPORTS = {
     symbol
     for name in TYPED_OPERATIONS

@@ -1,9 +1,9 @@
 use super::support::{
     Arc, BleErrorCategory, BleEvent, BleEventError, BleHub, CommandDispatchError, CommandId,
-    Duration, EventIngressStatus, EventReadError, EventScenario, FakeBackend, HoldActor, Notify,
+    Duration, EventIngressStatus, EventReadError, EventScenario, HoldActor, Notify,
     RecordedCommand, RuntimeOwner, ScanOptions, ScanSessionId, ScanStopReason, ScanStopResult,
-    StartScanCommand, WaiterError, WaiterExpectation, WaiterSuccess, command_completed,
-    requested_stop, started_scan, stop_command,
+    ScenarioBackend, StartScanCommand, WaiterError, WaiterExpectation, WaiterSuccess,
+    command_completed, requested_stop, started_scan, stop_command,
 };
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -166,7 +166,7 @@ fn start_scan_allocates_ids_and_accepts_synchronous_events_before_dispatch_retur
         command_id: id,
         error: None,
     };
-    let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_return(
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_return(
         RecordedCommand::StartScan(StartScanCommand {
             command_id: id,
             scan_session_id: scan,
@@ -233,7 +233,7 @@ fn stop_scan_requires_matching_domain_and_terminal_then_allows_new_scan() {
         if terminal_first {
             events.reverse();
         }
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             started_scan(1),
             EventScenario::emit_before_return(stop_command(2), events.clone()),
             EventScenario::emit_before_return(
@@ -323,7 +323,7 @@ fn foreign_scan_error_cannot_retire_suspended_stop_awaiting_terminal() {
             },
         },
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         started_scan(1),
         EventScenario::emit_before_return(stop_command(2), vec![suspended.clone()]),
         EventScenario::emit_before_return(
@@ -436,7 +436,7 @@ fn rejected_stop_keeps_scan_active_unless_requested_evidence_contradicts_rejecti
         };
         let scenario =
             EventScenario::emit_before_reject(stop_command(2), callbacks, rejection.clone());
-        let (backend, handle) = FakeBackend::scripted([started_scan(1), scenario]);
+        let (backend, handle) = ScenarioBackend::scripted([started_scan(1), scenario]);
         owner
             .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
@@ -492,7 +492,7 @@ fn stop_rejection_after_failed_stop_ignores_foreign_requested_evidence() {
         };
         let foreign_requested = requested_stop(foreign_command);
         let failed_terminal = command_completed(2, Some(stop_error.clone()));
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             started_scan(1),
             EventScenario::emit_before_return(stop_command(2), vec![failed_terminal.clone()]),
             EventScenario::emit_before_reject(
@@ -584,7 +584,7 @@ fn passive_scan_end_before_rejected_stop_preserves_rejection_and_allows_restart(
             command_id: 4.into(),
             scan_id: 2.into(),
         };
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             started_scan(1),
             EventScenario::emit_before_reject(
                 stop_command(2),
@@ -685,7 +685,7 @@ fn native_stop_error_retires_scan_and_cannot_poison_next_session() {
         if terminal_first {
             stop_events.reverse();
         }
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             started_scan(1),
             EventScenario::emit_before_return(stop_command(3), stop_events),
             EventScenario::emit_before_return(
@@ -776,7 +776,7 @@ fn failed_stop_terminal_without_native_stop_keeps_scan_for_retry() {
         message: "stop invocation failed".to_owned(),
         platform_details: None,
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         started_scan(1),
         EventScenario::emit_before_return(
             stop_command(2),
@@ -830,7 +830,7 @@ fn failed_stop_terminal_without_native_stop_keeps_scan_for_retry() {
 #[test]
 fn passive_scan_error_retires_session_without_a_stop_command() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         started_scan(1),
         EventScenario::emit_before_return(
             RecordedCommand::StartScan(StartScanCommand {
@@ -927,7 +927,7 @@ fn native_stop_retains_live_start_until_domain_and_terminal_settle() {
                 scan_id: 1.into(),
                 result: stop_result,
             };
-            let (backend, handle) = FakeBackend::scripted([
+            let (backend, handle) = ScenarioBackend::scripted([
                 EventScenario::emit_before_return(
                     RecordedCommand::StartScan(StartScanCommand {
                         command_id: 1.into(),
@@ -1010,7 +1010,7 @@ fn native_stop_retains_live_start_until_domain_and_terminal_settle() {
 #[test]
 fn timed_out_stop_waits_for_matching_late_native_stop() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         started_scan(1),
         EventScenario::accept(stop_command(2)),
         EventScenario::emit_before_return(
@@ -1086,7 +1086,7 @@ fn timed_out_stop_waits_for_matching_late_native_stop() {
 #[test]
 fn stop_requires_completed_start_and_never_dispatches_for_unknown_session() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::accept(RecordedCommand::StartScan(StartScanCommand {
             command_id: CommandId { value: 2 },
             scan_session_id: ScanSessionId { value: 1 },
@@ -1160,7 +1160,7 @@ fn stop_requires_completed_start_and_never_dispatches_for_unknown_session() {
 #[test]
 fn cancelling_stop_ask_before_actor_handles_it_never_dispatches() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([started_scan(1)]);
+    let (backend, handle) = ScenarioBackend::scripted([started_scan(1)]);
     owner
         .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
@@ -1208,7 +1208,7 @@ fn test_waiter_registration_advances_only_command_ids() {
     let options = ScanOptions::default();
     let id = CommandId { value: 2 };
     let session = ScanSessionId { value: 1 };
-    let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_return(
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_return(
         RecordedCommand::StartScan(StartScanCommand {
             command_id: id,
             scan_session_id: session,
@@ -1280,7 +1280,7 @@ fn rejected_scan_start_faults_on_buffered_events_but_plain_rejection_does_not() 
         } else {
             EventScenario::reject(command, error.clone())
         };
-        let (backend, handle) = FakeBackend::scripted([scenario]);
+        let (backend, handle) = ScenarioBackend::scripted([scenario]);
         owner
             .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
@@ -1326,7 +1326,7 @@ fn rejected_scan_start_faults_on_buffered_events_but_plain_rejection_does_not() 
 fn cancelling_begin_ask_before_actor_handles_it_does_not_dispatch() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let options = ScanOptions::default();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     owner
         .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
@@ -1371,7 +1371,7 @@ fn duplicate_failure_after_success_cannot_release_a_live_scan_slot() {
     let id = CommandId { value: 1 };
     let scan = ScanSessionId { value: 1 };
     let options = ScanOptions::default();
-    let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_return(
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_return(
         RecordedCommand::StartScan(StartScanCommand {
             command_id: id,
             scan_session_id: scan,
@@ -1446,7 +1446,7 @@ fn timeout_keeps_scan_slot_until_matching_native_stop() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let first = ScanSessionId { value: 1 };
     let options = ScanOptions::default();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::accept(RecordedCommand::StartScan(StartScanCommand {
             command_id: CommandId { value: 1 },
             scan_session_id: first,

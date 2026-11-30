@@ -9,9 +9,9 @@ controller, production Swift backend, two physical nRF52840 DKs. No BleHub ABI c
 Every characteristic write **with response** failed against the fixture, whatever the transport:
 
 ```text
-$ blehub write --name BleHubMultiRfV2DKA fff10000 "hello cli"
+$ bleng-desktop write --name BleHubMultiRfV2DKA fff10000 "hello cli"
 BLeng operation failed: Protocol: CoreBluetooth characteristic write with response failed
-$ blehub read --name BleHubMultiRfV2DKA fff10000
+$ bleng-desktop read --name BleHubMultiRfV2DKA fff10000
 value: 00                                  # unchanged
 ```
 
@@ -106,7 +106,7 @@ last_error=0`.
 
 ### CLI (daemon over UDS, real peer)
 
-`pixi run just desktop::apple-gate`, `blehub serve --backend apple --socket …`, then:
+`pixi run just desktop::apple-gate`, `bleng-desktop serve --backend apple --socket …`, then:
 
 ```text
 write fff10000 "hello cli"             → written: true

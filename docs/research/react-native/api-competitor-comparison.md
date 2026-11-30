@@ -12,7 +12,7 @@
 
 | 库 | 版本 | 证据来源 |
 |---|---|---|
-| `@blengine/react-native-bleng`（本仓库） | `0.0.0`，ABI **未冻结** | `integrations/react-native-bleng/specs/*.nitro.ts`、`src/index.ts`、`API.md` |
+| `@blengine/react-native-bleng`（本仓库） | `0.0.1`，ABI **未冻结** | `integrations/react-native-bleng/specs/*.nitro.ts`、`src/index.ts`、`API.md` |
 | `react-native-ble-plx` | 3.5.1 | `contrib/react-native-ble-plx/src/index.d.ts`、`BleManager.js` |
 | `react-native-ble-manager` | 12.5.3 | `contrib/react-native-ble-manager/src/index.ts`、`docs/methods.markdown` |
 | `react-native-ble-nitro` | 1.15.1 | `contrib/react-native-ble-nitro/src/manager.ts`、`src/specs/NativeBleNitro.nitro.ts` |
@@ -46,7 +46,7 @@ graph TD
 | 扫描过滤 | ✅ serviceUuids / namePrefix / exactName / companyId / minRssi / manufacturerData（前缀或掩码） | ✅ serviceUUIDs / allowDuplicates | ✅ 原生过滤很深（scanMode/phy/legacy/manufacturerData/reportDelay…） | ✅ serviceUUIDs / rssiThreshold / allowDuplicates / androidScanMode |
 | Android 扫描调参（scanMode/phy/reportDelay/legacy） | ✅ `android`（Android；Apple `not_supported`） | ❌ | ✅ | ✅ `androidScanMode` |
 | 连接/断开 | ✅ | ✅ | ✅ | ✅ |
-| `autoConnect` | ✅ `peripheral.beginAutoConnect()`（Android；Apple `not_supported`） | ❌（推断） | ✅ `autoconnect`（Android） | ✅ `autoConnectAndroid` |
+| `autoConnect` | ✅ `peripheral.beginAutoConnect()`（两端都用等待表达） | ❌（推断） | ✅ `autoconnect`（Android） | ✅ `autoConnectAndroid` |
 | 连接结束保留终态 | ✅ `awaitEnd`（可重复读） | ⚠️ `onDisconnected` 事件 | ⚠️ `onDisconnectPeripheral` 事件 | ⚠️ 断开回调 |
 | 连接状态查询 | ✅ `connection.isConnected()`（该连接自己的 lane） | ✅ `device.isConnected()` | ✅ `isPeripheralConnected` | ⚠️ 回调推断 |
 | 扫描状态查询 | ✅ `scan.isScanning()`（该 lane 自己的认知） | ⚠️ 无独立查询 | ⚠️ 无独立查询 | ⚠️ 无独立查询 |
@@ -76,7 +76,7 @@ graph TD
 
 ## 4. 我们做得好的地方
 
-1. **平台差异诚实**（已验证）：MTU/优先级/绑定/解绑/autoConnect 都明确区分"Android 会做、Apple 只读或拒绝"，拒绝是类型化的 `bleng.dispatch_rejected.not_supported`，而不是静默 no-op 或静默退化。竞品的同类调用在 iOS 上常常"看起来成功"或行为不一致。
+1. **平台差异诚实**（已验证）：MTU/优先级/绑定/解绑都明确区分"Android 会做、Apple 只读或拒绝"，拒绝是类型化的 `bleng.dispatch_rejected.not_supported`，而不是静默 no-op 或静默退化；`autoConnect` 则两端都支持（Android `connectGatt(autoConnect)`、CoreBluetooth `connect` 本就挂起）。竞品的同类调用在 iOS 上常常"看起来成功"或行为不一致。
 2. **封闭、可编程的错误契约**：`BlengFailureInfo.code` 是唯一可做控制流的字段，`message` 只用于展示，另有 `domain`/`platform` 细节。ble-manager/ble-nitro 只给字符串，无法稳定分支。
 3. **不泄漏 raw 句柄/ID**：能力对象携带 owner/connection/session 身份，重发现后旧能力会失败而不是指向新拓扑。竞品普遍传 string UUID/id，很容易在重连/重发现后静默指错。
 4. **有界、独立的回执语义**：`begin*` 成功≠射频送达，`wait(ms)` 的 deadline 是调用方自己的界，`cancel()` 只记录请求、不是回滚。这些都被显式写进契约，竞品大多把"Promise resolve"当成完成。
@@ -122,7 +122,7 @@ graph TD
 
 ### 5.5 发布/生态
 
-- `0.0.0`、ABI 未冻结；typedoc 站点已可从 specs 生成（`pixi run just react-native::api-site`，输出在 gitignored 的
+- `0.0.1`、ABI 未冻结；typedoc 站点已可从 specs 生成（`pixi run just react-native::api-site`，输出在 gitignored 的
   `integrations/react-native-bleng/site/api`），并已有 CI（`docs-checks.yml` 门禁 + `docs-pages.yml` 构建/发布）；
   托管暂时被 **Free 组织 + 私有仓库**的 GitHub Pages 权限挡住，详见
   `docs/research/react-native/typedoc-site.md`。
@@ -140,7 +140,7 @@ graph TD
 - Android 扫描调参：`android.scanMode` / `phy` / `reportDelayMs` / `legacy`（Android；Apple `not_supported`）。
 - 适配器电源请求：`owner.beginAdapterControl(enabled)`（Android；Apple `not_supported`）。
 - `connection.isConnected()`、`scan.isScanning()`。
-- `autoConnect`（Android；Apple `not_supported`）。
+- `autoConnect`（两端都用等待表达；都不在链路结束后自动重连）。
 - 只读设备清单：`owner.beginDeviceQuery('connected' | 'bonded' | 'companion', serviceUuids)`（Android 三者；Apple `connected` 需 service UUID、`bonded`/`companion` `not_supported`）。
 - GATT 缓存刷新：`connection.beginGattCacheRefresh()`（Android；Apple `not_supported`；成功后旧拓扑失效）。
 - legacy 配对 PIN：`connection.beginBond(pin)`（Android；Apple `not_supported`；Passkey/确认仍由系统 UI）。
@@ -169,7 +169,7 @@ graph TD
 
 - 竞品结论来自其上表所列版本的源码/类型定义（已验证）；性能、二进制、CI 未比较。
 - 本仓库结论来自当前 `specs/` 与 `API.md`（已验证）。
-- 本轮未做任何真机 RF 或配对操作；`createBond` / `removeBond` / `autoConnect` / Android 扫描调参只有编译/合成测试证据，iOS 侧是 `not_supported`，均不构成真机通过。
+- 本轮未做任何真机 RF 或配对操作；`createBond` / `removeBond` / `autoConnect` / Android 扫描调参只有编译/合成测试证据，iOS 侧是 `not_supported`，均不构成真机通过。（**2026-11-29 更新**：Apple 已改为接受 `autoConnect`；本节描述的是 2026-11-25 的证据边界，见 `docs/testing/reports/2026-11-29-apple-auto-connect.md`。）
 
 ## 9. 本轮编译/构建验证（2026-11-25，无 RF）
 
@@ -185,7 +185,7 @@ graph TD
 
 - Rust：`cargo test --workspace` 625 passed（含新增 presence lane 的纯存储测试与 lane 分发测试）；`lint-common` 通过（clippy `-D warnings`）。
 - API 快照：`binding::snapshot-check`（3 份）与 `binding::bleng-snapshot-check`（6 份 + 32 个组件测试）均重新生成并校验通过；新增 `SupervisedCompanionPresenceObservation` / `ForeignCompanionPresence*` / `CompanionPresenceDeliveryError`。
-- Android：`ffi::android-bleng-build` 重新出版 `dev.blehub:bleng:0.0.0`（含新 presence 类型，ELF 单镜像审计通过）；`ffi::android-backend-publish` 重新编译并出版 `blehub-android`（含 `BleHubCompanionDeviceService`、manifest 声明、broker 与 `CompanionPresenceChanged` 事件）。
+- Android：`ffi::android-bleng-build` 重新出版 `dev.blengine:bleng:0.0.0`（含新 presence 类型，ELF 单镜像审计通过）；`ffi::android-backend-publish` 重新编译并出版 `blehub-android`（含 `BleHubCompanionDeviceService`、manifest 声明、broker 与 `CompanionPresenceChanged` 事件）。
 - RN：`npm run generate` 生成 `BlengCompanionPresence` 等 28 个 HybridObject；`formal-host-android-build` 编译 App + 测试 APK 通过；`stage-apple-bleng` 后 `bleng_ios_consumer --refresh-pods` 的 iOS 原生测试构建 `** TEST BUILD SUCCEEDED **`。
 - 证据边界：presence 已在 Android 16（SDK 36）真机上通过 CDM 自己的 `cmd companiondevice associate` + `simulate-device-appeared/disappeared` 验证：真实 `onDevicePresenceEvent` → 真实 `BleHubCompanionDeviceService` → broker → 真实后端 → 引擎 → supervisor lane，appear/disappear 使用同一个 owner 作用域 key（`BlengCompanionPresenceInstrumentedTest`，`just react-native::formal-host-android-companion-presence`）。测试自己用与后端相同的 `startObservingDevicePresence` 调用 arm 平台订阅，因此验证的是 service/映射/lane 全链路。
 - 真实选择器已于同一日验证（`BlengCompanionAssociationInstrumentedTest#chooserAssociationArmsPresenceAndReportsTheAdvertisingPeer`，`just react-native::formal-host-android-companion-association`）：`beginCompanionAssociation(..., notifyOnDeviceNearby=true)` → 真实系统 chooser → 关联 id 与设备 MAC 一致 → 后端 arm → **真实广播的 nRF52840 DK appear 到达 lane（`realAppear=1`）**；disappear 用 CDM 钩子保持有界。测试先证明手机能扫到该 service，再自动选中行（ColorOS chooser 无 accessibility 节点，用 DPAD/DPAD_CENTER）。
@@ -203,3 +203,70 @@ graph TD
 
 - `tests/consumers/react-native-bleng` 的 `Notifications.test.tsx` 仍有 10 个此前已存在的 UI 测试失败，与本次 API 变更无关，未作为通过证据。
 - 任何真机 RF、配对、**冷启动状态恢复**验证都未做（后台挂起已有真机证据）；新增的 `adoptPeripheral`、恢复回调与数字 PIN 只有编译/合成测试证据。Companion 只读清单已真机验证；`associate()` 已在 Android 16 真机上通过真实系统选择器验证，并观察到真实广播 DK 的 appear；presence 的消失仍用平台钩子模拟。
+
+## 10. 竞品实现复核（2026-11-29）：可借鉴与不借鉴
+
+这一节按本地 checkout（`contrib/react-native-ble-manager`、`-ble-plx`、`-ble-nitro`）逐处核对实现，
+不是按 README 印象。结论分两层：**需要 ABI 评审的能力**，和**只在 JS 便利层做的组合**。
+
+### 10.1 核对到的事实
+
+| 库 | JS 身份 | 免扫描直连 | 清单 | 自身持久化 |
+|---|---|---|---|---|
+| ble-manager | MAC / UUID | ✅ iOS `retrievePeripherals(withIdentifiers:)` 兜底（`ios/SwiftBleManager.swift:464`）；Android `checkBluetoothAddress` + `getRemoteDevice`（`BleManager.java:1029`） | system `getConnectedDevices(GATT)`（`:880`）/ `getBondedDevices`（`:911`，iOS 回 `"Not supported"`） | 无（进程内 map） |
+| ble-plx | MAC / UUID | ✅ Android `rxBleClient.getBleDevice(mac)`（`adapter/BleModule.java:393`） | `connectedDevices()` 是**它自己的**连接 map（`:379`）；无 bonded | 无 |
+| ble-nitro | 同 ble-manager | ✅ `retrievePeripherals`（`BleNitroBleManager.swift:552`）/ `getRemoteDevice` + `connectGatt(autoConnect)`（`.kt:722/741`） | system `getConnectedDevices`（`.kt:688`） | 无 |
+
+另外两处细节：ble-plx 把连接参数打包成 `ConnectionOptions { autoConnect(Android only), requestMTU,
+refreshGatt, timeout, connectionPriority }`；它的 `BleError` 把"平台无关码 / ATT 码 / iOS 码 / Android 码"
+分成四个字段。
+
+### 10.2 值得借鉴（能力层，需 ABI 评审）
+
+1. **持久平台身份 + 免扫描重新寻址**。这是竞品普遍有、我们缺的唯一"真"能力：
+   `platformId` + `adoptPlatform(platformId)`。细节与文案见
+   [`device-identity.md`](../cross-cutting/device-identity.md)。比竞品多做一步：**Android 地址格式合法并不够**，
+   还要求它在本后端已知集合（bonded/connected）里，否则类型化拒绝——竞品是"格式合法就真去连"。
+
+### 10.3 值得借鉴（只在 JS 便利层，不改 ABI）
+
+2. **连接配置包**（学 `ConnectionOptions`，但不进 native）：`connectWith({ autoConnect, mtu, priority,
+   refreshGatt, timeout })` 在 JS 里组合 `beginConnect` + 各 lane 的 `begin*/wait`，返回
+   `{ connection, receipts[] }` 且保留每个 `cancel`。原生仍是"一个行为一个名字、一个 operation"。
+3. **订阅监听便利**（学 `monitorCharacteristic` / `startNotification`，但仍在 pull 之上）：
+   `watchSubscription()` 把 `nextEvent` 的 cursor 包装成有界回调（形状与 Tauri 的 `watchAdapter` /
+   `watchEnd` 一致），不是第二个 native lane，也不改变背压语义。
+4. **拓扑融合便利**（学 ble-nitro 的 `getServicesWithCharacteristics`）：`connectAndDiscover()`
+   组合 connect + discover 并返回 `{ connection, session }`。
+5. **"忘记设备"**：ble-manager 的 `removePeripheral` 在 JS 缓存层有意义（删掉自己保存的 `platformId`）；
+   能力本身随 owner 退休，不需要 native 对应操作。
+
+### 10.4 明确不借鉴
+
+- 把 MAC/UUID 当**寻址原语**（任意格式正确的字符串都能发起连接）。
+- 字符串错误 / `"Not supported"` 当结果（ble-manager iOS bonded）。
+- 库自己维护"当前连接"表（ble-plx `connectedDevices`）：进程重启即丢失，且与系统真相可能不一致。
+- 每条通知 push 到 JS（无有界队列/背压语义）。
+- 全局单例 manager + 模块级 map（生命周期、多 owner、Fast Refresh 都不安全）。
+- 把 connect 参数打包进 native（会破坏 `begin_*` + wait/cancel 的统一模型）。
+- 把 promise resolve 当作"平台已完成"。
+
+### 10.5 结论
+
+能力差距只剩"持久身份"一项；补上之后，竞品的其余便利都能在 JS 层无损获得，不需要牺牲类型化错误、
+能力身份、有界回执这些我们已经做到的性质。JS 便利层（上列 2–5）不涉及 ABI，可按需随时实现。
+
+### 10.6 顺带核对到的一处跨端不一致：ATT 码（P2，无 ABI 变更）
+
+`BlengPlatformDetails` 已经有 `status?` 与 `attCode?` 两个字段（`specs/BlengFailure.nitro.ts`），
+但两端填充方式不同：
+
+- **iOS**：`AppleEventMapper` 在 `nsError.domain == CBATTErrorDomain` 时填 `attCode`，同时把 `code` 设为数字串、
+  `status` 设为原始状态（`AppleEventMapper.swift:98`）。
+- **Android**：`platformDetails(..., status, attCode)` 的参数存在，但 GATT 回调路径只传 `status`
+  （`AndroidBackendErrors.kt:13`、`connectionError`/`gattError`），`attCode` 永远为空。
+
+现场之所以能过（`att 14`），是因为两端的 `platform.code` 都是 `"14"`、`status` 也是 14。建议统一为：
+**Android 在 status 落在 ATT 范围（0x01–0x11）时同时填 `attCode`，`status` 保留原始平台状态**。
+这样"对端拒绝"（ATT）与"栈/链路错误"（GATT status）在所有表层都能稳定区分，和 ble-plx 的
+`attErrorCode` / `androidErrorCode` 分开是一个思路，但我们只加同语义的一处填充。

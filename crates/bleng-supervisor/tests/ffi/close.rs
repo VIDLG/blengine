@@ -50,7 +50,7 @@ impl ForeignPlatformOwnerSession for CloseSession {
         Ok(())
     }
 
-    async fn wait_event_reader(&self) -> Result<(), SupervisorFfiError> {
+    async fn wait_event_reader_drained(&self) -> Result<(), SupervisorFfiError> {
         self.reader_drains.fetch_add(1, Ordering::Relaxed);
         if matches!(self.fault, Fault::YieldReader) {
             tokio::task::yield_now().await;
@@ -63,19 +63,19 @@ impl ForeignPlatformOwnerSession for CloseSession {
         Ok(())
     }
 
-    async fn resource_snapshot(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError> {
+    async fn resource_counts(&self) -> Result<Vec<ForeignResourceCount>, SupervisorFfiError> {
         self.snapshots.fetch_add(1, Ordering::Relaxed);
         if matches!(self.fault, Fault::Snapshot) {
             return Err(SupervisorFfiError::Platform {
                 detail: PRIVATE_DETAIL.to_owned(),
             });
         }
-        self.session.resource_snapshot().await
+        self.session.resource_counts().await
     }
 
     async fn execute_recovery_action(
         &self,
-        sequence: u64,
+        sequence: RecoverySequence,
         action: ForeignPlatformRecoveryAction,
     ) -> Result<ForeignPlatformActionResult, SupervisorFfiError> {
         self.session.execute_recovery_action(sequence, action).await
@@ -86,7 +86,7 @@ fn close_supervisor(
     fault: Fault,
 ) -> (
     Arc<Supervisor>,
-    FakeBackendHandle,
+    ScenarioBackendHandle,
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
 ) {

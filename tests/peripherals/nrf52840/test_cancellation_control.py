@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.peripherals.nrf52840.support.session_receipts import fake_attempt
-from tests.support.rf_lab.markers import controlled_markers
+from testkits.rf_lab.markers import controlled_markers
 
 from . import cancellation_control as control_api
 from . import direct_fixture, fixture_session
@@ -202,7 +202,7 @@ class CancellationControlTests(unittest.TestCase):
     def test_checker_requires_physical_receipt_and_exact_boundaries_not_js_only(
         self,
     ) -> None:
-        from tests.support.rf_lab.markers import CANCELLATION_MARKERS, log
+        from testkits.rf_lab.markers import CANCELLATION_MARKERS, log
 
         with tempfile.TemporaryDirectory() as tmp:
             attempt = fake_attempt(Path(tmp))

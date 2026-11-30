@@ -183,7 +183,7 @@ final class HybridBlengConnect: HybridBlengConnectSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let connect = self.connect
-    return blengPromise { BlengFailureMapping.command(await connect.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await connect.cancelResult()) }
   }
 }
 
@@ -323,7 +323,7 @@ final class HybridBlengPriority: HybridBlengPrioritySpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let priority = self.priority
-    return blengPromise { BlengFailureMapping.command(await priority.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await priority.cancelResult()) }
   }
 }
 
@@ -344,7 +344,7 @@ final class HybridBlengBond: HybridBlengBondSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let bond = self.bond
-    return blengPromise { BlengFailureMapping.command(await bond.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await bond.cancelResult()) }
   }
 
   func nextState(timeoutMs: Double) throws -> Promise<BlengBondProgressResult> {
@@ -370,7 +370,7 @@ final class HybridBlengDisconnect: HybridBlengDisconnectSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let disconnect = self.disconnect
-    return blengPromise { BlengFailureMapping.command(await disconnect.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await disconnect.cancelResult()) }
   }
 }
 

@@ -1,0 +1,22 @@
+{
+  "name": "@blengine/tauri-bleng",
+  "version": "0.0.1",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "description": "Typed JavaScript surface of tauri-plugin-bleng: one BLE owner, invoked directly.",
+  "files": [
+    "index.ts"
+  ],
+  "main": "index.ts",
+  "types": "index.ts",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "dependencies": {
+    "@blengine/bleng-protocol": "0.0.1"
+  },
+  "peerDependencies": {
+    "@tauri-apps/api": "^2.12.0"
+  }
+}

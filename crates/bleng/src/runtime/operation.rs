@@ -49,9 +49,11 @@ use tokio::{
 use super::{
     BlengActor, RuntimeLifecycle, RuntimePhase,
     messages::{OperationSpec, RequestCancellation},
+    reservations::CancellationStart,
     shared::{OperationSubmission, SubmissionState},
 };
 use crate::waiter::{WaiterError, WaiterOutcome};
+use blehub::CancelOutcome;
 
 /// Caller-side handle for one actor-owned operation.
 ///
@@ -160,23 +162,29 @@ pub(crate) struct OperationControl {
 }
 
 impl OperationControl {
-    pub(crate) async fn cancel(&self, command_id: CommandId) -> Result<(), WaiterError> {
+    /// Requests cancellation and answers with the typed outcome.
+    ///
+    /// A terminal or unknown operation is an answer, not a fault: only a real actor/lifecycle
+    /// failure is `Err`. The receipt channel carries the same vocabulary, so a backend that answers
+    /// `AlreadyTerminal` after the command finished does not withdraw the caller's waiter.
+    pub(crate) async fn cancel(&self, command_id: CommandId) -> Result<CancelOutcome, WaiterError> {
         self.lifecycle.require_open()?;
         if let Some(state) = &self.submission {
             if state.is_locally_settled() {
-                return Err(WaiterError::OperationAlreadyCompleted(command_id));
+                return Ok(CancelOutcome::AlreadyTerminal);
             }
             if state.try_cancel_before_claim() {
-                return Ok(());
+                return Ok(CancelOutcome::Requested);
             }
             // Rejection or another cancellation may win after the first check.
             // Both are local terminal outcomes, not an actor/native lookup.
             if state.is_locally_settled() {
-                return Err(WaiterError::OperationAlreadyCompleted(command_id));
+                return Ok(CancelOutcome::AlreadyTerminal);
             }
         }
         let mut receiver = match self.actor.ask(RequestCancellation { command_id }).await {
-            Ok(receiver) => receiver,
+            Ok(CancellationStart::Answered(outcome)) => return Ok(outcome),
+            Ok(CancellationStart::Pending(receiver)) => receiver,
             Err(SendError::HandlerError(error)) => return Err(error),
             Err(_) => {
                 self.lifecycle.require_open()?;
@@ -194,6 +202,10 @@ impl OperationControl {
                 result = receiver.changed() => {
                     if result.is_err() {
                         self.lifecycle.require_open()?;
+                        // The sender lives in the reservation and a pending receipt keeps that
+                        // reservation from retiring, so this only happens when the actor itself is
+                        // gone while the lifecycle still reads as open: a runtime fault, not an
+                        // answer about the target.
                         return Err(WaiterError::TransportFault);
                     }
                 }

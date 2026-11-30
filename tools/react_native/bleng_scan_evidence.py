@@ -518,6 +518,51 @@ DEVICES_KINDS_SCENE = SceneEvidence(
     kind="devices-kinds",
 )
 
+# One inventory key re-addressed as a capability.
+#
+# The inventory is read across a live link, so the key adopted is the peer's own: the
+# capability and the link then name the same device, and the scene can require the platform's
+# answer on an identity it did not invent. Adopting is a submission, not an operation — there
+# is no wait to observe, and nothing is connected by it.
+ADOPT_SCENE = SceneEvidence(
+    name="adopt",
+    rf="adopt-ui-observation",
+    trace=(
+        "idle",
+        "started",
+        "scan:running",
+        "scan:advertisement-matched",
+        "scan:stopped",
+        "link:connected",
+        "devices:listed",
+        "devices:peer-connected",
+        "adopt:answered",
+        "closed",
+    ),
+    kind="adopt",
+)
+
+# The no-scan path: the same inventory names a platform identity, which a backend operation
+# resolves. Unlike the key adopt, this has a wait, and the strongest fact available without a
+# second connect is that the resolved capability names the key the live link holds.
+ADOPT_PLATFORM_SCENE = SceneEvidence(
+    name="adopt-platform",
+    rf="adopt-platform-ui-observation",
+    trace=(
+        "idle",
+        "started",
+        "scan:running",
+        "scan:advertisement-matched",
+        "scan:stopped",
+        "link:connected",
+        "devices:listed",
+        "devices:peer-connected",
+        "adopt:platform-answered",
+        "closed",
+    ),
+    kind="adopt-platform",
+)
+
 # Radio power, asked in both directions. The marker says the *request* was answered; which
 # answer it got is the derivation's business, because the two platforms (and a device-owner
 # exemption on Android) legitimately differ. What is never acceptable is a claim of a change
@@ -598,8 +643,10 @@ SCENES = {
         LINK_FACTS_SCENE,
         DESCRIPTOR_IO_SCENE,
         DEVICES_QUERY_SCENE,
-        AUTO_CONNECT_SCENE,
         DEVICES_KINDS_SCENE,
+        ADOPT_SCENE,
+        ADOPT_PLATFORM_SCENE,
+        AUTO_CONNECT_SCENE,
         ADAPTER_CONTROL_SCENE,
     )
 }
@@ -856,7 +903,7 @@ def _summary(result: dict) -> dict:
 MAX_APK_BYTES = 512 * 1024 * 1024
 MAX_APK_ENTRIES = 20_000
 MAX_APK_EXPANDED_BYTES = 1024 * 1024 * 1024
-REQUIRED_APK_NATIVE = ("libbleng_uniffi.so", "libBleHubReactNativeBleng.so")
+REQUIRED_APK_NATIVE = ("libbleng_uniffi.so", "libBlengReactNative.so")
 
 
 def require_release_apk(path: Path, deadline: float) -> None:

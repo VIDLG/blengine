@@ -16,12 +16,11 @@ from unittest import mock
 from tests.peripherals.nrf52840.support.session_receipts import write_v2_inputs
 from tools.react_native import bleng_android_adapter_transition as lane
 from tools.react_native import run_bleng_android_adapter_transition as cli
+from tools.react_native.bleng_android_instrumentation import host_test_source
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-KOTLIN_TEST = (
-    PROJECT_ROOT
-    / "tests/consumers/react-native-bleng/android/app/src/androidTest/kotlin"
-    / "com/blehubblenghost/BlengAdapterTransitionInstrumentedTest.kt"
+KOTLIN_TEST = host_test_source(
+    PROJECT_ROOT, "BlengAdapterTransitionInstrumentedTest.kt"
 )
 
 

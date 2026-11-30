@@ -1,7 +1,7 @@
 use super::support::{
     Arc, BleEvent, BleHub, CommandDispatchError, ConnectionId, ConnectionState,
-    ConnectionStateResult, Duration, EventIngressStatus, EventScenario, FakeBackend, PeripheralId,
-    RuntimeOwner, WaiterError, connect_scenario, rssi_command, rssi_terminal, rssi_value,
+    ConnectionStateResult, Duration, EventIngressStatus, EventScenario, PeripheralId, RuntimeOwner,
+    ScenarioBackend, WaiterError, connect_scenario, rssi_command, rssi_terminal, rssi_value,
 };
 
 #[test]
@@ -22,7 +22,7 @@ fn read_rssi_requires_exact_domain_and_terminal_in_any_order() {
         } else {
             events.extend([domain, terminal]);
         }
-        let (backend, handle) = FakeBackend::scripted([
+        let (backend, handle) = ScenarioBackend::scripted([
             connect_scenario(1, connection, 10),
             EventScenario::emit_before_return(rssi_command(command, connection), events),
         ]);
@@ -59,7 +59,7 @@ fn read_rssi_synchronous_callbacks_before_rejected_dispatch_fail_closed() {
     let error = CommandDispatchError::InvalidState {
         detail: "rejected RSSI read after callback".to_owned(),
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::emit_before_reject(
             rssi_command(2, 1),
@@ -109,7 +109,7 @@ fn read_rssi_synchronous_callbacks_before_rejected_dispatch_fail_closed() {
 #[test]
 fn read_rssi_timeout_does_not_block_a_sibling_rssi_operation() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::accept(rssi_command(2, 1)),
         EventScenario::accept(rssi_command(3, 1)),
@@ -163,7 +163,7 @@ fn read_rssi_is_completed_as_disconnected_and_connection_can_be_reused() {
             state: ConnectionState::Disconnected,
         },
     };
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::accept(rssi_command(2, 1)),
         connect_scenario(3, 2, 10),

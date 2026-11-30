@@ -18,6 +18,7 @@ React Native 的有类型 BLE Central。所有操作都由一个 Rust 引擎拥�
 
 - [快速开始](#快速开始)
 - [快速开始没有覆盖的流程](#快速开始没有覆盖的流程)
+- [常见任务](#常见任务)
 - [先记住五条规则](#先记住五条规则)
 - [模型：三种形状，一份契约](#模型三种形状一份契约)
 - [能力一览](#能力一览)
@@ -36,6 +37,7 @@ React Native 的有类型 BLE Central。所有操作都由一个 Rust 引擎拥�
 - [订阅](#订阅)
 - [await 层](#await-层)
 - [共享一条 lane](#共享一条-lane)
+- [回调式便利层](#回调式便利层)
 - [失败](#失败)
 - [边界与生命周期](#边界与生命周期)
 - [平台注意事项](#平台注意事项)
@@ -44,7 +46,7 @@ React Native 的有类型 BLE Central。所有操作都由一个 Rust 引擎拥�
 
 ## 快速开始
 
-五步，没有隐藏状态。每一步都对应下面的一节。
+六步，没有隐藏状态。每一步都对应下面的一节。
 
 ```ts
 import {
@@ -78,6 +80,13 @@ const { session } = await run(connection.beginDiscoverGatt(), 10_000)
 const characteristic = session.services()[0].characteristics()[0]
 const { value } = await run(characteristic.beginRead(), 5_000)
 
+// 6. 订阅并“持续监听”：lane 是拉取式的，循环就是监听。
+const notifications = requireAccepted(characteristic.beginSubscription('requireNotification'))
+requireOutcome(await notifications.waitUntilEnabled(5_000))
+const first = await notifications.nextEvent(10_000)   // { value } | { ended } | { failure }
+if ('value' in first) console.log(first.value)
+await run(notifications.beginDisable(), 5_000)
+
 // 清理是显式的，并且与关闭 central 是两件事。
 await run(connection.beginDisconnect(), 5_000)
 await central.close()
@@ -91,18 +100,19 @@ await central.close()
 
 ## 快速开始没有覆盖的流程
 
-上面五步只是单个对端的 happy path。真实 App 还需要下面这些流程，每一条都有自己的小节。
+上面六步只是单个对端的 happy path。真实 App 还需要下面这些流程，每一条都有自己的小节。
 
 | 流程 | 快速开始没展示的部分 | 详见 |
 |---|---|---|
 | 适配器就绪与权限 | 蓝牙关着或权限被拒时 `initialize()` 仍会 resolve。检查 `snapshot.state` 与两个授权；之后的 scan/connect 可能以 `adapter_unavailable` 或 `permission` code 失败。 | [adapter 状态](#adapter-状态) |
 | 适配器变化与开关 | 初始化后收音机仍可能变化。`beginAdapterObservation()` 观察平台报告；`beginAdapterControl(enabled)` 请求开关（Android；Apple 以 `not_supported` 拒绝）。 | [adapter 状态](#adapter-状态) |
-| 连接结束与重连 | 链路可能非请求地结束。`connection.awaitEnd(ms)` 可保留、可重读；`isConnected()` 是这条 lane 的观察；`beginAutoConnect()` 请求常驻连接（Android；Apple `not_supported`）。 | [连接](#连接) |
+| 连接结束与重连 | 链路可能非请求地结束。`connection.awaitEnd(ms)` 可保留、可重读；`isConnected()` 是这条 lane 的观察；`beginAutoConnect()` 请求常驻连接（两端都支持；但二者都不在链路结束后自动重连）。 | [连接](#连接) |
 | 写入与 descriptor | 快速开始只读。写入用 `beginWrite()`（有/无响应），descriptor 用自己的 `beginRead()` / `beginWrite()`。 | [GATT](#gatt) |
 | 订阅通知 | 多数对端会推送值。`beginSubscription(mode)` 是一条 lane；用 `nextEvent(ms)` 拉取，用 `beginDisable()` 停止。 | [订阅](#订阅) |
 | 失败处理 | 失败是数据。按 `failure.code`（配合闭合 `domain`）分支，或用 `isBlengFailure`、`BlengOperationError`、`failureReason`；不要解析 `message`。 | [失败](#失败) |
-| 取消与你的期限 | `pendingOperation(...).cancel()` 与可选的 `AbortSignalLike` 绑定到同一次原生 cancel，且只在平台能撤回时被接受；`bleng.timeout` 是你的边界，不是链路状态。 | [哪些 cancel 会生效](#哪些-cancel-会生效)、[边界与生命周期](#边界与生命周期) |
+| 取消与你的期限 | `pendingOperation(...).cancel()` 与可选的 `AbortSignalLike` 绑定到同一次原生 cancel；回执的 `outcome` 说明请求是否送达，`bleng.timeout` 是你的边界，不是链路状态。 | [哪些 cancel 会生效](#哪些-cancel-会生效)、[边界与生命周期](#边界与生命周期) |
 | 共享一条 lane | 一条 lane 只允许一个挂起 pull。多个消费者用 `shareLane`，不要抢两次 pull。 | [共享一条 lane](#共享一条-lane) |
+| 回调式便利层 | `watchAdapter` / `watchEnd` 是已有 pull 之上的 JS 循环，面向“一个消费者要回调”的场景。 | [回调式便利层](#回调式便利层) |
 | 多链路与多操作 | 一个 owner 可以同时持有多个连接；每个能力都是 opaque 句柄，不是 device id。 | [模型](#模型三种形状一份契约) |
 | App 接线 | `getBlengCentral()` / `closeBlengCentral()` / `useBlengCentral()`；挂载/卸载不会 start/close BLE，Fast Refresh 会保留 owner。 | [会话与 React 接线](#会话与-react-接线) |
 | 关闭语义 | `close()` 的 `closed` 与清理 `failure` 是两件事；非终结 busy 会保留 owner；终结的清理失败不等于资源归零。 | [边界与生命周期](#边界与生命周期) |
@@ -113,13 +123,136 @@ await central.close()
 | 后台与恢复 | iOS 需要 `bluetooth-central` 后台模式与 restore identifier；Android 有自己的前台/后台约束。 | [平台注意事项](#平台注意事项) |
 | 宿主声明的权限 | 宿主 App 声明蓝牙（以及 companion）权限；本包不声明 companion 权限。 | [平台注意事项](#平台注意事项) |
 
+## 常见任务
+
+下面这些可以直接抄；每个在 `tests/scenes/` 里都有对应场景，并在三条 lane 上执行。
+
+**持续监听通知**
+
+```ts
+const notifications = requireAccepted(characteristic.beginSubscription('requireNotification'))
+requireOutcome(await notifications.waitUntilEnabled(5_000))
+
+for (;;) {
+  const next = await notifications.nextEvent(10_000)
+  if (isBlengFailure(next)) {
+    if (next.failure.code === 'bleng.timeout') continue   // 对端安静；继续等
+    break                                                // overflowed / ownerClosed / …
+  }
+  if ('value' in next) { render(next.value); continue }
+  break                                                  // { ended }：正常终止
+}
+
+await run(notifications.beginDisable(), 5_000)
+```
+
+这个循环**就是**监听：没有回调注册，也不需要自己维护队列 —— 原生 lane 已经是有界的，
+`bleng.timeout` 是“暂时没值”，`ended.reason === 'overflowed'` 才是“你落后了”。一条 lane 仍然只有
+一个消费者；组件需要用同一路数据时走 `shareLane`。
+
+**发现链路被对端断开**
+
+```ts
+const end = await connection.awaitEnd(30_000)   // 保留的终态，可以重复读
+if ('ended' in end && end.ended.reason === 'unrequested') {
+  showLostLink(connection, end.ended.failure)
+}
+if (connection.isConnected() === false) {
+  // 这是本条 lane 的观察，不是一次新的探测
+}
+```
+
+`reason` 为 `'requested'`（本能力提交了 disconnect）、`'unrequested'`（对端/本地栈/adapter 复位）、
+`'ownerClosed'`（引擎退休导致的观察结束，**不**证明链路已断）。
+
+**被动断开后重连**
+
+没有隐式重试：对端不在时重试不能空转。
+
+```ts
+const end = await connection.awaitEnd(30_000)
+if ('ended' in end && end.ended.reason === 'unrequested') {
+  const scan = requireAccepted(central.beginScan({ serviceUuids: [HEART_RATE] }))
+  for (;;) {
+    const next = await scan.nextEvent(10_000)
+    if (isBlengFailure(next)) {
+      if (next.failure.code === 'bleng.timeout') continue
+      break
+    }
+    if ('advertisement' in next) {
+      await run(next.advertisement.peripheral.beginConnect(), 10_000)
+      break
+    }
+    break
+  }
+  await run(scan.beginStop(), 10_000)
+}
+```
+
+两端都可以用 `beginAutoConnect()` 请求常驻链路——Android 是 `connectGatt(autoConnect = true)`，
+CoreBluetooth 的 `connect` 本身就会一直挂起到 peer 可连为止。但二者都**不在已有链路结束后**重连，
+所以上面的循环会重新寻址并提交一次新的 connect。这个名字来自它映射的 Android 标志，并不等于
+持久保活：链路结束就是结束，之后的重试、跨启动持久化属于应用自己的策略。
+
+**取消一个可能不再需要的操作**
+
+```ts
+const pending = pendingOperation(connection.beginDiscoverGatt(), 30_000)
+screenTimeout.then(() => void pending.cancel())   // 只是请求；操作仍会 settle
+const outcome = await pending.result             // 成功，或 failure.code === 'bleng.cancelled'
+```
+
+只有平台能撤回的操作才接受取消；其余 resolve 成 `outcome: 'notCancellable'` 并正常 settle。
+
+**实时监控 adapter**
+
+adapter lane 只投递**注册之后**发生的变化，所以先用 `initialize()` 打底，再合并 lane 报的内容。
+
+```ts
+let snapshot = requireOutcome(await central.initialize()).snapshot
+render(snapshot)
+
+const lane = requireAccepted(central.beginAdapterObservation())
+for (;;) {
+  const next = await lane.nextEvent(30_000)
+  if (isBlengFailure(next)) {
+    if (next.failure.code === 'bleng.timeout') continue   // 空闲；电台什么都没说
+    break                                                // 结束观察的 { failure }
+  }
+  if ('snapshot' in next) { snapshot = next.snapshot; render(snapshot); continue }
+  break                                                  // { ended }
+}
+```
+
+- `snapshot` 是平台的报告（`state` + 两个授权），不是 App 的推断。
+- 它不回放：`bleng.timeout` 是“没有变化”，不是“没有电台”。
+- 多个观察者可以共存，每个都收到之后的每次快照（有界，溢出 fail closed）。
+- `beginAdapterControl(enabled)` 是请求；状态仍然从这条 lane 到达。
+
+**同时用两条链路**
+
+每个能力都是句柄，所以两条连接永远不会共用 id 或 session：
+
+```ts
+const a = requireOutcome(await run(peerA.beginConnect(), 10_000)).connection
+const b = requireOutcome(await run(peerB.beginConnect(), 10_000)).connection
+const sessionA = requireOutcome(await run(a.beginDiscoverGatt(), 10_000)).session
+const sessionB = requireOutcome(await run(b.beginDiscoverGatt(), 10_000)).session
+// `sessionA.services()[0]` 只属于 A；读取时各自指明自己的 characteristic 能力。
+```
+
+**在 React 里跑一个 lane**
+
+lane 是拉取式的，所以屏幕在 effect 里跑循环、卸载时停掉；完整的 `ScanScreen` 例子见
+[从 React 驱动一条 lane](#从-react-驱动一条-lane)。
+
 ## 先记住五条规则
 
 | # | 规则 | 实际意味着什么 |
 |---|---|---|
 | 1 | **`begin*()` 不执行，只提交** | 调用返回的要么是一个能力，要么是一个 `failure`。拒绝是同步的；结果通过那个能力自己的 `wait(ms)` 到达。 |
 | 2 | **每次等待都是*你*定的期限** | `timeoutMs` 是参数，不是配置。`bleng.timeout` 只说明你的期限到了 —— 不说明链路断了、设备走了或操作失败了。 |
-| 3 | **回执不是送达；取消不是回滚** | “已接受”只代表平台收下了请求。取消记录的是一次请求 —— 对端仍可能完成这次写、读或配对。只有平台还能撤回的 operation 才会接受取消，其余以 `bleng.operation_not_cancellable` 回答。 |
+| 3 | **回执不是送达；取消不是回滚** | “已接受”只代表平台收下了请求。取消记录的是一次请求 —— 对端仍可能完成这次写、读或配对。只有平台还能撤回的 operation 才会接受取消，其余以 `outcome: 'notCancellable'` 回答。 |
 | 4 | **一条 lane 同时只有一个挂起的 pull** | 并发第二次 `nextEvent` 是违反契约，不是排队。多个消费者用 `shareLane` 共享一条 lane。 |
 | 5 | **不支持就是类型化拒绝** | 平台没有等价能力时，结果是 `bleng.dispatch_rejected.not_supported`。绝不模拟，也绝不静默忽略。 |
 
@@ -180,12 +313,13 @@ if ('failure' in submission) {
 
 - `BlengCentral` — `createBlengCentral()` — `initialize`、`close`、`beginScan`、
   `beginAdapterControl`、`beginAdapterObservation`、`beginCompanionAssociation`、
-  `beginCompanionPresence`、`beginDeviceQuery`、`adoptPeripheral`
+  `beginCompanionPresence`、`beginDeviceQuery`、`adoptPeripheral`、`adoptPlatform`
 - `BlengAdapterObservation` — `central.beginAdapterObservation()` — `nextEvent`
 - `BlengCompanionPresence` — `central.beginCompanionPresence()` — `nextEvent`
 - `BlengAdapterControl` — `central.beginAdapterControl(enabled)` — `wait`、`cancel`
 - `BlengCompanionAssociation` — `central.beginCompanionAssociation(...)` — `wait`、`cancel`
 - `BlengDeviceQuery` — `central.beginDeviceQuery(kind, serviceUuids)` — `wait`、`cancel`
+- `BlengPlatformAdopt` — `central.adoptPlatform(platformId)` — `wait`、`cancel`
 
 **扫描与连接**
 
@@ -259,6 +393,10 @@ if ('failure' in submission) {
 - `central.beginCompanionPresence()` → `BlengCompanionPresenceSubmission` —— `{ companionPresence }` 或失败；
   已 opt-in 关联的在场变化。
 - `central.adoptPeripheral(key)` → `BlengPeripheralAdoptSubmission` —— `{ peripheral }` 或失败；把清单记录变成能力。
+- `central.adoptPlatform(platformId)` → `BlengPlatformAdoptSubmission` —— `{ adoption }` 或失败；
+  `adoption.wait(ms)` → `BlengPlatformAdoptResult` —— `{ peripheral }` 或失败。用保存的平台身份免扫描地重新寻址。
+  （`BlengPlatformAdoptSubmission` = `BlengPlatformAdoptAccepted` | `BlengFailure`；
+  `BlengPlatformAdoptResult` = `BlengPlatformAdoptOutcome` | `BlengFailure`。）
 
 `state` 是 `'unknown' | 'unavailable' | 'poweredOff' | 'poweredOn'`；授权状态是
 `'notRequired' | 'notDetermined' | 'denied' | 'restricted' | 'authorized'`。
@@ -418,7 +556,7 @@ const next = await scan.nextEvent(5_000)          // 同一时刻只能有一个
   `run(scan.beginStop(), ms)`）；处理完后 lane 会报 `ended.reason='requested'`。
   `nextEvent` 的超时只是**你**的边界，从不停止原生扫描，所以拿到需要的东西后要显式 stop。
   `cancelStart()` 能真的撤回一个还没结算的 start；stop 是拆机权威，所以 `stop.cancel()` 会回答
-  `bleng.operation_not_cancellable`（[哪些 cancel 会生效](#哪些-cancel-会生效)）。
+  `outcome: 'notCancellable'`（[哪些 cancel 会生效](#哪些-cancel-会生效)）。
 - **同一时间只能有一个挂起 pull。** 第二次并发 `nextEvent` 会 resolve 成 `{ failure }`，
   `domain: 'delivery'`、`code: 'delivery.pull_busy'`；它**不会** throw，也不会影响已挂起的 pull
   和原生扫描。多个消费者应改用 `shareLane`（见下文），而不是抢着发两次 pull。
@@ -447,11 +585,11 @@ const next = await connection.awaitEnd(10_000)       // 可保留：能读不止
 
 **自动连接与断开。**
 
-- `advertisement.peripheral.beginAutoConnect()` 请求自动连接链路（对端一旦可用就重新建立）。
-  Android 原生支持；Apple 会以 `bleng.dispatch_rejected.not_supported` 拒绝，而不是静默退化为
-  单次连接。
+- `advertisement.peripheral.beginAutoConnect()` 请求常驻链路：peer 一旦可用就建立。两端都用**等待**
+  表达：Android 给 `connectGatt` 传 `autoConnect = true`，CoreBluetooth 的 `connect` 会一直挂起到外设
+  可连为止。二者都**不在已有链路结束后**重连（连接 id 是终态），之后回来的 peer 需要一次新的 connect。
 - `connection.beginDisconnect()` → `{ disconnect }` → `disconnect.wait(ms)`。断开是拆机权威，
-  所以 `disconnect.cancel()` 会回答 `bleng.operation_not_cancellable`
+  所以 `disconnect.cancel()` 会回答 `outcome: 'notCancellable'`
   （[哪些 cancel 会生效](#哪些-cancel-会生效)）。
 
 ## 设备清单与 adopt
@@ -467,16 +605,69 @@ const { devices } = await query.wait(5_000)   // BlengDeviceInfo[]
 const { peripheral } = requireAccepted(central.adoptPeripheral(devices[0].key))
 ```
 
-- 每个 `BlengDeviceInfo` 是 `{ key, localName?, connected, bonded }`；`key` 是 opaque 的，可与
+- 每个 `BlengDeviceInfo` 是 `{ key, platformId?, localName?, connected, bonded }`；`key` 是 opaque 的，可与
   `peripheral.key()` 比较。
+- `platformId` 是平台自己对同一台设备的身份（平台给出时）：Android 是设备地址，Apple 是
+  `CBPeripheral` 的 identifier。把它当**不透明**值 —— 只保存和比较，不解析、不打日志；不承诺跨平台/
+  跨 OS 版本/重装稳定，也可能缺省（平台不公开的隐私地址）。把它保存下来，日后再和记录比对；也可以把它
+  传给 `central.adoptPlatform(platformId)` 免扫描地重新寻址（见下）。
 - 清单记录只是数据，不是能力。要对它操作，需要显式 `central.adoptPeripheral(key)` →
   `BlengPeripheral`（在 `beginConnect()` 之前不会建立连接）。这正是 iOS 冷启动状态恢复后重新接上
   原连接的路径。
 - 后端没有分配过的 key 会在后续 `connect` 以类型化失败拒绝（`BlengDeviceQuery` 通过
   `BlengDeviceQuerySubmission` = `BlengDeviceQueryAccepted` | `BlengFailure` 获得）。
+
+**`adoptPeripheral(key)` 到底是什么。** 它是**本地的能力构造**，不是平台调用：
+
+- 它不向射频发任何东西：不扫描、不连接、不改变状态。调用是同步的，返回 `{ peripheral }` 或
+  `{ failure }`，而且**只有**格式非法的 key 会在这里失败。
+- 它把一个**本 owner 已经分配过的** key（从拉到的广播或清单记录里来）铸成一个 `BlengPeripheral`。
+  清单记录故意只是数据 —— “被列出”不等于“可寻址” —— adopt 就是这两者之间显式的那一步。
+- 句柄的 `key()` 就是那个 key；`localName()` 是 `undefined`，因为这个 App 从没观察到给它命名的
+  广播（清单记录里带的是平台的显示名）。
+- key 是 **owner 作用域、不可持久化**的：只在当前 `BlengCentral` 会话内有效，不要跨启动保存。要回到
+  同一台设备就重新查询清单、adopt 新的 key —— 这也是 iOS 冷启动状态恢复后重新接上原链路的受支持路径。
+- 校验发生在**通过句柄提交的第一条命令**上，而且回答的是**后端**：平台从未分配过的 key 会让
+  `beginConnect()` 的**操作终态**以 `bleng.dispatch_rejected.invalid_request` 失败（message 里点名这个
+  key）；提交本身是被接受的，所以这是命令的答案，不是构造函数的错误。`adoptPeripheral` 无法向射频
+  确认这个 key 是否存在 —— 这正是它保持纯本地的原因。
+- 同一个 key 有两个句柄是合法的（指向同一台外设），但同一时刻只能有一条链路：该外设已建链时再
+  `beginConnect()` 会以 busy 被拒绝。
 - `connected`/`bonded` 是平台自己的报告。Android 三种都支持；Apple 只支持 `connected`（至少需要
   一个 service UUID，返回连接到系统且广播这些 service 的外设），`bonded` 和 `companion` 以
   `bleng.dispatch_rejected.not_supported` 拒绝。
+
+**`adoptPlatform(platformId)` 到底是什么。** 持久身份路径，用于设备不在本会话任何清单里的情况：
+
+```ts
+const { adoption } = requireAccepted(central.adoptPlatform(savedPlatformId))
+const { peripheral } = await adoption.wait(5_000)   // BlengPlatformAdoptResult
+const { connection } = await requireAccepted(peripheral.beginConnect()).wait(5_000)
+```
+
+- 与 `adoptPeripheral` 不同，这是一条**后端命令**：平台要回答它是否认识这个身份，所以 `wait(ms)` 是异步
+  结算的。它不会为扫描或连接碰射频，只解析身份。连接单独提交；Android 上可用 `beginAutoConnect()`。
+- 成功时得到 `{ peripheral }` —— 一个普通能力，此时并未连接。
+- 失败时得到类型化的 `BlengFailure`：平台不认识该身份时是 `not_found`（iOS 的
+  `retrievePeripherals(withIdentifiers:)` 返回空，或 Android 从未见过该地址），完全无法解析身份的
+  后端则是 `bleng.dispatch_rejected.not_supported`。两种情况都不会登记能力。
+- Android 只在平台或本后端**已经知道**的设备中解析（缓存的 peer、已配对设备、`connected` 设备）。
+  它绝不连接任意地址：写错的地址是 `not_found`，而不是一次真实连接尝试。
+- `platformId` 就是清单记录报告的那个值（或你自己存储保存的值）。它不透明：不要自己用 MAC/UUID 拼它，
+  也不要打日志。
+
+**重启后重建以前连接过的设备。** 这正是 `platformId` + `adoptPlatform` 的目标用例：
+
+1. 第一次成功连接时，把每台设备的 `platformId` 存进**你自己的**存储（库不保存任何设备表）。
+2. 冷启动后先走最便宜的路径：`beginDeviceQuery('connected', …)`，再 `beginDeviceQuery('bonded', …)`
+   （Android），找到 `platformId` 与已保存 id 匹配的记录，用 `adoptPeripheral(key)` adopt 该记录的 key。
+3. 若没有任何清单报告它，用 `adoptPlatform(savedId)` 重新寻址平台已知的 peer，再 `beginConnect()`
+   或 `beginAutoConnect()`（两端都支持；后者是“等 peer 出现”而非重试）。二者都不在已有链路结束后重连。
+4. 若这一步也失败，退回扫描。
+
+各平台真正持久化的是平台自己的东西：Android 跨重启保留**配对表**（你的 App 起来后 auto-connect 就能用），
+iOS 按 UUID 保留系统已知外设（状态恢复可拉起你的 App）。“哪些设备属于我、要不要重连”始终是你的数据。
+库不会在开机时自动重连；把 App 跑起来（开机广播、前台服务，或 iOS 的恢复回调）是你自己的生命周期。
 
 `companion` 是 Android 的 companion-device 关联清单（`CompanionDeviceManager`，API 26+）。它是系统
 关联，不是链路：关联设备可能不在场，所以这些记录的 `connected`/`bonded` 都是 `false`，`localName`
@@ -501,7 +692,7 @@ await association.wait(60_000)                 // 提交后不可取消
 - **仅 Android，且需要 API 33+。** Android 会弹出它自己的选择器；`wait(ms)` 在平台回报关联时成功，
   用户拒绝或平台拒绝时失败。更早的版本只把结果回给 Activity，所以直接拒绝，而不是半支持。
 - **不可取消。** 选择器是平台 UI，不是引擎工作，没有东西可取消。`association.cancel()` 只为形状
-  统一而存在，会 resolve 成携带 `bleng.operation_not_cancellable` 的 receipt。
+  统一而存在，会 resolve 成 `outcome: 'notCancellable'` 的 receipt。
 - **`deviceProfile` 是宿主的。** 它是宿主自己的平台 profile（例如
   `android.app.role.COMPANION_DEVICE_WATCH`）；声明匹配的 `REQUEST_COMPANION_PROFILE_*` 权限由宿主
   App 负责。本包不声明任何 companion 权限，也没有默认 profile。
@@ -549,8 +740,7 @@ for (const service of session.services()) {
 
 - `properties()` 是 `{ readable, writableWithResponse, writableWithoutResponse, notifiable, indicatable }`
   —— 就按对端报的来；对端服务不了的，引擎会拒绝。
-- `service.kind()` 是 `'primary' | 'secondary' | 'unknown'`。`unknown` 表示平台没说，不等于
-  `secondary`。
+- `service.kind()` 是 `'primary' | 'secondary'`，平台对每个服务都会答。
 - `descriptors()` 返回的是能力对象，不是纯数据：每个 `{ uuid(), beginRead(), beginWrite(value) }`
   都保留自己的原生句柄，使 descriptor I/O 仍是有界 operation。
 
@@ -569,8 +759,10 @@ await write.wait(5_000) // 空回执
 ```
 
 - 第二个参数是 `'withResponse' | 'withoutResponse'`；对端 properties 不支持时引擎会拒绝，而不是静默降级。
+  这两个是 ATT 写类型：`withResponse` 是 Write Request，对端 ATT 层写完回 `ATT_WRITE_RESPONSE`；
+  `withoutResponse` 是 Write Command，根本没有应答。
 - `withResponse` 等对端/协议栈确认；`withoutResponse` 只表示协议栈收下了 payload。两者都不是回读，
-  也都不保证对端已经应用该值。
+  也都不保证对端已经应用该值 —— 值重要时读回来。读没有这个选择：ATT read 永远是带响应的请求。
 - API **不做分片**。超过协商写入上限的 payload 要由你的 App 自己拆（见 [MTU](#mtu)）；引擎不会静默分片。
 - descriptor 永远 **with response**，且只接受值（`descriptor.beginWrite(value)`）。
 
@@ -767,16 +959,40 @@ const { connection } = await pendingOperation(
 
 ### 哪些 cancel 会生效
 
-每个一次性能力都带 `cancel()`，但只有平台还能撤回的 operation 才会接受它。对接受的那些，引擎会
-发起原生取消；原来的回调仍然可能到达，因为取消是请求，不是回滚。被拒绝的 cancel **不会** throw：
-它 resolve 成一个 receipt，其中 `failure.code` 是 `bleng.operation_not_cancellable`。
+每个一次性能力都带 `cancel()`。它的 receipt 用 `outcome` 回答，而且普通的“没有发生”一律
+resolve，不会 throw：
 
-| `cancel()` 会被接受 | 以 `bleng.operation_not_cancellable` 拒绝 |
-|---|---|
-| GATT 读 / 写、descriptor 读 / 写、RSSI、MTU 查询 / 请求、连接优先级、bond / 解绑、GATT 缓存刷新、connect、订阅 enable / disable、scan start | `initialize()`、`scan.beginStop()`、`connection.beginDisconnect()`、`beginAdapterControl()`、`beginDeviceQuery()`、`beginCompanionAssociation()` |
+| `outcome` | 含义 | 该怎么做 |
+|---|---|---|
+| `requested` | 某个 controller 收下了请求；operation 自己的终态仍然会来 | 继续等 `wait()` —— 对端仍可能完成 |
+| `alreadyTerminal` | operation 已经结束，没有可打断的东西 | 别重试；去读终态 |
+| `notInFlight` | 这个 owner 没有该类 operation 在飞行中 | 什么都没撤回 |
+| `notCancellable` | 这个能力是自己结束方式的权威 | 让它自己结算（见下表） |
+| `ownerUnavailable` | owner 正在关闭，请求无法投递 | 等 shutdown 带来的终态 |
+
+只有 `requested` 表示请求抵达了 controller。取消是请求，不是回滚：原来的回调仍然可能到达。
+真正的故障（例如 owner 已不在）走 `failure` 而不是 `outcome`，所以光看 `failure === undefined`
+不够 —— 用随包提供的判断函数：
+
+```ts
+import { wasCancelRequested } from '@blengine/react-native-bleng'
+
+const receipt = await pending.cancel()
+if (wasCancelRequested(receipt)) {
+  // 请求已送达；pending.result 仍然告诉你操作本身如何结束
+}
+```
 
 拒绝不是缺陷：拆机（stop、disconnect）以及平台选择器 / 电源请求是自己结束方式的权威，所以调用方
-无法越权。因此 `BlengOperationError` 永远不会报这个 code —— 没有什么需要 `catch`。
+无法越权。`BlengOperationError` 永远不会携带取消结果 —— 没有什么需要 `catch`。
+
+Tauri 适配器用同一组五个答案，但拼写是 canonical 的 `strum` 标签（`requested`、
+`already_terminal`、`not_in_flight`、`not_cancellable`、`owner_unavailable`）；本包用 camelCase，
+是因为其余 Nitro 联合面都是 camelCase。
+
+| `cancel()` 可能 `requested` | 回答 `notCancellable` |
+|---|---|
+| GATT 读 / 写、descriptor 读 / 写、RSSI、MTU 查询 / 请求、连接优先级、bond / 解绑、GATT 缓存刷新、connect、订阅 enable / disable、scan start | `initialize()`、`scan.beginStop()`、`connection.beginDisconnect()`、`beginAdapterControl()`、`beginDeviceQuery()`、`beginCompanionAssociation()` |
 
 ## 共享一条 lane
 
@@ -794,6 +1010,37 @@ const unsubscribe = shared.subscribe((next) => {
 `shareLane` 只保留一个 pull 循环，即使没有 listener 也继续 drain，不把 `bleng.timeout` 当成事件，
 并把终态（`ended` 或 `failure`）投递给后订阅者/重放。`close()` 只是停止 pull，不取消原生工作；
 `unsubscribe()` 只摘掉一个 listener。原生 lane 仍然按设计只允许一个 puller，所以背压预算仍然只有一份。
+
+## 回调式便利层
+
+有两个事实用回调消费比写循环更顺。`watchAdapter` / `watchEnd` 是**纯 JavaScript 便利层**：每个只在
+已有 lane 上跑一个 pull 循环，原生表面与背压预算都不变。
+
+```ts
+import { isBlengFailure, watchAdapter, watchEnd } from '@blengine/react-native-bleng'
+
+// 先用 initialize() 打底，再接收变化。`bleng.timeout` 被过滤；`ended` 时循环结束。
+render(requireOutcome(await central.initialize()).snapshot)
+const stopAdapter = await watchAdapter(central, (next) => {
+  if (isBlengFailure(next)) return showFailure(next.failure)
+  if ('ended' in next) return showEnded(next.ended)
+  render(next.snapshot)
+})
+
+// 链路的结束是保留的，所以即使调用前已经结束也会触发一次。
+const stopEnd = await watchEnd(connection, (next) => {
+  if (isBlengFailure(next)) showFailure(next.failure)
+  else showEnded(next.ended)
+})
+```
+
+- `watchAdapter(central, listener)` 用 `beginAdapterObservation()` 订阅，之后每次变化都回调；它不会
+  重放当前快照，初始值请从 `initialize()` 读。
+- `watchEnd(connection, listener)` 是一次保留读取：结束只交付一次，即使它在调用前已经发生。
+- 两者返回的 `StopWatching`（unsubscribe 函数）只结束本地循环，不影响原生 lane；它们不取消工作、
+  不编造结束、也不把超时当成链路状态。
+- 一条 lane 仍然只有一个挂起 pull。同一流的两个消费者用 `shareLane`；这两个 helper 面向“一个消费者、
+  回调形状”。
 
 ## 失败
 
@@ -830,7 +1077,7 @@ const unsubscribe = shared.subscribe((next) => {
 | `bleng.dispatch_rejected.invalid_state` | submission | 当前状态不允许 | 修正调用顺序（如先 start 再 stop） |
 | `bleng.dispatch_rejected.invalid_request` / `invalid_timeout` | submission / input | 调用方 bug | 修参数 |
 | `invalid_scan_options` | input | 某个 scan 过滤值无法表示，或违反规范过滤规则 | 修正过滤条件 —— message 会指出字段；本次没有提交任何东西 |
-| `bleng.operation_not_cancellable` | operation | 这个 operation 不能被调用方撤回 | 让它自己结算；重试 cancel 没有意义 |
+
 | `bleng.operation_result_consumed` | operation | 唯一一次 wait 已被消费 | 提交新 operation |
 | `supervisor.busy` | lifecycle | 另一个 lifecycle 调用仍在进行（`initialize`、`close`、恢复步骤） | 什么都没派发；等它结束后重试 |
 | `delivery.pull_busy` | delivery | 第二次并发 pull | 一次只 pull 一个，或用 `shareLane` |
@@ -847,8 +1094,9 @@ const refusal = isBlengFailure(enabled) ? new BlengOperationError(enabled.failur
 
 `'failure' in value` 的 narrow 效果完全一样；在联合上直接写 `value.failure` 编译不过，这是故意的。
 `BlengReceipt`（scan stop、disconnect、cancel 回执）是例外：那里 `failure` 是某个 interface
-上的可选字段，所以 `if (result.failure)` 就够了。被拒绝的 `cancel()` 正是这种回执，所以它
-从不会以 throw 的形式到达。
+上的可选字段，所以 `if (result.failure)` 就够了。取消回执另外携带 `outcome`
+（见 [哪些 cancel 会生效](#哪些-cancel-会生效)），而 `wasCancelRequested(receipt)` 是判断
+“请求已送达”的唯一入口。
 
 ## 边界与生命周期
 
@@ -1010,8 +1258,9 @@ await run(connection.beginDisconnect(), 5_000)
 **比 manager 型库强的地方**
 
 - **失败可编程**：闭合 `domain` + 稳定 `code`，不用去解析 reject（`BleError`、字符串）。
-- **取消诚实**：`cancel()` 按 operation 生效，文档明确是“请求而非回滚”，而且不能被撤回的
-  operation 会直接说 `bleng.operation_not_cancellable`，不装；没有“取消到底有没有赢过 promise”的模糊。
+- **取消诚实**：`cancel()` 按 operation 生效，文档明确是“请求而非回滚”；它的 receipt 会说明
+  结果（`requested`、`alreadyTerminal`、`notInFlight`、`notCancellable`、`ownerUnavailable`），
+  不装；没有“取消到底有没有赢过 promise”的模糊。
 - **不会静默挂死**：每次 wait 都必须显式 `timeoutMs`；期限从不被当成链路状态。
 - **背压可见**：单挂起 pull、64 条有界缓冲、溢出以类型化 `overflowed` 结束，而不是悄悄丢事件。
 - **身份安全**：opaque、owner 作用域的句柄，比字符串 device id 更难出现“旧 id 指向错误/重发现的设备”。

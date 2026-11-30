@@ -109,3 +109,8 @@ describe('shareLane', () => {
     expect(seen).toEqual([{ value: 1 }, { value: 2 }])
   })
 })
+
+// This file deliberately uses no static imports: the native boundaries must be resolved and
+// stubbed before the package barrel is required. `export {}` keeps it a module, so its fixture
+// names cannot collide with the sibling `watch.test.ts` in the project-wide type check.
+export {}

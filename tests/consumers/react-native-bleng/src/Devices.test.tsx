@@ -4,7 +4,8 @@ import { createBlengCentral } from '@blengine/react-native-bleng'
 import type {
   BlengAdapterSnapshot, BlengConnect, BlengConnectResult, BlengConnection,
   BlengDeviceQueryOutcome, BlengDeviceQuerySubmission, BlengFailureInfo, BlengPeripheral,
-  BlengScan, BlengScanAdvertisement, BlengScanNext, BlengCentral,
+  BlengPeripheralAdoptSubmission, BlengScan, BlengScanAdvertisement, BlengScanNext,
+  BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
 
@@ -29,6 +30,7 @@ const unsupported: BlengFailureInfo = {
 
 function fixture() {
   const beginDeviceQuery = jest.fn<BlengDeviceQuerySubmission, [string, string[]]>()
+  const adoptPeripheral = jest.fn<BlengPeripheralAdoptSubmission, [string]>()
   const beginConnect = jest.fn()
   const peripheral = { beginConnect, key: () => PEER_KEY } as unknown as BlengPeripheral
   const scan = {
@@ -47,8 +49,9 @@ function fixture() {
     close: jest.fn().mockResolvedValue({ closed: true }),
     beginScan: jest.fn().mockReturnValue({ scan: scan as unknown as BlengScan }),
     beginDeviceQuery,
+    adoptPeripheral,
   }
-  return { central, scan, beginConnect, beginDeviceQuery }
+  return { central, scan, beginConnect, beginDeviceQuery, adoptPeripheral }
 }
 
 let current: ReturnType<typeof fixture>
@@ -155,4 +158,41 @@ it('offers no inventory query before there is a link to check it against', async
   await press('start-session')
   await press('workbench-current')
   expect(screen.getByTestId('devices-query')).toBeDisabled()
+})
+
+it('adopts the linked peer\'s own key from the inventory it listed', async () => {
+  const wait = jest.fn<Promise<BlengDeviceQueryOutcome>, [number]>()
+  current.beginDeviceQuery.mockReturnValue({ query: { wait, cancel: jest.fn() } } as unknown as BlengDeviceQuerySubmission)
+  current.adoptPeripheral.mockReturnValue({ peripheral: { key: () => PEER_KEY } } as unknown as BlengPeripheralAdoptSubmission)
+  await linked()
+  wait.mockResolvedValue(outcome([PEER_KEY]))
+  await press('devices-query')
+  // The adopt control lives on the Probe page with the other capability probes.
+  await press('workbench-probe')
+  await press('adopt-peripheral')
+  expect(fact('adopt')).toBe('done')
+  // The linked peer's key is preferred, so the capability and the link name the same device.
+  expect(current.adoptPeripheral).toHaveBeenCalledWith(PEER_KEY)
+  await press('workbench-evidence')
+  expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/adopt: succeeded/)
+})
+
+it('keeps a platform that refuses the key out of the success path', async () => {
+  const wait = jest.fn<Promise<BlengDeviceQueryOutcome>, [number]>()
+  current.beginDeviceQuery.mockReturnValue({ query: { wait, cancel: jest.fn() } } as unknown as BlengDeviceQuerySubmission)
+  current.adoptPeripheral.mockReturnValue({ failure: unsupported } as unknown as BlengPeripheralAdoptSubmission)
+  await linked()
+  wait.mockResolvedValue(outcome([PEER_KEY]))
+  await press('devices-query')
+  await press('workbench-probe')
+  await press('adopt-peripheral')
+  // A refusal of this capability is the platform's own answer, never a failed wait.
+  expect(fact('adopt')).toBe('unsupported')
+})
+
+it('offers no adopt before an inventory has reported a key', async () => {
+  render(<App />)
+  await press('start-session')
+  await press('workbench-probe')
+  expect(screen.getByTestId('adopt-peripheral')).toBeDisabled()
 })

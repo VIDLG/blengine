@@ -1,0 +1,22 @@
+{
+  "scene": "radio-io",
+  "step_timeout_ms": 20000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "adapter-state", "equals": "powered_on", "timeout_ms": 20000 },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "contains": "BleHubMultiRfV2DK", "timeout_ms": 25000 },
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "BleHubMultiRfV2DK" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 25000 },
+    { "op": "tap", "text": "Discover GATT" },
+    { "op": "wait", "id": "characteristic", "min_count": 5, "timeout_ms": 25000 },
+    { "op": "type", "id": "characteristic-write", "text": "cli", "within": "characteristic", "within_text": "fff10000" },
+    { "op": "tap", "text": "Write", "within": "characteristic", "within_text": "fff10000" },
+    { "op": "sleep", "ms": 500 },
+    { "op": "tap", "text": "Read", "within": "characteristic", "within_text": "fff10000" },
+    { "op": "wait", "id": "characteristic", "contains": "63 6c 69", "timeout_ms": 15000 },
+    { "op": "read", "id": "characteristic", "contains": "fff10000", "as": "echo" },
+    { "op": "tap", "text": "Disconnect" },
+    { "op": "wait", "id": "connection", "count": 0, "timeout_ms": 15000 }
+  ]
+}

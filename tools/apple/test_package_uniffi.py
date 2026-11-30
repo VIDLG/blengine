@@ -394,5 +394,72 @@ class PackageComponentTests(unittest.TestCase):
                             )
 
 
+class DesktopBindingsPackageTests(unittest.TestCase):
+    """The bindings-only package must carry no Rust archive.
+
+    A Rust process that already links `blehub` and then links the static flavour defines
+    every `uniffi_*` symbol twice, which gives the backend handoff two ticket registries.
+    """
+
+    def _layout(self, root: Path) -> package.PackageLayout:
+        # `bindings_root`/`headers_root` are derived from `work_root`.
+        return replace(
+            package._package_layout(False),
+            work_root=root / "work",
+            package_root=root / "staged" / "apple-production",
+        )
+
+    def _stage_inputs(self, layout: package.PackageLayout) -> Path:
+        layout.bindings_root.mkdir(parents=True)
+        _ = (layout.bindings_root / "blehub.swift").write_text(
+            "// bindings\n", encoding="utf-8"
+        )
+        _ = (layout.bindings_root / "blehubFFI.h").write_text(
+            "#pragma once\n", encoding="utf-8"
+        )
+        headers = layout.headers_root / "macos"
+        headers.mkdir(parents=True)
+        _ = (headers / "blehubFFI.h").write_text("#pragma once\n", encoding="utf-8")
+        _ = (headers / "module.modulemap").write_text(
+            'module blehubFFI {\n    header "blehubFFI.h"\n    export *\n}\n',
+            encoding="utf-8",
+        )
+        return headers
+
+    def test_staged_package_has_bindings_and_headers_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            layout = self._layout(Path(temporary))
+            headers = self._stage_inputs(layout)
+
+            staged = package._write_desktop_bindings_package(layout, {"macos": headers})
+
+            self.assertEqual(staged.name, "apple-production-bindings")
+            manifest = (staged / "Package.swift").read_text(encoding="utf-8")
+            self.assertIn('name: "blehubFFI"', manifest)
+            self.assertNotIn("binaryTarget", manifest)
+            self.assertTrue((staged / "Sources/BleHubUniFfi/blehub.swift").is_file())
+            include = staged / "Sources/blehubFFI/include"
+            self.assertTrue((include / "blehubFFI.h").is_file())
+            self.assertTrue((include / "module.modulemap").is_file())
+            self.assertTrue((staged / "Sources/blehubFFI/empty.c").is_file())
+            self.assertEqual(
+                (staged / "BleHubUniFfi.flavor").read_text(encoding="utf-8"),
+                "production-bindings\n",
+            )
+            self.assertEqual(sorted(staged.rglob("*.a")), [])
+            self.assertEqual(sorted(staged.rglob("*.xcframework")), [])
+
+    def test_a_stray_archive_in_the_headers_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            layout = self._layout(Path(temporary))
+            headers = self._stage_inputs(layout)
+            _ = (headers / "libblehub_uniffi.a").write_bytes(b"!<arch>\n")
+
+            with self.assertRaisesRegex(
+                RuntimeError, "must not contain a Rust archive"
+            ):
+                package._write_desktop_bindings_package(layout, {"macos": headers})
+
+
 if __name__ == "__main__":
     unittest.main()

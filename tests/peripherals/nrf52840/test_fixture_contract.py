@@ -33,9 +33,9 @@ from .profile import load_profile
 ROOT = Path(__file__).resolve().parents[3]
 CONTRACT = (
     ROOT
-    / "tests/conformance/scenarios/fixture-contracts/diagnostic-pending-read-v1.json"
+    / "tests/conformance/fixture-contracts/diagnostic-pending-read-v1.json"
 )
-PROFILE = ROOT / "tests/conformance/scenarios/blehub-nrf-att-read-hold-v1.json"
+PROFILE = ROOT / "tests/conformance/blehub-nrf-att-read-hold-v1.json"
 MULTIFUNCTION_IMAGE = (
     ROOT / "tests/peripherals/nrf52840/firmware/images/multifunction-rf-v2-b.json"
 )
@@ -64,11 +64,11 @@ class FixtureContractTests(unittest.TestCase):
         for suffix, profile_suffix in (("a", ""), ("b", "-b")):
             contract = load_contract(
                 ROOT
-                / f"tests/conformance/scenarios/fixture-contracts/normal-rf-v1-{suffix}.json"
+                / f"tests/conformance/fixture-contracts/normal-rf-v1-{suffix}.json"
             )
             profile = load_profile(
                 ROOT
-                / f"tests/conformance/scenarios/blehub-nrf-indication-v2{profile_suffix}.json"
+                / f"tests/conformance/blehub-nrf-indication-v2{profile_suffix}.json"
             )
             validate_profile_contract(contract, profile)
             self.assertEqual(contract.fixture_role, "normal-rf")
@@ -209,11 +209,11 @@ class FixtureContractTests(unittest.TestCase):
             with self.assertRaisesRegex(FixtureContractError, "exactly the twelve"):
                 load_contract(
                     ROOT
-                    / f"tests/conformance/scenarios/fixture-contracts/multifunction-rf-v1-{variant}.json"
+                    / f"tests/conformance/fixture-contracts/multifunction-rf-v1-{variant}.json"
                 )
 
     def test_restored_historical_contracts_never_admit_a_live_session(self) -> None:
-        scenarios = ROOT / "tests/conformance/scenarios"
+        scenarios = ROOT / "tests/conformance"
         for contract_name, profile_name in (
             ("normal-rf-v1-a", "blehub-nrf-indication-v2"),
             ("normal-rf-v1-b", "blehub-nrf-indication-v2-b"),
@@ -335,7 +335,7 @@ class FixtureContractTests(unittest.TestCase):
                         contract,
                         load_profile(
                             ROOT
-                            / f"tests/conformance/scenarios/blehub-nrf-indication-v2{normal}.json"
+                            / f"tests/conformance/blehub-nrf-indication-v2{normal}.json"
                         ),
                     )
 
@@ -453,10 +453,10 @@ class FixtureContractTests(unittest.TestCase):
 
     def test_attestation_must_match_every_identity_field(self) -> None:
         contract_path = (
-            ROOT / "tests/conformance/scenarios/fixture-contracts/normal-rf-v1-a.json"
+            ROOT / "tests/conformance/fixture-contracts/normal-rf-v1-a.json"
         )
         profile_path = (
-            ROOT / "tests/conformance/scenarios/blehub-nrf-indication-v2.json"
+            ROOT / "tests/conformance/blehub-nrf-indication-v2.json"
         )
         contract = load_contract(contract_path)
         document = {

@@ -14,6 +14,12 @@ enum class AdapterState {
     POWERED_ON,
 }
 
+data class AdoptPlatformCommand(
+    var commandId: CommandId,
+    /** * The platform's own identity for one peer,
+    as an inventory record reported it. */ var platformId: String,
+)
+
 data class AdvertisementObservation(
     var scanSessionId: ScanSessionId,
     var peripheralId: PeripheralId,
@@ -85,6 +91,7 @@ interface BleBackend {
     fun initialize(command: InitializeCommand)
     fun setAdapterEnabled(command: SetAdapterEnabledCommand)
     fun queryDevices(command: QueryDevicesCommand)
+    fun adoptPlatform(command: AdoptPlatformCommand)
     fun associateCompanionDevice(command: AssociateCompanionDeviceCommand)
     fun startScan(command: StartScanCommand)
     fun stopScan(command: StopScanCommand)
@@ -102,7 +109,7 @@ interface BleBackend {
     fun createBond(command: CreateBondCommand)
     fun removeBond(command: RemoveBondCommand)
     fun refreshGattCache(command: RefreshGattCacheCommand)
-    fun cancelOperation(request: CancelOperationRequest)
+    fun cancelOperation(request: CancelOperationRequest): CancelOutcome
     fun dispose()
 }
 
@@ -138,6 +145,7 @@ sealed class BleEvent {
     RssiRead(commandId: CommandId, connectionId: ConnectionId, rssi: Short),
     MtuRead(commandId: CommandId, connectionId: ConnectionId, info: MtuInfo),
     DevicesListed(commandId: CommandId, devices: List<DeviceRecord>),
+    PlatformPeerAdopted(commandId: CommandId, peripheralId: PeripheralId),
     CompanionPresenceChanged(present: Boolean, key: String, localName: String?),
     BondStateChanged(commandId: CommandId?, connectionId: ConnectionId, state: BondState),
     CommandCompleted(commandId: CommandId, error: BleEventError?),
@@ -172,6 +180,14 @@ data class CancelOperationRequest(
     /** * Existing command identity; cancellation has no independent lifecycle. */ var targetCommandId: CommandId,
 )
 
+enum class CancelOutcome {
+    REQUESTED,
+    ALREADY_TERMINAL,
+    NOT_IN_FLIGHT,
+    NOT_CANCELLABLE,
+    OWNER_UNAVAILABLE,
+}
+
 data class CharacteristicProperties(
     var readable: Boolean,
     var writableWithResponse: Boolean,
@@ -184,9 +200,6 @@ sealed class CommandDispatchException {
     Closed,
     InvalidRequest(detail: String),
     InvalidState(detail: String),
-    OperationNotFound(targetCommandId: CommandId),
-    OperationAlreadyCompleted(targetCommandId: CommandId),
-    OperationNotCancellable(targetCommandId: CommandId),
     ResourceExhausted(detail: String),
     BackendUnavailable(detail: String, platformDetails: PlatformErrorDetails?),
     NotSupported(detail: String),
@@ -201,6 +214,7 @@ enum class CommandKind {
     INITIALIZE,
     SET_ADAPTER_ENABLED,
     QUERY_DEVICES,
+    ADOPT_PLATFORM,
     ASSOCIATE_COMPANION_DEVICE,
     START_SCAN,
     STOP_SCAN,
@@ -225,8 +239,9 @@ data class ConnectCommand(
     var connectionId: ConnectionId,
     var peripheralId: PeripheralId,
     /** * Ask the platform to establish the link whenever the peer becomes available,
-    instead of a * one-shot connect attempt. Where the platform cannot express this,
-    the backend rejects the * command with CommandDispatchError::NotSupported rather than silently connecting once. */ var autoConnect: Boolean,
+    instead of a * one-shot connect attempt. * * Both current platforms express this by **waiting** rather than retrying: Android passes * autoConnect = true to connectGatt,
+    and CoreBluetooth's connect stays pending until the * peripheral is connectable. Neither promises a reconnect *after* the link ended — a connection * id is terminal here,
+    and a peer that returns later needs a new connect. (Apple's * CBConnectPeripheralOptionEnableAutoReconnect is a post-link extension this contract does not * model, so it is not used.) A backend that has only a time-limited attempt refuses the command * with CommandDispatchError::NotSupported rather than silently connecting once. */ var autoConnect: Boolean,
 )
 
 data class ConnectionId(
@@ -266,6 +281,12 @@ enum class DeviceQueryKind {
 data class DeviceRecord(
     /** * Opaque and owner-scoped. Comparable with peripheral.key() when the same peer was scanned,
     * but it cannot address native state on its own. */ var key: String,
+    /** * The platform's own durable identity for this peer,
+    when the platform exposes one. * * Android reports the device address; Apple reports the CBPeripheral identifier. Opaque to * callers: store it and compare it,
+    never parse it,
+    and never log it. None when the platform * withholds an identity (a privacy address it will not reveal) or this backend has none. * * Not promised stable across platforms,
+    OS versions or app reinstalls: it is a matching hint * for the app's own storage,
+    not a device-identity contract. Adoption still takes a key from * an inventory this owner answered — a platform_id alone cannot address a peer yet. */ var platformId: String?,
     var localName: String?,
     var connected: Boolean,
     var bonded: Boolean,
@@ -323,7 +344,8 @@ data class GattDescriptorId(
 data class GattService(
     var id: GattServiceId,
     var uuid: BluetoothUuid,
-    var primary: Boolean?,
+    /** * Primary or secondary. Both platform contracts answer this for every discovered service * (CoreBluetooth's isPrimary, Android's SERVICE_TYPE_PRIMARY/SERVICE_TYPE_SECONDARY),
+    so * an "unknown" state would only be a hole a caller has to branch on. */ var primary: Boolean,
     var characteristics: List<GattCharacteristic>,
 )
 

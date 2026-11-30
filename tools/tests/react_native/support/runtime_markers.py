@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tests.support.rf_lab.markers import (
+from testkits.rf_lab.markers import (
     GATT_MARKERS,
     MARKERS,
     SERVICE,

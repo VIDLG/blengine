@@ -194,11 +194,11 @@ class RecipeWiringTests(unittest.TestCase):
         self.assertEqual(run[run.index("--serial") + 1], "dry-run-only")
         self.assertEqual(
             run[run.index("--test-class") + 1],
-            "com.blehubblenghost.HybridBlengCentralInstrumentedTest",
+            "dev.blengine.reactnative.host.HybridBlengCentralInstrumentedTest",
         )
         self.assertEqual(
             run[run.index("--test-component") + 1],
-            "com.blehubblenghost.test/androidx.test.runner.AndroidJUnitRunner",
+            "dev.blengine.reactnative.host.test/androidx.test.runner.AndroidJUnitRunner",
         )
         ios_build = dry_run("formal-host-ios-build")
         build = next(

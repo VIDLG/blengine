@@ -4,7 +4,7 @@
 //! the Stable UniFFI facade. Runtime-specific errors stay private; only this
 //! typed taxonomy crosses the BLeng API.
 
-use blehub::{BleEventError, BleHubError, CommandDispatchError, CommandId};
+use blehub::{BleEventError, BleHubError, CommandDispatchError};
 
 use super::{cleanup, runtime, waiter};
 
@@ -77,12 +77,6 @@ pub enum BlengError {
     Closed,
     #[error("BLeng operation was cancelled")]
     Cancelled,
-    #[error("BLeng operation was not found: {command_id:?}")]
-    OperationNotFound { command_id: CommandId },
-    #[error("BLeng operation already completed: {command_id:?}")]
-    OperationAlreadyCompleted { command_id: CommandId },
-    #[error("BLeng operation cannot be cancelled: {command_id:?}")]
-    OperationNotCancellable { command_id: CommandId },
     #[error("BLeng operation result was already consumed")]
     OperationResultConsumed,
     #[error("BLE connection was lost")]
@@ -209,15 +203,6 @@ impl From<waiter::WaiterError> for BlengError {
             waiter::WaiterError::BackendNotAssembled => Self::NotReady {
                 reason: BlengNotReadyReason::BackendNotAssembled,
             },
-            waiter::WaiterError::OperationNotFound(command_id) => {
-                Self::OperationNotFound { command_id }
-            }
-            waiter::WaiterError::OperationAlreadyCompleted(command_id) => {
-                Self::OperationAlreadyCompleted { command_id }
-            }
-            waiter::WaiterError::OperationNotCancellable(command_id) => {
-                Self::OperationNotCancellable { command_id }
-            }
             waiter::WaiterError::OperationResultConsumed => Self::OperationResultConsumed,
             waiter::WaiterError::NotInitialized => Self::NotReady {
                 reason: BlengNotReadyReason::NotInitialized,

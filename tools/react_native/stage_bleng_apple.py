@@ -19,12 +19,12 @@ APPLE_PODSPEC = (
 
 BLEHUB_UNIFFI_PODSPEC = """Pod::Spec.new do |spec|
   spec.name         = "BleHubUniFfi"
-  spec.version      = "0.0.0"
+  spec.version      = "0.0.1"
   spec.summary      = "Staged BLeng Stable UniFFI Swift bindings"
   spec.description  = "Generated React Native BLeng dependency for the combined UniFFI image."
   spec.homepage     = "https://github.com/VIDLG/blehub"
   spec.authors      = "BleHub contributors"
-  spec.license      = { :type => "UNLICENSED" }
+  spec.license      = { :type => "MIT" }
   spec.source       = { :path => "." }
 
   spec.platforms    = { :ios => "16.0" }

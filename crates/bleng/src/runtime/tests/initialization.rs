@@ -1,15 +1,15 @@
 use super::support::{
     AdapterSnapshot, AdapterState, Arc, AuthorizationState, BleErrorCategory, BleEvent,
     BleEventError, BleHub, CommandDispatchError, CommandId, Duration, EventIngressStatus,
-    EventReadError, EventScenario, FakeBackend, PeripheralId, RecordedCommand, RuntimeOwner,
-    ScanOptions, ScanSessionId, StartScanCommand, WaiterError, command_completed, connect_scenario,
-    init_command, init_snapshot, init_snapshot_event,
+    EventReadError, EventScenario, PeripheralId, RecordedCommand, RuntimeOwner, ScanOptions,
+    ScanSessionId, ScenarioBackend, StartScanCommand, WaiterError, command_completed,
+    connect_scenario, init_command, init_snapshot, init_snapshot_event,
 };
 
 #[test]
 fn late_initialize_success_enables_operations_and_ignores_duplicate_evidence() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::accept(init_command(1)),
         connect_scenario(3, 1, 10),
     ]);
@@ -85,7 +85,7 @@ fn initialize_requires_correlated_snapshot_and_terminal_in_either_order() {
             vec![domain.clone(), terminal.clone()]
         };
         let (backend, handle) =
-            FakeBackend::scripted([EventScenario::complete(init_command(1), events.clone())]);
+            ScenarioBackend::scripted([EventScenario::complete(init_command(1), events.clone())]);
         owner
             .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
@@ -149,7 +149,7 @@ fn initialization_keeps_first_snapshot_while_publishing_changed_duplicates_and_p
             } else {
                 EventScenario::complete(init_command(1), events.clone())
             };
-            let (backend, handle) = FakeBackend::scripted([scenario]);
+            let (backend, handle) = ScenarioBackend::scripted([scenario]);
             owner
                 .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
                 .unwrap();
@@ -238,7 +238,7 @@ fn accepted_init_publication(denied_states: &[bool]) {
                 events.extend([domain, terminal]);
             }
             events.push(later);
-            let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_return(
+            let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_return(
                 init_command(1),
                 events.clone(),
             )]);
@@ -294,7 +294,7 @@ fn rejected_init_publication(denied_states: &[bool]) {
                 denied,
                 "after initialization evidence",
             ));
-            let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_reject(
+            let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_reject(
                 init_command(1),
                 events,
                 CommandDispatchError::InvalidState {
@@ -354,7 +354,7 @@ fn initialize_accepts_synchronous_callbacks_but_not_uncorrelated_snapshots() {
                 terminal.clone(),
             ]
         };
-        let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_return(
+        let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_return(
             init_command(1),
             events.clone(),
         )]);
@@ -391,7 +391,7 @@ fn initialize_ignores_uncorrelated_snapshots_even_after_own_terminal() {
         init_snapshot_event(Some(42)),
         command_completed(1, None),
     ];
-    let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_return(
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_return(
         init_command(1),
         events.clone(),
     )]);
@@ -436,7 +436,7 @@ fn initialize_failure_cannot_be_retried() {
         message: "initialization failed".to_owned(),
         platform_details: None,
     };
-    let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_return(
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_return(
         init_command(1),
         vec![
             init_snapshot_event(Some(1)),
@@ -477,7 +477,7 @@ fn initialize_terminal_error_after_timeout_faults_and_disposes_hub() {
         message: "late initialization failure".to_owned(),
         platform_details: None,
     };
-    let (backend, handle) = FakeBackend::scripted([EventScenario::complete(
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::complete(
         init_command(1),
         vec![command_completed(1, Some(error))],
     )]);
@@ -515,7 +515,7 @@ fn initialize_terminal_error_after_timeout_faults_and_disposes_hub() {
 #[test]
 fn cancelled_initialize_does_not_allow_a_second_attempt() {
     let owner = RuntimeOwner::new().unwrap();
-    let (backend, handle) = FakeBackend::scripted([EventScenario::accept(init_command(1))]);
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(init_command(1))]);
     owner
         .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
@@ -559,7 +559,7 @@ fn initialize_callbacks_before_dispatch_rejection_fail_closed() {
     let rejection = CommandDispatchError::InvalidState {
         detail: "initialization rejected after callback".to_owned(),
     };
-    let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_reject(
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_reject(
         init_command(1),
         vec![init_snapshot_event(Some(1)), command_completed(1, None)],
         rejection,
@@ -594,7 +594,7 @@ fn initialize_clean_dispatch_rejection_retires_hub_without_faulting() {
         detail: "initialization rejected without callbacks".to_owned(),
     };
     let (backend, handle) =
-        FakeBackend::scripted([EventScenario::reject(init_command(1), rejection.clone())]);
+        ScenarioBackend::scripted([EventScenario::reject(init_command(1), rejection.clone())]);
     owner
         .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
@@ -639,7 +639,7 @@ fn initialize_late_callbacks_after_clean_rejection_fault_without_reopening_or_re
             detail: "initialization rejected without callbacks".to_owned(),
         };
         let (backend, handle) =
-            FakeBackend::scripted([EventScenario::reject(init_command(1), rejection.clone())]);
+            ScenarioBackend::scripted([EventScenario::reject(init_command(1), rejection.clone())]);
         let sink = owner.event_sink();
         owner
             .attach_hub(BleHub::new(Arc::new(backend), Arc::clone(&sink)).unwrap())
@@ -692,7 +692,7 @@ fn operations_require_completed_initialization_and_preserve_next_ids() {
         scan_session_id: ScanSessionId { value: 1 },
         options: options.clone(),
     });
-    let (backend, handle) = FakeBackend::scripted([
+    let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::complete(
             init_command(3),
             vec![init_snapshot_event(Some(3)), command_completed(3, None)],
@@ -775,7 +775,7 @@ fn powered_off_and_denied_snapshot_still_completes_initialization() {
         connection_authorization: AuthorizationState::Denied,
         name: None,
     };
-    let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_return(
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_return(
         init_command(1),
         vec![
             BleEvent::AdapterSnapshotChanged {

@@ -1,0 +1,34 @@
+[package]
+name = "bleng-tauri-quickstart"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The BleHub dashboard in a Tauri window: the smallest app that uses the plugin"
+
+# A standalone workspace, for the same reason the consumer app is one: the Tauri graph is
+# large and platform-specific, and keeping it out of the repository's Cargo.lock keeps the
+# library builds fast.
+[workspace]
+
+[[bin]]
+name = "bleng-tauri-quickstart"
+path = "src/main.rs"
+
+[features]
+# Tauri only embeds `frontendDist` when this feature is on; without it the window loads
+# `devUrl` and opens blank. `build.rs` refuses that mode by name.
+default = ["custom-protocol", "dev-fake-backend"]
+custom-protocol = ["tauri/custom-protocol"]
+# The demo defaults to the in-memory backend so it runs without a radio or a permission
+# prompt. It is a demo, not RF evidence.
+dev-fake-backend = ["tauri-plugin-bleng/dev-fake-backend"]
+# Link the production Swift `AppleBleBackend` (macOS only); needs `pixi run just apple prepare`.
+apple-backend = ["tauri-plugin-bleng/apple-backend"]
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-bleng = { path = "../../integrations/tauri-plugin-bleng" }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

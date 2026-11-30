@@ -3,7 +3,7 @@ use super::super::{
     PublicationDecision, PublicationGate, PublicationRelease, ScopedPublication,
 };
 use crate::waiter::WaiterError;
-use blehub::{BleErrorCategory, BleEventError};
+use blehub::{BleErrorCategory, BleEventError, CancelOutcome};
 
 #[test]
 fn initialization_failure_does_not_skip_other_roots_retirement() {
@@ -222,7 +222,7 @@ const STEPS: [Step; 8] = [
 fn check_cancel_trace(trace: &[Step]) {
     struct Attempt {
         claimed: bool,
-        result: Option<Result<(), WaiterError>>,
+        result: Option<Result<CancelOutcome, WaiterError>>,
     }
     let failure = Err(BleEventError {
         category: BleErrorCategory::Cancelled,
@@ -275,9 +275,9 @@ fn check_cancel_trace(trace: &[Step]) {
             }
             Step::ResolveAccepted | Step::ResolveRejected => {
                 let result = if matches!(step, Step::ResolveAccepted) {
-                    Ok(())
+                    Ok(CancelOutcome::Requested)
                 } else {
-                    Err(WaiterError::OperationNotCancellable(1.into()))
+                    Ok(CancelOutcome::NotCancellable)
                 };
                 progress.resolve_cancellation(result.clone());
                 if let Some(attempt) = active {
@@ -318,7 +318,9 @@ fn check_cancel_trace(trace: &[Step]) {
         );
         assert_eq!(
             progress.is_cancellation_accepted(),
-            active.is_some_and(|attempt| attempts[attempt].result == Some(Ok(()))),
+            active.is_some_and(
+                |attempt| attempts[attempt].result == Some(Ok(CancelOutcome::Requested))
+            ),
             "accepted at {index}: {trace:?}"
         );
         let expected_terminal = if acknowledged {
@@ -400,7 +402,7 @@ fn cancel_state_clear_keeps_old_receipt_and_repeated_resolution_stays_last_write
         _ => panic!("first request must be admitted"),
     };
     assert!(progress.try_claim_cancellation_dispatch());
-    let rejection = Err(WaiterError::OperationNotCancellable(1.into()));
+    let rejection = Ok(CancelOutcome::NotCancellable);
     progress.resolve_cancellation(rejection.clone());
     assert_eq!(*old.borrow_and_update(), Some(rejection.clone()));
     progress.clear_cancellation();
@@ -415,11 +417,18 @@ fn cancel_state_clear_keeps_old_receipt_and_repeated_resolution_stays_last_write
     };
     assert!(progress.try_claim_cancellation_dispatch());
     assert!(!progress.try_claim_cancellation_dispatch());
-    for result in [Ok(()), rejection.clone(), Ok(())] {
+    for result in [
+        Ok(CancelOutcome::Requested),
+        rejection.clone(),
+        Ok(CancelOutcome::Requested),
+    ] {
         progress.resolve_cancellation(result.clone());
         assert_eq!(*current.borrow_and_update(), Some(result.clone()));
         assert_eq!(*retry.borrow(), Some(result.clone()));
-        assert_eq!(progress.is_cancellation_accepted(), result.is_ok());
+        assert_eq!(
+            progress.is_cancellation_accepted(),
+            matches!(result, Ok(CancelOutcome::Requested))
+        );
         assert_eq!(*old.borrow(), Some(rejection.clone()));
         assert!(!progress.try_claim_cancellation_dispatch());
     }
@@ -434,10 +443,10 @@ fn cancel_state_local_resolution_before_rejection_does_not_dispatch_native_contr
         _ => panic!("pre-ack request must be admitted"),
     };
     assert!(!progress.try_claim_cancellation_dispatch());
-    progress.resolve_cancellation(Ok(()));
+    progress.resolve_cancellation(Ok(CancelOutcome::Requested));
     assert!(progress.is_cancellation_requested());
     assert!(!progress.is_awaiting_cancellation_result());
-    assert_eq!(*receipt.borrow(), Some(Ok(())));
+    assert_eq!(*receipt.borrow(), Some(Ok(CancelOutcome::Requested)));
     let retry = match progress.request_cancellation() {
         CancellationDecision::AlreadyRequested(receipt) => receipt,
         _ => panic!("local resolution retains the shared receipt until retirement"),
@@ -451,8 +460,8 @@ fn cancel_state_local_resolution_before_rejection_does_not_dispatch_native_contr
     assert!(!completion.is_completed());
     drop(progress);
     assert!(completion.is_completed());
-    assert_eq!(*receipt.borrow(), Some(Ok(())));
-    assert_eq!(*retry.borrow(), Some(Ok(())));
+    assert_eq!(*receipt.borrow(), Some(Ok(CancelOutcome::Requested)));
+    assert_eq!(*retry.borrow(), Some(Ok(CancelOutcome::Requested)));
     assert!(receipt.has_changed().is_err());
 }
 
@@ -483,8 +492,8 @@ fn cancellation_receipt_gates_retirement_without_erasing_terminal_evidence() {
         assert!(!progress.is_complete(true));
         assert!(matches!(receipt.has_changed(), Ok(false)));
 
-        progress.resolve_cancellation(Ok(()));
-        assert_eq!(*receipt.borrow(), Some(Ok(())));
+        progress.resolve_cancellation(Ok(CancelOutcome::Requested));
+        assert_eq!(*receipt.borrow(), Some(Ok(CancelOutcome::Requested)));
         assert!(progress.is_complete(true));
         assert_eq!(
             progress.terminal_result(),
@@ -541,7 +550,7 @@ fn typed_boundary_duplicate_dispatch_ack_does_not_drain_pending_public_evidence(
             .is_empty(),
         "a duplicate acknowledgement must not reprocess public-only evidence"
     );
-    progress.resolve_cancellation(Err(WaiterError::OperationNotCancellable(1.into())));
+    progress.resolve_cancellation(Ok(CancelOutcome::NotCancellable));
     assert_eq!(
         publication.resolve(
             1.into(),

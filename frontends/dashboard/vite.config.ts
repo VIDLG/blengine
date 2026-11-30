@@ -1,0 +1,97 @@
+import { astryxStylex } from "@astryxdesign/build/vite";
+import react from "@vitejs/plugin-react";
+import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath, URL } from "node:url";
+import { resolve } from "node:path";
+import { defineConfig, type Plugin } from "vite";
+
+const rootDir = fileURLToPath(new URL(".", import.meta.url));
+const outDir = fileURLToPath(new URL("./dist", import.meta.url));
+
+/**
+ * Move `astryxStylex`'s layer-order statement out of `index.html` and into the
+ * linked stylesheet, where `src/styles.css` already declares the same order.
+ *
+ * The daemon serves `default-src 'none'; style-src 'self'`, and the Tauri window
+ * serves `style-src 'self'` too, so an inline `<style>` block is blocked in both.
+ * `astryxStylex` writes that statement with a `writeBundle` hook, which is why
+ * this hook runs at the same stage and after it. Any other inline style would be
+ * silently refused by the CSP at runtime, so it fails the build here instead.
+ */
+function externalizeLayerStatement(): Plugin {
+  return {
+    name: "blehub-externalize-layer-statement",
+    enforce: "post",
+    writeBundle() {
+      const file = resolve(outDir, "index.html");
+      const html = readFileSync(file, "utf8");
+      const stripped = html.replace(/<style>\s*@layer[^<]*<\/style>\s*/, "");
+      if (stripped === html) {
+        return;
+      }
+      if (/<style[\s>]/.test(stripped) || /\sstyle=/.test(stripped)) {
+        throw new Error(
+          `${file} still carries an inline style; the served CSP (style-src 'self') would drop it`,
+        );
+      }
+      writeFileSync(file, stripped);
+    },
+  };
+}
+
+// The build output is embedded into the Rust daemon (`examples/desktop/cli/build.rs`)
+// and into the Tauri window (`frontendDist`), so it must have no inline scripts or
+// inline styles. Astryx is built with `runtimeInjection: false` (StyleX's default in
+// `astryxStylex`), so every rule lands in an emitted stylesheet instead of a runtime
+// <style> tag.
+export default defineConfig({
+  plugins: [
+    // Astryx source build: splits StyleX output into `astryx-base` (library) and
+    // `product` layers, and resolves `@astryxdesign/core` to its TypeScript source.
+    ...astryxStylex({ rootDir }),
+    react(),
+    externalizeLayerStatement(),
+  ],
+  resolve: {
+    alias: {
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
+      // The plugin's typed JS surface, consumed by source: this sample demonstrates the
+      // adapter, so it must not depend on a published copy that would drift from `guest-js/`.
+      "@blengine/tauri-bleng": fileURLToPath(
+        new URL("../../integrations/tauri-plugin-bleng/guest-js/index.ts", import.meta.url),
+      ),
+      // The generated client-protocol schema: the dashboard types against it directly, so a wire
+      // change fails this build instead of drifting from a hand-written copy.
+      "@blengine/bleng-protocol": fileURLToPath(
+        new URL("../../crates/bleng-protocol/ts/index.ts", import.meta.url),
+      ),
+      // `guest-js` lives outside this package, so Node resolution cannot walk to this project's
+      // `node_modules`. The plugin's only peer dependency is the Tauri API.
+      "@tauri-apps/api": fileURLToPath(
+        new URL("./node_modules/@tauri-apps/api", import.meta.url),
+      ),
+    },
+  },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    modulePreload: { polyfill: false },
+    sourcemap: false,
+  },
+  server: {
+    // Fixed, because `examples/tauri-quickstart/tauri.conf.json` pins this port as its
+    // `devUrl`: a silently shifted port would leave `tauri dev` on a blank window.
+    port: 5173,
+    strictPort: true,
+    // `npm run dev` against a running daemon: the proxy must claim the daemon's own
+    // origin, or the daemon's Origin check (correctly) refuses the WebSocket.
+    proxy: {
+      "/ws": {
+        target: "http://127.0.0.1:7654",
+        ws: true,
+        changeOrigin: true,
+        headers: { origin: "http://127.0.0.1:7654" },
+      },
+    },
+  },
+});

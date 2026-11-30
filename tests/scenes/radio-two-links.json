@@ -1,0 +1,26 @@
+{
+  "scene": "radio-two-links",
+  "step_timeout_ms": 20000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "contains": "BleHubMultiRfV2DKA", "timeout_ms": 15000 },
+    { "op": "wait", "id": "advertisement", "contains": "BleHubMultiRfV2DKB", "timeout_ms": 15000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "BleHubMultiRfV2DKA" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 15000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "BleHubMultiRfV2DKB" },
+    { "op": "wait", "id": "connection-tab", "count": 2, "timeout_ms": 15000 },
+
+    { "op": "tap", "text": "Discover GATT" },
+    { "op": "wait", "id": "characteristic", "contains": "fff1", "timeout_ms": 20000 },
+    { "op": "read", "id": "connection", "as": "second_link" },
+    { "op": "read", "id": "connection-tab", "as": "tabs" },
+
+    { "op": "tap", "id": "connection-tab" },
+    { "op": "wait", "id": "characteristic", "count": 0, "timeout_ms": 10000 },
+    { "op": "read", "id": "connection", "as": "first_link" }
+  ]
+}

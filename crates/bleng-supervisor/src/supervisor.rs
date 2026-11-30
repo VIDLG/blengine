@@ -11,11 +11,12 @@ use crate::recovery::{
     RecoveryPhase, RecoveryPlan, RecoveryPolicy, RecoveryPolicyConfig, RecoverySignal,
 };
 use bleng::{
-    AssociateCompanionDeviceOperation, Bleng, BondOperation, DisableNotificationsOperation,
-    DisconnectOperation, DiscoverGattOperation, EnableNotificationsOperation, MtuOperation,
-    QueryDevicesOperation, ReadDescriptorOperation, ReadOperation, ReadRssiOperation,
-    RefreshGattCacheOperation, SetAdapterEnabledOperation, SetConnectionPriorityOperation,
-    StartScanOperation, StopScanOperation, WriteDescriptorOperation, WriteOperation,
+    AdoptPlatformOperation, AssociateCompanionDeviceOperation, Bleng, BondOperation,
+    DisableNotificationsOperation, DisconnectOperation, DiscoverGattOperation,
+    EnableNotificationsOperation, MtuOperation, QueryDevicesOperation, ReadDescriptorOperation,
+    ReadOperation, ReadRssiOperation, RefreshGattCacheOperation, SetAdapterEnabledOperation,
+    SetConnectionPriorityOperation, StartScanOperation, StopScanOperation,
+    WriteDescriptorOperation, WriteOperation,
 };
 
 use crate::{
@@ -78,8 +79,8 @@ impl OwnerRetirementEvidence {
         // A failure in one step must not prevent the event reader from draining or the platform
         // from reporting resources. The caller decides error precedence after all steps run.
         let owner_shutdown = bleng.shutdown().await.map_err(SupervisorError::from);
-        let reader_drain = platform.wait_event_reader().await;
-        let resources = platform.resource_snapshot().await;
+        let reader_drain = platform.wait_event_reader_drained().await;
+        let resources = platform.resource_counts().await;
         Self {
             owner_shutdown,
             reader_drain,
@@ -409,14 +410,23 @@ impl SessionSupervisor {
             })
     }
 
+    /// Submits a disconnect after telling the link's end lane that this capability asked for it.
+    ///
+    /// The mark goes in **before** the submission: the platform can publish the resulting terminal
+    /// while `begin_disconnect` is still running, and the lane decides attribution when that event
+    /// is offered. Without it, every user-requested disconnect was reported as `Unrequested` — a
+    /// fact only the capability knows, guessed wrong.
     pub fn begin_disconnect(
         &self,
         context: &RecoveryContext,
         connection: ConnectionId,
     ) -> Result<Arc<DisconnectOperation>, SupervisorOperationError> {
-        Ok(self
-            .operation_owner(context)?
-            .begin_disconnect(connection)?)
+        let active = self.operation_session(context)?;
+        active
+            .observation_projection_lease
+            .projection()
+            .expect_operator_disconnect(connection);
+        Ok(active.bleng.begin_disconnect(connection)?)
     }
 
     pub fn begin_discover_gatt(
@@ -603,6 +613,17 @@ impl SessionSupervisor {
         Ok(self
             .operation_owner(context)?
             .begin_query_devices(kind, service_uuids)?)
+    }
+
+    /// Resolves one platform identity into this backend's own peripheral id, without scanning.
+    pub fn begin_adopt_platform(
+        &self,
+        context: &RecoveryContext,
+        platform_id: String,
+    ) -> Result<Arc<AdoptPlatformOperation>, SupervisorOperationError> {
+        Ok(self
+            .operation_owner(context)?
+            .begin_adopt_platform(platform_id)?)
     }
 
     pub fn begin_create_bond(
@@ -1035,7 +1056,7 @@ impl SessionSupervisor {
             (owner, reader, snapshot) => SupervisorError::StartupCleanup {
                 primary_error: primary_error.to_string(),
                 cleanup_error: format!(
-                    "owner_shutdown={owner:?}, event_reader_drain={reader:?}, resource_snapshot_or_validation={snapshot:?}"
+                    "owner_shutdown={owner:?}, event_reader_drain={reader:?}, resource_counts_or_validation={snapshot:?}"
                 ),
             },
         }

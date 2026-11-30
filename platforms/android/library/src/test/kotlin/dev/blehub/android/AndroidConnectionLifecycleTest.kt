@@ -1,6 +1,7 @@
 package dev.blehub.android
 
 import dev.blehub.BleEvent
+import dev.blehub.CancelOutcome
 import dev.blehub.CommandDispatchException
 import dev.blehub.CommandId
 import dev.blehub.ConnectCommand
@@ -183,33 +184,35 @@ class AndroidConnectionLifecycleTest {
             val route = fixture.reserve(1u, 10u)
             synchronized(fixture.lock) {
                 repeat(2) {
-                    val error = assertFailsWith<CommandDispatchException.OperationNotCancellable> {
-                        fixture.connections.cancelOperation(route.command.commandId)
-                    }
-                    assertEquals(route.command.commandId, error.targetCommandId)
+                    assertEquals(
+                        CancelOutcome.NOT_CANCELLABLE,
+                        fixture.connections.cancelOperation(route.command.commandId),
+                    )
                 }
                 assertSame(route, fixture.connections.find(1u))
                 assertFalse(route.connectCompleted)
                 if (completes) {
                     fixture.connected(route, 100u)
-                    assertFailsWith<CommandDispatchException.OperationNotFound> {
-                        fixture.connections.cancelOperation(route.command.commandId)
-                    }
+                    assertEquals(
+                        CancelOutcome.NOT_IN_FLIGHT,
+                        fixture.connections.cancelOperation(route.command.commandId),
+                    )
                 }
                 route.phase = ConnectionPhase.DISCONNECTING
                 route.disconnectCommandId = CommandId(99u)
                 if (!completes) {
-                    assertFailsWith<CommandDispatchException.OperationNotCancellable> {
-                        fixture.connections.cancelOperation(route.command.commandId)
-                    }
+                    assertEquals(
+                        CancelOutcome.NOT_CANCELLABLE,
+                        fixture.connections.cancelOperation(route.command.commandId),
+                    )
                 }
             }
             fixture.connections.disconnected(route, 0)
             synchronized(fixture.lock) {
-                val error = assertFailsWith<CommandDispatchException.OperationNotFound> {
-                    fixture.connections.cancelOperation(route.command.commandId)
-                }
-                assertEquals(route.command.commandId, error.targetCommandId)
+                assertEquals(
+                    CancelOutcome.NOT_IN_FLIGHT,
+                    fixture.connections.cancelOperation(route.command.commandId),
+                )
                 assertTrue(fixture.connections.ownedRoutes.isEmpty())
             }
         }
@@ -233,15 +236,15 @@ class AndroidConnectionLifecycleTest {
         fixture.drive(other)
         synchronized(fixture.lock) {
             repeat(2) {
-                val error = assertFailsWith<CommandDispatchException.OperationNotCancellable> {
-                    fixture.connections.cancelOperation(pending.command.commandId)
-                }
-                assertEquals(pending.command.commandId, error.targetCommandId)
+                assertEquals(
+                    CancelOutcome.NOT_CANCELLABLE,
+                    fixture.connections.cancelOperation(pending.command.commandId),
+                )
             }
-            val unknown = assertFailsWith<CommandDispatchException.OperationNotFound> {
-                fixture.connections.cancelOperation(CommandId(999u))
-            }
-            assertEquals(CommandId(999u), unknown.targetCommandId)
+            assertEquals(
+                CancelOutcome.NOT_IN_FLIGHT,
+                fixture.connections.cancelOperation(CommandId(999u)),
+            )
             assertSame(pending, route.pendingDiscovery)
             assertTrue(route.activeWatchdog.isArmed)
             assertSame(sibling, other.pendingIo.active())
@@ -249,9 +252,10 @@ class AndroidConnectionLifecycleTest {
             assertTrue(fixture.events.isEmpty())
             // Production retirement clears the discovery owner and watchdog together.
             fixture.connections.retireGattState(route, connectionError("discovery ended"))
-            assertFailsWith<CommandDispatchException.OperationNotFound> {
-                fixture.connections.cancelOperation(pending.command.commandId)
-            }
+            assertEquals(
+                CancelOutcome.NOT_IN_FLIGHT,
+                fixture.connections.cancelOperation(pending.command.commandId),
+            )
             assertNull(route.pendingDiscovery)
             assertEquals(listOf(watchdog), fixture.removedWatchdogs)
             assertSame(sibling, other.pendingIo.active())
@@ -270,16 +274,21 @@ class AndroidConnectionLifecycleTest {
         assertTrue(route.pendingIo.enqueue(queued))
         fixture.drive(route)
         synchronized(fixture.lock) {
-            assertFailsWith<CommandDispatchException.OperationNotCancellable> {
-                fixture.connections.cancelOperation(active.commandId)
-            }
+            assertEquals(
+                CancelOutcome.NOT_CANCELLABLE,
+                fixture.connections.cancelOperation(active.commandId),
+            )
             assertEquals(2, route.pendingIo.size)
-            fixture.connections.cancelOperation(queued.commandId)
+            assertEquals(
+                CancelOutcome.REQUESTED,
+                fixture.connections.cancelOperation(queued.commandId),
+            )
             assertEquals(1, route.pendingIo.size)
             assertSame(active, route.pendingIo.active())
-            assertFailsWith<CommandDispatchException.OperationNotFound> {
-                fixture.connections.cancelOperation(queued.commandId)
-            }
+            assertEquals(
+                CancelOutcome.NOT_IN_FLIGHT,
+                fixture.connections.cancelOperation(queued.commandId),
+            )
             assertTrue(route.activeWatchdog.isArmed)
             assertTrue(fixture.removedWatchdogs.isEmpty())
             assertTrue(fixture.events.isEmpty())

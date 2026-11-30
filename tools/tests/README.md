@@ -96,7 +96,7 @@ bundle and never participates in a verdict.
 ## Support ownership
 
 - `react_native/support/`: RN-tooling-only receipts, clocks, scenario samples and scoped harnesses.
-- `tests/support/rf_lab/`: marker samples actually shared with Peripheral tests.
+- `testkits/rf_lab/`: Python marker samples actually shared with Peripheral tests.
 - `tests/peripherals/nrf52840/support/`: BTP emulators, synthetic fixture receipts and provider resource mocks.
 
 Support never imports a TestCase or another test module. Live host/provider code must not import synthetic support. Keep single-use helpers near their tests; do not create a universal `helpers.py`, duplicate the real protocol implementation, or weaken different test boundaries into a shared always-successful fixture.

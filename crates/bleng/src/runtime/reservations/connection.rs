@@ -541,7 +541,7 @@ impl ConnectionReservation {
     pub(super) fn try_resolve_cancellation(
         &mut self,
         command_id: CommandId,
-        result: Result<(), WaiterError>,
+        result: Result<blehub::CancelOutcome, WaiterError>,
     ) -> bool {
         let Some(progress) = self.progress_for_cmd_mut(command_id) else {
             return false;

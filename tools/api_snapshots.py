@@ -20,6 +20,10 @@ BLENG_RUST_SOURCES = (
 )
 BLENG_KOTLIN_BINDING = BLENG_GENERATED_ROOT / "kotlin" / "uniffi" / "bleng" / "bleng.kt"
 BLENG_SWIFT_BINDING = BLENG_GENERATED_ROOT / "swift" / "bleng.swift"
+# The supervisor's *foreign* surface plus the Rust types it names. `src/failure.rs` is
+# deliberately absent: it is FFI-free Rust-host support (bleng-host and a product adapter render
+# it), so it is not part of the image a binding signer reviews. Adding it here would widen the
+# freeze surface without a foreign declaration to sign.
 SUPERVISOR_RUST_SOURCES = (
     PROJECT_ROOT / "crates" / "bleng-supervisor" / "src" / "ffi" / "adapter.rs",
     PROJECT_ROOT / "crates" / "bleng-supervisor" / "src" / "ffi" / "adapter_view.rs",
@@ -84,6 +88,7 @@ SUPERVISOR_DECLARATIONS = {
         "ForeignRecoveryAction",
         "ForeignPlatformRecoveryAction",
         "ForeignPlatformActionResult",
+        "RecoverySequence",
         "ForeignRecoveryPlan",
         "SupervisorFfiError",
         "SupervisorOperationError",
@@ -107,6 +112,7 @@ SUPERVISOR_DECLARATIONS = {
         "ForeignOperationFailureDomain",
         "ForeignOperationFailure",
         "ForeignOperationCommandResult",
+        "ForeignCancelResult",
         "ForeignScanOptions",
         "ForeignManufacturerDataFilter",
         "ForeignAndroidScanOptions",
@@ -146,6 +152,8 @@ SUPERVISOR_DECLARATIONS = {
         "ForeignDeviceRecord",
         "ForeignDeviceQueryBeginResult",
         "ForeignDeviceListResult",
+        "SupervisedPlatformAdoption",
+        "ForeignPlatformAdoptBeginResult",
         "SupervisedRefreshGattCache",
         "ForeignRefreshBeginResult",
         "ForeignGattDiscoveryBeginResult",
@@ -188,6 +196,7 @@ SUPERVISOR_DECLARATIONS = {
         "ForeignOwnerContext",
         "ForeignOwnerStart",
         "ForeignPlatformActionResult",
+        "RecoverySequence",
         "ForeignRecoveryLink",
         "ForeignRecoveryMode",
         "ForeignRecoveryOutcome",
@@ -225,6 +234,7 @@ SUPERVISOR_DECLARATIONS = {
         "ForeignOperationFailureDomain",
         "ForeignOperationFailure",
         "ForeignOperationCommandResult",
+        "ForeignCancelResult",
         "ForeignScanOptions",
         "ForeignManufacturerDataFilter",
         "ForeignAndroidScanOptions",
@@ -280,6 +290,9 @@ SUPERVISOR_DECLARATIONS = {
         "ForeignDeviceRecord",
         "ForeignDeviceQueryBeginResult",
         "ForeignDeviceListResult",
+        "SupervisedPlatformAdoption",
+        "SupervisedPlatformAdoptionInterface",
+        "ForeignPlatformAdoptBeginResult",
         "SupervisedRefreshGattCache",
         "SupervisedRefreshGattCacheInterface",
         "ForeignRefreshBeginResult",
@@ -330,6 +343,7 @@ SUPERVISOR_DECLARATIONS = {
         "ForeignOwnerContext",
         "ForeignOwnerStart",
         "ForeignPlatformActionResult",
+        "RecoverySequence",
         "ForeignRecoveryLink",
         "ForeignRecoveryMode",
         "ForeignRecoveryOutcome",
@@ -367,6 +381,7 @@ SUPERVISOR_DECLARATIONS = {
         "ForeignOperationFailureDomain",
         "ForeignOperationFailure",
         "ForeignOperationCommandResult",
+        "ForeignCancelResult",
         "ForeignScanOptions",
         "ForeignManufacturerDataFilter",
         "ForeignAndroidScanOptions",
@@ -422,6 +437,9 @@ SUPERVISOR_DECLARATIONS = {
         "ForeignDeviceRecord",
         "ForeignDeviceQueryBeginResult",
         "ForeignDeviceListResult",
+        "SupervisedPlatformAdoption",
+        "SupervisedPlatformAdoptionProtocol",
+        "ForeignPlatformAdoptBeginResult",
         "SupervisedRefreshGattCache",
         "SupervisedRefreshGattCacheProtocol",
         "ForeignRefreshBeginResult",
@@ -481,6 +499,7 @@ BLENG_OPERATIONS = {
     "WriteDescriptorOperation",
     "SetAdapterEnabledOperation",
     "QueryDevicesOperation",
+    "AdoptPlatformOperation",
     "AssociateCompanionDeviceOperation",
     "RefreshGattCacheOperation",
 }
@@ -496,6 +515,11 @@ BLENG_DECLARATIONS = {
         "OperationFailureObserver",
         "OperationFailureRegistration",
         "NotificationSubscription",
+        # Rust-only: a host holds `Arc<dyn PendingOperation>` so "the operation in flight" needs no
+        # per-operation enum. Deliberately absent from the kotlin/swift sets: it carries no UniFFI
+        # attribute, so the bindings never see it. `CancelOutcome` is not here: it lives in the
+        # canonical crate, so it appears in the blehub snapshot instead.
+        "PendingOperation",
     }
     | BLENG_OPERATIONS,
     "kotlin": {
@@ -541,18 +565,21 @@ MANDATORY_DECLARATIONS = {
         "BleBackend",
         "BleEvent",
         "BleHub",
+        "CancelOutcome",
     },
     "kotlin": {
         "BackendCapabilities",
         "BackendEventIngressHandle",
         "BleBackend",
         "BleEvent",
+        "CancelOutcome",
     },
     "swift": {
         "BackendCapabilities",
         "BackendEventIngressHandle",
         "BleBackend",
         "BleEvent",
+        "CancelOutcome",
     },
 }
 
@@ -819,10 +846,16 @@ def _rust_snapshot(
                     [f"{header} {{", *(f"    {variant}," for variant in variants), "}"]
                 )
             else:
+                # `async fn` belongs here too: a public trait's async methods are part of the surface
+                # (`PendingOperation::cancel` is the reason this crate has `async_trait` at all), and
+                # filtering on a bare `fn ` prefix used to drop them from the reviewed snapshot
+                # silently — `ForeignPlatformOwnerSession`'s three async methods were invisible.
                 methods = [
                     _collapse(method) + ";"
                     for method in _split_top_level(body, ";")
-                    if method.strip().startswith("fn ")
+                    if method.strip().startswith(
+                        ("fn ", "async fn ", "const fn ", "unsafe fn ")
+                    )
                 ]
                 rendered = "\n".join(
                     [f"{header} {{", *(f"    {method}" for method in methods), "}"]
@@ -854,6 +887,7 @@ def _rust_snapshot(
             "SupervisedAdapterControl",
             "SupervisedCompanionAssociation",
             "SupervisedDeviceQuery",
+            "SupervisedPlatformAdoption",
             "SupervisedRefreshGattCache",
             "SupervisedGattDescriptor",
             "SupervisedDescriptorRead",
@@ -978,6 +1012,7 @@ def _kotlin_snapshot(
                 "SupervisedAdapterControl",
                 "SupervisedCompanionAssociation",
                 "SupervisedDeviceQuery",
+                "SupervisedPlatformAdoption",
                 "SupervisedRefreshGattCache",
                 "SupervisedGattDescriptor",
                 "SupervisedDescriptorRead",
@@ -1187,6 +1222,7 @@ def _swift_snapshot(
                 "SupervisedAdapterControl",
                 "SupervisedCompanionAssociation",
                 "SupervisedDeviceQuery",
+                "SupervisedPlatformAdoption",
                 "SupervisedRefreshGattCache",
                 "SupervisedGattDescriptor",
                 "SupervisedDescriptorRead",

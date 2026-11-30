@@ -14,8 +14,8 @@ use blehub::{NotificationMode, NotificationModeRequest, SubscriptionId};
 use bleng::{DisableNotificationsOperation, EnableNotificationsOperation};
 
 use super::failure::{
-    ForeignOperationCommandResult, ForeignOperationFailure, ForeignOperationFailureDomain,
-    bleng_failure, normalize_timeout,
+    ForeignCancelResult, ForeignOperationCommandResult, ForeignOperationFailure,
+    ForeignOperationFailureDomain, bleng_failure, cancel_result_from, normalize_timeout,
 };
 use super::gatt_view::{GattBinding, SupervisedGattCharacteristic};
 use crate::{
@@ -163,50 +163,12 @@ fn unavailable() -> ForeignOperationFailure {
 }
 
 fn delivery_failure(error: NotificationDeliveryError) -> ForeignOperationFailure {
-    let (code, message) = match error {
-        NotificationDeliveryError::ValueOverflow => (
-            "delivery.value_overflow",
-            "notification value backlog exhausted",
-        ),
-        NotificationDeliveryError::ByteOverflow => (
-            "delivery.byte_overflow",
-            "notification value byte budget exhausted",
-        ),
-        NotificationDeliveryError::OwnerRetired => (
-            "delivery.owner_retired",
-            "notification source owner retired",
-        ),
-        NotificationDeliveryError::Detached => (
-            "delivery.detached",
-            "notification observation endpoint detached",
-        ),
-        NotificationDeliveryError::Unavailable => (
-            "delivery.unavailable",
-            "notification delivery synchronization failed",
-        ),
-        NotificationDeliveryError::ConflictingSource => (
-            "delivery.conflicting_source",
-            "notification state change named another attribute",
-        ),
-    };
-    ForeignOperationFailure::new(ForeignOperationFailureDomain::Delivery, code, message)
+    crate::failure::notification_delivery_failure(error).into()
 }
 
 impl From<NotificationSubmissionError> for ForeignOperationFailure {
     fn from(error: NotificationSubmissionError) -> Self {
-        match error {
-            NotificationSubmissionError::Owner { error } => error.into(),
-            NotificationSubmissionError::OwnerRetired => ForeignOperationFailure::new(
-                ForeignOperationFailureDomain::Lifecycle,
-                "delivery.owner_retired",
-                "notification source owner retired",
-            ),
-            NotificationSubmissionError::Unavailable => ForeignOperationFailure::new(
-                ForeignOperationFailureDomain::Delivery,
-                "delivery.unavailable",
-                "notification delivery synchronization failed",
-            ),
-        }
+        crate::failure::OperationFailure::from(error).into()
     }
 }
 
@@ -385,13 +347,7 @@ impl SupervisedNotificationDisable {
     }
 
     /// Requests cancellation without consuming the result; no remote rollback.
-    pub async fn cancel_result(&self) -> ForeignOperationCommandResult {
-        ForeignOperationCommandResult::from_failure(
-            self.operation
-                .cancel()
-                .await
-                .err()
-                .map(|error| bleng_failure(ForeignOperationFailureDomain::Operation, error)),
-        )
+    pub async fn cancel_result(&self) -> ForeignCancelResult {
+        cancel_result_from(self.operation.cancel().await)
     }
 }

@@ -1,7 +1,8 @@
 """Leased, bounded Android permission changes and independent OS death evidence.
 
 Only API >= 31, current user 0, and the explicitly selected canonical Android
-package are supported. The default package remains com.blehubnitrohost. Pass the
+package are supported. The default package is the formal React Native host,
+`dev.blengine.reactnative.host`. Pass the
 existing AndroidRadioController.require_owner as phone_guard; this module owns
 no lease, radio, process launcher, host kill, or application event semantics.
 ApplicationExitInfo's four-line dump is from the installed android-36 source
@@ -27,7 +28,7 @@ from typing import Any, TypedDict
 from tests.peripherals.nrf52840.cancellation_control import write_document
 from tools.android import adb
 
-PACKAGE = "com.blehubnitrohost"
+PACKAGE = "dev.blengine.reactnative.host"
 _PACKAGE_PATTERN = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+"
 SCAN = "android.permission.BLUETOOTH_SCAN"
 CONNECT = "android.permission.BLUETOOTH_CONNECT"

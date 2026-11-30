@@ -289,7 +289,7 @@ final class HybridBlengCentral: HybridBlengCentralSpec {
 
   override init() {
     lifecycle = AppleBlengSessionLifecycle {
-      try AppleRustSupervisorOwner(queueLabel: "BleHubReactNativeBleng")
+      try AppleRustSupervisorOwner(queueLabel: "BlengReactNative")
     }
     beforeStartAdmission = nil
     requiresEngineBinding = true
@@ -481,6 +481,19 @@ final class HybridBlengCentral: HybridBlengCentralSpec {
       }
       return BlengAdapterMapping.adoptSubmission(
         receipt.supervisor.adoptPeripheral(context: receipt.context, key: key))
+    } ?? .second(BlengFailure(failure: BlengAdapterMapping.submissionUnavailable()))
+  }
+
+  func adoptPlatform(platformId: String) throws -> BlengPlatformAdoptSubmission {
+    let gate = lifecycle.sessionGate
+    return gate.submit { receipt in
+      guard let receipt else {
+        return BlengPlatformAdoptSubmission.second(
+          BlengFailure(failure: BlengAdapterMapping.submissionUnavailable()))
+      }
+      return BlengAdapterMapping.platformAdoptSubmission(
+        receipt.supervisor.beginAdoptPlatformView(
+          context: receipt.context, platformId: platformId))
     } ?? .second(BlengFailure(failure: BlengAdapterMapping.submissionUnavailable()))
   }
 

@@ -1,0 +1,44 @@
+{
+  "scene": "recovery-ten",
+  "step_timeout_ms": 20000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "host-platform", "equals": "test", "timeout_ms": 10000 },
+    { "op": "wait", "id": "link-ends", "equals": "0" },
+    { "op": "type", "id": "scan-service", "text": "fd9a0000-0000-4000-8000-000000000000" },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "contains": "FakeFlakyPeer", "timeout_ms": 15000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakeFlakyPeer" },
+    { "op": "wait", "id": "link-ends", "equals": "1", "timeout_ms": 20000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakeFlakyPeer" },
+    { "op": "wait", "id": "link-ends", "equals": "2", "timeout_ms": 20000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakeFlakyPeer" },
+    { "op": "wait", "id": "link-ends", "equals": "3", "timeout_ms": 20000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakeFlakyPeer" },
+    { "op": "wait", "id": "link-ends", "equals": "4", "timeout_ms": 20000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakeFlakyPeer" },
+    { "op": "wait", "id": "link-ends", "equals": "5", "timeout_ms": 20000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakeFlakyPeer" },
+    { "op": "wait", "id": "link-ends", "equals": "6", "timeout_ms": 20000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakeFlakyPeer" },
+    { "op": "wait", "id": "link-ends", "equals": "7", "timeout_ms": 20000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakeFlakyPeer" },
+    { "op": "wait", "id": "link-ends", "equals": "8", "timeout_ms": 20000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakeFlakyPeer" },
+    { "op": "wait", "id": "link-ends", "equals": "9", "timeout_ms": 20000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakeFlakyPeer" },
+    { "op": "wait", "id": "link-ends", "equals": "10", "timeout_ms": 20000 },
+
+    { "op": "read", "id": "link-ends", "as": "ends" }
+  ]
+}

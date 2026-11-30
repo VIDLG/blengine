@@ -1351,6 +1351,119 @@ def _devices_query(
     )
 
 
+def _adopt(
+    fresh_install: bool,
+    attach: bool,
+    expected_local_name: str | None,
+    service_filter: str | None,
+) -> tuple[dict[str, Any], ...]:
+    """Re-address one key the platform's own inventory just reported.
+
+    The inventory is read across a live link, so the key adopted is the peer's own: the
+    capability and the link then describe the same device, and the App never invents an
+    identity. Adopting is a submission, not an operation — no wait follows it and nothing is
+    connected by it, so the scene reads one answer instead of awaiting a terminal.
+
+    The adopt control lives on the Probe page with the other capability probes; the scene
+    states that page instead of assuming it, exactly like `devices-kinds` does.
+    """
+    return tuple(
+        _prefix(
+            fresh_install,
+            attach,
+            service_filter,
+            DEFAULT_OBSERVATION_TIMEOUT_MS,
+        )
+        + _scan_stop(fresh_install, expected_local_name)
+        + [
+            {"op": "tap", "id": "connect-peripheral"},
+            {
+                "op": "wait",
+                "id": STATUS_ID,
+                "status": {"link": "connected"},
+                "timeout": 60,
+            },
+            {"op": "read", "id": STATUS_ID, "as": "linked"},
+            {"op": "tap", "id": "devices-query"},
+            {
+                "op": "wait",
+                "id": STATUS_ID,
+                "status": {"devices": "done"},
+                "timeout": 90,
+            },
+            {"op": "read", "id": STATUS_ID, "as": "devices"},
+            {"op": "tap", "id": "workbench-probe"},
+            {"op": "wait", "id": "workbench-page", "label": "Probe", "timeout": 30},
+            {"op": "tap", "id": "adopt-peripheral"},
+            {
+                "op": "waitAny",
+                "any": [
+                    {"id": STATUS_ID, "status": {"adopt": "done"}},
+                    {"id": STATUS_ID, "status": {"adopt": "unsupported"}},
+                ],
+                "timeout": 60,
+            },
+            {"op": "read", "id": STATUS_ID, "as": "adopt"},
+        ]
+        + _close()
+    )
+
+
+def _adopt_platform(
+    fresh_install: bool,
+    attach: bool,
+    expected_local_name: str | None,
+    service_filter: str | None,
+) -> tuple[dict[str, Any], ...]:
+    """Re-address the linked peer by its platform identity, without scanning.
+
+    The `connected` inventory read on the live link is where the platform identity comes from,
+    so the resolved capability names the peer the link already holds. Unlike the key adopt, this
+    is a backend operation with a wait, so the scene awaits a terminal and asserts that the
+    platform's own answer names the live link's peer (or that a platform refuses the capability).
+    """
+    return tuple(
+        _prefix(
+            fresh_install,
+            attach,
+            service_filter,
+            DEFAULT_OBSERVATION_TIMEOUT_MS,
+        )
+        + _scan_stop(fresh_install, expected_local_name)
+        + [
+            {"op": "tap", "id": "connect-peripheral"},
+            {
+                "op": "wait",
+                "id": STATUS_ID,
+                "status": {"link": "connected"},
+                "timeout": 60,
+            },
+            {"op": "read", "id": STATUS_ID, "as": "linked"},
+            {"op": "tap", "id": "devices-query"},
+            {
+                "op": "wait",
+                "id": STATUS_ID,
+                "status": {"devices": "done"},
+                "timeout": 90,
+            },
+            {"op": "read", "id": STATUS_ID, "as": "devices"},
+            {"op": "tap", "id": "workbench-probe"},
+            {"op": "wait", "id": "workbench-page", "label": "Probe", "timeout": 30},
+            {"op": "tap", "id": "adopt-platform"},
+            {
+                "op": "waitAny",
+                "any": [
+                    {"id": STATUS_ID, "status": {"platformAdopt": "done"}},
+                    {"id": STATUS_ID, "status": {"platformAdopt": "unsupported"}},
+                ],
+                "timeout": 60,
+            },
+            {"op": "read", "id": STATUS_ID, "as": "platformAdopt"},
+        ]
+        + _close()
+    )
+
+
 def _descriptor_io(
     fresh_install: bool,
     attach: bool,
@@ -1766,6 +1879,14 @@ def plans(
         "auto-connect.settle": _auto_connect_settle(),
         # No target and no peer: the two inventories the main line never needs.
         "devices-kinds": _devices_kinds(fresh_install, attach, service_filter),
+        # No target: one key from the inventory above becomes a capability. It needs the live
+        # link that makes the key comparable, and it connects nothing.
+        "adopt": _adopt(fresh_install, attach, expected_local_name, service_filter),
+        # The no-scan path: the same inventory names a platform identity, which a backend
+        # operation resolves. It needs the live link the identity describes.
+        "adopt-platform": _adopt_platform(
+            fresh_install, attach, expected_local_name, service_filter
+        ),
         "adapter-control": _adapter_control(fresh_install, attach, service_filter),
     }
     if gatt is not None:

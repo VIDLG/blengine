@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use super::{
     AdapterSnapshot, AdvertisementObservation, BleEventError, BondState, CommandId, ConnectionId,
     DeviceRecord, GattCharacteristicId, GattDatabase, GattDescriptorId, GattSessionId, MtuInfo,
-    NotificationMode, ScanSessionId, SubscriptionId,
+    NotificationMode, PeripheralId, ScanSessionId, SubscriptionId,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -133,6 +133,15 @@ pub enum BleEvent {
         command_id: CommandId,
         devices: Vec<DeviceRecord>,
     },
+    /// One platform identity resolved into this backend's own peripheral id.
+    ///
+    /// The id is the backend's allocation for the peer the platform identity names; nothing was
+    /// scanned, connected or retained as a link. A backend that does not know the identity answers
+    /// with `NotFound` instead, and one that cannot resolve identities at all rejects the command.
+    PlatformPeerAdopted {
+        command_id: CommandId,
+        peripheral_id: PeripheralId,
+    },
     /// One platform-reported companion-device presence change (Android only).
     ///
     /// Presence is an association event, not a link: an associated device may appear without being
@@ -183,6 +192,7 @@ impl BleEvent {
             | Self::RssiRead { command_id, .. }
             | Self::MtuRead { command_id, .. }
             | Self::DevicesListed { command_id, .. }
+            | Self::PlatformPeerAdopted { command_id, .. }
             | Self::CommandCompleted { command_id, .. } => Some(*command_id),
             Self::CompanionPresenceChanged { .. } => None,
             Self::ScanStopped { result, .. } => match result {

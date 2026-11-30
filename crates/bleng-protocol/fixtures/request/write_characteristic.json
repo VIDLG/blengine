@@ -1,0 +1,8 @@
+{
+  "type": "write_characteristic",
+  "connection": "1",
+  "session": "2",
+  "characteristic": "3",
+  "value": "aGVsbG8=",
+  "write_type": "with_response"
+}

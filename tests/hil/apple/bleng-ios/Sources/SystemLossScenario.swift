@@ -250,7 +250,7 @@ func verifyAppleSystemLossWitness(
             try systemLossRequire(recoveryTarget != nil, "active system-loss recovery requires an explicit characteristic UUID")
         }
         let sessionSupervisor = try AppleRustSupervisorOwner(
-            queueLabel: "dev.blehub.bleng.ios-system-loss-witness",
+            queueLabel: "dev.blengine.hil.ios-system-loss-witness",
             recoveryTarget: recoveryTarget,
             allowCentralRecreation: true,
             allowFreshOwner: true,

@@ -4,16 +4,16 @@ plugins {
 }
 
 android {
-    namespace = "dev.blehub.ffi.runtime.consumer"
+    namespace = "dev.blengine.consumer.blehub"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "dev.blehub.ffi.runtime.consumer"
+        applicationId = "dev.blengine.consumer.blehub"
         minSdk = 24
         targetSdk = 36
         versionCode = 1
-        versionName = "0.0.0"
+        versionName = "0.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -32,7 +32,7 @@ kotlin {
 }
 
 dependencies {
-    implementation("dev.blehub:blehub-android:0.0.0")
+    implementation("dev.blengine:blehub-android:0.0.1")
     androidTestImplementation("androidx.test.ext:junit-ktx:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
 }

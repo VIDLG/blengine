@@ -2,6 +2,10 @@
 
 **状态：** 设计方向已确认；实现仍是部分完成，公共 ABI 尚未冻结。
 
+**2026-11-29 更新：** “无法取消”现在是 `cancel_operation` 返回的类型化
+`blehub::CancelOutcome::NotCancellable`（一个答案，而不是 `CommandDispatchError`）；同一枚举是
+所有层的唯一词表。本文其余部分仍然成立。
+
 ## 范围
 
 BLeng 对外提供 operation 级 cancellation，而 native backend 同时还需要 connection 级 disconnect 和 backend 全局 dispose。这三类动作可以共享底层 driver 基础设施，但不能共享同一套对外语义。

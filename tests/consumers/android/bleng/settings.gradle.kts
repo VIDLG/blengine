@@ -16,7 +16,7 @@ dependencyResolutionManagement {
                     metadataSources { mavenPom() }
                 }
             }
-            filter { includeModule("dev.blehub", "bleng") }
+            filter { includeModule("dev.blengine", "bleng") }
         }
         maven("https://maven.aliyun.com/repository/google")
         maven("https://maven.aliyun.com/repository/public")

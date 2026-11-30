@@ -143,6 +143,12 @@ PHASES: dict[str, tuple[Phase, ...]] = {
     # The inventories the observation main line does not need: `bonded` and `companion`. They
     # are adapter facts, so this scene needs neither a peer nor a link — only the owner.
     "devices-kinds": (Phase("kinds"),),
+    # One key from the `connected` inventory re-addressed as a capability. One App run: the
+    # inventory and the adopt answer are both facts the App publishes, and nothing is connected.
+    "adopt": (Phase("adopt"),),
+    # The no-scan path. One App run: the inventory names the peer's platform identity, then one
+    # backend operation resolves it. It needs the live link the identity describes.
+    "adopt-platform": (Phase("adopt-platform"),),
     # Radio power, both directions. An adapter fact like the inventories above: no peer,
     # no link, no scan — only the owner and the platform's own answer.
     "adapter-control": (Phase("radio"),),
@@ -519,6 +525,38 @@ DEVICES_KINDS_LEDGER = (
     "devices-query-wait",
     "devices-query",
     "devices-query-wait",
+    "close",
+)
+# The adopt scene's record: one link, the inventory that names the key, then the one adopt
+# submission. Adopting has no wait (the bridge answers synchronously), so no `-wait` row is
+# expected: a record that carried one would be the App inventing an operation.
+ADOPT_LEDGER = (
+    "start",
+    "begin-scan",
+    "scan-start-wait",
+    "scan-pull",
+    "scan-stop",
+    "connect",
+    "connect-wait",
+    "devices-query",
+    "devices-query-wait",
+    "adopt",
+    "close",
+)
+# The platform-identity adopt's record. Unlike the key adopt, this is a backend operation, so a
+# `-wait` row is expected: a record without one would be the App claiming a submit-only answer.
+ADOPT_PLATFORM_LEDGER = (
+    "start",
+    "begin-scan",
+    "scan-start-wait",
+    "scan-pull",
+    "scan-stop",
+    "connect",
+    "connect-wait",
+    "devices-query",
+    "devices-query-wait",
+    "adopt-platform",
+    "adopt-platform-wait",
     "close",
 )
 # A platform's own "this capability does not exist here", as the supervisor composes it.
@@ -1209,6 +1247,10 @@ class NativeSceneDriver:
             return self._devices_query_observations(per_phase)
         if self._scene.kind == "devices-kinds":
             return self._devices_kinds_observations(per_phase)
+        if self._scene.kind == "adopt":
+            return self._adopt_observations(per_phase)
+        if self._scene.kind == "adopt-platform":
+            return self._adopt_platform_observations(per_phase)
         if self._scene.kind == "adapter-control":
             return self._adapter_control_observations(per_phase)
         if self._scene.kind == "auto-connect":
@@ -1644,6 +1686,119 @@ class NativeSceneDriver:
                 )
             observed.append(f"devices:{kind}-answered")
         self._require_paired_submission_ledger(result, "devices-query")
+        observed.append(self._fact(projection, "closed", "state", "closed", "closed"))
+        return self._require_trace(observed)
+
+    def _adopt_observations(self, per_phase: dict[str, dict[str, Any]]) -> list[str]:
+        """One inventory key re-addressed as a capability the platform itself answered.
+
+        The key is the linked peer's own, taken from the `connected` inventory this run just
+        read: a capability built from any other identity would not describe the link the scene
+        already proved. `done` means the platform accepted the key; `unsupported` means it
+        refused that key as one it never allocated, and that refusal must name its own
+        `not_supported`. A timeout or a bare `failed` is not an answer, and an adopt that
+        ended the link would be claiming something the command cannot do.
+        """
+        result = per_phase[self._phases[0].name]
+        projection = result["projection"]
+        observed = [
+            self._fact(projection, "initial", "state", "idle", "idle"),
+            self._fact(projection, "started", "state", "started", "started"),
+            self._fact(projection, "scanning", "scan", "running", "scan:running"),
+            self._advertisement(result),
+            self._fact(projection, "stopped", "scan", "stopped", "scan:stopped"),
+            self._fact(projection, "linked", "link", "connected", "link:connected"),
+        ]
+        listed = self._value(projection, "devices", "devices")
+        if listed != "done":
+            raise RuntimeError(f"the connected inventory did not settle: {listed!r}")
+        count = self._value(projection, "devices", "devicesCount")
+        if not count.isdigit() or int(count) < 1:
+            raise RuntimeError(
+                f"the connected inventory returned no usable entries: {count!r}"
+            )
+        if self._value(projection, "devices", "devicesPeer") != "yes":
+            raise RuntimeError(
+                "the connected inventory does not contain the peer this run is linked to"
+            )
+        observed.append("devices:listed")
+        observed.append("devices:peer-connected")
+        answer = self._value(projection, "adopt", "adopt")
+        if answer == "done":
+            self._assert_fact(projection, "adopt", "failure", "none")
+        elif answer == "unsupported":
+            failure = self._value(projection, "adopt", "failure")
+            if not is_not_supported(failure):
+                raise RuntimeError(
+                    f"the adopt lane says unsupported but its failure is {failure!r}; "
+                    "only the platform's own refusal may end it as unsupported"
+                )
+        else:
+            raise RuntimeError(
+                f"the adopt submission was never answered: {answer!r} "
+                "(a timeout is not an answer)"
+            )
+        # Adopting re-addresses a key; it cannot become a link command.
+        self._assert_fact(projection, "adopt", "link", "connected")
+        observed.append("adopt:answered")
+        self._require_ledger(result, ADOPT_LEDGER)
+        observed.append(self._fact(projection, "closed", "state", "closed", "closed"))
+        return self._require_trace(observed)
+
+    def _adopt_platform_observations(
+        self, per_phase: dict[str, dict[str, Any]]
+    ) -> list[str]:
+        """The linked peer re-addressed by its platform identity, without scanning.
+
+        The identity comes from the `connected` inventory this run just read, so a resolved
+        capability that names any other key would not describe the link the scene already proved.
+        `done` therefore requires `platformAdoptMatches: yes`; `unsupported` means a backend that
+        cannot resolve identities at all, and it must name its own `not_supported`. A timeout or a
+        bare `failed` is not an answer, and adopting must not end the link.
+        """
+        result = per_phase[self._phases[0].name]
+        projection = result["projection"]
+        observed = [
+            self._fact(projection, "initial", "state", "idle", "idle"),
+            self._fact(projection, "started", "state", "started", "started"),
+            self._fact(projection, "scanning", "scan", "running", "scan:running"),
+            self._advertisement(result),
+            self._fact(projection, "stopped", "scan", "stopped", "scan:stopped"),
+            self._fact(projection, "linked", "link", "connected", "link:connected"),
+        ]
+        listed = self._value(projection, "devices", "devices")
+        if listed != "done":
+            raise RuntimeError(f"the connected inventory did not settle: {listed!r}")
+        if self._value(projection, "devices", "devicesPeer") != "yes":
+            raise RuntimeError(
+                "the connected inventory does not contain the peer this run is linked to"
+            )
+        observed.append("devices:listed")
+        observed.append("devices:peer-connected")
+        answer = self._value(projection, "platformAdopt", "platformAdopt")
+        if answer == "done":
+            matches = self._value(projection, "platformAdopt", "platformAdoptMatches")
+            if matches != "yes":
+                raise RuntimeError(
+                    "the platform identity resolved a capability that does not name the live "
+                    f"link's peer: {matches!r}"
+                )
+        elif answer == "unsupported":
+            failure = self._value(projection, "platformAdopt", "failure")
+            if not is_not_supported(failure):
+                raise RuntimeError(
+                    f"the platform adopt says unsupported but its failure is {failure!r}; "
+                    "only the platform's own refusal may end it as unsupported"
+                )
+        else:
+            raise RuntimeError(
+                f"the platform adopt was never answered: {answer!r} "
+                "(a timeout is not an answer)"
+            )
+        # Resolving an identity re-addresses a peer; it cannot become a link command.
+        self._assert_fact(projection, "linked", "link", "connected")
+        observed.append("adopt:platform-answered")
+        self._require_ledger(result, ADOPT_PLATFORM_LEDGER)
         observed.append(self._fact(projection, "closed", "state", "closed", "closed"))
         return self._require_trace(observed)
 

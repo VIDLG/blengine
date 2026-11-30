@@ -22,9 +22,7 @@ SPEC_ROOT = PROJECT_ROOT / "integrations" / "react-native-bleng" / "specs"
 JS_SRC_ROOT = PROJECT_ROOT / "integrations" / "react-native-bleng" / "src"
 PENDING_SOURCE = JS_SRC_ROOT / "pending.ts"
 INDEX_SOURCE = JS_SRC_ROOT / "index.ts"
-FAILURE_SOURCE = (
-    PROJECT_ROOT / "crates" / "bleng-supervisor" / "src" / "ffi" / "failure.rs"
-)
+FAILURE_SOURCE = PROJECT_ROOT / "crates" / "bleng-supervisor" / "src" / "failure.rs"
 OUTPUT = PROJECT_ROOT / "docs" / "research" / "bleng" / "abi-freeze-inventory.md"
 
 # One component per line, three generated languages each.

@@ -23,6 +23,60 @@ enum BlengFailureMapping {
       return BlengFailureInfo(
         domain: .lifecycle, code: "submissionUnavailable",
         message: "Supervisor has no active owner context.", platform: nil)
+    case .AlreadyActive:
+      return BlengFailureInfo(
+        domain: .lifecycle, code: "supervisor.already_active",
+        message: "Supervisor already has an active session.", platform: nil)
+    case .AlreadyStarted:
+      return BlengFailureInfo(
+        domain: .lifecycle, code: "supervisor.already_started",
+        message: "Supervisor has already started its initial session.", platform: nil)
+    case .ContextMismatch:
+      return BlengFailureInfo(
+        domain: .lifecycle, code: "supervisor.context_mismatch",
+        message: "Platform session context does not match the requested context.", platform: nil)
+    case .MissingResource(let resource):
+      return BlengFailureInfo(
+        domain: .lifecycle, code: "supervisor.missing_resource",
+        message: "Required resource is missing from the retirement snapshot: \(resource)", platform: nil)
+    case .ResourcesNotZero:
+      return BlengFailureInfo(
+        domain: .lifecycle, code: "supervisor.resources_not_zero",
+        message: "Native resources remained after retirement.", platform: nil)
+    case .StartupCleanup(let primary, let cleanup):
+      return BlengFailureInfo(
+        domain: .lifecycle, code: "supervisor.startup_cleanup_failed",
+        message: "Session startup failed: \(primary); cleanup failed: \(cleanup)", platform: nil)
+    case .RetirementCleanup(let primary, let additional):
+      return BlengFailureInfo(
+        domain: .lifecycle, code: "supervisor.retirement_cleanup_failed",
+        message: "Owner retirement failed: \(primary); additional failures: \(additional)",
+        platform: nil)
+    case .RecoveryNotPending(let action):
+      return BlengFailureInfo(
+        domain: .lifecycle, code: "supervisor.recovery_not_pending",
+        message: "Recovery action is not pending: \(action)", platform: nil)
+    case .RecoveryNotPlatform(let action):
+      return BlengFailureInfo(
+        domain: .lifecycle, code: "supervisor.recovery_not_platform",
+        message: "Recovery action is not executable by the platform session: \(action)", platform: nil)
+    case .RecoveryTargetMissing(let action):
+      return BlengFailureInfo(
+        domain: .input, code: "bleng.invalid_request.recovery_target_missing",
+        message: "Recovery target is required for action: \(action)", platform: nil)
+    case .InvalidRecoveryTarget(let detail):
+      return BlengFailureInfo(
+        domain: .input, code: "bleng.invalid_request.invalid_recovery_target",
+        message: detail, platform: nil)
+    case .RecoverySequenceMismatch(let expected, let received):
+      return BlengFailureInfo(
+        domain: .lifecycle, code: "supervisor.recovery_sequence_mismatch",
+        message: "Recovery action sequence mismatch: expected \(expected), received \(received)",
+        platform: nil)
+    case .RecoveryRejected(let reason, let detail):
+      return BlengFailureInfo(
+        domain: .input, code: "bleng.invalid_request.recovery_rejected.\(reason)",
+        message: detail, platform: nil)
     case .Timeout(let detail):
       return BlengFailureInfo(domain: .lifecycle, code: "bleng.timeout", message: detail, platform: nil)
     case .Busy:
@@ -53,7 +107,28 @@ enum BlengFailureMapping {
   }
 
   static func command(_ value: ForeignOperationCommandResult) -> BlengReceipt {
-    BlengReceipt(failure: value.failure.map(failure))
+    BlengReceipt(failure: value.failure.map(failure), outcome: nil)
+  }
+
+  /// The typed answer to a cancellation request. `requested` is the only arm that means a
+  /// controller accepted it; the rest are answers, and `failed` is the only real fault.
+  static func cancel(_ value: ForeignCancelResult) -> BlengReceipt {
+    switch value {
+    case let .outcome(outcome):
+      return BlengReceipt(failure: nil, outcome: cancelOutcome(outcome))
+    case let .failed(failure):
+      return BlengReceipt(failure: self.failure(failure), outcome: nil)
+    }
+  }
+
+  private static func cancelOutcome(_ value: CancelOutcome) -> BlengCancelOutcome {
+    switch value {
+    case .requested: return .requested
+    case .alreadyTerminal: return .alreadyterminal
+    case .notInFlight: return .notinflight
+    case .notCancellable: return .notcancellable
+    case .ownerUnavailable: return .ownerunavailable
+    }
   }
 
   private static func platform(_ value: Platform) -> String {

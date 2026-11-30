@@ -1,7 +1,7 @@
 import BleHubUniFfi
 import NitroModules
 import XCTest
-@testable import BleHubReactNativeBleng
+@testable import BlengReactNative
 
 /// One multi-link isolation scene on a real device, driven from inside the App process.
 ///

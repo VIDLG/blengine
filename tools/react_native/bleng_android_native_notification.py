@@ -50,9 +50,9 @@ from .capture_io import publish_new_json
 from .rf_fixture import preflight_fixture
 
 SCOPE = "formal-android-native-notification"
-TEST_CLASS = "com.blehubblenghost.BlengNotificationInstrumentedTest"
-TEST_PACKAGE = "com.blehubblenghost.test"
-APP_PACKAGE = "com.blehubblenghost"
+TEST_CLASS = "dev.blengine.reactnative.host.BlengNotificationInstrumentedTest"
+TEST_PACKAGE = "dev.blengine.reactnative.host.test"
+APP_PACKAGE = "dev.blengine.reactnative.host"
 MARKER_TAG = "BLEHUB_RN_NOTIFY"
 # More than the supervisor's value budget, so a slow consumer must fail closed.
 MAX_SCENE_VALUES = 96

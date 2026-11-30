@@ -106,6 +106,14 @@ impl ConstructorBackend {
 }
 
 impl BleBackend for ConstructorBackend {
+    fn adopt_platform(
+        &self,
+        _command: crate::AdoptPlatformCommand,
+    ) -> Result<(), crate::CommandDispatchError> {
+        Err(crate::CommandDispatchError::NotSupported {
+            detail: "this backend cannot resolve a platform identity".to_owned(),
+        })
+    }
     fn capabilities(&self) -> Result<BackendCapabilities, BleHubError> {
         self.capabilities.clone()
     }
@@ -253,11 +261,9 @@ impl BleBackend for ConstructorBackend {
 
     fn cancel_operation(
         &self,
-        request: CancelOperationRequest,
-    ) -> Result<(), CommandDispatchError> {
-        Err(CommandDispatchError::OperationNotCancellable {
-            target_command_id: request.target_command_id,
-        })
+        _request: CancelOperationRequest,
+    ) -> Result<crate::CancelOutcome, CommandDispatchError> {
+        Ok(crate::CancelOutcome::NotCancellable)
     }
 
     fn dispose(&self) -> Result<(), BleHubError> {
@@ -733,14 +739,25 @@ fn invalid_contract_version_rolls_back_before_binding() {
 }
 
 #[test]
-fn cancel_operation_preserves_target_identity_when_backend_rejects_it() {
+fn cancel_operation_returns_the_backend_answer_unchanged() {
     let (backend, _) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
     let hub = BleHub::new(backend, tracking_sink().0).unwrap();
-    let target_command_id = CommandId { value: 42 };
 
     assert_eq!(
-        hub.cancel_operation(target_command_id),
-        Err(CommandDispatchError::OperationNotCancellable { target_command_id })
+        hub.cancel_operation(CommandId { value: 42 }),
+        Ok(crate::CancelOutcome::NotCancellable)
+    );
+}
+
+#[test]
+fn cancel_operation_on_a_retired_hub_answers_owner_unavailable() {
+    let (backend, _) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
+    let hub = BleHub::new(backend, tracking_sink().0).unwrap();
+    hub.dispose().unwrap();
+
+    assert_eq!(
+        hub.cancel_operation(CommandId { value: 1 }),
+        Ok(crate::CancelOutcome::OwnerUnavailable)
     );
 }
 
@@ -893,7 +910,7 @@ fn nested_invalid_events_are_rejected_without_sink_delivery() {
     let first_service = GattService {
         id: GattServiceId { value: 1 },
         uuid,
-        primary: Some(true),
+        primary: true,
         characteristics: vec![GattCharacteristic {
             id: GattCharacteristicId { value: 1 },
             uuid: BluetoothUuid::canonicalize("2a37").unwrap(),
@@ -1005,6 +1022,7 @@ fn inventory_and_presence_keys_are_validated_at_ingress() {
 
     let record = |key: &str| crate::DeviceRecord {
         key: key.to_owned(),
+        platform_id: Some(format!("platform-{key}")),
         local_name: None,
         connected: true,
         bonded: false,

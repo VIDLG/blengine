@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use blehub::{
-    BleErrorCategory, BleEvent, BleEventError, BleHubError, CommandDispatchError, CommandId,
+    BleErrorCategory, BleEvent, BleEventError, BleHubError, CancelOutcome, CommandDispatchError,
+    CommandId,
     ConnectCommand, ConnectionId, ConnectionState, ConnectionStateResult, DisconnectCommand,
     PeripheralId, Platform, PlatformErrorDetails, ReadRssiCommand,
 };
@@ -86,7 +87,7 @@ enum CancellationAction {
 pub(crate) fn cancel_operation(
     backend: &WindowsBackend,
     target_command_id: CommandId,
-) -> Result<(), CommandDispatchError> {
+) -> Result<CancelOutcome, CommandDispatchError> {
     let action = {
         let mut state = lock_state(&backend.state);
         let mut found = None;
@@ -129,7 +130,7 @@ pub(crate) fn cancel_operation(
                 }
             }
         }
-        found.ok_or(CommandDispatchError::OperationNotFound { target_command_id })?
+        found.ok_or(CancelOutcome::NotInFlight)?
     };
 
     match action {
@@ -144,11 +145,11 @@ pub(crate) fn cancel_operation(
         {
             gatt::IoCancellationDisposition::Queued => {
                 gatt::drive_after_io_cancellation(&backend.state, connection);
-                Ok(())
+                Ok(CancelOutcome::Requested)
             }
-            gatt::IoCancellationDisposition::ActiveAccepted => Ok(()),
+            gatt::IoCancellationDisposition::ActiveAccepted => Ok(CancelOutcome::Requested),
             gatt::IoCancellationDisposition::AlreadyCompleting => {
-                Err(CommandDispatchError::OperationAlreadyCompleted { target_command_id })
+                Ok(CancelOutcome::AlreadyTerminal)
             }
         },
         CancellationAction::Discovery {
@@ -159,11 +160,11 @@ pub(crate) fn cancel_operation(
         {
             gatt::DiscoveryCancellationDisposition::Queued => {
                 gatt::drive_after_discovery_cancellation(&backend.state, connection);
-                Ok(())
+                Ok(CancelOutcome::Requested)
             }
-            gatt::DiscoveryCancellationDisposition::ActiveAccepted => Ok(()),
+            gatt::DiscoveryCancellationDisposition::ActiveAccepted => Ok(CancelOutcome::Requested),
             gatt::DiscoveryCancellationDisposition::AlreadyCompleting => {
-                Err(CommandDispatchError::OperationAlreadyCompleted { target_command_id })
+                Ok(CancelOutcome::AlreadyTerminal)
             }
         },
     }

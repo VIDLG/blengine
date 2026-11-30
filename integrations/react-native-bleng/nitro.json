@@ -1,11 +1,11 @@
 {
-  "cxxNamespace": ["blehubreactnativebleng"],
+  "cxxNamespace": ["blengreactnative"],
   "ios": {
-    "iosModuleName": "BleHubReactNativeBleng"
+    "iosModuleName": "BlengReactNative"
   },
   "android": {
-    "androidNamespace": ["blehubreactnativebleng"],
-    "androidCxxLibName": "BleHubReactNativeBleng"
+    "androidNamespace": ["blengreactnative"],
+    "androidCxxLibName": "BlengReactNative"
   },
   "autolinking": {
     "BlengCentral": {

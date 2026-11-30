@@ -3,9 +3,11 @@
 - Date: 2026-09-05
 - Scope: unified macOS+iOS Rust Tauri plugin assembly of the existing Swift
   `AppleBleBackend`
-- Status: shared Apple assembly and official iOS build integration are implemented.
-  Current results below are supplied by the coordinating session, not rerun by
-  this documentation update; runtime, signing, and RF remain platform-specific.
+- Status: shared Apple assembly and official iOS build integration were implemented for the
+  `tauri-plugin-blehub` line. **That implementation was retired on 2026-11-28** (current adapter:
+  `integrations/tauri-plugin-bleng`); this document remains the architecture record and its paths
+  now resolve only in git history. Current results below are supplied by the coordinating session,
+  not rerun by this documentation update; runtime, signing, and RF remain platform-specific.
 
 ## Boundary
 
@@ -52,8 +54,10 @@ with `--no-default-features --features demo`.
 
 ## Unified Apple assembly and official iOS build ownership
 
-macOS 13 and iOS 16 share
-`integrations/tauri-plugin-blehub/plugins/blehub/assembly/apple-assembly`.
+macOS 13 and iOS 16 shared
+`integrations/tauri-plugin-blehub/plugins/blehub/assembly/apple-assembly` (retired 2026-11-28; today
+the desktop launcher lives in `platforms/apple-host` and the mobile integration is
+`integrations/react-native-bleng`).
 The one-time ticket launcher and generated `attach_backend` flow below are
 shared; iOS does not need a second Swift `PluginHandle` assembly command or a
 second CoreBluetooth implementation. Mobile glue must not introduce per-BLE-
@@ -138,10 +142,11 @@ candidate-specific checks. Any host timeout policy is caller-owned, not a core
 timer. If a provider needs a second operation protocol or duplicate image, that
 provider is a No-Go; it is not enabled by relabeling setup as ownership proof.
 
-The maintained implementation is under
+The retired implementation lived under
 `integrations/tauri-plugin-blehub/plugins/blehub/assembly/apple-assembly/`, with the
-reference host under `examples/tauri-blehub-internal/`. The previous implementation
-slice is retained at `spikes/archive/tauri-downstream/` as historical evidence.
+reference host under `examples/tauri-blehub-internal/`. Both were retired on 2026-11-28 and are
+recoverable from git history. The previous implementation slice is retained at
+`spikes/archive/tauri-downstream/` as historical evidence.
 The migrated path constructs the production Swift backend inside the plugin and
 transfers it into the plugin-owned Tauri `BleHub` through the canonical Stable
 UniFFI surface. The host does not provide a backend factory or assembly
@@ -246,7 +251,5 @@ The coordinating agent owns the detailed run report; this document records the
 architecture and evidence boundary rather than duplicating the maintenance log.
 See the [candidate-specific report](../../testing/reports/2026-09-09-tauri-apple-dual-target-workflow.md).
 Tauri-specific remaining gates delay their provider/showcase only and **do not
-block Phase 5 public ABI freeze**. See the
-[integration README](../../../integrations/archive/tauri-plugin-blehub/README.md) for the
-maintained interface and [example README](../../../examples/archive/tauri-blehub-internal/README.md)
-for flow policy and execution recipes.
+block Phase 5 public ABI freeze**. The plugin and example READMEs that described the retired
+implementation's interface and flow policy are recoverable from git history.

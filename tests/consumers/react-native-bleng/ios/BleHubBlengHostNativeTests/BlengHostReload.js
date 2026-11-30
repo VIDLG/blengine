@@ -1,4 +1,4 @@
-import {createBlengCentral} from '@blengine/react-native-bleng';
+import {createBlengCentral, isBlengFailure} from '@blengine/react-native-bleng';
 import {createElement, useSyncExternalStore} from 'react';
 import {AppRegistry, Text, TurboModuleRegistry, View} from 'react-native';
 
@@ -45,9 +45,18 @@ function BlengHostReload() {
 AppRegistry.registerComponent('BlengHostReload', () => BlengHostReload);
 
 evidence.report('start-submitted', '');
+// `initialize()` follows the package contract: a native refusal is a **fulfilled** result whose
+// other arm is `{ failure }`, not a rejected promise. Reading only the promise state would call a
+// refused start successful, which is exactly the confusion this bundle exists to catch.
 try {
   owner.initialize().then(
-    () => settle('started', 'start-resolved', ''),
+    result => {
+      if (isBlengFailure(result)) {
+        settle('failed', 'start-rejected', 'start-failed');
+        return;
+      }
+      settle('started', 'start-resolved', '');
+    },
     () => settle('failed', 'start-rejected', 'start-failed'),
   );
 } catch {

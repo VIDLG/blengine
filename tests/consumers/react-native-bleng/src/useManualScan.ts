@@ -13,6 +13,7 @@ import type {
   BlengNotificationModeRequest, BlengSubscription, BlengPeripheral, BlengRead, BlengScan,
   BlengScanAdvertisement, BlengFailureInfo, BlengScanStop, BlengCentral, BlengWriteType,
   BlengDeviceQueryOutcome,
+  BlengPlatformAdoptOutcome,
 } from '@blengine/react-native-bleng'
 import {
   projectGatt, gattCharacteristicText, gattPropertyFlags, resolveGattTarget,
@@ -30,7 +31,8 @@ export type ScanAction = 'begin-scan' | 'scan-start-wait' | 'scan-pull' | 'scan-
   | 'priority' | 'priority-wait' | 'refresh' | 'refresh-wait'
   | 'descriptor-read' | 'descriptor-read-wait'
   | 'descriptor-write' | 'descriptor-write-wait'
-  | 'devices-query' | 'devices-query-wait'
+  | 'devices-query' | 'devices-query-wait' | 'adopt'
+  | 'adopt-platform' | 'adopt-platform-wait'
   | 'auto-connect' | 'auto-connect-wait'
   | 'adapter-control' | 'adapter-control-wait'
 
@@ -136,6 +138,43 @@ interface ScanView {
   /** Which inventory the completed query asked for: `connected`, `bonded` or `companion`. */
   deviceKind?: DeviceKind
   /**
+   * Owner-scoped keys the last completed inventory reported.
+   *
+   * Kept so the adopt control can re-address one of them: a capability cannot be built from a
+   * record the App no longer holds. Never rendered — a key is opaque, and only
+   * `peripheral.key()` is documented as comparable with it.
+   */
+  deviceKeys?: string[]
+  /**
+   * Owner-scoped key to platform identity, from the last completed inventory.
+   *
+   * The platform identity is what `adoptPlatform` resolves without scanning; it is opaque and
+   * is never rendered, exactly like a key. Kept per run so a platform adopt names the peer the
+   * inventory just described rather than an identity the App invented.
+   */
+  devicePlatforms?: Record<string, string>
+  /**
+   * The platform-identity adopt lane: `none` before one, `pending` while its wait is
+   * outstanding, then the answer. Unlike `adoptPhase` this is a backend operation, so a
+   * refusal is `not_found`/`not_supported` and a timeout is not an answer.
+   */
+  platformAdoptPhase: LinkFact
+  /**
+   * Whether the resolved capability names the same key as the live link.
+   *
+   * `undone` until the adopt settles; `yes` is the strongest fact available without connecting
+   * the new capability: the platform identity and the link describe the same peer.
+   */
+  platformAdoptMatches?: boolean
+  /**
+   * The adopt lane's terminal: `none` before one, then the answer the platform gave.
+   *
+   * Adopting is a submission, not an operation: there is no wait to poll, so the App records
+   * one action and publishes what came back. `unsupported`/`failed` are answers to report as
+   * themselves, never a timeout standing in for one.
+   */
+  adoptPhase: LinkFact
+  /**
    * The standing "connect when the peer appears" lane.
    *
    * `unsupported` is the platform saying it has no such capability (CoreBluetooth), not a
@@ -210,6 +249,8 @@ interface ScanRun {
   deviceQueryPending: boolean
   /** One standing auto-connect request at a time. */
   autoPending: boolean
+  /** One platform-identity adopt at a time (it is an owner operation, not a link command). */
+  platformAdoptPending: boolean
   /**
    * Set by the first observed end of this link, and never cleared while the run exists.
    *
@@ -248,6 +289,8 @@ const emptyView = (): ScanView => ({
   mtuPhase: 'none', mtuRequestPhase: 'none', priorityPhase: 'none', refreshPhase: 'none',
   descriptorPhase: 'none', descriptorWritePhase: 'none',
   deviceQueryPhase: 'none',
+  adoptPhase: 'none',
+  platformAdoptPhase: 'none',
   autoPhase: 'none',
   radioPhase: 'none',
 })
@@ -372,6 +415,21 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     const held = radioRef.current
     return central !== undefined && held !== undefined && held.central === central && held.pending
   }
+  /**
+   * The owner-scoped adopt record.
+   *
+   * Adopting re-addresses a key the platform reported, so it is neither a link step nor a scan
+   * step: it must stay answerable beside a live inventory and must be fenced on the owner alone
+   * (see `workbench-page-architecture.md` R6), exactly like the inventory and radio probes. The
+   * answer is published only while this exact request is still the live one.
+   */
+  const adoptRef = useRef<
+    { central: BlengCentral; observation: object; pending: boolean } | undefined
+  >(undefined)
+  const adoptPendingFor = (central: BlengCentral | undefined): boolean => {
+    const held = adoptRef.current
+    return central !== undefined && held !== undefined && held.central === central && held.pending
+  }
   const [view, setView] = useState<ScanView>(emptyView)
   const [timeoutText, setTimeoutText] = useState('5000')
   const timeout = /^\d+$/.test(timeoutText) ? Number(timeoutText) : NaN
@@ -398,6 +456,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     runRef.current = undefined
     inventoryRef.current = undefined
     radioRef.current = undefined
+    adoptRef.current = undefined
     setView(emptyView())
   }
   /**
@@ -442,6 +501,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     // what stops an in-flight answer from being published by a session that is already closing.
     inventoryRef.current = undefined
     radioRef.current = undefined
+    adoptRef.current = undefined
   }
   const ownerClosed = (): void => {
     const run = runRef.current
@@ -482,6 +542,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       linkFactPending: false, descriptorPending: false,
       deviceQueryPending: false,
       autoPending: false,
+      platformAdoptPending: false,
       reads: [], readTotal: 0, descriptorReadTotal: 0, cancelReadPending: false,
       notifyTerminal: false, unverifiedNotification: false }
     runRef.current = run
@@ -1159,6 +1220,13 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       deviceKind: kind,
       deviceCount: undefined,
       devicePeer: undefined,
+      // A new inventory retires the keys and the answer the previous one produced: an adopted
+      // key belongs to that list, and keeping it on screen would let a stale claim outlive it.
+      deviceKeys: undefined,
+      devicePlatforms: undefined,
+      adoptPhase: 'none',
+      platformAdoptPhase: 'none',
+      platformAdoptMatches: undefined,
       error: undefined,
     })
     const terminal = (detail: string, failure?: BlengFailureInfo): Partial<ScanView> => ({
@@ -1194,6 +1262,13 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       publishQuery({
         deviceQueryPhase: 'done',
         deviceCount: receipt.devices.length,
+        deviceKeys: receipt.devices.map(device => device.key),
+        // The platform identity is the no-scan re-address path; keep it beside the key so the
+        // platform adopt names the same peer this list just described.
+        devicePlatforms: receipt.devices.reduce<Record<string, string>>((byKey, device) => {
+          if (device.platformId !== undefined) byKey[device.key] = device.platformId
+          return byKey
+        }, {}),
         devicePeer: key === undefined
           ? undefined
           : receipt.devices.some(device => device.key === key),
@@ -1204,6 +1279,131 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       const failure = cause instanceof BlengOperationError ? cause.failure : undefined
       release()
       publishQuery(terminal(detail, failure))
+    }
+  }
+  /**
+   * Adopt one key from the last completed inventory as a peripheral capability.
+   *
+   * Nothing is connected and no scan is touched: the adopted capability submits its own
+   * `connect`, which is what makes this a different claim from "the inventory contains the
+   * peer". The linked peer's own key is preferred when the inventory reported it, so the
+   * capability and the live link describe the same device; otherwise the first entry is adopted.
+   *
+   * The bridge answers synchronously (`{ peripheral }` or `{ failure }`), so there is no wait to
+   * poll: the App records the one action and publishes the answer it got, including a platform
+   * refusal, which is reported as `unsupported` rather than as a failure.
+   */
+  const adoptPeripheral = (): void => {
+    const central = centralRef.current
+    if (!central || !validTimeout || !controlsEnabled) return
+    if (adoptPendingFor(central)) return
+    const entries = view.deviceKeys ?? []
+    if (entries.length === 0) return
+    const peer = runRef.current?.peripheral?.key()
+    const key = peer !== undefined && entries.includes(peer) ? peer : entries[0]
+    const request = { central, observation: {}, pending: true }
+    adoptRef.current = request
+    const publishAdopt = (patch: Partial<ScanView>): void => {
+      // Publishing is legal only for the owner that was asked, and only while its record is
+      // still the live one.
+      if (centralRef.current !== central || adoptRef.current !== request) return
+      setView(previous => ({ ...previous, ...patch }))
+    }
+    const submission = record('adopt')
+    publishAdopt({ adoptPhase: 'pending', error: undefined })
+    try {
+      const result = central.adoptPeripheral(key)
+      if ('failure' in result) {
+        const detail = scanFailureText(result.failure)
+        settle(submission, 'failed', detail)
+        request.pending = false
+        publishAdopt({
+          adoptPhase: isNotSupported(result.failure) ? 'unsupported' : 'failed',
+          error: detail,
+        })
+        return
+      }
+      settle(submission, 'succeeded')
+      request.pending = false
+      publishAdopt({ adoptPhase: 'done' })
+    } catch (cause) {
+      const detail = message(cause)
+      settle(submission, 'failed', detail)
+      request.pending = false
+      publishAdopt({ adoptPhase: 'failed', error: detail })
+    }
+  }
+  /**
+   * Re-address the linked peer by its platform identity, without scanning.
+   *
+   * The identity comes from the `connected` inventory this run just read, so the resolved
+   * capability describes the same peer the link already holds. This is a backend operation
+   * (unlike `adoptPeripheral`): it asks the platform whether it knows the identity, so it has a
+   * wait, and its answer is `done`, a typed failure, or `unsupported` for a backend that cannot
+   * resolve identities at all. Nothing is connected, and the live link must survive it.
+   */
+  const adoptPlatform = async (): Promise<void> => {
+    const run = runRef.current
+    const central = centralRef.current
+    if (!central || !validTimeout || !controlsEnabled) return
+    if (!run || run.platformAdoptPending) return
+    const platforms = view.devicePlatforms
+    if (platforms === undefined) return
+    const peerKey = run.peripheral?.key()
+    const platformId = (peerKey !== undefined ? platforms[peerKey] : undefined)
+      ?? Object.values(platforms)[0]
+    if (platformId === undefined) return
+    run.platformAdoptPending = true
+    const submission = record('adopt-platform')
+    publish(run, {
+      platformAdoptPhase: 'pending',
+      platformAdoptMatches: undefined,
+      error: undefined,
+    })
+    let pending: PendingOperation<BlengPlatformAdoptOutcome>
+    try {
+      const accepted = central.adoptPlatform(platformId)
+      if ('failure' in accepted) {
+        const detail = scanFailureText(accepted.failure)
+        settle(submission, 'failed', detail)
+        run.platformAdoptPending = false
+        publish(run, {
+          platformAdoptPhase: isNotSupported(accepted.failure) ? 'unsupported' : 'failed',
+          error: detail,
+        })
+        return
+      }
+      pending = pendingOperation(accepted, timeout)
+      settle(submission, 'succeeded')
+    } catch (cause) {
+      const detail = operationFailureText(cause)
+      settle(submission, 'failed', detail)
+      run.platformAdoptPending = false
+      publish(run, { platformAdoptPhase: 'failed', error: detail })
+      return
+    }
+    const sequence = record('adopt-platform-wait')
+    try {
+      const { peripheral } = await pending.result
+      settle(sequence, 'succeeded')
+      run.platformAdoptPending = false
+      publish(run, {
+        platformAdoptPhase: 'done',
+        platformAdoptMatches: peerKey === undefined
+          ? undefined
+          : peripheral.key() === peerKey,
+      })
+    } catch (cause) {
+      const detail = operationFailureText(cause)
+      settle(sequence, 'failed', detail)
+      const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+      run.platformAdoptPending = false
+      publish(run, {
+        platformAdoptPhase: failure !== undefined && isNotSupported(failure)
+          ? 'unsupported'
+          : 'failed',
+        error: detail,
+      })
     }
   }
   /**
@@ -1611,6 +1811,15 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       && view.descriptorValue !== undefined,
     descriptorReadTotal: runRef.current?.descriptorReadTotal ?? 0,
     canQueryDevices: linked() && validTimeout && !runRef.current?.deviceQueryPending,
+    // Adopting re-addresses a key an inventory already reported, so it needs the owner and a
+    // completed list — not a link: the documented case is adopting before connecting.
+    canAdopt: controlsEnabled && validTimeout && (view.deviceKeys?.length ?? 0) > 0
+      && !adoptPendingFor(centralRef.current),
+    // The platform-identity path needs a completed inventory that carried a platform id, and a
+    // live run to publish into; it does not need a link (resolving an identity connects nothing).
+    canAdoptPlatform: controlsEnabled && validTimeout
+      && Object.keys(view.devicePlatforms ?? {}).length > 0
+      && !runRef.current?.platformAdoptPending,
     // Inventory probes other than `connected` are adapter facts: they need the owner, not a link.
     canQueryInventory: controlsEnabled && validTimeout
       && !inventoryPendingFor(centralRef.current) && !runRef.current?.deviceQueryPending,
@@ -1633,7 +1842,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     start, pull, stop, cancel, connect, disconnect, discover, read, write, readRssi,
     cancelRead,
     queryMtu, requestMtu, requestHighPriority, refreshGattCache,
-    queryDevices, autoConnect, setRadio,
+    queryDevices, adoptPeripheral, adoptPlatform, autoConnect, setRadio,
     readDescriptor, writeDescriptor,
     enableNotifications, pullNotification, disableNotifications,
     reset, ownerClosing, ownerClosed }

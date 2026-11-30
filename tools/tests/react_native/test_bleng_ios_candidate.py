@@ -22,7 +22,7 @@ class IosCandidateTests(unittest.TestCase):
     core = "130256F7-7150-5A81-A906-6806AAFBFADA"
     run_id = "12345678-1234-4234-8234-123456789abc"
     boot = "23456789-2345-4345-8345-23456789abcd"
-    bundle = "dev.blehub.formal-host"
+    bundle = "dev.blengine.formal-host"
     executable = "FormalHost"
     installed = (
         "file:///private/var/containers/Bundle/Application/"
@@ -314,7 +314,7 @@ class IosCandidateTests(unittest.TestCase):
 
     def test_bad_artifact_and_owner_fail_before_device_commands(self) -> None:
         for field, value in (
-            ("CFBundleIdentifier", "dev.blehub.legacy"),
+            ("CFBundleIdentifier", "dev.blengine.legacy"),
             ("CFBundleSupportedPlatforms", ["iPhoneSimulator"]),
             ("CFBundleExecutable", "../unsafe"),
             ("CFBundlePackageType", "FMWK"),

@@ -487,7 +487,7 @@ func verifyAppleRf(
         throw ScanProbeFailure.invalid("invalid fixture service UUID")
     }
     let service = BluetoothUuid(value: uuid.uuidString.lowercased())
-    let backend = try AppleBleBackend(queueLabel: "dev.blehub.bleng.ios-scan-probe")
+    let backend = try AppleBleBackend(queueLabel: "dev.blengine.hil.ios-scan-probe")
     do {
         let owner = try Bleng()
         do {
@@ -593,7 +593,7 @@ func verifyAppleSubscriptionRf(
     }
     let service = BluetoothUuid(value: uuid.uuidString.lowercased())
     let expectedValue = try bytes(notificationValueHex)
-    let backend = try AppleBleBackend(queueLabel: "dev.blehub.bleng.ios-notification-probe")
+    let backend = try AppleBleBackend(queueLabel: "dev.blengine.hil.ios-notification-probe")
     do {
         let owner = try Bleng()
         do {

@@ -143,7 +143,7 @@ fn discovery_requires_connection_and_allocated_session_and_moves_database() {
         services: vec![GattService {
             id: GattServiceId { value: 66 },
             uuid: BluetoothUuid::canonicalize("180f").unwrap(),
-            primary: Some(true),
+            primary: true,
             characteristics: vec![],
         }],
     };
@@ -163,7 +163,7 @@ fn discovery_requires_connection_and_allocated_session_and_moves_database() {
         decoded.services[0].uuid,
         BluetoothUuid::canonicalize("180f").unwrap()
     );
-    assert_eq!(decoded.services[0].primary, Some(true));
+    assert!(decoded.services[0].primary);
 }
 
 #[test]

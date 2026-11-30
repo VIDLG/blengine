@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-SCENARIO_ROOT = PROJECT_ROOT / "tests" / "conformance" / "scenarios"
+SCENARIO_ROOT = PROJECT_ROOT / "tests" / "conformance"
 ARCHIVED_PROFILE_PATHS = (
     SCENARIO_ROOT / "archive" / "android" / "android-peripheral.json",
     SCENARIO_ROOT / "archive" / "bless" / "qemu-basic-gatt-peripheral.json",

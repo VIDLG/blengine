@@ -14,9 +14,9 @@ use blehub::{
     StartScanCommand, WriteType,
 };
 use blehub_testkit::{
-    CancellationPolicy, EventScenario, FakeBackend, FakeBackendHandle, RecordedCommand,
+    CancellationPolicy, EventScenario, RecordedCommand, ScenarioBackend, ScenarioBackendHandle,
 };
-use bleng::BlengError;
+use bleng::{BlengError, CancelOutcome};
 use bleng_supervisor::{
     OwnerBackendIdentity, OwnerGeneration, RecoveryAction, RecoveryAttemptId, RecoveryContext,
     RecoveryLink, RecoveryObservation, RecoveryOperationId, RecoveryPhase, RecoveryPlan,
@@ -325,7 +325,7 @@ fn event_projection_drop_race_preserves_returned_envelopes_but_revokes_future_pr
 #[test]
 fn canceled_startup_future_revokes_a_retained_projection_without_claiming_cleanup() {
     let (mut session, _) = fake_session(context(), &[("connections", 0), ("callbacks", 0)]);
-    let (backend, handle) = FakeBackend::scripted([EventScenario::accept(
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(
         RecordedCommand::Initialize(InitializeCommand {
             command_id: 1.into(),
         }),
@@ -450,7 +450,7 @@ impl PlatformOwnerSession for FakeSession {
         Ok(())
     }
 
-    fn wait_event_reader(
+    fn wait_event_reader_drained(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), SupervisorError>> + Send + '_>>
     {
@@ -466,7 +466,7 @@ impl PlatformOwnerSession for FakeSession {
         })
     }
 
-    fn resource_snapshot(
+    fn resource_counts(
         &self,
     ) -> std::pin::Pin<
         Box<
@@ -573,7 +573,7 @@ fn fake_factory(sessions: Vec<FakeSession>) -> FakeFactory {
 fn fake_session(
     session_context: RecoveryContext,
     resources: &[(&str, u64)],
-) -> (FakeSession, blehub_testkit::FakeBackendHandle) {
+) -> (FakeSession, blehub_testkit::ScenarioBackendHandle) {
     fake_session_with_initialization_failure(session_context, resources, false)
 }
 
@@ -581,7 +581,7 @@ fn fake_session_with_initialization_failure(
     session_context: RecoveryContext,
     resources: &[(&str, u64)],
     initialization_failure: bool,
-) -> (FakeSession, blehub_testkit::FakeBackendHandle) {
+) -> (FakeSession, blehub_testkit::ScenarioBackendHandle) {
     fake_session_with_operations(
         session_context,
         resources,
@@ -597,7 +597,7 @@ fn fake_session_with_operations(
     initialization_failure: bool,
     operations: impl IntoIterator<Item = EventScenario>,
     cancellation_policy: CancellationPolicy,
-) -> (FakeSession, FakeBackendHandle) {
+) -> (FakeSession, ScenarioBackendHandle) {
     let initialize = InitializeCommand {
         command_id: CommandId { value: 1 },
     };
@@ -628,7 +628,7 @@ fn fake_session_with_operations(
             ],
         )]
     };
-    let (backend, handle) = FakeBackend::scripted_with_cancellation(
+    let (backend, handle) = ScenarioBackend::scripted_with_cancellation(
         scenarios.into_iter().chain(operations),
         cancellation_policy,
     );
@@ -790,7 +790,7 @@ fn changed_contexts() -> [RecoveryContext; 4] {
     ]
 }
 
-async fn wait_for_dispatches(backend: &FakeBackendHandle, count: usize) {
+async fn wait_for_dispatches(backend: &ScenarioBackendHandle, count: usize) {
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while backend.commands().len() < count {
             tokio::task::yield_now().await;
@@ -1058,12 +1058,8 @@ fn typed_handles_preserve_unwaited_completion_and_independent_cancel_results_aft
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 loop {
                     match completed.cancel().await {
-                        Err(BlengError::OperationAlreadyCompleted { command_id }) => {
-                            assert_eq!(command_id, completed.command_id());
-                            break;
-                        }
-                        Err(BlengError::OperationNotCancellable { command_id }) => {
-                            assert_eq!(command_id, completed.command_id());
+                        Ok(CancelOutcome::AlreadyTerminal) => break,
+                        Ok(CancelOutcome::NotCancellable) => {
                             tokio::task::yield_now().await;
                         }
                         other => panic!("unexpected scan cancellation receipt: {other:?}"),
@@ -1080,9 +1076,12 @@ fn typed_handles_preserve_unwaited_completion_and_independent_cancel_results_aft
         runtime.block_on(wait_for_dispatches(&backend, 3));
         let cancellation = runtime.block_on(pending.cancel());
         match cancellation_policy {
-            CancellationPolicy::Accept => cancellation.unwrap(),
+            CancellationPolicy::Accept => {
+                cancellation.expect("the pending connect accepts cancellation");
+            }
             CancellationPolicy::Reject => assert!(
-                matches!(cancellation, Err(BlengError::OperationNotCancellable { command_id }) if command_id == pending.command_id())
+                matches!(cancellation, Ok(CancelOutcome::NotCancellable)),
+                "a rejected cancellation is a typed answer, not a failure: {cancellation:?}"
             ),
         }
         runtime.block_on(supervisor.shutdown()).unwrap();

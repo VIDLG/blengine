@@ -69,7 +69,10 @@ D7 的 async/await 层是一条**派生**面，不是第二套操作模型：它
 - 要决定：是否把 `code` 的取值集合也纳入冻结（即"新增 code 需要评审"），还是只冻结字段形状。
 - 推荐：冻结字段形状 + **code 集合只允许追加**。
 - code 的来源已确认：native 桥只透传 Rust 的 `ForeignOperationFailure.code`（`crates/bleng-supervisor/src/ffi/failure.rs`）并额外产生一个桥级 `bridgeFailure`；两端 `BlengFailureMapping` 都不做二次命名。
-- 当前可见值（示例，非完整清单）：`operation_not_found` / `operation_already_completed` / `operation_not_cancellable` / `operation_result_consumed` / `operation_aborted` / `invalid_configuration` / `invalid_request` / `invalid_state` / `invalid_timeout` / `not_found` / `not_supported` / `resource_busy` / `resource_exhausted` / `timeout` / `transport_fault` / `worker_stopped` / `adapter_unavailable` / `backend_unavailable` / `backend_assembly` / `backend_cleanup` / `ffi_contract` / `cancelled` / `closed` / `disconnected` / `protocol` / `permission` / `internal` + 桥级 `bridgeFailure`。冻结前我会用脚本从该映射生成完整清单并附在签名页。
+- 当前可见值（示例，非完整清单）：`operation_result_consumed` / `operation_aborted` / `invalid_configuration` / `invalid_request` / `invalid_state` / `invalid_timeout` / `not_found` / `not_supported` / `resource_busy` / `resource_exhausted` / `timeout` / `transport_fault` / `worker_stopped` / `adapter_unavailable` / `backend_unavailable` / `backend_assembly` / `backend_cleanup` / `ffi_contract` / `cancelled` / `closed` / `disconnected` / `protocol` / `permission` / `internal` + 桥级 `bridgeFailure`。
+  （2026-11-29：`operation_not_found` / `operation_already_completed` / `operation_not_cancellable`
+  已从失败词表中删除 —— 它们是 `blehub::CancelOutcome` 的答案，不再是 failure。）
+  冻结前我会用脚本从该映射生成完整清单并附在签名页。
 
 ### D5. 可选字段语义
 
@@ -96,7 +99,7 @@ D7 的 async/await 层是一条**派生**面，不是第二套操作模型：它
 
 ### D9. 公开包边界
 
-- 现状：包 `@blengine/react-native-bleng` 仍 `private: true`、`version 0.0.0`，消费外部 staged 原生产物。
+- 现状：包 `@blengine/react-native-bleng` 仍 `private: true`、`version 0.0.1`，消费外部 staged 原生产物。
 - 要决定：ABI freeze 时是否**同时**冻结包名、入口函数 `createBlengCentral()`、两个 native 标识名。
 - 推荐：冻结包名与入口函数；native 标识（bundle id / package 名）留到真正对外发布时再核对，避免为一个未发布的包提前改名。
 

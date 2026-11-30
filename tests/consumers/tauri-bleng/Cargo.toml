@@ -1,0 +1,71 @@
+[package]
+name = "bleng-tauri"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The Bleng Tauri app: one crate for the desktop window, iOS and Android"
+
+# A standalone workspace. The Tauri graph is large and platform-specific; keeping it out
+# of the repository's lean Cargo.lock keeps `cargo build`/`cargo test` at the root fast
+# and keeps the pinned canonical images unaffected.
+[workspace]
+
+[lib]
+# Tauri mobile links the app as a library (staticlib on iOS, cdylib on Android); the desktop
+# window is the binary below. One crate, three targets: the platform decides which entry runs.
+name = "bleng_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+# The desktop entry keeps its name: recipes, scene plans and reports address this binary.
+name = "bleng-desktop-window"
+path = "src/main.rs"
+
+[features]
+# Tauri only embeds `frontendDist` (and ignores `devUrl`) when this feature is on: without
+# it `tauri::is_dev()` is true and the window loads the Vite dev server, which is not
+# running in a plain `cargo build` — a blank window. This crate is the runnable artifact,
+# so production assets are the default; `build.rs` refuses the other mode by name.
+default = ["custom-protocol", "dev-fake-backend"]
+custom-protocol = ["tauri/custom-protocol"]
+# The sample defaults to the in-memory backend (no radio, no permission prompt), so it requests
+# the plugin's dev feature itself instead of the plugin carrying it for every host.
+dev-fake-backend = ["tauri-plugin-bleng/dev-fake-backend", "dep:blehub-testkit"]
+# Links the production Swift `AppleBleBackend` through the plugin's (and therefore
+# `bleng-host`'s) Apple seam: one constructor for the macOS window and for the iOS
+# `install_apple_owner`. Requires the UniFFI staging package and a Swift toolchain; on iOS the
+# app's Xcode project links the same SwiftPM package (see `build.rs`).
+apple-backend = ["tauri-plugin-bleng/apple-backend"]
+
+[dependencies]
+bleng-host = { path = "../../../crates/bleng-host" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-bleng = { path = "../../../integrations/tauri-plugin-bleng" }
+tokio = { version = "1", features = ["sync", "time"] }
+
+# Android's backend is Kotlin, so the platform has to mint the handoff ticket and ask Rust to
+# take the delivered backend. That seam is two JNI functions in `src/android.rs`; `jni` is the
+# only platform crate this sample adds, and only for Android.
+[target.'cfg(target_os = "android")'.dependencies]
+blehub = { path = "../../../crates/blehub" }
+jni = "0.21"
+
+# The iOS workbench and the Android device can both run a scene plan against the in-memory
+# backend: a simulator has no radio, and a phone lane wants the pinned surface without a fixture.
+# Feature-gated, so a production-shaped build omits it.
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+blehub-testkit = { path = "../../../testkits/blehub-testkit", optional = true }
+
+[dev-dependencies]
+# The deferred-owner tests drive the mobile path with the in-memory backend, from its own crate:
+# the shipped sample links no development backend.
+blehub-testkit = { path = "../../../testkits/blehub-testkit" }
+# Only for reading `AdapterState` in the real-backend test.
+blehub = { path = "../../../crates/blehub" }
+tauri = { version = "2", features = ["test"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

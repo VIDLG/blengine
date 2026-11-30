@@ -75,7 +75,7 @@ a_second_subscription_never_takes_over_the_first_stream` 把「后一条订阅�
 #### 第 3 层为什么不放在 BLeng artifact consumer
 
 `tests/consumers/android/bleng` 的构建契约是「只允许一个 `dev.blehub` artifact」（`verifyBlengArtifact`
-硬校验），而 `dev.blehub:bleng` 是**引擎-only**：真实 Android 后端在 `dev.blehub:blehub-android`。
+硬校验），而 `dev.blengine:bleng` 是**引擎-only**：真实 Android 后端在 `dev.blengine:blehub-android`。
 于是两不靠：BLeng consumer 没有后端，blehub consumer 又不是 BLeng。
 
 唯一同时组合「引擎 + 真实后端」的模块就是**正式 RN host App**，而它已经有一条**非 UI** 的仪器化 lane：

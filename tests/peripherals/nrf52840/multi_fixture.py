@@ -34,9 +34,9 @@ STATE_SCHEMA_VERSION = 1
 _DETACHED_KEEPALIVE: list[subprocess.Popen[str]] = []
 
 DEFAULT_PROFILES = {
-    "dk_a": PROJECT_ROOT / "tests/conformance/scenarios/blehub-nrf-indication-v2.json",
+    "dk_a": PROJECT_ROOT / "tests/conformance/blehub-nrf-indication-v2.json",
     "dk_b": PROJECT_ROOT
-    / "tests/conformance/scenarios/blehub-nrf-indication-v2-b.json",
+    / "tests/conformance/blehub-nrf-indication-v2-b.json",
 }
 
 

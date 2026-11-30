@@ -1,0 +1,21 @@
+{
+  "scene": "radio-gatt",
+  "step_timeout_ms": 20000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "adapter-state", "equals": "powered_on", "timeout_ms": 20000 },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "contains": "BleHubMultiRfV2DK", "timeout_ms": 25000 },
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "BleHubMultiRfV2DK" },
+    { "op": "wait", "id": "connection", "contains": "connection", "timeout_ms": 25000 },
+    { "op": "tap", "text": "Discover GATT" },
+    { "op": "wait", "id": "characteristic", "min_count": 5, "timeout_ms": 25000 },
+    { "op": "read", "id": "characteristic", "as": "characteristics" },
+    { "op": "read", "id": "log-line", "contains": "gatt:", "as": "gatt" },
+    { "op": "tap", "text": "Read", "within": "characteristic", "within_text": "fff30000" },
+    { "op": "wait", "id": "characteristic", "contains": "42 6c 65 48 75 62", "timeout_ms": 15000 },
+    { "op": "read", "id": "characteristic", "contains": "fff30000", "as": "read_only" },
+    { "op": "tap", "text": "Disconnect" },
+    { "op": "wait", "id": "connection", "count": 0, "timeout_ms": 15000 }
+  ]
+}

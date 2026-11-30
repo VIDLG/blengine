@@ -98,6 +98,7 @@ use std::{
     sync::Arc,
 };
 
+use blehub::CancelOutcome;
 use blehub::{
     BleEvent, BleHub, CommandDispatchError, CommandId, ConnectionId, GattCharacteristicId,
     GattDescriptorId, GattSessionId, PeripheralId, ScanSessionId, SubscriptionId,
@@ -111,8 +112,8 @@ use super::{
     CommandRoute, RuntimeLifecycle, RuntimePhase,
     messages::{CancellationResolved, DispatchResolved},
     reservations::{
-        CancellationDecision, CancellationReceiver, DispatchAction, GattAccess,
-        PublicationDecision, ReservationCoordinator, is_connection_lost,
+        CancellationDecision, CancellationStart, DispatchAction, GattAccess, PublicationDecision,
+        ReservationCoordinator, is_connection_lost,
     },
     shared::{IdGenerator, OperationSubmission},
 };
@@ -197,6 +198,8 @@ impl BlengActor {
             pub(super) fn require_adapter_available(&self) -> Result<(), WaiterError>;
 
             pub(super) fn require_devices_query_available(&self) -> Result<(), WaiterError>;
+
+            pub(super) fn require_platform_adoption_available(&self) -> Result<(), WaiterError>;
 
             pub(super) fn require_companion_association_available(&self) -> Result<(), WaiterError>;
 
@@ -338,12 +341,11 @@ impl BlengActor {
         &mut self,
         command_id: CommandId,
         actor: ActorRef<Self>,
-    ) -> Result<CancellationReceiver, WaiterError> {
+    ) -> Result<CancellationStart, WaiterError> {
         self.require_open()?;
-        let decision = self
-            .reservations
-            .request_cancellation(command_id)
-            .ok_or(WaiterError::OperationNotFound(command_id))?;
+        let Some(decision) = self.reservations.request_cancellation(command_id) else {
+            return Ok(CancellationStart::Answered(CancelOutcome::NotInFlight));
+        };
         match decision {
             CancellationDecision::Accepted(receiver)
             | CancellationDecision::AlreadyRequested(receiver) => {
@@ -353,13 +355,13 @@ impl BlengActor {
                 {
                     self.dispatch_native_cancellation(command_id, actor);
                 }
-                Ok(receiver)
+                Ok(CancellationStart::Pending(receiver))
             }
             CancellationDecision::AlreadyCompleted => {
-                Err(WaiterError::OperationAlreadyCompleted(command_id))
+                Ok(CancellationStart::Answered(CancelOutcome::AlreadyTerminal))
             }
             CancellationDecision::NotCancellable => {
-                Err(WaiterError::OperationNotCancellable(command_id))
+                Ok(CancellationStart::Answered(CancelOutcome::NotCancellable))
             }
         }
     }
@@ -371,15 +373,20 @@ impl BlengActor {
         let hub = match self.lifecycle.hub_for_dispatch() {
             Ok(hub) => hub,
             Err(error) => {
+                // A closed owner answers the caller; only a still-open runtime that cannot reach
+                // its hub is a fault.
+                let faulted = !matches!(error, WaiterError::Closed);
                 self.handle_cancellation_result(command_id, Err(error));
-                self.lifecycle.fault();
+                if faulted {
+                    self.lifecycle.fault();
+                }
                 return;
             }
         };
         let lifecycle = Arc::clone(&self.lifecycle);
         tokio::task::spawn_blocking(move || {
             let result = match catch_unwind(AssertUnwindSafe(|| hub.cancel_operation(command_id))) {
-                Ok(result) => result.map_err(WaiterError::from_cancellation_dispatch),
+                Ok(result) => result.map_err(WaiterError::DispatchRejected),
                 Err(_) => {
                     lifecycle.fault();
                     Err(WaiterError::TransportFault)
@@ -402,13 +409,16 @@ impl BlengActor {
     pub(super) fn handle_cancellation_result(
         &mut self,
         command_id: CommandId,
-        result: Result<(), WaiterError>,
+        result: Result<CancelOutcome, WaiterError>,
     ) {
+        // Only `Requested` means a controller accepted: the other arms are answers, and they must
+        // not withdraw the caller's waiter.
+        let requested = matches!(result, Ok(CancelOutcome::Requested));
         let public_events = self
             .reservations
             .resolve_cancellation_and_release_public_events(command_id, result.clone());
         if let Some(completion) = self.reservations.command_completion(command_id) {
-            completion.resolve_cancellation_outcome(result.is_ok());
+            completion.resolve_cancellation_outcome(requested);
         }
         // Evidence was already recorded. Publish only, preserving arrival order;
         // replaying process_event here would settle/reconcile the same callback twice.
@@ -417,7 +427,7 @@ impl BlengActor {
                 return;
             }
         }
-        if result.is_ok() {
+        if requested {
             self.waiters.cancel(command_id);
         } else {
             self.reservations.try_clear_cancellation(command_id);
@@ -466,9 +476,10 @@ impl BlengActor {
         let cancellation_requested =
             result.is_err() && self.reservations.is_cancellation_requested(command_id);
         if cancellation_requested {
-            // A rejected native dispatch never became cancellable. Complete the
-            // cancellation receipt before resolution can remove the reservation.
-            self.handle_cancellation_result(command_id, Ok(()));
+            // A rejected native dispatch never became cancellable. The caller's cancel did win
+            // locally (the waiter is retired), so the receipt is `Requested`: the operation's own
+            // terminal is the dispatch rejection that follows, not a native cancellation.
+            self.handle_cancellation_result(command_id, Ok(CancelOutcome::Requested));
         }
         let resolution = self.reservations.resolve_dispatch(command_id, &result);
         if result.is_ok()

@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use crate::{
-    AssociateCompanionDeviceCommand, BackendCapabilities, BackendEventIngressHandle, BleHubError,
-    CancelOperationRequest, CommandDispatchError, ConnectCommand, CreateBondCommand,
-    DisconnectCommand, DiscoverGattCommand, InitializeCommand, MtuCommand, QueryDevicesCommand,
+    AdoptPlatformCommand, AssociateCompanionDeviceCommand, BackendCapabilities,
+    BackendEventIngressHandle, BleHubError, CancelOperationRequest, CancelOutcome,
+    CommandDispatchError, ConnectCommand, CreateBondCommand, DisconnectCommand,
+    DiscoverGattCommand, InitializeCommand, MtuCommand, QueryDevicesCommand,
     ReadCharacteristicCommand, ReadDescriptorCommand, ReadRssiCommand, RefreshGattCacheCommand,
     RemoveBondCommand, SetAdapterEnabledCommand, SetConnectionPriorityCommand,
     SetNotificationsCommand, StartScanCommand, StopScanCommand, WriteCharacteristicCommand,
@@ -39,6 +40,15 @@ pub trait BleBackend: Send + Sync {
     /// connectable capabilities. Platforms without the requested inventory reject the command the
     /// same way any other unsupported capability is rejected.
     fn query_devices(&self, command: QueryDevicesCommand) -> Result<(), CommandDispatchError>;
+
+    /// Resolves one platform identity (as an inventory record reported it) into this backend's own
+    /// peripheral id, without scanning and without connecting.
+    ///
+    /// The answer is a `PlatformPeerAdopted` event carrying the id, and no link exists afterwards —
+    /// a normal `connect` is still required. A platform that does not know the identity reports
+    /// `BleErrorCategory::NotFound` through its own completion. Rust doubles that cannot resolve
+    /// identities answer with `CommandDispatchError::NotSupported`.
+    fn adopt_platform(&self, command: AdoptPlatformCommand) -> Result<(), CommandDispatchError>;
 
     /// Requests one companion-device association. Success only means the platform reported an
     /// association; it is neither a present device nor a link. Platforms without a companion model
@@ -107,11 +117,22 @@ pub trait BleBackend: Send + Sync {
         command: RefreshGattCacheCommand,
     ) -> Result<(), CommandDispatchError>;
 
-    /// Requests cancellation of an accepted operation. `Ok(())` only means
-    /// that the backend serialized the request; native work may still be
-    /// stopping and the target keeps its original command identity.
-    fn cancel_operation(&self, request: CancelOperationRequest)
-    -> Result<(), CommandDispatchError>;
+    /// Requests cancellation of an accepted operation.
+    ///
+    /// The answer is a typed [`CancelOutcome`], not a bare success: "already finished" and "nothing
+    /// in flight" are facts about the target, and a real dispatch fault stays on the error side.
+    /// `Requested` only means this backend serialized the request; native work may still be
+    /// stopping and the target keeps its original command identity. Backends never manufacture
+    /// `OwnerUnavailable` unless their own owner is already gone.
+    ///
+    /// This call must return. The engine keeps the target's reservation and its public-event scope
+    /// held until the answer arrives, so a backend that blocks here stalls that command's
+    /// retirement (and the caller's `cancel`) for as long as it blocks. The call is already on the
+    /// backend's serialized queue and must not wait for the operation's own native terminal.
+    fn cancel_operation(
+        &self,
+        request: CancelOperationRequest,
+    ) -> Result<CancelOutcome, CommandDispatchError>;
 
     /// Stops native work and releases backend-owned resources, including ingress.
     /// Called synchronously by Hub shutdown or assembly rollback. This method,

@@ -19,7 +19,7 @@ final class HybridBlengCompanionAssociation: HybridBlengCompanionAssociationSpec
 
   func cancel() throws -> Promise<BlengReceipt> {
     let association = self.association
-    return blengPromise { BlengFailureMapping.command(await association.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await association.cancelResult()) }
   }
 }
 
@@ -39,6 +39,6 @@ final class HybridBlengAdapterControl: HybridBlengAdapterControlSpec {
 
   func cancel() throws -> Promise<BlengReceipt> {
     let control = self.control
-    return blengPromise { BlengFailureMapping.command(await control.cancelResult()) }
+    return blengPromise { BlengFailureMapping.cancel(await control.cancelResult()) }
   }
 }

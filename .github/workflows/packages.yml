@@ -1,0 +1,124 @@
+# The `dist/` contract, proven from a clean checkout.
+#
+# What ships are **packages** under `dist/`. This job builds the three npm lines, re-checks every
+# manifest, proves the artifacts are current (content-level `stale`, which re-packs each recorded
+# input), installs the tarballs into the artifact-only consumer — no alias back into the checkout —
+# where TypeScript and jest run against exactly what was built, then exports the Release attachment
+# set and verifies its `SHA256SUMS`.
+#
+# The two native packages (`bleng-android`, `bleng-apple`) need the Android NDK / Xcode and the
+# staged build outputs, so they are not built here. On this runner `stale` reports them
+# `unverifiable` — an honest "cannot tell" that is deliberately not a pass. Their build and verify
+# steps stay host gates: `just ffi android-bleng-build`, `just package::apple`, `just package::verify`.
+name: Packages
+
+on:
+  pull_request:
+    paths:
+      - "crates/bleng-protocol/**"
+      - "integrations/react-native-bleng/**"
+      - "integrations/tauri-plugin-bleng/guest-js/**"
+      - "tools/package_dist.py"
+      - "tools/test_package_dist.py"
+      - "tools/test_dist_consumer.py"
+      - "tools/test_versions.py"
+      - "tests/consumers/packaged/**"
+      - "just/package/mod.just"
+      - "VERSION"
+      - "LICENSE"
+      - ".github/workflows/packages.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/bleng-protocol/**"
+      - "integrations/react-native-bleng/**"
+      - "integrations/tauri-plugin-bleng/guest-js/**"
+      - "tools/package_dist.py"
+      - "tools/test_package_dist.py"
+      - "tools/test_dist_consumer.py"
+      - "tools/test_versions.py"
+      - "tests/consumers/packaged/**"
+      - "just/package/mod.just"
+      - "VERSION"
+      - "LICENSE"
+      - ".github/workflows/packages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v4
+        with:
+          # The Pixi environment pins the same line (`pnpm >=12.4.1,<13`); `pnpm pack` output is
+          # what the npm manifests hash, so the major version is part of the contract.
+          version: 12
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Package tooling tests
+        # No pnpm, no network, no device: manifests, delivery rules, the release export, versions.
+        run: >-
+          python3 -m unittest
+          tools.test_package_dist
+          tools.test_dist_consumer
+          tools.test_versions
+          -v
+
+      - name: Pack the npm lines
+        run: |
+          set -euo pipefail
+          python3 -m tools.package_dist npm crates/bleng-protocol/ts
+          python3 -m tools.package_dist npm integrations/react-native-bleng
+          python3 -m tools.package_dist npm integrations/tauri-plugin-bleng/guest-js
+
+      - name: Export the Release attachment set
+        run: python3 -m tools.package_dist release dist
+
+      - name: Verify every package and the export
+        # `verify` covers both halves of `dist/`: each package against its manifest, and the export
+        # against `release.json` / `SHA256SUMS` / the asset bytes.
+        run: python3 -m tools.package_dist verify dist
+
+      - name: Freshness
+        # npm lines are re-packed from their sources and compared by content; the export must be
+        # `fresh` because it was written two steps ago. Native packages are `unverifiable` here.
+        run: python3 -m tools.package_dist stale dist
+
+      - name: Release checksums
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          cd "dist/release/${version}"
+          sha256sum -c SHA256SUMS
+
+      - name: Install the packed tarballs into the artifact-only consumer
+        working-directory: tests/consumers/packaged
+        run: pnpm install --ignore-scripts --prefer-offline
+
+      - name: Type-check against the installed packages
+        working-directory: tests/consumers/packaged
+        run: pnpm run typecheck
+
+      - name: Load and exercise the installed entry points
+        # The barrel imports `react-native` and the Nitro/Tauri bridges at module load; `tsc` alone
+        # would not notice a missing file, jest does.
+        working-directory: tests/consumers/packaged
+        run: pnpm run test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-release-${{ github.sha }}
+          path: dist/release/
+          retention-days: 7

@@ -4,12 +4,12 @@ plugins {
 }
 
 android {
-    namespace = "dev.blehub.fixture.peripheral"
+    namespace = "dev.blengine.fixture.peripheral"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "dev.blehub.fixture.peripheral"
+        applicationId = "dev.blengine.fixture.peripheral"
         minSdk = 31
         targetSdk = 36
         versionCode = 1
@@ -18,7 +18,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            assets.srcDir(rootProject.file("../../conformance/scenarios"))
+            assets.srcDir(rootProject.file("../../conformance"))
         }
     }
 

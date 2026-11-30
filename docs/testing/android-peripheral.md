@@ -6,7 +6,7 @@ The app is deliberately small:
 
 - Kotlin and Android Framework APIs only;
 - no Rust, UniFFI, AndroidX, Compose, foreground service, or production AAR dependency;
-- GATT shape loaded directly from [`android-peripheral.json`](../../tests/conformance/scenarios/archive/android/android-peripheral.json), including ordinary `updates` and `indication-updates` characteristics;
+- GATT shape loaded directly from [`android-peripheral.json`](../../tests/conformance/archive/android/android-peripheral.json), including ordinary `updates` and `indication-updates` characteristics;
 - foreground Activity with the screen kept awake;
 - explicit notification, indication, disconnect, and status controls;
 - Android CLI for deployment and ADB intents for deterministic control.

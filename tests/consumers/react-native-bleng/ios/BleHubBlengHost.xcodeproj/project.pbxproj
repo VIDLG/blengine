@@ -647,7 +647,7 @@
 					"-ObjC",
 					"-lc++",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "org.reactjs.native.example.$(PRODUCT_NAME:rfc1034identifier)";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host;
 				PRODUCT_NAME = BleHubBlengHost;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_OBJC_BRIDGING_HEADER = "BleHubBlengHost/BleHubBlengHost-Bridging-Header.h";
@@ -681,7 +681,7 @@
 					"-ObjC",
 					"-lc++",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "org.reactjs.native.example.$(PRODUCT_NAME:rfc1034identifier)";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host;
 				PRODUCT_NAME = BleHubBlengHost;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_OBJC_BRIDGING_HEADER = "BleHubBlengHost/BleHubBlengHost-Bridging-Header.h";
@@ -714,7 +714,7 @@
 					"$(inherited)",
 					"$(PODS_CONFIGURATION_BUILD_DIR)/ReactAppDependencyProvider",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = org.reactjs.native.example.BleHubBlengHostNativeTests;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/BleHubBlengHostNativeTests/BlengEngineRuntimeHarness.h";
@@ -905,7 +905,7 @@
 					"$(inherited)",
 					"$(PODS_CONFIGURATION_BUILD_DIR)/ReactAppDependencyProvider",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = org.reactjs.native.example.BleHubBlengHostNativeTests;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/BleHubBlengHostNativeTests/BlengEngineRuntimeHarness.h";
@@ -926,7 +926,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = org.reactjs.native.example.BleHubBlengHostUITests;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -944,7 +944,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = org.reactjs.native.example.BleHubBlengHostUITests;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -976,7 +976,7 @@
 					"$(inherited)",
 					"$(PODS_CONFIGURATION_BUILD_DIR)/ReactAppDependencyProvider",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = org.reactjs.native.example.BleHubBlengHostNativeTests;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/BleHubBlengHostNativeTests/BlengEngineRuntimeHarness.h";
@@ -1009,7 +1009,7 @@
 					"$(inherited)",
 					"$(PODS_CONFIGURATION_BUILD_DIR)/ReactAppDependencyProvider",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = org.reactjs.native.example.BleHubBlengHostNativeTests;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/BleHubBlengHostNativeTests/BlengEngineRuntimeHarness.h";

@@ -72,9 +72,9 @@ from .scene_targets import read_write_target, subscription_target
 
 SCOPE = "formal-android-native-multi-link"
 
-TEST_CLASS = "com.blehubblenghost.BlengMultiLinkInstrumentedTest"
-TEST_PACKAGE = "com.blehubblenghost.test"
-APP_PACKAGE = "com.blehubblenghost"
+TEST_CLASS = "dev.blengine.reactnative.host.BlengMultiLinkInstrumentedTest"
+TEST_PACKAGE = "dev.blengine.reactnative.host.test"
+APP_PACKAGE = "dev.blengine.reactnative.host"
 MARKER_TAG = "BLEHUB_RN_MULTI"
 METHOD = "twoLinksKeepTheirOwnStateWhenOnePeerEnds"
 

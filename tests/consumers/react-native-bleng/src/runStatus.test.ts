@@ -9,6 +9,8 @@ const input = (overrides: Partial<RunStatusInput> = {}): RunStatusInput => ({
     notifyPhase: 'none', total: 0, notifyTotal: 0,
     mtuPhase: 'none', mtuRequestPhase: 'none', priorityPhase: 'none', refreshPhase: 'none',
     descriptorPhase: 'none', descriptorWritePhase: 'none', deviceQueryPhase: 'none',
+    platformAdoptPhase: 'none',
+    adoptPhase: 'none',
     autoPhase: 'none', radioPhase: 'none',
   },
   timeoutText: '5000',
@@ -36,7 +38,8 @@ it('encodes every declared field exactly once, in the declared order', () => {
     'scanTimeout', 'scanFilter', 'gattTarget', 'gattMatch', 'gattProps', 'gattReadTotal',
     'mtu', 'mtuWrites', 'mtuRequest', 'priority', 'refresh',
     'descriptor', 'descriptorValue', 'descriptorWrite', 'descriptorReadTotal',
-    'devices', 'devicesCount', 'devicesPeer', 'devicesKind', 'auto',
+    'devices', 'devicesCount', 'devicesPeer', 'devicesKind',
+    'platformAdopt', 'platformAdoptMatches', 'adopt', 'auto',
     'radio', 'radioTarget',
     'failure',
   ])

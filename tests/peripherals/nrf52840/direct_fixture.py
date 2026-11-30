@@ -2081,6 +2081,13 @@ def serve(
                 from . import desktop_fault
 
                 desktop_fault.run(fixture, coordination_path, handles)
+            elif coordination_mode in (
+                "desktop-ccc-enable-reject",
+                "desktop-ccc-disable-reject",
+            ):
+                from . import desktop_ccc_fault
+
+                desktop_ccc_fault.run(fixture, coordination_path, handles)
             elif coordination_mode == "host-close":
                 fixture.run_host_close_coordination(coordination_path, handles)
             elif coordination_mode == "recovery":

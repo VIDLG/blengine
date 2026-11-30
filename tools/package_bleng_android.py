@@ -20,7 +20,7 @@ WORK_ROOT = PROJECT_ROOT / ".work" / "android-bleng"
 TARGET_ROOT = PROJECT_ROOT / ".work" / "cargo-target" / "bleng-uniffi-android"
 GENERATED_ROOT = WORK_ROOT / "generated"
 MAVEN_ROOT = PROJECT_ROOT / ".work" / "staged" / "android-bleng-maven"
-ARTIFACT_PATH = Path("dev/blehub/bleng/0.0.0/bleng-0.0.0.aar")
+ARTIFACT_PATH = Path("dev/blengine/bleng/0.0.1/bleng-0.0.1.aar")
 BLENG_LIBRARY_NAME = "libbleng_uniffi.so"
 PACKAGING_PROJECT = PROJECT_ROOT / "tests/ffi/runtime/android-bleng"
 CONSUMER_PROJECT = PROJECT_ROOT / "tests/consumers/android/bleng"
@@ -54,6 +54,7 @@ TYPED_OPERATIONS = {
     "WriteDescriptorOperation": "begin_write_descriptor",
     "SetAdapterEnabledOperation": "begin_set_adapter_enabled",
     "QueryDevicesOperation": "begin_query_devices",
+    "AdoptPlatformOperation": "begin_adopt_platform",
     "AssociateCompanionDeviceOperation": "begin_associate_companion",
     "RefreshGattCacheOperation": "begin_refresh_gatt_cache",
 }
@@ -98,6 +99,7 @@ BLENG_METHODS = (
         "connect_with_options",
         "set_adapter_enabled",
         "query_devices",
+        "adopt_platform",
         "refresh_gatt_cache",
     }
 )

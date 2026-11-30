@@ -3,12 +3,12 @@ use super::{
 };
 use blehub::{
     BackendCapabilities, BackendEventIngressHandle, BleBackend, BleEvent, BleEventSink, BleHub,
-    BleHubError, CancelOperationRequest, CommandDispatchError, ConnectCommand, DisconnectCommand,
-    DiscoverGattCommand, EventSinkError, InitializeCommand, ReadCharacteristicCommand,
-    ReadRssiCommand, SetNotificationsCommand, StartScanCommand, StopScanCommand,
-    WriteCharacteristicCommand,
+    BleHubError, CancelOperationRequest, CancelOutcome, CommandDispatchError, ConnectCommand,
+    DisconnectCommand, DiscoverGattCommand, EventSinkError, InitializeCommand,
+    ReadCharacteristicCommand, ReadRssiCommand, SetNotificationsCommand, StartScanCommand,
+    StopScanCommand, WriteCharacteristicCommand,
 };
-use blehub_testkit::FakeBackend;
+use blehub_testkit::ScenarioBackend;
 
 use std::{
     sync::{
@@ -38,7 +38,7 @@ impl BleEventSink for Sink {
 }
 
 struct BlockingDisposeBackend {
-    inner: FakeBackend,
+    inner: ScenarioBackend,
     entered_tx: SyncSender<()>,
     release_rx: std::sync::Mutex<Receiver<()>>,
     attempts: Arc<AtomicUsize>,
@@ -46,6 +46,14 @@ struct BlockingDisposeBackend {
 }
 
 impl BleBackend for BlockingDisposeBackend {
+    fn adopt_platform(
+        &self,
+        _command: blehub::AdoptPlatformCommand,
+    ) -> Result<(), blehub::CommandDispatchError> {
+        Err(blehub::CommandDispatchError::NotSupported {
+            detail: "this backend cannot resolve a platform identity".to_owned(),
+        })
+    }
     delegate::delegate! {
         to self.inner {
             fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
@@ -70,7 +78,7 @@ impl BleBackend for BlockingDisposeBackend {
             fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError>;
             fn read_descriptor(&self, command: blehub::ReadDescriptorCommand) -> Result<(), CommandDispatchError>;
             fn write_descriptor(&self, command: blehub::WriteDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<(), CommandDispatchError>;
+            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
         }
     }
 
@@ -113,14 +121,14 @@ fn rejected_hub_before_admitted_primary_does_not_lose_primary_cleanup_slot() {
         .unwrap();
     let cleanup = Arc::new(HubCleanup::new());
     let admission = cleanup.begin_admission(|| true).unwrap();
-    let (rejected_backend, rejected_handle) = FakeBackend::scripted([]);
+    let (rejected_backend, rejected_handle) = ScenarioBackend::scripted([]);
     let rejected = BleHub::new(Arc::new(rejected_backend), Arc::new(Sink)).unwrap();
     assert_eq!(
         cleanup.attach(rejected),
         Err(AssemblyAdmissionError::AdditionalHubRejected)
     );
 
-    let (primary_backend, primary_handle) = FakeBackend::scripted([]);
+    let (primary_backend, primary_handle) = ScenarioBackend::scripted([]);
     let primary = BleHub::new(Arc::new(primary_backend), Arc::new(Sink)).unwrap();
     admission.commit(primary, || true).unwrap();
     cleanup.start_cleanup();
@@ -163,7 +171,7 @@ fn blocking_dispose_does_not_block_start_or_runtime_and_shares_error_after_cance
         .build()
         .unwrap();
     let cleanup = Arc::new(HubCleanup::new());
-    let (backend, backend_handle) = FakeBackend::scripted([]);
+    let (backend, backend_handle) = ScenarioBackend::scripted([]);
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let mut release = ReleaseOnDrop(Some(release_tx));
@@ -243,7 +251,7 @@ fn discarded_disposal_worker_preserves_root_and_failure_remains_observable() {
         .build()
         .unwrap();
     let cleanup = HubCleanup::new();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let hub = BleHub::new(Arc::new(backend), Arc::new(Sink)).unwrap();
     let identity = Arc::downgrade(&hub);
     cleanup.attach(hub).unwrap();
@@ -287,7 +295,7 @@ fn duplicate_owned_hub_is_rejected_without_disposing_the_live_backend() {
         .build()
         .unwrap();
     let cleanup = HubCleanup::new();
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let hub = BleHub::new(Arc::new(backend), Arc::new(Sink)).unwrap();
     cleanup.attach(Arc::clone(&hub)).unwrap();
     assert_eq!(
@@ -314,11 +322,11 @@ fn rejected_second_hub_is_tracked_and_its_error_is_repeatable() {
         .build()
         .unwrap();
     let cleanup = HubCleanup::new();
-    let (primary_backend, primary_handle) = FakeBackend::scripted([]);
+    let (primary_backend, primary_handle) = ScenarioBackend::scripted([]);
     let primary = BleHub::new(Arc::new(primary_backend), Arc::new(Sink)).unwrap();
     cleanup.attach(primary).unwrap();
 
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let mut release = ReleaseOnDrop(Some(release_tx));
@@ -379,7 +387,7 @@ fn late_cleanup_error_is_observable_after_an_earlier_successful_close() {
     cleanup.start_cleanup();
     runtime.block_on(async { assert_eq!(cleanup.wait_for_completion().await, Ok(())) });
 
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let mut release = ReleaseOnDrop(Some(release_tx));
@@ -428,7 +436,7 @@ fn attach_racing_close_is_accounted_for() {
         .build()
         .unwrap();
     let cleanup = Arc::new(HubCleanup::new());
-    let (backend, handle) = FakeBackend::scripted([]);
+    let (backend, handle) = ScenarioBackend::scripted([]);
     let hub = BleHub::new(Arc::new(backend), Arc::new(Sink)).unwrap();
     let (ready_tx, ready_rx) = mpsc::sync_channel(0);
     let other = Arc::clone(&cleanup);
@@ -461,7 +469,7 @@ fn cancelled_waiter_does_not_cancel_disposal_or_allow_late_attachment() {
         .build()
         .unwrap();
     let cleanup = HubCleanup::new();
-    let (backend, backend_handle) = FakeBackend::scripted([]);
+    let (backend, backend_handle) = ScenarioBackend::scripted([]);
     let hub = BleHub::new(Arc::new(backend), Arc::new(Sink)).unwrap();
     assert!(cleanup.attach(hub).is_ok());
     let cancelled = runtime.block_on(async {
@@ -475,7 +483,7 @@ fn cancelled_waiter_does_not_cancel_disposal_or_allow_late_attachment() {
     });
     assert_eq!(backend_handle.dispose_count(), 1);
 
-    let (late_backend, late_handle) = FakeBackend::scripted([]);
+    let (late_backend, late_handle) = ScenarioBackend::scripted([]);
     let late_hub = BleHub::new(Arc::new(late_backend), Arc::new(Sink)).unwrap();
     assert_eq!(
         cleanup.attach(late_hub),

@@ -17,8 +17,31 @@ formal-host-check:
     npm run typecheck
     node -e 'const {execFileSync}=require("node:child_process"); const config=JSON.parse(execFileSync("./node_modules/.bin/react-native",["config","--platform","android"],{encoding:"utf8"})); const dependency=config.dependencies["@blengine/react-native-bleng"]; if (!dependency?.platforms?.android) throw new Error("formal RN Android dependency was not autolinked"); if (config.dependencies["@blehub/react-native-internal"]) throw new Error("transitional internal dependency leaked into formal host"); console.log("formal RN consumer autolinking passed")'
 
+# Fail if the committed Nitro glue no longer matches `specs/`.
+#
+# `nitrogen/` is tracked on purpose: a published package has to ship it (consumers never run
+# nitrogen), regeneration is byte-identical, and its diff is the review surface for a spec change.
+# A difference therefore means a spec was edited without regenerating; the regenerated tree is
+# left in place, because that is the fix.
+nitrogen-check:
+    #!/usr/bin/env sh
+    set -eu
+    cd {{bleng_integration}}
+    before=$(mktemp -d)
+    trap 'rm -rf "$before"' EXIT
+    cp -R nitrogen/. "$before"/
+    npm run generate >/dev/null
+    if ! diff -r "$before" nitrogen >/dev/null; then
+        echo "nitrogen_generated=stale (the regenerated tree is in place; review and commit it)" >&2
+        exit 1
+    fi
+    echo "nitrogen_generated=fresh"
+
 # Debug includes native contract tests; explicit release packages JS without Metro.
 formal-host-android-build variant="debug": formal-host-check
+    # A cache generated from another checkout makes Gradle configure projects under the old
+    # absolute path; clear it so the next configuration regenerates it from this root.
+    pixi run python -m tools.react_native.autolinking_cache
     pixi run python tools/react_native/run_quiet.py --no-tty --progress-seconds 20 {{ quote(".work/logs/formal-host-android-" + variant + "-build.log") }} -- pixi run -e android {{ formal_host }}/android/gradlew -p {{ formal_host }}/android {{ if variant == "debug" { ":app:assembleDebug :app:assembleDebugAndroidTest" } else if variant == "release" { ":app:assembleRelease" } else { error("formal-host-android-build variant must be debug or release") } }} --no-daemon
 
 # Formal App tests mock only the package boundary, not the transitional probe API.
@@ -49,7 +72,7 @@ bleng-android-unit-test:
 # Native bridge contracts are distinct from the UI scene lanes. Device execution is opt-in.
 formal-host-android-native-test device: formal-host-android-build
     test -n {{ quote(device) }}
-    pixi run -e android python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component com.blehubblenghost.test/androidx.test.runner.AndroidJUnitRunner --test-class com.blehubblenghost.HybridBlengCentralInstrumentedTest --log {{ formal_host }}/android/build/native-contract-test.log --timeout 120
+    pixi run -e android python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.reactnative.host.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.reactnative.host.HybridBlengCentralInstrumentedTest --log {{ formal_host }}/android/build/native-contract-test.log --timeout 120
 
 # Platform-simulated companion presence through the real backend and the library's own
 # CompanionDeviceService. CDM creates a synthetic association for this package and simulates
@@ -57,7 +80,7 @@ formal-host-android-native-test device: formal-host-android-build
 # association itself, and asserts the presence lane reports both transitions with one key.
 formal-host-android-companion-presence device: formal-host-android-build
     test -n {{ quote(device) }}
-    pixi run -e android python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component com.blehubblenghost.test/androidx.test.runner.AndroidJUnitRunner --test-class com.blehubblenghost.BlengCompanionPresenceInstrumentedTest --log {{ formal_host }}/android/build/companion-presence-test.log --timeout 180
+    pixi run -e android python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.reactnative.host.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.reactnative.host.BlengCompanionPresenceInstrumentedTest --log {{ formal_host }}/android/build/companion-presence-test.log --timeout 180
 
 # Real system companion chooser through the library's own `beginAssociateCompanion(..., true)`.
 # Requires the advertising nRF52840 fixture on the filtered service; the test first proves the
@@ -66,7 +89,7 @@ formal-host-android-companion-presence device: formal-host-android-build
 # owner-scoped key. The disappearance uses CDM's own hook so the lane stays bounded.
 formal-host-android-companion-association device: formal-host-android-build
     test -n {{ quote(device) }}
-    pixi run -e android python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component com.blehubblenghost.test/androidx.test.runner.AndroidJUnitRunner --test-class com.blehubblenghost.BlengCompanionAssociationInstrumentedTest#chooserAssociationArmsPresenceAndReportsTheAdvertisingPeer --log {{ formal_host }}/android/build/companion-association-test.log --timeout 240
+    pixi run -e android python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.reactnative.host.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.reactnative.host.BlengCompanionAssociationInstrumentedTest#chooserAssociationArmsPresenceAndReportsTheAdvertisingPeer --log {{ formal_host }}/android/build/companion-association-test.log --timeout 240
 
 # The final human-in-the-loop transition. Start the advertising fixture, run this, and when the
 # real appear lands (~20 s) carry the DK out of range (or power it off). The test waits up to 180 s
@@ -74,12 +97,12 @@ formal-host-android-companion-association device: formal-host-android-build
 # has also been verified automatically by stopping the fixture's advertising.
 formal-host-android-companion-peer-leaves device: formal-host-android-build
     test -n {{ quote(device) }}
-    pixi run -e android python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component com.blehubblenghost.test/androidx.test.runner.AndroidJUnitRunner --test-class com.blehubblenghost.BlengCompanionAssociationInstrumentedTest#realDisappearanceAfterThePeerLeaves --log {{ formal_host }}/android/build/companion-peer-leaves-test.log --timeout 300
+    pixi run -e android python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.reactnative.host.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.reactnative.host.BlengCompanionAssociationInstrumentedTest#realDisappearanceAfterThePeerLeaves --log {{ formal_host }}/android/build/companion-peer-leaves-test.log --timeout 300
 
 # Real-device engine reload gate: a test-owned ReactHost proves RN delivers invalidation.
 formal-host-android-engine-reload-test device: formal-host-android-build
     test -n {{ quote(device) }}
-    pixi run -e android python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component com.blehubblenghost.test/androidx.test.runner.AndroidJUnitRunner --test-class com.blehubblenghost.BlengEngineReloadInstrumentedTest --log {{ formal_host }}/android/build/engine-reload-test.log --timeout 300
+    pixi run -e android python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.reactnative.host.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.reactnative.host.BlengEngineReloadInstrumentedTest --log {{ formal_host }}/android/build/engine-reload-test.log --timeout 300
 
 [working-directory("tests/consumers/react-native-bleng/ios")]
 formal-host-ios-native-test simulator: formal-host-ios-build
@@ -299,6 +322,17 @@ formal-host-android-managed-devices-kinds +args:
 [positional-arguments]
 formal-host-ios-managed-devices-kinds +args:
     pixi run python -m tools.react_native.run_bleng_ios_scan --scene devices-kinds "$@"
+
+# One key from the `connected` inventory re-addressed as a capability. The inventory is read
+# across a live link, so the key adopted is the peer's own; adopting connects nothing, and the
+# platform's answer (accepted, or its own refusal) is the claim.
+[positional-arguments]
+formal-host-android-managed-adopt +args:
+    pixi run python -m tools.react_native.run_bleng_android_scan --scene adopt "$@"
+
+[positional-arguments]
+formal-host-ios-managed-adopt +args:
+    pixi run python -m tools.react_native.run_bleng_ios_scan --scene adopt "$@"
 
 # Radio power, both directions. An adapter fact with no peer and no link: each answer is either
 # the platform changing the radio or refusing with its own code, and both platforms we test

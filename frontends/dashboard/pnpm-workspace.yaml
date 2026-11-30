@@ -1,0 +1,23 @@
+# pnpm settings (pnpm >= 11 reads settings from this file, not from package.json).
+#
+# pnpm blocks dependency build scripts by default; `allowBuilds` is the explicit
+# decision list. These three are the only packages whose install scripts this
+# dashboard needs:
+# - @astryxdesign/core / @astryxdesign/cli: postinstall prepares their shipped
+#   assets (their component runtime is consumed from source by @astryxdesign/build)
+# - esbuild: postinstall selects the platform binary
+#
+# Nothing else may run a script at install time. A new entry here is a reviewed
+# decision, the same way a tracked lockfile change is.
+allowBuilds:
+  "@astryxdesign/cli": true
+  "@astryxdesign/core": true
+  esbuild: true
+
+# pnpm refuses packages published inside its minimum-release-age window. The
+# Astryx peer range pins vite 8.4.0, which was inside that window when this
+# lockfile was first resolved, so the exact version is named here rather than
+# turning the gate off: a future dependency that is too new still fails with a
+# clear message, and this entry is the reviewed exception.
+minimumReleaseAgeExclude:
+  - vite@8.4.0

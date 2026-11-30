@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock, Weak};
 
 use blehub::ScanSessionId;
-use bleng::{BlengError, StartScanOperation, StopScanOperation};
+use bleng::{BlengError, CancelOutcome, StartScanOperation, StopScanOperation};
 
 use super::{ForeignOwnerContext, Supervisor};
 use crate::{
@@ -126,7 +126,7 @@ impl SupervisedScan {
     }
 
     /// Original cancellation receipt, not evidence of scan teardown or start success.
-    pub(super) async fn cancel_start(&self) -> Result<(), ScanSessionError> {
+    pub(super) async fn cancel_start(&self) -> Result<CancelOutcome, ScanSessionError> {
         self.operation
             .cancel()
             .await

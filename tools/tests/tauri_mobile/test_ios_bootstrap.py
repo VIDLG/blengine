@@ -1,0 +1,43 @@
+"""The Tauri iOS bootstrap receipt: parsing and the one fact it is allowed to claim."""
+
+from __future__ import annotations
+
+import unittest
+
+from tools.tauri_mobile import ios_bootstrap
+
+
+class IosBootstrapTests(unittest.TestCase):
+    def test_an_installed_owner_is_a_verdict(self) -> None:
+        self.assertEqual(
+            ios_bootstrap.verdict("bleng: bootstrap=installed\n"), "installed"
+        )
+
+    def test_a_failure_keeps_the_platform_detail(self) -> None:
+        receipt = "bleng: bootstrap=error cannot build the Apple backend: not linked\n"
+        self.assertEqual(
+            ios_bootstrap.verdict(receipt),
+            "error cannot build the Apple backend: not linked",
+        )
+
+    def test_no_line_is_not_a_quiet_pass(self) -> None:
+        with self.assertRaises(ios_bootstrap.ReceiptMissing):
+            ios_bootstrap.verdict("")
+
+    def test_the_last_adapter_state_is_the_answer(self) -> None:
+        receipt = (
+            "bleng: bootstrap=installed\n"
+            "bleng: adapter=unknown\n"
+            "bleng: adapter=powered_on\n"
+        )
+        self.assertEqual(ios_bootstrap.adapter_state(receipt), "powered_on")
+
+    def test_no_adapter_line_is_reported_as_absent(self) -> None:
+        self.assertIsNone(ios_bootstrap.adapter_state("bleng: bootstrap=installed\n"))
+
+    def test_the_app_identifier_comes_from_the_sample(self) -> None:
+        self.assertEqual(ios_bootstrap.app_identifier(), "dev.blengine.workbench")
+
+
+if __name__ == "__main__":
+    unittest.main()

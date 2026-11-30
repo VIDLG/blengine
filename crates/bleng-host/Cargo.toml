@@ -1,0 +1,25 @@
+[package]
+name = "bleng-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Composition root: assemble one BLE owner (BLeng through Supervisor) for any Rust host"
+
+[features]
+default = []
+# Links the production Swift AppleBleBackend on macOS. Requires a Swift toolchain and
+# BLEHUB_APPLE_UNIFFI_PACKAGE_PATH (the generated Apple UniFFI bindings package).
+apple-backend = []
+
+[dependencies]
+blehub = { path = "../blehub" }
+bleng = { path = "../bleng" }
+bleng-protocol = { path = "../bleng-protocol" }
+bleng-supervisor = { path = "../bleng-supervisor" }
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+# The host's own tests need a backend the host itself refuses to build.
+blehub-testkit = { path = "../../testkits/blehub-testkit" }

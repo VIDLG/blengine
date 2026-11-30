@@ -46,7 +46,10 @@ flowchart TD
 | `crates/bleng-supervisor` | session/owner 生命周期、恢复策略、有界观察 lane。 |
 | `crates/blehub-uniffi`、`crates/bleng-uniffi` | 每条 package line 一份 Stable UniFFI image。 |
 | `platforms/apple`、`platforms/android` | 生产后端：CoreBluetooth、Android framework BLE。 |
-| `integrations/react-native-bleng` | React Native（Nitro）包及其固定 specs。 |
+| `integrations/react-native-bleng`, `integrations/tauri-plugin-bleng` | 框架适配器：RN（Nitro）包与 Tauri 2 插件。 |
+| `frontends/dashboard` | 共享的 React + Astryx 前端，被 daemon 样例、Tauri 快速开始与 Tauri 工作台消费。 |
+| `examples/desktop/cli`, `examples/tauri-quickstart`, `examples/react-native-bleng-quickstart` | 可运行样例：daemon/CLI、Tauri 使用演示与 React Native 使用演示。永不发布。 |
+| `tests/consumers/tauri-bleng` | 自包含的 Tauri 工作台：场景执行器、pinned surface、移动端壳与场景计划。 |
 | `api-snapshots/` | 经评审的公共 API 形状，是冻结的机械替身。 |
 | `tests/` | conformance、FFI/产物消费者、HIL lane、外设 fixture、共享支持。 |
 | `tools/` | host 工具：构建、证据采集、设备与射频 lease。 |
@@ -102,7 +105,7 @@ pixi run just react-native api-site          # 生成 TypeDoc 站点
 |---|---|
 | `cargo test --workspace` | 契约、runtime、supervisor 策略与 fake backend conformance。 |
 | `cargo test -p bleng-supervisor --features ffi` | 导出的 FFI 表面本身，它只在该 feature 下编译。 |
-| `tests/consumers/` | 已发布产物能在干净宿主中编译并链接。 |
+| `tests/consumers/` | 已发布产物（Tauri 为工作台）能在自包含宿主中编译、链接并运行。 |
 | 原生 UI 场景 | 进程内 XCTest / instrumented 场景驱动真实 App，并回传一份回执。 |
 | RF lane | 真实射频、对端和 fixture，逐次运行，并在显式 lease 下进行。 |
 

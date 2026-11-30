@@ -1,0 +1,21 @@
+{
+  "scene": "cancel-connect",
+  "step_timeout_ms": 20000,
+  "steps": [
+    { "op": "wait", "id": "phase", "equals": "connected", "timeout_ms": 30000 },
+    { "op": "wait", "id": "host-platform", "equals": "test", "timeout_ms": 10000 },
+
+    { "op": "type", "id": "scan-service", "text": "fd980000-0000-4000-8000-000000000000" },
+    { "op": "tap", "text": "Scan 5s" },
+    { "op": "wait", "id": "advertisement", "contains": "FakeBlockedPeer", "timeout_ms": 15000 },
+
+    { "op": "tap", "text": "Connect", "within": "advertisement", "within_text": "FakeBlockedPeer" },
+    { "op": "wait", "id": "pending-operation", "contains": "connecting", "timeout_ms": 10000 },
+
+    { "op": "tap", "text": "Cancel" },
+    { "op": "wait", "id": "log-line", "contains": "cancel connect: accepted", "timeout_ms": 10000 },
+    { "op": "wait", "id": "log-line", "contains": "BLeng operation was cancelled", "timeout_ms": 10000 },
+    { "op": "wait", "id": "pending-operation", "count": 0, "timeout_ms": 10000 },
+    { "op": "read", "id": "scan-note", "as": "note" }
+  ]
+}

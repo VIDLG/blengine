@@ -1,0 +1,1011 @@
+"""Unit tests for the `dist/` package builder (no pnpm, no network, no real tarball source)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import shutil
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools import package_dist
+
+
+def write_tarball(path: Path, files: dict[str, str]) -> None:
+    with tarfile.open(path, "w:gz") as archive:
+        for name, content in files.items():
+            data = content.encode("utf-8")
+            info = tarfile.TarInfo(f"package/{name}")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+
+
+def declared(**overrides: object) -> dict:
+    document = {
+        "name": "@blengine/example",
+        "version": "1.2.3",
+        "main": "index.ts",
+        "files": ["index.ts", "ios/"],
+    }
+    document.update(overrides)
+    return document
+
+
+def clean_tree() -> dict[str, str]:
+    return {
+        "package.json": json.dumps(declared()),
+        "index.ts": "export {}\n",
+        "ios/Library.podspec": "Pod::Spec.new do |s|\n  s.name = 'X'\nend\n",
+    }
+
+
+class CheckTreeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp())
+
+    def put(self, name: str, content: str = "x\n") -> None:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def test_a_clean_tree_passes(self) -> None:
+        self.put("package.json", json.dumps(declared()))
+        self.put("index.ts")
+        self.put("ios/Library.podspec", "Pod::Spec.new do |s|\nend\n")
+        self.assertEqual(package_dist.check_tree(self.root), [])
+
+    def test_tool_output_directories_are_refused(self) -> None:
+        for directory in (
+            "node_modules/pkg",
+            "android/.cxx/debug",
+            "site/api",
+            ".build/db",
+        ):
+            with self.subTest(directory=directory):
+                (self.root / directory).mkdir(parents=True, exist_ok=True)
+                violations = package_dist.check_tree(self.root)
+                self.assertTrue(violations)
+                self.assertIn("tool output shipped", violations[0])
+
+    def test_a_build_file_must_not_carry_an_absolute_path(self) -> None:
+        self.put("ios/Library.podspec", "s.source = '/Users/someone/repo'\n")
+        violations = package_dist.check_tree(self.root)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("absolute path in build-facing file", violations[0])
+
+    def test_a_build_file_must_not_reach_back_into_the_checkout(self) -> None:
+        self.put("android/build.gradle", "url = '../../../../.work/staged/maven'\n")
+        violations = package_dist.check_tree(self.root)
+        self.assertEqual(len(violations), 2)  # `.work/` and `/../../`
+
+    def test_prose_files_may_describe_a_checkout_path(self) -> None:
+        # A README explaining where the staging lives is documentation, not a build input.
+        self.put("README.md", "the fixtures live in `.work/staged/`\n")
+        self.assertEqual(package_dist.check_tree(self.root), [])
+
+    def test_a_gradle_file_that_is_not_a_cache_passes(self) -> None:
+        self.put("android/build.gradle", "dependencies { }\n")
+        self.assertEqual(package_dist.check_tree(self.root), [])
+
+    def test_host_filesystem_metadata_is_refused(self) -> None:
+        # A Finder visit must never change what ships: these files are not package content.
+        self.put(".DS_Store", "finder\n")
+        self.put("Sources/.DS_Store", "finder\n")
+        self.put("__MACOSX/._thing", "resource fork\n")
+        violations = package_dist.check_tree(self.root)
+        self.assertEqual(len(violations), 3)
+        for violation in violations:
+            self.assertIn("host filesystem metadata shipped", violation)
+
+
+class EntryPointTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp())
+        (self.root / "package").mkdir()
+
+    def test_a_missing_main_is_named(self) -> None:
+        missing = package_dist._required_entry_points(self.root, declared())
+        self.assertIn("main entry point missing: index.ts", missing)
+
+    def test_an_allowlist_entry_that_matched_nothing_is_named(self) -> None:
+        (self.root / "package" / "index.ts").write_text("export {}\n", encoding="utf-8")
+        missing = package_dist._required_entry_points(self.root, declared())
+        self.assertEqual(missing, ["`files` entry matched nothing: ios/"])
+
+    def test_a_fully_materialized_package_has_no_gaps(self) -> None:
+        (self.root / "package" / "index.ts").write_text("export {}\n", encoding="utf-8")
+        (self.root / "package" / "ios").mkdir()
+        (self.root / "package" / "ios" / "X.podspec").write_text(
+            "x\n", encoding="utf-8"
+        )
+        self.assertEqual(package_dist._required_entry_points(self.root, declared()), [])
+
+
+class VerifyPackageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dist = Path(tempfile.mkdtemp())
+        self.directory = self.dist / "@blengine/example" / "1.2.3"
+        self.directory.mkdir(parents=True)
+        self.tarball = self.directory / "blengine-example-1.2.3.tgz"
+
+    def publish(
+        self, files: dict[str, str] | None = None, **manifest_overrides: object
+    ) -> None:
+        write_tarball(self.tarball, clean_tree() if files is None else files)
+        manifest = {
+            "name": "@blengine/example",
+            "version": "1.2.3",
+            "private": True,
+            "tarball": self.tarball.name,
+            "sha256": package_dist.sha256(self.tarball),
+            "bytes": self.tarball.stat().st_size,
+            "entries": 3,
+            "unpacked_bytes": 1,
+            "packer": "pnpm pack",
+            "source": "integrations/react-native-bleng",
+            "git_rev": None,
+            "git_dirty": True,
+        }
+        manifest.update(manifest_overrides)
+        (self.directory / "manifest.json").write_text(
+            json.dumps(manifest), encoding="utf-8"
+        )
+
+    def test_a_matching_package_verifies(self) -> None:
+        self.publish()
+        manifest = package_dist.verify_package(self.directory)
+        self.assertEqual(manifest["name"], "@blengine/example")
+
+    def test_a_tampered_tarball_is_refused(self) -> None:
+        self.publish()
+        self.tarball.write_bytes(self.tarball.read_bytes() + b"\0")
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_package(self.directory)
+        self.assertIn("sha256 does not match", str(raised.exception))
+
+    def test_a_manifest_naming_another_package_is_refused(self) -> None:
+        self.publish(name="@blengine/other")
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_package(self.directory)
+        self.assertIn("package name", str(raised.exception))
+
+    def test_cache_content_in_the_tarball_fails_verification(self) -> None:
+        files = clean_tree()
+        files["android/.cxx/debug/obj.o"] = "x\n"
+        self.publish(files)
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_package(self.directory)
+        self.assertIn("tool output shipped", str(raised.exception))
+
+
+class PackageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.source = Path(tempfile.mkdtemp())
+        (self.source / "package.json").write_text(
+            json.dumps(declared(private=True)), encoding="utf-8"
+        )
+        self.dist = Path(tempfile.mkdtemp())
+
+    def runner_writing(self, files: dict[str, str] | None = None):
+        calls: list[list[str]] = []
+
+        def runner(command: list[str], **_kwargs: object) -> None:
+            calls.append(command)
+            destination = Path(command[command.index("--pack-destination") + 1])
+            write_tarball(
+                destination / "blengine-example-1.2.3.tgz", files or clean_tree()
+            )
+
+        runner.calls = calls  # type: ignore[attr-defined]
+        return runner
+
+    def test_a_package_lands_under_its_npm_name_and_version(self) -> None:
+        packed = package_dist.package_npm(
+            self.source, self.dist, runner=self.runner_writing()
+        )
+        self.assertEqual(
+            packed.tarball.parent, self.dist / "@blengine/example" / "1.2.3"
+        )
+        self.assertEqual(packed.tarball.name, "blengine-example-1.2.3.tgz")
+        manifest = json.loads(packed.manifest.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["name"], "@blengine/example")
+        self.assertEqual(manifest["version"], "1.2.3")
+        self.assertTrue(manifest["private"])
+        self.assertEqual(manifest["entries"], 3)
+        self.assertGreater(manifest["unpacked_bytes"], 0)
+
+    def test_the_manifest_is_reproducible_without_a_timestamp(self) -> None:
+        first = package_dist.package_npm(
+            self.source, self.dist, runner=self.runner_writing()
+        )
+        second = package_dist.package_npm(
+            self.source, self.dist, runner=self.runner_writing()
+        )
+        self.assertEqual(first.manifest.read_bytes(), second.manifest.read_bytes())
+        manifest = json.loads(first.manifest.read_text(encoding="utf-8"))
+        for forbidden in ("time", "created", "created_at", "timestamp"):
+            self.assertNotIn(forbidden, manifest)
+
+    def test_a_violating_package_is_refused_and_leaves_nothing_behind(self) -> None:
+        files = clean_tree()
+        files["android/.cxx/obj.o"] = "x\n"
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.package_npm(
+                self.source, self.dist, runner=self.runner_writing(files)
+            )
+        self.assertIn("tool output shipped", str(raised.exception))
+        leftovers = list((self.dist / "@blengine/example" / "1.2.3").glob("*.tgz"))
+        self.assertEqual(leftovers, [])
+
+    def test_a_missing_pnpm_is_named(self) -> None:
+        def no_pnpm(_command: list[str], **_kwargs: object) -> None:
+            raise FileNotFoundError("pnpm")
+
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.package_npm(self.source, self.dist, runner=no_pnpm)
+        self.assertIn("pnpm is not on PATH", str(raised.exception))
+
+
+def write_maven_repo(root: Path, coordinates: list[tuple[str, str, str]]) -> None:
+    """A minimal on-disk Maven layout: `<group path>/<artifact>/<version>/<artifact>-<version>.*`."""
+    for group, artifact, version in coordinates:
+        directory = root.joinpath(*group.split("."), artifact, version)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{artifact}-{version}.pom").write_text(
+            f"<project><artifactId>{artifact}</artifactId></project>\n",
+            encoding="utf-8",
+        )
+        (directory / f"{artifact}-{version}.module").write_text(
+            "{}\n", encoding="utf-8"
+        )
+        (directory / f"{artifact}-{version}.aar").write_bytes(b"not really an aar")
+        (directory / f"{artifact}-{version}.aar.sha256").write_text(
+            "0" * 64, encoding="utf-8"
+        )
+
+
+class DiscoverCoordinatesTests(unittest.TestCase):
+    def test_coordinates_come_from_the_path_itself(self) -> None:
+        repo = Path(tempfile.mkdtemp())
+        write_maven_repo(
+            repo,
+            [
+                ("dev.blengine", "bleng", "0.0.0"),
+                ("dev.blengine", "blehub-android", "0.0.0"),
+            ],
+        )
+        found = {
+            coordinate.label for coordinate in package_dist.discover_coordinates(repo)
+        }
+        self.assertEqual(
+            found, {"dev.blengine:bleng:0.0.0", "dev.blengine:blehub-android:0.0.0"}
+        )
+
+    def test_a_pom_that_disagrees_with_its_directory_is_refused(self) -> None:
+        repo = Path(tempfile.mkdtemp())
+        write_maven_repo(repo, [("dev.blengine", "bleng", "0.0.0")])
+        (repo / "dev/blengine/bleng/0.0.0/other-0.0.0.pom").write_text(
+            "<project/>\n", encoding="utf-8"
+        )
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.discover_coordinates(repo)
+        self.assertIn("expected bleng-0.0.0.pom", str(raised.exception))
+
+
+class PackageMavenTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.repo_a = Path(tempfile.mkdtemp())
+        self.repo_b = Path(tempfile.mkdtemp())
+        self.dist = Path(tempfile.mkdtemp())
+        write_maven_repo(self.repo_a, [("dev.blengine", "blehub-android", "0.0.0")])
+        write_maven_repo(self.repo_b, [("dev.blengine", "bleng", "0.0.0")])
+
+    def test_two_repositories_merge_into_one_local_repository(self) -> None:
+        packed = package_dist.package_maven([self.repo_a, self.repo_b], self.dist)
+        self.assertEqual(packed.kind, "maven")
+        manifest = json.loads(packed.manifest.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["kind"], "maven")
+        self.assertEqual(
+            {coordinate["artifact"] for coordinate in manifest["coordinates"]},
+            {"blehub-android", "bleng"},
+        )
+        payload = packed.manifest.parent / manifest["payload"]
+        self.assertTrue(
+            (payload / "dev/blengine/bleng/0.0.0/bleng-0.0.0.aar").is_file()
+        )
+        self.assertTrue(
+            (
+                payload / "dev/blengine/blehub-android/0.0.0/blehub-android-0.0.0.pom"
+            ).is_file()
+        )
+        package_dist.verify_package(packed.manifest.parent)
+
+    def test_staging_leftovers_at_the_repository_root_are_not_shipped(self) -> None:
+        (self.repo_a / ".blehub-fingerprint.json").write_text("{}\n", encoding="utf-8")
+        packed = package_dist.package_maven([self.repo_a], self.dist)
+        payload = packed.manifest.parent / "repo"
+        self.assertFalse((payload / ".blehub-fingerprint.json").exists())
+
+    def test_host_metadata_in_staging_is_not_shipped(self) -> None:
+        (self.repo_a / ".DS_Store").write_text("finder\n", encoding="utf-8")
+        coordinate = self.repo_a / "dev/blengine/blehub-android/0.0.0"
+        (coordinate / ".DS_Store").write_text("finder\n", encoding="utf-8")
+
+        packed = package_dist.package_maven([self.repo_a, self.repo_b], self.dist)
+        payload = packed.manifest.parent / "repo"
+        self.assertEqual(list(payload.rglob(".DS_Store")), [])
+        package_dist.verify_package(packed.manifest.parent)
+
+    def test_one_dist_directory_holds_one_version(self) -> None:
+        write_maven_repo(self.repo_b, [("dev.blengine", "bleng", "0.0.1")])
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.package_maven([self.repo_a, self.repo_b], self.dist)
+        self.assertIn("one dist package holds one version", str(raised.exception))
+
+    def test_a_missing_staging_repository_names_the_prerequisite(self) -> None:
+        missing = Path(tempfile.mkdtemp()) / "absent"
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.package_maven([missing], self.dist)
+        self.assertIn("Android staging recipe", str(raised.exception))
+
+    def test_a_staged_group_that_differs_from_the_package_name_is_refused(self) -> None:
+        # A group rename is a source change plus a rebuild; a stale staging tree must fail loudly
+        # instead of publishing the old coordinates under a new package name.
+        stale = Path(tempfile.mkdtemp())
+        write_maven_repo(stale, [("dev.blehub", "bleng", "0.0.0")])
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.package_maven([stale], self.dist)
+        self.assertIn("rebuild the native staging", str(raised.exception))
+
+    def test_two_repositories_publishing_the_same_artifact_is_ambiguous(self) -> None:
+        write_maven_repo(self.repo_b, [("dev.blengine", "blehub-android", "0.0.0")])
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.package_maven([self.repo_a, self.repo_b], self.dist)
+        self.assertIn("same artifact", str(raised.exception))
+
+    def test_a_tampered_aar_fails_verification(self) -> None:
+        packed = package_dist.package_maven([self.repo_a, self.repo_b], self.dist)
+        aar = packed.manifest.parent / "repo/dev/blengine/bleng/0.0.0/bleng-0.0.0.aar"
+        aar.write_bytes(b"changed")
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_package(packed.manifest.parent)
+        self.assertIn("sha256 mismatch", str(raised.exception))
+
+    def test_a_file_outside_its_coordinate_path_fails_verification(self) -> None:
+        packed = package_dist.package_maven([self.repo_a], self.dist)
+        manifest_path = packed.manifest
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        payload = manifest_path.parent / manifest["payload"]
+        stray = payload / "stray"
+        stray.mkdir()
+        moved = stray / "blehub-android-0.0.0.aar"
+        moved.write_bytes(
+            (
+                payload / "dev/blengine/blehub-android/0.0.0/blehub-android-0.0.0.aar"
+            ).read_bytes()
+        )
+        manifest["coordinates"][0]["files"][0]["path"] = (
+            "stray/blehub-android-0.0.0.aar"
+        )
+        manifest["coordinates"][0]["files"][0]["sha256"] = package_dist.sha256(moved)
+        manifest["coordinates"][0]["files"][0]["bytes"] = moved.stat().st_size
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_package(manifest_path.parent)
+        self.assertIn("not under the coordinate path", str(raised.exception))
+
+    def test_an_unknown_kind_is_refused(self) -> None:
+        directory = self.dist / "weird/0.0.0"
+        directory.mkdir(parents=True)
+        (directory / "manifest.json").write_text(
+            json.dumps({"kind": "zip"}), encoding="utf-8"
+        )
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_package(directory)
+        self.assertIn("unknown manifest kind", str(raised.exception))
+
+
+def write_pod(
+    root: Path,
+    name: str,
+    version: str = "0.0.0",
+    dependencies: tuple[str, ...] = (),
+    framework: str | None = None,
+    slices: tuple[str, ...] = ("ios-arm64",),
+) -> Path:
+    """A staged local-pod directory: `<name>.podspec` (+ optional XCFramework and Swift sources)."""
+    directory = root / name
+    directory.mkdir(parents=True)
+    lines = [f'spec.name = "{name}"', f'spec.version = "{version}"']
+    for dependency in dependencies:
+        lines.append(f'spec.dependency "{dependency}"')
+    if framework:
+        lines.append(f'spec.vendored_frameworks = "{framework}"')
+    (directory / f"{name}.podspec").write_text(
+        "Pod::Spec.new do |spec|\n  " + "\n  ".join(lines) + "\nend\n", encoding="utf-8"
+    )
+    (directory / "Sources").mkdir()
+    (directory / "Sources" / "source.swift").write_text("// swift\n", encoding="utf-8")
+    (directory / ".swiftpm" / "xcode").mkdir(parents=True)
+    (directory / ".swiftpm" / "xcode" / "cache.db").write_bytes(b"cache")
+    if framework:
+        for identifier in slices:
+            slice_dir = directory / framework / identifier
+            slice_dir.mkdir(parents=True)
+            (slice_dir / "libfake.a").write_bytes(b"static library")
+        (directory / framework).mkdir(parents=True, exist_ok=True)
+        (directory / framework / "Info.plist").write_text(
+            "<plist/>\n", encoding="utf-8"
+        )
+    return directory
+
+
+class PodspecTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.source = Path(tempfile.mkdtemp())
+        self.dist = Path(tempfile.mkdtemp())
+
+    def staged(self) -> None:
+        write_pod(
+            self.source,
+            "BleHubUniFfi",
+            framework="BleHubUniFfiNative.xcframework",
+            slices=("ios-arm64", "ios-arm64_x86_64-simulator"),
+        )
+        write_pod(self.source, "BleHubApple", dependencies=("BleHubUniFfi",))
+
+    def test_the_podspec_is_parsed_not_evaluated(self) -> None:
+        self.staged()
+        pods = {pod.name: pod for pod in package_dist.discover_pods(self.source)}
+        self.assertEqual(pods["BleHubApple"].dependencies, ("BleHubUniFfi",))
+        self.assertEqual(
+            pods["BleHubUniFfi"].vendored_frameworks,
+            ("BleHubUniFfiNative.xcframework",),
+        )
+
+    def test_a_podspec_naming_another_pod_is_refused(self) -> None:
+        directory = write_pod(self.source, "BleHubApple")
+        (directory / "BleHubApple.podspec").write_text(
+            'Pod::Spec.new do |spec|\n  spec.name = "Other"\n  spec.version = "0.0.0"\nend\n',
+            encoding="utf-8",
+        )
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.package_podspec(self.source, self.dist)
+        self.assertIn("spec.name", str(raised.exception))
+
+    def test_a_dependency_outside_the_package_is_refused(self) -> None:
+        write_pod(self.source, "BleHubApple", dependencies=("SomebodyElsesPod",))
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.package_podspec(self.source, self.dist)
+        self.assertIn("not in the package", str(raised.exception))
+
+    def test_a_vendored_framework_that_is_not_next_to_its_podspec_is_refused(
+        self,
+    ) -> None:
+        directory = write_pod(self.source, "BleHubUniFfi")
+        (directory / "BleHubUniFfi.podspec").write_text(
+            'Pod::Spec.new do |spec|\n  spec.name = "BleHubUniFfi"\n  spec.version = "0.0.0"\n'
+            '  spec.vendored_frameworks = "Missing.xcframework"\nend\n',
+            encoding="utf-8",
+        )
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.package_podspec(self.source, self.dist)
+        self.assertIn("is not next to its podspec", str(raised.exception))
+
+    def test_a_framework_without_a_library_slice_is_refused(self) -> None:
+        directory = write_pod(
+            self.source,
+            "BleHubUniFfi",
+            framework="BleHubUniFfiNative.xcframework",
+            slices=(),
+        )
+        (directory / "BleHubUniFfiNative.xcframework" / "ios-arm64").mkdir(parents=True)
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.package_podspec(self.source, self.dist)
+        self.assertIn("no architecture slice", str(raised.exception))
+
+    def test_the_package_carries_podspecs_frameworks_and_sources_but_no_swiftpm_cache(
+        self,
+    ) -> None:
+        self.staged()
+        packed = package_dist.package_podspec(self.source, self.dist)
+        payload = packed.manifest.parent / "pods"
+        self.assertTrue((payload / "BleHubUniFfi/BleHubUniFfi.podspec").is_file())
+        self.assertTrue((payload / "BleHubApple/Sources/source.swift").is_file())
+        self.assertFalse((payload / "BleHubUniFfi/.swiftpm").exists())
+        manifest = json.loads(packed.manifest.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["kind"], "podspec")
+        pods = {pod["name"]: pod for pod in manifest["pods"]}
+        frameworks = pods["BleHubUniFfi"]["vendored_frameworks"]
+        self.assertEqual(len(frameworks), 1)
+        self.assertEqual(pods["BleHubApple"]["dependencies"], ["BleHubUniFfi"])
+        self.assertEqual(
+            {one["identifier"] for one in frameworks[0]["slices"]},
+            {"ios-arm64", "ios-arm64_x86_64-simulator"},
+        )
+        package_dist.verify_package(packed.manifest.parent)
+
+    def test_host_metadata_in_a_pod_directory_is_not_shipped(self) -> None:
+        self.staged()
+        (self.source / "BleHubApple/Sources/.DS_Store").write_text("finder\n", "utf-8")
+        (self.source / "BleHubUniFfi/.DS_Store").write_text("finder\n", "utf-8")
+
+        packed = package_dist.package_podspec(self.source, self.dist)
+        payload = packed.manifest.parent / "pods"
+        self.assertEqual(list(payload.rglob(".DS_Store")), [])
+        package_dist.verify_package(packed.manifest.parent)
+
+    def test_a_podspec_edited_after_packing_fails_verification(self) -> None:
+        self.staged()
+        packed = package_dist.package_podspec(self.source, self.dist)
+        podspec = packed.manifest.parent / "pods/BleHubApple/BleHubApple.podspec"
+        podspec.write_text(
+            podspec.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8"
+        )
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_package(packed.manifest.parent)
+        self.assertIn("podspec changed since it was packed", str(raised.exception))
+
+    def test_a_missing_slice_fails_verification(self) -> None:
+        self.staged()
+        packed = package_dist.package_podspec(self.source, self.dist)
+        shutil.rmtree(
+            packed.manifest.parent
+            / "pods/BleHubUniFfi/BleHubUniFfiNative.xcframework/ios-arm64_x86_64-simulator"
+        )
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_package(packed.manifest.parent)
+        self.assertIn("slices", str(raised.exception))
+
+
+class DistPackagesTests(unittest.TestCase):
+    """A package lives at a known depth; a stray `manifest.json` in a payload is not one."""
+
+    def setUp(self) -> None:
+        self.dist = Path(tempfile.mkdtemp())
+
+    def manifest(self, relative: str) -> None:
+        directory = self.dist / relative
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "manifest.json").write_text("{}", encoding="utf-8")
+
+    def test_only_two_or_three_levels_under_dist_are_packages(self) -> None:
+        self.manifest("bleng-android/0.0.1")
+        self.manifest("@blengine/bleng-protocol/0.0.1")
+        self.manifest("bleng-apple/0.0.1/pods/BleHubApple")
+        self.manifest("weird/1.0.0/repo")
+        self.manifest("release/0.0.1")
+        self.assertEqual(
+            [
+                path.relative_to(self.dist).as_posix()
+                for path in package_dist.dist_packages(self.dist)
+            ],
+            ["@blengine/bleng-protocol/0.0.1", "bleng-android/0.0.1"],
+        )
+
+
+class VerifyCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.empty = Path(tempfile.mkdtemp())
+
+    def invoke(self, *arguments: str) -> int:
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            return package_dist.main(["verify", str(self.empty), *arguments])
+
+    def test_an_empty_dist_is_a_failure_by_default(self) -> None:
+        self.assertEqual(self.invoke(), 1)
+
+    def test_allow_empty_lets_a_fresh_checkout_pass_the_gate(self) -> None:
+        self.assertEqual(self.invoke("--allow-empty"), 0)
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dist = Path(tempfile.mkdtemp())
+        # One npm package and one archive-only package, which is what a release has to cover.
+        self.npm = self.dist / "@blengine/example" / "1.2.3"
+        self.npm.mkdir(parents=True)
+        write_tarball(self.npm / "blengine-example-1.2.3.tgz", clean_tree())
+        (self.npm / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "kind": "npm",
+                    "name": "@blengine/example",
+                    "version": "1.2.3",
+                    "tarball": "blengine-example-1.2.3.tgz",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.native = self.dist / "bleng-android" / "1.2.3"
+        (self.native / "repo/dev/blengine/bleng/1.2.3").mkdir(parents=True)
+        (self.native / "repo/dev/blengine/bleng/1.2.3/bleng-1.2.3.pom").write_text(
+            "<project/>\n", "utf-8"
+        )
+        (self.native / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "kind": "maven",
+                    "name": "bleng-android",
+                    "version": "1.2.3",
+                    "payload": "repo",
+                    "coordinates": [
+                        {
+                            "group": "dev.blengine",
+                            "artifact": "bleng",
+                            "version": "1.2.3",
+                            "files": [],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_one_version_per_release(self) -> None:
+        extra = self.dist / "bleng-apple" / "1.2.4"
+        extra.mkdir(parents=True)
+        (extra / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "kind": "podspec",
+                    "name": "bleng-apple",
+                    "version": "1.2.4",
+                    "payload": "pods",
+                }
+            ),
+            "utf-8",
+        )
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.build_release(self.dist)
+        self.assertIn("one release holds one version", str(raised.exception))
+
+    def test_each_package_becomes_one_asset_with_checksums(self) -> None:
+        release = package_dist.build_release(self.dist)
+        self.assertEqual(release.name, "1.2.3")
+        self.assertTrue((release / "blengine-example-1.2.3.tgz").is_file())
+        self.assertTrue((release / "bleng-android-1.2.3-maven.tar.gz").is_file())
+        sums = (release / "SHA256SUMS").read_text("utf-8").splitlines()
+        # Two package assets + the machine-readable index; every listed file is checked.
+        self.assertEqual(len(sums), 3)
+        names = []
+        for line in sums:
+            digest, name = line.split("  ", 1)
+            names.append(name)
+            self.assertEqual(digest, package_dist.sha256(release / name))
+        self.assertEqual(names[-1], "release.json")
+        report = (release / "RELEASE.md").read_text("utf-8")
+        self.assertIn("sha256sum -c SHA256SUMS", report)
+        self.assertIn("dev.blengine:bleng:1.2.3", report)
+
+    def test_the_release_index_is_machine_readable(self) -> None:
+        release = package_dist.build_release(self.dist)
+        index = json.loads((release / "release.json").read_text("utf-8"))
+        self.assertEqual(index["schema"], 1)
+        self.assertEqual(index["version"], "1.2.3")
+        entries = {entry["asset"]: entry for entry in index["assets"]}
+        native = entries["bleng-android-1.2.3-maven.tar.gz"]
+        self.assertEqual(native["kind"], "maven")
+        self.assertEqual(native["package"], "bleng-android")
+        self.assertEqual(native["extract_to"], "repo")
+        self.assertEqual(native["coordinates"], ["dev.blengine:bleng:1.2.3"])
+        self.assertEqual(
+            native["sha256"], package_dist.sha256(release / native["asset"])
+        )
+        npm = entries["blengine-example-1.2.3.tgz"]
+        self.assertEqual(npm["kind"], "npm")
+        self.assertNotIn("extract_to", npm)
+
+    def test_the_asset_suffix_names_the_ecosystem_and_the_table_says_what_is_inside(
+        self,
+    ) -> None:
+        release = package_dist.build_release(self.dist)
+        # `repo` alone reads as "source repository" on a Release page; the suffix is the ecosystem.
+        self.assertFalse((release / "bleng-android-1.2.3-repo.tar.gz").exists())
+        report = (release / "RELEASE.md").read_text("utf-8")
+        self.assertIn("| `bleng-android-1.2.3-maven.tar.gz` | maven |", report)
+        # The table answers "which coordinate does this archive carry?" without opening it.
+        self.assertIn("| dev.blengine:bleng |", report)
+        # Only the ecosystems actually present get a consuming snippet.
+        self.assertIn("Android — `settings.gradle.kts`", report)
+        self.assertNotIn("pod install", report)
+        self.assertNotIn("tar xzf bleng-apple", report)
+
+    def test_archives_are_reproducible(self) -> None:
+        first = package_dist.build_release(self.dist)
+        first_sums = (first / "SHA256SUMS").read_text("utf-8")
+        second = package_dist.build_release(self.dist)
+        self.assertEqual(first_sums, (second / "SHA256SUMS").read_text("utf-8"))
+
+    def test_an_archive_does_not_depend_on_its_file_name(self) -> None:
+        # `GzipFile` embeds the destination name unless told not to; two names for one payload must
+        # still hash the same, otherwise integrity would describe the file name, not the content.
+        source = self.dist / "bleng-android/1.2.3/repo"
+        here = Path(tempfile.mkdtemp()) / "one.tar.gz"
+        there = Path(tempfile.mkdtemp()) / "two.tar.gz"
+        package_dist._deterministic_tarball(source, here)
+        package_dist._deterministic_tarball(source, there)
+        self.assertEqual(here.read_bytes(), there.read_bytes())
+
+    def test_release_staleness_is_absent_before_the_first_export(self) -> None:
+        self.assertEqual(package_dist.stale_release(self.dist), ("absent", []))
+
+    def test_release_staleness_tracks_the_exported_tree(self) -> None:
+        package_dist.build_release(self.dist)
+        self.assertEqual(package_dist.stale_release(self.dist), ("fresh", []))
+
+        (self.dist / "release/1.2.3/RELEASE.md").write_text("edited\n", "utf-8")
+        verdict, reasons = package_dist.stale_release(self.dist)
+        self.assertEqual(verdict, "stale")
+        self.assertIn("changed:RELEASE.md", reasons)
+
+    def test_a_changed_package_makes_the_release_stale(self) -> None:
+        package_dist.build_release(self.dist)
+        pom = (
+            self.dist
+            / "bleng-android/1.2.3/repo/dev/blengine/bleng/1.2.3/bleng-1.2.3.pom"
+        )
+        pom.write_text("<project/>\n<extra/>\n", "utf-8")
+
+        verdict, reasons = package_dist.stale_release(self.dist)
+        self.assertEqual(verdict, "stale")
+        self.assertIn("changed:bleng-android-1.2.3-maven.tar.gz", reasons)
+
+    def test_an_archive_extracts_under_its_payload_name(self) -> None:
+        release = package_dist.build_release(self.dist)
+        with tarfile.open(release / "bleng-android-1.2.3-maven.tar.gz") as archive:
+            names = archive.getnames()
+        self.assertIn("repo/dev/blengine/bleng/1.2.3/bleng-1.2.3.pom", names)
+
+    def test_verification_accepts_a_fresh_export(self) -> None:
+        package_dist.build_release(self.dist)
+        self.assertEqual(
+            package_dist.verify_release(self.dist), {"releases": 1, "assets": 2}
+        )
+
+    def test_verification_is_absent_without_an_export(self) -> None:
+        self.assertEqual(
+            package_dist.verify_release(self.dist), {"releases": 0, "assets": 0}
+        )
+
+    def test_a_same_size_asset_change_fails_release_verification(self) -> None:
+        release = package_dist.build_release(self.dist)
+        asset = release / "bleng-android-1.2.3-maven.tar.gz"
+        original = asset.read_bytes()
+        asset.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_release(self.dist)
+        self.assertIn("sha256 does not match the index", str(raised.exception))
+
+    def test_a_checksum_file_that_omits_the_index_is_refused(self) -> None:
+        release = package_dist.build_release(self.dist)
+        sums = release / "SHA256SUMS"
+        lines = [
+            line
+            for line in sums.read_text("utf-8").splitlines()
+            if "release.json" not in line
+        ]
+        sums.write_text("\n".join(lines) + "\n", "utf-8")
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_release(self.dist)
+        self.assertIn("does not list exactly the release files", str(raised.exception))
+
+    def test_an_export_without_packages_is_an_orphan(self) -> None:
+        package_dist.build_release(self.dist)
+        shutil.rmtree(self.dist / "@blengine")
+        shutil.rmtree(self.dist / "bleng-android")
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_release(self.dist)
+        self.assertIn("release export without packages", str(raised.exception))
+
+    def test_an_export_of_another_version_is_refused(self) -> None:
+        release = package_dist.build_release(self.dist)
+        release.rename(release.parent / "9.9.9")
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_release(self.dist)
+        self.assertIn("does not match the packed version", str(raised.exception))
+
+    def test_a_version_bump_drops_the_old_export(self) -> None:
+        old = self.dist / "release/0.0.9"
+        old.mkdir(parents=True)
+        (old / "stale.txt").write_text("old\n", "utf-8")
+
+        release = package_dist.build_release(self.dist)
+        self.assertEqual(release.name, "1.2.3")
+        self.assertFalse(old.exists())
+
+    def test_a_leftover_export_is_stale_not_absent(self) -> None:
+        package_dist.build_release(self.dist)
+        (self.dist / "release/0.0.9").mkdir()
+
+        verdict, reasons = package_dist.stale_release(self.dist)
+        self.assertEqual(verdict, "stale")
+        self.assertIn("stale-export:0.0.9", reasons)
+
+    def test_two_exports_are_refused_with_an_actionable_message(self) -> None:
+        package_dist.build_release(self.dist)
+        (self.dist / "release/0.0.9").mkdir()
+
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_release(self.dist)
+        self.assertIn("re-run `just package::release`", str(raised.exception))
+
+
+class StaleTests(unittest.TestCase):
+    """A package is stale when its recorded inputs would pack to a different payload now."""
+
+    def setUp(self) -> None:
+        self.source = Path(tempfile.mkdtemp())
+        (self.source / "package.json").write_text(
+            json.dumps(declared()), encoding="utf-8"
+        )
+        self.dist = Path(tempfile.mkdtemp())
+        self.fresh_tarball = self.tarball("fresh", clean_tree())
+        changed = clean_tree()
+        changed["index.ts"] = "export const added = 1\n"
+        self.changed_tarball = self.tarball("changed", changed)
+
+    def tarball(self, name: str, files: dict[str, str]) -> Path:
+        path = Path(tempfile.mkdtemp()) / f"{name}.tgz"
+        write_tarball(path, files)
+        return path
+
+    def npm_runner(self, tarball: Path):
+        """A deterministic `pnpm pack`: copies a pre-built tarball (no clock in the bytes)."""
+
+        def runner(command: list[str], **_kwargs: object) -> None:
+            destination = Path(command[command.index("--pack-destination") + 1])
+            shutil.copyfile(tarball, destination / "blengine-example-1.2.3.tgz")
+
+        return runner
+
+    def npm_package(self) -> Path:
+        packed = package_dist.package_npm(
+            self.source, self.dist, runner=self.npm_runner(self.fresh_tarball)
+        )
+        return packed.manifest.parent
+
+    def test_an_unchanged_input_is_fresh(self) -> None:
+        directory = self.npm_package()
+        self.assertEqual(
+            package_dist.stale_package(
+                directory, runner=self.npm_runner(self.fresh_tarball)
+            ),
+            ("fresh", []),
+        )
+
+    def test_a_changed_payload_is_stale_and_named(self) -> None:
+        directory = self.npm_package()
+        verdict, reasons = package_dist.stale_package(
+            directory, runner=self.npm_runner(self.changed_tarball)
+        )
+        self.assertEqual(verdict, "stale")
+        # Content, not the container: a different `.tgz` header is not a different package.
+        self.assertEqual(reasons, ["changed:package/index.ts"])
+
+    def test_a_maven_package_is_stale_once_a_staged_artifact_changes(self) -> None:
+        repo = Path(tempfile.mkdtemp())
+        write_maven_repo(repo, [("dev.blengine", "bleng", "0.0.0")])
+        packed = package_dist.package_maven([repo], self.dist)
+        self.assertEqual(package_dist.stale_package(packed.manifest.parent)[0], "fresh")
+
+        (repo / "dev/blengine/bleng/0.0.0/bleng-0.0.0.aar").write_bytes(b"rebuilt")
+        verdict, reasons = package_dist.stale_package(packed.manifest.parent)
+        self.assertEqual(verdict, "stale")
+        self.assertIn("changed:repo/dev/blengine/bleng/0.0.0/bleng-0.0.0.aar", reasons)
+
+    def test_a_podspec_package_is_stale_once_the_staged_podspec_changes(self) -> None:
+        source = Path(tempfile.mkdtemp())
+        write_pod(source, "BleHubApple")
+        packed = package_dist.package_podspec(source, self.dist)
+        self.assertEqual(package_dist.stale_package(packed.manifest.parent)[0], "fresh")
+
+        podspec = source / "BleHubApple/BleHubApple.podspec"
+        podspec.write_text(podspec.read_text(encoding="utf-8") + "# edited\n", "utf-8")
+        verdict, reasons = package_dist.stale_package(packed.manifest.parent)
+        self.assertEqual(verdict, "stale")
+        self.assertIn("changed:pods/BleHubApple/BleHubApple.podspec", reasons)
+
+    def test_a_gone_input_is_unverifiable_not_stale(self) -> None:
+        repo = Path(tempfile.mkdtemp())
+        write_maven_repo(repo, [("dev.blengine", "bleng", "0.0.0")])
+        packed = package_dist.package_maven([repo], self.dist)
+        shutil.rmtree(repo)
+
+        verdict, reasons = package_dist.stale_package(packed.manifest.parent)
+        self.assertEqual(verdict, "unverifiable")
+        self.assertTrue(reasons)
+        self.assertTrue(reasons[0].startswith("input-gone:"))
+
+
+class StaleCommandTests(unittest.TestCase):
+    def invoke(self, *arguments: str) -> tuple[int, str]:
+        output = io.StringIO()
+        with (
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            return package_dist.main(["stale", *arguments]), output.getvalue()
+
+    def test_an_empty_dist_has_nothing_to_call_stale(self) -> None:
+        code, output = self.invoke(str(Path(tempfile.mkdtemp())))
+        self.assertEqual(code, 0)
+        self.assertIn("dist_packages=0", output)
+
+    def test_unverifiable_inputs_only_fail_in_strict_mode(self) -> None:
+        dist = Path(tempfile.mkdtemp())
+        repo = Path(tempfile.mkdtemp())
+        write_maven_repo(repo, [("dev.blengine", "bleng", "0.0.0")])
+        package_dist.package_maven([repo], dist)
+        shutil.rmtree(repo)
+
+        code, output = self.invoke(str(dist))
+        self.assertEqual(code, 0)
+        self.assertIn("unverifiable=1", output)
+
+        code, _ = self.invoke(str(dist), "--strict")
+        self.assertEqual(code, 1)
+
+    def test_a_release_that_no_longer_matches_fails_even_when_packages_are_fresh(
+        self,
+    ) -> None:
+        dist = Path(tempfile.mkdtemp())
+        repo = Path(tempfile.mkdtemp())
+        write_maven_repo(repo, [("dev.blengine", "bleng", "0.0.0")])
+        package_dist.package_maven([repo], dist)
+        package_dist.build_release(dist)
+
+        code, output = self.invoke(str(dist))
+        self.assertEqual(code, 0)
+        self.assertIn("release=fresh", output)
+        self.assertIn("fresh=1", output)
+
+        (dist / "release/0.0.0/RELEASE.md").write_text("edited\n", "utf-8")
+        code, output = self.invoke(str(dist))
+        self.assertEqual(code, 1)
+        self.assertIn("release=stale", output)
+        self.assertIn("fresh=1 stale=0", output)
+
+    def test_an_absent_release_is_not_a_failure(self) -> None:
+        dist = Path(tempfile.mkdtemp())
+        repo = Path(tempfile.mkdtemp())
+        write_maven_repo(repo, [("dev.blengine", "bleng", "0.0.0")])
+        package_dist.package_maven([repo], dist)
+
+        code, output = self.invoke(str(dist))
+        self.assertEqual(code, 0)
+        self.assertIn("release=absent", output)
+
+    def test_verify_covers_the_export_and_names_its_assets(self) -> None:
+        dist = Path(tempfile.mkdtemp())
+        repo = Path(tempfile.mkdtemp())
+        write_maven_repo(repo, [("dev.blengine", "bleng", "0.0.0")])
+        package_dist.package_maven([repo], dist)
+        release = package_dist.build_release(dist)
+
+        code, output = self.invoke_verify(str(dist))
+        self.assertEqual(code, 0)
+        self.assertIn("release_assets=1", output)
+
+        (release / "bleng-android-0.0.0-maven.tar.gz").write_bytes(b"changed")
+        code, output = self.invoke_verify(str(dist))
+        self.assertEqual(code, 1)
+        self.assertIn("dist_release=failed", output)
+
+    def invoke_verify(self, *arguments: str) -> tuple[int, str]:
+        output = io.StringIO()
+        with (
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(output),
+        ):
+            return package_dist.main(["verify", *arguments]), output.getvalue()
+
+
+if __name__ == "__main__":
+    unittest.main()

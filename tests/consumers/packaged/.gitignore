@@ -1,0 +1,7 @@
+# Deliberately not tracked.
+#
+# This lane must run against whatever `dist/` currently holds. A tracked lockfile would either
+# block the run (`--frozen-lockfile` fails as soon as a package is repacked) or need a committed
+# update after every repack — churn that proves nothing. The integrity that matters is recorded
+# once, next to the artifact: `dist/<name>/<version>/manifest.json` carries its sha256.
+pnpm-lock.yaml

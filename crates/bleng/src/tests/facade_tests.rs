@@ -1,7 +1,7 @@
 use crate::error::{
     BlengBusyReason, BlengContractFailure, BlengError, BlengNotReadyReason, BlengResource,
 };
-use crate::{cleanup, runtime, waiter};
+use crate::{CancelOutcome, cleanup, runtime, waiter};
 use blehub::{
     AdapterSnapshot, AdapterState, AuthorizationState, BleErrorCategory, BleEvent, BleEventError,
     BluetoothUuid, CharacteristicProperties, CommandDispatchError, CommandId, ConnectCommand,
@@ -9,7 +9,7 @@ use blehub::{
     GattCharacteristicId, GattDatabase, GattService, GattServiceId, GattSessionId,
     InitializeCommand, PeripheralId, Platform, PlatformErrorDetails, ReadCharacteristicCommand,
 };
-use blehub_testkit::{CancellationPolicy, EventScenario, FakeBackend, RecordedCommand};
+use blehub_testkit::{CancellationPolicy, EventScenario, RecordedCommand, ScenarioBackend};
 use std::sync::Arc;
 
 #[path = "scan_observation.rs"]
@@ -23,7 +23,7 @@ fn synchronous_submission_is_eager_bounded_and_cancel_wins_before_claim() {
         .unwrap();
     host.block_on(async {
         let bleng = super::Bleng::new().unwrap();
-        let (backend, handle) = FakeBackend::scripted([]);
+        let (backend, handle) = ScenarioBackend::scripted([]);
         bleng.assemble_backend(Arc::new(backend)).await.unwrap();
         let release = bleng.owner.hold_actor_for_test().await;
         let operation: Arc<super::InitializeOperation> = bleng.begin_initialize().unwrap();
@@ -63,7 +63,7 @@ fn queued_delivery_drop_does_not_retract_eager_submission() {
         .build()
         .unwrap();
     host.block_on(async {
-        let (backend, handle) = FakeBackend::scripted([EventScenario::emit_before_return(
+        let (backend, handle) = ScenarioBackend::scripted([EventScenario::emit_before_return(
             RecordedCommand::Initialize(InitializeCommand {
                 command_id: 1.into(),
             }),
@@ -111,25 +111,54 @@ fn completed_admission_errors_and_queued_cancellation_keep_typed_close_fault_pre
     host.block_on(async {
         for cancelled in [false, true] {
             for fault in [false, true] {
-                let (backend, handle) = FakeBackend::scripted([]);
+                let (backend, handle) = ScenarioBackend::scripted([]);
                 let bleng = super::Bleng::new().unwrap();
                 bleng.assemble_backend(Arc::new(backend)).await.unwrap();
-                let release = if cancelled { Some(bleng.owner.hold_actor_for_test().await) } else { None };
-                let operation = bleng.begin_read_characteristic(1.into(), 2.into(), 30.into()).unwrap();
+                let release = if cancelled {
+                    Some(bleng.owner.hold_actor_for_test().await)
+                } else {
+                    None
+                };
+                let operation = bleng
+                    .begin_read_characteristic(1.into(), 2.into(), 30.into())
+                    .unwrap();
                 if cancelled {
                     operation.cancel().await.unwrap();
                 } else {
-                    bleng.owner.read_settlement_barrier(operation.operation.result_slot.clone(), true).await;
-                    assert!(matches!(operation.cancel().await,
-                        Err(BlengError::OperationAlreadyCompleted { command_id }) if command_id == 1.into()));
+                    bleng
+                        .owner
+                        .read_settlement_barrier(operation.operation.result_slot.clone(), true)
+                        .await;
+                    assert!(matches!(
+                        operation.cancel().await,
+                        Ok(CancelOutcome::AlreadyTerminal)
+                    ));
                 }
-                if fault { bleng.owner.fault_read_runtime_for_test(); } else { bleng.owner.request_close(); }
-                if let Some(release) = release { release.notify_one(); }
+                if fault {
+                    bleng.owner.fault_read_runtime_for_test();
+                } else {
+                    bleng.owner.request_close();
+                }
+                if let Some(release) = release {
+                    release.notify_one();
+                }
                 let outcome = operation.wait(2000).await;
-                if fault { assert!(matches!(outcome, Err(BlengError::TransportFault))); }
-                else if cancelled { assert!(matches!(outcome, Err(BlengError::Cancelled))); }
-                else { assert!(matches!(outcome, Err(BlengError::NotReady { reason: BlengNotReadyReason::NotInitialized }))); }
-                assert!(matches!(operation.wait(2000).await, Err(BlengError::OperationResultConsumed)));
+                if fault {
+                    assert!(matches!(outcome, Err(BlengError::TransportFault)));
+                } else if cancelled {
+                    assert!(matches!(outcome, Err(BlengError::Cancelled)));
+                } else {
+                    assert!(matches!(
+                        outcome,
+                        Err(BlengError::NotReady {
+                            reason: BlengNotReadyReason::NotInitialized
+                        })
+                    ));
+                }
+                assert!(matches!(
+                    operation.wait(2000).await,
+                    Err(BlengError::OperationResultConsumed)
+                ));
                 bleng.shutdown().await.unwrap();
                 assert!(handle.commands().is_empty());
             }
@@ -147,7 +176,7 @@ fn typed_wait_budget_includes_private_runtime_scheduling_delay() {
         .unwrap();
     caller.block_on(async {
         let bleng = super::Bleng::new().unwrap();
-        let (backend, handle) = FakeBackend::scripted([]);
+        let (backend, handle) = ScenarioBackend::scripted([]);
         bleng.assemble_backend(Arc::new(backend)).await.unwrap();
         let operation = bleng
             .begin_read_characteristic(1.into(), 2.into(), 30.into())
@@ -232,11 +261,20 @@ fn assert_typed_wait_claim_before_private_task_poll(drop_scheduled_wait: bool) {
     };
 
     struct CountCancellation {
-        backend: FakeBackend,
+        backend: ScenarioBackend,
         calls: Arc<AtomicUsize>,
     }
 
     impl BleBackend for CountCancellation {
+        fn adopt_platform(
+            &self,
+
+            _command: blehub::AdoptPlatformCommand,
+        ) -> Result<(), blehub::CommandDispatchError> {
+            Err(blehub::CommandDispatchError::NotSupported {
+                detail: "this backend cannot resolve a platform identity".to_owned(),
+            })
+        }
         delegate::delegate! {
             to self.backend {
                 fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
@@ -268,7 +306,7 @@ fn assert_typed_wait_claim_before_private_task_poll(drop_scheduled_wait: bool) {
         fn cancel_operation(
             &self,
             request: CancelOperationRequest,
-        ) -> Result<(), CommandDispatchError> {
+        ) -> Result<CancelOutcome, CommandDispatchError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.backend.cancel_operation(request)
         }
@@ -279,7 +317,7 @@ fn assert_typed_wait_claim_before_private_task_poll(drop_scheduled_wait: bool) {
         .build()
         .unwrap();
     caller.block_on(async {
-        let (backend, handle) = FakeBackend::scripted_with_cancellation(
+        let (backend, handle) = ScenarioBackend::scripted_with_cancellation(
             [
                 EventScenario::emit_before_return(
                     RecordedCommand::Initialize(InitializeCommand {
@@ -444,15 +482,21 @@ fn queued_timeout_and_dropped_wait_do_not_disable_explicit_cancellation() {
     host.block_on(async {
         for drop_wait in [false, true] {
             let bleng = super::Bleng::new().unwrap();
-            let (backend, handle) = FakeBackend::scripted([]);
+            let (backend, handle) = ScenarioBackend::scripted([]);
             bleng.assemble_backend(Arc::new(backend)).await.unwrap();
             let release = bleng.owner.hold_actor_for_test().await;
-            let operation = bleng.begin_read_characteristic(1.into(), 2.into(), 30.into()).unwrap();
+            let operation = bleng
+                .begin_read_characteristic(1.into(), 2.into(), 30.into())
+                .unwrap();
             if drop_wait {
-                let (entered, release_wait) = operation.operation.result_slot.pause_wait_for_test(false);
+                let (entered, release_wait) =
+                    operation.operation.result_slot.pause_wait_for_test(false);
                 let waiting = Arc::clone(&operation);
                 let wait = tokio::spawn(async move { waiting.wait(2000).await });
-                tokio::time::timeout(std::time::Duration::from_secs(2), entered).await.unwrap().unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(2), entered)
+                    .await
+                    .unwrap()
+                    .unwrap();
                 wait.abort();
                 assert!(wait.await.unwrap_err().is_cancelled());
                 drop(release_wait);
@@ -460,9 +504,14 @@ fn queued_timeout_and_dropped_wait_do_not_disable_explicit_cancellation() {
                 assert!(matches!(operation.wait(1).await, Err(BlengError::Timeout)));
             }
             operation.cancel().await.unwrap();
-            assert!(matches!(operation.cancel().await,
-                Err(BlengError::OperationAlreadyCompleted { command_id }) if command_id == 1.into()));
-            assert!(matches!(operation.wait(2000).await, Err(BlengError::OperationResultConsumed)));
+            assert!(matches!(
+                operation.cancel().await,
+                Ok(CancelOutcome::AlreadyTerminal)
+            ));
+            assert!(matches!(
+                operation.wait(2000).await,
+                Err(BlengError::OperationResultConsumed)
+            ));
             bleng.owner.request_close();
             release.notify_one();
             bleng.shutdown().await.unwrap();
@@ -479,7 +528,7 @@ fn event_error(category: BleErrorCategory) -> BleEventError {
     }
 }
 
-async fn read_operation_fixture() -> (Arc<super::Bleng>, blehub_testkit::FakeBackendHandle) {
+async fn read_operation_fixture() -> (Arc<super::Bleng>, blehub_testkit::ScenarioBackendHandle) {
     let initialize_id = CommandId { value: 1 };
     let connect_id = CommandId { value: 2 };
     let discover_id = CommandId { value: 3 };
@@ -498,7 +547,7 @@ async fn read_operation_fixture() -> (Arc<super::Bleng>, blehub_testkit::FakeBac
             uuid: BluetoothUuid {
                 value: "0000180d-0000-1000-8000-00805f9b34fb".to_owned(),
             },
-            primary: Some(true),
+            primary: true,
             characteristics: vec![GattCharacteristic {
                 id: characteristic_id,
                 uuid: BluetoothUuid {
@@ -515,7 +564,7 @@ async fn read_operation_fixture() -> (Arc<super::Bleng>, blehub_testkit::FakeBac
             }],
         }],
     };
-    let (backend, handle) = FakeBackend::scripted_with_cancellation(
+    let (backend, handle) = ScenarioBackend::scripted_with_cancellation(
         [
             EventScenario::emit_before_return(
                 RecordedCommand::Initialize(InitializeCommand {
@@ -632,7 +681,7 @@ fn facade_convenience_keeps_one_deadline_while_typed_wait_gets_its_own_budget() 
         .unwrap();
     caller.block_on(async {
         for typed in [false, true] {
-            let (backend, handle) = FakeBackend::scripted([EventScenario::accept(
+            let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(
                 RecordedCommand::Initialize(InitializeCommand {
                     command_id: 1.into(),
                 }),
@@ -735,7 +784,7 @@ fn typed_boundary_retired_wait_observes_late_native_completion_without_receiver(
                 loop {
                     if matches!(bleng.next_event(2000).await.unwrap(), Some(BleEvent::CommandCompleted { command_id, .. }) if command_id == 4.into()) { break; }
                 }
-                assert!(matches!(operation.cancel().await, Err(BlengError::OperationAlreadyCompleted { command_id }) if command_id == 4.into()),
+                assert!(matches!(operation.cancel().await, Ok(CancelOutcome::AlreadyTerminal)),
                     "dropped_wait={dropped_wait}, failed={failed}: actor completion must survive receiver retirement");
                 assert!(matches!(operation.wait(2000).await, Err(BlengError::OperationResultConsumed)));
                 bleng.shutdown().await.unwrap();
@@ -766,7 +815,10 @@ fn typed_boundary_last_facade_drop_closes_pending_handles_without_waiting_for_cl
             matches!(operation.wait(2000).await, Err(BlengError::Closed)),
             "a handle must not own the runtime lifecycle"
         );
-        assert!(matches!(operation.cancel().await, Err(BlengError::Closed)));
+        assert!(matches!(
+            operation.cancel().await,
+            Ok(CancelOutcome::OwnerUnavailable)
+        ));
         assert!(matches!(
             operation.wait(2000).await,
             Err(BlengError::OperationResultConsumed)
@@ -803,7 +855,10 @@ fn typed_boundary_facade_drop_preserves_unclaimed_settlement_but_not_lifecycle()
             drop(bleng);
             assert_unclaimed_read_result(&operation, failed).await;
             assert!(
-                matches!(operation.cancel().await, Err(BlengError::Closed)),
+                matches!(
+                    operation.cancel().await,
+                    Ok(CancelOutcome::OwnerUnavailable)
+                ),
                 "retaining the executor must not retain an open Hub"
             );
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -890,8 +945,7 @@ fn public_read_operation_wait_and_cancel_are_independent() {
         ));
         assert!(matches!(
             completed.cancel().await,
-            Err(BlengError::OperationAlreadyCompleted { command_id })
-                if command_id == completed_read_id
+            Ok(CancelOutcome::AlreadyTerminal)
         ));
 
         let timed_out = bleng
@@ -931,7 +985,7 @@ fn public_read_operation_wait_and_cancel_are_independent() {
 
 async fn complete_unclaimed_read(
     bleng: &super::Bleng,
-    handle: &blehub_testkit::FakeBackendHandle,
+    handle: &blehub_testkit::ScenarioBackendHandle,
     operation: &super::ReadOperation,
     error: Option<BleEventError>,
 ) {
@@ -1086,15 +1140,13 @@ fn read_result_slot_cancel_completed_unclaimed_success_and_failure_keeps_result(
             for _ in 0..2 {
                 assert!(matches!(
                     operation.cancel().await,
-                    Err(BlengError::OperationAlreadyCompleted { command_id })
-                        if command_id == operation.operation.command_id
+                    Ok(CancelOutcome::AlreadyTerminal)
                 ));
             }
             assert_unclaimed_read_result(&operation, failed).await;
             assert!(matches!(
                 operation.cancel().await,
-                Err(BlengError::OperationAlreadyCompleted { command_id })
-                    if command_id == operation.operation.command_id
+                Ok(CancelOutcome::AlreadyTerminal)
             ));
 
             bleng.shutdown().await.unwrap();
@@ -1140,11 +1192,7 @@ fn read_result_slot_cancel_observes_completion_while_wait_owns_ticket() {
                 for _ in 0..2 {
                     let cancelled = operation.cancel().await;
                     assert!(
-                        matches!(
-                            &cancelled,
-                            Err(BlengError::OperationAlreadyCompleted { command_id })
-                                if *command_id == operation.operation.command_id
-                        ),
+                        matches!(&cancelled, Ok(CancelOutcome::AlreadyTerminal)),
                         "after_result={after_result}, failed={failed}: {cancelled:?}"
                     );
                 }
@@ -1334,7 +1382,7 @@ fn private_runtime_timers_work_with_timerless_caller_runtimes() {
                 bleng.next_event(1).await,
                 Err(BlengError::Timeout)
             ));
-            let (backend, handle) = FakeBackend::scripted([]);
+            let (backend, handle) = ScenarioBackend::scripted([]);
             bleng.assemble_backend(Arc::new(backend)).await.unwrap();
             let owner = Arc::clone(&bleng.owner);
             let release = bleng
@@ -1365,7 +1413,7 @@ fn panicked_private_task_faults_owner_and_reports_worker_failure() {
         .unwrap();
     caller.block_on(async {
         let bleng = super::Bleng::new().unwrap();
-        let (backend, handle) = FakeBackend::scripted([]);
+        let (backend, handle) = ScenarioBackend::scripted([]);
         bleng.assemble_backend(Arc::new(backend)).await.unwrap();
         let task_result = bleng
             .owner
@@ -1502,7 +1550,7 @@ fn unpolled_private_task_destructor_panic_after_waiter_drop_faults_owner() {
         .unwrap();
     caller.block_on(async {
         let bleng = super::Bleng::new().unwrap();
-        let (backend, handle) = FakeBackend::scripted([]);
+        let (backend, handle) = ScenarioBackend::scripted([]);
         bleng.assemble_backend(Arc::new(backend)).await.unwrap();
         let executor = bleng.owner.handle();
         let mut releases = Vec::new();
@@ -1560,7 +1608,7 @@ fn private_task_destructor_panic_after_waiter_drop_faults_owner() {
         .unwrap();
     caller.block_on(async {
         let bleng = super::Bleng::new().unwrap();
-        let (backend, handle) = FakeBackend::scripted([]);
+        let (backend, handle) = ScenarioBackend::scripted([]);
         bleng.assemble_backend(Arc::new(backend)).await.unwrap();
         let (started_tx, started_rx) = oneshot::channel();
         let mut wait = Box::pin(bleng.owner.run_task(async move {

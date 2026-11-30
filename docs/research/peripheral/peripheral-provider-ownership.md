@@ -4,9 +4,9 @@
 
 BleHub owns the test Peripheral provider contract and all provider-specific test
 implementation under `tests/peripherals/{android,bless,nrf52840}`. Shared profile
-and scenario JSON belongs only under `tests/conformance/scenarios`. Generic
+and scenario JSON belongs only under `tests/conformance`. Generic
 process, readiness, cleanup, locking, and reporting mechanisms belong under
-`tests/support/peripheral`.
+`tests/peripherals/nrf52840/support`.
 
 `tools/` is reserved for project-wide tools and must not be the long-term home
 of Android, BLESS, or nRF provider implementations.
@@ -36,7 +36,7 @@ The shared support layer may own mechanics, but must not encode provider policy.
 ## Profile boundary
 
 Provider profiles are conformance inputs, not provider source files. They must
-be consumed from `tests/conformance/scenarios` and must preserve provider
+be consumed from `tests/conformance` and must preserve provider
 isolation through distinct profile IDs, local names, and advertised/root service
 UUIDs. A profile file does not imply that a provider is available or that a
 Central RF gate has passed.
