@@ -176,6 +176,10 @@ def _stage_source_package() -> None:
         HIL_SUPPORT_ROOT / "RfFixtureConfiguration.swift",
         probe_destination / "RfFixtureConfiguration.swift",
     )
+    _ = shutil.copy2(
+        HIL_SUPPORT_ROOT / "SceneHandoffMarkers.swift",
+        probe_destination / "SceneHandoffMarkers.swift",
+    )
     production_package_path = json.dumps(str(PRODUCTION_PACKAGE_ROOT))
     manifest = f"""// swift-tools-version: 5.9
 import PackageDescription

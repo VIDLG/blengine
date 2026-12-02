@@ -14,8 +14,13 @@ import { runPlan, type Plan } from "./plan";
  * in its in-process webview, and the mobile lanes run them in-process on the phone. This consumer
  * is the third driver, so a plan change is judged by three independent executors.
  *
- * A fake-backend plan has no `radio-`/`mobile-radio-` prefix (the same rule `just tauri::scenes`
- * and `tauri::ios-scenes` use); the real-radio plans need hardware and belong to those lanes.
+ * Two families exist, selected by `BLENG_DESKTOP_SCENES` (default `fake`):
+ *
+ * - `fake` — plans with no `radio-`/`mobile-radio-` prefix (the same rule `just tauri::scenes`
+ *   and `tauri::ios-scenes` use). They run against `--backend fake` in CI.
+ * - `radio` — the `radio-` plans, which need a real controller and, for `radio-gatt`, the nRF52840
+ *   fixture. The daemon backend comes from `BLENG_DESKTOP_BACKEND` (e.g. `apple-rust` or `apple`),
+ *   and `handoff` steps write into `BLENG_RADIO_COORDINATION`.
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,10 +28,19 @@ const here = dirname(fileURLToPath(import.meta.url));
 const SCENES = resolve(here, "../../../scenes");
 
 function plans(): Plan[] {
+  const scope = process.env.BLENG_DESKTOP_SCENES ?? "fake";
+  if (scope === "radio" && (process.env.BLENG_DESKTOP_BACKEND ?? "fake") === "fake") {
+    throw new Error("BLENG_DESKTOP_SCENES=radio needs BLENG_DESKTOP_BACKEND to name a real backend");
+  }
   return readdirSync(SCENES)
     .filter((file) => file.endsWith(".json"))
     .map((file) => file.slice(0, -".json".length))
-    .filter((name) => !name.startsWith("radio-") && !name.startsWith("mobile-radio-"))
+    .filter((name) => {
+      const radio = name.startsWith("radio-") || name.startsWith("mobile-radio-");
+      if (scope === "all") return true;
+      if (scope === "radio") return radio;
+      return !radio;
+    })
     .sort()
     .map((name) => JSON.parse(readFileSync(join(SCENES, `${name}.json`), "utf8")) as Plan);
 }

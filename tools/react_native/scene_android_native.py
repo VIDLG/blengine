@@ -65,6 +65,7 @@ class NativeAndroidSceneDriver(NativeSceneDriver):
         service_filter: str | None = None,
         subscription: dict[str, str] | None = None,
         gatt: dict[str, str] | None = None,
+        expected_service_data: tuple[str, bytes] | None = None,
     ) -> None:
         if type(activity) is not str or _ACTIVITY.fullmatch(activity) is None:
             raise ValueError("an explicit fully qualified Android activity is required")
@@ -84,6 +85,7 @@ class NativeAndroidSceneDriver(NativeSceneDriver):
             service_filter=service_filter,
             subscription=subscription,
             gatt=gatt,
+            expected_service_data=expected_service_data,
         )
 
     # -- platform seams -------------------------------------------------------

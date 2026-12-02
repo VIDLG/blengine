@@ -44,6 +44,15 @@ formal-host-android-build variant="debug": formal-host-check
     pixi run python -m tools.react_native.autolinking_cache
     pixi run python tools/react_native/run_quiet.py --no-tty --progress-seconds 20 {{ quote(".work/logs/formal-host-android-" + variant + "-build.log") }} -- pixi run -e android {{ formal_host }}/android/gradlew -p {{ formal_host }}/android {{ if variant == "debug" { ":app:assembleDebug :app:assembleDebugAndroidTest" } else if variant == "release" { ":app:assembleRelease" } else { error("formal-host-android-build variant must be debug or release") } }} --no-daemon
 
+# A minified release is a different program: R8 drops whatever is only named at run time. This
+# builds the host with `enableProguardInReleaseBuilds` forced on and reads the shipped dex, so a
+# keep rule that goes missing fails here instead of on a phone. Offline: SDK build-tools only, no
+# device. The same verifier applies to any other minified APK (`--apk`, `--surface`).
+formal-host-android-minify:
+    pixi run python -m tools.react_native.autolinking_cache
+    pixi run python tools/react_native/run_quiet.py --no-tty --progress-seconds 20 .work/logs/formal-host-android-minify-build.log -- pixi run -e android {{ formal_host }}/android/gradlew -p {{ formal_host }}/android :app:assembleRelease -PblengMinifyRelease=true --no-daemon
+    pixi run -e android python -m tools.android.minified_seam --expect-minified --apk {{ formal_host }}/android/app/build/outputs/apk/release/app-release.apk
+
 # Formal App tests mock only the package boundary, not the transitional probe API.
 [working-directory("tests/consumers/react-native-bleng")]
 formal-host-test:

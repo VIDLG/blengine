@@ -786,8 +786,9 @@ class HybridBlengCentralInstrumentedTest {
         val factory: () -> AndroidRustSupervisorOwner = {
             AndroidRustSupervisorOwner(
                 context = InstrumentationRegistry.getInstrumentation().targetContext,
-                queueLabel = "BlengScanSyntheticReplacement",
-                sessionFactory = replacementFixture ?: fixture,
+                supervisorFactory = { config ->
+                    Supervisor(factory = replacementFixture ?: fixture, config = config)
+                },
             )
         }
         factoryField.set(central, factory)
@@ -798,8 +799,7 @@ class HybridBlengCentralInstrumentedTest {
         rootOwnerField().set(
             central, AndroidRustSupervisorOwner(
                 context = InstrumentationRegistry.getInstrumentation().targetContext,
-                queueLabel = "BlengScanSynthetic",
-                sessionFactory = fixture,
+                supervisorFactory = { config -> Supervisor(factory = fixture, config = config) },
             )
         )
         var primary: Throwable? = null

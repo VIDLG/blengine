@@ -108,10 +108,11 @@ dist/
    **仍未改**：pod 名 / Swift 模块名（`BleHubApple`、`BleHubUniFfi`）与 Kotlin 包名（`dev.blehub.*`）——
    它们是**代码身份**（Swift `import`、Kotlin `import`、`uniffi.toml` 的 `package_name`），改名等于 ABI 级
    变更，应与 ABI freeze 同一次评审；对照表与影响面见 [`package-naming.md`](package-naming.md)。
-2. ~~**Android `kind: maven`**~~ **已完成（2026-11-29）**：`just package::maven` 把
-   `.work/staged/android-maven` + `android-bleng-maven` 合并成 `dist/dev.blengine/0repo/`（3 个坐标、
-   7.0 MB），`package::verify` 按坐标路径与逐文件 sha256 校验；`tools/test_dist_consumer.py` 还守
-   “`build.gradle` 声明的 `dev.blengine` 坐标必须在 staged 仓库里”。
+2. ~~**Android `kind: maven`**~~ **已完成（2026-11-29；2026-11-30 收敛为一个坐标）**：`just package::maven` 把
+   `.work/staged/android-bleng-maven` 打成 `dist/dev.blengine/`（`dev.blengine:bleng` 一个坐标），
+   `package::verify` 按坐标路径与逐文件 sha256 校验；`tools/test_dist_consumer.py` 还守
+   “`build.gradle` 声明的 `dev.blengine` 坐标必须在 staged 仓库里”。Kotlin 后端的
+   `blehub-android` 坐标与其 staged 仓库已随 `platforms/android` 退役。
 3. ~~**Apple podspec 生成**~~ **已完成（2026-11-29）**：staging 本来就会生成
    `BleHubUniFfi.podspec` + `BleHubApple.podspec`（`stage_backend.py`），所以这一步只是**把已有内容集
    打成包**：`just package::apple` → `dist/bleng-apple/0.0.1/pods/`（2 个 pod、158 MiB；`BleHubUniFfi`

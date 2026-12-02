@@ -101,7 +101,7 @@ flowchart TD
 
 - **iOS 静态链接 + 签名 + Xcode/podspec**（build hooks 不替代静态链接）；
 - Android 多 ABI `.so`；
-- 原生 BLE 后端仍是 CoreBluetooth / Android BLE（现有 `platforms/apple`、`platforms/android` 复用）；
+- 原生 BLE 后端仍是 CoreBluetooth / Android BLE（现有 `platforms/apple`、`platforms/android-rust` 复用）；
 - 生命周期/权限/后台（iOS `UIBackgroundModes: bluetooth-central`、Android 前台服务）；
 - 新的 UI 测试驱动与真机 RF/HIL、artifact-only consumer、packaging gate。
 

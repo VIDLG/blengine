@@ -9,11 +9,11 @@
 fn main() {
     let path = std::path::Path::new("commands.txt");
     println!("cargo:rerun-if-changed={}", path.display());
-    // The plugin builder wants `&'static` names; a build script can simply leak the text.
-    let contents: &'static str = Box::leak(
+    // The plugin builder wants `&'static` names; a build script is a short-lived process, so
+    // leaking the file contents is how one hands it names that outlive the read.
+    let contents: &'static str = String::leak(
         std::fs::read_to_string(path)
-            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
-            .into_boxed_str(),
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display())),
     );
     let commands: Vec<&'static str> = contents
         .lines()
@@ -25,5 +25,9 @@ fn main() {
         "{} must list at least one command",
         path.display()
     );
-    tauri_plugin::Builder::new(&commands).build();
+    // `android/` is the plugin's Kotlin half. Emitting its path makes the consuming app's
+    // `tauri-build` include it as a Gradle subproject, so an integrator writes no Gradle code.
+    tauri_plugin::Builder::new(&commands)
+        .android_path("android")
+        .build();
 }

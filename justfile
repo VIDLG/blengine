@@ -35,6 +35,11 @@ default:
 
 fmt:
     rtk cargo fmt --all
+    # The plugin, the quickstart and the workbench are separate workspaces, so `--all` above does
+    # not reach them.
+    rtk cargo fmt --manifest-path integrations/tauri-plugin-bleng/Cargo.toml
+    rtk cargo fmt --manifest-path examples/tauri-quickstart/Cargo.toml
+    rtk cargo fmt --manifest-path tests/consumers/tauri-bleng/Cargo.toml
 
     ruff check --fix tools testkits/rf_lab tests/peripherals/nrf52840/support
     ruff format tools testkits/rf_lab tests/peripherals/nrf52840/support
@@ -47,10 +52,17 @@ check:
 lint-common:
     just --fmt --check
     rtk cargo fmt --all -- --check
+    rtk cargo fmt --manifest-path integrations/tauri-plugin-bleng/Cargo.toml -- --check
+    rtk cargo fmt --manifest-path examples/tauri-quickstart/Cargo.toml -- --check
+    rtk cargo fmt --manifest-path tests/consumers/tauri-bleng/Cargo.toml -- --check
 
     rtk cargo clippy --workspace --all-targets -- -D warnings
     ruff check tools testkits/rf_lab tests/peripherals/nrf52840/support
     just peripheral profiles-check
+    # The tier rules (`crates/`, `platforms/`, `integrations/`, `frontends/`, `examples/`,
+    # `tests/consumers/`, `testkits/`) are declared Cargo edges, not prose: a testkit reachable as a
+    # normal dependency, or a package tier reaching an app/consumer, fails here.
+    python -m unittest tools.tests.test_layering -q
 
 [unix]
 lint: lint-common

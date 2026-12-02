@@ -33,33 +33,23 @@ def expand(recipe: str, *arguments: str) -> list[list[str]]:
 
 
 class AndroidBuildRecipeTests(unittest.TestCase):
-    def test_blehub_consumer_build_and_install_paths_use_the_nested_lane(self) -> None:
-        consumer = "tests/consumers/android/blehub"
-        for recipe in ("android-backend-consumer", "android"):
-            with self.subTest(recipe=recipe):
-                commands = expand(recipe, "physical")
-                build = next(c for c in commands if ":app:assembleDebug" in c)
-                self.assertEqual(build[build.index("-p") + 1], consumer)
-                self.assertIn(":app:assembleDebugAndroidTest", build)
-                installs = [c for c in commands if "--app-apk" in c]
-                self.assertEqual(len(installs), 1)
-                command = installs[0]
-                for flag, suffix in (
-                    ("--app-apk", "debug/app-debug.apk"),
-                    ("--test-apk", "androidTest/debug/app-debug-androidTest.apk"),
-                ):
-                    self.assertEqual(
-                        command[command.index(flag) + 1],
-                        f"{consumer}/app/build/outputs/apk/{suffix}",
-                    )
-                if recipe == "android":
-                    self.assertTrue(
-                        any(
-                            "tests/ffi/runtime/android/bindings/build/outputs/apk/"
-                            "androidTest/debug/bindings-debug-androidTest.apk" in c
-                            for c in commands
-                        )
-                    )
+    def test_android_gate_runs_the_uniffi_runtime_contract_only(self) -> None:
+        """The one published-ABI runtime gate left: the canonical UniFFI image.
+
+        The Kotlin backend's own artifact consumer was retired with it, so a `--app-apk` here
+        would name a package that no longer exists.
+        """
+        commands = expand("android", "physical")
+        installs = [command for command in commands if "--test-apk" in command]
+        self.assertEqual(len(installs), 1)
+        command = installs[0]
+        self.assertEqual(
+            command[command.index("--test-apk") + 1],
+            "tests/ffi/runtime/android/bindings/build/outputs/apk/androidTest/debug/"
+            "bindings-debug-androidTest.apk",
+        )
+        self.assertNotIn("--app-apk", command)
+        self.assertIn("dev.blehub.ffi.runtime.UniFfiAndroidRuntimeTest", command)
 
     def test_bleng_consumer_moves_without_moving_packaging_or_output_roots(
         self,
@@ -86,21 +76,25 @@ class AndroidBuildRecipeTests(unittest.TestCase):
         )
         self.assertIn(":app:verifyBlengArtifact", command)
 
-    def test_nested_consumers_resolve_only_their_staged_artifact_lane(self) -> None:
+    def test_nested_consumer_resolves_only_its_staged_artifact_lane(self) -> None:
         android = ROOT / "tests/consumers/android"
         self.assertFalse((android / "settings.gradle.kts").exists())
         self.assertFalse((ROOT / "tests/consumers/android-bleng").exists())
-        stamped = version()
-        cases = (
-            ("blehub", "settings.gradle.kts", ".work/staged/android-maven"),
-            ("bleng", "settings.gradle.kts", ".work/staged/android-bleng-maven"),
-            (
-                "bleng",
-                "build.gradle.kts",
-                ".work/android-bleng/consumer/${project.name}",
+        # The Kotlin backend and its artifact consumer are retired; `bleng` is the whole lane.
+        self.assertEqual(
+            sorted(
+                path.name
+                for path in android.iterdir()
+                if path.is_dir() and not path.name.startswith(".")
             ),
+            ["bleng"],
+        )
+        stamped = version()
+        lane = android / "bleng"
+        cases = (
+            ("settings.gradle.kts", ".work/staged/android-bleng-maven"),
+            ("build.gradle.kts", ".work/android-bleng/consumer/${project.name}"),
             (
-                "bleng",
                 "app/build.gradle.kts",
                 (
                     f".work/staged/android-bleng-maven/dev/blengine/bleng/{stamped}/"
@@ -108,27 +102,21 @@ class AndroidBuildRecipeTests(unittest.TestCase):
                 ),
             ),
         )
-        for lane, relative, expected in cases:
-            with self.subTest(lane=lane, relative=relative):
-                project = android / lane
-                text = (project / relative).read_text(encoding="utf-8")
+        for relative, expected in cases:
+            with self.subTest(relative=relative):
+                text = (lane / relative).read_text(encoding="utf-8")
                 paths = re.findall(r'\bfile\("(\.\./[^"\n]+)"\)', text)
                 self.assertEqual(len(paths), 1)
-                self.assertEqual((project / paths[0]).resolve(), ROOT / expected)
-        for lane, artifact in (("blehub", "blehub-android"), ("bleng", "bleng")):
-            with self.subTest(lane=lane):
-                project = android / lane
-                settings = (project / "settings.gradle.kts").read_text(encoding="utf-8")
-                self.assertEqual(
-                    re.findall(r"^include\((.*)\)$", settings, re.MULTILINE), ['":app"']
-                )
-                self.assertNotIn("includeBuild", settings)
-                app = (project / "app/build.gradle.kts").read_text(encoding="utf-8")
-                self.assertIn(
-                    f'implementation("dev.blengine:{artifact}:{stamped}")', app
-                )
-                self.assertNotRegex(app, r"\b(?:project|files)\(")
-                self.assertNotIn("sourceSets", app)
+                self.assertEqual((lane / paths[0]).resolve(), ROOT / expected)
+        settings = (lane / "settings.gradle.kts").read_text(encoding="utf-8")
+        self.assertEqual(
+            re.findall(r"^include\((.*)\)$", settings, re.MULTILINE), ['":app"']
+        )
+        self.assertNotIn("includeBuild", settings)
+        app = (lane / "app/build.gradle.kts").read_text(encoding="utf-8")
+        self.assertIn(f'implementation("dev.blengine:bleng:{stamped}")', app)
+        self.assertNotRegex(app, r"\b(?:project|files)\(")
+        self.assertNotIn("sourceSets", app)
 
     def test_default_runtime_build_is_incremental_and_stamps_only_published_artifacts(
         self,
@@ -139,56 +127,23 @@ class AndroidBuildRecipeTests(unittest.TestCase):
             self.assertFalse(any(part.endswith(":clean") for part in command))
             self.assertNotEqual(command[:2], ["rm", "-rf"])
         self.assertEqual(
-            sum(":library:assembleDebug" in command for command in commands), 1
-        )
-        self.assertEqual(
-            sum(":app:assembleDebug" in command for command in commands), 1
-        )
-
-        stamps = [
-            index
-            for index, command in enumerate(commands)
-            if command[-2:] == ["write", "android-production"]
-        ]
-        self.assertEqual(len(stamps), 1)
-        published = next(
-            index
-            for index, command in enumerate(commands)
-            if ":library:publishReleasePublicationToFixtureRepository" in command
-        )
-        consumer = next(
-            index
-            for index, command in enumerate(commands)
-            if ":app:assembleDebug" in command
-        )
-        self.assertLess(published, stamps[0])
-        self.assertLess(stamps[0], consumer)
-        self.assertFalse(
-            any(
-                command[-2:] == ["write", "android-production"]
-                for command in expand("android-build")
-            )
+            sum(
+                ":bindings:assembleDebugAndroidTest" in command for command in commands
+            ),
+            1,
         )
 
-    def test_clean_candidate_is_explicit_scoped_and_finishes_with_consumer_build(
+    def test_clean_candidate_is_explicit_scoped_and_finishes_with_the_package_build(
         self,
     ) -> None:
         commands = expand("android-candidate-build")
-        self.assertEqual(len(commands), 5)
-        for command, root, task in zip(
-            commands[:3],
-            (
-                "tests/ffi/runtime/android",
-                "platforms/android",
-                "tests/consumers/android/blehub",
-            ),
-            (":bindings:clean", ":library:clean", ":app:clean"),
-            strict=True,
-        ):
-            self.assertEqual(command[command.index("-p") + 1], root)
-            self.assertIn(task, command)
+        self.assertEqual(len(commands), 3)
         self.assertEqual(
-            commands[3],
+            commands[0][commands[0].index("-p") + 1], "tests/ffi/runtime/android"
+        )
+        self.assertIn(":bindings:clean", commands[0])
+        self.assertEqual(
+            commands[1],
             [
                 "rm",
                 "-rf",
@@ -197,43 +152,9 @@ class AndroidBuildRecipeTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            commands[4],
-            ["pixi", "run", "just", "ffi", "android-backend-consumer-build"],
+            commands[2],
+            ["pixi", "run", "just", "ffi", "android-bleng-build"],
         )
         self.assertFalse(
             any("tools.android.run_instrumentation" in command for command in commands)
-        )
-
-    def test_native_hil_run_has_no_implicit_build_or_provision_fallback(self) -> None:
-        commands = expand(
-            "android-native-hil",
-            "dry-run-only",
-            "port with spaces",
-            "contract with spaces.json",
-            "profile with spaces.json",
-            "120",
-        )
-        self.assertEqual(
-            commands,
-            [
-                [
-                    "pixi",
-                    "run",
-                    "-e",
-                    "android",
-                    "python",
-                    "-m",
-                    "tools.android.native_hil",
-                    "--device",
-                    "dry-run-only",
-                    "--port",
-                    "port with spaces",
-                    "--contract",
-                    "contract with spaces.json",
-                    "--profile",
-                    "profile with spaces.json",
-                    "--timeout",
-                    "120",
-                ]
-            ],
         )

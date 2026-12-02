@@ -7,6 +7,7 @@ import {
 } from "@blengine/tauri-bleng";
 import * as bleng from "@blengine/tauri-bleng";
 
+import { platformIdentity } from "@/failure";
 import { PROTOCOL_VERSION, type ClientRequest, type ServerFrame } from "@/protocol";
 import type { Transport, TransportEvents } from "@/transport";
 
@@ -95,14 +96,29 @@ function endedFrame(end: ConnectionEndedView): ServerFrame {
   };
 }
 
-/** A rejected promise is a frame the reducer can show, never a silent click. */
+/**
+ * A rejected promise is a frame the reducer can show, never a silent click.
+ *
+ * The failure's `message` is display text that deliberately carries no platform wording (the same
+ * field the RN bridge exposes), so the platform's own identity is appended from the structured
+ * `platform` details — the ATT code a peer's refusal is proved by lives there and nowhere else.
+ */
 function failureFrame(error: unknown): ServerFrame {
-  const failure = error as { code?: string; message?: string } | null;
+  if (!bleng.isFailure(error)) {
+    const detail = error as { message?: string } | null;
+    return {
+      type: "error",
+      category: "adapter",
+      code: "bleng.closed",
+      message: detail?.message ?? "the plugin refused the request",
+    };
+  }
+  const identity = platformIdentity(error.platform);
   return {
     type: "error",
     category: "adapter",
-    code: failure?.code ?? "bleng.closed",
-    message: failure?.message ?? "the plugin refused the request",
+    code: error.code,
+    message: identity === null ? error.message : `${error.message} [${identity}]`,
   };
 }
 

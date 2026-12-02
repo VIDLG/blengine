@@ -17,6 +17,10 @@ android {
 
     sourceSets.getByName("main") {
         java.srcDir("../../../../../.work/android-bleng/generated/kotlin")
+        // The Rust Android backend's Java seam. The image itself carries the backend
+        // (`Supervisor.nativeAndroid`), so the class the seam forwards to must ship with it — a
+        // consumer would otherwise compile fine and fail at the first scan with a missing class.
+        java.srcDir("../../../../../platforms/android-rust/java")
         jniLibs.srcDir("../../../../../.work/android-bleng/generated/jni")
     }
 

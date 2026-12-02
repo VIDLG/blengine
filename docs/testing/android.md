@@ -1,130 +1,62 @@
-# Android production native HIL smoke
+# Android lanes
 
 ## Scope and evidence boundary
 
-This opt-in entry extends the existing [Android artifact consumer](../../tests/consumers/android/blehub/)
-with one direct Kotlin production path: `BleHub` + `AndroidBleBackend` + `BleEventSink`.
-It does not use RN, Nitro, BLeng, a second native image, a new App or a generic runner.
+Android has exactly one BLE implementation, `platforms/android-rust` (crate `blehub-android`), a
+Rust core behind one mechanical Java seam. The Kotlin backend, its artifact consumer
+(`tests/consumers/android/blehub`) and the `android-native-hil` host were retired with it on
+2026-11-30; there is no second implementation to compare against and no ticket/UniFFI handoff lane.
 
-The single smoke is:
+What exists now:
 
-1. Initialize and require powered-on/authorized adapter state.
-2. Scan with the attested profile's service UUID **and** local-name prefix, obtaining the Peripheral
-   ID from an advertisement. This is one combined-filter smoke, not a Cartesian filter matrix.
-3. Stop scanning, connect and discover the production GATT database.
-4. Resolve characteristic IDs from that database by the profile's UUIDs; read the initial value,
-   response-write a profile-sized distinct value and verify it by remote readback. Then perform
-   a no-response write with a second distinct, equal-length value and independently read it back.
-   Both successful writes require `CharacteristicWritten` followed by `CommandCompleted`, per
-   Plan §8.7; no-response events still mean only local submission, not remote acknowledgement.
-5. Enable notifications; only after the matched enable event and command completion does the
-   host set the profile's notification value through the leased BTP fixture. Require the native
-   notification's connection/GATT/subscription/characteristic identity and bytes.
-6. Disable notifications, disconnect, dispose/destroy the Hub/backend and join the caller's Handler.
+| Lane | Entry | Proves |
+|---|---|---|
+| UniFFI runtime contract | `pixi run just ffi android <serial>` | the canonical `blehub-uniffi` image exports and runs its production ABI on ART |
+| Artifact-only BLeng package | `pixi run just ffi android-bleng-build`, then `pixi run just ffi android-bleng <serial>` | the `dev.blengine:bleng` AAR carries one native image (audited), and a consumer builds and runs against the AAR alone |
+| Managed scenes (RN App) | `pixi run python -m tools.react_native.run_bleng_android_scan --scene <name> …`, or `…run_bleng_android_scenes` for the whole set | real RF through the app's own process, one bundle per scene |
+| Managed scenes (Tauri workbench) | `pixi run just tauri android-rust-radio` and the `android-…` scene recipes | the same plan files through the plugin adapter |
 
-`NativeHilSmokeTest` is skipped without the host's explicit `nativeHil=writes-v2` argument.
-This versioned opt-in prevents an older with-response-only test APK from silently passing as
-both-write coverage; the existing instrumentation parser treats skips as a failed gate.
-The existing `PublishedArtifactConsumerTest` entry remains separate and does not acquire RF.
-This smoke has **not been executed on hardware as part of its implementation**. Host-only tests
-and APK compilation are not RF passes, package/ABI freeze, lifecycle stress or phase exits.
-Negative BLE combinations, recovery/radio/permission transitions and long stress remain outside
-this entry; it does not duplicate the RN suite or close their gaps.
+Scene admission, leases, fixtures, cleanup and evidence bundles are described once in
+[mobile scene lanes](mobile-scene-lanes.md). Build and run stay separate: compiling an APK or
+running `ffi android-bleng-build` is not RF evidence.
 
-## Entry and prerequisites
+## What an RF run requires
 
-The [host owner](../../tools/android/native_hil.py) requires an explicit physical Android serial,
-BTP port, canonical v2 contract and matching profile. The selected installed image must already
-match. Use the reviewed [v2 contracts](../../tests/peripherals/nrf52840/firmware/contracts/)
-and [profiles](../../tests/peripherals/nrf52840/firmware/profiles/), not historical attestation
-files as authorization. No flashing, firmware reset, Android radio change, permission mutation,
-SDK installation or destructive retry is performed by this entry.
+- A physical phone with the package under test already installed, its Bluetooth permissions granted,
+  and no other project process running. The runners refuse to take over a running App or an occupied
+  phone/DK lease instead of adopting it.
+- The managed nRF52840 Multifunction Fault v2 fixture on the requested BTP port, with the installed
+  image attested under a live lease before canonical profile/advertising setup. The reviewed
+  [v2 contracts](../../tests/peripherals/nrf52840/firmware/contracts/) and
+  [profiles](../../tests/peripherals/nrf52840/firmware/profiles/) are the authorization; historical
+  attestation files are not.
+- No flashing, firmware reset, radio change, permission mutation, SDK installation or destructive
+  retry happens inside a scene run.
 
-Build/publish the intended candidate incrementally through `pixi run just ffi android-backend-consumer-build`
-before a separately authorized RF run. Use the separate `pixi run just ffi android-candidate-build`
-only when explicitly reconstructing a clean candidate. The consumer continues to resolve its production
-backend and UniFFI/native image transitively from the staged Maven artifacts; no checkout-source
-or generated-bindings dependency is added to its Gradle project.
+`--use-root` and the `--authorize-*` flags are how a host action that needs them is scoped; the
+scene runners never grant permissions themselves. Android also throttles one app to five scans per
+30 s, so back-to-back plans are spaced rather than retried.
 
-The phone must be powered on and already grant this consumer package
-(`dev.blengine.consumer.blehub`) `BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT` on API 31+,
-or `ACCESS_FINE_LOCATION` on API 24–30. A first install with missing grants fails before launch
-and needs explicit setup, not automatic grants/revokes or an automatic retry. With user authorization,
-ADB/root may perform this preparation and read back both user-0 grants; the ordinary RF runner
-still never changes permissions itself.
-Older Android scanning prerequisites still apply; compiling this smoke does not establish
-coverage of additional Android versions. An already-running consumer or an occupied phone/DK
-lease is rejected rather than taken over.
+## Verdicts
 
-Current executable entry (replace the device and port placeholders; **do not run without fresh
-RF authorization**):
+A scene bundle is `passed` only when the App's own pinned surface reached the plan's declared
+states, the fixture's half matched (including the fault ticket the host armed), and cleanup
+completed with no errors. `skip` is not a pass, and a pushed plan with no verdict at all is a
+failure. Only a complete, cleanup-successful hardware attempt may report
+`formal_android_managed_scene=passed`.
 
-```sh
-pixi run -e android python -m tools.android.native_hil \
-  --device '<physical-adb-serial>' \
-  --port '<nrf52840-btp-port>' \
-  --contract tests/peripherals/nrf52840/firmware/contracts/multifunction-rf-v2-b.json \
-  --profile tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-b.json \
-  --timeout 120
-```
-
-The maintained Just entry is `pixi run just ffi android-native-hil` with explicit `device`, `port`,
-`contract`, `profile` and optional `timeout=120`. It runs prebuilt artifacts: neither the recipe nor
-the module builds, provisions firmware or installs toolchains as a fallback. Build and run remain
-separate; a stale or missing input must be resolved before authorizing another device attempt.
-
-## Ownership, bounds and verdict
-
-- Reuses `AndroidRadioController.acquire/initial/finish_observation` for the cooperative phone
-  lease and read-only ON checks. It deliberately never calls the mutating `finish` path.
-- Reuses `DirectFixture` with `prepare_session`; startup attests the installed image under the
-  actual DK lease before canonical profile/value/advertising setup. Live receipt and lease checks
-  precede **each APK install and instrumentation launch**. Neither a copied receipt nor a
-  contract hash alone authorizes a run. This is cooperative evidence, not cryptographic attestation.
-- Snapshots both APKs and records their SHA-256 hashes. Keeps the immutable fixture request,
-  contract/profile snapshots and real live receipt in the same attempt directory.
-- Uses the existing bounded installer/instrumentation owners. Native event waits share a 90-second
-  budget with a 20-second individual wait; JUnit has a 110-second limit. The host instrumentation
-  timeout defaults to 120 seconds and accepts only 100–180. Raw instrumentation capture is capped
-  at 1 MiB; installer/ADB operations have separate finite deadlines. There is no retry loop for RF.
-- Accepts only this attempt's ordered native phases, including `closed` after disposal and Handler
-  termination. A BTP `set_value` acknowledgement is not by itself delivery proof. JUnit success is
-  not by itself host success. Host completion also requires idle fault engine/no connected peer,
-  fixture teardown and final read-only phone observation/release.
-- Cleanup failures stay separate from the primary failure in `result.json`. A still-running Android
-  process can be stopped only when its PID and `/proc` start ticks match this attempt; missing,
-  changed or unreadable identity is a cleanup failure, never permission to stop a foreign process.
-  Process termination is not relabeled as successful native close or resource-zero proof.
-
-Full output and verdict are under ignored
-`.work/validation/android-native-hil/<attempt-uuid>/`: `host.log`, `instrumentation.log`,
-`fixture-session/fixture-receipt.json`, `phone-observation.json`, snapshotted APKs and `result.json`.
-Only a complete, cleanup-successful hardware attempt may emit `android_native_hil=passed`.
-Synthetic tests use temporary directories and never contribute to that evidence directory.
+Bundle contents live under the ignored run root the runner prints (`result.json`, the driver's
+`record.json` and receipt, the snapshotted APKs with their SHA-256, the fixture request/receipt and
+the phone observation).
 
 ## Hardware-free validation
 
-The host regression module is automatically included by the existing
-`tools/tests/react_native/test_*.py` discovery. It intercepts actual ADB subprocess/install/launch
-boundaries and fixture serial/lease resources; it keeps receipt validation, fixture lifecycle,
-phone lock/observation and the instrumentation parser real. Its synthetic success means only
-that host ownership and failure gating behaved as expected.
-
-Targeted host test:
-
 ```sh
-pixi run python -m unittest tools.tests.react_native.test_android_native_hil -v
+pixi run cargo test -p blehub-android              # lane, cancellation and mapper tests
+pixi run just ffi android-bleng-build             # static build, ELF single-image audit, consumer compile
+pixi run just react-native tools-test             # scene plans, fixture protocol and runner guards
+pixi run just peripheral nrf52840-test            # fixture hosts: the peer the scenes drive
 ```
 
-Compile against already staged artifacts without publishing, device use or SDK downloading:
-
-```sh
-pixi run -e android python -m tools.run_android -- gradle \
-  -p tests/consumers/android/blehub :app:assembleDebug :app:assembleDebugAndroidTest \
-  --offline --no-daemon -Pandroid.builder.sdkDownload=false
-```
-
-Capture validation output to ignored `.work/validation/` files and bound command deadlines.
-Use the relevant combined discovery once for cross-provider/controller changes; do not append the
-RN-only subset afterward. Long-running stress is deferred according to [Plan §14](../../.plan/PLAN.md)
-and is not part of this bounded native smoke or a prerequisite for starting BLeng code review.
+Synthetic output never contributes to RF evidence: it proves host ownership and failure gating, not
+a phone, a radio or a peer.

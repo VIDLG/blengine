@@ -3,8 +3,9 @@ name = "bleng-tauri"
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
 publish = false
-description = "The Bleng Tauri app: one crate for the desktop window, iOS and Android"
+description = "The BLEngine Tauri app: one crate for the desktop window, iOS and Android"
 
 # A standalone workspace. The Tauri graph is large and platform-specific; keeping it out
 # of the repository's lean Cargo.lock keeps `cargo build`/`cargo test` at the root fast
@@ -32,31 +33,31 @@ custom-protocol = ["tauri/custom-protocol"]
 # The sample defaults to the in-memory backend (no radio, no permission prompt), so it requests
 # the plugin's dev feature itself instead of the plugin carrying it for every host.
 dev-fake-backend = ["tauri-plugin-bleng/dev-fake-backend", "dep:blehub-testkit"]
-# Links the production Swift `AppleBleBackend` through the plugin's (and therefore
-# `bleng-host`'s) Apple seam: one constructor for the macOS window and for the iOS
-# `install_apple_owner`. Requires the UniFFI staging package and a Swift toolchain; on iOS the
-# app's Xcode project links the same SwiftPM package (see `build.rs`).
-apple-backend = ["tauri-plugin-bleng/apple-backend"]
+# Links the Rust CoreBluetooth backend (`platforms/apple-rust`) through the plugin's Apple seam:
+# one constructor for the macOS window and for iOS. No Swift toolchain, no UniFFI staging, no
+# handoff.
+apple-rust-backend = ["tauri-plugin-bleng/apple-rust-backend"]
 
 [dependencies]
 bleng-host = { path = "../../../crates/bleng-host" }
+clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-bleng = { path = "../../../integrations/tauri-plugin-bleng" }
 tokio = { version = "1", features = ["sync", "time"] }
+# The app installs the subscriber; the plugin and the backend crates only emit `tracing` records.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-# Android's backend is Kotlin, so the platform has to mint the handoff ticket and ask Rust to
-# take the delivered backend. That seam is two JNI functions in `src/android.rs`; `jni` is the
-# only platform crate this sample adds, and only for Android.
-[target.'cfg(target_os = "android")'.dependencies]
-blehub = { path = "../../../crates/blehub" }
-jni = "0.21"
+# Android needs nothing of its own here: the plugin ships the platform half (`integrations/tauri-plugin-bleng/android`),
+# the Tauri CLI wires it into the generated app, and the owner is assembled during the plugin's
+# setup. This app only records what it observes and runs a host-pushed scene plan.
 
-# The iOS workbench and the Android device can both run a scene plan against the in-memory
-# backend: a simulator has no radio, and a phone lane wants the pinned surface without a fixture.
-# Feature-gated, so a production-shaped build omits it.
-[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+# The iOS workbench can run a scene plan against the in-memory backend: a simulator has no radio,
+# and the lane wants the pinned surface without a fixture. Feature-gated, so a production-shaped
+# build omits it. Android's fake lane is the plugin's own `dev-fake-backend` path.
+[target.'cfg(target_os = "ios")'.dependencies]
 blehub-testkit = { path = "../../../testkits/blehub-testkit", optional = true }
 
 [dev-dependencies]
@@ -69,3 +70,12 @@ tauri = { version = "2", features = ["test"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+# Desktop only: a second interactive launch focuses the first window. Scene runs (`--scene`) never
+# register it, so a colliding launch can never be reported as a pass with no receipt.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"
+
+# Android has no usable stderr: logcat is where a native process' diagnostics land.
+[target.'cfg(target_os = "android")'.dependencies]
+tracing-android = "0.2"

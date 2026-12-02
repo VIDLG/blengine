@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from tests.peripherals.nrf52840 import fixture_session
 from tests.peripherals.nrf52840.fixture_session import FixtureSession
-from tests.peripherals.nrf52840.profile import PROPERTY_BITS
+from tests.peripherals.nrf52840.profile import PROPERTY_BITS, load_profile
 
 
 def subscription_target(
@@ -128,4 +128,19 @@ def io_target(plan: FixtureSession, characteristic_role: str) -> tuple[str, byte
     return characteristic_uuid, _io_write_payload(provisioned_value)
 
 
-__all__ = ["io_target", "read_write_target", "subscription_target"]
+def advertising_service_data(plan: FixtureSession) -> tuple[str, bytes] | None:
+    """The service-data section the fixture advertises, straight from the profile.
+
+    A scene asserts what the peer really sent, so this is the profile's declaration rather than a
+    constant in the driver — the same rule the characteristic targets follow. It reads the profile
+    file the run already leased; the fixture's own `prepare_session` is what authorizes it.
+    """
+    return load_profile(plan.profile_path).service_data
+
+
+__all__ = [
+    "advertising_service_data",
+    "io_target",
+    "read_write_target",
+    "subscription_target",
+]

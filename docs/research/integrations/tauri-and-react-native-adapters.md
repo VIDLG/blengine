@@ -162,25 +162,25 @@ one genuinely platform-specific input: **who creates the backend**.
 
 | Platform | Backend | How the plugin gets it |
 |---|---|---|
-| macOS | `platforms/apple` Swift `AppleBleBackend`, or the dev fake | Chosen by the plugin (`init(BackendChoice)`) and linked by `crates/bleng-host/build.rs` |
-| iOS | `platforms/apple` — the same package already declares `.iOS(.v16)` | Delivered by the app's Swift side through the existing assembly ticket |
-| Android | `platforms/android` Kotlin backend (the one React Native uses) | Delivered by the app's Kotlin side through the same ticket/UniFFI image |
+| macOS | `platforms/apple-rust` (Rust CoreBluetooth), or the dev fake | Chosen by the plugin (`init(Backend)`) and constructed directly by `bleng-host` |
+| iOS | `platforms/apple-rust` — the same crate, compiled for the iOS targets | Chosen by the plugin; it creates the central in the app's own process |
+| Android | `platforms/android-rust` — Rust backend behind one Java seam | The app's bootstrap hands a confirmed `Context` to `BleHubSeam`; Rust then builds the backend and installs the owner |
 | Windows/Linux | none yet | — |
 
-The delivery mechanism already exists and is what React Native uses: `BackendAssembly::ticket()` plus
-the one-shot `deliver_backend` handoff. On mobile the platform code owns the native object (it must:
-CoreBluetooth and the Android framework live there) and hands it to Rust; on macOS the plugin can
-create it itself because it links the Swift package.
+The platform code owns only what the platform forces it to own: on Android, the runtime
+permission result and the `BluetoothManager` context; on iOS nothing, because CoreBluetooth is
+usable from the app's own Rust process. There is no ticket, no UniFFI handoff and no foreign
+`BleBackend` object crossing into Rust — a host that has its own stack uses
+`Host::assemble_with(backend, label)` and delivers a **ready Host**.
 
 Consequences for the plugin:
 
-- `desktop.rs` / `mobile.rs` split, following the official plugin layout: desktop assembles from a
-  `BackendChoice`; mobile waits for the platform-delivered backend and then assembles the host around
-  it. `init` therefore has a desktop form and a mobile form instead of one constructor that guesses.
+- `desktop.rs` / `mobile.rs` split, following the official plugin layout: desktop and iOS assemble
+  from a `Backend`; Android waits for the app's bootstrap because only the app can ask for the
+  permission and hand over a `Context`. `init` therefore has an eager form and a deferred form
+  instead of one constructor that guesses.
 - No `bleng-server` on mobile (it was the daemon's carriers and lease policy).
-- iOS keeps `bleng-host`'s Apple link; Android needs the Kotlin bootstrap equivalent of
-  `AndroidPlatformSession.kt` inside the Tauri app's Android project — the same reference
-  implementation React Native already ships.
+- No platform session object crosses into Rust on either mobile target.
 - Permissions/capabilities stay per platform; the JS surface does not change.
 
 What does **not** change on mobile: the command surface, the pull cursors, the schema, the

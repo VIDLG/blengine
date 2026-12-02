@@ -97,14 +97,6 @@ impl BackendEventIngressHandle {
     pub fn push(&self, event: BleEvent) -> EventIngressStatus;
 }
 
-pub struct BackendHandoff;
-
-impl BackendHandoff {
-    pub fn new() -> Self;
-    pub fn ticket(&self) -> u64;
-    pub fn take(mut self) -> Result<Arc<dyn BleBackend>, BleHubError>;
-}
-
 pub trait BleBackend: Send + Sync {
     fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
     fn bind_event_ingress(&self, ingress: Arc<BackendEventIngressHandle>,) -> Result<(), BleHubError>;

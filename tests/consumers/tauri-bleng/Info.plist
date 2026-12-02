@@ -3,16 +3,15 @@
 <!--
   Merged into the app bundle's Info.plist by Tauri (it looks for an Info.plist next to
   tauri.conf.json). CoreBluetooth refuses to start, and macOS terminates the process with a
-  TCC violation, when the responsible app has no usage description. The bundle is not
-  produced today (`bundle.active = false`); this file is what makes the first real bundle
-  grant the permission instead of crashing, and it is the half of "permanent authorization"
-  that lives in the repository (a stable signing identity is the other half).
+  TCC violation, when the responsible app has no usage description. The bundle is an optional
+  human step (`tauri::workbench-bundle`), never part of an ordinary run; this file is what makes
+  the first real bundle grant the permission instead of crashing, and it is the half of
+  "permanent authorization" that lives in the repository (a stable signing identity is the other
+  half).
 -->
 <plist version="1.0">
 <dict>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>BleHub uses Bluetooth to scan for, connect to and exchange data with Bluetooth Low Energy peripherals.</string>
-    <key>NSBluetoothPeripheralUsageDescription</key>
-    <string>BleHub uses Bluetooth to scan for, connect to and exchange data with Bluetooth Low Energy peripherals.</string>
+    <string>BLEngine uses Bluetooth to scan for, connect to and exchange data with Bluetooth Low Energy peripherals.</string>
 </dict>
 </plist>

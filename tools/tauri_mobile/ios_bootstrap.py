@@ -13,7 +13,7 @@ This tool is the host side of that contract:
 2. launch it with the receipt variable set,
 3. read the lines back out of the app's data container.
 
-What it proves: the platform bootstrap ran, the Swift `AppleBleBackend` was constructed,
+What it proves: the platform bootstrap ran, the Rust `AppleBackend` was constructed,
 `Host::assemble_with` handed a live owner to the deferred plugin, and the supervisor's adapter
 lane answered. What it does **not** prove: any radio behaviour — the simulator has no Bluetooth,
 so the answer is `unsupported`, and only a physical device can produce `powered_on`.
@@ -33,7 +33,11 @@ import sys
 import time
 from pathlib import Path
 
-APP_PATH = Path("tests/consumers/tauri-bleng/gen/apple/build/arm64-sim/BleHub.app")
+from tools.tauri_mobile import product
+
+# The build directory; the `.app` inside it is named by the config's `productName`, never by a
+# literal here (a rename must not leave these tools pointing at the previous bundle).
+APP_ROOT = Path("tests/consumers/tauri-bleng/gen/apple/build/arm64-sim")
 CONF_PATH = Path("tests/consumers/tauri-bleng/tauri.conf.json")
 RECEIPT_NAME = "Documents/bleng-bootstrap.txt"
 
@@ -53,6 +57,11 @@ class ReceiptMissing(RuntimeError):
 def app_identifier(conf: Path = CONF_PATH) -> str:
     """The bundle identifier the built app declares (`tauri.conf.json`)."""
     return json.loads(conf.read_text(encoding="utf-8"))["identifier"]
+
+
+def app_path(conf: Path = CONF_PATH) -> Path:
+    """The built `.app`, named by the config's `productName`."""
+    return APP_ROOT / f"{product.product_name(conf)}.app"
 
 
 def verdict(receipt: str) -> str:
@@ -106,7 +115,7 @@ def _wait_for(path: Path, predicate, timeout: float) -> str:
 
 def read_receipt(device: str, identifier: str) -> str:
     """Install, launch with the receipt variable, and read the file back."""
-    app = APP_PATH
+    app = app_path()
     if not app.is_dir():
         raise SystemExit(f"{app} does not exist; build it first (see the README)")
     subprocess.run(

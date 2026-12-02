@@ -43,15 +43,15 @@
 
 | 时机 | 执行入口/范围 | 不默认追加 |
 |---|---|---|
-| 日常 backend 修改 | `pixi run just ffi android-backend-check`（已有 staged bindings）；Apple 对应确定性测试；受影响模块定向回归 | 无关平台 RF、强制清空构建、全部 consumer |
+| 日常 backend 修改 | `pixi run just ffi android-bleng-build`（host 侧静态构建 + ELF 审计）；`cargo test -p blehub-android`；Apple 对应确定性测试；受影响模块定向回归 | 无关平台 RF、强制清空构建、全部 consumer |
 | RN 逻辑/接线 | `pixi run just react-native host-check`；`host-test` 为维护中 Jest 全量，具名 npm 脚本为定向子集 | 连续串跑三个重叠 REJECT Jest 脚本 |
 | Host/provider 修改 | 定向 Python → `tools-test` 或跨 provider/controller 的 `tools-fixture-test` | combined 之后再跑 subset；synthetic 通过后自动启动设备 |
-| 普通 Android 构建 | `pixi run just ffi android-build` / `android-backend-consumer-build` 使用增量 Cargo/Gradle | `clean` / `--rerun-tasks`；未完成 backend AAR 发布就写 fresh stamp |
+| 普通 Android 构建 | `pixi run just ffi android-build` / `android-bleng-build` 使用增量 Cargo/Gradle | `clean` / `--rerun-tasks`；未完成 AAR 发布就写 fresh stamp |
 | 明确的干净 candidate 重建 | `pixi run just ffi android-candidate-build` 清理所属生成/Gradle 输出，再完成发布与 consumer build；host-only | 安装 App、RF、SDK/toolchain 安装或擦除无关工作目录 |
 | 平台功能验收 | 受影响平台的最小 native smoke 与适用 RN gate；Android 入口见 [Android native HIL](android.md)，Apple 见 [Apple 指南](apple.md) | native 复制 RN 全套场景；full-suite 后追加其已覆盖的所有 standalone |
 | 最终发布/冻结 | 稳定同候选的适用 package/runtime/consumer/RF、extended lifecycle 与后置 stress | 把这组终验作为用户开始 BLeng review 的前置条件 |
 
-`ffi android` 仍会安装并运行 instrumentation，不能因构建改为增量就把它当成无设备检查。`ffi android-native-hil` 只运行预先构建的 consumer，必须显式选择 device/port/contract/profile；既无构建/provision fallback，也不自动开启 radio 或修改权限。普通构建和 RF 运行分开，preflight 失败不触发破坏性自动重试。
+`ffi android` 仍会安装并运行 instrumentation，不能因构建改为增量就把它当成无设备检查。Android 只有一份 BLE 实现（`platforms/android-rust`，随 `dev.blengine:bleng` 发布）；Kotlin 后端、它自己的 artifact consumer 与 `android-native-hil` 配方已于 2026-11-30 退役，真机行为改由 managed scene lane（`tools.react_native.run_bleng_android_scan(s)`）与 `ffi android-bleng` 承担。普通构建和 RF 运行分开，preflight 失败不触发破坏性自动重试。
 
 ## 测试层次
 

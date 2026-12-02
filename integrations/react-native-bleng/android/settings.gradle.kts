@@ -15,7 +15,6 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
     repositories {
         maven { url = uri("../../../.work/staged/android-bleng-maven") }
-        maven { url = uri("../../../.work/staged/android-maven") }
         maven("https://maven.aliyun.com/repository/google")
         maven("https://maven.aliyun.com/repository/public")
     }

@@ -47,7 +47,7 @@ class BlengCompanionPresenceInstrumentedTest {
         shell("cmd companiondevice associate 0 ${context.packageName} $MAC")
         val association = awaitAssociation(manager)
 
-        val owner = AndroidRustSupervisorOwner(context, "bleng-companion-presence")
+        val owner = AndroidRustSupervisorOwner(context)
         val started = try {
             withTimeout(START_TIMEOUT_MS) { owner.start() }
         } catch (error: Throwable) {

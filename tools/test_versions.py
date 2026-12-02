@@ -2,7 +2,8 @@
 
 The shipped version is written in more places than anyone remembers: three npm `package.json`s,
 three Gradle publications, two podspec templates (one of them inline in a staging tool), the Maven
-artifact path the Android packager asserts, and the artifact-only consumer's pinned `file:` paths.
+artifact path the Android packager asserts, the artifact-only consumer's pinned `file:` paths, and
+the three standalone Cargo manifests (the Tauri plugin and the two apps).
 A bump that misses one of them either publishes two versions under one name or leaves the consumer
 pointing at a tarball nobody will build.
 
@@ -20,6 +21,10 @@ import re
 import unittest
 from pathlib import Path
 
+# Stdlib on the interpreter the tools run on (pixi: Python >= 3.12). Ruff's default target
+# predates `tomllib`, so it sorts it with the third-party block; this note is why.
+import tomllib
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 NPM_MANIFESTS = (
@@ -28,7 +33,6 @@ NPM_MANIFESTS = (
     "integrations/tauri-plugin-bleng/guest-js/package.json",
 )
 GRADLE_PUBLICATIONS = (
-    "platforms/android/library/build.gradle.kts",
     "tests/ffi/runtime/android/bindings/build.gradle.kts",
     "tests/ffi/runtime/android-bleng/bindings/build.gradle.kts",
 )
@@ -36,6 +40,14 @@ PODSPECS = (
     "platforms/apple/packaging/BleHubApple.podspec",
     "integrations/react-native-bleng/BlengReactNative.podspec",
     "tools/react_native/stage_bleng_apple.py",
+)
+# The standalone workspaces (the Tauri plugin and the two apps) are not members of the root
+# workspace, so the root `[workspace.package]` does not reach them: each declares its own package
+# fields, and those literals are the declaration sites this test guards.
+CARGO_MANIFESTS = (
+    "integrations/tauri-plugin-bleng/Cargo.toml",
+    "examples/tauri-quickstart/Cargo.toml",
+    "tests/consumers/tauri-bleng/Cargo.toml",
 )
 # The RN podspec deliberately reads its version from the package manifest (`package["version"]`);
 # the other two are templates that must carry the number literally.
@@ -53,6 +65,12 @@ FILE_SPEC = re.compile(r"file:(?:[^\"\s]+/)?(\d+\.\d+\.\d+)/[^\"\s]+")
 
 def version() -> str:
     return (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+
+
+def cargo_package(relative: str) -> dict:
+    """The `[package]` table of one manifest."""
+    text = (PROJECT_ROOT / relative).read_text(encoding="utf-8")
+    return tomllib.loads(text)["package"]
 
 
 def shipped_license() -> str:
@@ -74,6 +92,11 @@ class VersionTests(unittest.TestCase):
                     (PROJECT_ROOT / relative).read_text(encoding="utf-8")
                 )
                 self.assertEqual(declared["version"], version())
+
+    def test_every_standalone_cargo_manifest_matches(self) -> None:
+        for relative in CARGO_MANIFESTS:
+            with self.subTest(manifest=relative):
+                self.assertEqual(cargo_package(relative)["version"], version())
 
     def test_every_gradle_publication_matches(self) -> None:
         for relative in GRADLE_PUBLICATIONS:
@@ -136,12 +159,35 @@ class LicenseTests(unittest.TestCase):
                 )
                 self.assertEqual(declared.get("license"), "MIT")
 
+    def test_every_standalone_cargo_manifest_declares_it(self) -> None:
+        for relative in CARGO_MANIFESTS:
+            with self.subTest(manifest=relative):
+                self.assertEqual(
+                    cargo_package(relative).get("license"), shipped_license()
+                )
+
     def test_every_podspec_declares_it(self) -> None:
         for relative in PODSPECS:
             with self.subTest(podspec=relative):
                 text = (PROJECT_ROOT / relative).read_text(encoding="utf-8")
                 declared = set(PODSPEC_LICENSE.findall(text))
                 self.assertEqual(declared, {"MIT"})
+
+
+class WorkspaceLicenseTests(unittest.TestCase):
+    """The library tier declares no Cargo license, on purpose.
+
+    Every crate there is `publish = false` and `LICENSE` governs the repository, so a per-crate
+    value (inherited or literal) would be one more declaration site nothing checks. The standalone
+    workspaces above are the exception: they ship packages, so their literals are guarded.
+    """
+
+    def test_no_workspace_member_declares_a_license(self) -> None:
+        root = tomllib.loads((PROJECT_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertNotIn("license", root["workspace"]["package"])
+        for member in root["workspace"]["members"]:
+            with self.subTest(member=member):
+                self.assertNotIn("license", cargo_package(f"{member}/Cargo.toml"))
 
 
 if __name__ == "__main__":

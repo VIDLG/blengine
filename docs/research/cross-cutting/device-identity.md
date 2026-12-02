@@ -193,7 +193,8 @@ const { connection } = await requireAccepted(peripheral.beginConnect()).wait(5_0
 - **推送式（唯一例外）**：iOS 状态恢复。App 声明 `bluetooth-central` 时，`ApplePlatformSession` 给
   `CBCentralManager` 传 restore identifier；系统在 `willRestoreState` 里交回被恢复的 `CBPeripheral`，
   后端把它记进自己的 identity 索引（`adoptRestored`），但**不发 canonical 事件**、也不声称已连。
-  之后仍需 `queryDevices('connected')` + `adoptPeripheral(key)` 才成为可用能力。桌面组装
-  （`apple-host`）传的是 `restoreIdentifier: nil`，所以没有恢复路径。
+  之后仍需 `queryDevices('connected')` + `adoptPeripheral(key)` 才成为可用能力。桌面/Tauri 的
+  `platforms/apple-rust` 用同一条规则（`src/restore.rs`：仅当 bundle 声明 `bluetooth-central` 时以
+  bundle id 申请），未声明时传 `nil`，没有恢复路径。
 - **从不调用** `retrievePeripherals(withIdentifiers:)`：系统“知道但当前没连”的外设对今天的 API 不可见，
   这正是 `adoptPlatform` 要补的那一段。

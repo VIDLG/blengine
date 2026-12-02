@@ -39,6 +39,9 @@ export function daemonBinary(env: NodeJS.ProcessEnv = process.env): string {
 
 export async function startDaemon(env: NodeJS.ProcessEnv = process.env): Promise<Daemon> {
   const binary = daemonBinary(env);
+  // `fake` unless a run explicitly asks for a real backend. A radio scene plan against `fake`
+  // would only prove the plan's own vocabulary, so the switch is explicit rather than inferred.
+  const backend = env.BLENG_DESKTOP_BACKEND ?? "fake";
   const tokenFile = join(mkdtempSync(join(tmpdir(), "bleng-consumer-")), "token");
   const child = spawn(
     binary,
@@ -50,7 +53,7 @@ export async function startDaemon(env: NodeJS.ProcessEnv = process.env): Promise
       "--token-file",
       tokenFile,
       "--backend",
-      "fake",
+      backend,
     ],
     { env, stdio: ["ignore", "pipe", "pipe"] },
   );

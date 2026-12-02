@@ -79,6 +79,30 @@ class CleanWorkTests(unittest.TestCase):
             for lane_attempt in kept:
                 self.assertNotIn(lane_attempt, paths)
 
+    def test_a_sequence_run_is_named_by_its_date_and_is_still_windowed(self) -> None:
+        # A mobile sequence does not name its runs `run-*` or by uuid: the run is `<day>-<letter>`
+        # under the lane root, and a managed sequence prefixes the kind. Both are runs and must
+        # fall inside the window, or a lane's ~2 GB per sequence grows without bound.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sequence = root / ".work/android-native-sequence"
+            dropped = sequence / "2026-11-24-a"
+            retained = sequence / "2026-11-30-c"
+            managed = root / ".work/rn-managed"
+            managed_dropped = managed / "sequence-20261124-a"
+            managed_retained = managed / "sequence-20261130-d"
+            for index, run in enumerate((dropped, managed_dropped)):
+                run.mkdir(parents=True)
+                os.utime(run, (1000 + index, 1000 + index))
+            for run in (retained, managed_retained):
+                run.mkdir(parents=True)
+
+            items = {item.path for item in clean_work.build_plan(root, keep_runs=1)}
+            self.assertIn(dropped, items)
+            self.assertIn(managed_dropped, items)
+            self.assertNotIn(retained, items)
+            self.assertNotIn(managed_retained, items)
+
     def test_a_run_cited_by_an_authored_document_is_never_removed(self) -> None:
         # Reports cite run ids. Deleting a cited run breaks a citation the tree still makes,
         # so citation outranks any retention window.

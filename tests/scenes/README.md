@@ -32,11 +32,42 @@ substring and refuses a disabled control, and `type` writes through the native v
 React sees the change.
 
 `handoff` is the one step with no DOM body: it writes a fixture coordination marker, so a device
-plan can act mid-scene instead of the host guessing with a timer. The action vocabulary is closed
-(`subscription-enabled`, `subscription-disabled`, `connected`) and the directory comes from
-`BLENG_SCENE_COORDINATION`, which the recipe sets when it starts the fixture. It appears only in
-`radio-indication.json` and `radio-recovery.json`; a fake-lane plan may not use it, and the browser
-driver refuses it by name.
+plan can act mid-scene instead of the host guessing with a timer. The directory comes from
+`BLENG_SCENE_COORDINATION`, which the recipe sets when it starts the fixture; a launch that cannot
+name one (a phone) hands off into the sandbox beside the receipt instead, and the host tool carries
+the request. It appears in the `radio-*` plans that drive the peer mid-scene; a fake-lane plan may
+not use it, and the browser driver refuses it by name.
+
+The action vocabulary is closed and has **one source**, `tools/scenes/handoffs.json`, because it has
+three consumers that cannot share code:
+
+| Consumer | How it reads the spec |
+|---|---|
+| `tools/scenes/plan_schema.py` (validator) | `handoffs.NAMES` from `tools/scenes/handoffs.py` |
+| `tests/consumers/tauri-bleng/src/scene.rs` (executor) | `include_str!` of the same file, at compile time |
+| every macOS/iOS probe app (`tests/hil/apple/support`, `bleng-ios`, `macos`) | `SceneHandoffMarkers.swift`, generated from the spec |
+
+Python producers (`direct_fixture.py`, `android_scene.py`, `run_ios_rf_scan.py`,
+`bleng_ios_backend.py`, `desktop_ccc_fault.py`) write `handoffs.Marker.<NAME>` and never a literal;
+Swift call sites pass `SceneHandoffMarkers.<name>` instead of a string.
+`tools/tests/test_handoff_vocabulary.py` enforces both — it parses the Python AST of every module
+that imports the door, scans the Swift marker-writing calls, checks that every declared marker has a
+handler, pins the Rust `include_str!` path and re-renders the Swift file. So **adding or renaming a
+marker is one spec diff**, and a second copy cannot come back.
+
+A name says which of two things it is, and the entries' `acked` flag says the same thing
+mechanically:
+
+- **a gate names the state the App has reached**, which the peer waits for before acting:
+  `subscription-enabled` (the App's CCC is `01 00`, so write the value), `subscription-disabled`
+  (the handshake is over), `connected` (the App holds the link, so the peer may drop it). No ack —
+  nothing happened yet on the peer's side. `connected` is not `link-up` for a reason: the fixture's
+  `passive-disconnect` coordination is also driven by the Apple probe lanes
+  (`tools/apple/bleng_ios_backend.py`), so one fact keeps one name across lanes even where a plan's
+  own `phase` surface uses the same word.
+- **an acked action is an imperative to the peer**: `peer-withdraw`, `peer-return`. Its ack is
+  `<action>-applied` and reads as "the withdrawal was applied"; that is why these are imperatives
+  and not `peer-withdrawn`, and why the plan may only continue once the ack exists.
 
 A `read` writes its observation into the receipt under the `as` label; each driver keeps that
 receipt (a JSON file on disk for the Rust executor, a Playwright attachment for the browser).
@@ -61,6 +92,11 @@ applies to any future repeated plan: pick a counter that only grows, not a value
    `tauri`), plus a `reason`/`gap` note if it stays one-lane.
 3. Run `pixi run just tauri::scenes` and `pixi run just desktop::desktop-e2e` — both pick the
    plan up by existing, because both derive their list from the file names.
+
+A plan that needs a **new** coordination marker is a different, larger change: add the entry to
+`tools/scenes/handoffs.json` (name, `acked`), have the fixture handle it, then reference it through
+`handoffs.Marker` (Python) or `SceneHandoffMarkers` (Swift, after regenerating), and add the generated
+file to any new Swift target. `just tauri::gate` fails until all consumers agree.
 
 Nothing embeds a copy: the Tauri workbench, the quickstart and the desktop consumer all read
 this directory.

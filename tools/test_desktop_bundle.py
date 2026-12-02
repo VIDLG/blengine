@@ -31,7 +31,7 @@ class BundleInspectTests(unittest.TestCase):
         self.root = Path(self._temporary.name) / "tauri"
         self.ui_root = Path(self._temporary.name) / "ui"
         self.config: dict[str, Any] = {
-            "productName": "BleHub",
+            "productName": "BLEngine",
             "version": "0.0.0",
             "identifier": "dev.blengine.quickstart",
             "build": {"frontendDist": "../ui/dist"},
@@ -67,10 +67,7 @@ class BundleInspectTests(unittest.TestCase):
         )
         write_plist(
             self.root / "Info.plist",
-            {
-                "NSBluetoothAlwaysUsageDescription": "BleHub uses Bluetooth.",
-                "NSBluetoothPeripheralUsageDescription": "BleHub uses Bluetooth.",
-            },
+            {"NSBluetoothAlwaysUsageDescription": "BLEngine uses Bluetooth."},
         )
         write_json(self.ui_root / "package.json", {"version": "0.0.0"})
         (self.ui_root / "dist").mkdir(parents=True, exist_ok=True)
@@ -79,10 +76,14 @@ class BundleInspectTests(unittest.TestCase):
         )
 
     def failed(self) -> set[str]:
+        app = bundle.App(
+            name="test",
+            root=self.root,
+            identifier="dev.blengine.quickstart",
+            product="BLEngine",
+        )
         return {
-            check.name
-            for check in bundle.inspect(self.root, self.ui_root)
-            if not check.ok
+            check.name for check in bundle.inspect(app, self.ui_root) if not check.ok
         }
 
     def test_a_complete_bundle_config_passes(self) -> None:
@@ -114,8 +115,10 @@ class BundleInspectTests(unittest.TestCase):
             self.root / "Entitlements.plist",
             {"com.apple.security.device.bluetooth": True},
         )
+        self.assertEqual(self.failed(), set())
+        # A blank string is not a description: the user would get an empty permission prompt.
         write_plist(
-            self.root / "Info.plist", {"NSBluetoothAlwaysUsageDescription": "x"}
+            self.root / "Info.plist", {"NSBluetoothAlwaysUsageDescription": "  "}
         )
         self.assertEqual(self.failed(), {"Info.plist"})
 
@@ -134,6 +137,25 @@ class BundleInspectTests(unittest.TestCase):
         self.config["identifier"] = "com.example.other"
         self.publish()
         self.assertEqual(self.failed(), {"identifier"})
+
+    def test_a_moved_product_name_is_refused(self) -> None:
+        self.config["productName"] = "SomethingElse"
+        self.publish()
+        self.assertEqual(self.failed(), {"productName"})
+
+
+class AppRegistryTests(unittest.TestCase):
+    """The registry is what puts an app under `just tauri::bundle-check`."""
+
+    def test_every_registered_app_names_its_own_config(self) -> None:
+        for name, app in bundle.APPS.items():
+            with self.subTest(app=name):
+                self.assertEqual(app.name, name)
+                self.assertTrue((app.root / "tauri.conf.json").is_file())
+
+    def test_the_cli_refuses_an_unregistered_app(self) -> None:
+        with self.assertRaises(SystemExit):
+            bundle.main(["check", "not-an-app"])
 
 
 if __name__ == "__main__":

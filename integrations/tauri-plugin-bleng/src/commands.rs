@@ -119,8 +119,16 @@ fn start_view(state: &HostState, host: &Host) -> StartView {
 
 /// Resolves once an owner exists. When the plugin assembled the owner itself it exists before
 /// setup finishes; on a mobile host this waits for the platform to deliver its backend.
+///
+/// The Android platform permissions are asked for on the first radio entry — this command or
+/// `begin_scan` / `begin_connect` / `begin_auto_connect` / `begin_adapter_control` — so an app that
+/// never asks for a BLE capability never sees a Bluetooth dialog.
 #[tauri::command]
-pub async fn initialize(state: State<'_, Arc<HostState>>) -> CommandResult<StartView> {
+pub async fn initialize<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, Arc<HostState>>,
+) -> CommandResult<StartView> {
+    crate::request_platform_permissions(&app);
     initialize_owner(&state).await
 }
 
@@ -142,13 +150,12 @@ pub async fn status(state: State<'_, Arc<HostState>>) -> CommandResult<StartView
 
 /// Retires the owner and reports the native resources it released.
 ///
-/// After this every other command refuses with `bleng.closed`; a window is expected to be exiting.
+/// A call that finds the owner already retired answers with the snapshot that retirement produced,
+/// so a redundant call (a scene's own shutdown, then the app's exit hook) cannot turn real evidence
+/// into an empty map.
 #[tauri::command]
 pub async fn shutdown(state: State<'_, Arc<HostState>>) -> CommandResult<ShutdownView> {
-    let Some(mut host) = state.take_owner().await else {
-        return Ok(ShutdownView::new());
-    };
-    host.shutdown().await.map_err(Failure::host)
+    state.retire().await
 }
 
 /// The next adapter change after `after`.
@@ -205,10 +212,12 @@ pub(crate) async fn adapter_next_impl(
 /// Submits a radio power change. The receipt means the platform accepted the request; the adapter
 /// pull reports the state it actually reached.
 #[tauri::command]
-pub async fn begin_adapter_control(
+pub async fn begin_adapter_control<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, Arc<HostState>>,
     enabled: bool,
 ) -> CommandResult<OperationView> {
+    crate::request_platform_permissions(&app);
     let guard = state.owner().await;
     let host = require_owner(&guard)?;
     let command = host
@@ -227,11 +236,13 @@ pub async fn begin_adapter_control(
 /// scan. `millis` is a bounded scan the plugin stops itself; `begin_scan_stop` is the open-ended
 /// one.
 #[tauri::command]
-pub async fn begin_scan(
+pub async fn begin_scan<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, Arc<HostState>>,
     millis: Option<u64>,
     filters: Option<ScanFilters>,
 ) -> CommandResult<OperationView> {
+    crate::request_platform_permissions(&app);
     let options: ScanOptions = filters
         .unwrap_or_default()
         .scan_options()
@@ -386,10 +397,12 @@ pub async fn begin_scan_stop(state: State<'_, Arc<HostState>>) -> CommandResult<
 /// Submits a connect. The link is not up yet: [`wait_connect`] is the answer, and
 /// [`cancel_operation`] may interrupt it in between.
 #[tauri::command]
-pub async fn begin_connect(
+pub async fn begin_connect<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, Arc<HostState>>,
     peripheral: String,
 ) -> CommandResult<OperationView> {
+    crate::request_platform_permissions(&app);
     submit_connect(state, peripheral, false).await
 }
 
@@ -398,10 +411,12 @@ pub async fn begin_connect(
 /// A separate verb rather than an option: the contract differs, and a platform without a native
 /// equivalent refuses instead of silently connecting once.
 #[tauri::command]
-pub async fn begin_auto_connect(
+pub async fn begin_auto_connect<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, Arc<HostState>>,
     peripheral: String,
 ) -> CommandResult<OperationView> {
+    crate::request_platform_permissions(&app);
     submit_connect(state, peripheral, true).await
 }
 

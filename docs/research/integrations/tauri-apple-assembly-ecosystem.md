@@ -55,9 +55,11 @@ with `--no-default-features --features demo`.
 ## Unified Apple assembly and official iOS build ownership
 
 macOS 13 and iOS 16 shared
-`integrations/tauri-plugin-blehub/plugins/blehub/assembly/apple-assembly` (retired 2026-11-28; today
-the desktop launcher lives in `platforms/apple-host` and the mobile integration is
-`integrations/react-native-bleng`).
+`integrations/tauri-plugin-blehub/plugins/blehub/assembly/apple-assembly` (retired 2026-11-28). The
+desktop launcher that briefly replaced it (`platforms/apple-host`) was itself deleted on 2026-12-01
+when the desktop lane moved to the Rust `platforms/apple-rust` backend, so the paths below are
+git history only; the live adapters are `integrations/tauri-plugin-bleng` and
+`integrations/react-native-bleng`.
 The one-time ticket launcher and generated `attach_backend` flow below are
 shared; iOS does not need a second Swift `PluginHandle` assembly command or a
 second CoreBluetooth implementation. Mobile glue must not introduce per-BLE-

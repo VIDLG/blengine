@@ -18,6 +18,7 @@ targets:
       - path: ../../../../platforms/apple/Sources/BleHubApple
       - path: ../support/SwiftProbeHarness.swift
       - path: ../support/RfFixtureConfiguration.swift
+      - path: ../support/SceneHandoffMarkers.swift
       - path: ../support/AppleCoreBluetoothRfScenario.swift
       - path: ../support/CccDisableRejectScenario.swift
     settings:

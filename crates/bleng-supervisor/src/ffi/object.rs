@@ -113,6 +113,35 @@ impl Drop for InFlight<'_> {
     }
 }
 
+impl Supervisor {
+    /// Builds the facade around a **native** platform session factory.
+    ///
+    /// [`Supervisor::new`] takes a factory the foreign side implements; a host whose backend is
+    /// Rust (a mobile image that links its own platform crate) has no foreign object to hand over,
+    /// so it calls this with the factory `bleng-host` already implements. Deliberately not a
+    /// UniFFI export: the constructor a consumer sees lives in that image, where the backend type
+    /// is known — this crate must not depend on any platform crate.
+    pub fn from_native_factory(
+        factory: Arc<dyn crate::PlatformOwnerSessionFactory>,
+        config: SupervisorConfig,
+    ) -> Result<Arc<Self>, SupervisorFfiError> {
+        Self::assemble(factory, config)
+    }
+
+    fn assemble(
+        factory: Arc<dyn crate::PlatformOwnerSessionFactory>,
+        config: SupervisorConfig,
+    ) -> Result<Arc<Self>, SupervisorFfiError> {
+        Ok(Arc::new(Self {
+            inner: Mutex::new(SupervisorState::Available(Box::new(
+                crate::SessionSupervisor::new(factory, config)
+                    .map_err(SupervisorFfiError::from_supervisor)?,
+            ))),
+            close_view: Mutex::new(None),
+        }))
+    }
+}
+
 #[uniffi::export]
 impl Supervisor {
     #[uniffi::constructor]
@@ -122,13 +151,42 @@ impl Supervisor {
     ) -> Result<Arc<Self>, SupervisorFfiError> {
         let config: SupervisorConfig = config.try_into()?;
         let factory = Arc::new(ForeignPlatformOwnerSessionFactoryAdapter::new(factory));
-        Ok(Arc::new(Self {
-            inner: Mutex::new(SupervisorState::Available(Box::new(
-                crate::SessionSupervisor::new(factory, config)
-                    .map_err(SupervisorFfiError::from_supervisor)?,
-            ))),
-            close_view: Mutex::new(None),
-        }))
+        Self::assemble(factory, config)
+    }
+
+    /// Assembles the facade over a backend this image constructs itself.
+    ///
+    /// [`Supervisor::new`] expects the platform to hand over its session factory. A mobile image
+    /// that links its own platform crate has nothing to hand over: the backend is Rust, so the
+    /// image builds it here and lets `bleng-host` drain it. Call the platform seam's initializer
+    /// first (on Android, `BleHubSeam.initialize(context)`), because the backend borrows the app's
+    /// context and fails closed without it.
+    ///
+    /// The constructor is exported on every build so the image keeps one ABI; only the build that
+    /// enabled `native-android-owner` can actually assemble it, and the others answer with a typed
+    /// refusal naming that.
+    #[uniffi::constructor]
+    pub fn native_android(
+        config: ForeignSupervisorConfig,
+    ) -> Result<Arc<Self>, SupervisorFfiError> {
+        let config: SupervisorConfig = config.try_into()?;
+        #[cfg(feature = "native-android-owner")]
+        {
+            let factory = crate::NativeSessionFactory::from_constructor(|| {
+                blehub_android::AndroidBackend::new()
+                    .map(|backend| Arc::new(backend) as Arc<dyn blehub::BleBackend>)
+            });
+            Self::assemble(Arc::new(factory), config)
+        }
+        #[cfg(not(feature = "native-android-owner"))]
+        {
+            let _ = config;
+            Err(SupervisorFfiError::Platform {
+                detail: "this image carries no native Android owner; hand `Supervisor.new` a \
+                         platform session factory"
+                    .to_owned(),
+            })
+        }
     }
 
     pub fn is_active(&self) -> Result<bool, SupervisorFfiError> {

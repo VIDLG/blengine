@@ -47,6 +47,13 @@ class ProfilePlan:
     notification_value: bytes
     characteristics: tuple[CharacteristicPlan, ...]
     require_local_name: bool = False
+    #: One manufacturer-specific AD section, as ``(company_id, payload)``. Absent means the
+    #: advertisement carries none, which is what a scanner's manufacturer predicate then reports.
+    manufacturer_data: tuple[int, bytes] | None = None
+    #: One service-data AD section, as ``(uuid, payload)``. The UUID is the scanner-visible form:
+    #: a 128-bit canonical string, or a four-hex-digit vendor UUID that advertises in the 16-bit
+    #: form. Absent means the advertisement carries none — a different fact from an empty payload.
+    service_data: tuple[str, bytes] | None = None
 
     def recovery_target(self) -> RecoveryTargetSpec:
         """Project the declared profile facts needed by a recovery host.
@@ -134,6 +141,8 @@ def load_profile(path: Path) -> ProfilePlan:
         document.get("notification_value_hex", "ef"),
         field="notification_value_hex",
     )
+    manufacturer_data = _manufacturer_data(advertising.get("manufacturer_data"))
+    service_data = _service_data(advertising.get("service_data"))
     characteristics: list[CharacteristicPlan] = []
     roles: set[str] = set()
     for item in service["characteristics"]:
@@ -180,7 +189,85 @@ def load_profile(path: Path) -> ProfilePlan:
         notification_value,
         tuple(characteristics),
         require_local_name,
+        manufacturer_data,
+        service_data,
     )
+
+
+def _manufacturer_data(value: Any) -> tuple[int, bytes] | None:
+    """One manufacturer-specific AD section, or ``None`` when the profile declares none.
+
+    The section is what a scanner sees: a company identifier and a payload it cannot interpret.
+    A malformed declaration is an error rather than a silently dropped section, because a scan
+    that filters on it would then report nothing and look like an absent peer.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ProfileError("advertising.manufacturer_data must be an object")
+    unknown = set(value) - {"company_id", "payload_hex"}
+    if unknown:
+        raise ProfileError(
+            "advertising.manufacturer_data has unknown field(s): "
+            + ", ".join(sorted(unknown))
+        )
+    company_id = value.get("company_id")
+    if type(company_id) is not int or not 0 <= company_id <= 0xFFFF:
+        raise ProfileError(
+            "advertising.manufacturer_data.company_id must be an integer in 0..65535"
+        )
+    payload = _hex(
+        value.get("payload_hex", ""),
+        field="advertising.manufacturer_data.payload_hex",
+    )
+    # One AD section is at most 255 bytes including its own type and length; the company id
+    # takes two of them.
+    if len(payload) > 252:
+        raise ProfileError(
+            "advertising.manufacturer_data.payload_hex exceeds 252 bytes"
+        )
+    return (company_id, payload)
+
+
+def _service_data(value: Any) -> tuple[str, bytes] | None:
+    """One service-data AD section, or ``None`` when the profile declares none.
+
+    Service data is addressed by the UUID its payload belongs to. A four-hex-digit UUID
+    advertises in the 16-bit form (AD type 0x16) and a full UUID in the 128-bit form (0x21); the
+    short form exists because a legacy advertisement has 31 bytes total, and a fixture that also
+    advertises a 128-bit service UUID has no room for a 128-bit section on top of it.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ProfileError("advertising.service_data must be an object")
+    unknown = set(value) - {"uuid", "payload_hex"}
+    if unknown:
+        raise ProfileError(
+            "advertising.service_data has unknown field(s): " + ", ".join(sorted(unknown))
+        )
+    declared = value.get("uuid")
+    if not isinstance(declared, str) or not declared:
+        raise ProfileError("advertising.service_data.uuid is required")
+    short = declared.lower().removeprefix("0x")
+    if len(short) == 4:
+        try:
+            uuid_text = f"{int(short, 16):04x}"
+        except ValueError as error:
+            raise ProfileError("advertising.service_data.uuid is not hex") from error
+    else:
+        try:
+            uuid_text = str(uuid.UUID(declared))
+        except ValueError as error:
+            raise ProfileError("advertising.service_data.uuid is not a UUID") from error
+    payload = _hex(
+        value.get("payload_hex", ""), field="advertising.service_data.payload_hex"
+    )
+    # One AD section is at most 255 bytes including type and length, which also bounds the whole
+    # legacy advertisement; the host fails before the controller does.
+    if len(payload) > 238:
+        raise ProfileError("advertising.service_data.payload_hex exceeds 238 bytes")
+    return (uuid_text, payload)
 
 
 def _canonical_attribute_uuid(value: bytes) -> str:

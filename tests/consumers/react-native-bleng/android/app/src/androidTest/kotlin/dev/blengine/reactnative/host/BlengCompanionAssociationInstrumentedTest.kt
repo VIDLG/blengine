@@ -172,7 +172,7 @@ class BlengCompanionAssociationInstrumentedTest {
     private suspend fun startOwner(
         context: android.content.Context,
     ): OwnerSession {
-        val owner = AndroidRustSupervisorOwner(context, "bleng-companion-association")
+        val owner = AndroidRustSupervisorOwner(context)
         val started = try {
             withTimeout(START_TIMEOUT_MS) { owner.start() }
         } catch (error: Throwable) {

@@ -40,6 +40,8 @@ SUBSCRIPTION_UUID = "fff00000-0000-4000-8000-000000000001"
 IO_UUID = "fff00000-0000-4000-8000-000000000002"
 IO_PAYLOAD = b"\x01\x02"
 NOTIFY_VALUE = "1 bytes [ef]"
+# The service-data section the profile declares: a 16-bit vendor UUID and a two-byte payload.
+SERVICE_DATA = ("fe00", b"\xb1\xeb")
 
 
 def _release_shaped_apk(path: Path) -> str:
@@ -291,6 +293,13 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
             )
         )
         self.enterContext(
+            patch.object(
+                bleng_android_scan,
+                "advertising_service_data",
+                return_value=SERVICE_DATA,
+            )
+        )
+        self.enterContext(
             patch.object(bleng_android_scan, "run_prepared_scene", self._run_scene)
         )
         self.enterContext(
@@ -419,6 +428,11 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
         self.assertLessEqual(call["deadline"] - time.monotonic(), MAX_SCENE_SECONDS)
         self.assertIsNone(call["scene_driver"].kwargs["subscription"])
         self.assertIsNone(call["scene_driver"].kwargs["gatt"])
+        # The service-data section the peer really advertises is forwarded from the profile, so
+        # the driver can require it in the matched advertisement instead of accepting any peer.
+        self.assertEqual(
+            call["scene_driver"].kwargs["expected_service_data"], SERVICE_DATA
+        )
 
     def test_subscription_scene_target_comes_from_the_profile_role(self) -> None:
         self.scan(scene=NOTIFICATION_SCENE)

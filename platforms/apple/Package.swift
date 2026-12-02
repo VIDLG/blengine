@@ -7,10 +7,10 @@ import PackageDescription
 //
 // * `BLEHUB_APPLE_UNIFFI_PACKAGE_PATH` — what the staging recipes set for host `swift build` and
 //   for the RN lanes. Absolute, and the caller decides the flavour.
-// * the repository's staging directory, relative to this package — because Xcode evaluates
-//   manifests through `cargo tauri ios build` without the caller's environment, so the iOS app
-//   cannot see the variable. See `platforms/apple-host/Package.swift` for the same
-//   rule; both manifests must agree on the path so SwiftPM resolves one package, not two.
+// * the repository's staging directory, relative to this package — because the RN iOS build
+//   evaluates manifests without the caller's environment, so the app cannot see the variable.
+//   That staging directory is the one every consumer must agree on, so SwiftPM resolves one
+//   package, not two.
 //
 // A `fatalError` here is not an option: it spins inside SwiftPM's captured output instead of
 // reporting, while a missing path fails immediately and names itself.

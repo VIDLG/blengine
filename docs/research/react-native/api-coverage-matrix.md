@@ -4,7 +4,7 @@
 它记录职责与缺口，不改变任何 gate：一个场景在真机上通过仍然只是候选事实（`host_gate=pending`）。
 
 权威来源：`integrations/react-native-bleng/specs/*.nitro.ts`（能力集由 `tools/tests/react_native/test_api_docs.py`
-从 spec 派生）。平台事实来源：`platforms/android/library/.../AndroidBleBackend.kt` 与
+从 spec 派生）。平台事实来源：`platforms/android-rust/src` (+ `java/.../BleHubSeam.java`) 与
 `platforms/apple/Sources/BleHubApple/AppleBleBackend.swift`（逐条读过，见下表引注）。
 
 ## 四档证据

@@ -27,7 +27,7 @@ test.afterEach(async () => {
 test("hello renders the host, the adapter and a scan result", async ({ page }) => {
   await page.goto(daemon.url);
 
-  await expect(page.getByRole("heading", { name: "BleHub desktop" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "BLEngine" })).toBeVisible();
   // The channel is a real WebSocket and the daemon answered `hello`.
   await expect(page.getByTestId("phase")).toHaveText("connected");
   await expect(page.getByTestId("host-platform")).toHaveText("test");

@@ -29,7 +29,7 @@ use bleng_protocol::NotificationModeStateDto;
 use tokio::sync::{Mutex, MutexGuard, Notify, futures::Notified};
 
 use crate::error::Failure;
-use crate::models::{ConnectionEndedView, SubscriptionView};
+use crate::models::{ConnectionEndedView, ShutdownView, SubscriptionView};
 use crate::pending::Submitted;
 use bleng_protocol::AdapterDto;
 
@@ -50,6 +50,9 @@ pub(crate) struct HostState {
     /// Set once the owner has been taken for shutdown, so a later command refuses instead of
     /// waiting for a delivery that can never come.
     retired: AtomicBool,
+    /// The resources the first shutdown retired, so a redundant call can answer with the same
+    /// evidence instead of an empty map (an empty map cannot be told apart from "nothing to prove").
+    retired_resources: StdMutex<Option<ShutdownView>>,
     /// Every submission no `wait_*` has consumed yet, by the id the window was given.
     operations: StdMutex<HashMap<u64, Submitted>>,
     /// Bond progress lanes, which outlive `wait_operation`: a window may read the receipt first and
@@ -224,8 +227,10 @@ impl HostState {
         Self::with_owner(Some(host))
     }
 
-    /// A state with no owner yet. Only a mobile host uses it: every command waits for
-    /// [`HostState::deliver`] instead of refusing.
+    /// A state with no owner yet. Only a mobile host that delivers its own owner uses it: every
+    /// command waits for [`HostState::deliver`] instead of refusing. Android installs eagerly and
+    /// never reaches this constructor.
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn awaiting_owner() -> Self {
         Self::with_owner(None)
     }
@@ -241,6 +246,7 @@ impl HostState {
             owner: Mutex::new(host),
             ready: Notify::new(),
             retired: AtomicBool::new(false),
+            retired_resources: StdMutex::new(None),
             operations: StdMutex::new(HashMap::new()),
             bonds: StdMutex::new(HashMap::new()),
             companion_presence: StdMutex::new(None),
@@ -308,6 +314,31 @@ impl HostState {
     /// Whether the owner was taken for shutdown.
     pub(crate) fn is_retired(&self) -> bool {
         self.retired.load(Ordering::Acquire)
+    }
+
+    /// Takes the owner and returns what retiring it released.
+    ///
+    /// A call that finds the owner already retired answers with the snapshot the first retirement
+    /// produced, so a redundant call (a scene's own shutdown, then the app's exit hook) cannot turn
+    /// real evidence into an empty map. Both entry points — the webview command and
+    /// `tauri_plugin_bleng::shutdown` — go through here, so they cannot disagree.
+    pub(crate) async fn retire(&self) -> Result<ShutdownView, Failure> {
+        let Some(mut owner) = self.take_owner().await else {
+            return Ok(self.retired_resources());
+        };
+        let retired = owner.shutdown().await.map_err(Failure::host)?;
+        self.record_retired(retired.clone());
+        Ok(retired)
+    }
+
+    /// Records what the first shutdown retired.
+    fn record_retired(&self, resources: ShutdownView) {
+        *lock(&self.retired_resources) = Some(resources);
+    }
+
+    /// What retirement released, for a call that found the owner already gone.
+    fn retired_resources(&self) -> ShutdownView {
+        lock(&self.retired_resources).clone().unwrap_or_default()
     }
 
     pub(crate) fn next_operation(&self) -> u64 {

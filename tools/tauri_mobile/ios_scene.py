@@ -26,7 +26,6 @@ from pathlib import Path
 
 from tools.tauri_mobile import ios_bootstrap
 
-APP_PATH = Path("tests/consumers/tauri-bleng/gen/apple/build/arm64-sim/BleHub.app")
 DIST_PATH = Path("frontends/dashboard/dist")
 PLAN_NAME = "Documents/bleng-scene.json"
 RECEIPT_NAME = "Documents/bleng-scene-receipt.json"
@@ -58,12 +57,13 @@ def summarize(receipt: dict) -> tuple[str, int, str | None]:
     return verdict, len(steps), failure if isinstance(failure, str) else None
 
 
-def stale_reason(app: Path = APP_PATH, dist: Path = DIST_PATH) -> str | None:
+def stale_reason(app: Path | None = None, dist: Path = DIST_PATH) -> str | None:
     """Why the built app cannot be trusted for this dashboard, or `None`.
 
     The app embeds `dist/` at build time. A dashboard rebuilt after the app was built means a
     scene would drive the previous UI — the fake-witness shape this lane exists to refuse.
     """
+    app = app or ios_bootstrap.app_path()
     if not app.is_dir() or not dist.is_dir():
         return None
     index = dist / "index.html"
@@ -72,7 +72,7 @@ def stale_reason(app: Path = APP_PATH, dist: Path = DIST_PATH) -> str | None:
     if app.stat().st_mtime < index.stat().st_mtime:
         return (
             f"{app} is older than {index}; rebuild the app "
-            "(cargo tauri ios build … --features apple-backend)"
+            "(cargo tauri ios build … --features apple-rust-backend)"
         )
     return None
 
@@ -95,16 +95,17 @@ def run_scene(
     device: str, identifier: str, plan: Path, backend: str, timeout: float
 ) -> dict:
     """Install (idempotently), push the plan, launch, and return the receipt document."""
-    if not APP_PATH.is_dir():
-        raise SystemExit(f"{APP_PATH} does not exist; build it first (see APP.md)")
-    stale = stale_reason()
+    app = ios_bootstrap.app_path()
+    if not app.is_dir():
+        raise SystemExit(f"{app} does not exist; build it first (see APP.md)")
+    stale = stale_reason(app)
     if stale is not None:
         raise SystemExit(stale)
     if not plan.is_file():
         raise SystemExit(f"{plan} does not exist")
 
     subprocess.run(
-        ["xcrun", "simctl", "install", device, str(APP_PATH)],
+        ["xcrun", "simctl", "install", device, str(app)],
         check=True,
         capture_output=True,
         text=True,

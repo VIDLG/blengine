@@ -60,6 +60,10 @@ _TAURI_ALIASES = {
     "radio-two-links": "multi-link",
     "radio-two-peers": "multi-link",
     "mobile-radio-scan": "scan",
+    # The same capability with a manufacturer predicate applied: the fixture advertises company
+    # 0x0059, so the scene proves the filter is the reason the peer is (or is not) reported.
+    "mobile-radio-scan-company": "scan",
+    "mobile-radio-auto-connect": "auto-connect",
     "mobile-radio-notify": "notify",
     "mobile-radio-descriptor": "descriptor",
     "mobile-radio-adopt-platform": "adopt-platform",
@@ -203,6 +207,9 @@ SCENES: tuple[Scene, ...] = (
         "auto-connect",
         "a standing connect-when-seen request",
         react_native=("auto-connect",),
+        # One logical scene, two Tauri artifacts: the in-memory plan pins the refusal, and
+        # `mobile-radio-auto-connect` proves the standing link by withdrawing the peer, requesting
+        # the link, and letting the peer come back.
         tauri=("auto-connect",),
     ),
     Scene(

@@ -10,6 +10,7 @@ mod companion_presence;
 mod connection_delivery;
 mod error;
 mod failure;
+mod native;
 mod notification_delivery;
 mod observation;
 mod platform;
@@ -48,6 +49,7 @@ pub use failure::{
     FailureDomain, OperationFailure, bleng_failure, bond_progress_failure,
     companion_presence_delivery_failure, notification_delivery_failure, scan_delivery_failure,
 };
+pub use native::NativeSessionFactory;
 pub use notification_delivery::{
     MAX_NOTIFICATION_BYTES, MAX_NOTIFICATION_VALUES, NotificationDelivery,
     NotificationDeliveryError, NotificationDeliverySnapshot, NotificationEnd,

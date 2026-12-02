@@ -296,6 +296,20 @@ def direct_start(
             required_capabilities=REQUIRED_CAPABILITIES,
         )
         _ = load_control(Path(coordination_path))
+    if coordination_mode == "desktop-read-hold":
+        from .cancellation_control import require_multifunction
+        from .fixture_session import load_session
+        from .read_hold import REQUIRED_CAPABILITIES, load_control
+
+        if fixture_request is None or coordination_path is None:
+            raise Nrf52840Error(
+                "desktop-read-hold requires --fixture-request and --coordination-path"
+            )
+        require_multifunction(
+            load_session(fixture_request),
+            required_capabilities=REQUIRED_CAPABILITIES,
+        )
+        _ = load_control(Path(coordination_path))
     identity = _process_identity()
     if identity is not None:
         pid, pgid = identity
@@ -520,6 +534,7 @@ def parse_args() -> argparse.Namespace:
             "notification",
             "indication",
             "passive-disconnect",
+            "auto-connect",
             "host-close",
             "recovery",
             "recovery-ios",
@@ -527,6 +542,7 @@ def parse_args() -> argparse.Namespace:
             "system-loss-attested",
             "ccc-disable-reject-attested",
             "desktop-write-reject",
+            "desktop-read-hold",
             "desktop-ccc-enable-reject",
             "desktop-ccc-disable-reject",
         ),
@@ -542,6 +558,7 @@ def parse_args() -> argparse.Namespace:
             "notification",
             "indication",
             "passive-disconnect",
+            "auto-connect",
             "host-close",
             "recovery",
             "recovery-ios",
@@ -549,6 +566,7 @@ def parse_args() -> argparse.Namespace:
             "system-loss-attested",
             "ccc-disable-reject-attested",
             "desktop-write-reject",
+            "desktop-read-hold",
             "desktop-ccc-enable-reject",
             "desktop-ccc-disable-reject",
         ),

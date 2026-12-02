@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from tools.scenes import handoffs
+
 from .cancellation_control import require_multifunction, write_document
 from .fault_control import (
     Decision,
@@ -79,7 +81,7 @@ CASES = {
     "desktop-ccc-disable-reject": Case(
         mode="desktop-ccc-disable-reject",
         scenario="ccc-disable-reject",
-        marker="subscription-enabled",
+        marker=handoffs.Marker.SUBSCRIPTION_ENABLED,
         request=b"\x00\x00",
         before=b"\x01\x00",
     ),

@@ -45,7 +45,7 @@ class ValidateTests(unittest.TestCase):
 class RunTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp())
-        self.app = self.root / "BleHub.app"
+        self.app = self.root / "App.app"
         self.app.mkdir()
         self.scene = self.root / "radio-ready.json"
         self.scene.write_text("{}", encoding="utf-8")

@@ -1,4 +1,4 @@
-"""Generate the BleHub desktop window icon.
+"""Generate the BLEngine desktop window icon.
 
 The Tauri app needs `examples/tauri-quickstart/icons/icon.png` at compile time
 (`tauri::generate_context!` embeds it as the default window icon). Committing a
@@ -80,7 +80,7 @@ def write_icns(png: Path, out: Path, marker: Path) -> None:
             raise SystemExit(
                 f"{tool} is required to build {out.name}; this conversion is macOS-only"
             )
-    with tempfile.TemporaryDirectory(prefix="blehub-iconset-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="blengine-iconset-") as scratch:
         iconset = Path(scratch) / "icon.iconset"
         iconset.mkdir()
         for size, name in ICONSET:

@@ -13,11 +13,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
 COORDINATION_POLL_INTERVAL = 0.05
+#: How long one coordinated fixture step may wait for the host before it gives up. Generous on
+#: purpose: the host is a scene driving a real phone, not a race against the radio.
+COORDINATION_BUDGET_SECONDS = 240
 # How long a controller-issued disconnect may take to be reported as the link's end. It is
 # this command's own budget, not a scene's: LL supervision for a phone is well inside it, and
 # a link that is genuinely still up must be named instead of waited on forever.
 PEER_DROP_CONFIRM_SECONDS = 15.0
 
+
+from tools.scenes import handoffs
 
 from .btp_commands import GAP, BtpCommandError
 from .btp_protocol import BtpFrame, BtpSessionError
@@ -27,6 +32,8 @@ from .doctor import NrfDoctor
 from .gap_commands import (
     AD_COMPLETE_LOCAL_NAME,
     AD_FLAGS,
+    AD_MANUFACTURER_SPECIFIC,
+    AD_SERVICE_DATA_UUID128,
     AD_SERVICE_UUID128,
     CONTROLLER_INFO,
     GAP_DEVICE_CONNECTED,
@@ -46,6 +53,16 @@ if TYPE_CHECKING:
     from .btp_commands import AdvertisingState
     from .fault_control import ArmedHold, Decision, Operation, Phase, Status
     from .fixture_session import FixtureSession
+
+
+def _service_data_ad(uuid_text: str) -> tuple[bytes, int]:
+    """One service-data section's wire bytes and AD type, from the profile's declared form.
+
+    A four-hex-digit UUID advertises in the 16-bit form (type 0x16); anything longer in the
+    128-bit form (type 0x21). The payload is appended by the caller.
+    """
+    wire = uuid_to_le_bytes(uuid_text)
+    return (wire, 0x16 if len(wire) == 2 else AD_SERVICE_DATA_UUID128)
 
 
 def require_v2_coordination(mode: str) -> None:
@@ -458,13 +475,36 @@ class DirectFixture:
         return handles
 
     def _start_advertising(self) -> None:
-        self._gap.start_advertising(
-            {
-                AD_FLAGS: b"\x06",
-                AD_SERVICE_UUID128: uuid_to_le_bytes(self._profile.service_uuid),
-            },
-            {AD_COMPLETE_LOCAL_NAME: self._profile.local_name.encode("utf-8")},
-        )
+        advertising_data = {
+            AD_FLAGS: b"\x06",
+            AD_SERVICE_UUID128: uuid_to_le_bytes(self._profile.service_uuid),
+        }
+        if self._profile.manufacturer_data is not None:
+            company_id, payload = self._profile.manufacturer_data
+            # AD type 0xFF carries the company identifier little-endian, then the vendor payload.
+            advertising_data[AD_MANUFACTURER_SPECIFIC] = (
+                company_id.to_bytes(2, "little") + payload
+            )
+        # The scan response carries what does not fit beside the service UUID and the
+        # manufacturer section: the complete local name, and the service-data section when the
+        # profile declares one. A legacy advertisement has 31 bytes per PDU, and the controller
+        # refuses an oversized one — so the sum is checked here where the profile is still the
+        # thing that can be corrected.
+        scan_response = {AD_COMPLETE_LOCAL_NAME: self._profile.local_name.encode("utf-8")}
+        if self._profile.service_data is not None:
+            service_uuid, payload = self._profile.service_data
+            wire, ad_type = _service_data_ad(service_uuid)
+            scan_response[ad_type] = wire + payload
+        for name, fields in (
+            ("advertising", advertising_data),
+            ("scan response", scan_response),
+        ):
+            size = sum(2 + len(value) for value in fields.values())
+            if size > 31:
+                raise RuntimeError(
+                    f"{name} exceeds the legacy 31-byte AD budget: {size} bytes"
+                )
+        self._gap.start_advertising(advertising_data, scan_response)
 
     def _restart_advertising(self) -> None:
         try:
@@ -986,6 +1026,12 @@ class DirectFixture:
         ARMED means the engine is ready and nothing has arrived; HELD is the firmware's
         own statement that the exact remote request is parked inside it. A ticket that
         leaves ARMED in any other direction is reported instead of polled until a timeout.
+
+        The report carries the firmware's own evidence — the request it observed, the
+        before-state the arm claimed and the infrastructure error — because a retired
+        ticket is otherwise an unanswerable "it did not hold": the three outcomes that
+        leave ARMED early (conflicting traffic, a changed precondition, an expired arm)
+        are told apart by those fields, not by the scene's own timing.
         """
         from .fault_control import FaultController, Phase
 
@@ -1005,7 +1051,13 @@ class DirectFixture:
             if snapshot.phase is not Phase.ARMED:
                 raise RuntimeError(
                     f"armed {hold.operation.name.lower()} left ARMED without a held "
-                    f"request: phase={snapshot.phase.name} outcome={snapshot.outcome.name}"
+                    f"request: phase={snapshot.phase.name} outcome={snapshot.outcome.name} "
+                    f"infrastructure={snapshot.infrastructure_error.name} "
+                    f"opcode=0x{snapshot.request_opcode:02x} "
+                    f"observed={snapshot.observed.hex()} "
+                    f"before={snapshot.before.hex()} "
+                    f"expected={hold.requested.hex()} "
+                    f"expected_before={hold.before.hex()}"
                 )
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError(f"{hold.operation.name.lower()} never reached HELD")
@@ -1153,8 +1205,8 @@ class DirectFixture:
         handles: dict[str, int],
         value_role: str = "updates",
     ) -> None:
-        enabled = coordination_path / "subscription-enabled"
-        disabled = coordination_path / "subscription-disabled"
+        enabled = coordination_path / handoffs.Marker.SUBSCRIPTION_ENABLED
+        disabled = coordination_path / handoffs.Marker.SUBSCRIPTION_DISABLED
         applied = coordination_path / "value-applied"
         post_disable = coordination_path / "post-disable-triggered"
         deadline = time.monotonic() + 240
@@ -1184,8 +1236,8 @@ class DirectFixture:
             self._gatt.set_value(handles["read-write"], b"\x00")
             cycle_path = coordination_path / f"cycle-{cycle}"
             cycle_path.mkdir(parents=True, exist_ok=True)
-            enabled = cycle_path / "subscription-enabled"
-            disabled = cycle_path / "subscription-disabled"
+            enabled = cycle_path / handoffs.Marker.SUBSCRIPTION_ENABLED
+            disabled = cycle_path / handoffs.Marker.SUBSCRIPTION_DISABLED
             applied = cycle_path / "value-applied"
             post_disable = cycle_path / "post-disable-triggered"
             deadline = time.monotonic() + 240
@@ -1232,7 +1284,7 @@ class DirectFixture:
         generation_1 = coordination_path / "generation-1"
         generation_0.mkdir(parents=True, exist_ok=True)
         generation_1.mkdir(parents=True, exist_ok=True)
-        subscription_enabled = generation_0 / "subscription-enabled"
+        subscription_enabled = generation_0 / handoffs.Marker.SUBSCRIPTION_ENABLED
         value_applied = generation_0 / "value-applied"
         active = generation_0 / "active"
         armed = generation_0 / "armed"
@@ -1303,7 +1355,7 @@ class DirectFixture:
         host_disconnected.write_text("ready\n", encoding="ascii")
         self._start_advertising()
 
-        subscription_enabled = generation_1 / "subscription-enabled"
+        subscription_enabled = generation_1 / handoffs.Marker.SUBSCRIPTION_ENABLED
         value_applied = generation_1 / "value-applied"
         while not subscription_enabled.is_file():
             if self._stop_requested or time.monotonic() >= deadline:
@@ -1317,9 +1369,9 @@ class DirectFixture:
     def run_passive_disconnect_coordination(
         self, coordination_path: Path, handles: dict[str, int]
     ) -> None:
-        subscription_enabled = coordination_path / "subscription-enabled"
+        subscription_enabled = coordination_path / handoffs.Marker.SUBSCRIPTION_ENABLED
         value_applied = coordination_path / "value-applied"
-        connected = coordination_path / "connected"
+        connected = coordination_path / handoffs.Marker.CONNECTED
         triggered = coordination_path / "fault-triggered"
         deadline = time.monotonic() + 240
         while not subscription_enabled.is_file():
@@ -1372,6 +1424,35 @@ class DirectFixture:
             )
         self._start_advertising()
         (coordination_path / "recovery-ready").write_text("ready\n", encoding="ascii")
+
+    def run_auto_connect_coordination(
+        self, coordination_path: Path, handles: dict[str, int]
+    ) -> None:
+        """Withdraw the peer, then bring it back, on the host's cue.
+
+        A *standing* connect can only be proven this way: the App asks for a link while nothing is
+        advertising, so a link that comes up afterwards can only have come from the platform
+        watching for the peer. Each step is acknowledged with its own marker, so a plan never has
+        to guess how long the radio took.
+        """
+        _ = handles
+        deadline = time.monotonic() + COORDINATION_BUDGET_SECONDS
+        while not (coordination_path / handoffs.Marker.PEER_WITHDRAW).is_file():
+            if self._stop_requested or time.monotonic() >= deadline:
+                raise TimeoutError("timed out waiting for the host to withdraw the peer")
+            time.sleep(COORDINATION_POLL_INTERVAL)
+        self._gap.stop_advertising()
+        (
+            coordination_path / handoffs.applied(handoffs.Marker.PEER_WITHDRAW)
+        ).write_text("ready\n", encoding="ascii")
+        while not (coordination_path / handoffs.Marker.PEER_RETURN).is_file():
+            if self._stop_requested or time.monotonic() >= deadline:
+                raise TimeoutError("timed out waiting for the host to return the peer")
+            time.sleep(COORDINATION_POLL_INTERVAL)
+        self._start_advertising()
+        (coordination_path / handoffs.applied(handoffs.Marker.PEER_RETURN)).write_text(
+            "ready\n", encoding="ascii"
+        )
 
     def run_cancellation_coordination(
         self,
@@ -1712,10 +1793,12 @@ class DirectFixture:
             directory = coordination_path / f"cycle-{cycle}"
             directory.mkdir(parents=True, exist_ok=True)
             (directory / "fixture-ready").write_text("ready\n", encoding="ascii")
-            wait_for(directory / "subscription-enabled", "subscription enable")
+            wait_for(
+                directory / handoffs.Marker.SUBSCRIPTION_ENABLED, "subscription enable"
+            )
             self._gatt.set_value(handles["updates"], self._profile.notification_value)
             (directory / "value-applied").write_text("ready\n", encoding="ascii")
-            wait_for(directory / "connected", "value observation")
+            wait_for(directory / handoffs.Marker.CONNECTED, "value observation")
             self._gatt.get_attributes()
             peer: tuple[str, int] | None = None
             while (event := self._session.pop_event()) is not None:
@@ -2074,6 +2157,8 @@ def serve(
                 )
             elif coordination_mode == "passive-disconnect":
                 fixture.run_passive_disconnect_coordination(coordination_path, handles)
+            elif coordination_mode == "auto-connect":
+                fixture.run_auto_connect_coordination(coordination_path, handles)
             elif reject_mode:
                 reject_dispatched = True
                 reject_gate.run(fixture, coordination_path, handles)
@@ -2081,6 +2166,10 @@ def serve(
                 from . import desktop_fault
 
                 desktop_fault.run(fixture, coordination_path, handles)
+            elif coordination_mode == "desktop-read-hold":
+                from . import read_hold
+
+                read_hold.run(fixture, coordination_path, handles)
             elif coordination_mode in (
                 "desktop-ccc-enable-reject",
                 "desktop-ccc-disable-reject",

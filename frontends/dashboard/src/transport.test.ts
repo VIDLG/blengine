@@ -345,6 +345,63 @@ describe("the typed Tauri surface", () => {
     channel.close();
   });
 
+  it("carries the platform's own ATT answer into the log line", async () => {
+    // The failure's `message` is display text only; the ATT code a peer's refusal is proved by
+    // lives in `platform`. A window that printed the message alone made `radio-write-reject`
+    // unwitnessable, while the daemon carrier — whose `message` already ends with the identity —
+    // passed the same plan.
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "plugin:event|listen") {
+        return 1;
+      }
+      if (command === "plugin:bleng|initialize" || command === "plugin:bleng|status") {
+        return startView;
+      }
+      if (command === "plugin:bleng|adapter_next") {
+        return new Promise(() => {});
+      }
+      if (command === "plugin:bleng|begin_write_characteristic") {
+        return { operation: 11 };
+      }
+      if (command === "plugin:bleng|wait_operation") {
+        throw {
+          domain: "operation",
+          code: "bleng.operation.gatt",
+          message: "write_characteristic: CoreBluetooth characteristic write with response failed",
+          platform: {
+            platform: "apple",
+            code: "14",
+            name: "CBATTErrorDomain",
+            message: "The request was not supported.",
+            status: 14,
+            att_code: 14,
+          },
+        };
+      }
+      return null;
+    });
+    const { channel, frames } = await send({
+      type: "write_characteristic",
+      connection: "1",
+      session: "2",
+      characteristic: "3",
+      value: "eA==",
+      write_type: "with_response",
+    });
+
+    await vi.waitFor(() =>
+      expect(frames).toContainEqual({
+        type: "error",
+        category: "adapter",
+        code: "bleng.operation.gatt",
+        message:
+          "write_characteristic: CoreBluetooth characteristic write with response failed " +
+          "[Apple CBATTErrorDomain/14, att 14]",
+      }),
+    );
+    channel.close();
+  });
+
   it("is chosen only inside a webview", () => {
     expect(isTauri()).toBe(true);
     vi.unstubAllGlobals();

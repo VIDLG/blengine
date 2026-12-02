@@ -91,9 +91,13 @@ fn eventually<T: PartialEq + std::fmt::Debug>(
 
 /// Connects to the fake's only peer and returns its connection id.
 fn link(app: &TestApp) -> String {
-    let operation = block(commands::begin_connect(state(app), PEER.to_owned()))
-        .expect("the fake accepts a connect")
-        .operation;
+    let operation = block(commands::begin_connect(
+        handle(app),
+        state(app),
+        PEER.to_owned(),
+    ))
+    .expect("the fake accepts a connect")
+    .operation;
     block(commands::wait_connect(state(app), operation, Some(5_000)))
         .expect("the fake confirms the link")
         .connection
@@ -113,8 +117,8 @@ fn terminal(app: &TestApp, submitted: OperationView) -> Json {
 
 /// Submits a scan and consumes its start, returning the confirmed session.
 fn scan(app: &TestApp, millis: Option<u64>) -> String {
-    let submitted =
-        block(commands::begin_scan(state(app), millis, None)).expect("the fake accepts a scan");
+    let submitted = block(commands::begin_scan(handle(app), state(app), millis, None))
+        .expect("the fake accepts a scan");
     block(commands::wait_scan_started(
         state(app),
         submitted.operation,
@@ -155,7 +159,7 @@ fn drain_scan(app: &TestApp) -> Json {
 #[test]
 fn initialize_reports_the_live_owner() {
     let app = assembled();
-    let start = block(commands::initialize(state(&app))).expect("the owner is live");
+    let start = block(commands::initialize(handle(&app), state(&app))).expect("the owner is live");
     assert_eq!(
         start.platform.to_string(),
         "test",
@@ -183,8 +187,12 @@ fn status_reports_the_adapter_the_owner_last_observed() {
         "the fake starts powered on"
     );
 
-    block(commands::begin_adapter_control(state(&app), false))
-        .expect("the fake accepts a power change");
+    block(commands::begin_adapter_control(
+        handle(&app),
+        state(&app),
+        false,
+    ))
+    .expect("the fake accepts a power change");
 
     // `Host::adapter_snapshot` is the state at assembly and would still say `powered_on`;
     // the plugin's adapter lane is what keeps the reported radio current.
@@ -277,8 +285,8 @@ fn a_bounded_scan_reports_its_end_through_the_lane() {
 fn a_second_scan_is_refused_while_one_is_open() {
     let app = assembled();
     scan(&app, None);
-    let refusal =
-        block(commands::begin_scan(state(&app), None, None)).expect_err("one scan lane per window");
+    let refusal = block(commands::begin_scan(handle(&app), state(&app), None, None))
+        .expect_err("one scan lane per window");
     assert_eq!(refusal.code, "scan_active");
     assert_eq!(refusal.domain, FailureDomain::Submission);
     stop_scan(&app);
@@ -463,9 +471,13 @@ fn gatt_io_and_a_subscription_round_trip() {
 /// observed without the id it belongs to; that id is then readable as its retained end.
 fn a_link_that_dies_immediately_still_yields_its_id_before_its_end() {
     let app = assembled();
-    let operation = block(commands::begin_connect(state(&app), FLAKY_PEER.to_owned()))
-        .expect("the fake accepts a connect")
-        .operation;
+    let operation = block(commands::begin_connect(
+        handle(&app),
+        state(&app),
+        FLAKY_PEER.to_owned(),
+    ))
+    .expect("the fake accepts a connect")
+    .operation;
     let connection = block(commands::wait_connect(state(&app), operation, Some(5_000)))
         .expect("the fake confirms the link before dropping it")
         .connection;
@@ -584,6 +596,7 @@ fn an_unknown_operation_is_a_typed_failure() {
 fn cancel_reaches_a_pending_connect() {
     let app = assembled();
     let operation = block(commands::begin_connect(
+        handle(&app),
         state(&app),
         BLOCKED_PEER.to_owned(),
     ))
@@ -640,9 +653,9 @@ fn shutdown_retires_the_owner_once() {
         "no callbacks survive retirement: {retired:?}"
     );
     let again = block(super::shutdown(&handle(&app))).expect("a second shutdown is a no-op");
-    assert!(
-        again.is_empty(),
-        "the second shutdown reports nothing to retire"
+    assert_eq!(
+        again, retired,
+        "a redundant shutdown repeats the retirement evidence instead of an empty map"
     );
     let refusal = block(commands::status(state(&app))).expect_err("the owner is gone");
     assert_eq!(refusal.code, "bleng.closed");
@@ -920,9 +933,13 @@ fn a_bond_reports_progress_and_its_receipt() {
 fn unsupported_operations_are_typed_refusals() {
     let app = assembled();
 
-    let auto = block(commands::begin_auto_connect(state(&app), PEER.to_owned()))
-        .expect("the submission is accepted")
-        .operation;
+    let auto = block(commands::begin_auto_connect(
+        handle(&app),
+        state(&app),
+        PEER.to_owned(),
+    ))
+    .expect("the submission is accepted")
+    .operation;
     let refusal = block(commands::wait_connect(state(&app), auto, Some(5_000)))
         .expect_err("the fake cannot model a standing link");
     assert_eq!(refusal.domain, FailureDomain::Operation);
@@ -955,6 +972,7 @@ fn an_adopted_inventory_key_is_addressable() {
 
     // Adoption connects nothing: the key still submits a normal connect.
     let operation = block(commands::begin_connect(
+        handle(&app),
         state(&app),
         adopted.peripheral.clone(),
     ))
@@ -975,9 +993,13 @@ fn an_adopted_inventory_key_is_addressable() {
 #[test]
 fn a_wait_of_the_wrong_kind_does_not_consume_the_submission() {
     let app = assembled();
-    let operation = block(commands::begin_connect(state(&app), PEER.to_owned()))
-        .expect("the fake accepts a connect")
-        .operation;
+    let operation = block(commands::begin_connect(
+        handle(&app),
+        state(&app),
+        PEER.to_owned(),
+    ))
+    .expect("the fake accepts a connect")
+    .operation;
 
     let refusal = block(commands::wait_operation(
         state(&app),
@@ -1022,6 +1044,7 @@ fn a_companion_presence_lane_is_opened_once() {
 fn a_cancel_during_a_wait_reaches_the_same_operation() {
     let app = assembled();
     let operation = block(commands::begin_connect(
+        handle(&app),
         state(&app),
         BLOCKED_PEER.to_owned(),
     ))
@@ -1054,6 +1077,7 @@ fn a_cancel_during_a_wait_reaches_the_same_operation() {
 fn a_deadline_does_not_spend_the_submission() {
     let app = assembled();
     let operation = block(commands::begin_connect(
+        handle(&app),
         state(&app),
         BLOCKED_PEER.to_owned(),
     ))

@@ -20,5 +20,5 @@ default = []
 bindgen = ["dep:uniffi", "uniffi/cli"]
 
 [dependencies]
-blehub = { path = "../blehub" }
+blehub.workspace = true
 uniffi = { workspace = true, optional = true }

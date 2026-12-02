@@ -107,6 +107,7 @@ export function buildScanFilters(input: {
   service: string;
   namePrefix: string;
   minRssi: string;
+  companyId: string;
   duplicates: boolean;
 }): ScanFilterRequest {
   // The generated type is the fully populated shape: serde defaults every field, so writing
@@ -135,7 +136,39 @@ export function buildScanFilters(input: {
     }
     filters.min_rssi = Number(rssi);
   }
+  const company = parseCompanyId(input.companyId);
+  if (company === "invalid") {
+    return {
+      error: `company id must be 0-65535, decimal or 0x hex, not ${JSON.stringify(
+        input.companyId.trim(),
+      )}`,
+    };
+  }
+  if (company !== null) {
+    filters.company_id = company;
+  }
   return { filters };
+}
+
+/**
+ * One company identifier: decimal, or hex with an `0x` prefix.
+ *
+ * `null` is the empty field (no predicate). `"invalid"` is a filled-in field that cannot mean a
+ * company id — an out-of-range value is refused rather than truncated to 16 bits, because that
+ * would filter on a company the person did not type.
+ */
+export function parseCompanyId(text: string): number | null | "invalid" {
+  const value = text.trim().toLowerCase();
+  if (value === "") {
+    return null;
+  }
+  const hex = value.startsWith("0x");
+  const digits = hex ? value.slice(2) : value;
+  if (digits === "" || !(hex ? /^[0-9a-f]+$/ : /^\d+$/).test(digits)) {
+    return "invalid";
+  }
+  const parsed = Number.parseInt(digits, hex ? 16 : 10);
+  return parsed <= 0xffff ? parsed : "invalid";
 }
 
 /**

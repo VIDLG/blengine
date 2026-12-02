@@ -48,7 +48,8 @@ pending gate into a pass.
   a release: nothing is packaged, signed, notarized or published, and `tauri::quickstart-bundle` is an
   optional human demo step outside every gate. Layering is one-way — `crates/bleng-{protocol,host,server}`
   are reusable (and not part of the frozen ABI); `frontends/dashboard` is the shared React + Astryx
-  front end (the standard for `frontends/`, consumed by the daemon, the quickstart and the workbench);
+  front end (the standard for `frontends/`, consumed by the daemon and the workbench — the quickstart
+  ships its own minimal `ui/`);
   `integrations/tauri-plugin-bleng` is the framework adapter, which may depend on the crates but
   never on `examples/`. Two Tauri apps, two jobs: `examples/tauri-quickstart` is the usage **quickstart** (one
   window, no test apparatus), and `tests/consumers/tauri-bleng` is the **workbench** (scene
@@ -62,9 +63,9 @@ pending gate into a pass.
   UDS/stdio/loopback HTTP+WS/in-process carrier (protocol v5) — plus a browser dashboard
   and a first-party window (`bleng-desktop-window`).
   The Apple-linked CLI is built into its **own** target directory
-  (`.work/cargo-target/apple/debug/bleng-desktop`, `just desktop::apple-gate`), so a plain
-  `cargo test`/`desktop::test` can no longer replace it with a feature-less binary — the trap that
-  gave a launchd job `last exit code = 1` twice.
+  (`.work/cargo-target/apple-rust/debug/bleng-desktop`, `just desktop apple-rust-build`), so a
+  plain `cargo test`/`just desktop test` can no longer replace it with a feature-less binary — the
+  trap that gave a launchd job `last exit code = 1` twice.
   Functionally complete offline for macOS (11 fake scenes + 7 Playwright e2e pass on
   2026-11-28, plus `bleng-desktop serve --verbose` diagnostics). `scan_start` carries
   platform scan filters (service UUIDs, name prefix/exact name, minimum RSSI,
@@ -78,11 +79,10 @@ pending gate into a pass.
   installed and loaded for real on 2026-11-28: launchd supervises it and it waits on the
   Bluetooth consent prompt, which only a person can answer (report
   `docs/testing/reports/2026-11-28-desktop-agent-load.md`).
-  The session library embeds no UI (a front end passes its dashboard in), the desktop-only
-  Apple host assembly lives in `platforms/apple-host` (its build script runs
-  `swift build`) rather than in `platforms/apple` or `examples/`, and the plugin takes its
-  backend as an argument instead of assembling one — so the same adapter can serve a Tauri
-  mobile host later.
+  The session library embeds no UI (a front end passes its dashboard in), the Apple backend is
+  linked straight from `platforms/apple-rust` through `bleng-host`'s `apple-rust-backend` feature
+  (no Swift toolchain, no UniFFI staging, no backend handoff), and the plugin takes its backend as
+  an argument instead of assembling one — so the same adapter serves a Tauri mobile host too.
   "Complete" is not a pass, and the window/RF gates stay human/device steps: the first window
   launch and a real-RF window run both happened on 2026-11-28 (8 radio scenes plus 2
   peer-decided write faults on the current tree, report
@@ -98,11 +98,195 @@ pending gate into a pass.
   string pool, even with a clean target dir and the pinned toolchain), so the click-through bundle
   is built with `--debug`; the diagnosis, the reproduction and the debug path are in
   `docs/testing/reports/2026-11-29-desktop-bundle-host-ld.md`. Windows/Linux backends stay deferred
-  (the socket carrier is still `cfg(unix)`, and no Rust targets are installed).
+  (the socket carrier is still `cfg(unix)`, and no Rust targets are installed). The 2026-12-01 flip
+  to Apple-Rust-only (deletion set, target directories, the shutdown idempotence fix and the
+  RN↔Tauri parity gate) is recorded in
+  `docs/testing/reports/2026-12-01-desktop-apple-rust-only.md`.
+- **Rust Apple backend, P0 (2026-11-30).** `platforms/apple-rust` (crate `blehub-apple`) implements
+  `blehub::BleBackend` directly against CoreBluetooth via `objc2` (no Swift, no UniFFI, no handoff),
+  with one mutex-serialized state shared by commands and the delegate queue (the watchdog, the scan
+  predicates and the locked-state delivery it uses come from `crates/blehub-backend`, the same
+  implementation the Android backend uses). On the Mac's own
+  controller a real run passed unfiltered scan (130 advertisements) and a full fixture sequence —
+  connect, GATT discovery, read `BleHub`, write + read-back, subscribe, a real peer-written
+  notification with the fixture's `value-applied` receipt, RSSI, MTU, connected inventory and
+  disconnect (`just apple rust-backend-gatt a`; report
+  `docs/testing/reports/2026-11-30-rust-apple-backend-p0.md`). GATT I/O is queued and serialized per
+  link with a 30 s watchdog, and a watchdog expiry retires the link fail-closed. `bleng-host`
+  assembles it behind `apple-rust-backend`, and a real run through the whole stack observed
+  advertisements and shut down with zero callbacks. The
+  shared `radio-*` scenes also pass in the browser consumer against it — all fourteen:
+  `radio-ready`, `radio-scan`, `radio-connect`, `radio-gatt`, `radio-io`, `radio-write-commit`,
+  `radio-reconnect`, `radio-indication`, `radio-recovery`, `radio-write-reject`,
+  `radio-ccc-enable-reject`, `radio-ccc-disable-reject`, `radio-two-links`, `radio-two-peers`
+  (the fake family still passes 28/28). The **Tauri workbench window** drives the same crate through
+  the plugin and passes the same fourteen (`just tauri::apple-rust-radio-scenes`,
+  `apple-rust-scene-coordinated`, `apple-rust-radio-faults`, `apple-rust-two-peers`). That lane
+  found one display defect: the peer-fault plans assert `att 14`, `OperationFailure`'s `message` is
+  identity-free by contract, and the window's transport printed only that message — so the
+  dashboard now renders `platform` details once (`frontends/dashboard/src/failure.ts`, mirroring
+  `PlatformErrorDetails::identity()`), the same way the RN App derives its own failure identity. The
+  watchdog **expiry** path is now real-RF evidence too: the firmware's own hold cap (20 s) is shorter
+  than the production 30 s budget, so `just apple rust-backend-watchdog a` arms a parked read under
+  an attested session (`desktop-read-hold`, `tests/peripherals/nrf52840/read_hold.py`), constructs
+  the backend with `AppleBackend::with_io_timeout(4 s)` and proves the fail-closed terminal
+  (`Timeout`, link retired, next dispatch `InvalidState`, peer lost the link while holding). It is
+  now the **only** Apple backend: the desktop host and the Tauri plugin (desktop and iOS) assemble
+  it, and the Swift Apple backend survives only on the RN iOS lane. iOS now has compile coverage
+  for both iOS targets, the bundle rule that decides whether restoration is requested
+  (`src/restore.rs`: bundle id, only when `UIBackgroundModes` lists `bluetooth-central`), and an
+  in-app assembly proof on the simulator — the workbench built with `apple-rust-backend` lets the
+  plugin assemble the owner itself and reports `backend=apple-rust bootstrap=installed
+  adapter=unavailable` — while the same binary still runs the in-memory iOS scene lane (all 21
+  non-radio plans re-passed on the simulator on 2026-11-30). That round also fixed the receipt
+  writer: `record` used `writeln!`, which issues one `write` per fragment, so two observers landing
+  together could interleave into `adapter=unavailablebleng:`; it now appends the whole line in one
+  `write_all`. iOS RF, background restoration across a real relaunch and the iPhone scene sequence
+  still need the signed phone.
+  On the RN iOS lane the Swift backend is still the mobile-verified one until the Rust backend
+  passes the same sequences there.
+  Android's library options are recorded in
+  `docs/research/platform/rust-android-backend-options-2026-11-30.md`.
+- **Rust Android backend, P0 (2026-11-30).** `platforms/android-rust` (crate `blehub-android`)
+  implements `blehub::BleBackend` with all logic in Rust behind one mechanical Java seam
+  (`java/dev/blengine/blehub/rust/BleHubSeam.java`), because Android exposes BLE only through the
+  supports BLE. Its watchdog, scan predicates and locked-state delivery come from
+  `crates/blehub-backend`, so both platform crates share one implementation of each. The JVM handle
+  and the app `Context` come from the app's own `BleHubSeam.initialize(Context)` call (cached as
+  `GlobalRef`s), not from `JNI_OnLoad` or `ndk-context`; there is no `ndk-context` dependency. Covered so far: the adapter snapshot (state, both authorizations, name) and one
+  active scan (platform service-UUID filter, name prefix/exact/min-RSSI predicates, duplicates,
+  connectable); every other capability answers `NotSupported` naming itself. Both Android ABIs
+  type-check, the seam compiles with `javac -Werror` against android-37 and inside the app's Gradle
+  (the plugin's Android module adds its source root), and **the workbench now has no other Android
+  backend**: the Kotlin handoff path, its AAR dependency and its packaging exclusion were removed on
+  2026-11-30, so a plain launch installs the Rust backend with no ticket and no `--backend` choice
+  (`real` is it). The platform half now **ships inside the plugin** (2026-12-01):
+  `integrations/tauri-plugin-bleng/android/` is wired into an integrator's app by `tauri-build` from
+  `build.rs`'s `.android_path("android")`, so the workbench (and any host) writes no Kotlin, no
+  `src/android.rs` and no generated-project patch — `BlengPlugin` (registered from Rust) initializes
+  `BleHubSeam` and asks for the permissions, and the plugin's Rust half assembles the owner. Real RF through it:
+  `mobile-radio-scan` passes on the phone (`scene=passed`, advertisements observed from the Rust
+  scanner), and so does the lane-neutral `radio-gatt` (`scene=passed`: scan, connect, 21
+  characteristics discovered, `fff30000` read as `42 6c 65 48 75 62`, then the link's own terminal),
+  so connection, discovery and characteristic read/write are device-verified. The earlier "the scene
+  executor does not complete against this backend" was two real Rust defects, not an executor
+  problem: `dispose` joined the watchdog thread while the backend state still held the timer
+  `Sender` (the thread waited out its deadline, up to an hour, and blocked disposal, so no receipt
+  was ever written), and `disconnect` called `BluetoothGatt.close()` before the state change it was
+  waiting for — a closed client never delivers `STATE_DISCONNECTED`, which is the only publisher of
+  the link's terminal. Descriptors, subscriptions, RSSI, MTU query/request, connection priority and
+  GATT cache invalidation landed next (P0.3) and are device-verified too: on the phone
+  `mobile-radio-descriptor` (the peer's CCCD reads `00 00`, `01 00` after subscribing),
+  `mobile-radio-notify` and `mobile-radio-indication` all pass, and a scratch RF variant of the
+  `link-facts` steps observes a real `rssi -47 dBm`, `mtu 23` on query, `mtu 251` after a requested
+  185, the priority request and the GATT cache refresh. The shared `link-facts` plan keeps the
+  in-memory backend's constants (`-50 dBm`, `517`), so it is not an RF plan. Inventories, adoption
+  and bonding landed next (P0.4): the connected inventory answers `BleHubMultiRfV2DKA key=4
+  connected`, `adopt_platform` on that row's `platform_id` answers `peer 4`, the bonded inventory
+  answers, and the companion inventory is a typed `not_supported` naming itself — all on the phone.
+  `create_bond`/`remove_bond` are implemented (platform broadcast is the terminal, `removeBond` is
+  reflective, a programmatic PIN is refused) but were deliberately **not** run on a device: pairing
+  changes the phone's own state and can raise a system dialog. The shared plans for these commands
+  are fake-lane plans (`devices-query` waits for `host-platform == "test"`), so the RF evidence is
+  the same steps without those assertions. Still missing: companion association and the
+  advertisement's service-data sections. **The RN package runs on the Rust owner too (2026-11-30):**
+  its Kotlin side is one class (`AndroidRustSupervisorOwner`) that loads the image, initializes the
+  Java seam and calls `Supervisor.nativeAndroid`; the session factory moved down into
+  `crates/bleng-supervisor` (`NativeSessionFactory::from_backend` / `from_constructor`), and the
+  `bleng` AAR now carries the Android backend and the seam, so the RN lane depends on one artifact
+  instead of two. Device evidence: **the whole managed sequence passes in one run** (2026-11-30,
+  `.work/rn-managed/sequence-20261130-d`, all 22 scenes, APK `40891f96…`), including the three
+  peer-decided fault scenes. Getting there cost two real backend defects, both fixed in that round:
+  `cancel_operation` answered `NotInFlight` for everything (a queued read was never withdrawn, so
+  `cancellation` waited out the fixture's own 20 s hold cap and read `android/14`; `gatt::cancel_queued`
+  now withdraws a queued operation locally and settles it `Cancelled`, answers `NotCancellable` for one
+  at the framework or a connect/discovery, and `NotInFlight` otherwise, with three host tests); and
+  `BleHubSeam.writeCharacteristic` mirrored Android's write-type integers backwards (`1`/`2`), so
+  **every acknowledged write went out as a Write Command** and `write-reject` (which arms a
+  `RESPONSE_WRITE`) saw the firmware retire the ticket as `CONFLICTING_TRAFFIC` and drop the link —
+  the seam now takes a `boolean` and picks `WRITE_TYPE_DEFAULT`/`WRITE_TYPE_NO_RESPONSE` itself. `io`
+  had passed throughout, because a Write Command stores the value too; only a peer that decides the
+  answer can tell the two opcodes apart. `DirectFixture.require_hold_held` now reports the ticket's
+  own `infrastructure`/`opcode`/`observed`/`before`/`expected`, which is what named the defect.
+  That was the last thing in front of the Kotlin backend: `platforms/android` and
+  `tests/consumers/android/blehub` are now **deleted**, the Maven package line is one repo
+  (`.work/staged/android-bleng-maven`, one coordinate `dev.blengine:bleng`), and the Android
+  artifact lane is `ffi::android-bleng-build` plus `tests/consumers/android/bleng`. Android now has
+  exactly one BLE implementation, in Rust. Report
+  `docs/testing/reports/2026-11-30-rust-android-full-scene-sequence.md`.
+  **The standing `auto_connect` link is implemented and
+  RF-proven**: the flag goes to `connectGatt(autoConnect = true)`, and
+  `just tauri::android-auto-connect` withdraws the peer, requests the link while nothing is
+  advertising, then lets the peer return — the link appears with no further tap (`scene=passed`).
+  That scene needed a new host channel: on Android the phone cannot write the fixture's directory, so
+  a `handoff` request goes to the app's own sandbox and the scene tool carries it to the fixture and
+  writes the ack back, which is why `peer-withdraw`/`peer-return` are acknowledged actions.
+  The scan surface gained
+  manufacturer sections in the canonical advertisement and accepts `company_id` /
+  `manufacturer_data` predicates plus Android scanner tuning — but the dashboard's scan form sends
+  neither the tuning fields nor anything else about them, so that path is host-tested only and is
+  **not** device evidence; the company-id field was added to the form and its filter is RF-verified
+  both ways (company 89 → only the fixture, 65535 → none, no filter → 35 ambient peers), and
+  `tests/scenes/mobile-radio-scan-company.json` pins the matching direction. The fixture profile now
+  declares `advertising.manufacturer_data` (company `0x0059`, encoded by the host over BTP — no
+  re-flash). Duplicates are collapsed per peer unless the caller asked for every advertisement,
+  which the device shows as `×1` per row by default.
+  Reports `docs/testing/reports/2026-11-30-rust-android-backend-p0.md`,
+  `docs/testing/reports/2026-11-30-rust-android-link-path.md`,
+  `docs/testing/reports/2026-11-30-rust-android-gatt-io.md`,
+  `docs/testing/reports/2026-11-30-rust-android-inventory.md`,
+  `docs/testing/reports/2026-11-30-rust-android-scan-surface.md`,
+  `docs/testing/reports/2026-11-30-rust-android-mobile-radio-session.md`,
+  `docs/testing/reports/2026-11-30-rust-android-auto-connect.md` and
+  `docs/testing/reports/2026-11-30-rust-android-full-scene-sequence.md`.
+  **The JNI seam was audited for what a Rust backend makes redundant (2026-12-01), report
+  `docs/testing/reports/2026-12-01-android-jni-audit.md`.** Discovery is now **one** crossing
+  (`BleHubSeam.topology` → `mapper::topology`, a bounds-checked size-prefixed blob) instead of one
+  per attribute field, and read values ride their callback instead of a second call that
+  re-resolved the attribute; the seam lost nine topology getters, two value getters and four
+  arity-specific helpers (40 → 30 statics, `jni_bridge` 1324 → 1144 lines). The sequence above was
+  re-passed 22/22 twice across that change. A second pass removed the remaining mechanical
+  duplication: ten copies of the "did the framework accept this?" block became one `accept_bool`,
+  and the device inventory is **one** table (`BleHubSeam.deviceRecords` → `mapper::device_records`)
+  instead of two address lists plus a name per row — `knowsAddress` now answers from that same
+  table, so the seam lost another two statics (40 → 28) and `jni_bridge` reached 1068 lines. The
+  workbench install glue is one `request(...)` helper instead of two duplicated JNI entries. That
+  pass was re-run on the phone (`android-rust-radio`, including `mobile-radio-adopt-platform`, the
+  inventory path). The same round ran the iOS simulator lanes:
+  `BleHubBlengHostNativeTests` 48/48 and `BleHubBlengHostUITests` 2 passed + 2 declared skips
+  (consent needs the host permission recipe; the scene driver has no plan on that lane) —
+  simulator passes are not RF evidence.
+  `just tauri::android-rust-radio` is the whole lane: **three** fixture sessions, eight plans
+  (a session's coordination mode is fixed at start and the `notification` handshake is consumed
+  once, so different peer behaviour means a different session). Session one (`scan-company`,
+  `scan`, `radio-gatt`, `adopt-platform`, `descriptor`, `notify`) all `scene=passed` with
+  `notification=applied` on 2026-11-30; `rust-background` adds the away window and
+  `android-auto-connect` the withdraw-then-return peer. Android throttles one app to five scans per
+  30 s, so the session spaces its launches by 10 s: a plan whose `advertisement` list is empty of
+  even the room's ambient peers was throttled, not left without a peer.
+  `handoff` names now say which kind they are — a gate names the state the App reached
+  (`subscription-enabled`, `subscription-disabled`, `connected`), an acked action is an imperative
+  to the peer (`peer-withdraw`, `peer-return`, acknowledged as `<name>-applied`). `connected` keeps
+  its name on purpose: the fixture's `passive-disconnect` coordination is driven by the Apple
+  probe lanes too, so one fact keeps one name across lanes. The vocabulary has **one source**,
+  `tools/scenes/handoffs.json`, and three readers that cannot share code: the validator
+  (`handoffs.NAMES`), the Tauri driver (`include_str!`), and every macOS/iOS probe app (generated
+  `tests/hil/apple/support/SceneHandoffMarkers.swift`). Python producers name a marker through
+  `handoffs.Marker`, Swift call sites through `SceneHandoffMarkers`, and
+  `tools/tests/test_handoff_vocabulary.py` refuses a literal on either side, requires a handler for
+  every declared name, pins the embedded path and re-renders the Swift file — so adding or renaming
+  a marker is one spec diff. The spec is **compiled into the App**, so a plan that uses a new marker
+  needs a rebuilt APK; an old install answers `scene=plan-error … is not in the vocabulary`, which
+  `tools/tauri_mobile/android_scene.py` now treats as a failure (a verdict without a `code=` is
+  still a verdict, and a pushed plan with no verdict at all is a failure too — it used to report
+  that as green).
+
 - Tauri lane split (2026-11-29): the automated **workbench** is `tests/consumers/tauri-bleng`
   (self-contained: app crate, scene executor, pinned surface, mobile shells) and the
   usage **quickstart** is `examples/tauri-quickstart`; the shared React + Astryx dashboard moved to
-  `frontends/dashboard`. Offline gates green (`tauri::gate`, 19 fake scenes on macOS, on the iOS
+  `frontends/dashboard`. The quickstart is one crate for three targets too (`src/lib.rs` carries
+  the `mobile_entry_point`, `src/main.rs` the desktop CLI) but carries no scene apparatus, so its
+  mobile coverage is compile-only (`tauri::quickstart-mobile-check <target>`). Offline gates green (`tauri::gate`, 19 fake scenes on macOS, on the iOS
   simulator and on the Android device at the split; the lane now has 21 plans — `adopt`, then
   `adopt-platform`, which re-addresses the connected peer by its `platform_id` without scanning.
   After `adopt-platform` was added the whole set passed 21/21 on the macOS window, in the browser
@@ -120,7 +304,10 @@ pending gate into a pass.
   unification `docs/testing/reports/2026-11-29-tauri-rn-operation-parity.md`):
   the guest package is `@blengine/tauri-bleng` (scope shared with the RN package), and its 39
   commands are the JS function names in snake_case with RN's word order (`begin_scan` /
-  `beginScan`, `begin_subscription` / `beginSubscription`). The whole operation model is the RN
+  `beginScan`, `begin_subscription` / `beginSubscription`). That alignment is mechanical, not a
+  convention: `tools/api_parity.py` maps every RN capability method to its Tauri command (or records
+  why it has none) and `just desktop api-parity` (inside `tauri::gate`) fails when either adapter
+  gains an operation alone. The whole operation model is the RN
   one: **every** operation has a submission (`begin_*` → `{ operation }`), one generic
   `wait_operation` / `cancel_operation` pair, and three lane-bound `wait_*` (`wait_connect`,
   `wait_scan_started`, `wait_subscription_enabled`) that install the lane the submission was bound
@@ -240,9 +427,10 @@ evidence and no iOS one.** The plugin's `mobile.rs` and the workbench app
 (`tests/consumers/tauri-bleng`) serve desktop, iOS and Android; on iOS the simulator app installs
 the Apple owner through the shared launcher
 (`bootstrap=installed`, `tauri::ios-bootstrap`) but has no Bluetooth, so `adapter` is
-`unavailable` there. On the OnePlus PHB110 the tracked Kotlin bootstrap
-(`tests/consumers/tauri-bleng/android/src/main/kotlin`, JNI seam in `src/android.rs`, one Rust image via
-`uniffi.component.blehub.libraryOverride`) installs the owner and the radio answers:
+`unavailable` there. On the OnePlus PHB110 the plugin's Android half
+(`integrations/tauri-plugin-bleng/android/`, registered from Rust; the seam is the platform crate's
+`java/` source, not a copy) initializes the platform seam and the plugin's Rust half installs the
+owner, and the radio answers:
 `tauri::android-scene` prints `android_bootstrap=installed adapter=powered_on`, and
 `… radio-gatt.json` drives the real dashboard to scan (real advertisements), connect, discover 21
 characteristics and read the fixture's `BleHub` bytes (`scene=passed`), and the fixture's
@@ -253,8 +441,11 @@ subscription (`mobile-radio-descriptor.json`). A 12 s home/away window
 notification and its own unsubscribe **before** the host resumed the task, in the same pid; the
 sample has no `connectedDevice` foreground service, so no long/Doze/soak claim follows. A
 physical iPhone remains
-the only missing radio answer; Android's app now requests its own runtime permissions (the dialog's
-"Allow" is still a human tap, so radio runs on the lab phone pre-grant with `pm grant`). Three iOS
+the only missing radio answer; the plugin requests the Bluetooth runtime permissions itself on the host's first BLE call (`initialize`), not at app launch (the dialog's
+"Allow" is still a human tap, so radio runs on the lab phone pre-grant with `pm grant`). The sample
+apps' display name is `BLEngine` / `BLEngine Workbench` (`productName`); bundle ids stay
+`dev.blengine.*`, host tools derive `<productName>.app` from `tauri.conf.json`, and an iOS re-init
+needs `pixi run just tauri::ios-project` (CoreBluetooth framework + usage strings). Three iOS
   scenes have paid an extra 9-23 min
   (`link-facts` 1407 s, `ccc-enable-reject` 1168 s, `devices-kinds` 553 s) while the same plan
   standalone runs in 13-36 s. The shape is measured: one press costs `press≈120.6 s` while
@@ -314,7 +505,8 @@ the only missing radio answer; Android's app now requests its own runtime permis
   reviewed snapshot (`blehub`, `bleng`, `bleng-supervisor`, the two UniFFI images) is the **freeze
   tier**. Non-frozen libraries may live there too (`bleng-host` = assemble one owner for a Rust
   host, `bleng-protocol` = the serde/TypeScript projection, `bleng-server` = the local single-client
-  session); they must own no contract and add no snapshot. `integrations/` is the adapter tier and
+  session, `blehub-backend` = the infrastructure every backend implementation shares); they must own
+  no contract and add no snapshot. `integrations/` is the adapter tier and
   may depend on `crates/` but never on `examples/`; a library shared by two adapters belongs in
   `crates/`, never in `integrations/`. `frontends/` is the UI-package tier: React + TypeScript +
   Astryx is the standard for every interface there, and a package may depend on `crates/` and
@@ -331,6 +523,10 @@ the only missing radio answer; Android's app now requests its own runtime permis
   wait and independent cancel.
 - Backends own native handles, callback correlation, bounded serialized I/O and watchdogs. Native
   submission is not remote delivery; platform cancellation is not rollback; process death is not resource-zero.
+- Logging: library, platform and adapter crates emit `tracing` records and install **no** subscriber;
+  an application (the CLI, the quickstart, the workbench) installs `tracing-subscriber`. `eprintln!`
+  is for CLI output and verbatim evidence/receipt lines (the `bleng: ` receipt prefix host tooling
+  greps), never for diagnostics.
 - Production backends live under `platforms/`; reusable Rust support under
   `testkits/blehub-testkit`; FFI/artifact consumers stay separate from UI/RF scenarios. Apple
   uses CoreBluetooth directly; Android uses Framework BLE APIs.
@@ -384,6 +580,7 @@ snapshot change goes through that review again.
 
 - Plan: [`.plan/PLAN.md`](.plan/PLAN.md)
 - Responsibilities: [`docs/research/cross-cutting/testing-layer-responsibilities.md`](docs/research/cross-cutting/testing-layer-responsibilities.md)
+- FFI/backend seams, what the Swift Apple backend still costs and the ordered retirement list: [`docs/research/cross-cutting/backend-ffi-seams.md`](docs/research/cross-cutting/backend-ffi-seams.md)
 - ABI freeze readiness (mechanical gates, human review items, what is explicitly not a freeze condition): [`docs/research/cross-cutting/abi-freeze-readiness.md`](docs/research/cross-cutting/abi-freeze-readiness.md)
 - Apple gates: [`docs/testing/apple.md`](docs/testing/apple.md)
 - Mobile scene lanes (what each lane proves, the order to run after attaching a phone or simulator, and what is explicitly unrun): [`docs/testing/mobile-scene-lanes.md`](docs/testing/mobile-scene-lanes.md)

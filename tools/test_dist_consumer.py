@@ -196,10 +196,7 @@ class MavenCoverageTests(unittest.TestCase):
         / "build.gradle"
     )
     JUST = PROJECT_ROOT / "just" / "package" / "mod.just"
-    STAGED = (
-        PROJECT_ROOT / ".work" / "staged" / "android-maven",
-        PROJECT_ROOT / ".work" / "staged" / "android-bleng-maven",
-    )
+    STAGED = (PROJECT_ROOT / ".work" / "staged" / "android-bleng-maven",)
     DECLARED = re.compile(r"api\s*\(?\s*'([\w.\-]+):([\w.\-]+):([\w.\-]+)'")
     # Coordinates in *our* group are shipped in the local repository package; everything else
     # (coroutines, junit, androidx, react-android) comes from a public repository, and asserting
@@ -221,11 +218,13 @@ class MavenCoverageTests(unittest.TestCase):
             f"no `api 'group:artifact:version'` in the {self.PACKAGED_GROUP_PREFIX} group found",
         )
 
-    def test_the_package_recipe_merges_the_staged_repositories(self) -> None:
+    def test_the_package_recipe_merges_the_staged_repository(self) -> None:
         just = self.JUST.read_text(encoding="utf-8")
-        for repo in (".work/staged/android-maven", ".work/staged/android-bleng-maven"):
-            with self.subTest(repo=repo):
-                self.assertIn(repo, just)
+        self.assertIn(".work/staged/android-bleng-maven", just)
+        # One repository for the whole Android package line: the Kotlin backend's own staged
+        # repository was retired with it, and a second repo here would ship an artifact no
+        # consumer depends on.
+        self.assertNotIn(".work/staged/android-maven", just)
 
     def test_every_declared_coordinate_is_in_the_staged_repositories(self) -> None:
         if not all(repo.is_dir() for repo in self.STAGED):

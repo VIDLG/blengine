@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from tools.tauri_mobile import ios_bootstrap
 
@@ -37,6 +40,14 @@ class IosBootstrapTests(unittest.TestCase):
 
     def test_the_app_identifier_comes_from_the_sample(self) -> None:
         self.assertEqual(ios_bootstrap.app_identifier(), "dev.blengine.workbench")
+
+    def test_the_app_path_is_named_by_the_config(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            conf = Path(temporary) / "tauri.conf.json"
+            conf.write_text(
+                json.dumps({"productName": "Synthetic App"}), encoding="utf-8"
+            )
+            self.assertEqual(ios_bootstrap.app_path(conf).name, "Synthetic App.app")
 
 
 if __name__ == "__main__":

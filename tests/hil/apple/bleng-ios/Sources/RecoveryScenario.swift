@@ -159,7 +159,7 @@ func verifyAppleRecoveryRf(
                         await evidence.commandCompletion(enabled.command, after: enabled.index)
                     }
                     guard !completion.failed else { throw ScanProbeFailure.invalid("recovery enable failed") }
-                    try recoveryMarker(directory, "subscription-enabled")
+                    try recoveryMarker(directory, SceneHandoffMarkers.subscriptionEnabled)
                     let value = try await awaitScanEvidence("scoped recovery EF notification", seconds: 60) {
                         await evidence.notificationValue(
                             after: completion.index, connection: link.connection, session: link.session,
@@ -169,7 +169,7 @@ func verifyAppleRecoveryRf(
                     guard value.value == Data([0xef]) else {
                         throw ScanProbeFailure.invalid("recovery notification was not EF")
                     }
-                    try recoveryMarker(directory, "connected")
+                    try recoveryMarker(directory, SceneHandoffMarkers.connected)
                     try await awaitRecoveryMarker(directory, "fault-triggered")
                     let passive: (index: Int, result: String, errorCategory: String?)
                     do {

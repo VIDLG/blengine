@@ -25,7 +25,6 @@ pixi run just freeze::closed-loop-init .work/freeze-closed-loop.json
 # 2. Fill each step's argv (`[]` = no args) or move a key into "skip". See the commands below.
 #    Example entries:
 #      "android-native-contract": ["3ac5cc09"],
-#      "android-backend-consumer": ["physical"],
 #      "consumer-ios": [],
 #      "android-sequence": ["--device", "3ac5cc09", "--output", ".work/android-native-sequence/<ts>"],
 #      "ios-sequence": ["--device", "00008110-...", "--output", ".work/ios-native-sequence/<ts>"]
@@ -79,12 +78,12 @@ Offline gates are safe and cheap; the runbook's `closed-loop-offline` recipe run
 
 Artifact consumers (build/run from staged artifacts; some need a device):
 
-6. `pixi run just ffi android-backend-consumer <auto|physical>`
-7. `pixi run just ffi android-bleng-build`
-8. `pixi run just apple consumer-ios`
-9. `pixi run just apple consumer-macos`
-10. `pixi run just apple consumer-bleng-macos`
-11. `pixi run just apple consumer-bleng-ios-unsigned`
+6. `pixi run just ffi android-bleng-build` (the only Android artifact lane; the Kotlin backend's
+   `android-backend-consumer` was retired with it)
+7. `pixi run just apple consumer-ios`
+8. `pixi run just apple consumer-macos`
+9. `pixi run just apple consumer-bleng-macos`
+10. `pixi run just apple consumer-bleng-ios-unsigned`
 
 Device gates (real phone/DK; flags owned by each lane — see the lane docs):
 

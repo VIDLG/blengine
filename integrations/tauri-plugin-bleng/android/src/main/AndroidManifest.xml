@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The permissions the backend uses, declared by the plugin so an integrator's manifest merge
+  supplies them to the app. The set splits by platform version because the two eras use different
+  permissions for the same operation.
+
+  API 31+ (runtime, granted to the app's process):
+    BLUETOOTH_SCAN     scanning. `neverForLocation` asserts no scan result is used to derive
+                       location — that is what lets the app avoid ACCESS_FINE_LOCATION, and it is
+                       required: without it the scanner starts and delivers nothing.
+    BLUETOOTH_CONNECT  connecting, GATT, the device name, bonding.
+
+  API <= 30 (install-time, granted by manifest merge alone):
+    BLUETOOTH            connecting and reading the device name.
+    BLUETOOTH_ADMIN      scanning and bonding — `BluetoothLeScanner.startScan` and
+                         `BluetoothDevice.createBond` are both annotated
+                         `@RequiresLegacyBluetoothAdminPermission` below S
+                         (docs/platform-api-reference/android/BluetoothLeScanner.java).
+    ACCESS_FINE_LOCATION scanning results.
+
+  Keep the `maxSdkVersion` caps: without them every Android 12+ install would request location even
+  though BLUETOOTH_SCAN covers it.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+</manifest>

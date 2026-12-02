@@ -49,7 +49,12 @@ export default defineConfig({
     // Astryx source build: splits StyleX output into `astryx-base` (library) and
     // `product` layers, and resolves `@astryxdesign/core` to its TypeScript source.
     ...astryxStylex({ rootDir }),
-    react(),
+    react({
+      // React Compiler. The dashboard is the product UI, so it is the place the compiler must
+      // prove itself; the sample UIs use the same switch (`@vitejs/plugin-react` v6 drives it
+      // through oxc, hence the `oxc-transform-react` dev dependency).
+      compiler: true,
+    }),
     externalizeLayerStatement(),
   ],
   resolve: {
@@ -79,8 +84,9 @@ export default defineConfig({
     sourcemap: false,
   },
   server: {
-    // Fixed, because `examples/tauri-quickstart/tauri.conf.json` pins this port as its
-    // `devUrl`: a silently shifted port would leave `tauri dev` on a blank window.
+    // Fixed, because `tests/consumers/tauri-bleng/tauri.conf.json` names this port as its
+    // `devUrl`: a silently shifted port would leave that app's Tauri dev server on a blank
+    // window.
     port: 5173,
     strictPort: true,
     // `npm run dev` against a running daemon: the proxy must claim the daemon's own

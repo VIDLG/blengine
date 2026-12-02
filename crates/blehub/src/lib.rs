@@ -5,7 +5,7 @@ pub mod ffi;
 mod hub;
 pub mod ingress;
 
-pub use assembly::{BackendAssembly, BackendHandoff, attach_backend, deliver_backend};
+pub use assembly::{BackendAssembly, attach_backend};
 pub use backend::BleBackend;
 pub use contract::*;
 pub use hub::BleHub;

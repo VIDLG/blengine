@@ -113,9 +113,37 @@ class BlengPackagingTests(unittest.TestCase):
         rules = (package.PACKAGING_PROJECT / "bindings/consumer-rules.pro").read_text(
             encoding="utf-8"
         )
-        for namespace in ("dev.blehub.**", "dev.bleng.**", "dev.bleng_supervisor.**"):
+        for namespace in (
+            "dev.blehub.**",
+            "dev.bleng.**",
+            "dev.bleng_supervisor.**",
+            # The seam Rust calls by name; see the file's comment.
+            "dev.blengine.blehub.rust.**",
+        ):
             with self.subTest(namespace=namespace):
                 self.assertIn(f"-keep class {namespace} {{ *; }}", rules)
+
+    def test_jna_desktop_reference_is_suppressed(self) -> None:
+        # `net.java.dev.jna:jna` references `java.awt.Component` from `getWindowHandle0`; Android
+        # has no AWT, so a minifying app fails R8 outright unless the AAR suppresses it.
+        rules = (package.PACKAGING_PROJECT / "bindings/consumer-rules.pro").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("-dontwarn java.awt.**", rules)
+
+    def test_jna_keeps_its_reflective_fields(self) -> None:
+        # JNA reads its own fields (`Pointer.peer`, structure layouts) reflectively and its AAR
+        # ships no rules: a minified release failed with "Can't obtain peer field ID for class
+        # com.sun.jna.Pointer" on the first session.
+        rules = (package.PACKAGING_PROJECT / "bindings/consumer-rules.pro").read_text(
+            encoding="utf-8"
+        )
+        for rule in (
+            "-keep class com.sun.jna.** { *; }",
+            "-keepclassmembers class * extends com.sun.jna.** { *; }",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, rules)
 
     def test_export_audit_rejects_extra_components_and_probe_objects(self) -> None:
         expected = EXPECTED_EXPORTS

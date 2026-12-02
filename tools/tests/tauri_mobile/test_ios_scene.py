@@ -70,7 +70,7 @@ class IosSceneTests(unittest.TestCase):
     def test_a_dashboard_newer_than_the_app_is_a_stale_build(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            app = root / "BleHub.app"
+            app = root / "App.app"
             dist = root / "dist"
             app.mkdir()
             dist.mkdir()
@@ -83,7 +83,7 @@ class IosSceneTests(unittest.TestCase):
     def test_a_fresh_app_is_not_stale(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            app = root / "BleHub.app"
+            app = root / "App.app"
             dist = root / "dist"
             app.mkdir()
             dist.mkdir()

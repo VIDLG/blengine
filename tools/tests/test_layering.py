@@ -17,7 +17,9 @@ aliases and fails on:
 * any path dependency pointing outside the repository.
 
 It is deliberately about *declared* dependencies, not every string: prose and comments may name a
-lane, and a doc link is not an edge.
+lane, and a doc link is not an edge. A path may be written in the member or once in
+`[workspace.dependencies]` and inherited with `workspace = true`; both are expanded here, because a
+refactor that centralises the paths must not turn this guard into a no-op.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import json
 import re
 import unittest
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +56,11 @@ TESTKIT_NORMAL_DEP_TIERS = {"examples", "integrations", "tests/consumers"}
 
 @dataclass(frozen=True)
 class Edge:
-    """One declared path dependency and the table that declares it."""
+    """One declared dependency that names a directory, and the table that declares it.
+
+    `target` is already resolved: repository-relative, or absolute when it points outside the
+    repository.
+    """
 
     table: str
     name: str
@@ -80,19 +87,70 @@ def tier_of(relative: Path) -> str:
     return parts[0]
 
 
+@cache
+def shared_dependencies(workspace_root: Path) -> dict[str, Any]:
+    """The `[workspace.dependencies]` table a manifest inherits from."""
+    document = tomllib.loads(
+        (workspace_root / "Cargo.toml").read_text(encoding="utf-8")
+    )
+    section = document.get("workspace", {}).get("dependencies")
+    return section if isinstance(section, dict) else {}
+
+
+def resolve_edge(
+    manifest: Path,
+    workspace_root: Path,
+    name: str,
+    spec: dict[str, Any],
+    shared: dict[str, Any],
+) -> tuple[str, bool] | None:
+    """`(target, optional)` for one dependency, or `None` when it names no directory.
+
+    `target` is repository-relative, or absolute when the dependency points outside the
+    repository. An inherited entry takes its `path` from the workspace table, where it is relative
+    to the workspace root rather than to the member that asks for it.
+    """
+    optional = bool(spec.get("optional"))
+    target = spec.get("path")
+    base = manifest.parent
+    if not isinstance(target, str):
+        if spec.get("workspace") is not True:
+            return None
+        declared = shared.get(name)
+        if not isinstance(declared, dict):
+            return None
+        optional = optional or bool(declared.get("optional"))
+        target = declared.get("path")
+        if not isinstance(target, str):
+            return None  # a registry version inherited by name: no directory to check
+        base = workspace_root
+    resolved = (base / target).resolve()
+    try:
+        return resolved.relative_to(ROOT).as_posix(), optional
+    except ValueError:
+        return resolved.as_posix(), optional
+
+
 def dependencies(path: Path) -> list[Edge]:
-    """Every path dependency, with the table and `optional` flag that declare it."""
+    """Every dependency that names a directory, with the table and `optional` flag that declare it."""
     document = tomllib.loads(path.read_text(encoding="utf-8"))
+    # A manifest that declares its own `[workspace]` is the root of a standalone workspace (the
+    # Tauri hosts, which keep the Tauri graph out of the repository's lock file); everything else
+    # inherits from this repository. A member never inherits from a *sibling* workspace.
+    workspace_root = path.parent if "workspace" in document else ROOT
+    shared = shared_dependencies(workspace_root)
     edges: list[Edge] = []
     for table in ("dependencies", "dev-dependencies", "build-dependencies"):
         section: Any = document.get(table)
         if not isinstance(section, dict):
             continue
         for name, spec in section.items():
-            if isinstance(spec, dict) and isinstance(spec.get("path"), str):
-                edges.append(
-                    Edge(table, str(name), spec["path"], bool(spec.get("optional")))
-                )
+            if not isinstance(spec, dict):
+                continue
+            edge = resolve_edge(path, workspace_root, str(name), spec, shared)
+            if edge is not None:
+                target, optional = edge
+                edges.append(Edge(table, str(name), target, optional))
     return edges
 
 
@@ -108,15 +166,6 @@ def default_features(path: Path) -> set[str]:
     return {str(entry) for entry in default}
 
 
-def resolve(owner: Path, target: str) -> str:
-    """The repository-relative directory a path dependency points at."""
-    resolved = (owner.parent / target).resolve()
-    try:
-        return resolved.relative_to(ROOT).as_posix()
-    except ValueError:
-        return resolved.as_posix()
-
-
 class LayeringTests(unittest.TestCase):
     def test_no_package_tier_reaches_an_app_or_a_consumer(self) -> None:
         problems: list[str] = []
@@ -125,9 +174,9 @@ class LayeringTests(unittest.TestCase):
             tier = tier_of(owner)
             enabled_by_default = default_features(path)
             for edge in dependencies(path):
-                resolved = resolve(owner, edge.target)
+                resolved = edge.target
                 where = f"{owner.as_posix()} [{edge.table}] {edge.name} → {resolved}"
-                if not (ROOT / resolved).exists() and not resolved.startswith("/"):
+                if not (ROOT / resolved).exists():
                     problems.append(f"{where}: the target is not in this repository")
                     continue
                 if tier in {"crates", "platforms", "integrations", "frontends"}:

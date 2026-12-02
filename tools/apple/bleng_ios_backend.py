@@ -17,6 +17,7 @@ from tests.peripherals.nrf52840 import profile as nrf_profile
 from tests.peripherals.nrf52840.fixture_session import prepare_session
 from tools.apple import consumer_bleng_ios as consumer
 from tools.apple import consumer_ios, rf_fixture, test_ios_runtime, xcodegen_toolchain
+from tools.scenes import handoffs
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = ROOT / "tests/hil/apple/bleng-ios/project.yml"
@@ -1035,12 +1036,12 @@ def _subscription_device_run(
         _wait_for_device_marker(
             xcrun, device_id, bundle, run_id, f"{mode}-enabled", timeout=240, mode=mode
         )
-        _write_host_marker(coordination_path, "subscription-enabled")
+        _write_host_marker(coordination_path, handoffs.Marker.SUBSCRIPTION_ENABLED)
         _wait_for_host_marker(coordination_path, "value-applied", timeout=60)
         _wait_for_device_marker(
             xcrun, device_id, bundle, run_id, f"{mode}-disabled", timeout=60, mode=mode
         )
-        _write_host_marker(coordination_path, "subscription-disabled")
+        _write_host_marker(coordination_path, handoffs.Marker.SUBSCRIPTION_DISABLED)
         _wait_for_host_marker(coordination_path, "post-disable-triggered", timeout=60)
         _copy_marker_to_device(
             xcrun, device_id, bundle, run_id, "post-disable-triggered"
@@ -1154,16 +1155,18 @@ def _recovery_device_run(
             prefix = f"cycle-{cycle}/" if mode == "recovery" else ""
             if mode == "recovery":
                 host_marker(prefix + "fixture-ready")
-            device_marker(prefix + "subscription-enabled", timeout=90)
-            _write_host_marker(coordination_path, prefix + "subscription-enabled")
+            device_marker(prefix + handoffs.Marker.SUBSCRIPTION_ENABLED, timeout=90)
+            _write_host_marker(
+                coordination_path, prefix + handoffs.Marker.SUBSCRIPTION_ENABLED
+            )
             _wait_for_host_marker(
                 coordination_path,
                 prefix + "value-applied",
                 timeout=60,
                 progress=progress,
             )
-            device_marker(prefix + "connected")
-            _write_host_marker(coordination_path, prefix + "connected")
+            device_marker(prefix + handoffs.Marker.CONNECTED)
+            _write_host_marker(coordination_path, prefix + handoffs.Marker.CONNECTED)
             host_marker(prefix + "fault-triggered")
             device_marker(prefix + "passive-disconnected")
             if mode == "recovery":

@@ -8,18 +8,22 @@ description = "Composition root: assemble one BLE owner (BLeng through Superviso
 
 [features]
 default = []
-# Links the production Swift AppleBleBackend on macOS. Requires a Swift toolchain and
-# BLEHUB_APPLE_UNIFFI_PACKAGE_PATH (the generated Apple UniFFI bindings package).
-apple-backend = []
+# Links the Rust CoreBluetooth backend (`platforms/apple-rust`) on Apple targets. No Swift
+# toolchain, no UniFFI staging and no backend handoff: the host assembles the backend directly.
+apple-rust-backend = ["dep:blehub-apple"]
 
 [dependencies]
-blehub = { path = "../blehub" }
-bleng = { path = "../bleng" }
-bleng-protocol = { path = "../bleng-protocol" }
-bleng-supervisor = { path = "../bleng-supervisor" }
+blehub.workspace = true
+bleng.workspace = true
+bleng-protocol.workspace = true
+bleng-supervisor.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+# A platform backend the host may assemble itself. The crate is empty on non-Apple targets, so
+# keeping it in the normal table costs nothing there and keeps the layering guard's view of the
+# edge honest.
+blehub-apple = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The host's own tests need a backend the host itself refuses to build.
-blehub-testkit = { path = "../../testkits/blehub-testkit" }
+blehub-testkit.workspace = true

@@ -8,8 +8,7 @@ staged production image; an RN source-checkout host does not replace an artifact
 
 | Location | Boundary under test | UI role |
 |---|---|---|
-| `android/blehub/` | Published BleHub/Android backend artifacts and native conformance | No product UI assertions |
-| `android/bleng/` | Published combined BLeng/Supervisor UniFFI image | No product UI assertions |
+| `android/bleng/` | Published combined BLeng/Supervisor UniFFI image — the one Android artifact the package line ships | No product UI assertions |
 | `apple/blehub/ios`, `apple/blehub/macos` | Apple BleHub package and production backend consumers | Native test harness, not RN UI |
 | `apple/bleng/ios`, `apple/bleng/macos` | Combined Apple BLeng package consumers | Native test harness, not RN UI |
 | [`react-native-bleng/`](react-native-bleng/README.md) | Formal JS API and its Nitro/native bridge | **Only RN App** |
@@ -23,8 +22,10 @@ host (an edit is testable immediately), while `packaged/` answers "did the packe
 working?" and deliberately repacks first (`just package::smoke`). One directory cannot be both
 without either slowing the inner loop or letting the artifact proof go stale.
 
-The maintained native layout is now platform → package line → OS target where needed. Android
-`blehub` and `bleng` remain independent Gradle roots, not modules of a shared consumer project.
+The maintained native layout is now platform → package line → OS target where needed.
+`android/bleng` is a single Gradle root: `android/blehub/` (the Kotlin backend's artifact consumer)
+was retired with the backend itself on 2026-11-30, and Android now has one BLE implementation
+(`platforms/android-rust`), shipped inside `dev.blengine:bleng`.
 An Apple native consumer may need an executable bundle for the OS/runtime without testing a
 user interface; “no UI semantics” does not mean “no executable target”.
 
@@ -113,8 +114,9 @@ Migration of native source/build roots:
 
 | Previous root | Maintained root |
 |---|---|
-| `android/` (old Gradle root) | `android/blehub/` |
+| `android/` (old Gradle root) | `android/bleng/` |
 | `android-bleng/` | `android/bleng/` |
+| `android/blehub/` (Kotlin backend consumer, retired 2026-11-30) | none — the backend is `platforms/android-rust` |
 | `apple/ios/`, `apple/macos/` | `apple/blehub/ios/`, `apple/blehub/macos/` |
 | `apple/bleng-ios/`, `apple/bleng-macos/` | `apple/bleng/ios/`, `apple/bleng/macos/` |
 | `apple/bleng-rn-ios/` | Formal RN `ios/PlatformContract` + App/native-test compile gate; duplicate static Nitro consumer removed |
@@ -141,12 +143,11 @@ flush assertion. macOS execution does not prove iPhone or Android ART execution.
   `ios/BleHubBlengHostNativeTests`: directly verify the formal Kotlin/Swift seam, native Nitro
   Promise success/rejection, lifecycle reuse and applicable native cleanup observations. They do
   not prove Hermes/JS execution or UI behavior. These belong to the consumer, not to the
-  integration library's own test App or the legacy probe host. Android's production-session
-  worker retirement has a separate `AndroidPlatformSessionRetirementInstrumentedTest`: backend
-  construction without BLE initialization, then disposal/snapshot/owned-thread exit. A scoped
-  [three-test Android runtime pass](../../docs/testing/reports/2026-11-10-android-owned-worker-retirement.md)
-  now covers that path, not full Supervisor shutdown, active GATT cleanup or Hermes invalidation.
-  Pure worker error/join mechanics
+  integration library's own test App or the legacy probe host. Android's owner is Rust
+  (`Supervisor.nativeAndroid`), so the Kotlin side is one class and has no owned-thread or session
+  retirement of its own: what used to be a dedicated retirement test is covered by the
+  `shutdownView` assertions in the other instrumented tests and by the owner-generation recovery
+  scenes. Pure JVM mechanics
   live beside the integration implementation as JVM tests and run through
   `pixi run just react-native bleng-android-unit-test`, without an App/device or BLE initialization.
   Single-reader observation semantics are tested beside the Android integration and in the formal

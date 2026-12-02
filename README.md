@@ -50,9 +50,9 @@ flowchart TD
 | `crates/bleng` | Async runtime: actor, command reservations, waiter delivery, cleanup. |
 | `crates/bleng-supervisor` | Session/owner lifecycle, recovery policy, bounded observation lanes. |
 | `crates/blehub-uniffi`, `crates/bleng-uniffi` | One Stable UniFFI image per package line. |
-| `platforms/apple`, `platforms/android` | Production backends: CoreBluetooth, Android framework BLE. |
+| `platforms/apple`, `platforms/android-rust` | Production backends: Swift + CoreBluetooth for Apple, and the Rust Android backend behind its thin Java seam. Both implement `blehub::BleBackend`. |
 | `integrations/react-native-bleng`, `integrations/tauri-plugin-bleng` | Framework adapters: the RN (Nitro) package and the Tauri 2 plugin. |
-| `frontends/dashboard` | The shared React + Astryx front end consumed by the daemon sample, the Tauri quickstart and the Tauri workbench. |
+| `frontends/dashboard` | The shared React + Astryx front end consumed by the daemon sample and the Tauri workbench. The Tauri quickstart ships its own minimal `ui/`. |
 | `examples/desktop/cli`, `examples/tauri-quickstart`, `examples/react-native-bleng-quickstart` | Runnable samples: the daemon/CLI, the Tauri usage quickstart and the React Native usage quickstart. Never released. |
 | `tests/consumers/tauri-bleng` | Self-contained Tauri workbench: scene executor, pinned surface, mobile shells and scene plans. |
 | `api-snapshots/` | Reviewed public API shape; the mechanical stand-in for a freeze. |

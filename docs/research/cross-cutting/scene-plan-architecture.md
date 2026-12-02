@@ -41,11 +41,21 @@ for each because the surfaces are different.
 - **Vocabulary**: `wait`, `tap`, `type`, `read`, `sleep`; conditions are `equals`, `contains`,
   `count`, `min_count`; `within` / `within_text` scope a repeated control (one characteristic
   row, one advertisement).
-- **No environment steps**: a desktop webview has no system prompts, and a Tauri App that runs in
-  its own process does not need a `handoff` to let the host act — the Android driver pushes the
-  plan into the App's files and the scene runs after the bootstrap; the iOS driver writes the plan
-  into the container. Host actions around a scene (start/stop the fixture, background the app)
-  stay outside the plan and in the recipe.
+- **One environment step**: `handoff`, which writes a fixture coordination marker so a radio plan
+  can act mid-scene (subscribe, withdraw the peer, let it return) instead of racing a host timer.
+  Its action vocabulary is closed and has one source, `tools/scenes/handoffs.json`: the validator
+  reads it, the driver embeds it at compile time (`include_str!`), and every macOS/iOS probe app
+  gets it as a generated Swift file (`tests/hil/apple/support/SceneHandoffMarkers.swift`). Python
+  producers name a marker through `handoffs.Marker.<NAME>`, Swift call sites through
+  `SceneHandoffMarkers`, and a gate (`tools/tests/test_handoff_vocabulary.py`) refuses a literal on
+  either side, so adding or renaming one is a single spec diff. The desktop lane writes into
+  `BLENG_SCENE_COORDINATION` (the recipe set it when it started the fixture); a phone cannot write a
+  host directory, so the plan hands off into its own sandbox beside the receipt and
+  `tools/tauri_mobile/android_scene.py --handoff` carries the request out and the acknowledgement
+  back.
+- **No system-prompt step**: a webview has no permission dialogs to answer, so `answerAlert` stays
+  RN-only. Host actions *around* a scene (start/stop the fixture, background the app) still stay
+  outside the plan and in the recipe.
 
 ## Can they share one format?
 
@@ -58,6 +68,9 @@ Shared today, in host tooling (`tools/scenes/plan_schema.py`):
   called by both guards — every Tauri JSON plan and every plan the RN composer emits;
 - **canonical capability names** (`type`/`setText` → `set_text`) and the read-label rule
   (unique `as` within one plan);
+- the **`handoff` action vocabulary** (`tools/scenes/handoffs.json`, with each entry's
+  `acked` flag) — data, with one generated artifact (`tests/hil/apple/support/
+  SceneHandoffMarkers.swift`) for the probe apps, so no lane can hold a private copy;
 - the **guard idea** it enforces: the host's needs are a subset of the App's declared surface.
 
 Not shared, and not worth forcing:

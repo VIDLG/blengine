@@ -1041,7 +1041,8 @@ Apple can [queue native unsubscription before discovery](../../../platforms/appl
 and [retire those routes](../../../platforms/apple/Sources/BleHubApple/GattIoController.swift#L340-L390)
 without a subscription-invalidation event; discovery may then fail while the old
 GATT database remains committed. Keeping an active BLeng route in that case would
-incorrectly imply subscription survival. [Android discovery admission](../../../platforms/android/library/src/main/kotlin/dev/blehub/android/AndroidBleBackend.kt#L310-L312)
+incorrectly imply subscription survival. Android discovery admission
+(now `platforms/android-rust`; it was the Kotlin backend when this was written)
 already requires disabling subscriptions before rediscovery. The BLeng guard
 avoids relying on implicit backend unsubscription or changing the thin contract.
 

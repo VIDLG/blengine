@@ -42,7 +42,12 @@ from .rf_fixture import preflight_fixture
 from .rf_runner import ProgressReporter, phase_scope
 from .scene_android_native import NativeAndroidSceneDriver
 from .scene_native import GATT_TARGET_KEYS, SUBSCRIPTION_KINDS
-from .scene_targets import io_target, read_write_target, subscription_target
+from .scene_targets import (
+    advertising_service_data,
+    io_target,
+    read_write_target,
+    subscription_target,
+)
 
 
 def _remaining(deadline: float) -> float:
@@ -453,6 +458,7 @@ def run_android_scan(
                 service_filter=plan.contract.service_uuid,
                 subscription=subscription,
                 gatt=gatt,
+                expected_service_data=advertising_service_data(plan),
             ),
             **common,
         )

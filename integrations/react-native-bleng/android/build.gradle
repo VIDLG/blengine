@@ -76,10 +76,9 @@ kotlin {
 }
 
 dependencies {
+  // One artifact: the BLeng image also carries the Android backend (`Supervisor.nativeAndroid`)
+  // and its Java seam, so the Kotlin backend's AAR is not a dependency any more.
   api 'dev.blengine:bleng:0.0.1'
-  api('dev.blengine:blehub-android:0.0.1') {
-    exclude group: 'dev.blengine', module: 'blehub-uniffi'
-  }
   api 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2'
   implementation 'com.facebook.react:react-android:0.87.1'
   api project(':react-native-nitro-modules')

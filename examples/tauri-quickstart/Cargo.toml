@@ -3,32 +3,47 @@ name = "bleng-tauri-quickstart"
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
 publish = false
-description = "The BleHub dashboard in a Tauri window: the smallest app that uses the plugin"
+description = "The BLEngine quickstart window: the smallest app that uses the plugin"
 
 # A standalone workspace, for the same reason the consumer app is one: the Tauri graph is
 # large and platform-specific, and keeping it out of the repository's Cargo.lock keeps the
 # library builds fast.
 [workspace]
 
-[[bin]]
-name = "bleng-tauri-quickstart"
-path = "src/main.rs"
+[lib]
+# Mobile links the app as a library (staticlib on iOS, cdylib on Android); the desktop window is
+# the binary below. One crate, three targets: the platform decides which entry runs.
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# Tauri only embeds `frontendDist` when this feature is on; without it the window loads
-# `devUrl` and opens blank. `build.rs` refuses that mode by name.
+# `tauri::is_dev()` is `!cfg!(feature = "custom-protocol")`, so this feature decides whether the
+# build is the production shape at all. `build.rs` refuses a build without it by name.
 default = ["custom-protocol", "dev-fake-backend"]
 custom-protocol = ["tauri/custom-protocol"]
 # The demo defaults to the in-memory backend so it runs without a radio or a permission
 # prompt. It is a demo, not RF evidence.
 dev-fake-backend = ["tauri-plugin-bleng/dev-fake-backend"]
-# Link the production Swift `AppleBleBackend` (macOS only); needs `pixi run just apple prepare`.
-apple-backend = ["tauri-plugin-bleng/apple-backend"]
+# Link the Rust CoreBluetooth backend (macOS/iOS); real radio, so it is never the demo default.
+apple-rust-backend = ["tauri-plugin-bleng/apple-rust-backend"]
 
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-bleng = { path = "../../integrations/tauri-plugin-bleng" }
+# The app installs the subscriber; the plugin and the backend crates only emit `tracing` records.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+# Desktop-only adapters: `--backend`/`--help` parsing and the single-instance guard have no meaning
+# on a phone, so the sample's mobile build does not compile them.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+tauri-plugin-single-instance = "2"
+
+# Android has no usable stderr: logcat is where a native process' diagnostics land.
+[target.'cfg(target_os = "android")'.dependencies]
+tracing-android = "0.2"

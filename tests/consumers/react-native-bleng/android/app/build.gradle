@@ -62,8 +62,13 @@ react {
 
 /**
  * Set this to true to Run Proguard on Release builds to minify the Java bytecode.
+ *
+ * Off by default (the RN template's value). `just react-native formal-host-android-minify` flips it
+ * with `-PblengMinifyRelease=true`, because a minified release is a different program: R8 removes
+ * everything only named at run time (the Rust seam, Nitro's hybrid objects, JNA's reflective
+ * fields), and that gate is the only thing that notices.
  */
-def enableProguardInReleaseBuilds = false
+def enableProguardInReleaseBuilds = (findProperty("blengMinifyRelease") ?: "false").toBoolean()
 
 /**
  * The preferred build flavor of JavaScriptCore (JSC)

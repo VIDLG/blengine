@@ -11,7 +11,7 @@
 | 层 | 内容 | 今天的状态 |
 |---|---|---|
 | **可编译自包含** | JS/TS API、Nitro spec、生成的 `nitrogen/` glue、iOS Swift 源码、Android 源码与 Gradle 脚本、podspec、文档 | **已用白名单保证**（§2） |
-| **原生依赖可解析** | Apple：`BleHubUniFfi`、`BleHubApple`（桌面/Tauri 另需 `apple-host`）；Android：`dev.blengine:bleng` AAR | 按**名字/坐标**引用，由本机 staging 提供；**未决**（§5） |
+| **原生依赖可解析** | Apple：`BleHubUniFfi`、`BleHubApple`（RN iOS lane；2026-12-01 起桌面/Tauri 不再消费它们）；Android：`dev.blengine:bleng` AAR | 按**名字/坐标**引用，由本机 staging 提供；**未决**（§5） |
 
 硬性规则：包里不得出现 checkout 相对路径（例如 `.work/staged/...`、`../../platforms/...`）。
 原生依赖要么是一个可发布的坐标，要么是 vendored 进包的文件。
@@ -133,12 +133,14 @@ license 统一为 MIT：
 | `@blengine/bleng-protocol` | `crates/bleng-protocol/ts`（ts-rs 生成 + `package.json`） | 所有 TS 消费者共享的 wire 类型 |
 | `@blengine/react-native-bleng` | `integrations/react-native-bleng` | RN App（含 Nitro glue 与原生源码） |
 | `@blengine/tauri-bleng` | `integrations/tauri-plugin-bleng/guest-js` | Tauri 窗口（TS guest 层，Rust 侧由 plugin crate 提供） |
-| `bleng-android@0.0.1`（`kind: maven`，group `dev.blengine`） | `.work/staged/android-maven` + `.work/staged/android-bleng-maven` | Android Gradle（`dev.blengine:bleng` 等三个坐标） |
+| `bleng-android@0.0.1`（`kind: maven`，group `dev.blengine`） | `.work/staged/android-bleng-maven` | Android Gradle（`dev.blengine:bleng`） |
 | `bleng-apple@0.0.1`（`kind: podspec`） | `.work/staged/apple-bleng-react-native` | iOS：CocoaPods `pod 'BleHubApple', :path => '<dist>/bleng-apple/0.0.1/pods/BleHubApple'`；SwiftPM 用同一目录的 `Package.swift` |
 
-Maven 包把两个 staging 仓库**合并**成一个目录：集成方只加一条 `maven { url }`，坐标与
+Maven 包把 staging 仓库打成**一个**目录：集成方只加一条 `maven { url }`，坐标与
 `integrations/react-native-bleng/android/build.gradle` 里写的完全一致，所以将来换成真仓库时，
-集成方只改仓库地址、不改依赖声明。Apple 包直接收 staging **已经生成**的两个 podspec 与 XCFramework，
+集成方只改仓库地址、不改依赖声明。Kotlin 后端的 `dev.blengine:blehub-android` 与它自己的 staged
+仓库（`.work/staged/android-maven`）已于 2026-11-30 随 `platforms/android` 一起退役，现在这条 Maven
+线**只有一个坐标** `dev.blengine:bleng`（它同时带着 Rust Android 后端与其 Java seam）。Apple 包直接收 staging **已经生成**的两个 podspec 与 XCFramework，
 验证项是：podspec 的 `spec.name` 等于目录名、`spec.version` 等于 manifest 版本、`spec.dependency`
 能在包内解析、`vendored_frameworks` 存在且每个 slice 的静态库 sha256 不变。
 
@@ -278,6 +280,11 @@ pixi run just package::stale-strict   # 输入被清掉（无法证明新鲜）�
 
 ### 4.5 平台层在哪里，以及 Rust 宿主怎么消费
 
+> **2026-12-01 更新（先读这一段）。** 桌面/Tauri 的 Apple backend 已是 `platforms/apple-rust`
+> （Rust `BleBackend`），`bleng-host` 不再有 `build.rs`、不再需要 Swift 工具链或 bindings-only 包，
+> `platforms/apple-host` 与 `BLEHUB_APPLE_UNIFFI_PACKAGE_PATH` 已删除。因此下面“Rust 宿主怎样
+> 消费 Swift staging”的整段只描述 **RN iOS lane 及其 artifact consumer**，不再是桌面方案。
+
 包里的平台代码只有两种形态：**下游工具链自己编的源码**，和**我们编好的二进制**。没有第三种“藏起来”的做法。
 
 | 层 | 发布物里的形态（实测路径） | 下游需要什么工具链 |
@@ -287,13 +294,14 @@ pixi run just package::stale-strict   # 输入被清掉（无法证明新鲜）�
 | Swift（UniFFI 生成绑定） | `pods/BleHubUniFfi/Sources/BleHubUniFfi/{blehub,bleng,bleng_supervisor}.swift` + C 头 | 同上 |
 | Rust | `BleHubUniFfiNative.xcframework` 的三个 slice（`ios-arm64`、`ios-arm64_x86_64-simulator`、`macos-arm64_x86_64`）里的 `libbleng_uniffi.a`；Android 在 `blehub-uniffi` / `bleng` 两个 AAR 的 `jni/` | 不需要 Rust |
 
-两条 UniFFI flavor 不能混：`dist/bleng-apple` 装的是 **static** flavor（App 方向，自带 Rust 镜像）；
-`bleng-host/build.rs` 要求的却是 **bindings-only** flavor（`.work/staged/apple-production-bindings`，只有 Swift
-绑定 + C 头、没有 `.a`），否则一个已经链接 `blehub` 的 Rust 进程会再链接一份 Rust 镜像，`uniffi_*` 符号与
-ticket registry 各出现两份。`pods/BleHubUniFfi` 里带 `BleHubUniFfiNative.xcframework`，所以它**不是**宿主方向
-的输入——`build.rs` 会显式拒绝这种包。
+两条 UniFFI flavor 不能混（历史说明，适用 RN iOS 方向）：`dist/bleng-apple` 装的是 **static** flavor（App 方向，自带 Rust
+镜像）；`dist/bleng-apple` 的 `pods/BleHubUniFfi` 里带 `BleHubUniFfiNative.xcframework`，所以它**不是**一个已经链接
+`blehub` 的 Rust 进程（例如以前的桌面 Swift 链接）的输入。桌面路径已删除；剩下需要区分 flavor 的只有 RN iOS
+与它的 artifact consumer。
 
-**Rust 宿主（想自己写 `bleng-desktop` 那类程序）今天的真实状态**——三项阻碍，全部来自源码/发布策略而不是 bug：
+**Rust 宿主（想自己写 `bleng-desktop` 那类程序）今天的真实状态（2026-12-01）：** 桌面宿主直接链接
+`platforms/apple-rust`，所需 Cargo edge 只有 `bleng-host` 的 `apple-rust-backend` feature，不需要 Swift
+工具链、环境变量或 staging。下面三条与后续几段保留的是 **Swift staging 的历史**（RN iOS 方向仍用）：
 
 1. workspace `publish = false`，且 crate 之间只有 `path` 依赖（发 registry 需要给每个依赖补 `version`）。
 2. `crates/bleng-host/build.rs` 在 `apple-backend` 下执行
@@ -327,7 +335,7 @@ flavor 规则。若以后要免掉 Swift 工具链，再另开一条二进制包
 不改变这件事；而且：
 
 - **一个 `@_cdecl` 有两个消费者**：macOS 宿主由 `bleng-host/build.rs` 链接，iOS App 由 Xcode 工程链接
-  （`tools/tauri_mobile/ios_apple_link.py`）。两者必须链接**同一份** launcher，否则两边可能以不同方式
+  （当时的 `tools/tauri_mobile/ios_apple_link.py`，已随 `apple-host` 一起删除）。两者必须链接**同一份** launcher，否则两边可能以不同方式
   构建 backend；它就是靠“在 `platforms/` 里独立”来被两边共享的。
 - **分层**：`platforms/` 是平台层（生产 backend 与它的宿主组装），`crates/bleng-host` 是库层的组装根。
   让一个 Rust 库拥有平台 Swift 源码，会把平台实现细节塞进库层；iOS 侧还得跨 tier 引用一个 Rust crate

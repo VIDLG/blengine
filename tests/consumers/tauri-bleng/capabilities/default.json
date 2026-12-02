@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "The dashboard window may drive one BLE owner through the plugin's typed commands and nothing else.",
   "windows": ["main"],
-  "permissions": ["core:default", "bleng:default"]
+  "permissions": ["bleng:default"]
 }

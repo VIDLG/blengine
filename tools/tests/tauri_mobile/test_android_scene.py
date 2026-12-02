@@ -38,7 +38,56 @@ class AndroidSceneTests(unittest.TestCase):
 
     def test_a_scene_line_carries_the_verdict_and_exit_code(self) -> None:
         receipt = "bleng: bootstrap=installed\nbleng: scene=passed code=0\n"
-        self.assertEqual(android_scene.scene_result(receipt), ("passed", 0))
+        report = android_scene.scene_result(receipt)
+        self.assertIsNotNone(report)
+        assert report is not None
+        self.assertEqual(report.verdict, "passed")
+        self.assertEqual(report.code, 0)
+        self.assertTrue(report.passed)
+
+    def test_a_refused_plan_is_a_verdict_not_an_absence(self) -> None:
+        # The App rejects a plan it cannot parse before running it: a verdict with a reason and no
+        # exit code. Reading only `scene=<verdict> code=<n>` made this look like "nothing happened".
+        receipt = (
+            "bleng: bootstrap=installed\n"
+            "bleng: scene=plan-error /data/files/bleng-scene.json: step 4: `handoff` action "
+            '"peer-withdraw" is not in the vocabulary\n'
+        )
+        report = android_scene.scene_result(receipt)
+        self.assertIsNotNone(report)
+        assert report is not None
+        self.assertEqual(report.verdict, "plan-error")
+        self.assertIsNone(report.code)
+        self.assertIn("not in the vocabulary", report.detail)
+        self.assertFalse(report.passed)
+
+    def test_a_plan_with_no_verdict_is_a_failure(self) -> None:
+        # Fail-closed: the same launch writes `bootstrap=installed adapter=…` before it reads the
+        # plan, so silence after a push means the scene never ran — not that nothing was asked.
+        self.assertEqual(
+            android_scene.outcome(bootstrap="installed", report=None, plan_given=True),
+            1,
+        )
+        self.assertEqual(
+            android_scene.outcome(bootstrap="installed", report=None, plan_given=False),
+            0,
+        )
+        self.assertEqual(
+            android_scene.outcome(
+                bootstrap="installed",
+                report=android_scene.SceneReport("failed", 1, ""),
+                plan_given=True,
+            ),
+            1,
+        )
+        self.assertEqual(
+            android_scene.outcome(
+                bootstrap="installed",
+                report=android_scene.SceneReport("passed", 0, ""),
+                plan_given=True,
+            ),
+            0,
+        )
 
     def test_a_scene_that_never_ran_is_absent(self) -> None:
         self.assertIsNone(android_scene.scene_result("bleng: bootstrap=installed\n"))
@@ -61,6 +110,17 @@ class AndroidSceneTests(unittest.TestCase):
             android_scene.parse_args(["--serial", "x", "--backend", "fake"]).backend,
             "fake",
         )
+
+    def test_the_rust_backend_is_the_only_real_one(self) -> None:
+        # The Kotlin backend is gone: `real` means the phone's controller through
+        # `platforms/android-rust`, so there is nothing to choose and no marker to write.
+        self.assertEqual(
+            (android_scene.REAL_BACKEND, android_scene.FAKE_BACKEND),
+            ("real", "fake"),
+        )
+        self.assertFalse(hasattr(android_scene, "RUST_BACKEND"))
+        with self.assertRaises(SystemExit):
+            android_scene.parse_args(["--serial", "x", "--backend", "android-rust"])
 
     def test_an_unknown_backend_is_refused(self) -> None:
         with self.assertRaises(SystemExit):

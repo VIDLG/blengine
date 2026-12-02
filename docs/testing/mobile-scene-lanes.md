@@ -26,6 +26,14 @@
 - [x] Tauri macOS 窗口：21 个 fake 计划（2026-11-29，含 `adopt-platform`）
 - [x] 浏览器：`tests/consumers/desktop` 7 carrier specs + 21 个共享计划（2026-11-29）
 - [x] `tauri::gate` / `react-native::tools-test` 离线门（每次改动后重跑）
+- [x] RN 宿主 **minified release** 仍带完整 seam：
+  `pixi run just react-native formal-host-android-minify` →
+  `minified_seam=passed methods=28/28`（2026-12-02，`--expect-minified` 同时证明这份 APK 真的被混淆）。
+  这条门存在的理由值得记住：R8 看不到 Rust 按名字的调用，无规则时同一份 seam 在 Tauri 侧丢了 26/28、
+  在 AAR 侧丢了 29/30；RN 的 release 默认 **不** minify，所以缺陷会一直潜伏。
+- [x] Tauri quickstart **minified release** 同样齐全：build 是人工步骤（系统 toolchain），
+  然后 `pixi run just tauri::quickstart-android-minify` → `minified_seam=passed methods=28/28`（2026-12-02）。
+  两个宿主共用 `tools/android/minified_seam.py`，它只读 APK 的 dex，不需要设备。
 
 ### Tauri Android
 
@@ -137,6 +145,25 @@ pixi run just desktop::desktop-e2e           # 真实 daemon + 真 Chrome，7 �
      --plan tests/scenes/mobile-radio-background.json \
      --coordination .work/desktop-radio/background --background-after 22 --background-for 12
    ```
+
+   整条 Rust Android 真机 lane 的入口（三个 fixture 会话、八个计划：第一段六个含 notify 握手，第二段 background 的离开窗口，
+   第三段 auto-connect 的撤回/返回 peer）：
+
+   ```sh
+   pixi run just tauri android-rust-radio
+   # 尾部 radio_sequence_status=0；auto-connect 段自带 scene=passed 与两个 handoff ack
+   ```
+
+   会话的 coordination 模式在启动时固定、`notification` 握手只能消费一次，所以需要不同 peer 行为的计划必须换会话，
+   而不是在一个会话里叠约定。
+
+   **改了计划里的 `handoff` 动词必须重建 APK**：词汇表是编入 App 的（`include_str!`），旧安装会以
+   `scene=plan-error … is not in the vocabulary` 拒绝新计划。工具现在把这个拒绝当失败（无 `code=` 的 verdict
+   也是 verdict），不会再把「计划从未运行」报成绿色。
+
+   Android 对同一 App 有 **5 次扫描 / 30 秒** 的节流：背靠背启动多个会扫描的场景时，第六次会被静默丢弃，
+   现场是 `advertisement` 列表**完全没有**任何行（连环境里的其他设备都没有），而不是“找不到 fixture”。
+   `android-rust-radio` 因此在场景之间留了 10 秒间隔；手写序列时要自己留。
 
 3. RN managed 全序列（21 条，真机 + fixture）：
 

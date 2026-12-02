@@ -14,7 +14,8 @@
 //! timing, the supervisor's resource snapshot and a single verdict. Exit code is 0 for
 //! `passed`, 1 for `failed`, 2 for a plan that never ran.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -27,11 +28,61 @@ const POLL: Duration = Duration::from_millis(50);
 const EVAL_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the driver waits for the webview to exist at all.
 const WEBVIEW_WAIT: Duration = Duration::from_millis(15_000);
+/// One evaluation attempt's own bound.
+///
+/// `wry` drops the callback when the page never runs the script, but a page that is loaded and
+/// then stops responding leaves the callback registered and never called. Without this bound the
+/// whole plan would wait forever on a surface that will not answer, which is a failure a receipt
+/// must report rather than hang on.
+const EVAL_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(2_000);
 const DEFAULT_STEP_TIMEOUT_MS: u64 = 10_000;
 /// The launch must name the fixture's coordination directory for a `handoff` step to act.
 const HANDOFF_ENV: &str = "BLENG_SCENE_COORDINATION";
-/// Closed action vocabulary: each name is a marker the fixture's coordination routine waits on.
-const KNOWN_HANDOFFS: &[&str] = &["subscription-enabled", "subscription-disabled", "connected"];
+/// Where a launch without that variable hands off instead: a directory beside the scene receipt, so
+/// a host that can only read the app's container can still serve the request.
+const HANDOFF_DIR_NAME: &str = "handoff";
+/// How long an acknowledged handoff may take. The host is a person's machine driving a radio, so
+/// this bounds a lost request rather than a slow one.
+const HANDOFF_ACK_TIMEOUT: Duration = Duration::from_secs(30);
+/// The closed action vocabulary, embedded at compile time from the file the plan validator
+/// (`tools/scenes/plan_schema.py`) reads too, so a marker this driver executes cannot be one the
+/// validator rejects — the drift that once failed `peer-withdraw` before a single step ran.
+///
+/// Each name is a marker the fixture's coordination routine waits on, and `acked` says whether the
+/// fixture acknowledges it by writing `<action>-applied`. A gate the fixture only consumes
+/// (`subscription-enabled`) needs no ack. A fact the plan must observe before its next step
+/// (`peer-withdraw` — the peer is really gone) does: without the ack the plan would race the radio
+/// and could "prove" a standing link that had a peer all along.
+const HANDOFF_VOCABULARY: &str = include_str!("../../../../tools/scenes/handoffs.json");
+
+#[derive(Debug, Deserialize)]
+struct Vocabulary {
+    actions: Vec<VocabularyEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VocabularyEntry {
+    name: String,
+    #[serde(default)]
+    acked: bool,
+}
+
+fn vocabulary() -> &'static Vocabulary {
+    static VOCABULARY: OnceLock<Vocabulary> = OnceLock::new();
+    VOCABULARY.get_or_init(|| {
+        serde_json::from_str(HANDOFF_VOCABULARY)
+            .expect("tools/scenes/handoffs.json is a handoff vocabulary")
+    })
+}
+
+/// Whether this action is in the vocabulary, and whether the fixture acknowledges it.
+fn handoff(action: &str) -> Option<bool> {
+    vocabulary()
+        .actions
+        .iter()
+        .find(|entry| entry.name == action)
+        .map(|entry| entry.acked)
+}
 
 /// The webview label `tauri.conf.json` declares.
 const WINDOW_LABEL: &str = "main";
@@ -185,7 +236,7 @@ pub fn parse_plan(text: &str) -> Result<Plan, String> {
             Step::Handoff { action } if action.trim().is_empty() => {
                 return Err(format!("step {index}: `handoff` needs its `action`"));
             }
-            Step::Handoff { action } if !KNOWN_HANDOFFS.contains(&action.as_str()) => {
+            Step::Handoff { action } if handoff(action).is_none() => {
                 return Err(format!(
                     "step {index}: `handoff` action {action:?} is not in the vocabulary"
                 ));
@@ -210,9 +261,12 @@ pub async fn run<R: Runtime>(app: &AppHandle<R>, plan: &Plan, receipt_path: &Pat
 
     match wait_for_webview(app).await {
         Ok(webview) => {
+            let handoff_dir = receipt_path
+                .parent()
+                .map(|parent| parent.join(HANDOFF_DIR_NAME));
             for (index, step) in plan.steps.iter().enumerate() {
                 let began = Instant::now();
-                match run_step(&webview, step, plan.step_timeout_ms).await {
+                match run_step(&webview, step, plan.step_timeout_ms, handoff_dir.as_deref()).await {
                     Ok(outcome) => {
                         if let Some((label, value)) = outcome.record {
                             observations.insert(label, value);
@@ -370,6 +424,7 @@ async fn run_step<R: Runtime>(
     webview: &Webview<R>,
     step: &Step,
     default_timeout_ms: u64,
+    handoff_dir: Option<&Path>,
 ) -> Result<Outcome, StepFailure> {
     match step {
         Step::Wait {
@@ -517,29 +572,50 @@ async fn run_step<R: Runtime>(
         }
         Step::Handoff { action } => {
             let _ = default_timeout_ms;
-            let directory = std::env::var_os(HANDOFF_ENV).ok_or_else(|| {
-                StepFailure::new(format!(
-                    "`handoff` {action} needs {HANDOFF_ENV}: the launch names the fixture's \
-                     coordination directory"
-                ))
-            })?;
-            if !KNOWN_HANDOFFS.contains(&action.as_str()) {
+            let Some(acked) = handoff(action) else {
                 return Err(StepFailure::new(format!(
                     "unknown `handoff` action {action:?}"
                 )));
-            }
-            let directory = Path::new(&directory);
-            std::fs::create_dir_all(directory).map_err(|error| {
+            };
+            // The fixture's own directory when the launch can name one (the desktop lane); otherwise
+            // the sandbox beside the receipt, which a host that can only read the app's container
+            // serves and acknowledges.
+            let directory = match std::env::var_os(HANDOFF_ENV) {
+                Some(value) => PathBuf::from(value),
+                None => handoff_dir.map(Path::to_path_buf).ok_or_else(|| {
+                    StepFailure::new(format!(
+                        "`handoff` {action} needs {HANDOFF_ENV} or a scene receipt path: the \
+                             launch names the fixture's coordination directory"
+                    ))
+                })?,
+            };
+            std::fs::create_dir_all(&directory).map_err(|error| {
                 StepFailure::new(format!("cannot create {}: {error}", directory.display()))
             })?;
             let path = directory.join(action);
             std::fs::write(&path, b"ready\n").map_err(|error| {
                 StepFailure::new(format!("cannot write {}: {error}", path.display()))
             })?;
+            if acked {
+                // The plan may only continue once the host has actually done the thing, so its
+                // next observation cannot read a state that the radio had not reached yet.
+                let ack = directory.join(format!("{action}-applied"));
+                let deadline = Instant::now() + HANDOFF_ACK_TIMEOUT;
+                while !ack.is_file() {
+                    if Instant::now() >= deadline {
+                        return Err(StepFailure::new(format!(
+                            "`handoff` {action} was never acknowledged ({} missing)",
+                            ack.display()
+                        )));
+                    }
+                    tokio::time::sleep(POLL).await;
+                }
+            }
             Ok(Outcome {
                 observed: Some(json!({
                     "action": action,
                     "path": path.display().to_string(),
+                    "acknowledged": acked,
                 })),
                 record: None,
             })
@@ -659,7 +735,12 @@ async fn eval_once<R: Runtime>(
             let _ = sender.try_send(raw);
         })
         .map_err(|error| format!("the webview refused the query: {error}"))?;
-    Ok(receiver.recv().await)
+    match tokio::time::timeout(EVAL_ATTEMPT_TIMEOUT, receiver.recv()).await {
+        Ok(value) => Ok(value),
+        // No answer in this attempt: treat it as "not ready yet" and let the caller retry until
+        // its own budget runs out.
+        Err(_) => Ok(None),
+    }
 }
 
 /// `wry` hands the callback the JSON-serialized value of the script. A script that returns a

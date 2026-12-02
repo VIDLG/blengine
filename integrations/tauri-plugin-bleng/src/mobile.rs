@@ -19,6 +19,11 @@ use crate::assembled::pump_adapter;
 use crate::host::HostState;
 
 /// Installs the empty state a mobile host fills later.
+///
+/// Android does not use this path: the plugin ships a Kotlin half that hands the seam its context
+/// during setup, so the owner is assembled eagerly. iOS and any host that creates its own backend
+/// still hand over an owner, and this is where their commands wait for it.
+#[cfg(not(target_os = "android"))]
 pub(crate) fn assemble_deferred<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn Error>> {
     app.manage(Arc::new(HostState::awaiting_owner()));
     Ok(())

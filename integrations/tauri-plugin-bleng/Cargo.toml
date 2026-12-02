@@ -3,6 +3,7 @@ name = "tauri-plugin-bleng"
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
 publish = false
 # Tauri plugin convention: `links` must be set (the ACL build reads it).
 links = "tauri-plugin-bleng"
@@ -10,11 +11,11 @@ description = "Tauri plugin that exposes one BleHub BLE owner to a webview"
 
 # A standalone workspace: the Tauri dependency graph (hundreds of crates) must not
 # leak into the repository's lean Cargo.lock. Build it with its own manifest path.
+# Consequence, not style: `workspace = true` below would inherit from *this* manifest's own
+# (single-member) workspace table, never the repository's, so every internal path and every
+# third-party version is written out here — and this crate's committed `Cargo.lock` is what the
+# `--locked` recipes pin.
 [workspace]
-
-[lib]
-name = "tauri_plugin_bleng"
-crate-type = ["rlib"]
 
 [features]
 # No default features on purpose: a host app that installs this adapter must not inherit an
@@ -22,9 +23,12 @@ crate-type = ["rlib"]
 default = []
 # In-memory backend. Never touches a radio; not RF evidence. It lives in its own crate, so even
 # with the feature on this adapter only gains a *seam* to inject; no host library contributes it.
+# Optional and off by default on purpose: the layering guard (`tools/tests/test_layering.py`)
+# allows an adapter a testkit only this way, so installing the adapter never links a test double.
 dev-fake-backend = ["dep:blehub-testkit"]
-# The Swift AppleBleBackend (macOS), linked through the host's build script.
-apple-backend = ["bleng-host/apple-backend"]
+# The Rust CoreBluetooth backend (macOS/iOS), constructed directly by the host: no Swift
+# toolchain, no UniFFI staging and no backend handoff.
+apple-rust-backend = ["bleng-host/apple-rust-backend"]
 
 [dependencies]
 async-trait = "0.1"
@@ -34,15 +38,25 @@ blehub-testkit = { path = "../../testkits/blehub-testkit", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
-tokio = { version = "1", features = ["sync", "rt", "time"] }
+# No `rt`: this crate spawns nothing (it awaits what the host's runtime drives), so the two
+# same-shaped apps beside it declare the same set.
+tokio = { version = "1", features = ["sync", "time"] }
+# A logging *facade*: the plugin emits records and never installs a subscriber, so the host app
+# decides where they go. The platform crates already log through `tracing`.
+tracing = "0.1"
+
+# The Android platform half: the Rust backend behind the Java seam, plus the Kotlin class the
+# plugin registers. Compiled only for Android targets.
+[target.'cfg(target_os = "android")'.dependencies]
+blehub-android = { path = "../../platforms/android-rust" }
+jni = "0.21"
 
 [build-dependencies]
 tauri-plugin = { version = "2", features = ["build"] }
 
 [dev-dependencies]
-# Enables `tauri::test::MockRuntime` so the plugin's setup, command and emit path can
-# be exercised without a window or a display. `tauri::plugin-test` also enables the
-# `dev-fake-backend` feature, which is what the tests configure.
-serde_json = "1"
+# Enables `tauri::test::MockRuntime` so the plugin's setup, command and emit path can be exercised
+# without a window or a display. The tests are built with `--features dev-fake-backend`
+# (`just tauri::plugin-test`), which is what supplies the in-memory backend; `serde_json` and the
+# testkit are already dependencies of the package, so they need no entry here.
 tauri = { version = "2", features = ["test"] }
-blehub-testkit = { path = "../../testkits/blehub-testkit" }

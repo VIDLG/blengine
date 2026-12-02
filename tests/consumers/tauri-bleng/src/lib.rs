@@ -9,32 +9,32 @@
 //!   `Info.plist` strings, and Android needs the app's `BluetoothManager` plus its permission
 //!   results — so the plugin is installed deferred (`init_deferred`), every command waits, and
 //!   [`install_owner`] hands it the owner once the platform has one.
+//! * **iOS with the Rust CoreBluetooth backend** (`apple-rust-backend`): there is no
+//!   app-provided native object to hand over — `platforms/apple-rust` creates the central in this
+//!   process itself — so the plugin assembles during setup exactly as it does on desktop.
 //!
 //! Both halves use the **same** construction seams: the plugin is one crate with `assembled.rs`
-//! / `mobile.rs`, and [`install_apple_owner`] calls the same `bleng_host::provider::backend(Apple)`
-//! the macOS host calls. The samples differ in *when* the owner exists, never in how the radio
-//! is built.
+//! / `mobile.rs`, and every Apple owner is built by `bleng_host::provider::backend(AppleRust)`,
+//! the same call the macOS host makes. The samples differ in *when* the owner exists, never in
+//! how the radio is built.
 //!
 //! The two mobile platforms differ in *who* can create the backend:
 //!
-//! * **iOS** — Rust can build the Apple backend itself ([`install_apple_owner`], Swift linked into
-//!   the app), so `setup` installs the owner at launch.
-//! * **Android** — the backend is Kotlin (`platforms/android`, `BleBackend` implemented on the
-//!   Kotlin side), so the platform mints a [`BackendHandoff`](blehub::BackendHandoff) ticket,
-//!   delivers the backend into it through the ordinary UniFFI binding, and calls the two JNI
-//!   functions in [`android`] to have Rust take it and install the owner.
+//! * **iOS** — Rust can build the Apple backend itself: `platforms/apple-rust` creates the
+//!   central in this process, so `apple-rust-backend` lets the plugin assemble during setup and
+//!   the launch only records which lane it is looking at.
+//! * **Android** — the plugin owns the platform half: its Kotlin class (`integrations/tauri-plugin-bleng/android`)
+//!   hands the seam the app's context, and the owner is assembled by the plugin during setup. This
+//!   app only records what it observes and can run a host-pushed scene plan.
 
 use std::sync::Arc;
 
 use bleng_host::{BleBackend, Host};
 
-#[cfg(target_os = "android")]
-mod android;
-
 // The mobile scene driver is the same one the desktop binary runs: one plan vocabulary, one
-// executor and one pinned `data-testid` surface. Declaring it here lets the Android bootstrap
-// (and the iOS workbench, via `BLENG_SCENE_PLAN`) run a plan after it installs the owner; there
-// is no second runner.
+// executor and one pinned `data-testid` surface. Declaring it here lets the Android workbench
+// (a host-pushed plan in `files/`) and the iOS workbench (`BLENG_SCENE_PLAN`) run a plan after the
+// plugin installed the owner; there is no second runner.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod scene;
 
@@ -54,10 +54,7 @@ pub fn install_owner<R: tauri::Runtime>(
     // The platform's answer at assembly is a fact the receipt can hold before any lane exists:
     // `start()` has already asked the backend for its adapter state. The observation lane adds
     // later changes; identical consecutive lines are collapsed by `receipt::record`.
-    #[cfg(any(
-        target_os = "android",
-        all(any(target_os = "macos", target_os = "ios"), feature = "apple-backend")
-    ))]
+    #[cfg(all(target_vendor = "apple", feature = "apple-rust-backend"))]
     {
         let state = tauri_plugin_bleng::AdapterDto::from(host.adapter_snapshot()).state;
         receipt::record(&format!("adapter={state}"));
@@ -65,39 +62,49 @@ pub fn install_owner<R: tauri::Runtime>(
     tauri_plugin_bleng::deliver_backend(app, host)
 }
 
-/// Builds the production Apple backend and installs it.
+/// Routes this app's — and the plugin's and backend crates' — `tracing` records to the sink each
+/// platform can show: stderr on desktop and iOS (Tauri forwards both streams to the console),
+/// logcat on Android, where a native process has no usable stderr.
 ///
-/// This is the **same** constructor the macOS host runs: `Host::assemble(BackendChoice::Apple)`
-/// calls `provider::backend(BackendChoice::Apple)` and hands the result to `assemble_with`, which is
-/// exactly what happens here. A fix to the Apple link therefore cannot land on one platform and miss
-/// the other.
-///
-/// macOS and iOS: on macOS `bleng-host/build.rs` builds the launcher; on iOS the app's Xcode project
-/// links the same SwiftPM package (Cargo cannot build one for an iOS destination), and only the
-/// final app link resolves the `@_cdecl` symbol.
-#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "apple-backend"))]
-pub fn install_apple_owner<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let backend = bleng_host::provider::backend(bleng_host::provider::BackendChoice::Apple)
-        .map_err(|error| format!("cannot build the Apple backend: {error}"))?;
-    install_owner(app, backend, "apple")
+/// The library tiers only emit records; a process installs the subscriber. `RUST_LOG` overrides
+/// the default (`info`). A second call (desktop `main`, then a mobile entry point) is a no-op
+/// instead of a panic.
+pub fn init_logging() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let registry = tracing_subscriber::registry().with(filter);
+    #[cfg(target_os = "android")]
+    let _ = registry
+        .with(tracing_android::layer("blengine").expect("logcat must be reachable"))
+        .try_init();
+    #[cfg(not(target_os = "android"))]
+    let _ = registry
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+                .with_writer(std::io::stderr),
+        )
+        .try_init();
 }
 
 /// The mobile entry point.
 ///
-/// Installs the deferred plugin, then lets the platform deliver the owner:
-///
-/// * iOS installs it here (`setup`), because Rust can build that backend itself;
-/// * Android waits for [`android::Java_dev_blengine_workbench_BlengNativeKt_blengInstallOwner`], which
-///   runs after the platform constructed its Kotlin backend.
+/// * **Android** — the plugin owns the platform half: its Kotlin class hands the seam its
+///   `Context` and the owner is assembled during plugin setup. This app only runs the scene its
+///   host tool left in `files/`, and records what it observes.
+/// * **iOS** — installs the owner here (`setup`), because Rust can build that backend itself.
 ///
 /// Desktop never calls this; its binary builds the window with `init(Backend)`.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    init_logging();
     // A receipt left by a previous launch must not be read as this launch's answer.
     #[cfg(any(
-        all(any(target_os = "macos", target_os = "ios"), feature = "apple-backend"),
+        all(target_vendor = "apple", feature = "apple-rust-backend"),
+        all(target_os = "ios", feature = "apple-rust-backend"),
         all(target_os = "ios", feature = "dev-fake-backend")
     ))]
     {
@@ -107,13 +114,33 @@ pub fn run() {
         receipt::reset();
     }
 
+    // On iOS the Rust backend needs nothing from the app's platform code, so the plugin assembles
+    // the owner in its own setup. A launch that asks for the in-memory backend keeps the deferred
+    // path: a simulator has no radio, and the plan lane is not a radio run.
+    #[cfg(all(target_os = "ios", feature = "apple-rust-backend"))]
+    let plugin = if fake_lane_requested() {
+        tauri_plugin_bleng::init_deferred()
+    } else {
+        tauri_plugin_bleng::init(tauri_plugin_bleng::Backend::AppleRust)
+    };
+    #[cfg(not(all(target_os = "ios", feature = "apple-rust-backend")))]
+    let plugin = tauri_plugin_bleng::init_deferred();
+
     tauri::Builder::default()
-        .plugin(tauri_plugin_bleng::init_deferred())
+        .plugin(plugin)
         .setup(|_app| {
-            // Android: remember the handle now; the JNI seam that installs the owner runs later,
-            // from the platform's own callback.
+            // Android: the plugin assembled the owner during its own setup. This app only joins the
+            // receipt the plugin started and runs a host-pushed plan, if one exists.
             #[cfg(target_os = "android")]
-            android::remember_app(_app.handle().clone());
+            {
+                if let Some(directory) = tauri_plugin_bleng::android_files_dir() {
+                    // The same file the plugin writes `bootstrap=` facts to; this side adds the
+                    // adapter lane and the scene verdict. The plugin reset it at load.
+                    receipt::set_path(directory.join("bleng-bootstrap.txt"));
+                    observe_adapter(_app.handle());
+                    run_scene_in(_app.handle(), &directory);
+                }
+            }
 
             // iOS: Rust can build the Apple backend itself, or — on a simulator, where
             // CoreBluetooth has no radio — the in-memory one a scene plan can drive.
@@ -131,10 +158,11 @@ pub fn run() {
 
 /// The receipt is the mobile lane's observable answer, so it exists only where a mobile bootstrap
 /// installs an owner: Android's JNI seam, the Apple-linked iOS build, and the iOS workbench built
-/// with the in-memory backend.
+/// with the in-memory or the Rust backend.
 #[cfg(any(
     target_os = "android",
-    all(any(target_os = "macos", target_os = "ios"), feature = "apple-backend"),
+    all(target_vendor = "apple", feature = "apple-rust-backend"),
+    all(target_os = "ios", feature = "apple-rust-backend"),
     all(target_os = "ios", feature = "dev-fake-backend")
 ))]
 mod receipt {
@@ -156,6 +184,10 @@ mod receipt {
     }
 
     /// Drops a previous launch's lines so they cannot be read as this launch's answer.
+    ///
+    /// Android does not call this: the plugin resets the same file when its Kotlin half reports
+    /// the files directory, before the first fact of the launch.
+    #[cfg(any(target_vendor = "apple", target_os = "ios"))]
     pub fn reset() {
         *LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         if let Some(path) = path() {
@@ -173,7 +205,7 @@ mod receipt {
     ///
     /// The file exists because the other two channels are awkward to read from a script: `simctl
     /// launch --console` does **not** receive an iOS app's stdio, and the unified log does carry it
-    /// (`log show --predicate 'process == "BleHub"'` prints `[stderr] bleng: …`) but only as one
+    /// (`log show --predicate 'process == "BLEngine Workbench"'` prints `[stderr] bleng: …`) but only as one
     /// localized line. Nothing is written when no path was named.
     pub fn record(line: &str) {
         eprintln!("bleng: {line}");
@@ -196,7 +228,15 @@ mod receipt {
             .open(path)
         {
             Ok(mut file) => {
-                let _ = writeln!(file, "bleng: {line}");
+                // One `write_all` of the whole line: `writeln!` issues a separate write for the
+                // format fragments, and two observers recording at once could interleave them into
+                // `adapter=unavailablebleng:`. With `O_APPEND` a single small write lands whole, so
+                // the receipt stays one fact per line.
+                let mut text = String::with_capacity(line.len() + 8);
+                text.push_str("bleng: ");
+                text.push_str(line);
+                text.push('\n');
+                let _ = file.write_all(text.as_bytes());
             }
             Err(error) => eprintln!("bleng: cannot write {}: {error}", path.display()),
         }
@@ -206,7 +246,7 @@ mod receipt {
 /// `SIMCTL_CHILD_BLENG_BOOTSTRAP_RECEIPT=Documents/…` is the iOS way to ask for a receipt: the
 /// app's `HOME` is its container, so the name is joined there.
 #[cfg(any(
-    all(any(target_os = "macos", target_os = "ios"), feature = "apple-backend"),
+    all(target_vendor = "apple", feature = "apple-rust-backend"),
     all(target_os = "ios", feature = "dev-fake-backend")
 ))]
 fn receipt_from_environment() -> Option<std::path::PathBuf> {
@@ -264,42 +304,44 @@ fn observe_adapter<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 fn install_ios_owner<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     #[cfg(feature = "dev-fake-backend")]
     {
-        if std::env::var("BLENG_SCENE_BACKEND").as_deref() == Ok("fake") {
+        if fake_lane_requested() {
             return install_fake_owner(app);
         }
     }
-    #[cfg(feature = "apple-backend")]
+    // The plugin assembled this owner in its own setup, so there is nothing to install here. The
+    // receipt keeps one vocabulary — `installed` means an owner exists — and `backend=apple-rust`
+    // says which one, exactly as the in-memory lane says `backend=fake`.
+    #[cfg(feature = "apple-rust-backend")]
     {
-        // The pull loop starts first: `deliver_backend` seeds the adapter lane, and its first
-        // observation is the platform's own answer about its radio.
+        // The pull loop starts first: the plugin's assembled owner seeds the adapter lane, and
+        // its first observation is the platform's own answer about its radio.
         observe_adapter(app);
-        return match install_apple_owner(app) {
-            Ok(()) => {
-                receipt::record("bootstrap=installed");
-                true
-            }
-            Err(error) => {
-                receipt::record(&format!("bootstrap=error {error}"));
-                false
-            }
-        };
+        receipt::record("backend=apple-rust");
+        receipt::record("bootstrap=installed");
+        true
     }
-    #[cfg(not(feature = "apple-backend"))]
+    #[cfg(not(feature = "apple-rust-backend"))]
     {
         receipt::record(
-            "bootstrap=error: no backend linked (build with apple-backend, or launch with \
+            "bootstrap=error: no backend linked (build with apple-rust-backend, or launch with \
              BLENG_SCENE_BACKEND=fake)",
         );
         false
     }
 }
 
-/// Installs the in-memory backend on iOS (simulator) and Android (device), for the fake scene
-/// lane. The same plan files the macOS window runs, on the same pinned `data-testid` surface.
-#[cfg(all(
-    any(target_os = "android", target_os = "ios"),
-    feature = "dev-fake-backend"
-))]
+/// Whether this launch asked for the in-memory backend.
+#[cfg(all(target_os = "ios", feature = "dev-fake-backend"))]
+fn fake_lane_requested() -> bool {
+    std::env::var("BLENG_SCENE_BACKEND").as_deref() == Ok("fake")
+}
+
+/// Installs the in-memory backend on iOS (simulator), for the fake scene lane.
+///
+/// Android's fake lane is the plugin's own `dev-fake-backend` path (it reads the host tool's
+/// marker); this app only installs the iOS one, where the plugin's deferred path expects the host
+/// to hand over an owner.
+#[cfg(all(target_os = "ios", feature = "dev-fake-backend"))]
 pub(crate) fn install_fake_owner<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     observe_adapter(app);
     let backend: std::sync::Arc<dyn BleBackend> =
@@ -318,6 +360,35 @@ pub(crate) fn install_fake_owner<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -
             receipt::record(&format!("bootstrap=error {error}"));
             false
         }
+    }
+}
+
+/// Runs the plan the host tool left beside the receipt.
+///
+/// Android cannot set an environment variable for the app, so the plan's presence is the opt-in:
+/// `files/bleng-scene.json` runs the shared scene executor and writes
+/// `files/bleng-scene-receipt.json`. That turns "an owner exists" into "a command crossed the
+/// webview, the plugin, the host and the Android backend": the plan taps the dashboard's own
+/// controls.
+#[cfg(target_os = "android")]
+fn run_scene_in<R: tauri::Runtime>(app: &tauri::AppHandle<R>, directory: &std::path::Path) {
+    let plan_path = directory.join("bleng-scene.json");
+    if !plan_path.is_file() {
+        return;
+    }
+    match scene::read_plan(&plan_path) {
+        Ok(plan) => {
+            let out = directory.join("bleng-scene-receipt.json");
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let code = scene::run(&app, &plan, &out).await;
+                receipt::record(&format!(
+                    "scene={} code={code}",
+                    if code == 0 { "passed" } else { "failed" }
+                ));
+            });
+        }
+        Err(error) => receipt::record(&format!("scene=plan-error {error}")),
     }
 }
 

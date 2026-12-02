@@ -66,6 +66,7 @@ class NativeIosSceneDriver(NativeSceneDriver):
         service_filter: str | None = None,
         subscription: dict[str, str] | None = None,
         gatt: dict[str, str] | None = None,
+        expected_service_data: tuple[str, bytes] | None = None,
     ) -> None:
         if not xctestrun.is_file() or xctestrun.is_symlink():
             raise ValueError(f"missing xctestrun: {xctestrun}")
@@ -82,6 +83,7 @@ class NativeIosSceneDriver(NativeSceneDriver):
             service_filter=service_filter,
             subscription=subscription,
             gatt=gatt,
+            expected_service_data=expected_service_data,
         )
 
     # -- platform seams -------------------------------------------------------

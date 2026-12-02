@@ -10,8 +10,6 @@
 <plist version="1.0">
 <dict>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>BleHub uses Bluetooth to scan for, connect to and exchange data with Bluetooth Low Energy peripherals.</string>
-    <key>NSBluetoothPeripheralUsageDescription</key>
-    <string>BleHub uses Bluetooth to scan for, connect to and exchange data with Bluetooth Low Energy peripherals.</string>
+    <string>BLEngine uses Bluetooth to scan for, connect to and exchange data with Bluetooth Low Energy peripherals.</string>
 </dict>
 </plist>

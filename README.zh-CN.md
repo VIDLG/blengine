@@ -45,9 +45,9 @@ flowchart TD
 | `crates/bleng` | async runtime：actor、命令 reservation、waiter 交付、cleanup。 |
 | `crates/bleng-supervisor` | session/owner 生命周期、恢复策略、有界观察 lane。 |
 | `crates/blehub-uniffi`、`crates/bleng-uniffi` | 每条 package line 一份 Stable UniFFI image。 |
-| `platforms/apple`、`platforms/android` | 生产后端：CoreBluetooth、Android framework BLE。 |
+| `platforms/apple`、`platforms/android-rust` | 生产后端：Apple 侧 Swift + CoreBluetooth；Android 侧 Rust 后端 + 一层薄 Java seam。两者都实现 `blehub::BleBackend`。 |
 | `integrations/react-native-bleng`, `integrations/tauri-plugin-bleng` | 框架适配器：RN（Nitro）包与 Tauri 2 插件。 |
-| `frontends/dashboard` | 共享的 React + Astryx 前端，被 daemon 样例、Tauri 快速开始与 Tauri 工作台消费。 |
+| `frontends/dashboard` | 共享的 React + Astryx 前端，被 daemon 样例与 Tauri 工作台消费；Tauri 快速开始自带一个极简的 `ui/`。 |
 | `examples/desktop/cli`, `examples/tauri-quickstart`, `examples/react-native-bleng-quickstart` | 可运行样例：daemon/CLI、Tauri 使用演示与 React Native 使用演示。永不发布。 |
 | `tests/consumers/tauri-bleng` | 自包含的 Tauri 工作台：场景执行器、pinned surface、移动端壳与场景计划。 |
 | `api-snapshots/` | 经评审的公共 API 形状，是冻结的机械替身。 |

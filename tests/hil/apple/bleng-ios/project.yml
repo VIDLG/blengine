@@ -15,6 +15,7 @@ targets:
       - path: Sources
       - path: Info.plist
         buildPhase: none
+      - path: ../support/SceneHandoffMarkers.swift
       - path: ../../../../platforms/apple/Sources/BleHubApple
       - path: ../../../../integrations/react-native-bleng/ios/ApplePlatformSession.swift
         buildPhase: sources

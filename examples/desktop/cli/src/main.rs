@@ -132,9 +132,10 @@ enum BackendKind {
     /// In-memory development backend; never touches a radio and is not RF evidence.
     /// Not the default: a real run uses the platform radio.
     Fake,
-    /// Swift AppleBleBackend (macOS; requires a build with `--features apple-backend`).
-    /// The default, because a CLI run is meant to drive the real radio.
-    Apple,
+    /// Rust CoreBluetooth backend (macOS; requires `--features apple-rust-backend`).
+    /// The default, because a CLI run is meant to drive the real radio. No Swift toolchain,
+    /// no UniFFI staging and no backend handoff.
+    AppleRust,
 }
 
 impl BackendKind {
@@ -143,7 +144,7 @@ impl BackendKind {
     fn source(self) -> OwnerSource {
         match self {
             Self::Fake => OwnerSource::backend(Arc::new(FakeBackend::new()), "fake"),
-            Self::Apple => OwnerSource::Production(BackendChoice::Apple),
+            Self::AppleRust => OwnerSource::Production(BackendChoice::AppleRust),
         }
     }
 
@@ -151,7 +152,7 @@ impl BackendKind {
     async fn assemble(self) -> Result<Host, HostError> {
         match self {
             Self::Fake => Host::assemble_with(Arc::new(FakeBackend::new()), "fake").await,
-            Self::Apple => Host::assemble(BackendChoice::Apple).await,
+            Self::AppleRust => Host::assemble(BackendChoice::AppleRust).await,
         }
     }
 
@@ -159,14 +160,14 @@ impl BackendKind {
     fn cli_name(self) -> &'static str {
         match self {
             Self::Fake => "fake",
-            Self::Apple => "apple",
+            Self::AppleRust => "apple-rust",
         }
     }
 }
 
 #[derive(Args)]
 struct ScanArgs {
-    #[arg(long, value_enum, default_value_t = BackendKind::Apple)]
+    #[arg(long, value_enum, default_value_t = BackendKind::AppleRust)]
     backend: BackendKind,
     /// Scan duration in seconds
     #[arg(long, default_value_t = DEFAULT_SCAN_SECS)]
@@ -200,7 +201,7 @@ impl ScanArgs {
 
 #[derive(Args)]
 struct DoctorArgs {
-    #[arg(long, value_enum, default_value_t = BackendKind::Apple)]
+    #[arg(long, value_enum, default_value_t = BackendKind::AppleRust)]
     backend: BackendKind,
 }
 
@@ -602,7 +603,7 @@ struct UnbondArgs {
 
 #[derive(Args)]
 struct ServeArgs {
-    #[arg(long, value_enum, default_value_t = BackendKind::Apple)]
+    #[arg(long, value_enum, default_value_t = BackendKind::AppleRust)]
     backend: BackendKind,
     /// Unix domain socket path
     #[arg(long)]
@@ -1050,7 +1051,7 @@ enum AgentAction {
 #[derive(Args)]
 struct AgentInstallArgs {
     /// Backend the agent's daemon serves; recorded in the plist, not read at run time
-    #[arg(long, value_enum, default_value_t = BackendKind::Apple)]
+    #[arg(long, value_enum, default_value_t = BackendKind::AppleRust)]
     backend: BackendKind,
     /// Socket the agent's daemon owns
     #[arg(long)]

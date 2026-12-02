@@ -14,13 +14,14 @@ ROOT = Path(__file__).resolve().parents[3]
 PLUGIN = ROOT / "integrations/tauri-plugin-bleng"
 GUEST = PLUGIN / "guest-js/index.ts"
 DOCS = (PLUGIN / "API.md", PLUGIN / "API.zh.md")
+DEFAULT_PERMISSIONS = PLUGIN / "permissions/default.toml"
 
 
 def command_list() -> list[str]:
     return [
         line.strip()
         for line in (PLUGIN / "commands.txt").read_text(encoding="utf-8").splitlines()
-        if line.strip()
+        if line.strip() and not line.lstrip().startswith("#")
     ]
 
 
@@ -32,9 +33,23 @@ def guest_commands() -> list[str]:
     return re.findall(r'"([a-z_]+)"', match.group(1))
 
 
+def permission_list() -> list[str]:
+    """The reviewed default permission set, from `permissions/default.toml`."""
+    import tomllib
+
+    document = tomllib.loads(DEFAULT_PERMISSIONS.read_text(encoding="utf-8"))
+    return [str(entry) for entry in document["default"]["permissions"]]
+
+
 class ApiDocsTests(unittest.TestCase):
     def test_guest_js_calls_exactly_the_reviewed_commands(self) -> None:
         self.assertEqual(guest_commands(), command_list())
+
+    def test_the_default_permission_set_is_exactly_the_command_list(self) -> None:
+        # A command in `commands.txt` without its `allow-` entry still compiles and can be invoked,
+        # but the ACL refuses it at runtime; nothing else would catch that drift.
+        expected = [f"allow-{command.replace('_', '-')}" for command in command_list()]
+        self.assertEqual(sorted(permission_list()), sorted(expected))
 
     def test_both_docs_name_every_command(self) -> None:
         commands = command_list()

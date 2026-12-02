@@ -17,16 +17,15 @@ import dev.bleng_supervisor.ForeignOwnerContext
 import dev.bleng_supervisor.ForeignOwnerStart
 import dev.bleng_supervisor.ForeignPeripheralAdoptResult
 import dev.bleng_supervisor.ForeignPlatformAdoptBeginResult
-import dev.bleng_supervisor.ForeignPlatformOwnerSessionFactory
 import dev.bleng_supervisor.ForeignRecoveryLink
 import dev.bleng_supervisor.ForeignRecoveryPolicyConfig
 import dev.bleng_supervisor.ForeignRecoveryTarget
 import dev.bleng_supervisor.ForeignResourceCount
-import dev.bleng_supervisor.ForeignScanEventEnvelope
 import dev.bleng_supervisor.ForeignScanBeginResult
 import dev.bleng_supervisor.ForeignScanOptions
 import dev.bleng_supervisor.ForeignSupervisorConfig
 import dev.bleng_supervisor.Supervisor
+import dev.blengine.blehub.rust.BleHubSeam
 import java.util.UUID
 
 /** Fixed lifecycle phases only; successful Start is a positive control for this gated Close log channel. */
@@ -40,21 +39,32 @@ internal fun traceClosePhase(phase: String) {
     )
 }
 
+// The image this package ships (`libbleng_uniffi.so`). The platform crate's Java seam is a set of
+// native methods in it, so it must be loaded before the first seam call.
+private const val IMAGE_LIBRARY = "bleng_uniffi"
+
 /**
- * Kotlin owner seam for one Rust-supervised Android session lifetime.
- * A queued scan consumer must check the full envelope sourceContext at consumption time;
- * retirement does not retract envelopes already dispatched to scanEventSink.
+ * One Rust-supervised Android owner.
+ *
+ * The backend is Rust (`platforms/android-rust`), so this class builds no backend, starts no
+ * looper and drains no events: it hands the platform crate the app's context through its Java
+ * seam and asks the image to assemble the owner (`Supervisor.nativeAndroid`). Everything the
+ * supervisor exposes is the same interface it exposed with a foreign session factory.
  */
 class AndroidRustSupervisorOwner(
     context: Context,
-    queueLabel: String,
     recoveryTarget: ForeignRecoveryTarget? = null,
     oldLink: ForeignRecoveryLink? = null,
     expectedOldOperationIds: List<String> = emptyList(),
     allowCentralRecreation: Boolean = false,
     allowFreshOwner: Boolean = true,
-    sessionFactory: ForeignPlatformOwnerSessionFactory? = null,
-    scanEventSink: ((ForeignScanEventEnvelope) -> Unit)? = null,
+    /**
+     * How the supervisor is assembled. Production passes nothing, and the image builds the
+     * supervisor around the Rust Android backend (`Supervisor.nativeAndroid`). A test may pass a
+     * supervisor over its own foreign session factory, which is how the synthetic scan harness
+     * exercises the bridge without a radio.
+     */
+    supervisorFactory: ((ForeignSupervisorConfig) -> Supervisor)? = null,
 ) {
     private val supervisor: Supervisor
 
@@ -75,10 +85,17 @@ class AndroidRustSupervisorOwner(
             ),
             recoveryTarget = recoveryTarget,
         )
-        supervisor = Supervisor(
-            factory = sessionFactory ?: AndroidPlatformSessionFactory(context, queueLabel, scanEventSink),
-            config = config,
-        )
+        traceClosePhase("owner.callbackSeam.enter")
+        // The seam is a `native` method on the platform crate's class, so the image that exports it
+        // must be loaded **before** the first call — the class cannot load its own library. The
+        // UniFFI bindings would load the same image lazily at their first binding object, which is
+        // after this point, so naming it here is what makes the order explicit.
+        System.loadLibrary(IMAGE_LIBRARY)
+        // The platform crate borrows the app's context and owns the scanner; the seam caches the
+        // class and context per process, and initialization is idempotent. Without it the backend
+        // fails closed at assembly instead of looking initialized.
+        BleHubSeam.initialize(context.applicationContext)
+        supervisor = supervisorFactory?.invoke(config) ?: Supervisor.nativeAndroid(config)
     }
 
     suspend fun start(): ForeignOwnerStart {

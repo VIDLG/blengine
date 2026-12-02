@@ -27,7 +27,7 @@ tauri-guest: protocol
 # add a single `maven { url }`; the coordinates (`dev.blengine:*`) are the ones the RN module already
 # declares. Requires the Android staging recipes to have run.
 maven:
-    pixi run python -m tools.package_dist maven --repo .work/staged/android-maven --repo .work/staged/android-bleng-maven --dist {{quote(dist_root)}}
+    pixi run python -m tools.package_dist maven --repo .work/staged/android-bleng-maven --dist {{quote(dist_root)}}
 
 # Pack the staged Apple local-pod source tree (two podspecs + the XCFramework + Swift sources) into
 # one package. CocoaPods consumers point `pod 'BleHubApple', :path => '<dist>/pods/BleHubApple'`;

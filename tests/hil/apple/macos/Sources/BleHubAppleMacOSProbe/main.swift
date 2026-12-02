@@ -1310,7 +1310,7 @@ func runConnection(
     }
 
     if runPassiveDisconnectAfterConnect {
-        try signalProbeHost(path: fixtureCoordinationPath, marker: "connected")
+        try signalProbeHost(path: fixtureCoordinationPath, marker: SceneHandoffMarkers.connected)
         try waitForProbeHost(path: fixtureCoordinationPath, marker: "fault-triggered", timeout: 45)
         let passiveDeadline = Date().addingTimeInterval(45)
         var disconnectedEventIndex: Int?

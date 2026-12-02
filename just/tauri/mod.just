@@ -10,10 +10,8 @@
 # lanes). No app embeds one.
 set working-directory := "../.."
 
-# Absolute on purpose: `swift build` runs from `platforms/apple`, so a relative path would
-# resolve there instead of at the repository root. An override must be absolute too.
-apple_bindings := env_var_or_default("BLEHUB_APPLE_UNIFFI_PACKAGE_PATH", justfile_directory() + "/.work/staged/apple-production-bindings")
-
+# Absolute on purpose: a relative path would resolve where a recipe happens to run, not at the
+# repository root. An override must be absolute too.
 # `pixi run` exports CARGO_TARGET_DIR=.work/cargo-target, so the recipes resolve binaries
 # through it: a verify step must inspect the binary the build just wrote, not one left in
 # a workspace-local `target/` by an out-of-pixi build.
@@ -24,14 +22,10 @@ workbench_root := "tests/consumers/tauri-bleng"
 scene_root := "tests/scenes"
 quickstart_root := "examples/tauri-quickstart"
 
-[private]
-require-apple-bindings:
-    #!/usr/bin/env sh
-    set -eu
-    if [ ! -f {{quote(apple_bindings)}}/Package.swift ]; then
-        echo "tauri: no bindings-only Apple package at {{apple_bindings}}; run \`pixi run just apple prepare\`" >&2
-        exit 1
-    fi
+# The Apple-linked workbench gets its **own** target directory: every other recipe compiles the
+# same binary name from the same sources, so a shared artifact path means whichever build ran
+# last silently wins (the same reason the desktop lane separates its Apple product).
+apple_workbench_dir := target_dir + "/tauri-apple-rust"
 
 # ---------- the workbench (tests/consumers/tauri-bleng) ----------
 
@@ -39,16 +33,23 @@ require-apple-bindings:
 # so build the shared dashboard first.
 workbench-check:
     just desktop::web
-    rtk cargo check --manifest-path {{workbench_root}}/Cargo.toml
+    rtk cargo check --locked --manifest-path {{workbench_root}}/Cargo.toml
 
 # Build the workbench window binary (not bundled). A GUI launch is a human step.
 workbench-build:
     just desktop::web
-    rtk cargo build --manifest-path {{workbench_root}}/Cargo.toml
+    rtk cargo build --locked --manifest-path {{workbench_root}}/Cargo.toml
 
-# Build and then run the workbench: it takes over your screen.
+# Build and then run the workbench: it takes over your screen. The Apple-linked build lives in
+# its own target directory, so a backend that needs the feature resolves the right binary.
 workbench-run backend="fake":
-    BLENG_DESKTOP_BACKEND={{quote(backend)}} {{quote(target_dir + "/debug/bleng-desktop-window")}}
+    #!/usr/bin/env sh
+    set -eu
+    case "{{backend}}" in
+        fake) dir={{quote(target_dir)}} ;;
+        *) dir={{quote(apple_workbench_dir)}} ;;
+    esac
+    BLENG_DESKTOP_BACKEND={{quote(backend)}} "$dir/debug/bleng-desktop-window"
 
 # Fail-closed check that the built workbench carries the dashboard (a Tauri build without
 # `custom-protocol` embeds nothing and opens a blank window; nothing else catches it).
@@ -59,13 +60,13 @@ window-verify:
 # one owner accepted, a second delivery refused, shutdown closes the state. Fake backend: no
 # radio, no device, no Xcode/Gradle project.
 workbench-test:
-    rtk cargo test --manifest-path {{workbench_root}}/Cargo.toml
+    rtk cargo test --locked --manifest-path {{workbench_root}}/Cargo.toml
 
 # Run one scene in the real workbench window: the plan drives the pinned surface, the receipt
 # is the evidence, and the app exits by itself. Fake backend (no radio, no permission prompt).
 scene name="scan":
     just desktop::web
-    rtk cargo build --manifest-path {{workbench_root}}/Cargo.toml
+    rtk cargo build --locked --manifest-path {{workbench_root}}/Cargo.toml
     BLENG_DESKTOP_BACKEND=fake {{quote(target_dir + "/debug/bleng-desktop-window")}} --scene {{scene_root}}/{{name}}.json --scene-out .work/desktop-scenes/{{name}}.json
 
 # Every fake-backend scene, in sequence: the scene files that are not `radio-*` (macOS real
@@ -76,7 +77,7 @@ scenes:
     #!/usr/bin/env sh
     set -eu
     just desktop::web
-    rtk cargo build --manifest-path {{workbench_root}}/Cargo.toml
+    rtk cargo build --locked --manifest-path {{workbench_root}}/Cargo.toml
     status=0
     for scene in {{scene_root}}/*.json; do
         name=$(basename "$scene" .json)
@@ -90,17 +91,14 @@ scenes:
     done
     exit "$status"
 
-# Build the workbench with the real Apple backend linked (no bundle, no launch).
-apple-window-build: require-apple-bindings
+# Build the workbench with the Rust Apple backend linked (no bundle, no launch). It goes to its
+# own target directory so alternation with the fake build cannot replace either binary.
+apple-window-build:
     just desktop::web
-    BLEHUB_APPLE_UNIFFI_PACKAGE_PATH={{quote(apple_bindings)}} rtk cargo build --manifest-path {{workbench_root}}/Cargo.toml --features apple-backend
-
-# The same symbol-owner gate over the workbench binary.
-apple-window-verify:
-    python -m tools.desktop_apple_link verify {{quote(target_dir + "/debug/bleng-desktop-window")}}
+    CARGO_TARGET_DIR={{quote(apple_workbench_dir)}} rtk cargo build --locked --manifest-path {{workbench_root}}/Cargo.toml --features apple-rust-backend
 
 # Everything the Apple-linked workbench can prove without a radio, a window or a human.
-apple-window-gate: apple-window-build apple-window-verify
+apple-window-gate: apple-window-build
 
 # Cross-compile the plugin for a Tauri mobile target. The pinned pixi toolchain ships std for
 # `aarch64-apple-darwin` only, so this fails closed with the exact command instead of pretending
@@ -116,7 +114,7 @@ mobile-check target="aarch64-apple-ios":
         echo "  then re-run: pixi run just tauri::mobile-check {{target}}" >&2
         exit 1
     fi
-    rtk cargo check --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --target {{quote(target)}} --lib
+    rtk cargo check --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --target {{quote(target)}} --lib
 
 # The workbench for a mobile target. Same fail-closed rule as `mobile-check`: the pinned
 # toolchain has no std for these targets, and a check that cannot run is not a pass.
@@ -131,12 +129,33 @@ mobile-app-check target="aarch64-apple-ios":
         echo "  then re-run: pixi run just tauri::mobile-app-check {{target}}" >&2
         exit 1
     fi
-    rtk cargo check --manifest-path {{workbench_root}}/Cargo.toml --target {{quote(target)}} --lib
+    rtk cargo check --locked --manifest-path {{workbench_root}}/Cargo.toml --target {{quote(target)}} --lib
+
+# The quickstart for a mobile target. Same fail-closed rule as `mobile-check`: the pinned pixi
+# toolchain ships std for `aarch64-apple-darwin` only, and a check that cannot run is not a pass.
+quickstart-mobile-check target="aarch64-apple-ios":
+    #!/usr/bin/env sh
+    set -eu
+    libdir=$(rustc --print target-libdir --target {{quote(target)}} 2>/dev/null || true)
+    if [ -z "$libdir" ] || [ ! -d "$libdir" ]; then
+        echo "tauri::quickstart-mobile-check: this toolchain has no std for {{target}}" >&2
+        echo "  install the target first (a toolchain step, not a build):" >&2
+        echo "    rustup target add {{target}}" >&2
+        echo "  then re-run: pixi run just tauri::quickstart-mobile-check {{target}}" >&2
+        exit 1
+    fi
+    rtk cargo check --locked --manifest-path {{quickstart_root}}/Cargo.toml --target {{quote(target)}} --lib
+
+# Patch the generated iOS project for the Rust CoreBluetooth backend and regenerate it. Run after
+# `cargo tauri ios init`: the project is git-ignored, `init` overwrites it, and the Rust staticlib
+# leaves `CBErrorDomain` for Xcode to resolve.
+ios-project:
+    python -m tools.tauri_mobile.ios_rust_backend
 
 # Read the workbench iOS bootstrap back from the booted simulator: install the built app, launch
 # it with the receipt variable, print the verdict. Needs a built app (see
 # tests/consumers/tauri-bleng/APP.md) and exactly one booted simulator. Proves the deferred-owner
-# handoff and the Swift Apple backend assembly — not RF: a simulator has no Bluetooth.
+# path and the Rust Apple backend assembly — not RF: a simulator has no Bluetooth.
 ios-bootstrap:
     python -m tools.tauri_mobile.ios_bootstrap
 
@@ -168,7 +187,7 @@ ios-scenes:
 
 # Every fake-backend scene on the attached Android device, one app launch each. The same file
 # rule as `ios-scenes` and the desktop lane: no `radio-*`/`mobile-radio-*` prefix. `--backend
-# fake` pushes the marker the Kotlin bootstrap reads, so the in-memory backend is installed
+# fake` pushes the marker the bootstrap reads, so the in-memory backend is installed
 # instead of the phone's controller (no permission prompt, no fixture). Software gate.
 android-scenes backend="fake":
     #!/usr/bin/env sh
@@ -244,7 +263,7 @@ radio-indication: apple-window-build
     trap 'python -m tests.peripherals.nrf52840.provider stop || true' EXIT
     status=0
     BLENG_SCENE_COORDINATION="$directory" BLENG_DESKTOP_BACKEND=apple \
-        {{quote(target_dir + "/debug/bleng-desktop-window")}} \
+        {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
         --scene {{scene_root}}/radio-indication.json \
         --scene-out .work/desktop-scenes/radio-indication.json || status=1
     test -f "$directory/value-applied" || status=1
@@ -269,7 +288,7 @@ radio-recovery: apple-window-build
     trap 'python -m tests.peripherals.nrf52840.provider stop || true' EXIT
     status=0
     BLENG_SCENE_COORDINATION="$directory" BLENG_DESKTOP_BACKEND=apple \
-        {{quote(target_dir + "/debug/bleng-desktop-window")}} \
+        {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
         --scene {{scene_root}}/radio-recovery.json \
         --scene-out .work/desktop-scenes/radio-recovery.json || status=1
     test -f "$directory/fault-triggered" || status=1
@@ -299,7 +318,7 @@ radio-ccc-hold mode scene: apple-window-build
     trap 'python -m tests.peripherals.nrf52840.provider stop || true' EXIT
     status=0
     BLENG_SCENE_COORDINATION="$directory" BLENG_DESKTOP_BACKEND=apple \
-        {{quote(target_dir + "/debug/bleng-desktop-window")}} \
+        {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
         --scene {{scene_root}}/{{ scene }}.json \
         --scene-out .work/desktop-scenes/{{ scene }}.json || status=1
     python -m tests.peripherals.nrf52840.desktop_ccc_fault verify \
@@ -347,7 +366,7 @@ scenes-radio: apple-window-build
     status=0
     for scene in radio-ready radio-scan; do
         echo "=== scene $scene"
-        BLENG_DESKTOP_BACKEND=apple {{quote(target_dir + "/debug/bleng-desktop-window")}} \
+        BLENG_DESKTOP_BACKEND=apple {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
             --scene {{scene_root}}/$scene.json \
             --scene-out .work/desktop-scenes/$scene.json || status=1
     done
@@ -361,7 +380,7 @@ scenes-radio-peer: apple-window-build
     status=0
     for scene in radio-connect radio-reconnect radio-gatt; do
         echo "=== scene $scene"
-        BLENG_DESKTOP_BACKEND=apple {{quote(target_dir + "/debug/bleng-desktop-window")}} \
+        BLENG_DESKTOP_BACKEND=apple {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
             --scene {{scene_root}}/$scene.json \
             --scene-out .work/desktop-scenes/$scene.json || status=1
     done
@@ -369,13 +388,14 @@ scenes-radio-peer: apple-window-build
 
 # The workbench as a real macOS `.app` (debug, unsigned; nothing is signed or published).
 #
-# Its **own** target directory on purpose: this app and `examples/tauri-quickstart` are both
-# `BleHub.app` by productName, so a shared bundle path means whichever build ran last silently
-# replaces the other — the same trap as `desktop::apple-gate` vs `desktop::test`.
+# Its **own** target directory on purpose: a shared bundle path means whichever build ran last
+# silently replaces the other — the same trap as `desktop::check-apple` vs `desktop::test`.
 bundle_target_dir := target_dir + "/workbench-bundle"
-workbench_app := bundle_target_dir + "/debug/bundle/macos/BleHub.app"
+# The `.app` file name is the config's `productName`; never repeat it here.
+workbench_product := `python -m tools.tauri_mobile.product tests/consumers/tauri-bleng/tauri.conf.json`
+workbench_app := bundle_target_dir + "/debug/bundle/macos/" + workbench_product + ".app"
 
-workbench-bundle: require-apple-bindings
+workbench-bundle:
     #!/usr/bin/env sh
     set -eu
     just desktop::web
@@ -384,9 +404,8 @@ workbench-bundle: require-apple-bindings
         echo "  cargo install tauri-cli --version '^2' --locked" >&2
         exit 1
     fi
-    cd {{workbench_root}} && BLEHUB_APPLE_UNIFFI_PACKAGE_PATH={{quote(apple_bindings)}} \
-        CARGO_TARGET_DIR={{quote(bundle_target_dir)}} \
-        cargo-tauri build --debug --features apple-backend --bundles app
+    cd {{workbench_root}} && CARGO_TARGET_DIR={{quote(bundle_target_dir)}} \
+        cargo-tauri build --debug --features apple-rust-backend --bundles app
     echo {{quote(workbench_app)}}
 
 # Prove the **bundled** app's own Bluetooth grant, automatically.
@@ -429,7 +448,7 @@ radio-write-hold slot payload decision scene: apple-window-build
         --coordination-path "$directory"
     trap 'python -m tests.peripherals.nrf52840.provider stop || true' EXIT
     status=0
-    BLENG_DESKTOP_BACKEND=apple {{quote(target_dir + "/debug/bleng-desktop-window")}} \
+    BLENG_DESKTOP_BACKEND=apple {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
         --scene {{scene_root}}/{{ scene }}.json \
         --scene-out .work/desktop-scenes/{{ scene }}.json || status=1
     python -m tests.peripherals.nrf52840.desktop_fault verify --directory "$directory" || status=1
@@ -481,55 +500,222 @@ android-write-reject slot="a" payload="x":
 android-write-commit slot="a" payload="x":
     @just tauri::android-write-hold {{ slot }} {{ quote(payload) }} commit radio-write-commit
 
+# A standing (connect-when-seen) request, proven in three host moves: withdraw the peer, ask for the
+# link while nothing is advertising, then let the peer come back. The phone cannot write the
+# fixture's directory, so `--handoff` makes the tool carry each `handoff` step and acknowledge it —
+# the plan never races the radio. Needs the installed debug APK.
+android-auto-connect:
+    #!/usr/bin/env sh
+    set -eu
+    directory=.work/desktop-radio/auto-connect
+    rm -rf "$directory"
+    mkdir -p "$directory"
+    request=$(python -m tests.peripherals.nrf52840.desktop_session --slot a | tail -1)
+    echo "fixture session: $request"
+    python -m tests.peripherals.nrf52840.provider direct-start \
+        --fixture-request "$request" \
+        --coordination-mode auto-connect \
+        --coordination-path "$directory" > "$directory/fixture.log" 2>&1 &
+    fixture=$!
+    trap 'kill "$fixture" 2>/dev/null || true; python -m tests.peripherals.nrf52840.provider stop || true' EXIT
+    waited=0
+    while ! rg -q 'nrf52840_fixture=ready' "$directory/fixture.log" 2>/dev/null; do
+        if [ "$waited" -ge 40 ]; then
+            echo "the fixture never reported ready" >&2
+            cat "$directory/fixture.log" >&2
+            exit 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    python -m tools.tauri_mobile.android_scene \
+        --plan {{scene_root}}/mobile-radio-auto-connect.json --handoff "$directory"
+
+# The whole Rust Android radio lane: three fixture sessions, eight plans.
+#
+# A fixture session's coordination mode is fixed when it starts, and the `notification` handshake is
+# consumed once, so plans that need different peer behaviour get their own session rather than a
+# second convention inside one. `mobile-rust` takes the advertising/quiet-peer set, `rust-background`
+# takes the away window, and `android-auto-connect` (its own recipe, reused here) takes the
+# withdraw-then-return peer.
+# Needs the installed debug APK.
+android-rust-radio: android-rust-mobile android-rust-background android-auto-connect
+
+# Every mobile radio plan that needs nothing but an advertising peer, through one fixture session:
+# the manufacturer-filtered scan, a plain scan, GATT connect + discovery + read, the platform
+# inventory adoption, the CCC descriptor across a subscription, and finally the notification
+# handshake (the fixture's `notification` coordination is consumed by the last plan only, so the
+# earlier ones meet a quiet peer). `radio-gatt` is the lane-neutral plan the macOS window runs, so
+# its pass here is the two-platform answer for the same steps.
+[private]
+android-rust-mobile:
+    #!/usr/bin/env sh
+    set -eu
+    directory=.work/desktop-radio/rust-mobile
+    rm -rf "$directory"
+    mkdir -p "$directory"
+    request=$(python -m tests.peripherals.nrf52840.desktop_session --slot a | tail -1)
+    echo "fixture session: $request"
+    python -m tests.peripherals.nrf52840.provider direct-start \
+        --fixture-request "$request" \
+        --coordination-mode notification \
+        --coordination-path "$directory" > "$directory/fixture.log" 2>&1 &
+    fixture=$!
+    trap 'kill "$fixture" 2>/dev/null || true; python -m tests.peripherals.nrf52840.provider stop || true' EXIT
+    waited=0
+    while ! rg -q 'nrf52840_fixture=ready' "$directory/fixture.log" 2>/dev/null; do
+        if [ "$waited" -ge 60 ]; then
+            echo "the fixture never reported ready" >&2
+            cat "$directory/fixture.log" >&2
+            exit 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    status=0
+    # Android throttles one app to five scans per 30 s (`ScanManager`), and this harness launches a
+    # fresh app per plan, so six plans back to back run six scans inside that window and the sixth
+    # is silently dropped — the plan then sees no advertisements *at all*, not even the room's
+    # ambient peers, which is that throttle and not a missing peer. The gap is scheduling, not
+    # evidence: every plan still proves its own facts.
+    gap=10
+    first=1
+    for plan in mobile-radio-scan-company mobile-radio-scan radio-gatt \
+                mobile-radio-adopt-platform mobile-radio-descriptor; do
+        if [ "$first" -eq 0 ]; then
+            sleep "$gap"
+        fi
+        first=0
+        echo "=== scene $plan"
+        python -m tools.tauri_mobile.android_scene \
+            --plan {{scene_root}}/$plan.json || status=1
+    done
+    sleep "$gap"
+    echo "=== scene mobile-radio-notify"
+    python -m tools.tauri_mobile.android_scene \
+        --plan {{scene_root}}/mobile-radio-notify.json --coordination "$directory" || status=1
+    echo "radio_sequence_status=$status"
+    exit "$status"
+
+# The away window: subscribe, go home for 12 s, come back, and read the value the peer wrote while
+# the process was in the background. The tool writes `subscription-enabled` when it backgrounds the
+# App (not on a timer), so the peer's write happens inside the window being proved.
+[private]
+android-rust-background:
+    #!/usr/bin/env sh
+    set -eu
+    directory=.work/desktop-radio/rust-background
+    rm -rf "$directory"
+    mkdir -p "$directory"
+    request=$(python -m tests.peripherals.nrf52840.desktop_session --slot a | tail -1)
+    echo "fixture session: $request"
+    python -m tests.peripherals.nrf52840.provider direct-start \
+        --fixture-request "$request" \
+        --coordination-mode notification \
+        --coordination-path "$directory" > "$directory/fixture.log" 2>&1 &
+    fixture=$!
+    trap 'kill "$fixture" 2>/dev/null || true; python -m tests.peripherals.nrf52840.provider stop || true' EXIT
+    waited=0
+    while ! rg -q 'nrf52840_fixture=ready' "$directory/fixture.log" 2>/dev/null; do
+        if [ "$waited" -ge 60 ]; then
+            echo "the fixture never reported ready" >&2
+            cat "$directory/fixture.log" >&2
+            exit 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    python -m tools.tauri_mobile.android_scene \
+        --plan {{scene_root}}/mobile-radio-background.json \
+        --coordination "$directory" --background-after 22 --background-for 12
+
 # One connecting radio scene (`radio-connect`, `radio-reconnect`, `radio-gatt`,
 # `radio-two-peers`). Precondition: the peer(s) are already advertising, e.g.
 # `pixi run just tauri::radio-fixture a`.
 scene-radio name="radio-connect": apple-window-build
-    BLENG_DESKTOP_BACKEND=apple {{quote(target_dir + "/debug/bleng-desktop-window")}} \
+    BLENG_DESKTOP_BACKEND=apple {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
         --scene {{scene_root}}/{{name}}.json \
         --scene-out .work/desktop-scenes/{{name}}.json
 
 # ---------- the quickstart (examples/tauri-quickstart) ----------
 
-# Type-check the quickstart. Same embedded-assets rule as the workbench.
+# The quickstart is a sample, not a gate: its Apple-linked build still gets its own target
+# directory so `quickstart-build` (fake) and `quickstart-apple-build` cannot replace each other.
+apple_quickstart_dir := target_dir + "/quickstart-apple-rust"
+
+# Type-check the quickstart. It embeds its **own** front end (`examples/tauri-quickstart/ui`), so
+# the staleness check and the build names that project, not the dashboard.
 quickstart-check:
-    just desktop::web
-    rtk cargo check --manifest-path {{quickstart_root}}/Cargo.toml
+    just desktop::quickstart-ui
+    rtk cargo check --locked --manifest-path {{quickstart_root}}/Cargo.toml
 
 # Build the quickstart window binary (not bundled).
 quickstart-build:
-    just desktop::web
-    rtk cargo build --manifest-path {{quickstart_root}}/Cargo.toml
+    just desktop::quickstart-ui
+    rtk cargo build --locked --manifest-path {{quickstart_root}}/Cargo.toml
 
-# Build and then run the quickstart: it takes over your screen.
+# Build and then run the quickstart: it takes over your screen. Same target-directory rule as the
+# workbench: a backend that needs the Apple feature resolves the binary that has it.
 quickstart-run backend="fake":
-    BLENG_DESKTOP_BACKEND={{quote(backend)}} {{quote(target_dir + "/debug/bleng-tauri-quickstart")}}
+    #!/usr/bin/env sh
+    set -eu
+    case "{{backend}}" in
+        fake) dir={{quote(target_dir)}} ;;
+        *) dir={{quote(apple_quickstart_dir)}} ;;
+    esac
+    BLENG_DESKTOP_BACKEND={{quote(backend)}} "$dir/debug/bleng-tauri-quickstart"
 
 # The quickstart with the production Apple backend linked (no bundle, no launch).
-quickstart-apple-build: require-apple-bindings
-    just desktop::web
-    BLEHUB_APPLE_UNIFFI_PACKAGE_PATH={{quote(apple_bindings)}} rtk cargo build --manifest-path {{quickstart_root}}/Cargo.toml --features apple-backend
+quickstart-apple-build:
+    just desktop::quickstart-ui
+    CARGO_TARGET_DIR={{quote(apple_quickstart_dir)}} rtk cargo build --locked --manifest-path {{quickstart_root}}/Cargo.toml --features apple-rust-backend
 
-# Fail-closed check that the built quickstart carries the dashboard.
+# Fail-closed check that the built quickstart carries its own front end.
 quickstart-window-verify:
     python -m tools.desktop_window verify {{quote(target_dir + "/debug/bleng-tauri-quickstart")}}
 
 # Build the macOS `.app` (unsigned). `tauri build` is a human-installed CLI and signing is a
 # human step: this fails closed with the exact command instead of installing or signing.
-quickstart-bundle: require-apple-bindings
+quickstart-bundle:
     #!/usr/bin/env sh
     set -eu
-    just desktop::web
-    python -m tools.desktop_bundle check
+    just desktop::quickstart-ui
+    python -m tools.desktop_bundle check quickstart
     if command -v cargo-tauri >/dev/null 2>&1; then
-        cd {{quickstart_root}} && BLEHUB_APPLE_UNIFFI_PACKAGE_PATH={{quote(apple_bindings)}} \
-            cargo-tauri build --features apple-backend --bundles app
+        cd {{quickstart_root}} && cargo-tauri build --features apple-rust-backend --bundles app
         exit 0
     fi
     echo "tauri::quickstart-bundle needs the Tauri CLI (human step):" >&2
     echo "  cargo install tauri-cli --version '^2' --locked" >&2
-    echo "or run it from the UI project: pnpm --dir frontends/dashboard dlx @tauri-apps/cli build" >&2
+    echo "or run it from the UI project: pnpm --dir examples/tauri-quickstart/ui dlx @tauri-apps/cli build" >&2
     exit 1
+
+# Verify the quickstart's Android **release** APK still carries the keep rules R8 would otherwise
+# strip.
+#
+# R8 cannot see calls the Rust backend makes by name (`GetStaticMethodID`) or native code's
+# class-name lookups, so a missing rule is a silent capability loss that only appears on a phone.
+# Measured before the rules existed: 26 of the seam's 28 public statics were removed.
+#
+# Building the APK stays a human step, like every other Android app build here: it needs the rustup
+# toolchain (the pixi environments pin an FFI-only cargo cache), so this recipe verifies rather than
+# pretends. Offline otherwise: SDK build-tools only, no device, and the APK is never signed.
+#
+# Build (system toolchain):
+#   cd examples/tauri-quickstart
+#   cargo tauri android init --ci --skip-targets-install
+#   CARGO_TARGET_DIR=<scratch> cargo tauri android build --target aarch64 --apk \
+#       --config '{"build":{"beforeBuildCommand":"true"}}'   # after `just desktop::quickstart-ui`
+quickstart-android-minify apk="":
+    #!/usr/bin/env sh
+    set -eu
+    target="{{ if apk == "" { quickstart_root + "/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk" } else { apk } }}"
+    if [ ! -f "$target" ]; then
+        echo "tauri::quickstart-android-minify: no APK at $target" >&2
+        echo "  build it with the system toolchain (see this recipe's comment), or pass --apk" >&2
+        exit 1
+    fi
+    pixi run python -m tools.android.minified_seam --expect-minified --apk "$target"
 
 # ---------- shared gates ----------
 
@@ -544,28 +730,133 @@ icon:
     python -m tools.make_desktop_icon --icns
     python -m tools.make_desktop_icon --icns --out {{workbench_root}}/icons/icon.png
 
-# Offline invariants of the quickstart's release bundle: bundling enabled and targeting an `.app`,
-# identifier/product/version agreement, a fresh `.icns`, the Bluetooth usage strings plus
-# entitlement, the embedded frontend and the window CSP.
+# Offline invariants of both apps' release bundles (quickstart and workbench): bundling enabled
+# and targeting an `.app`, identifier/product/version agreement, a fresh `.icns`, the Bluetooth
+# usage description plus entitlement, the embedded frontend and the window CSP.
 bundle-check:
     python -m tools.desktop_bundle check
 
 # Tauri plugin (`integrations/tauri-plugin-bleng`). It is a standalone workspace so the
-# Tauri graph stays out of the root Cargo.lock: it is always built by manifest path.
+# Tauri graph stays out of the root Cargo.lock: it is always built by manifest path. Its
+# `Cargo.lock` is committed, and these recipes pass `--locked` so the committed lock is what the
+# gate actually runs (a dependency change is then a reviewed lock diff, not a silent resolve).
 plugin-check:
     # The production-shaped build first: no dev backend exists in it at all.
-    rtk cargo check --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --lib
-    rtk cargo check --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --all-targets --features dev-fake-backend
+    rtk cargo check --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --lib
+    rtk cargo check --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --all-targets --features dev-fake-backend
 
 # The plugin's tests drive it through `tauri::test::MockRuntime`: the setup hook, the
 # command body and the emit path are the production ones (fake backend, no window).
 plugin-test:
-    rtk cargo test --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --features dev-fake-backend
+    rtk cargo test --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --features dev-fake-backend
 
 plugin-lint:
-    rtk cargo clippy --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --lib -- -D warnings
-    rtk cargo clippy --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --all-targets --features dev-fake-backend -- -D warnings
+    rtk cargo clippy --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --lib -- -D warnings
+    rtk cargo clippy --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --all-targets --features dev-fake-backend -- -D warnings
+
+# Refuse to build anything from a front end older than its sources. This runs before the gate's
+# own builds on purpose: a gate that later rebuilds a UI must not start from an embed whose inputs
+# already moved (`desktop::web-stale` / `desktop::quickstart-ui-stale` name what changed; content,
+# never timestamps). Both UIs are checked: the workbench embeds the dashboard, the quickstart its
+# own `ui/`.
+assets-stale:
+    just desktop::web-stale
+    just desktop::quickstart-ui-stale
 
 # Everything the Tauri slices can prove without a radio or a human.
-gate: icon-check bundle-check plugin-check plugin-test plugin-lint workbench-test workbench-build window-verify quickstart-build quickstart-window-verify
+gate: assets-stale icon-check bundle-check plugin-check plugin-test plugin-lint workbench-test workbench-build window-verify quickstart-build quickstart-window-verify
     just desktop::tool-test
+
+# One radio scene in the workbench window against the Rust Apple backend. Precondition: the
+# peer(s) are already advertising (`tauri::radio-fixture a`, or `tauri::radio-fixtures`).
+apple-rust-scene-radio name="radio-connect": apple-window-build
+    BLENG_DESKTOP_BACKEND=apple-rust {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
+        --scene {{scene_root}}/{{name}}.json \
+        --scene-out .work/desktop-scenes/{{name}}.json
+
+# The connecting radio scenes in the workbench window against the Rust Apple backend.
+# Precondition: the peer(s) are already advertising (`tauri::radio-fixture a`).
+apple-rust-radio-scenes: apple-window-build
+    #!/usr/bin/env sh
+    set -eu
+    status=0
+    for scene in radio-connect radio-gatt radio-io radio-write-commit radio-reconnect; do
+        echo "=== scene $scene"
+        BLENG_DESKTOP_BACKEND=apple-rust {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
+            --scene {{scene_root}}/$scene.json \
+            --scene-out .work/desktop-scenes/$scene.json || status=1
+    done
+    exit "$status"
+
+# One radio scene in the workbench window against the Rust backend, with the fixture coordination
+# directory wired for `handoff` steps. Precondition: `desktop::apple-rust-fixture a <mode>`.
+[macos]
+apple-rust-scene-coordinated name="radio-indication": apple-window-build
+    #!/usr/bin/env sh
+    set -eu
+    root=$(pwd)
+    BLENG_DESKTOP_BACKEND=apple-rust \
+    BLENG_SCENE_COORDINATION="$root/.work/apple-rust-coordination-a" \
+    {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
+        --scene {{scene_root}}/{{name}}.json \
+        --scene-out .work/desktop-scenes/{{name}}.json
+
+# The two-peer radio plans in the workbench window against the Rust backend: both DKs
+# advertising at once. The pair is managed by `multi_fixture` (it records exactly the processes it
+# started) and is released on exit. Physical control; never part of a gate.
+[macos]
+apple-rust-two-peers: apple-window-build
+    #!/usr/bin/env sh
+    set -eu
+    root=$(pwd)
+    python -m tests.peripherals.nrf52840.provider stop >/dev/null 2>&1 || true
+    a=$(python -m tests.peripherals.nrf52840.desktop_session --slot a | tail -1)
+    b=$(python -m tests.peripherals.nrf52840.desktop_session --slot b | tail -1)
+    echo "pair sessions: $a $b"
+    python -m tests.peripherals.nrf52840.multi_fixture start \
+        --work-root "$root/.work/tauri-apple-rust-pair" \
+        --fixture-request "dk_a=$a" \
+        --fixture-request "dk_b=$b"
+    trap 'cd "$root" && python -m tests.peripherals.nrf52840.multi_fixture stop --work-root "$root/.work/tauri-apple-rust-pair" || true' EXIT
+    status=0
+    for scene in radio-two-links radio-two-peers; do
+        echo "=== scene $scene"
+        BLENG_DESKTOP_BACKEND=apple-rust \
+            {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
+            --scene {{scene_root}}/$scene.json \
+            --scene-out .work/desktop-scenes/$scene.json || status=1
+    done
+    exit "$status"
+
+# The three peer-side fault plans in the workbench window against the Rust backend, each with its
+# own fixture mode and peer receipt. Physical control; never part of a gate.
+[macos]
+apple-rust-radio-faults: apple-window-build
+    #!/usr/bin/env sh
+    set -eu
+    root=$(pwd)
+    directory="$root/.work/apple-rust-coordination-a"
+    status=0
+    for pair in \
+        "desktop-write-reject:radio-write-reject" \
+        "desktop-ccc-enable-reject:radio-ccc-enable-reject" \
+        "desktop-ccc-disable-reject:radio-ccc-disable-reject"
+    do
+        mode=${pair%%:*}
+        scene=${pair##*:}
+        just desktop::apple-rust-fixture a "$mode" >/dev/null
+        BLENG_DESKTOP_BACKEND=apple-rust BLENG_SCENE_COORDINATION="$directory" \
+            {{quote(apple_workbench_dir + "/debug/bleng-desktop-window")}} \
+            --scene {{scene_root}}/$scene.json \
+            --scene-out .work/desktop-scenes/$scene.json || status=1
+        case "$mode" in
+            desktop-write-reject)
+                python -m tests.peripherals.nrf52840.desktop_fault verify --directory "$directory" || status=1
+                ;;
+            *)
+                python -m tests.peripherals.nrf52840.desktop_ccc_fault verify --directory "$directory" || status=1
+                ;;
+        esac
+        python -m tests.peripherals.nrf52840.provider stop >/dev/null 2>&1 || true
+    done
+    exit "$status"

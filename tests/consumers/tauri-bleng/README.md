@@ -1,4 +1,4 @@
-# Tauri BLeng consumer (the workbench)
+# Tauri BLEngine consumer (the workbench)
 
 This directory is both the downstream consumer and the **workbench app** for
 [`integrations/tauri-plugin-bleng`](../../../integrations/tauri-plugin-bleng/README.md):
@@ -6,19 +6,22 @@ one Tauri crate that serves macOS, iOS and Android, driven by declarative scene 
 instead of clicks. It is the Tauri counterpart of
 [`react-native-bleng/`](../react-native-bleng/README.md).
 
-It is **self-contained**: its own `Cargo.toml`/`tauri.conf.json`, mobile shells, Kotlin
-bootstrap and icons live here. It consumes **packages only** — `crates/`, `integrations/`, and
+It is **self-contained**: its own `Cargo.toml`/`tauri.conf.json`, mobile shells and icons live
+here. It consumes **packages only** — `crates/`, `integrations/`, and
 the shared React/Astryx front end in `frontends/dashboard` — never `examples/`, and it reads the
 lane-neutral scene plans from [`tests/scenes/`](../../scenes/README.md) rather than keeping a
 copy. The usage demo lives separately in [`examples/tauri-quickstart`](../../../examples/tauri-quickstart/README.md).
+
+Its Android platform half is **not here**: it ships in the plugin
+(`integrations/tauri-plugin-bleng/android/`) and `tauri-build` wires it into the generated project,
+so this crate is an ordinary consumer with no Kotlin source and no Gradle patch.
 
 | Path | Role |
 |---|---|
 | `Cargo.toml`, `src/` | the app crate (`bleng-tauri`, lib `bleng_tauri_lib`, desktop bin `bleng-desktop-window`) |
 | `src/scene.rs` | the host-owned scene executor over the webview's `data-testid` surface |
-| `src/android.rs`, `android/src/main/kotlin` | the Android JNI seam and the tracked Kotlin owner bootstrap |
 | `tauri.conf.json`, `capabilities/`, `Info.plist`, `Entitlements.plist`, `icons/` | the app shell (desktop identifier `dev.blengine.workbench`) |
-| `gen/apple`, `gen/android` | generated, git-ignored platform projects; recreated by `init` + the patches in `tools/tauri_mobile/` |
+| `gen/apple`, `gen/android` | generated, git-ignored platform projects; recreated by `init`, with the Android plugin module wired in by `tauri-build` |
 | [`tests/scenes/`](../../scenes/README.md) | the shared plans this executor runs; not owned by this directory |
 | [`APP.md`](APP.md) | the detailed build/run/mobile guide and the measured behaviour |
 
@@ -38,8 +41,8 @@ published, and the plugin is a Rust crate consumed by path. So:
 
 | Carrier | Entry | Backend | Plan execution |
 |---|---|---|---|
-| macOS window | `bleng-desktop-window --scene <plan>` (`tauri::scene`) | `fake` (no radio) or `apple` (production Swift backend) | yes |
-| Android app | `tauri::android-scene <plan>` | the app's own `AndroidBleBackend`, installed through a deferred `BackendHandoff` | yes (plan pushed into the app's files dir) |
+| macOS window | `bleng-desktop-window --scene <plan>` (`tauri::scene`) | `fake` (no radio) or `apple-rust` (production Rust CoreBluetooth backend) | yes |
+| Android app | `tauri::android-scene <plan>` | the app's own Rust backend (`platforms/android-rust`), installed by the plugin's Android half | yes (plan pushed into the app's files dir) |
 | iOS app | `tauri::ios-scene <plan>` (in-memory backend) / `tauri::ios-bootstrap` (Apple owner) | the app's own process; a simulator has no Bluetooth, so scene plans run against the in-memory backend | yes (in-memory); the Apple owner is proven by the bootstrap receipt, not by a plan |
 
 A plan is a declarative list of steps over the App's pinned `data-testid` surface (`phase`,

@@ -65,57 +65,19 @@ publish-android: generate-android-kotlin build-android-native
 # Incrementally compile production bindings/backend and instrumentation; never use a device.
 android-build: publish-android
     {{android_run}} python -m tools.run_android -- {{if verbose == "true" { "gradle" } else { "rtk gradle" }}} -p tests/ffi/runtime/android :bindings:assembleDebugAndroidTest --no-daemon
-    {{android_run}} python -m tools.run_android -- {{if verbose == "true" { "gradle" } else { "rtk gradle" }}} -p platforms/android :library:assembleDebug --no-daemon
-
-# Build the production Android Central backend library against the generated
-# production binding and the same staged native image. This is host-only: it
-# does not install, start, or claim Android RF.
-android-backend-build: android-build
-
-# Check production backend code against already staged bindings without publishing,
-# changing staging, installing an APK, or operating a device. Optional Gradle test filters
-# narrow deterministic JVM execution; debug/release backend artifacts are still rebuilt.
-android-backend-check *test_args:
-    {{android_run}} python -m tools.run_android -- {{if verbose == "true" { "gradle" } else { "rtk gradle" }}} -p platforms/android :library:testDebugUnitTest {{test_args}} :library:assembleDebug :library:assembleRelease --no-daemon
-
-# Hardware-free production queue/watchdog/retirement regression discovery.
-# Build canonical bindings first; this does not install or operate a phone.
-android-backend-test: android-build android-backend-check
-
-android-backend-publish: android-build
-    {{android_run}} python -m tools.run_android -- {{if verbose == "true" { "gradle" } else { "rtk gradle" }}} -p platforms/android :library:assembleRelease :library:publishReleasePublicationToFixtureRepository --no-daemon
-    pixi run python -m tools.artifact_fingerprint write android-production
-
-# Build the clean Android consumer against the published backend AAR. The
-# consumer still resolves the canonical UniFFI/native-image AAR transitively.
-android-backend-consumer-build: android-backend-publish
-    {{android_run}} python -m tools.run_android -- {{if verbose == "true" { "gradle" } else { "rtk gradle" }}} -p tests/consumers/android/blehub :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
-
-# Run only the backend-AAR consumer lifecycle test through the project-owned
-# adb push + pm install instrumentation runner.
-android-backend-consumer device="physical": android-backend-consumer-build
-    {{android_run}} python -m tools.android.run_instrumentation --device {{device}} --app-apk tests/consumers/android/blehub/app/build/outputs/apk/debug/app-debug.apk --test-apk tests/consumers/android/blehub/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.consumer.blehub.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.consumer.blehub.PublishedArtifactConsumerTest --log .work/android-instrumentation/android-backend-consumer.log
 
 # Explicit clean candidate reconstruction; ordinary checks keep Cargo/Gradle incremental state.
-# Only generated bindings/JNI and the three owning Gradle build outputs are cleaned.
+# Only generated bindings/JNI and the owning Gradle build output are cleaned.
 android-candidate-build:
     {{android_run}} python -m tools.run_android -- {{if verbose == "true" { "gradle" } else { "rtk gradle" }}} -p tests/ffi/runtime/android :bindings:clean --no-daemon
-    {{android_run}} python -m tools.run_android -- {{if verbose == "true" { "gradle" } else { "rtk gradle" }}} -p platforms/android :library:clean --no-daemon
-    {{android_run}} python -m tools.run_android -- {{if verbose == "true" { "gradle" } else { "rtk gradle" }}} -p tests/consumers/android/blehub :app:clean --no-daemon
     rm -rf {{generated_root}}/android-kotlin {{generated_root}}/android-jni
-    pixi run just ffi android-backend-consumer-build
+    pixi run just ffi android-bleng-build
 
-# Opt-in direct Kotlin RF smoke in the existing artifact consumer; never provisions firmware.
-# Build once before run; the host still requires live fixture/phone leases before install/launch.
-android-native-hil device port contract profile timeout="120":
-    {{android_run}} python -m tools.android.native_hil --device {{ quote(device) }} --port {{ quote(port) }} --contract {{ quote(contract) }} --profile {{ quote(profile) }} --timeout {{ quote(timeout) }}
-
-# Run the Stable UniFFI Android ART and published-AAR production ABI runtime gates.
+# Run the Stable UniFFI Android ART production-ABI runtime gate.
 # The project-owned runner uses adb push + pm install, avoiding Gradle UTP streamed-install hangs.
 # Set BLEHUB_VERBOSE=true on first setup to disable rtk through the build chain.
-android device="auto": android-backend-consumer-build
+android device="auto": android-build
     {{android_run}} python -m tools.android.run_instrumentation --device {{device}} --test-apk tests/ffi/runtime/android/bindings/build/outputs/apk/androidTest/debug/bindings-debug-androidTest.apk --test-component dev.blehub.ffi.runtime.android.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blehub.ffi.runtime.UniFfiAndroidRuntimeTest --log .work/android-instrumentation/production-bindings.log
-    {{android_run}} python -m tools.android.run_instrumentation --device {{device}} --app-apk tests/consumers/android/blehub/app/build/outputs/apk/debug/app-debug.apk --test-apk tests/consumers/android/blehub/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.consumer.blehub.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.consumer.blehub.PublishedArtifactConsumerTest --log .work/android-instrumentation/production-consumer.log
 
 # Host-only checks for the formal BLeng package export and native-image audit.
 android-bleng-test-tools:

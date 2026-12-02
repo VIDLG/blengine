@@ -1,19 +1,16 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "BleHub",
+  "productName": "BLEngine",
   "version": "0.0.1",
   "identifier": "dev.blengine.quickstart",
   "build": {
-    "frontendDist": "../../frontends/dashboard/dist",
-    "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "sh -c 'cd \"$(git rev-parse --show-toplevel)/frontends/dashboard\" && exec pixi run pnpm run dev'",
-    "beforeBuildCommand": "sh -c 'cd \"$(git rev-parse --show-toplevel)/frontends/dashboard\" && exec pixi run pnpm run build'"
+    "frontendDist": "ui/dist",
+    "beforeBuildCommand": "sh -c 'root=$(git rev-parse --show-toplevel) && cd \"$root/examples/tauri-quickstart/ui\" && pixi run pnpm run build && cd \"$root\" && exec pixi run python -m tools.desktop_assets stamp --ui quickstart'"
   },
   "app": {
     "windows": [
       {
-        "label": "main",
-        "title": "BleHub",
+        "title": "BLEngine",
         "width": 1100,
         "height": 760,
         "minWidth": 760,
@@ -29,8 +26,6 @@
     "targets": ["app"],
     "icon": ["icons/icon.icns"],
     "category": "DeveloperTool",
-    "shortDescription": "Bluetooth Low Energy workbench",
-    "longDescription": "BleHub drives one BLE owner from a local dashboard: scan, connect, GATT read/write, subscriptions, link facts, bonds and adapter state.",
     "macOS": {
       "minimumSystemVersion": "13.0",
       "entitlements": "Entitlements.plist"

@@ -24,6 +24,7 @@ from tools.react_native.rf_runner import (
     wait_for_process_exit,
     wait_for_runtime_log_marker,
 )
+from tools.scenes import handoffs
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 HOST_BUILD = PROJECT_ROOT / "tests/consumers/react-native-bleng/ios/build"
@@ -391,7 +392,7 @@ def run(
                         progress=progress,
                     )
                     first.mkdir(parents=True, exist_ok=True)
-                    (first / "subscription-enabled").write_text(
+                    (first / handoffs.Marker.SUBSCRIPTION_ENABLED).write_text(
                         "ready\n", encoding="ascii"
                     )
                     wait_for_coordination_marker(
@@ -447,7 +448,7 @@ def run(
                         progress=progress,
                     )
                     second.mkdir(parents=True, exist_ok=True)
-                    (second / "subscription-enabled").write_text(
+                    (second / handoffs.Marker.SUBSCRIPTION_ENABLED).write_text(
                         "ready\n", encoding="ascii"
                     )
                     wait_for_coordination_marker(
@@ -482,7 +483,7 @@ def run(
                             450,
                             progress=progress,
                         )
-                        (directory / "subscription-enabled").write_text(
+                        (directory / handoffs.Marker.SUBSCRIPTION_ENABLED).write_text(
                             "ready\n", encoding="ascii"
                         )
                         wait_for_coordination_marker(
@@ -499,7 +500,7 @@ def run(
                             450,
                             progress=progress,
                         )
-                        (directory / "connected").write_text(
+                        (directory / handoffs.Marker.CONNECTED).write_text(
                             "ready\n", encoding="ascii"
                         )
                         wait_for_coordination_marker(
@@ -544,9 +545,9 @@ def run(
                         210,
                         progress=progress,
                     )
-                    (coordination_path / "subscription-enabled").write_text(
-                        "ready\n", encoding="ascii"
-                    )
+                    (
+                        coordination_path / handoffs.Marker.SUBSCRIPTION_ENABLED
+                    ).write_text("ready\n", encoding="ascii")
                     wait_for_coordination_marker(
                         coordination_path / "value-applied",
                         60,
@@ -561,7 +562,7 @@ def run(
                         210,
                         progress=progress,
                     )
-                    (coordination_path / "connected").write_text(
+                    (coordination_path / handoffs.Marker.CONNECTED).write_text(
                         "ready\n", encoding="ascii"
                     )
                     wait_for_coordination_marker(
@@ -596,9 +597,9 @@ def run(
                         210,
                         progress=progress,
                     )
-                    (coordination_path / "subscription-enabled").write_text(
-                        "ready\n", encoding="ascii"
-                    )
+                    (
+                        coordination_path / handoffs.Marker.SUBSCRIPTION_ENABLED
+                    ).write_text("ready\n", encoding="ascii")
                     wait_for_coordination_marker(
                         coordination_path / "value-applied",
                         60,
@@ -613,9 +614,9 @@ def run(
                         210,
                         progress=progress,
                     )
-                    (coordination_path / "subscription-disabled").write_text(
-                        "ready\n", encoding="ascii"
-                    )
+                    (
+                        coordination_path / handoffs.Marker.SUBSCRIPTION_DISABLED
+                    ).write_text("ready\n", encoding="ascii")
                     wait_for_coordination_marker(
                         coordination_path / "post-disable-triggered",
                         60,

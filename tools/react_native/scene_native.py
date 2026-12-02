@@ -676,6 +676,7 @@ class NativeSceneDriver:
         service_filter: str | None = None,
         subscription: dict[str, str] | None = None,
         gatt: dict[str, str] | None = None,
+        expected_service_data: tuple[str, bytes] | None = None,
     ) -> None:
         self._phases = phases_for(scene)
         if type(fresh_install) is not bool:
@@ -690,6 +691,13 @@ class NativeSceneDriver:
         ):
             if value is not None and (type(value) is not str or not value.strip()):
                 raise ValueError(f"{name} must be a non-empty string or absent")
+        if expected_service_data is not None:
+            uuid, payload = expected_service_data
+            if type(uuid) is not str or not uuid:
+                raise ValueError("expected_service_data needs a uuid string")
+            if type(payload) is not bytes:
+                raise ValueError("expected_service_data payload must be bytes")
+        self._expected_service_data = expected_service_data
         subscription_scene = scene.kind in SUBSCRIPTION_KINDS
         if subscription_scene:
             if type(subscription) is not dict or set(subscription) != {
@@ -3031,8 +3039,37 @@ class NativeSceneDriver:
                         "the advertisement this scene matched does not name the fixture: "
                         + seen[:200]
                     )
+                self._require_service_data(seen)
                 return "scan:advertisement-matched"
         raise RuntimeError("the scene never rendered an advertisement")
+
+    def _require_service_data(self, seen: str) -> None:
+        """The service-data section the profile declared, as the App rendered it.
+
+        The peer really sends one, so `service data=none` is the App's own statement that the
+        backend dropped it — a failure, not a quiet difference. The expectation is built from the
+        profile (and the App's own `binary()` rendering) so no lane can pass by rendering a
+        different section.
+        """
+        if self._expected_service_data is None:
+            return
+        uuid, payload = self._expected_service_data
+        short = uuid.lower().removeprefix("0x")
+        expanded = (
+            f"0000{short}-0000-1000-8000-00805f9b34fb" if len(short) == 4 else uuid
+        )
+        rendered = " ".join(f"{byte:02x}" for byte in payload)
+        expected = f"service={expanded}: {len(payload)} bytes [{rendered}]"
+        if "service data=none" in seen:
+            raise RuntimeError(
+                "the matched advertisement carries no service data although the profile "
+                "declares one: " + seen[:200]
+            )
+        if expected not in seen:
+            raise RuntimeError(
+                f"the matched advertisement does not carry the profile's service data "
+                f"({expected}): " + seen[:200]
+            )
 
     def _require_descriptor_io_ledger(self, result: dict[str, Any]) -> None:
         """The descriptor scene's record, with the one refusal a platform may give.

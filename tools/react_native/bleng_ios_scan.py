@@ -60,7 +60,12 @@ from .rf_fixture import preflight_fixture
 from .rf_runner import ProgressReporter, phase_scope
 from .scene_ios_native import NativeIosSceneDriver
 from .scene_native import GATT_TARGET_KEYS, SUBSCRIPTION_KINDS
-from .scene_targets import io_target, read_write_target, subscription_target
+from .scene_targets import (
+    advertising_service_data,
+    io_target,
+    read_write_target,
+    subscription_target,
+)
 
 # The UI scene is the only phase that produces an observation, so a run never starts it
 # with less than this much of its single finite budget left.
@@ -510,6 +515,7 @@ def run_ios_scan(
                 service_filter=plan.contract.service_uuid,
                 subscription=subscription,
                 gatt=gatt,
+                expected_service_data=advertising_service_data(plan),
             ),
             candidate=candidate,
             phone=phone,

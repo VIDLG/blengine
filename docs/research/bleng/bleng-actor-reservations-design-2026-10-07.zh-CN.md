@@ -571,7 +571,7 @@ Disabling -- 已接受 + terminal 成功 + 匹配 Disabled --> Remove
 
 目标 connection 存在任何 active subscription 或 pending enable/disable transition 时，actor 对 `BeginDiscoverGatt` 的派发前 admission 以内部 `GattBusy` 拒绝，经原结果通道由 `wait()` 交付公开 `Busy { reason: Gatt }`；同步 begin 入队成功不表示该检查已通过。调用方必须显式 disable 全部订阅并等待 disable 完整完成，才能 rediscovery；timeout/Drop 或取消请求回执不等于 disable 完成。这仍是原有 BLeng admission 决策，不因同步提交而放宽；它本身不增加新的 ABI 形状。
 
-已评审计划区分 [§8.5 discovery 失败时不替换 cache](../../../.plan/PLAN.md#85-gatt-discovery) 与 [§8.8 subscription lifecycle](../../../.plan/PLAN.md#88-开启-notification)。Apple 会在 discovery 前[排队执行原生 unsubscribe](../../../platforms/apple/Sources/BleHubApple/AppleBleBackend.swift#L287-L301)，并[回收订阅路由](../../../platforms/apple/Sources/BleHubApple/GattIoController.swift#L340-L390)，不发 subscription-invalidation event；随后 discovery 仍可能失败。因此保留旧 GATT database 并不保证原生订阅仍然存活，BLeng 不能据此保留虚假的 active route。[Android discovery admission](../../../platforms/android/library/src/main/kotlin/dev/blehub/android/AndroidBleBackend.kt#L310-L312) 已要求先 disable 再 rediscovery。此门禁避免依赖 backend 的隐式 unsubscribe，也不修改薄契约。
+已评审计划区分 [§8.5 discovery 失败时不替换 cache](../../../.plan/PLAN.md#85-gatt-discovery) 与 [§8.8 subscription lifecycle](../../../.plan/PLAN.md#88-开启-notification)。Apple 会在 discovery 前[排队执行原生 unsubscribe](../../../platforms/apple/Sources/BleHubApple/AppleBleBackend.swift#L287-L301)，并[回收订阅路由](../../../platforms/apple/Sources/BleHubApple/GattIoController.swift#L340-L390)，不发 subscription-invalidation event；随后 discovery 仍可能失败。因此保留旧 GATT database 并不保证原生订阅仍然存活，BLeng 不能据此保留虚假的 active route。Android discovery admission（当时在 Kotlin 后端，现为 `platforms/android-rust`）已要求先 disable 再 rediscovery。此门禁避免依赖 backend 的隐式 unsubscribe，也不修改薄契约。
 
 ## 回归证据与验证范围
 

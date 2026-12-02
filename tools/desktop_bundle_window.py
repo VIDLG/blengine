@@ -8,16 +8,16 @@ adapter row — is to let LaunchServices start the bundle and have the workbench
 executor report what the pinned surface showed:
 
 ```sh
-open -g -W -n BleHub.app --args --scene <plan.json> --scene-out <receipt.json>
+open -g -W -n "$APP" --args --scene <plan.json> --scene-out <receipt.json>
 ```
 
 `open` returns 0 once the app *launched*, not when the scene passed, so the receipt is the
 verdict: a missing receipt means the scene never finished (a pending Bluetooth consent dialog is
 the usual cause), and any step with `ok: false` is a failure.
 
-This runs the app with the real `apple` backend by default because the bundle is built with
-`--features apple-backend` (`just tauri workbench-bundle`); no environment variable is needed, and
-none can be passed this way.
+This runs the app with the real `apple-rust` backend by default because the bundle is built with
+`--features apple-rust-backend` (`just tauri workbench-bundle`); no environment variable is needed,
+and none can be passed this way.
 """
 
 from __future__ import annotations

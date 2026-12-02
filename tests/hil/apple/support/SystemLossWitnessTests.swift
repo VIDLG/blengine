@@ -684,6 +684,7 @@ private final class LossBackend: BleBackend, @unchecked Sendable {
     func setAdapterEnabled(command: SetAdapterEnabledCommand) throws { try unexpected() }
     func queryDevices(command: QueryDevicesCommand) throws { try unexpected() }
     func associateCompanionDevice(command: AssociateCompanionDeviceCommand) throws { try unexpected() }
+    func adoptPlatform(command: AdoptPlatformCommand) throws { try unexpected() }
     func readDescriptor(command: ReadDescriptorCommand) throws { try unexpected() }
     func writeDescriptor(command: WriteDescriptorCommand) throws { try unexpected() }
     func mtu(command: MtuCommand) throws { try unexpected() }

@@ -25,25 +25,11 @@ PROFILE_INPUTS: dict[str, tuple[str, ...]] = {
         "tools/artifact_fingerprint.py",
         "tools/apple/package_uniffi.py",
     ),
-    "android-production": (
-        "Cargo.toml",
-        "Cargo.lock",
-        "crates/blehub",
-        "crates/blehub-uniffi",
-        "platforms/android",
-        "just/ffi/mod.just",
-        "tests/ffi/config/uniffi.android.toml",
-        "tests/ffi/runtime/android",
-        "tools/artifact_fingerprint.py",
-        "tools/build_uniffi_android.py",
-    ),
 }
 
 PROFILE_MANIFESTS = {
     "apple-production": PROJECT_ROOT
     / ".work/staged/apple-production/.blehub-fingerprint.json",
-    "android-production": PROJECT_ROOT
-    / ".work/staged/android-maven/.blehub-fingerprint.json",
 }
 
 

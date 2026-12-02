@@ -7,7 +7,9 @@ a reader can see, in one place, what is deleted by default and what costs a rebu
 
 Two retention classes exist:
 
-* `run-window` — a directory of `run-*` children; the newest ``keep_runs`` survive.
+* `run-window` — a directory whose children are runs; the newest ``keep_runs`` survive. A run is
+  named `run-*` by a consumer, or by a uuid / `<day>-<letter>` / `<kind>-<day>-<letter>` in an
+  evidence lane, so one window covers a lane's whole history whatever it calls its runs.
 * `whole` — the root is deleted as one unit.
 
 Anything not in the table is never touched, and no path outside the declared roots can
@@ -31,8 +33,15 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RUN_WINDOW = "run-window"
 WHOLE = "whole"
 
-# A run in an evidence root is named by its own UUID, not by a `run-` prefix.
-_RUN_DIRECTORY = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-")
+# How a run directory is named inside an evidence root. These lanes are not uniform: a scene
+# attempt is named by a uuid (`0a0b0c0d-…`), a mobile sequence by the day and letter it ran
+# (`2026-11-26-d`), and a managed sequence by kind, day and letter (`sequence-20261130-d`).
+# Matching all three keeps one window per lane instead of a row per naming style.
+_RUN_DIRECTORY = re.compile(
+    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-"  # a scene attempt: 0a0b0c0d-1111-…
+    r"|\d{4}-\d{2}-\d{2}-"  # a mobile sequence: 2026-11-26-d
+    r"|[a-z]+-\d{8}-)"  # a managed sequence: sequence-20261130-d
+)
 
 
 @dataclass(frozen=True)
@@ -52,9 +61,9 @@ class GeneratedRoot:
     # or the next device run substantially slower, so it needs an explicit flag.
     opt_in: str | None = None
     # What counts as one retained unit inside a run window. Consumers name runs `run-*`; an
-    # evidence root names a run by its own UUID, so its window matches the UUID shape rather
-    # than "any child" — infrastructure children (installed toolchains, staged package
-    # images) then stay out of a window even if a row's path were widened.
+    # evidence root leaves the prefix empty and matches `_RUN_DIRECTORY` instead — a naming shape
+    # rather than "any child" — so infrastructure children (installed toolchains, staged package
+    # images) stay out of a window even if a row's path were widened.
     child_prefix: str = "run-"
 
 

@@ -1,12 +1,16 @@
-# BleHub dashboard (React + TypeScript + Astryx)
+# BLEngine dashboard (React + TypeScript + Astryx)
 
 The **shared front end** for the desktop lane. React + TypeScript + Astryx is the standard for
 every package under `frontends/`, and this package is consumed, not owned, by the apps:
 
 - the daemon sample (`examples/desktop/cli`) embeds `dist/` and `bleng-desktop serve --http` serves it
   at `/` with the protocol at `/ws` from the same origin;
-- the Tauri quickstart (`examples/tauri-quickstart`) and the Tauri workbench (`tests/consumers/tauri-bleng`) read it
-  as their `frontendDist`.
+- the Tauri workbench (`tests/consumers/tauri-bleng`) reads it as its `frontendDist`, because the
+  scenes drive this dashboard's own `data-testid` surface — a lookalike UI would prove nothing.
+
+The Tauri **quickstart** (`examples/tauri-quickstart`) deliberately does **not** embed this package:
+it has its own minimal front end in `examples/tauri-quickstart/ui/`, so a sample of "call the guest
+API" does not ship the workbench's machine surface.
 
 It depends on `crates/` (the generated protocol types) and `integrations/` (`@blengine/tauri-bleng`), never
 on `examples/` or `tests/consumers/`.
@@ -16,7 +20,9 @@ on `examples/` or `tests/consumers/`.
 UI controls are **Astryx** (`@astryxdesign/core`), Meta's open-source design system:
 `Button`, `TextInput`, `Badge`, `Card`, `Banner`, `Heading`, `Text`, `HStack`/`VStack`.
 Styling is StyleX compiled by `@astryxdesign/build`'s Vite plugin, which splits the
-output into `astryx-base` (library) and `product` layers. Nothing is vendored and no
+output into `astryx-base` (library) and `product` layers. **React Compiler** is on (`react({ compiler:
+ true })`, driven through oxc by `@vitejs/plugin-react` v6): the product UI is where the compiler has
+ to prove itself, and every React sample in this repository follows the same switch. Nothing is vendored and no
 control is hand-written: when a new widget is needed, add the Astryx component and
 check its props with
 
@@ -61,7 +67,13 @@ bleng-desktop serve --http 127.0.0.1:7654
 pnpm run build       # tsc --noEmit && vite build → dist/
 ```
 
-Or from the repository root: `pixi run just desktop::web`.
+Or from the repository root: `pixi run just desktop::web`, which also records a content
+fingerprint of the build's inputs in `dist/ui-build.json` (`tools/desktop_assets.py`). Two hosts
+embed `dist/` at compile time (the daemon and the Tauri workbench) while rebuilding it is a
+separate step, so the stamp is what lets
+`pixi run just desktop::web-stale` answer — by content, never by timestamps — whether the built
+dashboard is still the one these sources produce. The Tauri `beforeBuildCommand` runs the same
+build-and-stamp pair, and `tauri::gate` starts with the check.
 
 ## Rules
 

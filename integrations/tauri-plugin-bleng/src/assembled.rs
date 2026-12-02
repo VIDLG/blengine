@@ -5,8 +5,8 @@
 //! the plugin's setup hook. A mobile host cannot — its backend belongs to the platform — and uses
 //! the deferred path instead.
 //!
-//! The backend choice is the app's, never the plugin's: an app that links the Swift Apple
-//! backend passes [`Backend::Apple`], and a development app may pass [`Backend::Fake`] when it
+//! The backend choice is the app's, never the plugin's: an app that links the Apple backend
+//! passes [`Backend::AppleRust`], and a development app may pass [`Backend::Fake`] when it
 //! enables the plugin's `dev-fake-backend` feature (no radio, no RF evidence). Assembly happens
 //! once, during setup, and the owner then lives in the shared [`HostState`].
 
@@ -24,13 +24,31 @@ pub(crate) fn assemble<R: Runtime>(
     backend: Backend,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let host = match backend {
-        Backend::Apple => tauri::async_runtime::block_on(Host::assemble(BackendChoice::Apple)),
+        Backend::AppleRust => {
+            tauri::async_runtime::block_on(Host::assemble(BackendChoice::AppleRust))
+        }
         #[cfg(feature = "dev-fake-backend")]
         Backend::Fake => tauri::async_runtime::block_on(Host::assemble_with(
             Arc::new(blehub_testkit::environment::FakeBackend::new()),
             "fake",
         )),
     }?;
+    let state = Arc::new(HostState::new(host));
+    pump_adapter(Arc::clone(&state));
+    app.manage(state);
+    Ok(())
+}
+
+/// Assembles the Android owner around the Rust backend and installs it as the plugin's state.
+///
+/// The backend creates its own scanner through the platform seam, which the Kotlin half has
+/// already initialized by the time registration returns.
+#[cfg(target_os = "android")]
+pub(crate) fn assemble_android<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let backend = Arc::new(blehub_android::AndroidBackend::new()?);
+    let host = tauri::async_runtime::block_on(Host::assemble_with(backend, "android"))?;
     let state = Arc::new(HostState::new(host));
     pump_adapter(Arc::clone(&state));
     app.manage(state);
@@ -52,7 +70,7 @@ pub(crate) fn pump_adapter(state: Arc<HostState>) {
         match host.begin_observe_adapter() {
             Ok(handoff) => handoff,
             Err(error) => {
-                eprintln!("bleng: cannot observe the adapter: {error}");
+                tracing::warn!("cannot observe the adapter: {error}");
                 return;
             }
         }

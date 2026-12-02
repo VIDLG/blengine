@@ -24,6 +24,8 @@
 use tauri::Runtime;
 use tauri::plugin::{Builder, TauriPlugin};
 
+#[cfg(target_os = "android")]
+mod android;
 mod assembled;
 mod commands;
 mod error;
@@ -32,6 +34,8 @@ mod mobile;
 mod models;
 mod pending;
 
+#[cfg(target_os = "android")]
+pub use android::files_dir as android_files_dir;
 pub use bleng_host::FailureDomain;
 pub use bleng_protocol::AdapterDto;
 pub use error::Failure;
@@ -66,7 +70,7 @@ pub fn commands() -> impl Iterator<Item = &'static str> {
 /// setup. That is the desktop window today; a host that cannot name a backend (a phone) uses
 /// [`init_deferred`] instead.
 ///
-/// `choice` is [`Backend::Apple`] in production on macOS (requires the `apple-backend` feature
+/// `choice` is [`Backend::AppleRust`] in production on macOS (requires the `apple-rust-backend` feature
 /// and the Swift staging package) and [`Backend::Fake`] for development — the fake never touches
 /// a radio and is not RF evidence.
 pub fn init<R: Runtime>(choice: Backend) -> TauriPlugin<R> {
@@ -78,17 +82,44 @@ pub fn init<R: Runtime>(choice: Backend) -> TauriPlugin<R> {
         .build()
 }
 
-/// Initializes the plugin on a mobile host: no owner yet.
+/// Initializes the plugin on a mobile host.
 ///
-/// The app must call [`deliver_backend`] once it has built its platform backend; until then every
-/// command waits instead of failing, so a page that loads before the platform callback is fine.
+/// * **Android** — the plugin owns the platform half: its Kotlin class (shipped in `android/`,
+///   wired into the consuming app by `.android_path`) hands the seam its `Context`, and the owner
+///   is assembled here, during setup. A host app writes no bootstrap code.
+/// * **iOS and anything else** — no owner yet: every command waits until the app calls
+///   [`deliver_backend`], so a page that loads before the platform callback is fine.
 pub fn init_deferred<R: Runtime>() -> TauriPlugin<R> {
     builder()
-        .setup(move |app, _api| {
+        .setup(move |app, api| {
+            #[cfg(target_os = "android")]
+            {
+                // Registration constructs the Kotlin class and runs its `init`, which is what
+                // initializes the platform seam; the owner can only be built after it. The handle
+                // is kept so `initialize` can ask the Kotlin half for the runtime permissions
+                // once, when a host actually asks for a radio capability.
+                let handle = api.register_android_plugin("dev.blengine.bleng", "BlengPlugin")?;
+                tauri::Manager::manage(app, android::PermissionRequest::new(handle));
+                android::install(app)?;
+            }
+            #[cfg(not(target_os = "android"))]
             mobile::assemble_deferred(app)?;
+            let _ = api;
             Ok(())
         })
         .build()
+}
+
+/// Asks the platform for the Bluetooth permissions a radio operation needs.
+///
+/// Android only; a no-op elsewhere. Called when a host asks for its first BLE capability
+/// ([`commands::initialize`]), so merely installing the plugin never raises a system dialog.
+#[cfg(not(target_os = "android"))]
+fn request_platform_permissions<R: Runtime>(_app: &tauri::AppHandle<R>) {}
+
+#[cfg(target_os = "android")]
+fn request_platform_permissions<R: Runtime>(app: &tauri::AppHandle<R>) {
+    android::request_permissions(app);
 }
 
 fn builder<R: Runtime>() -> Builder<R> {
@@ -140,7 +171,7 @@ fn builder<R: Runtime>() -> Builder<R> {
 /// Call this from the app's exit path (for example `tauri::RunEvent::Exit`) with
 /// `tauri::async_runtime::block_on(tauri_plugin_bleng::shutdown(&app))`. Dropping the state
 /// instead would release the owner without verifying resource-zero, which is exactly what the
-/// snapshot exists to prove. A second call is a no-op.
+/// snapshot exists to prove. A second call is a no-op that repeats the same snapshot.
 pub async fn shutdown<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<ShutdownView, Failure> {
     let state = {
         use tauri::Manager as _;
@@ -148,10 +179,7 @@ pub async fn shutdown<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<ShutdownV
             .inner()
             .clone()
     };
-    let Some(mut owner) = state.take_owner().await else {
-        return Ok(ShutdownView::new());
-    };
-    owner.shutdown().await.map_err(Failure::host)
+    state.retire().await
 }
 
 /// Pulls one adapter change for a host that is not a webview.
@@ -176,8 +204,8 @@ pub async fn adapter_next<R: Runtime>(
 /// A host app passes one to [`init`]; the choice is the app's, never the plugin's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
-    /// The Swift `AppleBleBackend` (macOS), linked through `platforms/apple-host`.
-    Apple,
+    /// The Rust CoreBluetooth backend (macOS/iOS), `platforms/apple-rust`, built directly.
+    AppleRust,
     /// In-memory double for development: no radio, not RF evidence. Only exists when the
     /// `dev-fake-backend` feature is enabled, which a real host never turns on.
     #[cfg(feature = "dev-fake-backend")]
@@ -188,7 +216,8 @@ impl Backend {
     /// Parses the value an app reads from its environment or configuration.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "apple" | "macos" => Some(Self::Apple),
+            // `apple`/`macos` are the spellings older configs use; there is one Apple backend.
+            "apple" | "macos" | "apple-rust" | "apple_rust" | "rust" => Some(Self::AppleRust),
             #[cfg(feature = "dev-fake-backend")]
             "fake" => Some(Self::Fake),
             _ => None,

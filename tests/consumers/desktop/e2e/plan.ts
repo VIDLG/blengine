@@ -1,3 +1,6 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { type Page } from "@playwright/test";
 
 /**
@@ -34,8 +37,9 @@ export type Step =
   | { op: "read"; id: string; contains?: string; optional?: boolean; as: string }
   | { op: "sleep"; ms: number }
   /**
-   * A device-lane host action (writing the fixture's coordination marker). It has no DOM body,
-   * so the browser lane refuses it by name instead of pretending it ran.
+   * A device-lane host action: writing the fixture's coordination marker. It has no DOM body, so
+   * this lane performs it only when `BLENG_RADIO_COORDINATION` names the fixture's directory;
+   * otherwise it refuses by name instead of pretending it ran.
    */
   | { op: "handoff"; action: string };
 
@@ -190,11 +194,17 @@ async function runStep(page: Page, step: Step): Promise<string | null> {
     case "sleep":
       await page.waitForTimeout(step.ms);
       return null;
-    case "handoff":
-      throw new Error(
-        "`handoff` is a device-lane step: it writes a fixture coordination marker, and this " +
-          "lane runs fake-backend plans only",
-      );
+    case "handoff": {
+      const directory = process.env.BLENG_RADIO_COORDINATION;
+      if (!directory) {
+        throw new Error(
+          "`handoff` is a device-lane step: it writes a fixture coordination marker, and this " +
+            "lane needs BLENG_RADIO_COORDINATION to name the fixture's directory",
+        );
+      }
+      writeFileSync(join(directory, step.action), "ready\n", "ascii");
+      return null;
+    }
   }
 }
 

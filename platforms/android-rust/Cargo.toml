@@ -1,0 +1,17 @@
+[package]
+name = "blehub-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Rust Android implementation of the BleHub backend boundary (a thin Java seam over the framework)"
+
+# Android exposes BLE only through Java framework classes, so this backend is a Rust core plus a
+# mechanical Java seam (`java/dev/blengine/blehub/rust/BleHubSeam.java`). All decisions — identity
+# allocation, scan state, event shaping — live here; the seam forwards callbacks and performs the
+# framework call it was asked for.
+[dependencies]
+blehub.workspace = true
+blehub-backend.workspace = true
+jni = { workspace = true }
+tracing.workspace = true

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { PROTOCOL_VERSION, buildScanFilters, parseHexBytes } from "@/protocol";
+import { PROTOCOL_VERSION, buildScanFilters, parseCompanyId, parseHexBytes } from "@/protocol";
 
 /**
  * The wire revision is the one thing this page cannot import: `ts-rs` generates *types*, and a
@@ -36,11 +36,23 @@ const NO_PREDICATES = {
 describe("buildScanFilters", () => {
   it("turns a blank form into the unfiltered scan", () => {
     expect(
-      buildScanFilters({ service: "", namePrefix: "", minRssi: "", duplicates: false }),
+      buildScanFilters({
+        service: "",
+        namePrefix: "",
+        minRssi: "",
+        companyId: "",
+        duplicates: false,
+      }),
     ).toEqual({ filters: NO_PREDICATES });
     // Whitespace is not a filter either.
     expect(
-      buildScanFilters({ service: "  ", namePrefix: " ", minRssi: " ", duplicates: false }),
+      buildScanFilters({
+        service: "  ",
+        namePrefix: " ",
+        minRssi: " ",
+        companyId: "  ",
+        duplicates: false,
+      }),
     ).toEqual({ filters: NO_PREDICATES });
   });
 
@@ -50,6 +62,7 @@ describe("buildScanFilters", () => {
         service: " 1815 ",
         namePrefix: "BleHub",
         minRssi: "-70",
+        companyId: "76",
         duplicates: true,
       }),
     ).toEqual({
@@ -58,6 +71,7 @@ describe("buildScanFilters", () => {
         service_uuids: ["1815"],
         name_prefix: "BleHub",
         min_rssi: -70,
+        company_id: 0x004c,
         allow_duplicates: true,
       },
     });
@@ -68,12 +82,44 @@ describe("buildScanFilters", () => {
       service: "",
       namePrefix: "",
       minRssi: "-7x",
+      companyId: "",
       duplicates: false,
     });
     expect("error" in result).toBe(true);
     if ("error" in result) {
       expect(result.error).toContain("whole number");
     }
+  });
+
+  it("refuses a company id it cannot mean instead of truncating it", () => {
+    const result = buildScanFilters({
+      service: "",
+      namePrefix: "",
+      minRssi: "",
+      companyId: "65536",
+      duplicates: false,
+    });
+    expect("error" in result).toBe(true);
+    if ("error" in result) {
+      expect(result.error).toContain("0-65535");
+    }
+  });
+});
+
+describe("parseCompanyId", () => {
+  it("accepts decimal and 0x hex, and reads a blank field as no predicate", () => {
+    expect(parseCompanyId("")).toBeNull();
+    expect(parseCompanyId(" 76 ")).toBe(0x004c);
+    expect(parseCompanyId("0x4C")).toBe(0x004c);
+    expect(parseCompanyId("0xffff")).toBe(0xffff);
+  });
+
+  it("rejects values that are not a 16-bit company id", () => {
+    expect(parseCompanyId("0x10000")).toBe("invalid");
+    expect(parseCompanyId("65536")).toBe("invalid");
+    expect(parseCompanyId("-1")).toBe("invalid");
+    expect(parseCompanyId("0x")).toBe("invalid");
+    expect(parseCompanyId("12ab")).toBe("invalid");
   });
 });
 

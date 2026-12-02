@@ -14,6 +14,13 @@ members = [
     "crates/bleng-host",
     "crates/bleng-server",
 
+    # infrastructure every backend implementation shares (no contract, no snapshot)
+    "crates/blehub-backend",
+
+    # platform backends: one crate per platform, all of them implementing `blehub::BleBackend`
+    "platforms/apple-rust",
+    "platforms/android-rust",
+
     # a runnable sample, and the test-only doubles every tier opts into
     "examples/desktop/cli",
     "testkits/blehub-testkit",
@@ -24,25 +31,62 @@ resolver = "3"
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.95"
-license = "MIT"
 publish = false
 
 [workspace.dependencies]
-async-trait = "=0.1.89"
-axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
-base64 = "=0.22.1"
+# This repository's own crates, by package name: `path` only, because every member is
+# `publish = false` and there is no version to imply. Declared once; a member asks for one with
+# `blehub.workspace = true`. Centralising the paths does not hide the tier graph: the guard in
+# `tools/tests/test_layering.py` expands this same table, so a lateral edge is a diff here instead
+# of a typo in one of twenty manifests.
+#
+# The three standalone workspaces (`integrations/tauri-plugin-bleng`,
+# `examples/tauri-quickstart`, `tests/consumers/tauri-bleng`) are the exception and must keep
+# literal `path = "../../crates/..."`: each declares its own `[workspace]` to keep the Tauri graph
+# out of this lock file, and Cargo can only inherit from the workspace a manifest belongs to.
+blehub = { path = "crates/blehub" }
+blehub-android = { path = "platforms/android-rust" }
+blehub-apple = { path = "platforms/apple-rust" }
+blehub-backend = { path = "crates/blehub-backend" }
+blehub-testkit = { path = "testkits/blehub-testkit" }
+bleng = { path = "crates/bleng" }
+bleng-host = { path = "crates/bleng-host" }
+bleng-protocol = { path = "crates/bleng-protocol" }
+bleng-server = { path = "crates/bleng-server" }
+bleng-supervisor = { path = "crates/bleng-supervisor" }
+
+# Third party: caret ranges, not `=` pins. `Cargo.lock` is committed and is what pins a build, so
+# the manifest states compatibility (what we would accept) and leaves identity to the lock. An
+# upgrade is then one reviewed `cargo update` diff instead of a manifest edit per crate, and an
+# `=` pin would make a transitive requirement ("needs tokio >= x") a conflict we must fix in our
+# own table. `resolver = "3"` keeps the resolver from proposing a version that needs a newer rustc
+# than `rust-version` above, so loosening does not silently raise the toolchain floor.
+async-trait = "0.1.89"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+base64 = "0.22.1"
 bytes = "1"
-clap = { version = "=4.6.6", features = ["derive"] }
-delegate = "=0.13.5"
-derive_more = { version = "=2.1.1", default-features = false, features = ["display", "from", "into", "try_from"] }
-getset = "=0.1.7"
-kameo = "=0.22.2"
-proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
-scopeguard = { version = "=1.2.0", default-features = false }
-strum = { version = "=0.28.0", features = ["derive"] }
+clap = { version = "4.6.6", features = ["derive"] }
+delegate = "0.13.5"
+derive_more = { version = "2.1.1", default-features = false, features = ["display", "from", "into", "try_from"] }
+dispatch2 = "0.3.1"
+futures-util = "0.3.34"
+getrandom = "0.4.3"
+getset = "0.1.7"
+jni = "0.21.1"
+kameo = "0.22.2"
+objc2 = "0.6.5"
+objc2-core-bluetooth = { version = "0.3.2", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false }
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+scopeguard = { version = "1.2.0", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+strum = { version = "0.28.0", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
-tokio-util = { version = "=0.7.19", default-features = false, features = ["rt"] }
+tokio-tungstenite = "0.29.0"
+tokio-util = { version = "0.7.19", default-features = false, features = ["rt"] }
 tracing = "0.1"
-uniffi = "=0.32.0"
+ts-rs = "12.0.1"
+uniffi = "0.32.0"
 uuid = "1"

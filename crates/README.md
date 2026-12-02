@@ -47,9 +47,9 @@ examples/ ─┐
 examples/ ─┘                    crates/ ✗→ examples/ , ✗→ integrations/
 ```
 
-A crate never depends on a sample or an adapter — including at build time. That is why the Apple
-launcher lives in `platforms/apple-host` (its build script runs `swift build`) instead
-of `examples/desktop/`.
+A crate never depends on a sample or an adapter — including at build time. That is why a platform
+backend lives in `platforms/` and is reached through a Cargo edge (`bleng-host`'s optional
+`blehub-apple` dependency), never through a path into `examples/` or `integrations/`.
 
 ## Reading order by question
 

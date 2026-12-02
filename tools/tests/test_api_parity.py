@@ -1,0 +1,99 @@
+"""The RN↔Tauri parity gate: neither adapter may gain an operation alone."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools import api_parity
+
+
+class ParityTableTests(unittest.TestCase):
+    def test_the_two_surfaces_are_aligned(self):
+        problems = api_parity.verify()
+        self.assertEqual(problems, [], "\n".join(problems))
+
+    def test_a_key_is_in_exactly_one_table(self):
+        declared = api_parity.mapping()
+        overlap = set(declared) & set(api_parity.NO_COMMAND)
+        self.assertEqual(overlap, set())
+        double = set(api_parity.ALIGNED) & set(api_parity.RENAMED)
+        self.assertEqual(double, set())
+
+    def test_every_adapter_only_command_says_why(self):
+        for command, reason in api_parity.ADAPTER_ONLY.items():
+            with self.subTest(command=command):
+                self.assertTrue(reason.strip())
+
+    def test_snake_case_is_the_shared_word_order(self):
+        self.assertEqual(
+            api_parity.snake_case("beginReadCharacteristic"),
+            "begin_read_characteristic",
+        )
+        self.assertEqual(api_parity.snake_case("adoptPlatform"), "adopt_platform")
+        self.assertEqual(api_parity.snake_case("initialize"), "initialize")
+
+
+class DriftDetectionTests(unittest.TestCase):
+    """The gate must fail when one side moves, or it is only documentation."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        self.specs = root / "specs"
+        self.specs.mkdir()
+        self.commands = root / "commands.txt"
+        self.commands.write_text("initialize\nbegin_scan\n", encoding="utf-8")
+
+    def spec(self, name: str, body: str) -> None:
+        (self.specs / f"{name}.nitro.ts").write_text(
+            "import type { HybridObject } from 'react-native-nitro-modules'\n"
+            f"export interface {name} extends HybridObject<{{ ios: 'swift'; android: 'kotlin' }}> {{\n"
+            f"{body}"
+            "}\n",
+            encoding="utf-8",
+        )
+
+    def test_a_new_rn_method_without_a_row_fails(self):
+        self.spec(
+            "BlengCentral",
+            "  initialize(): Promise<void>\n  beginScan(): void\n  beginMystery(): void\n",
+        )
+        problems = api_parity.verify(self.specs, self.commands)
+        self.assertTrue(
+            any("BlengCentral.beginMystery" in problem for problem in problems),
+            problems,
+        )
+
+    def test_a_new_command_without_a_row_fails(self):
+        self.commands.write_text(
+            "initialize\nbegin_scan\nbegin_mystery\n", encoding="utf-8"
+        )
+        self.spec(
+            "BlengCentral", "  initialize(): Promise<void>\n  beginScan(): void\n"
+        )
+        problems = api_parity.verify(self.specs, self.commands)
+        self.assertTrue(
+            any("begin_mystery" in problem for problem in problems), problems
+        )
+
+    def test_a_removed_method_leaves_a_stale_row(self):
+        self.spec("BlengCentral", "  initialize(): Promise<void>\n")
+        problems = api_parity.verify(self.specs, self.commands)
+        self.assertTrue(
+            any("BlengCentral.beginScan" in problem for problem in problems), problems
+        )
+
+    def test_an_aligned_entry_whose_name_drifted_fails(self):
+        self.commands.write_text("initialize\nstart_scan\n", encoding="utf-8")
+        self.spec(
+            "BlengCentral", "  initialize(): Promise<void>\n  beginScan(): void\n"
+        )
+        problems = api_parity.verify(self.specs, self.commands)
+        self.assertTrue(any("start_scan" in problem for problem in problems), problems)
+
+
+if __name__ == "__main__":
+    unittest.main()

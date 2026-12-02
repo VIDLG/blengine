@@ -1,8 +1,9 @@
 """Drive the Tauri Android app's bootstrap (and one scene) on a device.
 
-The Android app installs its BLE owner from Kotlin (`BlengBootstrap.kt` → `src/android.rs`) and
-records facts in a receipt; a host-pushed scene plan makes it drive the real dashboard through the
-plugin, the host and the Android backend. This tool is the host side of both contracts:
+The Tauri plugin owns the Android platform half (`integrations/tauri-plugin-bleng/android`), which
+hands the platform seam the app's context; the plugin then assembles the owner (`platforms/android-rust`)
+and records facts in a receipt. A host-pushed scene plan makes the app drive the real dashboard
+through the plugin, the host and the Android backend. This tool is the host side of both contracts:
 
 1. push `bleng-scene.json` into the app's files directory, when a plan was given,
 2. with `--backend fake`, also push the marker that selects the in-memory backend instead of the
@@ -18,7 +19,7 @@ plugin, the host and the Android backend. This tool is the host side of both con
 plan in and read the receipts out. Nothing here installs, grants permissions or changes device
 state beyond starting the app; the recipe does the install, and permissions are a human/adb step.
 
-What it proves: the platform bootstrap assembled the Kotlin backend into one Rust image, and — with
+What it proves: the platform bootstrap installed the Rust Android backend into one owner, and — with
 a plan — that a command crossed the webview, the plugin and the host to the radio and back. What it
 does not prove by itself: which peer answered; that is in the scene receipt's observations.
 """
@@ -33,12 +34,19 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
+
+from tools.scenes import handoffs
 
 APP = "dev.blengine.workbench"
 ACTIVITY = f"{APP}/.MainActivity"
 PLAN_NAME = "bleng-scene.json"
 BACKEND_MARKER = "bleng-scene-backend"
+# The phone's own controller, through the Rust Android backend (`platforms/android-rust`). No
+# marker is written for it: it is the only real backend.
+REAL_BACKEND = "real"
+FAKE_BACKEND = "fake"
 BOOTSTRAP_RECEIPT = "files/bleng-bootstrap.txt"
 SCENE_RECEIPT = "files/bleng-scene-receipt.json"
 STAGED_PLAN = "/data/local/tmp/bleng-scene.json"
@@ -46,15 +54,21 @@ STAGED_BACKEND = "/data/local/tmp/bleng-scene-backend"
 
 BOOTSTRAP_RE = re.compile(r"^bleng: bootstrap=(?P<verdict>\w+(?: .*)?)$", re.MULTILINE)
 ADAPTER_RE = re.compile(r"^bleng: adapter=(?P<state>\S+)$", re.MULTILINE)
-BACKEND_RE = re.compile(r"^bleng: backend=(?P<backend>\w+)$", re.MULTILINE)
+BACKEND_RE = re.compile(r"^bleng: backend=(?P<backend>[-\w]+)$", re.MULTILINE)
 SCENE_RE = re.compile(
-    r"^bleng: scene=(?P<verdict>\w+) code=(?P<code>\d+)$", re.MULTILINE
+    r"^bleng: scene=(?P<verdict>[-\w]+)(?: code=(?P<code>\d+))?(?P<detail>.*)$",
+    re.MULTILINE,
 )
 
 BOOTSTRAP_WAIT = 30.0
 ADAPTER_WAIT = 15.0
 SCENE_WAIT = 240.0
 POLL = 0.5
+# Where the scene executor writes a handoff request when the launch cannot name the fixture's
+# directory: the phone cannot reach the host, so this tool carries the request and the ack.
+HANDOFF_DIR = "files/handoff"
+# How long one host action may take before the scene's own ack deadline would expire.
+HANDOFF_WAIT = 25.0
 # Seconds after the launch before the fixture is told the app has subscribed. Scan (5 s) +
 # connect + discovery + subscribe normally finish well inside this; the scene then waits long
 # enough that a slow start is still covered.
@@ -115,18 +129,65 @@ def adapter_state(receipt: str) -> str | None:
 def backend_state(receipt: str) -> str | None:
     """Which backend installed the owner, as the app itself reported it.
 
-    Only the fake path writes this line, so its absence means a platform backend — which is how
-    a launch that lost its opt-in marker is caught instead of being reported as a fake run.
+    Only the in-memory backend writes this line, so its absence means the phone's own controller
+    through the Rust backend — which is how a launch that lost its opt-in marker is caught instead
+    of being reported as the backend it asked for.
     """
     match = BACKEND_RE.search(receipt)
     return match.group("backend") if match else None
 
 
-def scene_result(receipt: str) -> tuple[str, int] | None:
-    match = SCENE_RE.search(receipt)
-    if match is None:
+@dataclass(frozen=True)
+class SceneReport:
+    """What the App said about the plan it was given.
+
+    `code` is the plan's own exit code and is absent when the App never ran it; `detail` is the text
+    after the verdict, which for a refusal is the reason.
+    """
+
+    verdict: str
+    code: int | None
+    detail: str
+
+    @property
+    def passed(self) -> bool:
+        return self.verdict == "passed"
+
+
+def scene_result(receipt: str) -> SceneReport | None:
+    """The App's own last word about the plan, or `None` when it never gave one.
+
+    `plan-error` is the case this shape exists for: the App refused a plan *before* running it
+    (a step outside the vocabulary, a malformed document), so it writes a verdict with a reason
+    and no exit code. Reading only `scene=<verdict> code=<n>` would turn that refusal into "no
+    verdict", and a tool that treats "no verdict" as "nothing to do" reports a real-device run
+    green without a single step having run.
+    """
+    matches = SCENE_RE.findall(receipt)
+    if not matches:
         return None
-    return match.group("verdict"), int(match.group("code"))
+    verdict, code, detail = matches[-1]
+    return SceneReport(
+        verdict=verdict,
+        code=int(code) if code else None,
+        detail=detail.strip(),
+    )
+
+
+def outcome(*, bootstrap: str, report: SceneReport | None, plan_given: bool) -> int:
+    """The exit code: a pushed plan must be answered, and answered `passed`.
+
+    Fail-closed on purpose. A plan with no verdict is an error, not an absent request: the app
+    starts, records `bootstrap=installed adapter=…` and only then reads the plan, so silence
+    after a push means the scene never ran.
+    """
+    if bootstrap != "installed":
+        return 1
+    if not plan_given:
+        return 0
+    if report is None:
+        return 1
+    return 0 if report.passed else 1
 
 
 def push_plan(serial: str, plan: Path) -> None:
@@ -135,18 +196,18 @@ def push_plan(serial: str, plan: Path) -> None:
 
 
 def set_backend(serial: str, backend: str) -> None:
-    """Selects the in-memory backend, and always clears a previous run's choice.
+    """Selects a non-default backend, and always clears a previous run's choice.
 
     The app cannot be given an environment variable, so a file beside the plan is the opt-in.
     Removing it on a radio run is not optional: a marker left behind would turn the next radio
-    scene into a fake one and make a real-evidence run silently meaningless.
+    scene into another backend's run and make a real-evidence run silently meaningless.
     """
     marker = f"files/{BACKEND_MARKER}"
     _run_as(serial, "rm", "-f", marker, check=False)
-    if backend != "fake":
+    if backend == REAL_BACKEND:
         return
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as handle:
-        handle.write("fake\n")
+        handle.write(f"{backend}\n")
         local = Path(handle.name)
     try:
         _adb(serial, "push", str(local), STAGED_BACKEND)
@@ -159,7 +220,9 @@ def _enable_subscription(directory: Path) -> None:
     """Tell the fixture the app has subscribed, so it sets the value that notifies."""
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / "subscription-enabled").write_text("ready\n", encoding="ascii")
+        (directory / handoffs.Marker.SUBSCRIPTION_ENABLED).write_text(
+            "ready\n", encoding="ascii"
+        )
     except OSError as error:
         print(
             f"android_scene: cannot enable the subscription: {error}", file=sys.stderr
@@ -170,10 +233,66 @@ def _finish_coordination(directory: Path) -> str:
     """Acknowledge the disable and report whether the fixture applied a value."""
     applied = (directory / "value-applied").is_file()
     try:
-        (directory / "subscription-disabled").write_text("ready\n", encoding="ascii")
+        (directory / handoffs.Marker.SUBSCRIPTION_DISABLED).write_text(
+            "ready\n", encoding="ascii"
+        )
     except OSError:
         pass
     return "applied" if applied else "unknown"
+
+
+def _serve_handoffs(serial: str, host_directory: Path) -> None:
+    """Carry the App's handoff requests to the fixture and acknowledge each one.
+
+    The phone cannot write a host directory, so the scene executor writes its request into its own
+    sandbox and this loop performs the host action. One action is one request file, the fixture's
+    ``<action>-applied`` marker is the fact that it happened, and the ack file is what lets the plan
+    continue — a plan never races the radio.
+    """
+    _run_as(serial, "mkdir", "-p", HANDOFF_DIR, check=False)
+    handled: set[str] = set()
+    while True:
+        listing = _run_as(serial, "ls", HANDOFF_DIR, check=False)
+        for name in listing.split():
+            if name in handled or name.endswith("-applied"):
+                continue
+            handled.add(name)
+            print(f"android_handoff={name} requested at={_now_ms()}", flush=True)
+            marker = host_directory / name
+            try:
+                host_directory.mkdir(parents=True, exist_ok=True)
+                marker.write_text("ready\n", encoding="ascii")
+            except OSError as error:
+                print(
+                    f"android_handoff={name}: cannot write {marker}: {error}",
+                    file=sys.stderr,
+                )
+                return
+            applied = host_directory / f"{name}-applied"
+            deadline = time.monotonic() + HANDOFF_WAIT
+            while not applied.is_file() and time.monotonic() < deadline:
+                time.sleep(POLL)
+            if not applied.is_file():
+                print(
+                    f"android_handoff={name}: the fixture never applied it",
+                    file=sys.stderr,
+                )
+                return
+            # The redirect must be part of the one remote command: `adb shell` joins arguments, so
+            # passing `sh -c` separately lets the phone's shell perform the redirect as the wrong
+            # user and the ack silently never lands.
+            ack_command = (
+                f"run-as {APP} sh -c 'echo ready > {HANDOFF_DIR}/{name}-applied'"
+            )
+            _adb(serial, "shell", ack_command, check=False)
+            if name not in _run_as(serial, "ls", HANDOFF_DIR, check=False):
+                print(
+                    f"android_handoff={name}: the acknowledgement did not land",
+                    file=sys.stderr,
+                )
+                return
+            print(f"android_handoff={name} acknowledged at={_now_ms()}", flush=True)
+        time.sleep(POLL)
 
 
 def _now_ms() -> int:
@@ -209,8 +328,17 @@ def run(
     background_after: float | None = None,
     background_for: float = 10.0,
     backend: str = "real",
+    handoff: Path | None = None,
 ) -> int:
-    _run_as(serial, "rm", "-f", BOOTSTRAP_RECEIPT, SCENE_RECEIPT, check=False)
+    _run_as(
+        serial,
+        "rm",
+        "-rf",
+        HANDOFF_DIR,
+        BOOTSTRAP_RECEIPT,
+        SCENE_RECEIPT,
+        check=False,
+    )
     set_backend(serial, backend)
     if plan is not None:
         push_plan(serial, plan)
@@ -221,6 +349,10 @@ def run(
     _adb(serial, "shell", "am", "start", "-n", ACTIVITY)
 
     timer = None
+    if handoff is not None:
+        threading.Thread(
+            target=_serve_handoffs, args=(serial, handoff), daemon=True
+        ).start()
     if background_after is not None:
         worker = threading.Thread(
             target=_background_cycle,
@@ -248,9 +380,10 @@ def run(
     # The opt-in marker is a file beside the plan, so a stale process or a lost push can leave a
     # "fake" launch driving the phone's controller. The app writes which backend it installed; a
     # run that asked for the in-memory one and did not get it is invalid, not a failed scene.
-    if backend == "fake" and backend_state(receipt) != "fake":
+    if backend != REAL_BACKEND and backend_state(receipt) != backend:
         raise BackendNotApplied(
-            "the launch asked for the in-memory backend; the receipt does not say backend=fake"
+            f"the launch asked for the {backend} backend; "
+            f"the receipt does not say backend={backend}"
         )
 
     # The adapter answer is the platform's first observation, written a moment after install.
@@ -276,15 +409,18 @@ def run(
         notification = _finish_coordination(coordination)
     summary = (
         f"android_bootstrap={verdict(receipt)} adapter={adapter} "
-        f"scene={scene[0] if scene else 'not-requested'}"
+        f"scene={scene.verdict if scene else 'not-requested'}"
     )
-    if backend == "fake":
-        summary += " backend=fake"
+    if backend != REAL_BACKEND:
+        summary += f" backend={backend}"
     if notification is not None:
         summary += f" notification={notification}"
     if background_after is not None:
         summary += f" background=away:{background_for:.0f}s"
     print(f"{summary} device={serial}")
+    if scene is not None and scene.detail:
+        # The plan never ran, or the App refused it: the reason is the whole product of the run.
+        print(f"android_scene={scene.verdict}: {scene.detail}", file=sys.stderr)
     if scene is not None:
         detail = _run_as(serial, "cat", SCENE_RECEIPT, check=False)
         try:
@@ -299,11 +435,16 @@ def run(
         for step in steps:
             observed = step.get("observed") or step.get("detail")
             print(f"  {step['op']} ok={step['ok']} {str(observed)[:180]}")
-    return (
-        0
-        if verdict(receipt) == "installed" and (scene is None or scene[0] == "passed")
-        else 1
+    code = outcome(
+        bootstrap=verdict(receipt), report=scene, plan_given=plan is not None
     )
+    if plan is not None and scene is None:
+        print(
+            "android_scene=missing: the plan was pushed and the App never answered it "
+            "(a stale install can reject a plan it cannot parse)",
+            file=sys.stderr,
+        )
+    return code
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -319,10 +460,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--backend",
-        choices=("real", "fake"),
-        default="real",
-        help="`fake` installs the in-memory backend (no radio, no permission prompt); "
-        "default `real` uses the phone's controller",
+        choices=(REAL_BACKEND, FAKE_BACKEND),
+        default=REAL_BACKEND,
+        help="`fake` installs the in-memory backend (no radio, no permission prompt); the "
+        "default `real` uses the phone's own controller through the Rust Android backend "
+        "(`platforms/android-rust`)",
     )
     parser.add_argument(
         "--wait",
@@ -354,6 +496,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=10.0,
         help="seconds to keep the app in the background before resuming it",
     )
+    parser.add_argument(
+        "--handoff",
+        type=Path,
+        default=None,
+        help="fixture coordination directory this tool serves for the scene's `handoff` steps: "
+        "the phone cannot write it, so each request is carried here and acknowledged back",
+    )
     return parser.parse_args(argv)
 
 
@@ -371,6 +520,7 @@ def main(argv: list[str] | None = None) -> int:
             args.background_after,
             args.background_for,
             args.backend,
+            args.handoff,
         )
     except (ReceiptMissing, subprocess.CalledProcessError) as error:
         print(f"android_bootstrap=missing detail={error}", file=sys.stderr)

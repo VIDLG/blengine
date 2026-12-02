@@ -90,11 +90,10 @@ pub use bleng_supervisor::{
 /// second consumer is a typed `PullBusy`, not a message to parse.
 pub use bleng_supervisor::{ScanDeliveryError, ScanEvent};
 
-#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "apple-backend"))]
-mod apple;
+#[cfg(all(target_vendor = "apple", feature = "apple-rust-backend"))]
+mod apple_rust;
 
 pub mod provider;
-mod session;
 mod wire;
 
 pub use wire::{connection_end_by, notification_end_reason};
@@ -106,8 +105,6 @@ pub use operation::{
 };
 
 pub use provider::{BackendChoice, ProviderError};
-
-use session::{OwnerSession, OwnerSessionFactory};
 
 /// Errors surfaced by the host. Every variant is a typed failure the CLI
 /// can print; none of them is a panicking path.
@@ -246,8 +243,9 @@ impl Host {
             OwnerGeneration::new(1)?,
             RecoveryAttemptId::new(1)?,
         );
-        let session = OwnerSession::new(context.clone(), backend);
-        let factory = Arc::new(OwnerSessionFactory::new(session));
+        let factory = Arc::new(bleng_supervisor::NativeSessionFactory::from_backend(
+            backend,
+        ));
         let mut supervisor = SessionSupervisor::new(
             factory,
             SupervisorConfig {

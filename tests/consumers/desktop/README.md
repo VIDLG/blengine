@@ -22,7 +22,18 @@ pixi run just desktop::desktop-e2e     # builds bleng-desktop, then playwright t
 ```
 
 `BLENG_DESKTOP_BIN` overrides the binary; otherwise `.work/cargo-target/debug/bleng-desktop`
-(`CARGO_TARGET_DIR` is honoured) is used.
+(`CARGO_TARGET_DIR` is honoured) is used. `BLENG_DESKTOP_BACKEND` selects the daemon's backend
+(default `fake`).
+
+The real-radio plans are a separate, explicit run; they need the Mac's Bluetooth permission and,
+for the `radio-gatt` family, the nRF52840 fixture advertising:
+
+```sh
+pixi run just desktop::apple-rust-fixture a indication   # arm one DK slot with a coordination mode
+pixi run just desktop::apple-rust-scenes "scene radio-indication"
+pixi run just desktop::apple-rust-faults                 # the three peer-side fault plans
+pixi run just desktop::apple-rust-two-peers              # radio-two-links + radio-two-peers (both DKs)
+```
 
 ## Why here and not in `frontends/dashboard`
 
@@ -37,14 +48,25 @@ binary.
 - **Proves:** the WebSocket carrier and its token check, the React tree rendering real daemon
   frames, real clicks producing real requests (scan, connect, GATT discovery, cancel), the
   daemon's CSP intact, and the no-token refusal.
-- **Does not prove:** RF. The backend is the fake; a radio claim belongs to the macOS Tauri lane
-  or the RN device lanes.
+- **Does not prove:** RF by default. The default backend is the fake; a radio claim belongs to the
+  `BLENG_DESKTOP_SCENES=radio` run (or the macOS Tauri lane / RN device lanes).
 
 ## Shared scene plans
 
 The plans live in [`tests/scenes/`](../../scenes/README.md) — lane-neutral data, not a copy owned
 here. `e2e/plan.ts` is this lane's driver: it ports the Tauri executor's step semantics verbatim,
-selects the fake-lane plans with the same prefix rule, and attaches each receipt to the test. So
-one plan change is judged by the webview executor, the mobile in-process lanes and this browser
-runner at once. The capability *catalog* (`tools/scenes/catalog.py`) records which lanes implement
-which capability, so a gap is visible rather than implied.
+selects a plan family with the same prefix rule the other lanes use, and attaches each receipt to
+the test. So one plan change is judged by the webview executor, the mobile in-process lanes and this
+browser runner at once. The capability *catalog* (`tools/scenes/catalog.py`) records which lanes
+implement which capability, so a gap is visible rather than implied.
+
+`BLENG_DESKTOP_SCENES` selects the family:
+
+| Value | Plans | Backend |
+|---|---|---|
+| `fake` (default) | everything without a `radio-`/`mobile-radio-` prefix | `fake` |
+| `radio` | the `radio-` plans | `BLENG_DESKTOP_BACKEND` (a real one; `fake` is refused) |
+| `all` | every plan | whichever backend was selected |
+
+A `handoff` step writes the fixture's coordination marker only when `BLENG_RADIO_COORDINATION`
+names its directory; without it the lane refuses the step by name instead of pretending it ran.

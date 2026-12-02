@@ -11,10 +11,14 @@ BackendChoice ──▶ provider::backend ──▶ OwnerSession ──▶ Sessi
                                                        Host { supervisor, context, … }
 ```
 
-`BackendChoice` names only backends this crate can build for real (`Apple`). A caller that has its
-own backend — a lab backend, a platform stack assembled elsewhere, the in-memory double in
+`BackendChoice` names only the backend this crate can build for real: `AppleRust` — the Rust
+CoreBluetooth backend in `platforms/apple-rust`, linked with `apple-rust-backend`. A caller that has
+its own backend — a lab backend, a platform stack assembled elsewhere, the in-memory double in
 `testkits/blehub-testkit`'s `environment` half — uses `Host::assemble_with(backend, label)`, the same seam iOS/Android use.
 No test double lives in this crate or is reachable from a production build of it.
+
+There is no second Apple backend: a build without `apple-rust-backend`, or on a non-Apple target,
+fails as a typed `NotLinked` instead of silently substituting a double.
 
 ## Reading order
 
@@ -22,8 +26,8 @@ No test double lives in this crate or is reachable from a production build of it
 |---|---|---|
 | 1 | `src/lib.rs` module doc + `HostError` | the contract with callers: every failure is typed, nothing panics |
 | 2 | `Host::assemble` / `assemble_with` | backend → capabilities → recovery context → supervisor → `start()`; the returned adapter snapshot is *observed*, not guessed |
-| 3 | `src/provider.rs` | `BackendChoice::Apple` — the backends this crate can build *for real* — and why an unlinked Apple build is a typed `NotLinked` instead of a silent substitute |
-| 4 | `src/session.rs` | `OwnerSession(Factory)`: the supervisor's platform boundary and the resource list shutdown must prove zero |
+| 3 | `src/provider.rs` | `BackendChoice::AppleRust` — the backend this crate can build *for real* — and why an unlinked Apple build is a typed `NotLinked` instead of a silent substitute |
+| 4 | `assemble_with` + `bleng_supervisor::NativeSessionFactory::from_backend` | the supervisor's platform boundary: the host hands its backend to the factory, and the resource list `shutdown` must prove zero comes back from the supervisor |
 | 5 | `src/operation.rs` | `OperationSlot` / `InFlightOperation` / `SlotGuard`: a handle to "what this host is waiting on", usable while the host itself is borrowed; `InFlightOperation` is a wire `kind` plus `Arc<dyn bleng::PendingOperation>`, so adding an operation never adds a second list here; the guard, not a separate call, ends the recording |
 | 6 | one simple operation — `set_adapter_enabled` | `begin_*` → `slot.record(...)` → `wait(timeout)` → `drop(recorded)`; that shape repeats, and the guard is what ends the recording (even when the wait future is dropped) |
 | 7 | one handoff — `begin_connect` | `ConnectionHandoff { operation, lane }`: the result is polled once, the **end** is observed separately |
@@ -77,19 +81,18 @@ Types an adapter needs are re-exported here (`ScanOptions`, `ConnectionHandoff`,
 `ConnectOperation`, `NotificationEvent`, `ResourceSnapshot`, labels' inputs, …), so a consumer does
 not have to depend on `blehub`/`bleng` for a name.
 
-## The macOS Apple backend
+## The Apple backend
 
-`platforms/apple-host/` is a SwiftPM package that exports
-`@_cdecl("bleng_apple_launch_backend")` and depends on `platforms/apple`. When the
-`apple-backend` feature is on, `build.rs` runs `swift build` on it and links the single merged
-archive (`BlengAppleLauncher`); it also adds the `LC_RPATH` that `libswift_Concurrency` needs.
-Guards in `build.rs`: the feature is macOS-only, `BLEHUB_APPLE_UNIFFI_PACKAGE_PATH` must be an
-absolute path to the **bindings-only** package (the static one embeds a second `blehub` and
-duplicates every `uniffi_*` symbol), and a normal build needs no Swift toolchain at all.
+`src/apple_rust.rs` links `platforms/apple-rust` (`blehub-apple`) when `apple-rust-backend` is on
+an Apple target, and constructs `AppleBackend` directly. That is why there is no Swift package, no
+`@_cdecl` launcher, no UniFFI staging and no backend handoff in this crate: the Rust process is the
+only owner of the radio, so there is no second runtime to reconcile. Enable the feature on macOS
+and iOS; the crate is empty elsewhere, so a normal build costs nothing.
 
 ## Tests
 
 `src/lib_tests.rs` exercises an injected backend end to end — `testkits/blehub-testkit` supplies an
 in-memory one, and the injection uses the same `assemble_with` seam a phone uses. Integration-shaped tests live with the
 front ends (`examples/desktop/cli/tests/`, the plugin's mock-runtime tests). Gate:
-`pixi run just desktop::test` (and `desktop::check-apple` when touching the Apple path).
+`pixi run just desktop test` (and `just desktop apple-rust-build` or `desktop::check-apple` when
+touching the Apple path).

@@ -27,7 +27,10 @@ do not infer identity from a board label, port, remembered installation or UUID 
 The declarations carry the exact twelve capabilities and fixed-bearer, single-connection
 settings. A characteristic's CCC target is its discovered descriptor, not the first `2902`.
 Advertising is a **declared per-session policy** (`one-shot` by default; `persistent`
-resumes after a link ends), see [advertising-policy.md](advertising-policy.md).
+resumes after a link ends), see [advertising-policy.md](advertising-policy.md). The profile's
+`advertising.manufacturer_data` (`company_id` + `payload_hex`) adds one manufacturer-specific AD
+section, so a scanner's company/manufacturer predicate has something real to match — A declares
+company `0x0059` with a two-byte payload.
 
 **A and B have completed real two-pass builds and contract export/check; building is
 not installed-image proof.** The independently authorized DK-B recovery, installed-image
@@ -163,8 +166,9 @@ reusable physical operations. `provider.py` exposes the v2 attested entries
 (`direct-start` / `direct-serve` / `ready` / `status` / `doctor` / `stop-owned`) and
 accepts only coordination modes that a maintained lane actually passes:
 `notification`, `indication`, `passive-disconnect`, `host-close`, `recovery`,
-`recovery-ios`, `recovery-ten`, `system-loss-attested`, `ccc-disable-reject-attested`
-and `desktop-write-reject`. The retired RF-lab modes
+`recovery-ios`, `recovery-ten`, `system-loss-attested`, `ccc-disable-reject-attested`,
+`desktop-write-reject`, `desktop-read-hold`, `desktop-ccc-enable-reject` and
+`desktop-ccc-disable-reject`. The retired RF-lab modes
 (`permission-transition`, `adapter-transition-attested`, `*-pending-reload`,
 `recovery-ten-attested`, `write-reject-attested`, `ccc-enable-reject-attested`,
 `rf-lab-suite`, `rf-lab-full-attested`) and their BTP simulators were deleted on
@@ -180,6 +184,9 @@ Tests follow the boundary they protect:
 - `test_desktop_fault.py`: the desktop write-refusal executor (`desktop_fault.py`) —
   control validation, one ARM/HELD/REJECT against the emulator, and receipt checks that
   refuse a receipt hiding a commit.
+- `test_desktop_read_hold.py`: the desktop read-hold executor (`read_hold.py`) — the same
+  boundary for a read the Central never gets an answer to, plus receipts that refuse a
+  hold it never actually parked or a link it never saw go away.
 - `test_system_loss*`: the shared fault codec behind the Apple system-loss lanes.
 - `test_btp_*`, `test_gatt_commands.py`, `test_gap_commands.py`,
   `test_fixture_session.py`, `test_resource_lease.py`, `test_provider.py`: protocol,

@@ -112,17 +112,16 @@ STEPS: tuple[Step, ...] = (
         ("pixi", "run", "just", "react-native", "quickstart-typecheck"),
     ),
     Step(
-        "consumer-android-backend",
-        "Android BleHub artifact consumer (+ device lifecycle)",
-        "artifacts",
-        ("pixi", "run", "just", "ffi", "android-backend-consumer"),
-        "<auto|physical>",
-    ),
-    Step(
         "consumer-android-bleng",
-        "Android BLeng artifact build",
+        "Android BLeng artifact build (+ device ABI gate)",
         "artifacts",
         ("pixi", "run", "just", "ffi", "android-bleng-build"),
+    ),
+    Step(
+        "rn-minified-release",
+        "RN host minified release keeps the seam (offline APK + dex check)",
+        "artifacts",
+        ("pixi", "run", "just", "react-native", "formal-host-android-minify"),
     ),
     Step(
         "consumer-ios",

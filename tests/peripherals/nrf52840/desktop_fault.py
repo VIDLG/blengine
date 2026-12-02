@@ -133,24 +133,30 @@ def load_control(coordination_path: Path) -> Control:
     )
 
 
-def wait_for_peer(fixture: DirectFixture, *, deadline: float | None = None) -> None:
+def wait_for_peer(
+    fixture: DirectFixture,
+    *,
+    required_capabilities: frozenset[str] = REQUIRED_CAPABILITIES,
+    label: str = MODE,
+    deadline: float | None = None,
+) -> None:
     """Block until the fault engine reports a live peer channel.
 
     A live channel *is* the connection fact for this engine; it is also exactly the condition
-    `arm_hold` requires, so the wait states the same fact the ARM will be bound to.
+    `arm_hold` requires, so the wait states the same fact the ARM will be bound to. The
+    capability set and the label belong to the caller so every desktop fault mode states its own
+    requirement through one implementation.
     """
     plan = require_multifunction(
-        fixture._fixture_session, required_capabilities=REQUIRED_CAPABILITIES
+        fixture._fixture_session, required_capabilities=required_capabilities
     )
     fault = FaultController(fixture._session, plan.session_id)
     limit = time.monotonic() + CONNECT_SECONDS if deadline is None else deadline
     while True:
         if fixture._stop_requested:
-            raise RuntimeError(
-                f"{MODE}: fixture stop requested before a peer connected"
-            )
+            raise RuntimeError(f"{label}: fixture stop requested before a peer connected")
         if time.monotonic() >= limit:
-            raise TimeoutError(f"{MODE}: timed out waiting for a connected peer")
+            raise TimeoutError(f"{label}: timed out waiting for a connected peer")
         # `get_limits` is the read-only view. The engine's busy/quarantine flags belong to
         # fault resources, and the GATT server may report busy while the Central is still
         # discovering, so the wait states only the fact it needs: a live peer channel.

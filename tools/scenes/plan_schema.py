@@ -23,6 +23,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import handoffs
+
 TAURI = "tauri"
 REACT_NATIVE = "react-native"
 LANES = (TAURI, REACT_NATIVE)
@@ -52,11 +54,9 @@ _CANONICAL = {
 
 TAURI_OPS = frozenset({"wait", "tap", "type", "read", "sleep", "handoff"})
 
-# The marker names a `handoff` step may write: each is what the fixture's
-# subscription/peer-drop coordination routines wait on.
-HANDOFF_ACTIONS = frozenset(
-    {"subscription-enabled", "subscription-disabled", "connected"}
-)
+# The marker names a `handoff` step may write, from the one spec every consumer derives from
+# (`handoffs.py` explains why there is exactly one).
+HANDOFF_ACTIONS = handoffs.NAMES
 
 REACT_NATIVE_OPS = frozenset(
     {

@@ -12,21 +12,18 @@ path = "src/main.rs"
 
 [features]
 default = []
-# Forwards to the host's macOS Apple backend link. Requires a Swift toolchain and
-# BLEHUB_APPLE_UNIFFI_PACKAGE_PATH (see crates/bleng-host/build.rs).
-apple-backend = ["bleng-host/apple-backend", "bleng-server/apple-backend"]
+# Links the host's Rust CoreBluetooth backend (`platforms/apple-rust`): no Swift toolchain, no
+# UniFFI staging. Opt-in, because the plain build is the offline harness (in-memory backend).
+apple-rust-backend = ["bleng-host/apple-rust-backend", "bleng-server/apple-rust-backend"]
 
 [dependencies]
-blehub = { path = "../../../crates/blehub" }
+blehub.workspace = true
 # This binary is the sample harness for the offline scenes, so it links the in-memory backend
 # itself. A real run uses `--backend apple`; the fake never touches a radio and is not RF evidence.
-blehub-testkit = { path = "../../../testkits/blehub-testkit" }
-bleng-host = { path = "../../../crates/bleng-host" }
-bleng-protocol = { path = "../../../crates/bleng-protocol" }
-bleng-server = { path = "../../../crates/bleng-server" }
+blehub-testkit.workspace = true
+bleng-host.workspace = true
+bleng-protocol.workspace = true
+bleng-server.workspace = true
 clap.workspace = true
-serde_json = "1.0.151"
+serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "io-std", "sync"] }
-
-[dev-dependencies]
-serde_json = "1.0.151"

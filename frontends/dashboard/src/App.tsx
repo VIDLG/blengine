@@ -22,6 +22,7 @@ import {
 } from "@/protocol";
 import { useDaemon, type ConnectionView, type Daemon, type DaemonState } from "@/useDaemon";
 import { isTauri } from "@/transport";
+import { PRODUCT_NAME } from "./brand";
 
 const PHASE_LABEL: Record<
   DaemonState["phase"],
@@ -63,7 +64,7 @@ export function Workbench(props: Pick<Daemon, "token" | "state" | "send" | "sele
   return (
     <div className="page">
       <header className="page-header">
-        <Heading level={1}>BleHub desktop</Heading>
+        <Heading level={1}>{PRODUCT_NAME}</Heading>
         <Badge variant={phase.tone} label={phase.text} data-testid="phase" />
       </header>
 
@@ -205,13 +206,14 @@ function ScanSection(props: { state: DaemonState; send: (request: ClientRequest)
   const [namePrefix, setNamePrefix] = useState("");
   const [minRssi, setMinRssi] = useState("");
   const [duplicates, setDuplicates] = useState(false);
+  const [companyId, setCompanyId] = useState("");
 
   // Filters go to the platform's scan predicate, not a post-filter here: an empty
   // field adds no predicate, and an unusable one stops the scan instead of quietly
   // scanning everything.
   const build = useMemo(
-    () => buildScanFilters({ service, namePrefix, minRssi, duplicates }),
-    [service, namePrefix, minRssi, duplicates],
+    () => buildScanFilters({ service, namePrefix, minRssi, companyId, duplicates }),
+    [service, namePrefix, minRssi, companyId, duplicates],
   );
   const filterError = "error" in build ? build.error : null;
 
@@ -274,12 +276,23 @@ function ScanSection(props: { state: DaemonState; send: (request: ClientRequest)
           value={minRssi}
           onChange={setMinRssi}
         />
+        <TextInput
+          size="sm"
+          width={128}
+          label="Company id"
+          isLabelHidden
+          data-testid="scan-company-id"
+          placeholder="company id (any)"
+          value={companyId}
+          onChange={setCompanyId}
+        />
         <CheckboxInput
           size="sm"
           label="Duplicates"
           value={duplicates}
           onChange={setDuplicates}
           description="Report one device more than once instead of collapsing it."
+          data-testid="scan-duplicates"
         />
       </HStack>
       <Text color="secondary" data-testid="scan-note">

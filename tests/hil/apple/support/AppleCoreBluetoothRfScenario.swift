@@ -1704,7 +1704,7 @@ func runConnection(
     }
 
     if rfScenario == .recovery && externalProvider == "nrf52840" {
-        try signalProbeHost(path: fixtureCoordinationPath, marker: "connected")
+        try signalProbeHost(path: fixtureCoordinationPath, marker: SceneHandoffMarkers.connected)
         try waitForProbeHost(path: fixtureCoordinationPath, marker: "fault-triggered", timeout: 60)
         let deadline = Date().addingTimeInterval(60)
         while Date() < deadline {

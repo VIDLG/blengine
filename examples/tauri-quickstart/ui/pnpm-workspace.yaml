@@ -1,0 +1,24 @@
+# pnpm settings (pnpm >= 11 reads settings from this file, not from package.json).
+#
+# @blengine/tauri-bleng is deliberately not a dependency here: `vite.config.ts` aliases it to
+# `integrations/tauri-plugin-bleng/guest-js`, so this sample never installs a published copy that
+# could drift from the adapter.
+#
+# esbuild is Vite's transformer and its postinstall selects the platform binary: allowed.
+#
+# @astryxdesign/core's postinstall is denied on purpose. Read it
+# (`node_modules/@astryxdesign/core/scripts/postinstall.mjs`): it only prints an `astryx init`
+# next-step nudge and explicitly "never fails the install". This sample needs no generator state —
+# one theme, named in `main.tsx` — so the nudge is noise. If a future core release makes that
+# script do real work, this decision has to be revisited (the build, not the install, is what
+# would notice).
+allowBuilds:
+  "@astryxdesign/core": false
+  esbuild: true
+
+# Astryx's peer range pins vite 8.4.0, which was inside pnpm's minimum-release-age window when this
+# lockfile was first resolved. The exact version is named here rather than turning the gate off: a
+# future dependency that is too new still fails with a clear message, and this is the reviewed
+# exception (the dashboard records the same one).
+minimumReleaseAgeExclude:
+  - vite@8.4.0

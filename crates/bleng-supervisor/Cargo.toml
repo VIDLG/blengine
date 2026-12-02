@@ -9,18 +9,29 @@ description = "Session orchestration above one BLeng owner: recovery policy, own
 [features]
 default = []
 ffi = ["dep:async-trait", "dep:uniffi"]
+# `Supervisor.native_android`: the owner a mobile image assembles itself, with the platform crate
+# building the backend and `bleng-host` supplying the session that drains it. Optional because it
+# links a platform crate; the Android image enables it through its own target dependency, so no
+# other build sees it. The exported constructor itself is compiled everywhere (and refuses without
+# the feature), because one image means one ABI.
+native-android-owner = ["dep:blehub-android"]
 
 [dependencies]
 async-trait = { workspace = true, optional = true }
 delegate.workspace = true
 derive_more.workspace = true
 getset.workspace = true
-blehub = { path = "../blehub" }
-bleng = { path = "../bleng" }
+blehub.workspace = true
+bleng.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 strum.workspace = true
 uniffi = { workspace = true, optional = true }
 
+# Only under `native-android-owner`, and only on Android: the platform crate that builds the
+# backend the session drains.
+[target.'cfg(target_os = "android")'.dependencies]
+blehub-android = { workspace = true, optional = true }
+
 [dev-dependencies]
-blehub-testkit = { path = "../../testkits/blehub-testkit" }
+blehub-testkit.workspace = true

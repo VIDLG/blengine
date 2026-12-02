@@ -1,0 +1,5 @@
+# Gradle writes here when this module is compiled inside a consuming app's generated project (the
+# CLI wires it in from `build.rs`), and the Tauri CLI keeps its own state in `/.tauri`. Both are
+# build outputs, and `android/` is otherwise source.
+/build
+/.tauri

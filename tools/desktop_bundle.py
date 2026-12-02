@@ -8,14 +8,14 @@ machine, and what silently breaks a bundle when it drifts, is the configuration 
 - the identifier, product name and version agree across `tauri.conf.json`, `package.json`
   and the crate;
 - the icon the macOS bundler needs exists and is not older than the picture it came from;
-- the Bluetooth usage strings and the entitlement are present, so a first launch asks for
+- the Bluetooth usage string and the entitlement are present, so a first launch asks for
   permission instead of being terminated by TCC;
 - `frontendDist` exists, so `tauri::generate_context!` embeds the dashboard.
 
 Usage::
 
-    python -m tools.desktop_bundle check
-    python -m tools.desktop_bundle check --root examples/tauri-quickstart
+    python -m tools.desktop_bundle check              # every registered app
+    python -m tools.desktop_bundle check workbench    # one of them
 """
 
 from __future__ import annotations
@@ -28,15 +28,44 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-TAURI_ROOT = PROJECT_ROOT / "examples" / "tauri-quickstart"
-UI_ROOT = PROJECT_ROOT / "frontends" / "dashboard"
 
-EXPECTED_IDENTIFIER = "dev.blengine.quickstart"
-EXPECTED_PRODUCT = "BleHub"
-BLUETOOTH_USAGE_KEYS = (
-    "NSBluetoothAlwaysUsageDescription",
-    "NSBluetoothPeripheralUsageDescription",
-)
+
+@dataclass(frozen=True)
+class App:
+    """One Tauri app whose bundle configuration has declared invariants.
+
+    `identifier` and `product` are the reviewed values. Keeping them as literals here is
+    intentional: the gate exists so a rename fails as a deliberate act, and everything that
+    builds a path reads `tauri.conf.json` instead.
+    """
+
+    name: str
+    root: Path
+    identifier: str
+    product: str
+
+
+# Every app in the tree that declares a macOS release bundle. A new one is added here, which is
+# what puts it under `just tauri::bundle-check`; the tool never guesses expectations from the
+# config it is checking.
+APPS: dict[str, App] = {
+    "quickstart": App(
+        name="quickstart",
+        root=PROJECT_ROOT / "examples" / "tauri-quickstart",
+        identifier="dev.blengine.quickstart",
+        product="BLEngine",
+    ),
+    "workbench": App(
+        name="workbench",
+        root=PROJECT_ROOT / "tests" / "consumers" / "tauri-bleng",
+        identifier="dev.blengine.workbench",
+        product="BLEngine Workbench",
+    ),
+}
+# The one key macOS 10.15+ and iOS 13+ consult. `NSBluetoothPeripheralUsageDescription` exists for
+# iOS <= 12 only, which is below every deployment target these lanes declare (macOS 13, iOS 15),
+# so requiring it would force dead configuration into each Info.plist.
+BLUETOOTH_USAGE_KEYS = ("NSBluetoothAlwaysUsageDescription",)
 BLUETOOTH_ENTITLEMENT = "com.apple.security.device.bluetooth"
 
 
@@ -67,9 +96,10 @@ def _version_of_crate(path: Path) -> str | None:
     return None
 
 
-def inspect(root: Path = TAURI_ROOT, ui_root: Path = UI_ROOT) -> list[Check]:
-    """Every invariant, evaluated without network, toolchain or build."""
+def inspect(app: App, ui_root: Path | None = None) -> list[Check]:
+    """Every invariant of one app's bundle, evaluated without network, toolchain or build."""
     checks: list[Check] = []
+    root = app.root
 
     def record(name: str, detail: str, ok: bool) -> None:
         checks.append(Check(name=name, detail=detail, ok=ok))
@@ -96,17 +126,24 @@ def inspect(root: Path = TAURI_ROOT, ui_root: Path = UI_ROOT) -> list[Check]:
     record(
         "identifier",
         f"identifier={config.get('identifier')!r}",
-        config.get("identifier") == EXPECTED_IDENTIFIER,
+        config.get("identifier") == app.identifier,
     )
     record(
         "productName",
         f"productName={config.get('productName')!r}",
-        config.get("productName") == EXPECTED_PRODUCT,
+        config.get("productName") == app.product,
     )
 
     versions: dict[str, str | None] = {"tauri.conf.json": config.get("version")}
+    # The version in `package.json` has to be the one of the front end *this* app embeds. It used
+    # to be the single shared dashboard; each app now names its own, so it is derived from
+    # `frontendDist` instead of from a module-level constant.
+    frontend = (root / (config.get("build") or {}).get("frontendDist", "")).resolve()
+    embedded_ui = ui_root if ui_root is not None else frontend.parent
     try:
-        versions["package.json"] = _load_json(ui_root / "package.json").get("version")
+        versions["package.json"] = _load_json(embedded_ui / "package.json").get(
+            "version"
+        )
     except (OSError, ValueError):
         versions["package.json"] = None
     versions["Cargo.toml"] = _version_of_crate(root / "Cargo.toml")
@@ -116,7 +153,6 @@ def inspect(root: Path = TAURI_ROOT, ui_root: Path = UI_ROOT) -> list[Check]:
         None not in versions.values() and len(set(versions.values())) == 1,
     )
 
-    frontend = (root / (config.get("build") or {}).get("frontendDist", "")).resolve()
     record(
         "frontendDist",
         f"{frontend}",
@@ -182,18 +218,31 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     subparsers = parser.add_subparsers(dest="command", required=True)
     check_parser = subparsers.add_parser("check")
-    _ = check_parser.add_argument("--root", type=Path, default=TAURI_ROOT)
-    _ = check_parser.add_argument("--ui-root", type=Path, default=UI_ROOT)
+    _ = check_parser.add_argument(
+        "apps",
+        nargs="*",
+        choices=sorted(APPS),
+        help="apps to check (default: every registered app)",
+    )
     arguments = parser.parse_args(argv)
 
-    checks = inspect(arguments.root, arguments.ui_root)
-    failed = [check for check in checks if not check.ok]
-    for check in checks:
-        print(f"{'ok  ' if check.ok else 'FAIL'} {check.name}: {check.detail}")
+    names = arguments.apps or sorted(APPS)
+    failed: list[str] = []
+    total = 0
+    for name in names:
+        checks = inspect(APPS[name])
+        total += len(checks)
+        failed.extend(f"{name}.{check.name}" for check in checks if not check.ok)
+        print(f"[{name}] {APPS[name].root}")
+        for check in checks:
+            print(f"{'ok  ' if check.ok else 'FAIL'} {check.name}: {check.detail}")
     if failed:
-        print(f"desktop_bundle=failed {len(failed)} of {len(checks)}")
+        print(
+            f"desktop_bundle=failed {len(failed)} of {total} checks: "
+            + ", ".join(failed)
+        )
         return 1
-    print(f"desktop_bundle=passed {len(checks)} checks")
+    print(f"desktop_bundle=passed {total} checks ({', '.join(names)})")
     return 0
 
 

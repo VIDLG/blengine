@@ -2429,6 +2429,9 @@ SUPERVISOR_CALLBACKS = {
 }
 SUPERVISOR_LIFECYCLE = {
     "new",
+    # The image's own Android owner: exported on every build, assembling only where the platform
+    # crate is linked. It is a constructor beside `new`, which takes a foreign factory instead.
+    "native_android",
     "is_active",
     "active_context",
     "active_owner_start",
@@ -3181,6 +3184,9 @@ class SupervisorComponentTests(unittest.TestCase):
         # One method name can belong to several opaque capabilities (each proxy keeps its own
         # wait_result/cancel_result), so the expectation is a multiset.
         expected = [
+            # Rust-only: the facade's constructor over a *native* factory, which the image calls
+            # for its own platform crate. Not exported, so no other language declaration has it.
+            "from_native_factory",
             *(
                 SUPERVISOR_LIFECYCLE
                 | {row[1] for row in SUPERVISOR_OPERATIONS}

@@ -22,7 +22,7 @@ class BlengCompanionInventoryInstrumentedTest {
     @Test
     fun companionInventoryIsReadThroughTheRealBackend() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val owner = AndroidRustSupervisorOwner(context, "bleng-companion-inventory")
+        val owner = AndroidRustSupervisorOwner(context)
         val started = try {
             withTimeout(START_TIMEOUT_MS) { owner.start() }
         } catch (error: Throwable) {

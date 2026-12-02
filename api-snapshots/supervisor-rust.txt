@@ -724,7 +724,9 @@ pub struct Supervisor;
 impl Supervisor {
     pub fn begin_observe_adapter_view(self: Arc<Self>, context: ForeignOwnerContext,) -> ForeignAdapterObservationBeginResult;
     pub fn begin_observe_companion_presence_view(self: Arc<Self>, context: ForeignOwnerContext,) -> ForeignCompanionPresenceBeginResult;
+    pub fn from_native_factory(factory: Arc<dyn crate::PlatformOwnerSessionFactory>, config: SupervisorConfig,) -> Result<Arc<Self>, SupervisorFfiError>;
     pub fn new(factory: Arc<dyn ForeignPlatformOwnerSessionFactory>, config: ForeignSupervisorConfig,) -> Result<Arc<Self>, SupervisorFfiError>;
+    pub fn native_android(config: ForeignSupervisorConfig,) -> Result<Arc<Self>, SupervisorFfiError>;
     pub fn is_active(&self) -> Result<bool, SupervisorFfiError>;
     pub fn active_context(&self) -> Result<Option<ForeignOwnerContext>, SupervisorFfiError>;
     pub fn active_owner_start(&self) -> Result<Option<ForeignOwnerStart>, SupervisorFfiError>;

@@ -143,6 +143,7 @@ let package = Package(
             for name in (
                 "SwiftProbeHarness.swift",
                 "RfFixtureConfiguration.swift",
+                "SceneHandoffMarkers.swift",
                 "AppleCoreBluetoothRfScenario.swift",
                 "AppleCoreBluetoothRfScenarioTests.swift",
                 "ExternalFixtureConfigurationTests.swift",

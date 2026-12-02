@@ -38,7 +38,6 @@ class HybridBlengCentral : HybridBlengCentralSpec(), EngineOwnedSession {
     private val ownerFactory: () -> AndroidRustSupervisorOwner = {
         AndroidRustSupervisorOwner(
             context = applicationContext,
-            queueLabel = "BlengReactNative",
         )
     }
     private var owner: AndroidRustSupervisorOwner? = null

@@ -372,3 +372,52 @@ consumer-ios-device: prepare
 [macos]
 check: prepare
     {{apple_run}} python -m tools.apple.test_backend check
+
+# Assemble the Rust Apple backend against the real Mac controller and scan once.
+# Needs the Mac's Bluetooth controller and a one-time privacy grant for the test binary;
+# never part of a gate. The Rust backend lives in `platforms/apple-rust`.
+[macos]
+rust-backend-smoke:
+    pixi run cargo test -p blehub-apple --test rf_scan -- --ignored --nocapture
+
+# The real-fixture GATT sequence for the Rust Apple backend: arm the multifunction fixture on one
+# DK slot with its notification handshake, run the sequence, then release the fixture.
+# Physical control: it opens the DK's serial control plane and is never part of a gate.
+[macos]
+rust-backend-gatt slot="a":
+    #!/usr/bin/env sh
+    set -eu
+    request=$({{apple_run}} python -m tests.peripherals.nrf52840.desktop_session --slot {{ slot }} | tail -1)
+    coordination="$PWD/.work/apple-rust-coordination-{{ slot }}"
+    rm -rf "$coordination"
+    mkdir -p "$coordination"
+    {{apple_run}} python -m tests.peripherals.nrf52840.provider stop >/dev/null 2>&1 || true
+    {{apple_run}} python -m tests.peripherals.nrf52840.provider direct-start \
+        --fixture-request "$request" \
+        --coordination-path "$coordination" \
+        --coordination-mode notification
+    trap '{{apple_run}} python -m tests.peripherals.nrf52840.provider stop >/dev/null 2>&1 || true' EXIT
+    BLEHUB_NRF_COORDINATION="$coordination" pixi run cargo test -p blehub-apple --test rf_gatt -- --ignored --nocapture
+
+# The GATT watchdog's expiry path for the Rust Apple backend. The fixture parks one read the
+# Central dispatches and never answers it, so the backend's watchdog is the only thing that can
+# end the operation. The test constructs the backend with a short watchdog (the firmware's own
+# hold cap is 20 s, production keeps 30 s); the peer's receipt states what it captured, held and
+# lost. Physical control and real radio: never part of a gate.
+[macos]
+rust-backend-watchdog slot="a":
+    #!/usr/bin/env sh
+    set -eu
+    request=$({{apple_run}} python -m tests.peripherals.nrf52840.desktop_session --slot {{ slot }} | tail -1)
+    coordination="$PWD/.work/apple-rust-watchdog-{{ slot }}"
+    rm -rf "$coordination"
+    mkdir -p "$coordination"
+    {{apple_run}} python -m tests.peripherals.nrf52840.read_hold control --directory "$coordination"
+    {{apple_run}} python -m tests.peripherals.nrf52840.provider stop >/dev/null 2>&1 || true
+    {{apple_run}} python -m tests.peripherals.nrf52840.provider direct-start \
+        --fixture-request "$request" \
+        --coordination-path "$coordination" \
+        --coordination-mode desktop-read-hold
+    trap '{{apple_run}} python -m tests.peripherals.nrf52840.provider stop >/dev/null 2>&1 || true' EXIT
+    BLEHUB_NRF_COORDINATION="$coordination" pixi run cargo test -p blehub-apple --test rf_timeout -- --ignored --nocapture
+    {{apple_run}} python -m tests.peripherals.nrf52840.read_hold verify --directory "$coordination"

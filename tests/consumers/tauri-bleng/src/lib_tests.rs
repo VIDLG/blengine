@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use blehub_testkit::environment::FakeBackend;
-use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
+use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
 type TestApp = tauri::App<MockRuntime>;
 
@@ -69,13 +69,13 @@ fn a_delivery_after_shutdown_is_refused_instead_of_resurrecting_the_owner() {
 }
 
 /// The reuse claim, measured: this mobile sample builds a **real** radio through the same
-/// `provider::backend(Apple)` the macOS host builds it with — not a second construction path.
-/// macOS only, because that is the one target the Swift launcher links for today; the real
-/// CoreBluetooth adapter is the evidence (no peer is needed to observe it).
-#[cfg(all(target_os = "macos", feature = "apple-backend"))]
+/// `provider::backend(AppleRust)` the macOS host builds it with — not a second construction path.
+/// macOS only, because that is where the host's own radio is; the real CoreBluetooth adapter is
+/// the evidence (no peer is needed to observe it).
+#[cfg(all(target_os = "macos", feature = "apple-rust-backend"))]
 #[test]
 fn the_real_apple_backend_is_built_through_the_macos_provider_seam() {
-    let backend = bleng_host::provider::backend(bleng_host::provider::BackendChoice::Apple)
+    let backend = bleng_host::provider::backend(bleng_host::provider::BackendChoice::AppleRust)
         .expect("the Apple backend is linked into this build");
     let mut host =
         tauri::async_runtime::block_on(bleng_host::Host::assemble_with(backend, "apple"))

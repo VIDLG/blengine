@@ -41,6 +41,7 @@ final class SystemLossWitnessBackend: BleBackend, @unchecked Sendable {
     func setAdapterEnabled(command: SetAdapterEnabledCommand) throws { try delegate.setAdapterEnabled(command: command) }
     func queryDevices(command: QueryDevicesCommand) throws { try delegate.queryDevices(command: command) }
     func associateCompanionDevice(command: AssociateCompanionDeviceCommand) throws { try delegate.associateCompanionDevice(command: command) }
+    func adoptPlatform(command: AdoptPlatformCommand) throws { try delegate.adoptPlatform(command: command) }
     func readDescriptor(command: ReadDescriptorCommand) throws { try delegate.readDescriptor(command: command) }
     func writeDescriptor(command: WriteDescriptorCommand) throws { try delegate.writeDescriptor(command: command) }
     func mtu(command: MtuCommand) throws { try delegate.mtu(command: command) }
