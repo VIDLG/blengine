@@ -124,6 +124,14 @@ D8 明确“开发阶段不承诺版本兼容性”。第 4/5/6 项的语义未�
   `70d70dcc…`），因此这不是代码或产物问题；同一错误上次是靠**重启手机**清除的，而重启后需要人
   解锁。**闭环因此不绿**（skip ≠ pass，iOS 未跑完）。详见
   [`2026-11-28-freeze-loop-second-pass.md`](../../testing/reports/2026-11/2026-11-28-freeze-loop-second-pass.md)。
+- **2026-12-06 同候选闭环（`5140c04f`）：离线门禁、双端产物与 RN 双端 17/17 真机 RF Gate 全部通过**。
+  在四层架构收敛、ABI 重构与切换至 `VIDLG/uniffi-bindgen-react-native@0.32.2-vidlg.1` 后的同一提交
+  `5140c04f` 上：6 份 `api-snapshots`、`freeze_inventory=fresh`、`api-parity`、`just lint`、`dist/` 5 包严格新鲜、
+  Android AAR 双架构 ELF 审计、Apple XCFramework 符号审计、Android R8 `BlengSeam` 28/28 混淆守卫、
+  Android `engine-reload` 与 `companion-presence`、iOS 模拟器 native contract，以及 **RN Android
+  （R8 混淆 Release APK，`5e6667e4…`）17/17** 与 **RN iOS（签名真机 App，`74780b4c…`）17/17**
+  均已同候选通过（`host_gate_status=pending`，ABI 仍未冻结）。详见
+  [`2026-12-06-single-candidate-closed-loop.md`](../../testing/reports/2026-12/2026-12-06-single-candidate-closed-loop.md)。
 - 没有做压力/长稳。
 - 没有第二台非一加/非三星设备。
 - adapter 状态流已按 2026-11-24 的决定实现到 JS 面（lane + 快照），Android 后端缺少被动
