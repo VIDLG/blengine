@@ -15,7 +15,8 @@ module.exports = mergeConfig(getDefaultConfig(__dirname), {
       '@babel/runtime': path.join(hostNodeModules, '@babel/runtime'),
       react: path.join(hostNodeModules, 'react'),
       'react-native': path.join(hostNodeModules, 'react-native'),
-      'react-native-nitro-modules': path.join(hostNodeModules, 'react-native-nitro-modules'),
+      // Generated ubrn bindings import this runtime.
+      '@ubjs/core': path.join(hostNodeModules, '@ubjs', 'core'),
     },
   },
 })

@@ -81,8 +81,8 @@ export default defineConfig({
       "@blengine/tauri-bleng": fileURLToPath(
         new URL("../../../integrations/tauri-plugin-bleng/guest-js/index.ts", import.meta.url),
       ),
-      "@blengine/bleng-protocol": fileURLToPath(
-        new URL("../../../crates/bleng-protocol/ts/index.ts", import.meta.url),
+      "@blengine/bleng-core": fileURLToPath(
+        new URL("../../../crates/bleng-core/ts/index.ts", import.meta.url),
       ),
       "@tauri-apps/api": fileURLToPath(
         new URL("./node_modules/@tauri-apps/api", import.meta.url),

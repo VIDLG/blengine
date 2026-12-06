@@ -1,0 +1,2311 @@
+import {
+  isFailure,
+  type AdapterView,
+  type BondCapability,
+  type Capability,
+  type ConnectionEndReason,
+  type DeviceQueryKind,
+  type Failure,
+  type NotificationMode,
+  type NotificationModeRequest,
+  type ScanEvent,
+  type ScanLane,
+  type SubscriptionLane,
+  type WriteType,
+} from "@blengine/tauri-bleng";
+import {
+  CANCELLED_CODE,
+  CCCD_UUID,
+  DEFAULT_OBSERVATION_TIMEOUT_TEXT,
+  DEFAULT_WRITE_TEXT,
+  EVIDENCE_LIMIT,
+  EXPECTED_MTU,
+  OBSERVATION_TIMEOUT_CODE,
+  encodeActionLedger,
+  encodeRunStatus,
+  formatBinaryBytes,
+  formatFailureText,
+  formatPlainHex,
+  isNotSupportedCode,
+  parseScanFilter,
+  runStatusFacts,
+  type ActionLedgerEntry,
+  type ActionResult,
+  type LedgerAction,
+  type ScanAction,
+  type SessionState,
+  type WorkbenchPage,
+} from "@blengine/scene-contract";
+import { bytesToBase64, encodeText } from "@/protocol";
+import { liveTauriBlengClient, type TauriBlengClient } from "./client";
+import {
+  gattCharacteristicText,
+  gattPropertyFlags,
+  projectTauriGatt,
+  resolveTauriGattTarget,
+  type GattTargetStatus,
+  type TauriGattProjection,
+} from "./gattProjection";
+
+export type Phase =
+  | "idle"
+  | "accepted"
+  | "starting"
+  | "running"
+  | "stopPending"
+  | "stopped"
+  | "failed"
+  | "ended"
+  | "ownerClosed";
+export type Link = "none" | "connecting" | "connected" | "disconnecting" | "disconnected";
+export type LinkEnd = "none" | ConnectionEndReason;
+export type GattPhase = "none" | "discovering" | "ready" | "failed";
+export type GattRead = "none" | "waiting" | "cancelled" | "done" | "failed";
+export type NotifyPhase = "none" | "enabling" | "subscribed" | "unverified" | "ended" | "failed";
+export type LinkFact = "none" | "pending" | "done" | "unsupported" | "failed";
+export type DescriptorPhase = "none" | "done" | "absent" | "failed";
+export type DescriptorWritePhase = "none" | "done" | "unsupported" | "failed";
+export type BondPhase =
+  | "none"
+  | "creating"
+  | "bonded"
+  | "removing"
+  | "removed"
+  | "unsupported"
+  | "failed";
+
+export interface ScanView {
+  phase: Phase;
+  link: Link;
+  linkEnd: LinkEnd;
+  gattPhase: GattPhase;
+  gatt?: TauriGattProjection | undefined;
+  gattError?: string | undefined;
+  gattResult?: string | undefined;
+  gattRead: GattRead;
+  gattCancel?: string | undefined;
+  rssi?: number | undefined;
+  rssiError?: string | undefined;
+  notifyPhase: NotifyPhase;
+  notifyMode?: NotificationMode | undefined;
+  notifyError?: string | undefined;
+  notifyTotal: number;
+  notifySamples: string[];
+  mtuPhase: LinkFact;
+  mtuValue?: string | undefined;
+  mtuRequestPhase: LinkFact;
+  priorityPhase: LinkFact;
+  refreshPhase: LinkFact;
+  descriptorPhase: DescriptorPhase;
+  descriptorValue?: string | undefined;
+  descriptorWritePhase: DescriptorWritePhase;
+  deviceQueryPhase: LinkFact;
+  deviceCount?: number | undefined;
+  devicePeer?: boolean | undefined;
+  deviceKind?: DeviceQueryKind | undefined;
+  deviceKeys?: string[] | undefined;
+  devicePlatforms?: Record<string, string> | undefined;
+  platformAdoptPhase: LinkFact;
+  platformAdoptMatches?: boolean | undefined;
+  adoptPhase: LinkFact;
+  autoPhase: LinkFact;
+  bondPhase: BondPhase;
+  accepted: boolean;
+  retained: boolean;
+  total: number;
+  samples: string[];
+  error?: string | undefined;
+  ended?: string | undefined;
+}
+
+export interface RunEvidence {
+  run: number;
+  entries: ActionLedgerEntry[];
+  omitted: number;
+  snapshot?: AdapterView | undefined;
+}
+
+interface OutstandingRead {
+  capability: Capability<string>;
+  cancelRequested: boolean;
+}
+
+interface ScanRun {
+  owner: object;
+  scan: ScanLane;
+  stop?: Capability<void> | undefined;
+  peripheral?: string | undefined;
+  connection?: string | undefined;
+  gatt?: TauriGattProjection | undefined;
+  reads: OutstandingRead[];
+  readTotal: number;
+  mtuQueryTotal: number;
+  descriptorReadTotal: number;
+  cancelReadPending: boolean;
+  notifications?: SubscriptionLane | undefined;
+  notifyPending: boolean;
+  notifyTerminal: boolean;
+  unverifiedNotification: boolean;
+  connectPending: boolean;
+  connectHandle?: Capability<{ connection: string }> | undefined;
+  cancelConnectPending: boolean;
+  disconnectPending: boolean;
+  gattPending: boolean;
+  linkFactPending: boolean;
+  descriptorPending: boolean;
+  deviceQueryPending: boolean;
+  autoPending: boolean;
+  bondPending: boolean;
+  platformAdoptPending: boolean;
+  linkEnded: boolean;
+  observation: object;
+  phase: Phase;
+  terminal: boolean;
+  startPending: boolean;
+  pullPending: boolean;
+  stopPending: boolean;
+  stopWaitConsumed: boolean;
+  cancelStartPending: boolean;
+  cancelStopPending: boolean;
+}
+
+interface OwnerRequest {
+  owner: object;
+  pending: boolean;
+}
+
+export interface SceneHarnessSnapshot {
+  page: WorkbenchPage;
+  state: SessionState;
+  snapshot?: AdapterView | undefined;
+  error?: string | undefined;
+  evidence?: RunEvidence | undefined;
+  view: ScanView;
+  timeoutText: string;
+  filterText: string;
+  filterError?: string | undefined;
+  filterSummary: string;
+  gattTarget: string;
+  gattTargetStatus: GattTargetStatus;
+  gattTargetMatches: number;
+  gattTargetProperties: string;
+  descriptorTarget: string;
+  writeText: string;
+  runStatus: string;
+  actionLedger: string;
+  busy: boolean;
+  canStartSession: boolean;
+  canCloseSession: boolean;
+  canStartScan: boolean;
+  canPullScan: boolean;
+  canStopScan: boolean;
+  stopTitle: string;
+  canCancelScanStart: boolean;
+  canCancelScanStop: boolean;
+  canConnect: boolean;
+  canCancelConnect: boolean;
+  canDisconnect: boolean;
+  canDiscoverGatt: boolean;
+  canReadGatt: boolean;
+  canCancelGattRead: boolean;
+  canWriteGatt: boolean;
+  canWriteNoResponse: boolean;
+  canReadRssi: boolean;
+  canLinkFact: boolean;
+  canReadDescriptor: boolean;
+  canWriteDescriptor: boolean;
+  canQueryDevices: boolean;
+  canQueryInventory: boolean;
+  canAdopt: boolean;
+  canAdoptPlatform: boolean;
+  canAutoConnect: boolean;
+  canCreateBond: boolean;
+  canRemoveBond: boolean;
+  canEnableNotifications: boolean;
+  canPullNotification: boolean;
+  canDisableNotifications: boolean;
+  gattCharacteristicText: typeof gattCharacteristicText;
+}
+
+function emptyView(): ScanView {
+  return {
+    phase: "idle",
+    link: "none",
+    linkEnd: "none",
+    gattPhase: "none",
+    notifyPhase: "none",
+    accepted: false,
+    retained: false,
+    total: 0,
+    samples: [],
+    notifyTotal: 0,
+    notifySamples: [],
+    gattRead: "none",
+    mtuPhase: "none",
+    mtuRequestPhase: "none",
+    priorityPhase: "none",
+    refreshPhase: "none",
+    descriptorPhase: "none",
+    descriptorWritePhase: "none",
+    deviceQueryPhase: "none",
+    adoptPhase: "none",
+    platformAdoptPhase: "none",
+    autoPhase: "none",
+    bondPhase: "none",
+  };
+}
+
+function errorMessage(cause: unknown): string {
+  if (isFailure(cause)) {
+    return formatFailureText(cause);
+  }
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function extractFailure(cause: unknown): Failure | undefined {
+  return isFailure(cause) ? cause : undefined;
+}
+
+function base64ToBytes(encoded: string): Uint8Array {
+  if (encoded === "") return new Uint8Array(0);
+  const decoded = atob(encoded);
+  const out = new Uint8Array(decoded.length);
+  for (let i = 0; i < decoded.length; i += 1) {
+    out[i] = decoded.charCodeAt(i);
+  }
+  return out;
+}
+
+function limited(values: string[], limit: number): string {
+  return `${values
+    .slice(0, limit)
+    .map((value) => value.slice(0, 160))
+    .join(", ") || "none"}${values.length > limit ? ` (+${values.length - limit} omitted)` : ""}`;
+}
+
+function formatAdvertisementSummary(
+  event: Extract<ScanEvent, { kind: "advertisement" }>,
+): string {
+  const mfg = (event.manufacturerData ?? []);
+  const svc = (event.serviceData ?? []);
+  const manufacturers = mfg
+    .slice(0, 4)
+    .map(
+      (item) =>
+        `company=${item.companyId}: ${formatBinaryBytes(base64ToBytes(item.payload))}`,
+    );
+  const serviceData = svc
+    .slice(0, 4)
+    .map(
+      (item) =>
+        `service=${item.serviceUuid.slice(0, 160)}: ${formatBinaryBytes(base64ToBytes(item.payload))}`,
+    );
+  const connectable =
+    event.connectable === null || event.connectable === undefined
+      ? "not reported"
+      : String(event.connectable);
+  return (
+    `name=${event.name === null ? "not reported" : JSON.stringify(event.name.slice(0, 160))}; ` +
+    `rssi=${event.rssi ?? "not reported"}; connectable=${connectable}\n` +
+    `services=${limited(event.services, 8)}\n` +
+    `manufacturer=${manufacturers.join(", ") || "none"}${mfg.length > 4 ? " (more omitted)" : ""}\n` +
+    `service data=${serviceData.join(", ") || "none"}${svc.length > 4 ? " (more omitted)" : ""}`
+  );
+}
+
+/**
+ * Pure controller owning the Tauri RF scene harness state machine.
+ *
+ * Mirrors `tests/consumers/react-native-bleng/src/App.tsx` + `useManualScan.ts` so every
+ * one of the 18 managed RF scenes drives the exact same controls, `run-status` scalars,
+ * and `action-ledger` sequences on Tauri Android and Tauri iOS.
+ */
+export class SceneHarnessController {
+  private readonly client: TauriBlengClient;
+  private readonly listeners = new Set<() => void>();
+
+  private ownerToken: object | undefined;
+  private actionPending = false;
+  private runCounter = 0;
+  private actionCounter = 0;
+
+  private page: WorkbenchPage = "Tests";
+  private state: SessionState = "idle";
+  private adapterSnapshot: AdapterView | undefined;
+  private sessionError: string | undefined;
+  private evidence: RunEvidence | undefined;
+
+  private view: ScanView = emptyView();
+  private timeoutText = DEFAULT_OBSERVATION_TIMEOUT_TEXT;
+  private filterText = "";
+  private gattTarget = "";
+  private descriptorTarget = CCCD_UUID;
+  private writeText = DEFAULT_WRITE_TEXT;
+
+  private runRef: ScanRun | undefined;
+  private inventoryRef: OwnerRequest | undefined;
+  private adoptRef: OwnerRequest | undefined;
+
+  private cachedSnapshot: SceneHarnessSnapshot | undefined;
+
+  constructor(client: TauriBlengClient = liveTauriBlengClient) {
+    this.client = client;
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  private emit(): void {
+    this.cachedSnapshot = undefined;
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  private parsedTimeout(): number {
+    return /^\d+$/.test(this.timeoutText) ? Number(this.timeoutText) : Number.NaN;
+  }
+
+  private validTimeout(): boolean {
+    const t = this.parsedTimeout();
+    return Number.isSafeInteger(t) && t > 0;
+  }
+
+  private busy(): boolean {
+    return this.state === "starting" || this.state === "closing";
+  }
+
+  private controlsEnabled(): boolean {
+    return !this.busy() && this.adapterSnapshot !== undefined;
+  }
+
+  private centralReady(): boolean {
+    return this.state === "started" && this.adapterSnapshot !== undefined;
+  }
+
+  private current(run: ScanRun, observation: object = run.observation): boolean {
+    return (
+      this.runRef === run &&
+      this.ownerToken === run.owner &&
+      run.observation === observation
+    );
+  }
+
+  private publish(run: ScanRun, patch: Partial<ScanView> = {}): void {
+    if (!this.current(run)) return;
+    const next = { ...patch };
+    if (run.linkEnded && next.link !== undefined && next.link !== "disconnected") {
+      delete next.link;
+    }
+    if (next.phase !== undefined) {
+      run.phase = next.phase;
+    }
+    this.view = { ...this.view, ...next };
+    this.emit();
+  }
+
+  private usable(): ScanRun | undefined {
+    const run = this.runRef;
+    return this.controlsEnabled() && run !== undefined && this.current(run) && !run.terminal
+      ? run
+      : undefined;
+  }
+
+  private linkable(): ScanRun | undefined {
+    const run = this.runRef;
+    if (
+      !this.controlsEnabled() ||
+      run === undefined ||
+      !this.current(run) ||
+      run.peripheral === undefined
+    ) {
+      return undefined;
+    }
+    return run;
+  }
+
+  private linked(): boolean {
+    return this.view.link === "connected" && this.linkable() !== undefined;
+  }
+
+  private discoverable(): ScanRun | undefined {
+    const run = this.runRef;
+    if (
+      !this.controlsEnabled() ||
+      run === undefined ||
+      !this.current(run) ||
+      run.connection === undefined
+    ) {
+      return undefined;
+    }
+    return run;
+  }
+
+  private subscribable(): ScanRun | undefined {
+    const run = this.runRef;
+    if (
+      !this.controlsEnabled() ||
+      run === undefined ||
+      !this.current(run) ||
+      run.gatt === undefined
+    ) {
+      return undefined;
+    }
+    return run;
+  }
+
+  private pendingFor(ref: OwnerRequest | undefined): boolean {
+    return (
+      this.ownerToken !== undefined &&
+      ref !== undefined &&
+      ref.owner === this.ownerToken &&
+      ref.pending
+    );
+  }
+
+  private record(action: LedgerAction, newRun = false): number {
+    const sequence = ++this.actionCounter;
+    if (newRun) {
+      this.runCounter += 1;
+    }
+    const run = this.runCounter;
+    const current =
+      newRun || this.evidence === undefined
+        ? { run, entries: [], omitted: 0 }
+        : this.evidence;
+    const entries: ActionLedgerEntry[] = [
+      ...current.entries,
+      { sequence, action, result: "pending" },
+    ];
+    const omitted = Math.max(0, entries.length - EVIDENCE_LIMIT);
+    this.evidence = {
+      ...current,
+      entries: entries.slice(-EVIDENCE_LIMIT),
+      omitted: current.omitted + omitted,
+    };
+    this.emit();
+    return sequence;
+  }
+
+  private settle(sequence: number, result: ActionResult, detail?: string): void {
+    if (this.evidence === undefined) return;
+    this.evidence = {
+      ...this.evidence,
+      entries: this.evidence.entries.map((entry) =>
+        entry.sequence === sequence ? { ...entry, result, error: detail } : entry,
+      ),
+    };
+    this.emit();
+  }
+
+  private resetRun(): void {
+    this.runRef = undefined;
+    this.inventoryRef = undefined;
+    this.adoptRef = undefined;
+    this.view = emptyView();
+    this.timeoutText = DEFAULT_OBSERVATION_TIMEOUT_TEXT;
+    this.filterText = "";
+    this.gattTarget = "";
+    this.writeText = DEFAULT_WRITE_TEXT;
+  }
+
+  private settleEnd(
+    run: ScanRun,
+    observation: object,
+    by: ConnectionEndReason,
+    message?: string,
+  ): void {
+    if (!this.current(run, observation) || run.linkEnded) return;
+    run.linkEnded = true;
+    const carriedSubscription =
+      run.notifications !== undefined && !run.notifyTerminal;
+    run.connection = undefined;
+    run.gatt = undefined;
+    run.notifications = undefined;
+    if (carriedSubscription) {
+      run.notifyTerminal = true;
+    }
+    this.publish(run, {
+      link: "disconnected",
+      linkEnd: by,
+      ...(carriedSubscription
+        ? { notifyPhase: "ended" as const, notifyError: undefined }
+        : {}),
+      ...(message === undefined ? {} : { error: message }),
+    });
+  }
+
+  private ownerClosing(): void {
+    const run = this.runRef;
+    if (run !== undefined) {
+      run.observation = {};
+      run.peripheral = undefined;
+      run.connection = undefined;
+      run.notifications = undefined;
+    }
+    this.inventoryRef = undefined;
+    this.adoptRef = undefined;
+  }
+
+  private ownerClosed(): void {
+    const run = this.runRef;
+    if (run !== undefined) {
+      this.view = { ...this.view, phase: "ownerClosed", retained: false };
+      this.runRef = undefined;
+    }
+  }
+
+  setPage = (next: WorkbenchPage): void => {
+    this.page = next;
+    this.emit();
+  };
+
+  setTimeoutText = (value: string): void => {
+    this.timeoutText = value;
+    this.emit();
+  };
+
+  setFilterText = (value: string): void => {
+    this.filterText = value;
+    this.emit();
+  };
+
+  setGattTarget = (value: string): void => {
+    this.gattTarget = value;
+    this.emit();
+  };
+
+  setDescriptorTarget = (value: string): void => {
+    this.descriptorTarget = value;
+    this.emit();
+  };
+
+  setWriteText = (value: string): void => {
+    this.writeText = value;
+    this.emit();
+  };
+
+  startSession = async (): Promise<void> => {
+    if (this.actionPending || this.adapterSnapshot !== undefined) return;
+    this.actionPending = true;
+    const isNewOwner = this.ownerToken === undefined;
+    const sequence = this.record("start", isNewOwner);
+    if (isNewOwner) {
+      this.resetRun();
+      this.descriptorTarget = CCCD_UUID;
+    }
+    this.page = "Current run";
+    this.state = "starting";
+    this.sessionError = undefined;
+    this.emit();
+    try {
+      const token = this.ownerToken ?? {};
+      this.ownerToken = token;
+      const started = await this.client.initialize();
+      const adapter: AdapterView = { ...started.adapter };
+      this.adapterSnapshot = adapter;
+      if (this.evidence !== undefined) {
+        this.evidence = { ...this.evidence, snapshot: adapter };
+      }
+      this.settle(sequence, "succeeded");
+      this.state = "started";
+      this.emit();
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(sequence, "failed", detail);
+      this.sessionError = detail;
+      this.state = "failed";
+      this.emit();
+    } finally {
+      this.actionPending = false;
+      this.emit();
+    }
+  };
+
+  closeSession = async (): Promise<void> => {
+    if (this.actionPending) return;
+    if (this.ownerToken === undefined) {
+      if (this.state !== "closedWithError") {
+        this.state = "closed";
+        this.emit();
+      }
+      return;
+    }
+    this.actionPending = true;
+    const sequence = this.record("close");
+    this.ownerClosing();
+    this.state = "closing";
+    this.sessionError = undefined;
+    this.emit();
+    try {
+      const counts = await this.client.close();
+      const leaked = Object.entries(counts).filter(([, count]) => count !== 0);
+      this.ownerClosed();
+      this.ownerToken = undefined;
+      this.adapterSnapshot = undefined;
+      if (leaked.length > 0) {
+        const detail = `Non-zero resource counts after close: ${leaked
+          .map(([k, v]) => `${k}=${v}`)
+          .join(", ")}`;
+        this.settle(sequence, "failed", detail);
+        this.sessionError = detail;
+        this.state = "closedWithError";
+        this.emit();
+        return;
+      }
+      this.settle(sequence, "succeeded");
+      this.state = "closed";
+      this.emit();
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(sequence, "failed", detail);
+      this.sessionError = detail;
+      this.state = "failed";
+      this.emit();
+    } finally {
+      this.actionPending = false;
+      this.emit();
+    }
+  };
+
+  startScan = async (): Promise<void> => {
+    const filter = parseScanFilter(this.filterText);
+    if (
+      !this.centralReady() ||
+      !this.validTimeout() ||
+      filter.error !== undefined ||
+      this.ownerToken === undefined ||
+      (this.runRef !== undefined && !this.runRef.terminal)
+    ) {
+      return;
+    }
+    const owner = this.ownerToken;
+    const timeout = this.parsedTimeout();
+    this.runRef = undefined;
+    const submission = this.record("begin-scan");
+    let scan: ScanLane;
+    try {
+      scan = await this.client.beginScan({
+        filters: { serviceUuids: filter.uuids, allowDuplicates: false },
+      });
+      this.settle(submission, "succeeded");
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(submission, "failed", detail);
+      this.view = { ...emptyView(), phase: "failed", error: detail };
+      this.emit();
+      return;
+    }
+    const run: ScanRun = {
+      owner,
+      scan,
+      observation: {},
+      phase: "accepted",
+      terminal: false,
+      startPending: true,
+      pullPending: false,
+      stopPending: false,
+      stopWaitConsumed: false,
+      cancelStartPending: false,
+      cancelStopPending: false,
+      connectPending: false,
+      cancelConnectPending: false,
+      disconnectPending: false,
+      linkEnded: false,
+      gattPending: false,
+      notifyPending: false,
+      linkFactPending: false,
+      descriptorPending: false,
+      deviceQueryPending: false,
+      autoPending: false,
+      bondPending: false,
+      platformAdoptPending: false,
+      reads: [],
+      readTotal: 0,
+      mtuQueryTotal: 0,
+      descriptorReadTotal: 0,
+      cancelReadPending: false,
+      notifyTerminal: false,
+      unverifiedNotification: false,
+    };
+    this.runRef = run;
+    this.view = { ...emptyView(), phase: "accepted", accepted: true, retained: true };
+    const observation = run.observation;
+    const sequence = this.record("scan-start-wait");
+    this.publish(run, { phase: "starting" });
+    try {
+      await scan.waitUntilStarted(timeout);
+      this.settle(sequence, "succeeded");
+      if (!this.current(run, observation)) return;
+      if (!run.terminal) {
+        this.publish(run, {
+          ...(run.stop === undefined && run.phase !== "stopPending"
+            ? { phase: "running" as const }
+            : {}),
+          error: undefined,
+        });
+      }
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(sequence, "failed", detail);
+      if (!this.current(run, observation)) return;
+      if (!run.terminal) {
+        this.publish(run, {
+          error: detail,
+          ...(run.stop === undefined ? { phase: "failed" as const } : {}),
+        });
+      }
+    } finally {
+      run.startPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  pullScan = async (): Promise<void> => {
+    const run = this.usable();
+    if (run === undefined || run.pullPending || !this.validTimeout()) return;
+    const timeout = this.parsedTimeout();
+    run.pullPending = true;
+    const observation = run.observation;
+    const sequence = this.record("scan-pull");
+    this.publish(run);
+    try {
+      const event = await run.scan.nextEvent(timeout);
+      if (event.kind === "ended") {
+        const detail =
+          event.error !== null
+            ? event.error
+            : event.reason === "failed"
+              ? "Scan ended: failed (no failure details reported)"
+              : undefined;
+        this.settle(
+          sequence,
+          detail === undefined ? "succeeded" : "failed",
+          detail ?? `ended: ${event.reason}`,
+        );
+        if (!this.current(run, observation)) return;
+        run.terminal = true;
+        this.publish(run, {
+          phase:
+            detail !== undefined
+              ? "failed"
+              : event.reason === "requested"
+                ? "stopped"
+                : "ended",
+          ended: event.reason,
+          error: detail,
+          retained: false,
+        });
+      } else {
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        if (!run.terminal) {
+          run.peripheral = event.peripheral;
+          const sample = formatAdvertisementSummary(event);
+          this.view = {
+            ...this.view,
+            total: this.view.total + 1,
+            samples: [...this.view.samples, sample].slice(-8),
+          };
+          this.emit();
+        }
+      }
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(sequence, "failed", detail);
+      if (!this.current(run, observation)) return;
+      if (!run.terminal) {
+        this.publish(run, {
+          error: detail,
+          phase: run.stopPending ? "stopPending" : "failed",
+        });
+      }
+    } finally {
+      run.pullPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  stopScan = async (): Promise<void> => {
+    const run = this.usable();
+    if (run === undefined || run.stopPending || !this.validTimeout()) return;
+    const timeout = this.parsedTimeout();
+    const observation = run.observation;
+    const sequence = this.record("scan-stop");
+    run.stopPending = true;
+    this.publish(run, { phase: "stopPending" });
+    try {
+      if (run.stop === undefined || run.stopWaitConsumed) {
+        run.stop = await run.scan.beginStop();
+      }
+      run.stopWaitConsumed = true;
+      await run.stop.wait(timeout);
+      this.settle(sequence, "succeeded");
+      if (!this.current(run, observation)) return;
+      if (!run.terminal) {
+        run.terminal = true;
+        this.publish(run, { phase: "stopped", error: undefined, retained: false });
+      }
+    } catch (cause) {
+      const failure = extractFailure(cause);
+      if (failure?.domain === "input" && failure.code === "invalid_timeout") {
+        run.stopWaitConsumed = false;
+      }
+      const detail = errorMessage(cause);
+      this.settle(sequence, "failed", detail);
+      if (!this.current(run, observation)) return;
+      if (!run.terminal) {
+        this.publish(run, { phase: "failed", error: detail, retained: true });
+      }
+    } finally {
+      run.stopPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  cancelScan = async (target: "start" | "stop"): Promise<void> => {
+    const run = this.usable();
+    const key = target === "start" ? "cancelStartPending" : "cancelStopPending";
+    if (run === undefined || run[key] || (target === "stop" && run.stop === undefined)) {
+      return;
+    }
+    run[key] = true;
+    const observation = run.observation;
+    const sequence = this.record(
+      target === "start" ? "scan-cancel-start" : "scan-cancel-stop",
+    );
+    this.publish(run);
+    try {
+      if (target === "start") {
+        await run.scan.cancelStart();
+      } else {
+        await run.stop!.cancel();
+      }
+      this.settle(sequence, "succeeded");
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(sequence, "failed", detail);
+      if (!this.current(run, observation)) return;
+      if (!run.terminal) this.publish(run, { error: detail });
+    } finally {
+      run[key] = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  private observeLinkEnd = async (
+    run: ScanRun,
+    observation: object,
+    connection: string,
+  ): Promise<void> => {
+    for (;;) {
+      try {
+        const timeout = this.validTimeout() ? this.parsedTimeout() : 5000;
+        const ended = await this.client.connectionEnd(connection, timeout);
+        if (!this.current(run, observation)) return;
+        const detail = ended.failure
+          ? formatFailureText(ended.failure)
+          : (ended.message ?? undefined);
+        this.settleEnd(run, observation, ended.reason, detail);
+        return;
+      } catch (cause) {
+        if (!this.current(run, observation)) return;
+        const failure = extractFailure(cause);
+        if (failure?.code === OBSERVATION_TIMEOUT_CODE) {
+          continue;
+        }
+        return;
+      }
+    }
+  };
+
+  connect = async (): Promise<void> => {
+    const run = this.linkable();
+    const peripheral = run?.peripheral;
+    if (
+      run === undefined ||
+      peripheral === undefined ||
+      run.connectPending ||
+      !this.validTimeout()
+    ) {
+      return;
+    }
+    const timeout = this.parsedTimeout();
+    run.connectPending = true;
+    run.linkEnded = false;
+    const observation = run.observation;
+    const submission = this.record("connect");
+    this.publish(run, { link: "connecting", linkEnd: "none", error: undefined });
+    try {
+      let pending: Capability<{ connection: string }>;
+      try {
+        pending = await this.client.beginConnect(peripheral);
+        run.connectHandle = pending;
+        this.settle(submission, "succeeded");
+        if (this.current(run, observation)) this.publish(run);
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { link: "none", error: detail });
+        return;
+      }
+      const sequence = this.record("connect-wait");
+      try {
+        const result = await pending.wait(timeout);
+        if (this.current(run, observation)) {
+          run.linkEnded = false;
+          run.connection = result.connection;
+          this.publish(run, {
+            ...this.freshLinkReset(),
+            link: "connected",
+            linkEnd: "none",
+            error: undefined,
+          });
+          void this.observeLinkEnd(run, observation, result.connection);
+        }
+        this.settle(sequence, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        if (this.current(run, observation)) {
+          this.publish(run, { link: "none", error: detail });
+        }
+        this.settle(sequence, "failed", detail);
+      } finally {
+        if (run.connectHandle === pending) run.connectHandle = undefined;
+      }
+    } finally {
+      run.connectPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  cancelConnect = async (): Promise<void> => {
+    const run = this.linkable();
+    const handle = run?.connectHandle;
+    if (run === undefined || handle === undefined || run.cancelConnectPending) {
+      return;
+    }
+    run.cancelConnectPending = true;
+    const observation = run.observation;
+    const sequence = this.record("cancel-connect");
+    try {
+      await handle.cancel();
+      this.settle(sequence, "succeeded");
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(sequence, "failed", detail);
+      if (!this.current(run, observation)) return;
+      this.publish(run, { error: detail });
+    } finally {
+      run.cancelConnectPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  autoConnect = async (): Promise<void> => {
+    const run = this.linkable();
+    const peripheral = run?.peripheral;
+    if (
+      run === undefined ||
+      peripheral === undefined ||
+      run.autoPending ||
+      this.view.link === "connected" ||
+      !this.validTimeout()
+    ) {
+      return;
+    }
+    const timeout = this.parsedTimeout();
+    run.autoPending = true;
+    run.linkEnded = false;
+    const observation = run.observation;
+    const submission = this.record("auto-connect");
+    const terminal = (detail: string, failure?: Failure): Partial<ScanView> => ({
+      autoPhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
+      link: "none",
+      error: detail,
+    });
+    try {
+      let pending: Capability<{ connection: string }>;
+      try {
+        pending = await this.client.beginAutoConnect(peripheral);
+        run.connectHandle = pending;
+        if (this.current(run, observation)) {
+          this.publish(run, {
+            autoPhase: "pending",
+            link: "connecting",
+            linkEnd: "none",
+            error: undefined,
+          });
+        }
+        this.settle(submission, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        if (this.current(run, observation)) {
+          this.publish(run, terminal(detail, extractFailure(cause)));
+        }
+        this.settle(submission, "failed", detail);
+        return;
+      }
+      const sequence = this.record("auto-connect-wait");
+      try {
+        const result = await pending.wait(timeout);
+        if (this.current(run, observation)) {
+          run.linkEnded = false;
+          run.connection = result.connection;
+          this.publish(run, {
+            ...this.freshLinkReset(),
+            autoPhase: "done",
+            link: "connected",
+            linkEnd: "none",
+            error: undefined,
+          });
+          void this.observeLinkEnd(run, observation, result.connection);
+        }
+        this.settle(sequence, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        if (this.current(run, observation)) {
+          this.publish(run, terminal(detail, extractFailure(cause)));
+        }
+        this.settle(sequence, "failed", detail);
+      } finally {
+        if (run.connectHandle === pending) run.connectHandle = undefined;
+      }
+    } finally {
+      run.autoPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  disconnect = async (): Promise<void> => {
+    const run = this.linkable();
+    const connection = run?.connection;
+    if (
+      run === undefined ||
+      connection === undefined ||
+      run.disconnectPending ||
+      !this.validTimeout()
+    ) {
+      return;
+    }
+    const timeout = this.parsedTimeout();
+    run.disconnectPending = true;
+    const observation = run.observation;
+    const submission = this.record("disconnect");
+    this.publish(run, { link: "disconnecting", error: undefined });
+    try {
+      let pending: Capability<void>;
+      try {
+        pending = await this.client.beginDisconnect(connection);
+        this.settle(submission, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { link: "connected", error: detail });
+        return;
+      }
+      const sequence = this.record("disconnect-wait");
+      try {
+        await pending.wait(timeout);
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        this.settleEnd(run, observation, "requested");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(sequence, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { link: "connected", error: detail });
+      }
+    } finally {
+      run.disconnectPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  discoverGatt = async (): Promise<void> => {
+    const run = this.discoverable();
+    const connection = run?.connection;
+    if (
+      run === undefined ||
+      connection === undefined ||
+      run.gattPending ||
+      !this.validTimeout()
+    ) {
+      return;
+    }
+    const timeout = this.parsedTimeout();
+    run.gattPending = true;
+    const observation = run.observation;
+    const submission = this.record("gatt-discover");
+    this.publish(run, {
+      gattPhase: "discovering",
+      gattError: undefined,
+      gattResult: undefined,
+    });
+    try {
+      let pending: Capability<{ session: string; services: import("@blengine/bleng-core").GattService[] }>;
+      try {
+        pending = await this.client.beginDiscoverGatt(connection);
+        this.settle(submission, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { gattPhase: "failed", gattError: detail });
+        return;
+      }
+      const sequence = this.record("gatt-discover-wait");
+      try {
+        const result = await pending.wait(timeout);
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        run.gatt = projectTauriGatt(connection, result);
+        this.publish(run, { gattPhase: "ready", gatt: run.gatt, gattError: undefined });
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(sequence, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { gattPhase: "failed", gattError: detail });
+      }
+    } finally {
+      run.gattPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  readGatt = async (target: string = this.gattTarget): Promise<void> => {
+    const run = this.linkable();
+    const entry = resolveTauriGattTarget(run?.gatt, target).entry;
+    if (
+      run === undefined ||
+      entry === undefined ||
+      run.gattPending ||
+      !this.validTimeout()
+    ) {
+      return;
+    }
+    const timeout = this.parsedTimeout();
+    run.gattPending = true;
+    const observation = run.observation;
+    const submission = this.record("gatt-read");
+    this.publish(run, {
+      gattError: undefined,
+      gattResult: undefined,
+      gattCancel: undefined,
+      gattRead: "none",
+    });
+    let capability: Capability<string>;
+    try {
+      capability = await this.client.beginReadCharacteristic({
+        connection: entry.connection,
+        session: entry.session,
+        characteristic: entry.id,
+      });
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(submission, "failed", detail);
+      run.gattPending = false;
+      if (!this.current(run, observation)) return;
+      this.publish(run, { gattError: detail, gattRead: "failed" });
+      return;
+    }
+    run.gattPending = false;
+    this.settle(submission, "succeeded");
+    const outstanding: OutstandingRead = { capability, cancelRequested: false };
+    run.reads.push(outstanding);
+    this.publish(run, { gattRead: "waiting" });
+    const sequence = this.record("gatt-read-wait");
+    try {
+      const base64Value = await capability.wait(timeout);
+      this.settle(sequence, "succeeded");
+      if (!this.current(run, observation)) return;
+      const bytes = base64ToBytes(base64Value);
+      this.publish(run, {
+        gattResult: `${entry.uuid}: ${formatBinaryBytes(bytes)}`,
+        gattRead: "done",
+      });
+    } catch (cause) {
+      const failure = extractFailure(cause);
+      const detail = errorMessage(cause);
+      const cancelled =
+        failure?.domain === "operation" &&
+        failure.code === CANCELLED_CODE &&
+        outstanding.cancelRequested;
+      this.settle(sequence, "failed", detail);
+      if (!this.current(run, observation)) return;
+      if (cancelled) {
+        this.publish(run, {
+          gattRead: "cancelled",
+          gattCancel: detail,
+          gattError: undefined,
+        });
+      } else {
+        this.publish(run, { gattError: detail, gattRead: "failed" });
+      }
+    } finally {
+      run.gattPending = false;
+      run.reads = run.reads.filter((item) => item !== outstanding);
+      run.readTotal += 1;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  cancelRead = async (): Promise<void> => {
+    const run = this.linkable();
+    const target = run?.reads[run.reads.length - 1];
+    if (run === undefined || target === undefined || run.cancelReadPending) return;
+    run.cancelReadPending = true;
+    target.cancelRequested = true;
+    const observation = run.observation;
+    const sequence = this.record("gatt-read-cancel");
+    this.publish(run);
+    try {
+      await target.capability.cancel();
+      this.settle(sequence, "succeeded");
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(sequence, "failed", detail);
+      if (!this.current(run, observation)) return;
+      this.publish(run, { gattError: detail });
+    } finally {
+      run.cancelReadPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  private writeGattWithMode = async (
+    target: string,
+    text: string,
+    explicitType?: WriteType,
+  ): Promise<void> => {
+    const run = this.linkable();
+    const entry = resolveTauriGattTarget(run?.gatt, target).entry;
+    if (
+      run === undefined ||
+      entry === undefined ||
+      run.gattPending ||
+      !this.validTimeout()
+    ) {
+      return;
+    }
+    const writeType: WriteType =
+      explicitType ??
+      (entry.properties.writableWithResponse ? "withResponse" : "withoutResponse");
+    if (writeType === "withoutResponse" && !entry.properties.writableWithoutResponse) {
+      return;
+    }
+    const timeout = this.parsedTimeout();
+    run.gattPending = true;
+    const observation = run.observation;
+    const submitAction: ScanAction =
+      explicitType === "withoutResponse" ? "gatt-write-no-response" : "gatt-write";
+    const waitAction: ScanAction =
+      explicitType === "withoutResponse"
+        ? "gatt-write-no-response-wait"
+        : "gatt-write-wait";
+    const submission = this.record(submitAction);
+    this.publish(run, { gattError: undefined, gattResult: undefined });
+    const payloadBytes = new TextEncoder().encode(text);
+    const payloadBase64 = encodeText(text);
+    try {
+      let capability: Capability<void>;
+      try {
+        capability = await this.client.beginWriteCharacteristic(
+          {
+            connection: entry.connection,
+            session: entry.session,
+            characteristic: entry.id,
+          },
+          payloadBase64,
+          writeType,
+        );
+        this.settle(submission, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { gattError: detail });
+        return;
+      }
+      const sequence = this.record(waitAction);
+      try {
+        await capability.wait(timeout);
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        this.publish(run, {
+          gattResult: `${entry.uuid}: wrote ${payloadBytes.byteLength} bytes (${writeType})`,
+        });
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(sequence, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { gattError: detail });
+      }
+    } finally {
+      run.gattPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  writeGatt = (
+    target: string = this.gattTarget,
+    text: string = this.writeText,
+  ): Promise<void> => this.writeGattWithMode(target, text);
+
+  writeGattNoResponse = (
+    target: string = this.gattTarget,
+    text: string = this.writeText,
+  ): Promise<void> => this.writeGattWithMode(target, text, "withoutResponse");
+
+  readRssi = async (): Promise<void> => {
+    const run = this.discoverable();
+    const connection = run?.connection;
+    if (
+      run === undefined ||
+      connection === undefined ||
+      run.gattPending ||
+      !this.validTimeout()
+    ) {
+      return;
+    }
+    const timeout = this.parsedTimeout();
+    run.gattPending = true;
+    const observation = run.observation;
+    const submission = this.record("rssi");
+    this.publish(run, { rssi: undefined, rssiError: undefined });
+    try {
+      let capability: Capability<number>;
+      try {
+        capability = await this.client.beginReadRssi(connection);
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { rssiError: detail });
+        return;
+      }
+      try {
+        const rssi = await capability.wait(timeout);
+        this.settle(submission, "succeeded");
+        if (!this.current(run, observation)) return;
+        this.publish(run, { rssi, rssiError: undefined });
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { rssiError: detail });
+      }
+    } finally {
+      run.gattPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  private linkFact = async <T>(
+    action: "mtu-query" | "mtu-request" | "priority" | "refresh",
+    field: "mtuPhase" | "mtuRequestPhase" | "priorityPhase" | "refreshPhase",
+    submit: (connection: string) => Promise<Capability<T>>,
+    applied: (receipt: T) => Partial<ScanView>,
+  ): Promise<void> => {
+    const run = this.linkable();
+    const connection = run?.connection;
+    if (
+      run === undefined ||
+      connection === undefined ||
+      run.linkFactPending ||
+      !this.validTimeout()
+    ) {
+      return;
+    }
+    const timeout = this.parsedTimeout();
+    run.linkFactPending = true;
+    const observation = run.observation;
+    const submission = this.record(action);
+    this.publish(run, { [field]: "pending", error: undefined } as Partial<ScanView>);
+    const terminal = (detail: string, failure?: Failure): Partial<ScanView> =>
+      ({
+        [field]: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
+        error: detail,
+      }) as Partial<ScanView>;
+    try {
+      let capability: Capability<T>;
+      try {
+        capability = await submit(connection);
+        this.settle(submission, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, terminal(detail, extractFailure(cause)));
+        return;
+      }
+      const sequence = this.record(`${action}-wait` as ScanAction);
+      try {
+        const receipt = await capability.wait(timeout);
+        if (action === "mtu-query") run.mtuQueryTotal += 1;
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        this.publish(run, {
+          ...applied(receipt),
+          [field]: "done",
+          error: undefined,
+        } as Partial<ScanView>);
+      } catch (cause) {
+        if (action === "mtu-query") run.mtuQueryTotal += 1;
+        const detail = errorMessage(cause);
+        this.settle(sequence, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, terminal(detail, extractFailure(cause)));
+      }
+    } finally {
+      run.linkFactPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  queryMtu = (): Promise<void> =>
+    this.linkFact(
+      "mtu-query",
+      "mtuPhase",
+      (connection) => this.client.beginQueryMtu(connection),
+      (info) => {
+        const withResponse = info.maximumWriteWithResponse;
+        const withoutResponse = info.maximumWriteWithoutResponse;
+        if (withResponse === null && withoutResponse === null) return {};
+        return {
+          mtuValue: `${withResponse ?? "none"}/${withoutResponse ?? "none"}`,
+        };
+      },
+    );
+
+  requestMtu = (): Promise<void> =>
+    this.linkFact(
+      "mtu-request",
+      "mtuRequestPhase",
+      (connection) => this.client.beginRequestMtu(connection, EXPECTED_MTU),
+      () => ({}),
+    );
+
+  requestHighPriority = (): Promise<void> =>
+    this.linkFact(
+      "priority",
+      "priorityPhase",
+      (connection) => this.client.beginSetConnectionPriority(connection, "high"),
+      () => ({}),
+    );
+
+  refreshGattCache = (): Promise<void> =>
+    this.linkFact(
+      "refresh",
+      "refreshPhase",
+      (connection) => this.client.beginGattCacheRefresh(connection),
+      () => ({}),
+    );
+
+  queryDevices = async (kind: DeviceQueryKind = "connected"): Promise<void> => {
+    const run = this.runRef;
+    const owner = this.ownerToken;
+    const peripheral = run?.peripheral;
+    if (owner === undefined || !this.validTimeout() || !this.controlsEnabled()) return;
+    if (run?.deviceQueryPending || this.pendingFor(this.inventoryRef)) return;
+    if (
+      kind === "connected" &&
+      (run === undefined || peripheral === undefined || this.view.link !== "connected")
+    ) {
+      return;
+    }
+    const timeout = this.parsedTimeout();
+    const filter = parseScanFilter(this.filterText);
+    const scope = run !== undefined && this.current(run) ? run : undefined;
+    const scopeObservation = scope?.observation;
+    const probe: OwnerRequest = { owner, pending: true };
+    const release = (): void => {
+      if (scope === undefined) probe.pending = false;
+      else scope.deviceQueryPending = false;
+    };
+    const publishQuery = (patch: Partial<ScanView>): void => {
+      if (scope !== undefined) {
+        if (!this.current(scope, scopeObservation)) return;
+        this.publish(scope, patch);
+        return;
+      }
+      if (this.ownerToken !== owner || this.inventoryRef !== probe) return;
+      this.view = { ...this.view, ...patch };
+      this.emit();
+    };
+    if (scope === undefined) this.inventoryRef = probe;
+    else scope.deviceQueryPending = true;
+    const submission = this.record("devices-query");
+    publishQuery({
+      deviceQueryPhase: "pending",
+      deviceKind: kind,
+      deviceCount: undefined,
+      devicePeer: undefined,
+      deviceKeys: undefined,
+      devicePlatforms: undefined,
+      adoptPhase: "none",
+      platformAdoptPhase: "none",
+      platformAdoptMatches: undefined,
+      error: undefined,
+    });
+    const terminal = (detail: string, failure?: Failure): Partial<ScanView> => ({
+      deviceQueryPhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
+      error: detail,
+    });
+    let capability: Capability<import("@blengine/bleng-core").DeviceRecord[]>;
+    try {
+      capability = await this.client.beginDeviceQuery(
+        kind,
+        filter.error === undefined ? filter.uuids : [],
+      );
+      this.settle(submission, "succeeded");
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(submission, "failed", detail);
+      release();
+      publishQuery(terminal(detail, extractFailure(cause)));
+      return;
+    }
+    const sequence = this.record("devices-query-wait");
+    try {
+      const devices = await capability.wait(timeout);
+      this.settle(sequence, "succeeded");
+      release();
+      publishQuery({
+        deviceQueryPhase: "done",
+        deviceCount: devices.length,
+        deviceKeys: devices.map((device) => device.key),
+        devicePlatforms: devices.reduce<Record<string, string>>((byKey, device) => {
+          if (device.platformId != null) byKey[device.key] = device.platformId;
+          return byKey;
+        }, {}),
+        devicePeer:
+          peripheral === undefined
+            ? undefined
+            : devices.some((device) => device.key === peripheral),
+      });
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(sequence, "failed", detail);
+      release();
+      publishQuery(terminal(detail, extractFailure(cause)));
+    }
+  };
+
+  adoptPeripheral = async (): Promise<void> => {
+    const owner = this.ownerToken;
+    if (owner === undefined || !this.validTimeout() || !this.controlsEnabled()) return;
+    if (this.pendingFor(this.adoptRef)) return;
+    const entries = this.view.deviceKeys ?? [];
+    if (entries.length === 0) return;
+    const peer = this.runRef?.peripheral;
+    const key = peer !== undefined && entries.includes(peer) ? peer : entries[0]!;
+    const request: OwnerRequest = { owner, pending: true };
+    this.adoptRef = request;
+    const publishAdopt = (patch: Partial<ScanView>): void => {
+      if (this.ownerToken !== owner || this.adoptRef !== request) return;
+      this.view = { ...this.view, ...patch };
+      this.emit();
+    };
+    const submission = this.record("adopt");
+    publishAdopt({ adoptPhase: "pending", error: undefined });
+    try {
+      const adopted = await this.client.adoptPeripheral(key);
+      if (adopted.peripheral !== key) {
+        const detail = `adoptPeripheral returned key ${adopted.peripheral} for requested ${key}`;
+        this.settle(submission, "failed", detail);
+        request.pending = false;
+        publishAdopt({ adoptPhase: "failed", error: detail });
+        return;
+      }
+      if (this.runRef !== undefined && this.ownerToken === owner) {
+        this.runRef.peripheral = adopted.peripheral;
+      }
+      this.settle(submission, "succeeded");
+      request.pending = false;
+      publishAdopt({ adoptPhase: "done", error: undefined });
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      const failure = extractFailure(cause);
+      this.settle(submission, "failed", detail);
+      request.pending = false;
+      publishAdopt({
+        adoptPhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
+        error: detail,
+      });
+    }
+  };
+
+  adoptPlatform = async (): Promise<void> => {
+    const run = this.runRef;
+    const owner = this.ownerToken;
+    if (owner === undefined || !this.validTimeout() || !this.controlsEnabled()) return;
+    if (run === undefined || run.platformAdoptPending) return;
+    const platforms = this.view.devicePlatforms;
+    if (platforms === undefined) return;
+    const peerKey = run.peripheral;
+    const platformId =
+      (peerKey !== undefined ? platforms[peerKey] : undefined) ??
+      Object.values(platforms)[0];
+    if (platformId === undefined) return;
+    const timeout = this.parsedTimeout();
+    run.platformAdoptPending = true;
+    const observation = run.observation;
+    // Drop the previous scan handle before resolving so a subsequent reconnect can only use
+    // the handle returned by `adoptPlatform`.
+    run.peripheral = undefined;
+    const submission = this.record("adopt-platform");
+    this.publish(run, {
+      platformAdoptPhase: "pending",
+      platformAdoptMatches: undefined,
+      error: undefined,
+    });
+    try {
+      let capability: Capability<{ peripheral: string }>;
+      try {
+        capability = await this.client.adoptPlatform(platformId);
+        this.settle(submission, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        const failure = extractFailure(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, {
+          platformAdoptPhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
+          error: detail,
+        });
+        return;
+      }
+      const sequence = this.record("adopt-platform-wait");
+      try {
+        const { peripheral } = await capability.wait(timeout);
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        run.peripheral = peripheral;
+        this.publish(run, {
+          platformAdoptPhase: "done",
+          platformAdoptMatches: peerKey === undefined ? undefined : peripheral === peerKey,
+          error: undefined,
+        });
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        const failure = extractFailure(cause);
+        this.settle(sequence, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, {
+          platformAdoptPhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
+          error: detail,
+        });
+      }
+    } finally {
+      run.platformAdoptPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  private freshLinkReset(): Partial<ScanView> {
+    return {
+      gattPhase: "none",
+      gatt: undefined,
+      gattError: undefined,
+      gattResult: undefined,
+      gattRead: "none",
+      gattCancel: undefined,
+      rssi: undefined,
+      rssiError: undefined,
+      notifyPhase: "none",
+      notifyMode: undefined,
+      notifyError: undefined,
+      notifySamples: [],
+      notifyTotal: 0,
+      mtuPhase: "none",
+      mtuValue: undefined,
+      mtuRequestPhase: "none",
+      priorityPhase: "none",
+      refreshPhase: "none",
+      descriptorPhase: "none",
+      descriptorValue: undefined,
+      descriptorWritePhase: "none",
+      bondPhase: "none",
+    };
+  }
+
+  private resolveDescriptor() {
+    const entry = resolveTauriGattTarget(this.runRef?.gatt, this.gattTarget).entry;
+    if (entry === undefined) return undefined;
+    const target = (this.descriptorTarget.trim() || CCCD_UUID).toLowerCase();
+    const descriptor = entry.descriptorEntries.find((item) => {
+      const candidate = item.uuid.toLowerCase();
+      return candidate === target || candidate.startsWith(target);
+    });
+    return descriptor === undefined ? undefined : { entry, descriptor };
+  }
+
+  private isCccdTarget(): boolean {
+    const target = (this.descriptorTarget.trim() || CCCD_UUID).toLowerCase();
+    return target === CCCD_UUID || target === "2902" || target.startsWith("00002902");
+  }
+
+  private descriptorWriteBytes(): Uint8Array | undefined {
+    if (!this.isCccdTarget() && this.writeText.length > 0) {
+      return new TextEncoder().encode(this.writeText);
+    }
+    const value = this.view.descriptorValue;
+    if (value === undefined) return undefined;
+    return new Uint8Array(
+      value.match(/.{2}/g)?.map((pair) => Number.parseInt(pair, 16)) ?? [],
+    );
+  }
+
+  readDescriptor = async (): Promise<void> => {
+    const run = this.linkable();
+    if (run === undefined || !this.validTimeout() || run.descriptorPending) return;
+    const timeout = this.parsedTimeout();
+    const target = this.resolveDescriptor();
+    run.descriptorPending = true;
+    const observation = run.observation;
+    if (target === undefined) {
+      run.descriptorPending = false;
+      this.publish(run, { descriptorPhase: "absent", descriptorValue: undefined, error: undefined });
+      return;
+    }
+    const submission = this.record("descriptor-read");
+    this.publish(run, { error: undefined });
+    try {
+      let capability: Capability<string>;
+      try {
+        capability = await this.client.beginReadDescriptor({
+          connection: target.entry.connection,
+          session: target.entry.session,
+          characteristic: target.entry.id,
+          descriptor: target.descriptor.id,
+        });
+        this.settle(submission, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { descriptorPhase: "failed", error: detail });
+        return;
+      }
+      const sequence = this.record("descriptor-read-wait");
+      try {
+        const base64Value = await capability.wait(timeout);
+        run.descriptorReadTotal += 1;
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        const bytes = base64ToBytes(base64Value);
+        this.publish(run, {
+          descriptorPhase: "done",
+          descriptorValue: formatPlainHex(bytes),
+          error: undefined,
+        });
+      } catch (cause) {
+        run.descriptorReadTotal += 1;
+        const detail = errorMessage(cause);
+        this.settle(sequence, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { descriptorPhase: "failed", error: detail });
+      }
+    } finally {
+      run.descriptorPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  writeDescriptor = async (): Promise<void> => {
+    const run = this.linkable();
+    const target = this.resolveDescriptor();
+    const bytes = this.descriptorWriteBytes();
+    if (run === undefined || !this.validTimeout() || run.descriptorPending) return;
+    if (target === undefined || bytes === undefined) return;
+    const timeout = this.parsedTimeout();
+    run.descriptorPending = true;
+    const observation = run.observation;
+    const submission = this.record("descriptor-write");
+    const terminal = (detail: string, failure?: Failure): Partial<ScanView> => ({
+      descriptorWritePhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
+      error: detail,
+    });
+    const payloadBase64 = bytesToBase64(bytes);
+    this.publish(run, { error: undefined });
+    try {
+      let capability: Capability<void>;
+      try {
+        capability = await this.client.beginWriteDescriptor(
+          {
+            connection: target.entry.connection,
+            session: target.entry.session,
+            characteristic: target.entry.id,
+            descriptor: target.descriptor.id,
+          },
+          payloadBase64,
+        );
+        this.settle(submission, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, terminal(detail, extractFailure(cause)));
+        return;
+      }
+      const sequence = this.record("descriptor-write-wait");
+      try {
+        await capability.wait(timeout);
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        this.publish(run, { descriptorWritePhase: "done", error: undefined });
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(sequence, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, terminal(detail, extractFailure(cause)));
+      }
+    } finally {
+      run.descriptorPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  createBond = async (): Promise<void> => {
+    const run = this.linkable();
+    if (run === undefined || !this.linked() || !this.validTimeout() || run.bondPending) return;
+    const connection = run.connection;
+    if (connection === undefined) return;
+    const timeout = this.parsedTimeout();
+    run.bondPending = true;
+    const observation = run.observation;
+    const submission = this.record("create-bond");
+    const terminal = (detail: string, failure?: Failure): Partial<ScanView> => ({
+      bondPhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
+      error: detail,
+    });
+    this.publish(run, { bondPhase: "creating", error: undefined });
+    try {
+      let capability: BondCapability;
+      try {
+        capability = await this.client.beginBond(connection);
+        this.settle(submission, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, terminal(detail, extractFailure(cause)));
+        return;
+      }
+      const sequence = this.record("create-bond-wait");
+      try {
+        await capability.wait(timeout);
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        this.publish(run, { bondPhase: "bonded", error: undefined });
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(sequence, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, terminal(detail, extractFailure(cause)));
+      }
+    } finally {
+      run.bondPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  removeBond = async (): Promise<void> => {
+    const run = this.linkable();
+    if (run === undefined || !this.linked() || !this.validTimeout() || run.bondPending) return;
+    const connection = run.connection;
+    if (connection === undefined) return;
+    const timeout = this.parsedTimeout();
+    run.bondPending = true;
+    const observation = run.observation;
+    const submission = this.record("remove-bond");
+    const terminal = (detail: string, failure?: Failure): Partial<ScanView> => ({
+      bondPhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
+      error: detail,
+    });
+    this.publish(run, { bondPhase: "removing", error: undefined });
+    try {
+      let capability: BondCapability;
+      try {
+        capability = await this.client.beginRemoveBond(connection);
+        this.settle(submission, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, terminal(detail, extractFailure(cause)));
+        return;
+      }
+      const sequence = this.record("remove-bond-wait");
+      try {
+        await capability.wait(timeout);
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        this.publish(run, { bondPhase: "removed", error: undefined });
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(sequence, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, terminal(detail, extractFailure(cause)));
+      }
+    } finally {
+      run.bondPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  enableNotifications = async (target: string = this.gattTarget): Promise<void> => {
+    const run = this.subscribable();
+    const entry = resolveTauriGattTarget(run?.gatt, target).entry;
+    if (
+      run === undefined ||
+      entry === undefined ||
+      run.notifyPending ||
+      !this.validTimeout()
+    ) {
+      return;
+    }
+    if (!entry.properties.notifiable && !entry.properties.indicatable) return;
+    const timeout = this.parsedTimeout();
+    const mode: NotificationModeRequest = entry.properties.notifiable
+      ? "notification"
+      : "indication";
+    run.notifyPending = true;
+    const observation = run.observation;
+    const submission = this.record("notify-enable");
+    this.publish(run, { notifyPhase: "enabling", notifyError: undefined });
+    try {
+      let lane: SubscriptionLane;
+      try {
+        lane = await this.client.beginSubscription(
+          {
+            connection: entry.connection,
+            session: entry.session,
+            characteristic: entry.id,
+          },
+          mode,
+        );
+        run.notifications = lane;
+        run.notifyTerminal = false;
+        run.unverifiedNotification = false;
+        this.settle(submission, "succeeded");
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { notifyPhase: "failed", notifyError: detail });
+        return;
+      }
+      const sequence = this.record("notify-enable-wait");
+      try {
+        const confirmed = await lane.waitUntilEnabled(timeout);
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        this.publish(run, {
+          notifyPhase: "subscribed",
+          notifyMode: confirmed.actualMode ?? undefined,
+          notifyError: undefined,
+        });
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(sequence, "failed", detail);
+        void lane.detach().catch(() => {});
+        if (!this.current(run, observation)) return;
+        run.notifications = undefined;
+        this.publish(run, { notifyPhase: "failed", notifyError: detail });
+      }
+    } finally {
+      run.notifyPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  pullNotification = async (): Promise<void> => {
+    const run = this.linkable();
+    const notifications = run?.notifications;
+    if (
+      run === undefined ||
+      notifications === undefined ||
+      run.notifyPending ||
+      run.notifyTerminal ||
+      !this.validTimeout()
+    ) {
+      return;
+    }
+    const timeout = this.parsedTimeout();
+    run.notifyPending = true;
+    const observation = run.observation;
+    const sequence = this.record("notify-pull");
+    try {
+      const event = await notifications.nextEvent(timeout);
+      if (event.kind === "ended") {
+        this.settle(sequence, "succeeded", `ended: ${event.reason}`);
+        if (!this.current(run, observation)) return;
+        run.notifyTerminal = true;
+        this.publish(run, { notifyPhase: "ended", notifyError: undefined });
+      } else {
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        const sample = formatBinaryBytes(base64ToBytes(event.value));
+        this.view = {
+          ...this.view,
+          notifyTotal: this.view.notifyTotal + 1,
+          notifySamples: [...this.view.notifySamples, sample].slice(-8),
+        };
+        if (run.unverifiedNotification) {
+          run.unverifiedNotification = false;
+          this.publish(run, { notifyPhase: "subscribed", notifyError: undefined });
+        } else {
+          this.emit();
+        }
+      }
+    } catch (cause) {
+      const detail = errorMessage(cause);
+      this.settle(sequence, "failed", detail);
+      if (!this.current(run, observation)) return;
+      this.publish(run, { notifyError: detail });
+    } finally {
+      run.notifyPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  disableNotifications = async (): Promise<void> => {
+    const run = this.linkable();
+    const notifications = run?.notifications;
+    if (
+      run === undefined ||
+      notifications === undefined ||
+      run.notifyPending ||
+      !this.validTimeout()
+    ) {
+      return;
+    }
+    const timeout = this.parsedTimeout();
+    run.notifyPending = true;
+    const observation = run.observation;
+    const submission = this.record("notify-disable");
+    try {
+      let capability: Capability<void>;
+      try {
+        capability = await notifications.beginDisable();
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(submission, "failed", detail);
+        if (!this.current(run, observation)) return;
+        this.publish(run, { notifyError: detail });
+        return;
+      }
+      this.settle(submission, "succeeded");
+      const sequence = this.record("notify-disable-wait");
+      try {
+        await capability.wait(timeout);
+        this.settle(sequence, "succeeded");
+        if (!this.current(run, observation)) return;
+        run.notifyTerminal = true;
+        run.unverifiedNotification = false;
+        this.publish(run, { notifyPhase: "ended", notifyError: undefined });
+      } catch (cause) {
+        const detail = errorMessage(cause);
+        this.settle(sequence, "failed", detail);
+        if (!this.current(run, observation)) return;
+        run.unverifiedNotification = true;
+        this.publish(run, { notifyPhase: "unverified", notifyError: detail });
+      }
+    } finally {
+      run.notifyPending = false;
+      if (this.current(run, observation)) this.publish(run);
+    }
+  };
+
+  getSnapshot = (): SceneHarnessSnapshot => {
+    if (this.cachedSnapshot !== undefined) {
+      return this.cachedSnapshot;
+    }
+    const filter = parseScanFilter(this.filterText);
+    const validFilter = filter.error === undefined;
+    const validTimeout = this.validTimeout();
+    const resolution = resolveTauriGattTarget(this.runRef?.gatt, this.gattTarget);
+    const resolved = resolution.entry;
+    const active = this.usable() !== undefined;
+    const linkable = this.linkable() !== undefined;
+    const linked = this.linked();
+    const controlsEnabled = this.controlsEnabled();
+    const gattProps = resolved === undefined ? "none" : gattPropertyFlags(resolved);
+    const runStatus = encodeRunStatus(
+      runStatusFacts({
+        state: this.state,
+        page: this.page,
+        view: this.view,
+        timeoutText: this.timeoutText,
+        filterText: this.filterText,
+        gattTarget: this.gattTarget,
+        gattMatch: resolution.status,
+        gattProps,
+        gattReads: this.runRef?.reads.length ?? 0,
+        gattReadTotal: this.runRef?.readTotal ?? 0,
+        mtuQueryTotal: this.runRef?.mtuQueryTotal ?? 0,
+        descriptorReadTotal: this.runRef?.descriptorReadTotal ?? 0,
+        failureText:
+          this.view.error ?? this.view.notifyError ?? this.view.gattError ?? "",
+      }),
+    );
+    const actionLedger = encodeActionLedger(
+      this.evidence?.entries ?? [],
+      this.evidence?.omitted ?? 0,
+    );
+    const stopTitle =
+      this.runRef?.stop === undefined
+        ? "Stop scan"
+        : this.runRef.stopWaitConsumed && !this.runRef.stopPending
+          ? "Submit another stop"
+          : "Observe original stop";
+
+    this.cachedSnapshot = {
+      page: this.page,
+      state: this.state,
+      snapshot: this.adapterSnapshot,
+      error: this.sessionError,
+      evidence: this.evidence,
+      view: this.view,
+      timeoutText: this.timeoutText,
+      filterText: this.filterText,
+      filterError: filter.error,
+      filterSummary:
+        filter.uuids.length === 0
+          ? "Filter: none (unfiltered scan)"
+          : `Filter: ${filter.uuids.join(", ")}`,
+      gattTarget: this.gattTarget,
+      gattTargetStatus: resolution.status,
+      gattTargetMatches: resolution.matches,
+      gattTargetProperties: gattProps,
+      descriptorTarget: this.descriptorTarget,
+      writeText: this.writeText,
+      runStatus,
+      actionLedger,
+      busy: this.busy(),
+      canStartSession: !this.busy() && this.adapterSnapshot === undefined,
+      canCloseSession: !this.busy(),
+      canStartScan:
+        this.centralReady() &&
+        validTimeout &&
+        validFilter &&
+        (this.runRef === undefined || this.runRef.terminal),
+      canPullScan: active && validTimeout && !(this.runRef?.pullPending ?? false),
+      canStopScan: active && validTimeout && !(this.runRef?.stopPending ?? false),
+      stopTitle,
+      canCancelScanStart: active && !(this.runRef?.cancelStartPending ?? false),
+      canCancelScanStop:
+        active &&
+        this.runRef?.stop !== undefined &&
+        !(this.runRef?.cancelStopPending ?? false),
+      canConnect:
+        linkable &&
+        validTimeout &&
+        this.runRef?.peripheral !== undefined &&
+        !(this.runRef?.connectPending ?? false) &&
+        this.view.link !== "connected",
+      canCancelConnect:
+        linkable &&
+        this.view.link === "connecting" &&
+        this.runRef?.connectHandle !== undefined &&
+        !(this.runRef?.cancelConnectPending ?? false),
+      canDisconnect:
+        linkable &&
+        validTimeout &&
+        this.runRef?.connection !== undefined &&
+        !(this.runRef?.disconnectPending ?? false) &&
+        this.view.link === "connected",
+      canDiscoverGatt:
+        linked && validTimeout && !(this.runRef?.gattPending ?? false),
+      canReadGatt:
+        linked &&
+        validTimeout &&
+        Boolean(resolved?.properties.readable) &&
+        !(this.runRef?.gattPending ?? false),
+      canCancelGattRead:
+        linkable &&
+        this.view.gattRead === "waiting" &&
+        !(this.runRef?.cancelReadPending ?? false),
+      canWriteGatt:
+        linked &&
+        validTimeout &&
+        Boolean(
+          resolved?.properties.writableWithResponse ||
+            resolved?.properties.writableWithoutResponse,
+        ) &&
+        !(this.runRef?.gattPending ?? false),
+      canWriteNoResponse:
+        linked &&
+        validTimeout &&
+        Boolean(resolved?.properties.writableWithoutResponse) &&
+        !(this.runRef?.gattPending ?? false),
+      canReadRssi:
+        linked && validTimeout && !(this.runRef?.gattPending ?? false),
+      canLinkFact:
+        linked && validTimeout && !(this.runRef?.linkFactPending ?? false),
+      canReadDescriptor:
+        linked &&
+        validTimeout &&
+        resolved !== undefined &&
+        !(this.runRef?.descriptorPending ?? false),
+      canWriteDescriptor:
+        linked &&
+        validTimeout &&
+        resolved !== undefined &&
+        !(this.runRef?.descriptorPending ?? false) &&
+        this.descriptorWriteBytes() !== undefined,
+      canQueryDevices:
+        linked && validTimeout && !(this.runRef?.deviceQueryPending ?? false),
+      canQueryInventory:
+        controlsEnabled &&
+        validTimeout &&
+        !this.pendingFor(this.inventoryRef) &&
+        !(this.runRef?.deviceQueryPending ?? false),
+      canAdopt:
+        controlsEnabled &&
+        validTimeout &&
+        (this.view.deviceKeys?.length ?? 0) > 0 &&
+        !this.pendingFor(this.adoptRef),
+      canAdoptPlatform:
+        controlsEnabled &&
+        validTimeout &&
+        Object.keys(this.view.devicePlatforms ?? {}).length > 0 &&
+        !(this.runRef?.platformAdoptPending ?? false),
+      canAutoConnect:
+        linkable &&
+        validTimeout &&
+        this.view.link !== "connected" &&
+        !(this.runRef?.autoPending ?? false),
+      canCreateBond:
+        linked && validTimeout && !(this.runRef?.bondPending ?? false),
+      canRemoveBond:
+        linked && validTimeout && !(this.runRef?.bondPending ?? false),
+      canEnableNotifications:
+        linked &&
+        validTimeout &&
+        Boolean(resolved?.properties.notifiable || resolved?.properties.indicatable) &&
+        !(this.runRef?.notifyPending ?? false),
+      canPullNotification:
+        linked &&
+        validTimeout &&
+        this.runRef?.notifications !== undefined &&
+        !(this.runRef?.notifyPending ?? false) &&
+        !(this.runRef?.notifyTerminal ?? false),
+      canDisableNotifications:
+        this.subscribable() !== undefined &&
+        validTimeout &&
+        !(this.runRef?.notifyPending ?? false) &&
+        this.runRef?.notifications !== undefined,
+      gattCharacteristicText,
+    };
+    return this.cachedSnapshot;
+  };
+}

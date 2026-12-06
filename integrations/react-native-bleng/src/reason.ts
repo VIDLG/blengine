@@ -1,4 +1,4 @@
-import type { BlengFailureInfo } from '../specs/BlengFailure.nitro'
+import type { BlengFailureInfo } from '../specs/BlengFailure'
 
 /**
  * Canonical, display-oriented reason for a stable failure `code`.
@@ -11,9 +11,9 @@ import type { BlengFailureInfo } from '../specs/BlengFailure.nitro'
  * Codes are `path.suffix` (for example `bleng.dispatch_rejected.not_supported` or
  * `delivery.byte_overflow`). A full code is looked up first, then its last segment. The full-code
  * tier exists because two families can share a last segment with different meanings
- * (`supervisor.busy` is not `delivery.busy`); the suffix tier keeps older and newly added family
+ * (`central.busy` is not `delivery.busy`); the suffix tier keeps older and newly added family
  * members displayable without a release of this package. Both store the exact spelling the Rust
- * supervisor emits (snake_case there, `bridgeFailure` from the platform bridges), because a
+ * central emits (snake_case there, `bridgeFailure` from the platform bridges), because a
  * near-miss key would silently fall back to the native message.
  */
 const REASONS: Readonly<Record<string, string>> = {
@@ -41,13 +41,13 @@ const REASONS: Readonly<Record<string, string>> = {
   backend_assembly: 'The native backend failed to assemble.',
   backend_cleanup: 'The native backend failed to clean up.',
   invalid_configuration: 'The configuration is invalid.',
-  ffi_contract: 'The FFI contract was violated.',
+  contract_violation: 'The native backend broke its contract.',
   invalid_timeout: 'The timeout is not a valid bounded budget.',
   // Owner-level conditions share their last segment with another family, so they are keyed by the
-  // full code: a suffix lookup would hand `supervisor.busy` the delivery lane's sentence.
-  'supervisor.busy': 'Another lifecycle operation is already in progress on this supervisor.',
-  'supervisor.unavailable':
-    'The supervisor is unavailable after an interrupted lifecycle operation.',
+  // full code: a suffix lookup would hand `central.busy` the delivery lane's sentence.
+  'central.busy': 'Another lifecycle operation is already in progress on this central.',
+  'central.unavailable':
+    'The central is unavailable after an interrupted lifecycle operation.',
   // Admission (`bleng.busy.*`) is the only family whose last segment collides with the BLE
   // categories; every other member falls back to the native sentence, which already names the
   // busy resource.
@@ -57,7 +57,7 @@ const REASONS: Readonly<Record<string, string>> = {
   bridgeFailure: 'The native bridge failed.',
   submissionUnavailable: 'No owner is active, so nothing can be submitted.',
 
-  // Observation delivery failures (`delivery.*`). These are the codes the supervisor emits
+  // Observation delivery failures (`delivery.*`). These are the codes the central emits
   // today, as the last segment of the stable dotted code; a lane cannot have two consumers, so
   // the refusals name which contract was broken.
   pull_busy: 'Another pull is already pending on this lane.',

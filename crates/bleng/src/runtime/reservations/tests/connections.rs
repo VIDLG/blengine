@@ -1,4 +1,4 @@
-use blehub::{
+use bleng_core::{
     BleErrorCategory, BleEvent, BleEventError, BluetoothUuid, CancelOutcome,
     CharacteristicProperties, CommandDispatchError, CommandId, ConnectionId, ConnectionState,
     ConnectionStateResult, GattCharacteristic, GattCharacteristicId, GattDatabase,
@@ -13,6 +13,12 @@ use crate::{
     },
     waiter::{WaiterError, WaiterSuccess},
 };
+
+impl ConnectionReservations {
+    pub(in crate::runtime) fn retire_completed(&mut self) -> Vec<CommandId> {
+        self.retire_completed_with_failed_disconnects().0
+    }
+}
 
 const PERIPHERAL: PeripheralId = PeripheralId { value: 1 };
 const CONNECTION: ConnectionId = ConnectionId { value: 10 };
@@ -39,8 +45,10 @@ fn record(connections: &mut ConnectionReservations, event: BleEvent) {
         .unwrap()
         .expect("fixture dispatch was already accepted");
     connections.record_event(&event).unwrap();
-    if let BleEvent::CommandCompleted { command_id, error } = event {
-        connections.record_terminal_for_conn(CONNECTION, command_id, &error.map_or(Ok(()), Err));
+    if let BleEvent::CommandCompleted { command_id, error } = event
+        && let Some(progress) = connections.progress_for_conn_mut(CONNECTION, command_id)
+    {
+        progress.record_terminal(&error.map_or(Ok(()), Err));
     }
 }
 
@@ -402,45 +410,57 @@ fn connection_state_gate_honors_affected_scope_with_registered_command_routes() 
 #[test]
 fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
     use crate::runtime::command::CommandRoute;
-    use crate::waiter::WaiterExpectation;
 
-    // Every connection operation reaches the same root; the route carries only that root, so this
-    // loop also proves the expectation -> route mapping stays root-shaped for all of them.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        Connected,
+        Disconnected,
+        GattDiscovered,
+        RssiRead,
+        MtuRead,
+        ConnectionPriority,
+        BondState,
+        BondRemoval,
+        GattCacheRefreshed,
+        CharacteristicRead,
+        CharacteristicWritten,
+        DescriptorRead,
+        DescriptorWritten,
+        NotificationsEnabled,
+        NotificationsDisabled,
+    }
+
     let root = CommandRoute::Connection {
         connection_id: CONNECTION,
     };
-    for expectation in [
-        WaiterExpectation::Connected(CONNECTION),
-        WaiterExpectation::Disconnected(CONNECTION),
-        WaiterExpectation::GattDiscovered(CONNECTION, SESSION),
-        WaiterExpectation::RssiRead(CONNECTION),
-        WaiterExpectation::MtuRead(CONNECTION),
-        WaiterExpectation::ConnectionPriority(CONNECTION),
-        WaiterExpectation::BondState(CONNECTION),
-        WaiterExpectation::BondRemoval(CONNECTION),
-        WaiterExpectation::GattCacheRefreshed(CONNECTION),
-        WaiterExpectation::CharacteristicRead(CONNECTION, SESSION, CHARACTERISTIC),
-        WaiterExpectation::CharacteristicWritten(CONNECTION, SESSION, CHARACTERISTIC),
-        WaiterExpectation::DescriptorRead(CONNECTION, SESSION, CHARACTERISTIC, DESCRIPTOR),
-        WaiterExpectation::DescriptorWritten(CONNECTION, SESSION, CHARACTERISTIC, DESCRIPTOR),
-        WaiterExpectation::NotificationsEnabled(CONNECTION, SESSION, SUBSCRIPTION, CHARACTERISTIC),
-        WaiterExpectation::NotificationsDisabled(CONNECTION, SESSION, SUBSCRIPTION, CHARACTERISTIC),
+    for case in [
+        Case::Connected,
+        Case::Disconnected,
+        Case::GattDiscovered,
+        Case::RssiRead,
+        Case::MtuRead,
+        Case::ConnectionPriority,
+        Case::BondState,
+        Case::BondRemoval,
+        Case::GattCacheRefreshed,
+        Case::CharacteristicRead,
+        Case::CharacteristicWritten,
+        Case::DescriptorRead,
+        Case::DescriptorWritten,
+        Case::NotificationsEnabled,
+        Case::NotificationsDisabled,
     ] {
-        assert_eq!(CommandRoute::from(expectation), root);
         let mut reservations = ReservationCoordinator::default();
-        let is_connect = matches!(expectation, WaiterExpectation::Connected(_));
+        let is_connect = case == Case::Connected;
         if !is_connect {
             install_ready_connection(&mut reservations.connections);
             reservations.register_command(1.into(), root);
         }
         let mut siblings = Vec::new();
         if matches!(
-            expectation,
-            WaiterExpectation::RssiRead(_)
-                | WaiterExpectation::CharacteristicRead(..)
-                | WaiterExpectation::CharacteristicWritten(..)
+            case,
+            Case::RssiRead | Case::CharacteristicRead | Case::CharacteristicWritten
         ) {
-            // All three maps retain accepted siblings while only command 4 is rejected.
             reservations.reserve_rssi(PERIPHERAL, 5.into());
             accept(&mut reservations.connections, 5.into());
             reservations.reserve_read(PERIPHERAL, 6.into(), SESSION, CHARACTERISTIC);
@@ -456,41 +476,41 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
                 ));
             }
         }
-        match expectation {
-            WaiterExpectation::Connected(_) => {
+        match case {
+            Case::Connected => {
                 reservations.reserve_connection(PERIPHERAL, 4.into(), CONNECTION);
             }
-            WaiterExpectation::Disconnected(_) => {
+            Case::Disconnected => {
                 reservations.reserve_disconnect(PERIPHERAL, 4.into());
             }
-            WaiterExpectation::GattDiscovered(..) => {
+            Case::GattDiscovered => {
                 reserve_operation(&mut reservations.connections, Operation::Discovery);
             }
-            WaiterExpectation::RssiRead(_) => {
+            Case::RssiRead => {
                 reserve_operation(&mut reservations.connections, Operation::Rssi);
             }
-            WaiterExpectation::MtuRead(_) => {
+            Case::MtuRead => {
                 reservations.reserve_mtu(PERIPHERAL, 4.into());
             }
-            WaiterExpectation::ConnectionPriority(_) => {
+            Case::ConnectionPriority => {
                 reservations.reserve_set_connection_priority(PERIPHERAL, 4.into());
             }
-            WaiterExpectation::BondState(_) => {
+            Case::BondState => {
                 reservations.reserve_create_bond(PERIPHERAL, 4.into());
             }
-            WaiterExpectation::BondRemoval(_) => {
+            Case::BondRemoval => {
                 reservations.reserve_remove_bond(PERIPHERAL, 4.into());
             }
-            WaiterExpectation::GattCacheRefreshed(_) => {
+            Case::GattCacheRefreshed => {
                 reservations.reserve_refresh_gatt_cache(PERIPHERAL, 4.into());
             }
-            WaiterExpectation::CharacteristicRead(..) => {
+            Case::CharacteristicRead => {
                 reserve_operation(&mut reservations.connections, Operation::Read);
             }
-            WaiterExpectation::CharacteristicWritten(..) => {
+            Case::CharacteristicWritten => {
                 reserve_operation(&mut reservations.connections, Operation::Write);
             }
-            WaiterExpectation::DescriptorRead(..) => {
+            Case::DescriptorRead => {
                 reservations.reserve_descriptor_read(
                     PERIPHERAL,
                     4.into(),
@@ -499,7 +519,7 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
                     DESCRIPTOR,
                 );
             }
-            WaiterExpectation::DescriptorWritten(..) => {
+            Case::DescriptorWritten => {
                 reservations.reserve_descriptor_write(
                     PERIPHERAL,
                     4.into(),
@@ -508,10 +528,10 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
                     DESCRIPTOR,
                 );
             }
-            WaiterExpectation::NotificationsEnabled(..) => {
+            Case::NotificationsEnabled => {
                 reserve_operation(&mut reservations.connections, Operation::Subscription);
             }
-            WaiterExpectation::NotificationsDisabled(..) => {
+            Case::NotificationsDisabled => {
                 reservations.reserve_notification_enable(
                     PERIPHERAL,
                     3.into(),
@@ -526,7 +546,6 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
                 reservations.connections.retire_completed();
                 reservations.reserve_notification_disable(PERIPHERAL, 4.into(), SUBSCRIPTION);
             }
-            _ => unreachable!("only connection operations are enumerated here"),
         }
         reservations.register_command(4.into(), root);
         let completion = reservations.attach_completion_observer(4.into());
@@ -534,7 +553,6 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
             detail: "fixture native rejection".into(),
         });
 
-        // A directory route alone does not prove that a reservation consumed this result.
         reservations.register_command(99.into(), root);
         let unmatched = reservations.resolve_dispatch(99.into(), &rejection);
         assert!(matches!(unmatched.action, DispatchAction::NoAction));
@@ -545,11 +563,11 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
         let resolution = reservations.resolve_dispatch(4.into(), &rejection);
         assert!(matches!(resolution.action, DispatchAction::NoAction));
         assert!(resolution.events_to_replay.is_empty());
-        assert!(completion.is_completed(), "{expectation:?}");
+        assert!(completion.is_completed(), "{case:?}");
         assert_eq!(
             reservations.commands.route(4.into()),
             None,
-            "{expectation:?}: rejected reservation left a command route"
+            "{case:?}: rejected reservation left a command route"
         );
         assert!(reservations.command_completion(4.into()).is_none());
         let duplicate = reservations.resolve_dispatch(4.into(), &rejection);
@@ -582,7 +600,7 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
         } else {
             assert_eq!(reservations.commands.route(1.into()), Some(root));
             assert_eq!(reservations.validate_rssi(CONNECTION), Ok(PERIPHERAL));
-            if matches!(expectation, WaiterExpectation::NotificationsDisabled(..)) {
+            if case == Case::NotificationsDisabled {
                 assert_eq!(
                     reservations.validate_notification_disable(CONNECTION, SESSION, SUBSCRIPTION),
                     Ok((PERIPHERAL, CHARACTERISTIC))
@@ -596,7 +614,7 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
                         GattAccess::Read,
                     ),
                     Ok(PERIPHERAL),
-                    "{expectation:?}: rejection changed the committed database or left a busy slot"
+                    "{case:?}: rejection changed the committed database or left a busy slot"
                 );
                 assert_eq!(
                     reservations.validate_notification_disable(CONNECTION, SESSION, SUBSCRIPTION),
@@ -1006,8 +1024,9 @@ fn io_retirement_collects_completed_entries_without_releasing_incomplete_sibling
             }
             accept(&mut connections, command_id);
             let completion = connections
-                .completion_observer_for_conn(CONNECTION, command_id)
-                .unwrap();
+                .progress_for_conn(CONNECTION, command_id)
+                .unwrap()
+                .completion_observer();
             // Completed entries mix success and terminal failure; siblings have
             // successful terminals but must retain their missing domain evidence.
             if complete && matches!(operation, Operation::Read) {
@@ -1043,7 +1062,7 @@ fn io_retirement_collects_completed_entries_without_releasing_incomplete_sibling
         assert_eq!(completion.is_completed(), *complete);
         assert_eq!(
             connections
-                .completion_observer_for_conn(CONNECTION, *command_id)
+                .progress_for_conn(CONNECTION, *command_id)
                 .is_some(),
             !complete
         );
@@ -1326,11 +1345,26 @@ fn cancellation_routes_only_cancellable_connection_operations_and_waits_for_nati
         connections.request_cancellation_for_conn(CONNECTION, 4.into()),
         Some(CancellationDecision::Accepted(_))
     ));
-    assert!(!connections.try_claim_cancellation_dispatch_for_conn(CONNECTION, 4.into()));
+    assert!(
+        !connections
+            .progress_for_conn_mut(CONNECTION, 4.into())
+            .unwrap()
+            .try_claim_cancellation_dispatch()
+    );
 
     accept(&mut connections, 4.into());
-    assert!(connections.try_claim_cancellation_dispatch_for_conn(CONNECTION, 4.into()));
-    assert!(!connections.try_claim_cancellation_dispatch_for_conn(CONNECTION, 4.into()));
+    assert!(
+        connections
+            .progress_for_conn_mut(CONNECTION, 4.into())
+            .unwrap()
+            .try_claim_cancellation_dispatch()
+    );
+    assert!(
+        !connections
+            .progress_for_conn_mut(CONNECTION, 4.into())
+            .unwrap()
+            .try_claim_cancellation_dispatch()
+    );
     connections.retire_completed();
     assert!(matches!(
         connections.request_cancellation_for_conn(CONNECTION, 4.into()),
@@ -1350,11 +1384,10 @@ fn cancellation_routes_only_cancellable_connection_operations_and_waits_for_nati
         connections.request_cancellation_for_conn(CONNECTION, 4.into()),
         Some(CancellationDecision::AlreadyRequested(_))
     ));
-    assert!(connections.try_resolve_cancellation_for_conn(
-        CONNECTION,
-        4.into(),
-        Ok(CancelOutcome::Requested)
-    ));
+    connections
+        .progress_for_conn_mut(CONNECTION, 4.into())
+        .unwrap()
+        .resolve_cancellation(Ok(CancelOutcome::Requested));
     connections.retire_completed();
     assert!(
         connections
@@ -1525,7 +1558,12 @@ fn terminal_retirement_preserves_pending_cancellation_receipts_across_connection
                 Some(CancellationDecision::Accepted(receipt)) => receipt,
                 _ => panic!("{operation:?}: cancellation must be admitted"),
             };
-            assert!(connections.try_claim_cancellation_dispatch_for_conn(CONNECTION, 4.into()));
+            assert!(
+                connections
+                    .progress_for_conn_mut(CONNECTION, 4.into())
+                    .unwrap()
+                    .try_claim_cancellation_dispatch()
+            );
             terminal(
                 &mut connections,
                 4.into(),
@@ -1550,11 +1588,10 @@ fn terminal_retirement_preserves_pending_cancellation_receipts_across_connection
                 connections.require_peripheral_available(PERIPHERAL),
                 Err(WaiterError::PeripheralBusy)
             );
-            assert!(connections.try_resolve_cancellation_for_conn(
-                CONNECTION,
-                4.into(),
-                Ok(CancelOutcome::Requested)
-            ));
+            connections
+                .progress_for_conn_mut(CONNECTION, 4.into())
+                .unwrap()
+                .resolve_cancellation(Ok(CancelOutcome::Requested));
             assert_eq!(*receipt.borrow(), Some(Ok(CancelOutcome::Requested)));
             connections.retire_completed();
             connections.retire_completed();
@@ -1592,7 +1629,12 @@ fn failed_connect_retirement_preserves_pending_cancellation_receipt() {
         Some(CancellationDecision::Accepted(receipt)) => receipt,
         _ => panic!("pending connect must be cancellable"),
     };
-    assert!(connections.try_claim_cancellation_dispatch_for_conn(CONNECTION, 1.into()));
+    assert!(
+        connections
+            .progress_for_conn_mut(CONNECTION, 1.into())
+            .unwrap()
+            .try_claim_cancellation_dispatch()
+    );
     terminal(
         &mut connections,
         1.into(),
@@ -1613,11 +1655,10 @@ fn failed_connect_retirement_preserves_pending_cancellation_receipt() {
         connections.validate_disconnect(CONNECTION),
         Err(WaiterError::ConnectionNotActive)
     );
-    assert!(connections.try_resolve_cancellation_for_conn(
-        CONNECTION,
-        1.into(),
-        Ok(CancelOutcome::Requested)
-    ));
+    connections
+        .progress_for_conn_mut(CONNECTION, 1.into())
+        .unwrap()
+        .resolve_cancellation(Ok(CancelOutcome::Requested));
     connections.retire_completed();
     assert_eq!(*receipt.borrow(), Some(Ok(CancelOutcome::Requested)));
     assert_eq!(connections.require_peripheral_available(PERIPHERAL), Ok(()));
@@ -1722,4 +1763,77 @@ fn passive_loss_is_withheld_behind_unresolved_bond_dispatch() {
     // With no unresolved gate left, the next loss passes straight through.
     let later = connection_event(None, CONNECTION, ConnectionState::Disconnected);
     assert_eq!(connections.gate_event(later.clone()).unwrap(), Some(later));
+}
+
+#[test]
+fn disconnect_dispatch_rejection_replays_pending_connect_failure_without_fault() {
+    let mut connections = ConnectionReservations::default();
+    connections.reserve_connection(PERIPHERAL, 1.into(), CONNECTION);
+    accept(&mut connections, 1.into());
+
+    // Disconnect is admitted while Connect is still pending (accepted, no Connected yet).
+    assert_eq!(connections.validate_disconnect(CONNECTION), Ok(PERIPHERAL));
+    connections.reserve_disconnect(PERIPHERAL, 2.into());
+
+    // Pending Connect fails while Disconnect dispatch result is still unresolved.
+    let connect_failure = BleEvent::ConnectionStateChanged {
+        command_id: Some(1.into()),
+        connection_id: CONNECTION,
+        result: ConnectionStateResult::Err {
+            error: BleEventError {
+                category: BleErrorCategory::Connection,
+                message: "peer refused connect".into(),
+                platform_details: None,
+            },
+        },
+    };
+    assert_eq!(
+        connections.gate_event(connect_failure.clone()).unwrap(),
+        None
+    );
+
+    // Rejecting Disconnect dispatch must replay the Connect failure instead of faulting.
+    let rejection = Err(CommandDispatchError::InvalidState {
+        detail: "connection already failed".into(),
+    });
+    let resolution = connections
+        .resolve_dispatch_for_conn(CONNECTION, 2.into(), &rejection)
+        .unwrap();
+    assert!(matches!(resolution.action, DispatchAction::NoAction));
+    assert_eq!(resolution.events_to_replay, vec![connect_failure.clone()]);
+
+    // Replaying the failure settles Connect and lets the connection retire cleanly.
+    connections.record_event(&connect_failure).unwrap();
+    assert!(matches!(
+        connections.waiter_result_for_conn(CONNECTION, 1.into()),
+        Some(Err(WaiterError::Operation(_)))
+    ));
+    let retired = connections.retire_completed();
+    assert_eq!(retired, vec![1.into()]);
+    assert_eq!(connections.require_peripheral_available(PERIPHERAL), Ok(()));
+}
+
+#[test]
+fn gatt_invalidated_is_withheld_behind_unresolved_gatt_io_dispatch_and_replayed_on_rejection() {
+    let mut connections = ready_connections();
+    assert_eq!(
+        connections.validate_gatt_access(CONNECTION, SESSION, CHARACTERISTIC, GattAccess::Read),
+        Ok(PERIPHERAL)
+    );
+    connections.reserve_read(PERIPHERAL, 4.into(), SESSION, CHARACTERISTIC);
+
+    let invalidated = BleEvent::GattInvalidated {
+        connection_id: CONNECTION,
+        gatt_session_id: SESSION,
+    };
+    assert_eq!(connections.gate_event(invalidated.clone()).unwrap(), None);
+
+    let rejection = Err(CommandDispatchError::InvalidState {
+        detail: "gatt session invalidated".into(),
+    });
+    let resolution = connections
+        .resolve_dispatch_for_conn(CONNECTION, 4.into(), &rejection)
+        .unwrap();
+    assert!(matches!(resolution.action, DispatchAction::NoAction));
+    assert_eq!(resolution.events_to_replay, vec![invalidated]);
 }

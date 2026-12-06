@@ -1,6 +1,6 @@
 use super::*;
 use crate::frame::ClientCodec;
-use crate::protocol::{NotificationModeDto, ScanFilters, WriteTypeDto};
+use crate::protocol::{FailureDomain, NotificationModeRequest, ScanFilters, WriteType};
 use std::path::PathBuf;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio_util::codec::{FramedRead, FramedWrite};
@@ -8,7 +8,7 @@ use tokio_util::codec::{FramedRead, FramedWrite};
 /// The in-memory backend, injected the same way a foreign platform host injects its own.
 fn fake() -> OwnerSource {
     OwnerSource::backend(
-        std::sync::Arc::new(blehub_testkit::environment::FakeBackend::new()),
+        std::sync::Arc::new(bleng_backend_in_memory::FakeBackend::new()),
         "fake",
     )
 }
@@ -16,7 +16,7 @@ fn fake() -> OwnerSource {
 fn socket_path(tag: &str) -> PathBuf {
     // Keep the path short: macOS `temp_dir()` can exceed the ~104-byte
     // Unix-domain-socket limit once a filename is appended.
-    let path = PathBuf::from("/tmp").join(format!("blehub-{tag}-{}.sock", std::process::id()));
+    let path = PathBuf::from("/tmp").join(format!("bleng-{tag}-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&path);
     path
 }
@@ -288,11 +288,13 @@ async fn scan_filters_reach_the_platform_predicate() {
         })
         .await;
     match client.recv().await {
-        ServerFrame::Error {
-            category, message, ..
-        } => {
-            assert_eq!(category, ErrorCategoryDto::Request);
-            assert!(message.contains("not a valid Bluetooth UUID"), "{message}");
+        ServerFrame::Error { category, failure } => {
+            assert_eq!(category, ErrorCategory::Request);
+            assert!(
+                failure.message.contains("not a valid Bluetooth UUID"),
+                "{}",
+                failure.message
+            );
         }
         other => panic!("expected a request error, got {other:?}"),
     }
@@ -382,8 +384,9 @@ async fn a_client_can_cancel_the_operation_it_is_waiting_on() {
     // is queued and must run in arrival order once the operation ends.
     client
         .send(&ClientRequest::Connect {
-            peripheral: blehub_testkit::environment::BLOCKED_PERIPHERAL_ID.to_string(),
+            peripheral: bleng_backend_in_memory::environment::BLOCKED_PERIPHERAL_ID.to_string(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     client.send(&ClientRequest::Status).await;
@@ -391,20 +394,17 @@ async fn a_client_can_cancel_the_operation_it_is_waiting_on() {
     tokio::time::sleep(Duration::from_millis(150)).await;
     client
         .send(&ClientRequest::Cancel {
-            operation: Some(OperationKindDto::Connect),
+            operation: Some(OperationKind::Connect),
         })
         .await;
 
     match client.recv().await {
-        ServerFrame::CancelResult {
-            operation,
-            cancelled,
-        } => {
+        ServerFrame::CancelResult { operation, outcome } => {
             assert_eq!(
                 operation.map(|kind| kind.to_string()).as_deref(),
                 Some("connect")
             );
-            assert!(cancelled, "the platform accepted the cancellation");
+            assert_eq!(outcome, CancelOutcome::Requested);
         }
         other => panic!("expected cancel_result, got {other:?}"),
     }
@@ -412,13 +412,15 @@ async fn a_client_can_cancel_the_operation_it_is_waiting_on() {
     // The operation's own terminal follows: the fake reports `Cancelled`, so this is the
     // engine's answer rather than a success the daemon made up.
     match client.recv().await {
-        ServerFrame::Error {
-            category, message, ..
-        } => {
-            assert_eq!(category, ErrorCategoryDto::Connect);
+        ServerFrame::Error { category, failure } => {
+            // One boundary, two paths: the terminal is the host/engine answering, and `domain`
+            // says it was the operation path rather than a refused submission.
+            assert_eq!(category, ErrorCategory::Host);
+            assert_eq!(failure.domain, FailureDomain::Operation);
             assert!(
-                message.to_lowercase().contains("cancel"),
-                "expected a cancellation terminal, got {message}"
+                failure.message.to_lowercase().contains("cancel"),
+                "expected a cancellation terminal, got {}",
+                failure.message
             );
         }
         other => panic!("expected the connect terminal, got {other:?}"),
@@ -461,12 +463,9 @@ async fn cancel_with_nothing_in_flight_is_answered_not_ignored() {
         .send(&ClientRequest::Cancel { operation: None })
         .await;
     match client.recv().await {
-        ServerFrame::CancelResult {
-            operation,
-            cancelled,
-        } => {
+        ServerFrame::CancelResult { operation, outcome } => {
             assert_eq!(operation, None);
-            assert!(!cancelled);
+            assert_eq!(outcome, CancelOutcome::NotInFlight);
         }
         other => panic!("expected cancel_result, got {other:?}"),
     }
@@ -493,8 +492,9 @@ async fn another_client_cannot_cancel_your_operation() {
     owner.hello(None).await;
     owner
         .send(&ClientRequest::Connect {
-            peripheral: blehub_testkit::environment::BLOCKED_PERIPHERAL_ID.to_string(),
+            peripheral: bleng_backend_in_memory::environment::BLOCKED_PERIPHERAL_ID.to_string(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -505,17 +505,15 @@ async fn another_client_cannot_cancel_your_operation() {
     other.hello(None).await;
     other
         .send(&ClientRequest::Cancel {
-            operation: Some(OperationKindDto::Connect),
+            operation: Some(OperationKind::Connect),
         })
         .await;
     match other.recv().await {
-        ServerFrame::CancelResult {
-            operation,
-            cancelled,
-        } => {
+        ServerFrame::CancelResult { operation, outcome } => {
             assert_eq!(operation, None);
-            assert!(
-                !cancelled,
+            assert_eq!(
+                outcome,
+                CancelOutcome::NotInFlight,
                 "another lease's operation is not ours to cancel"
             );
         }
@@ -525,24 +523,21 @@ async fn another_client_cannot_cancel_your_operation() {
     // The owner can still cancel its own operation.
     owner
         .send(&ClientRequest::Cancel {
-            operation: Some(OperationKindDto::Connect),
+            operation: Some(OperationKind::Connect),
         })
         .await;
     match owner.recv().await {
-        ServerFrame::CancelResult {
-            operation,
-            cancelled,
-        } => {
+        ServerFrame::CancelResult { operation, outcome } => {
             assert_eq!(
                 operation.map(|kind| kind.to_string()).as_deref(),
                 Some("connect")
             );
-            assert!(cancelled);
+            assert_eq!(outcome, CancelOutcome::Requested);
         }
         other => panic!("expected cancel_result, got {other:?}"),
     }
     match owner.recv().await {
-        ServerFrame::Error { category, .. } => assert_eq!(category, ErrorCategoryDto::Connect),
+        ServerFrame::Error { category, .. } => assert_eq!(category, ErrorCategory::Host),
         other => panic!("expected the connect terminal, got {other:?}"),
     }
 
@@ -567,40 +562,21 @@ async fn a_companion_association_reaches_the_backend_and_is_refused_honestly() {
     let mut client = Conn::open(&socket).await;
     client.hello(None).await;
 
-    // The dev fake models a platform with no companion-device manager, like macOS. The
-    // answer is the backend's typed refusal, not a made-up association.
+    // `query_devices` with invalid UUID filter is a request error before the backend is asked.
     client
-        .send(&ClientRequest::AssociateCompanion {
-            service_uuids: vec!["fd600000-0000-4000-8000-000000000000".to_owned()],
-            display_name: Some("band".to_owned()),
+        .send(&ClientRequest::QueryDevices {
+            kind: bleng_core::DeviceQueryKind::Connected,
+            services: vec!["not-a-uuid".to_owned()],
         })
         .await;
     match client.recv().await {
-        ServerFrame::Error {
-            category, message, ..
-        } => {
-            assert_eq!(category, ErrorCategoryDto::Host);
+        ServerFrame::Error { category, failure } => {
+            assert_eq!(category, ErrorCategory::Request);
             assert!(
-                message.contains("not implement") || message.contains("does not support"),
-                "expected a typed refusal, got {message}"
+                failure.message.contains("not a valid Bluetooth UUID"),
+                "{}",
+                failure.message
             );
-        }
-        other => panic!("expected a refusal, got {other:?}"),
-    }
-
-    // An unusable filter is a request error before the backend is asked.
-    client
-        .send(&ClientRequest::AssociateCompanion {
-            service_uuids: vec!["not-a-uuid".to_owned()],
-            display_name: None,
-        })
-        .await;
-    match client.recv().await {
-        ServerFrame::Error {
-            category, message, ..
-        } => {
-            assert_eq!(category, ErrorCategoryDto::Request);
-            assert!(message.contains("not a valid Bluetooth UUID"), "{message}");
         }
         other => panic!("expected a request error, got {other:?}"),
     }
@@ -640,7 +616,17 @@ async fn one_scan_is_shared_and_a_second_start_is_busy() {
     let _ = b.hello(None).await;
     b.send(&ClientRequest::scan(Some(500))).await;
     match b.recv().await {
-        ServerFrame::Busy { owner } => assert_eq!(owner, id_a),
+        ServerFrame::Busy { owner } => {
+            assert!(!owner.is_empty(), "busy owner label must be non-empty");
+            assert!(
+                owner.starts_with("lease-"),
+                "busy owner must be a public lease label, got {owner:?}"
+            );
+            assert_ne!(
+                owner, id_a,
+                "busy owner must not disclose another client's secret client_id"
+            );
+        }
         other => panic!("expected busy, got {other:?}"),
     }
     b.send(&ClientRequest::ScanWatch).await;
@@ -737,6 +723,7 @@ async fn a_reattached_lease_reports_every_connection_it_still_owns() {
         .send(&ClientRequest::Connect {
             peripheral: "1".to_owned(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     let first = match client.recv().await {
@@ -774,6 +761,7 @@ async fn a_reattached_lease_reports_every_connection_it_still_owns() {
         .send(&ClientRequest::Connect {
             peripheral: "97".to_owned(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     let second = match client.recv().await {
@@ -821,6 +809,7 @@ async fn a_reattached_lease_reports_its_connection_and_subscription() {
         .send(&ClientRequest::Connect {
             peripheral: "1".to_owned(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     let connection = match first.recv().await {
@@ -835,7 +824,7 @@ async fn a_reattached_lease_reports_its_connection_and_subscription() {
     let (session, characteristic) = match first.recv().await {
         ServerFrame::Gatt {
             session, services, ..
-        } => (session, services[0].characteristics[0].id.clone()),
+        } => (session, services[0].characteristics[0].id.value.to_string()),
         other => panic!("expected gatt, got {other:?}"),
     };
     first
@@ -843,7 +832,7 @@ async fn a_reattached_lease_reports_its_connection_and_subscription() {
             connection: connection.clone(),
             session: session.clone(),
             characteristic: characteristic.clone(),
-            mode: NotificationModeDto::Notification,
+            mode: NotificationModeRequest::RequireNotification,
         })
         .await;
     let subscription = match first.recv().await {
@@ -945,7 +934,7 @@ async fn handshake_requires_hello_and_rejects_version() {
     let mut early = Conn::open(&socket).await;
     early.send(&ClientRequest::scan(None)).await;
     match early.recv().await {
-        ServerFrame::Error { category, .. } => assert_eq!(category, ErrorCategoryDto::Protocol),
+        ServerFrame::Error { category, .. } => assert_eq!(category, ErrorCategory::Protocol),
         other => panic!("expected a protocol error, got {other:?}"),
     }
 
@@ -956,7 +945,7 @@ async fn handshake_requires_hello_and_rejects_version() {
     })
     .await;
     match bad.recv().await {
-        ServerFrame::Error { category, .. } => assert_eq!(category, ErrorCategoryDto::Protocol),
+        ServerFrame::Error { category, .. } => assert_eq!(category, ErrorCategory::Protocol),
         other => panic!("expected a protocol error, got {other:?}"),
     }
 
@@ -981,7 +970,7 @@ async fn uds_reports_capabilities_and_runs_one_scan() {
             ..
         } => {
             assert_eq!(protocol_version, PROTOCOL_VERSION);
-            assert_eq!(contract_version, 7);
+            assert_eq!(contract_version, bleng_core::BLENG_CONTRACT_VERSION);
             assert_eq!(platform.to_string(), "test");
             assert_eq!(scan, ScanState::Idle);
         }
@@ -1031,6 +1020,7 @@ async fn connect_discover_read_write_over_uds() {
         .send(&ClientRequest::Connect {
             peripheral: "1".to_owned(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
@@ -1054,7 +1044,7 @@ async fn connect_discover_read_write_over_uds() {
                 "one fake characteristic"
             );
             assert!(services[0].characteristics[0].properties.readable);
-            (session, services[0].characteristics[0].id.clone())
+            (session, services[0].characteristics[0].id.value.to_string())
         }
         other => panic!("expected gatt, got {other:?}"),
     };
@@ -1083,7 +1073,7 @@ async fn connect_discover_read_write_over_uds() {
             session: session.clone(),
             characteristic: characteristic.clone(),
             value: base64_encode(b"world"),
-            write_type: WriteTypeDto::WithResponse,
+            write_type: WriteType::WithResponse,
         })
         .await;
     assert!(matches!(client.recv().await, ServerFrame::Written { .. }));
@@ -1144,19 +1134,17 @@ async fn auto_connect_is_refused_by_the_fake_but_one_shot_connects() {
         .send(&ClientRequest::Connect {
             peripheral: "1".to_owned(),
             auto_connect: true,
+            timeout_ms: None,
         })
         .await;
     match client.recv().await {
-        ServerFrame::Error {
-            category, message, ..
-        } => {
+        ServerFrame::Error { category, failure } => {
+            assert_eq!(category, ErrorCategory::Host);
             assert!(
-                category == ErrorCategoryDto::Connect || category == ErrorCategoryDto::Host,
-                "unexpected error category {category}: {message}"
-            );
-            assert!(
-                message.contains("auto-connect") || message.to_lowercase().contains("not support"),
-                "the refusal should name the unsupported request: {message}"
+                failure.message.contains("auto-connect")
+                    || failure.message.to_lowercase().contains("not support"),
+                "the refusal should name the unsupported request: {}",
+                failure.message
             );
         }
         other => panic!("expected a typed refusal, got {other:?}"),
@@ -1167,6 +1155,7 @@ async fn auto_connect_is_refused_by_the_fake_but_one_shot_connects() {
         .send(&ClientRequest::Connect {
             peripheral: "1".to_owned(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     assert!(
@@ -1200,6 +1189,7 @@ async fn subscribe_receives_notification_then_unsubscribe() {
         .send(&ClientRequest::Connect {
             peripheral: "1".to_owned(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
@@ -1215,7 +1205,7 @@ async fn subscribe_receives_notification_then_unsubscribe() {
     let (session, characteristic) = match client.recv().await {
         ServerFrame::Gatt {
             session, services, ..
-        } => (session, services[0].characteristics[0].id.clone()),
+        } => (session, services[0].characteristics[0].id.value.to_string()),
         other => panic!("expected gatt, got {other:?}"),
     };
 
@@ -1224,7 +1214,7 @@ async fn subscribe_receives_notification_then_unsubscribe() {
             connection: connection.clone(),
             session: session.clone(),
             characteristic: characteristic.clone(),
-            mode: NotificationModeDto::Notification,
+            mode: NotificationModeRequest::RequireNotification,
         })
         .await;
     let subscription = match client.recv().await {
@@ -1301,6 +1291,7 @@ async fn passive_disconnect_is_pushed() {
         .send(&ClientRequest::Connect {
             peripheral: "99".to_owned(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
@@ -1310,7 +1301,7 @@ async fn passive_disconnect_is_pushed() {
     match client.recv().await {
         ServerFrame::ConnectionEnded {
             connection: ended,
-            by,
+            reason: by,
             ..
         } => {
             assert_eq!(ended, connection);
@@ -1346,7 +1337,7 @@ async fn overflowed_observer_is_evicted_fail_closed() {
 
     let (tx, _rx) = mpsc::channel(1);
     tx.try_send(ServerFrame::Bye).expect("fill the queue");
-    let close = Arc::new(Notify::new());
+    let close = Arc::new(CloseFlag::new());
     {
         let mut state = daemon.state.lock().unwrap();
         state.leases.insert(
@@ -1354,21 +1345,26 @@ async fn overflowed_observer_is_evicted_fail_closed() {
             Lease {
                 sender: tx.clone(),
                 close: Arc::clone(&close),
+                lease_id: 1,
+                session_token: 1,
+                hello_completed: true,
                 observing: true,
                 owner: false,
                 connected: true,
+                grace_since: None,
                 generation: 0,
                 connections: HashSet::new(),
                 subscriptions: HashMap::new(),
+                auto_connects: HashMap::new(),
             },
         );
     }
 
     let advertisement = AdvertisementObservation {
         scan_session_id: ScanSessionId { value: 1 },
-        peripheral_id: blehub::PeripheralId { value: 1 },
+        peripheral_id: bleng_core::PeripheralId { value: 1 },
         local_name: Some("X".to_owned()),
-        advertised_services: vec![blehub::BluetoothUuid::canonicalize("fff0").expect("uuid")],
+        advertised_services: vec![bleng_core::BluetoothUuid::canonicalize("fff0").expect("uuid")],
         manufacturer_data: Vec::new(),
         service_data: Vec::new(),
         rssi: Some(-50),
@@ -1376,17 +1372,17 @@ async fn overflowed_observer_is_evicted_fail_closed() {
     };
 
     let overflowed = daemon.broadcast_event(&advertisement);
-    assert_eq!(overflowed, vec!["c1".to_owned()]);
-    let sessions = daemon.evict(overflowed);
+    assert_eq!(overflowed, vec![("c1".to_owned(), 1)]);
+    let (sessions, more_overflowed) = daemon.evict(overflowed);
     assert!(sessions.is_empty());
+    assert!(more_overflowed.is_empty());
     assert!(daemon.state.lock().unwrap().leases.is_empty());
 
-    tokio::time::timeout(Duration::from_secs(1), close.notified())
+    tokio::time::timeout(Duration::from_secs(1), close.wait())
         .await
         .expect("the overflowed connection is signalled to close");
 
-    let mut host = daemon.host.lock().await;
-    let _ = host.shutdown().await;
+    let _ = daemon.bleng.shutdown().await;
 }
 
 /// A request that names several ids has several ways to be wrong; the error names the one it was.
@@ -1405,4 +1401,1142 @@ fn a_multi_id_request_names_the_field_it_could_not_parse() {
         .expect_err("the third id is not decimal"),
         "`characteristic` `three` is not a decimal id"
     );
+}
+
+#[tokio::test]
+async fn a_client_can_cancel_an_in_flight_gatt_read() {
+    let socket = socket_path("cancel-read");
+    let backend = Arc::new(bleng_backend_in_memory::FakeBackend::new());
+    let server_backend = Arc::clone(&backend);
+    let server_socket = socket.clone();
+    let server = tokio::spawn(async move {
+        serve_with(
+            OwnerSource::backend(server_backend, "fake"),
+            &server_socket,
+            ServeOptions {
+                grace: Duration::from_millis(200),
+                queue_capacity: 16,
+                verbose: false,
+            },
+        )
+        .await
+    });
+    wait_for_socket(&socket).await;
+
+    let mut client = Conn::open(&socket).await;
+    client.hello(None).await;
+
+    client
+        .send(&ClientRequest::Connect {
+            peripheral: "1".to_owned(),
+            auto_connect: false,
+            timeout_ms: None,
+        })
+        .await;
+    let connection = match client.recv().await {
+        ServerFrame::Connected { connection } => connection,
+        other => panic!("expected connected, got {other:?}"),
+    };
+
+    client
+        .send(&ClientRequest::DiscoverGatt {
+            connection: connection.clone(),
+        })
+        .await;
+    let (session, characteristic) = match client.recv().await {
+        ServerFrame::Gatt {
+            session, services, ..
+        } => (session, services[0].characteristics[0].id.value.to_string()),
+        other => panic!("expected gatt, got {other:?}"),
+    };
+
+    backend.hold_next_read();
+    client
+        .send(&ClientRequest::ReadCharacteristic {
+            connection: connection.clone(),
+            session: session.clone(),
+            characteristic: characteristic.clone(),
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    client
+        .send(&ClientRequest::Cancel {
+            operation: Some(OperationKind::ReadCharacteristic),
+        })
+        .await;
+    match client.recv().await {
+        ServerFrame::CancelResult { operation, outcome } => {
+            assert_eq!(operation, Some(OperationKind::ReadCharacteristic));
+            assert_eq!(outcome, CancelOutcome::Requested);
+        }
+        other => panic!("expected cancel_result, got {other:?}"),
+    }
+    match client.recv().await {
+        ServerFrame::Error { category, failure } => {
+            assert_eq!(category, ErrorCategory::Host);
+            assert_eq!(failure.domain, FailureDomain::Operation);
+            assert!(
+                failure.message.to_lowercase().contains("cancel"),
+                "expected cancellation terminal, got {}",
+                failure.message
+            );
+        }
+        other => panic!("expected read terminal, got {other:?}"),
+    }
+
+    // Subsequent reads succeed normally after cancelling the parked read.
+    client
+        .send(&ClientRequest::ReadCharacteristic {
+            connection,
+            session,
+            characteristic,
+        })
+        .await;
+    assert!(matches!(client.recv().await, ServerFrame::Read { .. }));
+
+    server.abort();
+    let _ = std::fs::remove_file(&socket);
+}
+
+/// Thin wrapper around [`FakeBackend`] that lets tests hold `auto_connect` and `StartScan`
+/// commands and inject unsolicited `AdapterSnapshotChanged` events at deterministic points.
+struct ControllableFakeBackend {
+    inner: Arc<bleng_backend_in_memory::FakeBackend>,
+    ingress: StdMutex<Option<Arc<bleng_core::BackendEventIngressHandle>>>,
+    parked_auto_connects: StdMutex<Vec<bleng_core::ConnectCommand>>,
+    auto_connect_arrived: tokio::sync::Notify,
+    hold_scan_start: std::sync::atomic::AtomicBool,
+    parked_scan_start: StdMutex<Option<bleng_core::StartScanCommand>>,
+    scan_start_arrived: tokio::sync::Notify,
+    hold_connect: std::sync::atomic::AtomicBool,
+    parked_connect: StdMutex<Option<bleng_core::ConnectCommand>>,
+    connect_arrived: tokio::sync::Notify,
+    ignore_connect_cancel: std::sync::atomic::AtomicBool,
+}
+
+impl ControllableFakeBackend {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new(bleng_backend_in_memory::FakeBackend::new()),
+            ingress: StdMutex::new(None),
+            parked_auto_connects: StdMutex::new(Vec::new()),
+            auto_connect_arrived: tokio::sync::Notify::new(),
+            hold_scan_start: std::sync::atomic::AtomicBool::new(false),
+            parked_scan_start: StdMutex::new(None),
+            scan_start_arrived: tokio::sync::Notify::new(),
+            hold_connect: std::sync::atomic::AtomicBool::new(false),
+            parked_connect: StdMutex::new(None),
+            connect_arrived: tokio::sync::Notify::new(),
+            ignore_connect_cancel: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn arm_hold_scan_start(&self) {
+        self.hold_scan_start
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn arm_hold_connect(&self, ignore_cancel: bool) {
+        self.ignore_connect_cancel
+            .store(ignore_cancel, std::sync::atomic::Ordering::Release);
+        self.hold_connect
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    async fn wait_for_connect(&self) {
+        loop {
+            let notified = self.connect_arrived.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.parked_connect.lock().unwrap().is_some() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    fn release_connect(&self) {
+        let cmd = self
+            .parked_connect
+            .lock()
+            .unwrap()
+            .take()
+            .expect("parked connect");
+        self.inner
+            .dispatch(bleng_core::BleCommand::Connect(cmd))
+            .expect("release connect into fake backend");
+    }
+
+    async fn wait_for_auto_connect(&self) {
+        loop {
+            let notified = self.auto_connect_arrived.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.parked_auto_connects.lock().unwrap().is_empty() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    fn release_next_auto_connect(&self) {
+        let mut cmd = self.parked_auto_connects.lock().unwrap().remove(0);
+        cmd.auto_connect = false;
+        self.inner
+            .dispatch(bleng_core::BleCommand::Connect(cmd))
+            .expect("release auto-connect into fake backend");
+    }
+
+    async fn wait_for_scan_start(&self) {
+        loop {
+            let notified = self.scan_start_arrived.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.parked_scan_start.lock().unwrap().is_some() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    fn release_scan_start(&self) {
+        let cmd = self
+            .parked_scan_start
+            .lock()
+            .unwrap()
+            .take()
+            .expect("parked scan start");
+        self.inner
+            .dispatch(bleng_core::BleCommand::StartScan(cmd))
+            .expect("release scan start into fake backend");
+    }
+
+    fn emit_adapter_snapshot(&self, snapshot: AdapterSnapshot) {
+        if let Some(ingress) = self.ingress.lock().unwrap().as_ref() {
+            let _ = ingress.push(bleng_core::BleEvent::AdapterSnapshotChanged {
+                command_id: None,
+                snapshot,
+            });
+        }
+    }
+}
+
+impl BleBackend for ControllableFakeBackend {
+    fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
+        self.inner.capabilities()
+    }
+
+    fn bind_event_ingress(
+        &self,
+        ingress: Arc<bleng_core::BackendEventIngressHandle>,
+    ) -> Result<(), BackendError> {
+        *self.ingress.lock().unwrap() = Some(Arc::clone(&ingress));
+        self.inner.bind_event_ingress(ingress)
+    }
+
+    fn dispatch(
+        &self,
+        command: bleng_core::BleCommand,
+    ) -> Result<(), bleng_core::CommandDispatchError> {
+        match command {
+            bleng_core::BleCommand::Connect(cmd) if cmd.auto_connect => {
+                self.parked_auto_connects.lock().unwrap().push(cmd);
+                self.auto_connect_arrived.notify_waiters();
+                Ok(())
+            }
+            bleng_core::BleCommand::Connect(cmd)
+                if self
+                    .hold_connect
+                    .swap(false, std::sync::atomic::Ordering::AcqRel) =>
+            {
+                *self.parked_connect.lock().unwrap() = Some(cmd);
+                self.connect_arrived.notify_waiters();
+                Ok(())
+            }
+            bleng_core::BleCommand::StartScan(cmd)
+                if self
+                    .hold_scan_start
+                    .swap(false, std::sync::atomic::Ordering::AcqRel) =>
+            {
+                *self.parked_scan_start.lock().unwrap() = Some(cmd);
+                self.scan_start_arrived.notify_waiters();
+                Ok(())
+            }
+            other => self.inner.dispatch(other),
+        }
+    }
+
+    fn cancel_operation(
+        &self,
+        request: bleng_core::CancelOperationRequest,
+    ) -> Result<CancelOutcome, bleng_core::CommandDispatchError> {
+        let removed = {
+            let mut parked = self.parked_auto_connects.lock().unwrap();
+            parked
+                .iter()
+                .position(|cmd| cmd.command_id == request.target_command_id)
+                .map(|index| parked.remove(index))
+        };
+        if let Some(cmd) = removed {
+            if let Some(ingress) = self.ingress.lock().unwrap().as_ref() {
+                let error = bleng_core::BleEventError {
+                    category: bleng_core::BleErrorCategory::Cancelled,
+                    message: "auto-connect cancelled".to_owned(),
+                    platform_details: None,
+                };
+                let _ = ingress.push(bleng_core::BleEvent::ConnectionStateChanged {
+                    command_id: Some(cmd.command_id),
+                    connection_id: cmd.connection_id,
+                    result: bleng_core::ConnectionStateResult::Err {
+                        error: error.clone(),
+                    },
+                });
+                let _ = ingress.push(bleng_core::BleEvent::CommandCompleted {
+                    command_id: cmd.command_id,
+                    error: Some(error),
+                });
+            }
+            return Ok(CancelOutcome::Requested);
+        }
+        if self
+            .ignore_connect_cancel
+            .load(std::sync::atomic::Ordering::Acquire)
+            && self
+                .parked_connect
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|cmd| cmd.command_id == request.target_command_id)
+        {
+            return Ok(CancelOutcome::AlreadyTerminal);
+        }
+        self.inner.cancel_operation(request)
+    }
+
+    fn dispose(&self) -> Result<(), BackendError> {
+        *self.ingress.lock().unwrap() = None;
+        self.parked_auto_connects.lock().unwrap().clear();
+        *self.parked_scan_start.lock().unwrap() = None;
+        *self.parked_connect.lock().unwrap() = None;
+        self.inner.dispose()
+    }
+
+    fn active_resource_counts(&self) -> Vec<(String, u64)> {
+        self.inner.active_resource_counts()
+    }
+}
+
+#[tokio::test]
+async fn auto_connect_survives_grace_reattach_and_delivers_connected() {
+    let socket = socket_path("auto-reattach");
+    let backend = ControllableFakeBackend::new();
+    let server_backend = Arc::clone(&backend);
+    let server_socket = socket.clone();
+    let server = tokio::spawn(async move {
+        serve_with(
+            OwnerSource::backend(server_backend, "fake"),
+            &server_socket,
+            ServeOptions {
+                grace: Duration::from_secs(5),
+                queue_capacity: 16,
+                verbose: false,
+            },
+        )
+        .await
+    });
+    wait_for_socket(&socket).await;
+
+    let mut first = Conn::open(&socket).await;
+    let id = hello_client_id(&first.hello(None).await);
+    first
+        .send(&ClientRequest::Connect {
+            peripheral: "1".to_owned(),
+            auto_connect: true,
+            timeout_ms: None,
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(3), backend.wait_for_auto_connect())
+        .await
+        .expect("auto-connect dispatched");
+
+    // Abruptly disconnect and reattach within the grace window (new session_token, same lease_id).
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut reattached = Conn::open(&socket).await;
+    match reattached.hello(Some(&id)).await {
+        ServerFrame::Hello { client_id, .. } => assert_eq!(client_id, id),
+        other => panic!("expected hello on reattach, got {other:?}"),
+    }
+
+    // Now the peer connects: the reattached client must receive `Connected` and own the link.
+    backend.release_next_auto_connect();
+    let connection = match reattached.recv().await {
+        ServerFrame::Connected { connection } => connection,
+        other => panic!("expected connected after reattach, got {other:?}"),
+    };
+
+    // Proves the connection was recorded under the reattached lease and not torn down.
+    reattached
+        .send(&ClientRequest::Disconnect {
+            connection: connection.clone(),
+        })
+        .await;
+    assert!(matches!(
+        reattached.recv().await,
+        ServerFrame::Disconnected { connection: done } if done == connection
+    ));
+
+    reattached.send(&ClientRequest::Quit).await;
+    assert_eq!(reattached.recv().await, ServerFrame::Bye);
+    server.abort();
+    let _ = std::fs::remove_file(&socket);
+}
+
+#[tokio::test]
+async fn expired_lease_auto_connect_never_injects_into_reused_custom_client_id() {
+    let socket = socket_path("auto-stale");
+    let backend = ControllableFakeBackend::new();
+    let server_backend = Arc::clone(&backend);
+    let server_socket = socket.clone();
+    let server = tokio::spawn(async move {
+        serve_with(
+            OwnerSource::backend(server_backend, "fake"),
+            &server_socket,
+            ServeOptions {
+                grace: Duration::from_millis(120),
+                queue_capacity: 16,
+                verbose: false,
+            },
+        )
+        .await
+    });
+    wait_for_socket(&socket).await;
+
+    let mut first = Conn::open(&socket).await;
+    assert!(matches!(
+        first.hello(Some("custom-reuse")).await,
+        ServerFrame::Hello { .. }
+    ));
+    first
+        .send(&ClientRequest::Connect {
+            peripheral: "1".to_owned(),
+            auto_connect: true,
+            timeout_ms: None,
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(3), backend.wait_for_auto_connect())
+        .await
+        .expect("auto-connect dispatched");
+    drop(first);
+
+    // Wait past grace expiry so the first lease is gone and its auto-connect is cancelled.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+
+    // A fresh lease reuses the exact same custom client id: it must never see stale frames.
+    let mut second = Conn::open(&socket).await;
+    match second.hello(Some("custom-reuse")).await {
+        ServerFrame::Hello {
+            client_id,
+            connections,
+            ..
+        } => {
+            assert_eq!(client_id, "custom-reuse");
+            assert!(connections.is_empty(), "new lease must start clean");
+        }
+        other => panic!("expected hello, got {other:?}"),
+    }
+    second.send(&ClientRequest::Status).await;
+    assert!(
+        matches!(second.recv().await, ServerFrame::Hello { connections, .. } if connections.is_empty()),
+        "no stale Connected/Error frame may arrive before Status answer"
+    );
+
+    server.abort();
+    let _ = std::fs::remove_file(&socket);
+}
+
+#[tokio::test]
+async fn scan_start_racing_with_lease_eviction_stops_scan_and_never_orphans() {
+    let backend = ControllableFakeBackend::new();
+    let daemon = Daemon::new(
+        OwnerSource::backend(Arc::clone(&backend) as Arc<dyn BleBackend>, "fake"),
+        ServeOptions {
+            grace: Duration::from_millis(200),
+            queue_capacity: 16,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let session_task = {
+        let daemon = Arc::clone(&daemon);
+        tokio::spawn(async move { daemon.serve_stream(server_io).await })
+    };
+    let mut framed = Framed::new(client_io, ClientCodec::new());
+    framed
+        .send(ClientRequest::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_id: None,
+        })
+        .await
+        .expect("hello");
+    let client_id = match framed.next().await.expect("frame").expect("decode") {
+        ServerFrame::Hello { client_id, .. } => client_id,
+        other => panic!("expected hello, got {other:?}"),
+    };
+    let lease_id = daemon
+        .lock_state()
+        .leases
+        .get(&client_id)
+        .expect("lease present")
+        .lease_id;
+
+    // Hold `StartScan`, send `ScanStart`, then evict the lease while `StartScan` is in flight.
+    backend.arm_hold_scan_start();
+    framed
+        .send(ClientRequest::scan(Some(30_000)))
+        .await
+        .expect("scan start");
+    tokio::time::timeout(Duration::from_secs(3), backend.wait_for_scan_start())
+        .await
+        .expect("scan start reached backend");
+
+    // Evict the lease before the scan start completes.
+    let _ = daemon.evict(vec![(client_id.clone(), lease_id)]);
+    backend.release_scan_start();
+
+    let _ = tokio::time::timeout(Duration::from_secs(3), session_task)
+        .await
+        .expect("evicted session exited");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        daemon.lock_state().scan.is_none(),
+        "evicted scan_start must not leave an orphaned ActiveScan"
+    );
+
+    // A second client can immediately start a scan (the backend scan was stopped, not orphaned).
+    let (client2_io, server2_io) = tokio::io::duplex(64 * 1024);
+    let session2 = {
+        let daemon = Arc::clone(&daemon);
+        tokio::spawn(async move { daemon.serve_stream(server2_io).await })
+    };
+    let mut framed2 = Framed::new(client2_io, ClientCodec::new());
+    framed2
+        .send(ClientRequest::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_id: None,
+        })
+        .await
+        .expect("hello 2");
+    assert!(matches!(
+        framed2.next().await.expect("frame").expect("decode"),
+        ServerFrame::Hello { .. }
+    ));
+    framed2
+        .send(ClientRequest::scan(Some(200)))
+        .await
+        .expect("scan 2");
+    assert!(matches!(
+        framed2.next().await.expect("frame").expect("decode"),
+        ServerFrame::ScanStarted { .. }
+    ));
+    framed2.send(ClientRequest::Quit).await.expect("quit 2");
+    drop(framed2);
+    let _ = tokio::time::timeout(Duration::from_secs(3), session2).await;
+    daemon.shutdown_host().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn pre_hello_adapter_update_never_precedes_hello() {
+    let socket = socket_path("pre-hello-adapter");
+    let backend = ControllableFakeBackend::new();
+    let server_backend = Arc::clone(&backend);
+    let server_socket = socket.clone();
+    let server = tokio::spawn(async move {
+        serve_with(
+            OwnerSource::backend(server_backend, "fake"),
+            &server_socket,
+            ServeOptions {
+                grace: Duration::from_millis(200),
+                queue_capacity: 16,
+                verbose: false,
+            },
+        )
+        .await
+    });
+    wait_for_socket(&socket).await;
+
+    // Connect over UDS without sending Hello yet, then fire multiple adapter changes.
+    let mut client = Conn::open(&socket).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    for state in [
+        bleng_core::AdapterState::PoweredOff,
+        bleng_core::AdapterState::PoweredOn,
+    ] {
+        backend.emit_adapter_snapshot(AdapterSnapshot {
+            state,
+            scan_authorization: bleng_core::AuthorizationState::Authorized,
+            connection_authorization: bleng_core::AuthorizationState::Authorized,
+            name: Some("PreHelloAdapter".to_owned()),
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    client
+        .send(&ClientRequest::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_id: None,
+        })
+        .await;
+    // Read the VERY FIRST raw frame without skipping `ServerFrame::Adapter`.
+    let first = tokio::time::timeout(Duration::from_secs(3), client.read.next())
+        .await
+        .expect("first frame timeout")
+        .expect("stream open")
+        .expect("decode frame");
+    assert!(
+        matches!(first, ServerFrame::Hello { .. }),
+        "first frame must be Hello, never a pre-Hello Adapter frame: {first:?}"
+    );
+
+    server.abort();
+    let _ = std::fs::remove_file(&socket);
+}
+
+#[tokio::test]
+async fn cancel_connect_reaches_background_auto_connect_during_foreground_op() {
+    let socket = socket_path("cancel-auto-fg");
+    let backend = ControllableFakeBackend::new();
+    let server_backend = Arc::clone(&backend);
+    let server_socket = socket.clone();
+    let server = tokio::spawn(async move {
+        serve_with(
+            OwnerSource::backend(server_backend, "fake"),
+            &server_socket,
+            ServeOptions {
+                grace: Duration::from_millis(200),
+                queue_capacity: 16,
+                verbose: false,
+            },
+        )
+        .await
+    });
+    wait_for_socket(&socket).await;
+
+    let mut client = Conn::open(&socket).await;
+    client.hello(None).await;
+
+    // Open a real link so we can hold a foreground GATT read while an auto-connect is pending.
+    client
+        .send(&ClientRequest::Connect {
+            peripheral: "1".to_owned(),
+            auto_connect: false,
+            timeout_ms: None,
+        })
+        .await;
+    let connection = match client.recv().await {
+        ServerFrame::Connected { connection } => connection,
+        other => panic!("expected connected, got {other:?}"),
+    };
+    client
+        .send(&ClientRequest::DiscoverGatt {
+            connection: connection.clone(),
+        })
+        .await;
+    let (session, characteristic) = match client.recv().await {
+        ServerFrame::Gatt {
+            session, services, ..
+        } => (session, services[0].characteristics[0].id.value.to_string()),
+        other => panic!("expected gatt, got {other:?}"),
+    };
+
+    // Start a pending background auto-connect on peripheral 97.
+    client
+        .send(&ClientRequest::Connect {
+            peripheral: "97".to_owned(),
+            auto_connect: true,
+            timeout_ms: None,
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(3), backend.wait_for_auto_connect())
+        .await
+        .expect("auto-connect registered");
+
+    // Now start a held foreground ReadCharacteristic.
+    backend.inner.hold_next_read();
+    client
+        .send(&ClientRequest::ReadCharacteristic {
+            connection,
+            session,
+            characteristic,
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Explicitly cancelling Connect must still reach the background auto-connect!
+    client
+        .send(&ClientRequest::Cancel {
+            operation: Some(OperationKind::Connect),
+        })
+        .await;
+    let mut saw_cancel_requested = false;
+    let mut saw_auto_error = false;
+    while !(saw_cancel_requested && saw_auto_error) {
+        match client.recv().await {
+            ServerFrame::CancelResult { operation, outcome } => {
+                assert_eq!(operation, Some(OperationKind::Connect));
+                assert_eq!(outcome, CancelOutcome::Requested);
+                saw_cancel_requested = true;
+            }
+            ServerFrame::Error { category, .. } => {
+                assert_eq!(category, ErrorCategory::Host);
+                saw_auto_error = true;
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+
+    // Cancel the foreground read as well to finish cleanly.
+    client
+        .send(&ClientRequest::Cancel {
+            operation: Some(OperationKind::ReadCharacteristic),
+        })
+        .await;
+    assert!(matches!(
+        client.recv().await,
+        ServerFrame::CancelResult {
+            operation: Some(OperationKind::ReadCharacteristic),
+            outcome: CancelOutcome::Requested
+        }
+    ));
+
+    server.abort();
+    let _ = std::fs::remove_file(&socket);
+}
+
+#[tokio::test]
+async fn partial_startup_failure_unlinks_bound_uds_socket() {
+    let socket = socket_path("partial-fail");
+    let error = serve_config_with_ready(
+        fake(),
+        Some(&socket),
+        Some(HttpOptions {
+            addr: "0.0.0.0:0".parse().expect("non-loopback addr"),
+            token_file: None,
+        }),
+        ServeOptions::default(),
+        None,
+        |_| {},
+    )
+    .await
+    .expect_err("non-loopback HTTP bind must fail");
+    assert!(matches!(error, ServeError::Socket(_)), "{error:?}");
+    assert!(
+        !socket.exists(),
+        "bound UDS socket must be unlinked on partial startup failure"
+    );
+}
+
+#[tokio::test]
+async fn reattach_before_hello_blocks_scan_events_done_and_send_to_lease() {
+    let daemon = Daemon::new(
+        fake(),
+        ServeOptions {
+            grace: Duration::from_secs(5),
+            queue_capacity: 16,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+
+    let (tx1, _rx1) = mpsc::channel(16);
+    let (id, lease_id, session_token, _close1) = daemon.open_lease(&tx1).expect("open lease 1");
+    let scan_session = ScanSessionId { value: 42 };
+    {
+        let mut state = daemon.lock_state();
+        let lease = state.leases.get_mut(&id).expect("lease 1");
+        lease.hello_completed = true;
+        lease.observing = true;
+        lease.owner = true;
+        state.scan = Some(ActiveScan {
+            session: scan_session,
+            owner: id.clone(),
+            owner_lease_id: lease_id,
+            owner_label: lease.public_label(),
+        });
+    }
+
+    // Disconnect abruptly into grace, then reattach with a fresh channel BEFORE `send_hello`.
+    daemon.begin_grace(&id, lease_id, session_token);
+    let (tx2, mut rx2) = mpsc::channel(16);
+    let (mut current2, tmp_lease_id, session_token2, close2) =
+        daemon.open_lease(&tx2).expect("open lease 2");
+    let reattached_lease_id = daemon
+        .reattach(
+            &mut current2,
+            tmp_lease_id,
+            session_token2,
+            &close2,
+            &tx2,
+            &id,
+        )
+        .expect("reattach succeeds");
+    assert_eq!(reattached_lease_id, lease_id);
+
+    // While `hello_completed == false`, scan events, `send_to_lease`, and `ScanDone` must NOT
+    // enqueue ahead of `ServerFrame::Hello`.
+    let advertisement = AdvertisementObservation {
+        scan_session_id: scan_session,
+        peripheral_id: bleng_core::PeripheralId { value: 1 },
+        local_name: Some("PreHelloPeer".to_owned()),
+        advertised_services: vec![bleng_core::BluetoothUuid::canonicalize("fff0").expect("uuid")],
+        manufacturer_data: Vec::new(),
+        service_data: Vec::new(),
+        rssi: Some(-55),
+        connectable: Some(true),
+    };
+    assert!(daemon.broadcast_event(&advertisement).is_empty());
+    assert!(matches!(
+        daemon.send_to_lease(
+            &id,
+            lease_id,
+            ServerFrame::Notification {
+                connection: "1".to_owned(),
+                session: "1".to_owned(),
+                characteristic: "1".to_owned(),
+                value: base64_encode(b"early"),
+            },
+        ),
+        LeaseSend::Unavailable
+    ));
+    assert!(daemon.finish_scan(scan_session).is_empty());
+    assert!(
+        matches!(rx2.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+        "no frames may be enqueued ahead of Hello after reattach()"
+    );
+
+    // Now complete Hello: the very first frame on `rx2` must be `ServerFrame::Hello`.
+    daemon.send_hello(&tx2, &id, lease_id, true).await;
+    assert!(
+        matches!(
+            rx2.try_recv(),
+            Ok(ServerFrame::Hello {
+                scan: ScanState::Idle,
+                ..
+            })
+        ),
+        "first frame after reattach must be ServerFrame::Hello"
+    );
+
+    // Once Hello has completed, `send_to_lease` delivers normally.
+    assert!(matches!(
+        daemon.send_to_lease(
+            &id,
+            lease_id,
+            ServerFrame::Notification {
+                connection: "1".to_owned(),
+                session: "1".to_owned(),
+                characteristic: "1".to_owned(),
+                value: base64_encode(b"after"),
+            },
+        ),
+        LeaseSend::Sent
+    ));
+    assert!(matches!(
+        rx2.try_recv(),
+        Ok(ServerFrame::Notification { .. })
+    ));
+
+    daemon.shutdown_host().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn scan_start_lost_race_stops_losing_scan_even_if_dispatch_dropped() {
+    let backend = ControllableFakeBackend::new();
+    let daemon = Daemon::new(
+        OwnerSource::backend(Arc::clone(&backend) as Arc<dyn BleBackend>, "fake"),
+        ServeOptions {
+            grace: Duration::from_millis(200),
+            queue_capacity: 1,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+
+    let (tx, _rx) = mpsc::channel(1);
+    let (id, lease_id, session_token, _close) = daemon.open_lease(&tx).expect("open lease");
+    {
+        let mut state = daemon.lock_state();
+        state.leases.get_mut(&id).expect("lease").hello_completed = true;
+    }
+
+    // Hold `StartScan` in the backend, then insert a competing winning scan so this client
+    // lands in `StartOutcome::Lost` with a full `tx` channel (blocking `send_frame(Busy).await`).
+    backend.arm_hold_scan_start();
+    let slot = OperationSlot::new();
+    let mut start_fut = Box::pin(daemon.scan_start(
+        &slot,
+        &id,
+        lease_id,
+        session_token,
+        &tx,
+        Some(30_000),
+        ScanOptions::default(),
+    ));
+
+    // Poll until `StartScan` reaches the backend.
+    tokio::select! {
+        _ = &mut start_fut => panic!("scan_start should be parked waiting on backend"),
+        () = backend.wait_for_scan_start() => {}
+    }
+
+    // Simulate another lease winning the race and filling `tx` so `send_frame(Busy).await` blocks.
+    {
+        let mut state = daemon.lock_state();
+        state.scan = Some(ActiveScan {
+            session: ScanSessionId { value: 999 },
+            owner: "other".to_owned(),
+            owner_lease_id: 999,
+            owner_label: "lease-999".to_owned(),
+        });
+    }
+    tx.try_send(ServerFrame::Bye).expect("fill tx queue");
+
+    backend.release_scan_start();
+
+    // Let `start_fut` make progress into `StartOutcome::Lost` and park on `send_frame(Busy).await`,
+    // then DROP `start_fut`!
+    let timed_out = tokio::time::timeout(Duration::from_millis(120), &mut start_fut)
+        .await
+        .is_err();
+    assert!(timed_out, "scan_start should park on full tx sending Busy");
+    drop(start_fut);
+
+    // Wait briefly for the tracked `stop_scan_best_effort` task to stop the losing physical scan.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let scans = backend
+            .active_resource_counts()
+            .into_iter()
+            .find(|(kind, _)| kind == "scans")
+            .map(|(_, count)| count)
+            .unwrap_or(0);
+        if scans == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "losing scan was orphaned after dropping dispatch: active scans = {scans}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    daemon.shutdown_host().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn connect_timeout_reaps_late_completed_connection() {
+    let backend = ControllableFakeBackend::new();
+    let daemon = Daemon::new(
+        OwnerSource::backend(Arc::clone(&backend) as Arc<dyn BleBackend>, "fake"),
+        ServeOptions {
+            grace: Duration::from_millis(200),
+            queue_capacity: 16,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let session_task = {
+        let daemon = Arc::clone(&daemon);
+        tokio::spawn(async move { daemon.serve_stream(server_io).await })
+    };
+    let mut framed = Framed::new(client_io, ClientCodec::new());
+    framed
+        .send(ClientRequest::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_id: None,
+        })
+        .await
+        .expect("hello");
+    assert!(matches!(
+        framed.next().await.expect("frame").expect("decode"),
+        ServerFrame::Hello { .. }
+    ));
+
+    // Hold Connect and have cancel return `AlreadyTerminal` (simulating cancel-vs-completion race).
+    backend.arm_hold_connect(true);
+    framed
+        .send(ClientRequest::Connect {
+            peripheral: "1".to_owned(),
+            auto_connect: false,
+            timeout_ms: Some(50),
+        })
+        .await
+        .expect("connect");
+    tokio::time::timeout(Duration::from_secs(2), backend.wait_for_connect())
+        .await
+        .expect("connect reached backend");
+
+    // Client receives Timeout error.
+    match framed.next().await.expect("frame").expect("decode") {
+        ServerFrame::Error { category, .. } => assert_eq!(category, ErrorCategory::Host),
+        other => panic!("expected host timeout error, got {other:?}"),
+    }
+
+    // Now the physical connect completes late into `bleng`: daemon's timeout reaper must tear it down.
+    backend.release_connect();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let connections = backend
+            .active_resource_counts()
+            .into_iter()
+            .find(|(kind, _)| kind == "connections")
+            .map(|(_, count)| count)
+            .unwrap_or(0);
+        if connections == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "late-completed connection was leaked after Connect timeout: {connections}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    framed.send(ClientRequest::Quit).await.expect("quit");
+    drop(framed);
+    let _ = tokio::time::timeout(Duration::from_secs(2), session_task).await;
+    daemon.shutdown_host().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn orphan_scan_guard_drop_outside_tokio_runtime_does_not_panic() {
+    let backend = ControllableFakeBackend::new();
+    let daemon = Daemon::new(
+        OwnerSource::backend(Arc::clone(&backend) as Arc<dyn BleBackend>, "fake"),
+        ServeOptions {
+            grace: Duration::from_millis(200),
+            queue_capacity: 16,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+
+    let (tx, _rx) = mpsc::channel(16);
+    let (id, lease_id, session_token, _close) = daemon.open_lease(&tx).expect("open lease");
+    backend.arm_hold_scan_start();
+
+    let slot = OperationSlot::new();
+    let daemon_for_fut = Arc::clone(&daemon);
+    let id_for_fut = id.clone();
+    let mut start_fut = Box::pin(async move {
+        daemon_for_fut
+            .scan_start(
+                &slot,
+                &id_for_fut,
+                lease_id,
+                session_token,
+                &tx,
+                Some(30_000),
+                ScanOptions::default(),
+            )
+            .await
+    });
+
+    tokio::select! {
+        _ = &mut start_fut => panic!("scan_start should wait on held backend"),
+        () = backend.wait_for_scan_start() => {}
+    }
+
+    // Dropping the future (and its `OrphanScanGuard`) on a non-Tokio thread must NOT panic.
+    let drop_result = std::thread::spawn(move || {
+        drop(start_fut);
+    })
+    .join();
+    assert!(
+        drop_result.is_ok(),
+        "OrphanScanGuard::drop panicked outside a Tokio runtime"
+    );
+
+    daemon.shutdown_host().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn dropping_scan_start_after_backend_completion_still_reaps_physical_scan() {
+    let backend = ControllableFakeBackend::new();
+    let daemon = Daemon::new(
+        OwnerSource::backend(Arc::clone(&backend) as Arc<dyn BleBackend>, "fake"),
+        ServeOptions {
+            grace: Duration::from_millis(200),
+            queue_capacity: 16,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+
+    let (tx, _rx) = mpsc::channel(16);
+    let (id, lease_id, session_token, _close) = daemon.open_lease(&tx).expect("open lease");
+    backend.arm_hold_scan_start();
+
+    let slot = OperationSlot::new();
+    let daemon_for_fut = Arc::clone(&daemon);
+    let id_for_fut = id.clone();
+    let mut start_fut = Box::pin(async move {
+        daemon_for_fut
+            .scan_start(
+                &slot,
+                &id_for_fut,
+                lease_id,
+                session_token,
+                &tx,
+                Some(30_000),
+                ScanOptions::default(),
+            )
+            .await
+    });
+
+    tokio::select! {
+        _ = &mut start_fut => panic!("scan_start should wait on held backend"),
+        () = backend.wait_for_scan_start() => {}
+    }
+
+    // Complete the scan in the backend and let the waiter task consume `ResultSlot` and push
+    // `Ok(session)` into the oneshot channel WITHOUT polling `start_fut` again.
+    backend.release_scan_start();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // Now drop `start_fut` without polling: `ReapOnDrop` must recover `Ok(session)` from the
+    // oneshot channel and stop the physical scan (never hitting `OperationResultConsumed`).
+    drop(start_fut);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let scans = backend
+            .active_resource_counts()
+            .into_iter()
+            .find(|(kind, _)| kind == "scans")
+            .map(|(_, count)| count)
+            .unwrap_or(0);
+        if scans == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "completed scan was leaked after future drop: scans={scans}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    daemon.shutdown_host().await.expect("clean shutdown");
 }

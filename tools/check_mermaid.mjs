@@ -10,7 +10,17 @@ globalThis.document = dom.window.document;
 
 const { default: mermaid } = await import("mermaid");
 
-const DEFAULT_PATHS = [".plan/PLAN.md", "docs/research", "docs/testing"];
+const DEFAULT_PATHS = [
+  ".plan/PLAN.md",
+  "README.md",
+  "README.zh-CN.md",
+  "AGENTS.md",
+  "docs/README.md",
+  "docs/architecture",
+  "docs/research",
+  "docs/testing",
+  "integrations",
+];
 
 async function markdownFiles(inputPath) {
   const entry = await stat(inputPath);
@@ -20,7 +30,9 @@ async function markdownFiles(inputPath) {
 
   const entries = await readdir(inputPath, { withFileTypes: true });
   const nested = await Promise.all(
-    entries.map((child) => markdownFiles(path.join(inputPath, child.name))),
+    entries
+      .filter((child) => child.name !== "node_modules" && child.name !== "dist")
+      .map((child) => markdownFiles(path.join(inputPath, child.name))),
   );
   return nested.flat();
 }

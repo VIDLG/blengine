@@ -39,12 +39,12 @@ workbench's dashboard: the pinned machine surface that the scene executor drives
 the workbench.
 
 ```sh
-pixi run just desktop::quickstart-ui-deps   # once: pnpm install in ui/
-pixi run just desktop::quickstart-ui        # build ui/dist and stamp its inputs
+pixi run just tauri::quickstart-ui-deps     # once: pnpm install in ui/
+pixi run just tauri::quickstart-ui          # build ui/dist and stamp its inputs
 ```
 
-The Tauri build hook embeds `ui/dist` (`frontendDist`) and stamps it (`tools.desktop_assets stamp
---ui quickstart`), so `desktop::quickstart-ui-stale` can refuse a window whose UI is older than its
+The Tauri build hook embeds `ui/dist` (`frontendDist`) and stamps it (`tools.desktop.assets stamp
+--ui quickstart`), so `tauri::quickstart-ui-stale` can refuse a window whose UI is older than its
 sources — the same content rule the dashboard follows.
 
 ## Run it
@@ -56,25 +56,26 @@ pixi run just tauri::quickstart-run apple    # production CoreBluetooth backend 
 
 `pixi run` exports `CARGO_TARGET_DIR=.work/cargo-target`, so the fake binary is
 `.work/cargo-target/debug/bleng-tauri-quickstart`; the Apple-linked build lives in
-`.work/cargo-target/quickstart-apple-rust/debug/` (`tauri::quickstart-apple-build`).
+`.work/cargo-target/quickstart-apple/debug/` (`tauri::quickstart-apple-build`).
 
 The window's CLI is clap's (`bleng-tauri-quickstart --help`): `--backend <BACKEND>` chooses the
-backend, and `BLENG_DESKTOP_BACKEND` is the same option through the environment, so existing
-scripts keep working.
+owner, and `BLENG_DESKTOP_BACKEND` is the same option through the environment, so existing
+scripts keep working. `BackendChoice::parse` resolves the name. The desktop builds below support
+`apple` or `fake` when linked, and accept `apple-rust`/`apple_rust`/`macos`/`rust` as aliases.
 
 The `tauri build` hook resolves this app's own `ui/` through `git rev-parse --show-toplevel` and
 runs it with `pixi run pnpm`, so it works from any directory (Tauri does not run the hook in the app
 directory, and a non-pixi `PATH` has no `pnpm`), and it then records the build's input fingerprint
-(`tools.desktop_assets stamp --ui quickstart`) so a bundle cannot embed a UI older than its sources.
+(`tools.desktop.assets stamp --ui quickstart`) so a bundle cannot embed a UI older than its sources.
 There is no `devUrl`/`beforeDevCommand`: `build.rs` refuses a build without `custom-protocol`, so
 this app has no Tauri dev server.
 
-| Build | Default backend | Override |
+| Build | Default owner | Override |
 |---|---|---|
-| `cargo build` (no features) | `fake` — no radio, not RF evidence | `--backend apple-rust` or `BLENG_DESKTOP_BACKEND=apple-rust` |
-| `--features apple-rust-backend` | `apple-rust` — the Rust CoreBluetooth backend (`platforms/apple-rust`) | `--backend fake` or `BLENG_DESKTOP_BACKEND=fake` |
+| `cargo build` (no features) | `fake` — no radio, not RF evidence | `--backend apple` or `BLENG_DESKTOP_BACKEND=apple` |
+| `--features apple-backend` | `apple` — the Rust CoreBluetooth backend (`backends/apple`) | `--backend fake` or `BLENG_DESKTOP_BACKEND=fake` |
 
-An unknown backend name (flag or environment) is a clap usage error: exit `2`, never a silent
+An unknown owner name (flag or environment) is a clap usage error: exit `2`, never a silent
 fallback. On desktop the app is also single-instance (`tauri-plugin-single-instance`, registered
 first): a second launch focuses the first window instead of assembling a second owner on the same
 radio.
@@ -93,11 +94,11 @@ cargo tauri android init     # then: cargo tauri android build
 
 What each platform assembles:
 
-| Platform | Backend | Why |
+| Platform | Owner | Why |
 |---|---|---|
-| Desktop | `--backend` / `BLENG_DESKTOP_BACKEND`, defaulting to `apple-rust` when linked, else `fake` | the process can build its own backend |
-| Android | the Rust Android backend, assembled by the plugin during setup | the plugin ships the Kotlin half; there is nothing for the app to choose |
-| iOS with `--features apple-rust-backend` | the Rust Apple backend, assembled during setup | `platforms/apple-rust` creates the central in this process |
+| Desktop | `--backend` / `BLENG_DESKTOP_BACKEND`, defaulting to `apple` when linked, else `fake` | the process can name the owner it wants |
+| Android | `init(BackendChoice::Android)` | shared setup registers the Kotlin half before the host constructs the backend |
+| iOS with `--features apple-backend` | the Rust Apple backend, built during setup | `backends/apple` creates the central in this process |
 | iOS without it | the in-memory `fake` (never touches a radio) | a simulator has no `bluetoothd` |
 
 Compile coverage without a device: `pixi run just tauri::quickstart-mobile-check
@@ -106,7 +107,7 @@ identity and the generated project remain human steps, and a simulator pass is n
 
 ## Logging
 
-Everything below the app only emits `tracing` records — the plugin, `platforms/apple-rust` and
+Everything below the app only emits `tracing` records — the plugin, `backends/apple` and
 the `crates/*` libraries install no subscriber, because a library must not choose where logs go.
 This app is the process, so the shared entry installs the sink where each platform can show it:
 
@@ -118,7 +119,7 @@ This app is the process, so the shared entry installs the sink where each platfo
 
 ```sh
 RUST_LOG=debug pixi run just tauri::quickstart-run     # per-target levels
-RUST_LOG=bleng_host=trace pixi run just tauri::quickstart-run
+RUST_LOG=bleng=trace,tauri_plugin_bleng=trace pixi run just tauri::quickstart-run
 ```
 
 `eprintln!` is reserved for CLI output (usage errors) and the plugin's verbatim `bleng: `
@@ -142,15 +143,15 @@ letting a closed window hide it.
 
 | Path | Role |
 |---|---|
-| `src/lib.rs` | the shared app: logging, backend resolution, plugin registration, the single-instance guard and the exit-time release; the mobile entry point |
+| `src/lib.rs` | the shared app: logging, owner selection, plugin registration, the single-instance guard and the exit-time release; the mobile entry point |
 | `src/main.rs` | the desktop binary: the clap surface (`--backend`, `--help`, `--version`) |
 | `ui/` | the window's own front end (React + Astryx + React Compiler); Vite project, aliased to `guest-js` |
 | `tauri.conf.json` | window, `frontendDist` (`ui/dist`), CSP, bundle |
 | `capabilities/default.json` | grants `bleng:default` (the plugin's whole typed command surface) to the `main` window |
 | `build.rs` | `tauri_build::build()`, the `custom-protocol` refusal |
-| `icons/icon.png` | window icon; generated by `tools/make_desktop_icon.py --check` |
+| `icons/icon.png` | window icon; generated by `tools/desktop/icon.py --check` |
 | `Info.plist` / `Entitlements.plist` | Bluetooth usage strings; sandbox entitlement (inert until the sandbox is on) |
 
 The bundle configuration of both apps is checked offline by `tauri::bundle-check`
-(`tools/desktop_bundle.py`); `tauri::quickstart-bundle` builds the unsigned `.app` and is an
+(`tools/desktop/bundle.py`); `tauri::quickstart-bundle` builds the unsigned `.app` and is an
 optional human step, never a gate.

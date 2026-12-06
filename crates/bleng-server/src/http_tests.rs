@@ -1,7 +1,7 @@
 use super::*;
 use crate::protocol::{
-    ClientRequest, ConnectionPriorityDto, DeviceDto, DeviceQueryKindDto, ErrorCategoryDto,
-    NotificationModeDto, PROTOCOL_VERSION, ScanState, ServerFrame, WriteTypeDto, base64_decode,
+    ClientRequest, ConnectionPriority, DeviceQueryKind, DeviceRecord, ErrorCategory,
+    NotificationModeRequest, PROTOCOL_VERSION, ScanState, ServerFrame, WriteType, base64_decode,
     base64_encode,
 };
 use crate::serve::{DashboardAssets, OwnerSource, ServeOptions};
@@ -16,7 +16,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 /// The in-memory backend, injected the same way a foreign platform host injects its own.
 fn fake() -> OwnerSource {
     OwnerSource::backend(
-        std::sync::Arc::new(blehub_testkit::environment::FakeBackend::new()),
+        std::sync::Arc::new(bleng_backend_in_memory::FakeBackend::new()),
         "fake",
     )
 }
@@ -301,6 +301,7 @@ async fn websocket_connects_reads_writes_and_subscribes() {
         .send(&ClientRequest::Connect {
             peripheral: "1".to_owned(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
@@ -316,7 +317,7 @@ async fn websocket_connects_reads_writes_and_subscribes() {
     let (session, characteristic) = match client.recv().await {
         ServerFrame::Gatt {
             session, services, ..
-        } => (session, services[0].characteristics[0].id.clone()),
+        } => (session, services[0].characteristics[0].id.value.to_string()),
         other => panic!("expected gatt, got {other:?}"),
     };
 
@@ -342,7 +343,7 @@ async fn websocket_connects_reads_writes_and_subscribes() {
             session: session.clone(),
             characteristic: characteristic.clone(),
             value: base64_encode(b"world"),
-            write_type: WriteTypeDto::WithResponse,
+            write_type: WriteType::WithResponse,
         })
         .await;
     assert!(matches!(client.recv().await, ServerFrame::Written { .. }));
@@ -368,7 +369,7 @@ async fn websocket_connects_reads_writes_and_subscribes() {
             connection: connection.clone(),
             session: session.clone(),
             characteristic: characteristic.clone(),
-            mode: NotificationModeDto::Notification,
+            mode: NotificationModeRequest::RequireNotification,
         })
         .await;
     let subscription = match client.recv().await {
@@ -428,6 +429,7 @@ async fn websocket_reads_link_rssi_and_the_peers_cccd() {
         .send(&ClientRequest::Connect {
             peripheral: "1".to_owned(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
@@ -464,8 +466,8 @@ async fn websocket_reads_link_rssi_and_the_peers_cccd() {
             assert_eq!(characteristic.descriptors.len(), 1, "the fake CCCD");
             (
                 session,
-                characteristic.id.clone(),
-                characteristic.descriptors[0].id.clone(),
+                characteristic.id.value.to_string(),
+                characteristic.descriptors[0].id.value.to_string(),
             )
         }
         other => panic!("expected gatt, got {other:?}"),
@@ -500,7 +502,7 @@ async fn websocket_reads_link_rssi_and_the_peers_cccd() {
             connection: connection.clone(),
             session: session.clone(),
             characteristic: characteristic.clone(),
-            mode: NotificationModeDto::Notification,
+            mode: NotificationModeRequest::RequireNotification,
         })
         .await;
     let mut subscribed = false;
@@ -554,6 +556,7 @@ async fn websocket_reports_link_facts() {
         .send(&ClientRequest::Connect {
             peripheral: "1".to_owned(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
@@ -567,15 +570,10 @@ async fn websocket_reports_link_facts() {
         })
         .await;
     match client.recv().await {
-        ServerFrame::Mtu {
-            mtu,
-            max_write_with_response,
-            max_write_without_response,
-            ..
-        } => {
-            assert_eq!(mtu, Some(517), "the fake link's ceiling");
-            assert_eq!(max_write_with_response, Some(514));
-            assert_eq!(max_write_without_response, Some(514));
+        ServerFrame::Mtu { info, .. } => {
+            assert_eq!(info.mtu, Some(517), "the fake link's ceiling");
+            assert_eq!(info.maximum_write_with_response, Some(514));
+            assert_eq!(info.maximum_write_without_response, Some(514));
         }
         other => panic!("expected mtu, got {other:?}"),
     }
@@ -588,14 +586,14 @@ async fn websocket_reports_link_facts() {
         })
         .await;
     match client.recv().await {
-        ServerFrame::Mtu { mtu, .. } => assert_eq!(mtu, Some(100)),
+        ServerFrame::Mtu { info, .. } => assert_eq!(info.mtu, Some(100)),
         other => panic!("expected mtu, got {other:?}"),
     }
 
     client
         .send(&ClientRequest::SetConnectionPriority {
             connection: connection.clone(),
-            priority: ConnectionPriorityDto::High,
+            priority: ConnectionPriority::High,
         })
         .await;
     match client.recv().await {
@@ -635,7 +633,7 @@ async fn websocket_bonds_and_lists_inventories() {
     let mut client = Ws::open(&server).await;
 
     let devices =
-        async |client: &mut Ws, kind: DeviceQueryKindDto| -> (DeviceQueryKindDto, Vec<DeviceDto>) {
+        async |client: &mut Ws, kind: DeviceQueryKind| -> (DeviceQueryKind, Vec<DeviceRecord>) {
             client
                 .send(&ClientRequest::QueryDevices {
                     kind,
@@ -649,7 +647,7 @@ async fn websocket_bonds_and_lists_inventories() {
         };
 
     // Nothing is connected and nothing is paired yet.
-    let (kind, listed) = devices(&mut client, DeviceQueryKindDto::Connected).await;
+    let (kind, listed) = devices(&mut client, DeviceQueryKind::Connected).await;
     assert_eq!(kind.to_string(), "connected");
     assert!(listed.is_empty(), "no link yet: {listed:?}");
 
@@ -657,6 +655,7 @@ async fn websocket_bonds_and_lists_inventories() {
         .send(&ClientRequest::Connect {
             peripheral: "1".to_owned(),
             auto_connect: false,
+            timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
@@ -664,7 +663,7 @@ async fn websocket_bonds_and_lists_inventories() {
         other => panic!("expected connected, got {other:?}"),
     };
 
-    let (_, listed) = devices(&mut client, DeviceQueryKindDto::Connected).await;
+    let (_, listed) = devices(&mut client, DeviceQueryKind::Connected).await;
     assert_eq!(listed.len(), 1, "the connected peer: {listed:?}");
     assert!(listed[0].connected);
     assert!(!listed[0].bonded);
@@ -674,6 +673,7 @@ async fn websocket_bonds_and_lists_inventories() {
         .send(&ClientRequest::CreateBond {
             connection: connection.clone(),
             pin: None,
+            timeout_ms: None,
         })
         .await;
     match client.recv().await {
@@ -681,7 +681,7 @@ async fn websocket_bonds_and_lists_inventories() {
         other => panic!("expected bond_state, got {other:?}"),
     }
 
-    let (kind, listed) = devices(&mut client, DeviceQueryKindDto::Bonded).await;
+    let (kind, listed) = devices(&mut client, DeviceQueryKind::Bonded).await;
     assert_eq!(kind.to_string(), "bonded");
     assert_eq!(listed.len(), 1, "the paired peer: {listed:?}");
     assert!(listed[0].bonded);
@@ -695,19 +695,19 @@ async fn websocket_bonds_and_lists_inventories() {
         ServerFrame::BondState { state, .. } => assert_eq!(state.to_string(), "none"),
         other => panic!("expected bond_state, got {other:?}"),
     }
-    let (_, listed) = devices(&mut client, DeviceQueryKindDto::Bonded).await;
+    let (_, listed) = devices(&mut client, DeviceQueryKind::Bonded).await;
     assert!(listed.is_empty(), "the pair was removed: {listed:?}");
 
     // The fake's platform has no companion-association model: a typed refusal,
     // never a silent empty list.
     client
         .send(&ClientRequest::QueryDevices {
-            kind: DeviceQueryKindDto::Companion,
+            kind: DeviceQueryKind::Companion,
             services: Vec::new(),
         })
         .await;
     match client.recv().await {
-        ServerFrame::Error { category, .. } => assert_eq!(category, ErrorCategoryDto::Host),
+        ServerFrame::Error { category, .. } => assert_eq!(category, ErrorCategory::Host),
         other => panic!("expected a host error, got {other:?}"),
     }
 
@@ -716,53 +716,14 @@ async fn websocket_bonds_and_lists_inventories() {
 }
 
 #[tokio::test]
-async fn websocket_sees_radio_state_changes() {
+async fn websocket_reports_adapter_snapshot_on_status() {
     let server = Server::start(Duration::from_secs(5)).await;
     let mut client = Ws::open(&server).await;
 
-    client
-        .send(&ClientRequest::SetAdapterEnabled { enabled: false })
-        .await;
-    // Acceptance and the reported state are separate frames and may arrive in
-    // either order: a command terminal is not a platform observation.
-    let mut accepted = false;
-    let mut powered_off = false;
-    while !(accepted && powered_off) {
-        match client.recv_any().await {
-            ServerFrame::AdapterSet { enabled } => {
-                assert!(!enabled);
-                accepted = true;
-            }
-            ServerFrame::Adapter { adapter } => {
-                powered_off = adapter.state.to_string() == "powered_off"
-            }
-            other => panic!("unexpected frame {other:?}"),
-        }
-    }
-
-    // `hello` reports the live snapshot, not the assembly-time one.
     client.send(&ClientRequest::Status).await;
     match client.recv().await {
-        ServerFrame::Hello { adapter, .. } => assert_eq!(adapter.state.to_string(), "powered_off"),
+        ServerFrame::Hello { adapter, .. } => assert_eq!(adapter.state.to_string(), "poweredOn"),
         other => panic!("expected hello, got {other:?}"),
-    }
-
-    client
-        .send(&ClientRequest::SetAdapterEnabled { enabled: true })
-        .await;
-    let mut accepted = false;
-    let mut powered_on = false;
-    while !(accepted && powered_on) {
-        match client.recv_any().await {
-            ServerFrame::AdapterSet { enabled } => {
-                assert!(enabled);
-                accepted = true;
-            }
-            ServerFrame::Adapter { adapter } => {
-                powered_on = adapter.state.to_string() == "powered_on"
-            }
-            other => panic!("unexpected frame {other:?}"),
-        }
     }
 
     client.quit().await;
@@ -835,7 +796,17 @@ async fn a_second_client_cannot_take_the_scan() {
     let mut other = Ws::open(&server).await;
     other.send(&ClientRequest::scan(Some(500))).await;
     match other.recv().await {
-        ServerFrame::Busy { owner } => assert_eq!(owner, owner_id),
+        ServerFrame::Busy { owner } => {
+            assert!(!owner.is_empty(), "busy owner label must be non-empty");
+            assert!(
+                owner.starts_with("lease-"),
+                "busy owner must be a public lease label, got {owner:?}"
+            );
+            assert_ne!(
+                owner, owner_id,
+                "busy owner must not disclose another client's secret client_id"
+            );
+        }
         frame => panic!("expected busy, got {frame:?}"),
     }
     other.send(&ClientRequest::ScanWatch).await;
@@ -844,4 +815,208 @@ async fn a_second_client_cannot_take_the_scan() {
     other.quit().await;
     owner.quit().await;
     server.stop().await;
+}
+
+#[tokio::test]
+async fn slowloris_header_read_times_out() {
+    let daemon = Daemon::new(
+        fake(),
+        ServeOptions {
+            grace: Duration::from_secs(5),
+            queue_capacity: 64,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+    let (listener, endpoint) = bind("127.0.0.1:0".parse().expect("addr"))
+        .await
+        .expect("bind");
+    let task = tokio::spawn(serve_with_limits(
+        Arc::clone(&daemon),
+        listener,
+        endpoint.clone(),
+        Some(DashboardAssets {
+            index: test_index,
+            lookup: test_lookup,
+        }),
+        16,
+        Duration::from_millis(150),
+    ));
+
+    let mut stream = TcpStream::connect(endpoint.addr).await.expect("connect");
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        .await
+        .expect("write partial header");
+
+    let mut buf = [0u8; 64];
+    let outcome = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+        .await
+        .expect("slowloris connection must close before test timeout");
+    match outcome {
+        Ok(0) | Err(_) => {}
+        Ok(n) => panic!(
+            "expected connection closed on header timeout, got {} bytes: {:?}",
+            n,
+            String::from_utf8_lossy(&buf[..n])
+        ),
+    }
+
+    task.abort();
+    daemon.shutdown_host().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn idle_keep_alive_and_pipelined_http_connections_release_permits() {
+    let daemon = Daemon::new(
+        fake(),
+        ServeOptions {
+            grace: Duration::from_secs(5),
+            queue_capacity: 64,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+    let (listener, endpoint) = bind("127.0.0.1:0".parse().expect("addr"))
+        .await
+        .expect("bind");
+    let task = tokio::spawn(serve_with_limits(
+        Arc::clone(&daemon),
+        listener,
+        endpoint.clone(),
+        Some(DashboardAssets {
+            index: test_index,
+            lookup: test_lookup,
+        }),
+        2,
+        Duration::from_millis(150),
+    ));
+
+    // Connection 1: HTTP/1.1 keep-alive without `Connection: close`.
+    let mut keep_alive = TcpStream::connect(endpoint.addr).await.expect("connect 1");
+    let req1 = format!(
+        "GET / HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n\r\n",
+        endpoint.addr
+    );
+    keep_alive
+        .write_all(req1.as_bytes())
+        .await
+        .expect("write 1");
+    let mut resp1 = String::new();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        keep_alive.read_to_string(&mut resp1),
+    )
+    .await
+    .expect("keep-alive socket must be closed by server")
+    .expect("read 1");
+    assert!(resp1.starts_with("HTTP/1.1 200"), "{resp1}");
+    assert!(
+        resp1.to_ascii_lowercase().contains("connection: close"),
+        "expected Connection: close header, got:\n{resp1}"
+    );
+
+    // Connection 2: Pipelined partial second request in the same TCP write.
+    let mut pipelined = TcpStream::connect(endpoint.addr).await.expect("connect 2");
+    let req2 = format!(
+        "GET / HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n\r\nGET / HTTP/1.1\r\n",
+        endpoint.addr
+    );
+    pipelined.write_all(req2.as_bytes()).await.expect("write 2");
+    let mut resp2 = String::new();
+    tokio::time::timeout(Duration::from_secs(2), pipelined.read_to_string(&mut resp2))
+        .await
+        .expect("pipelined socket must be closed by server")
+        .expect("read 2");
+    assert!(resp2.starts_with("HTTP/1.1 200"), "{resp2}");
+    assert!(
+        resp2.to_ascii_lowercase().contains("connection: close"),
+        "expected Connection: close header, got:\n{resp2}"
+    );
+
+    // Even with both client handles still held open, permits were released so a 3rd request works.
+    let resp3 = tokio::time::timeout(Duration::from_secs(2), http_get(&endpoint, "/", None))
+        .await
+        .expect("3rd request must not block on exhausted permits");
+    assert!(resp3.starts_with("HTTP/1.1 200"), "{resp3}");
+    drop((keep_alive, pipelined));
+
+    task.abort();
+    daemon.shutdown_host().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn upgraded_websocket_stays_alive_past_http_header_timeout() {
+    let daemon = Daemon::new(
+        fake(),
+        ServeOptions {
+            grace: Duration::from_secs(5),
+            queue_capacity: 64,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+    let (listener, endpoint) = bind("127.0.0.1:0".parse().expect("addr"))
+        .await
+        .expect("bind");
+    let task = tokio::spawn(serve_with_limits(
+        Arc::clone(&daemon),
+        listener,
+        endpoint.clone(),
+        Some(DashboardAssets {
+            index: test_index,
+            lookup: test_lookup,
+        }),
+        2,
+        Duration::from_millis(150),
+    ));
+
+    let origin = endpoint.origin();
+    let stream = connect_raw(&endpoint, &endpoint.token, &origin)
+        .await
+        .expect("ws upgrade");
+    let mut client = Ws { stream };
+    client
+        .send(&ClientRequest::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_id: None,
+        })
+        .await;
+    assert!(matches!(client.recv().await, ServerFrame::Hello { .. }));
+
+    // Remain completely idle for > 2x the HTTP header timeout.
+    tokio::time::sleep(Duration::from_millis(320)).await;
+
+    client.send(&ClientRequest::Status).await;
+    assert!(
+        matches!(client.recv().await, ServerFrame::Hello { .. }),
+        "upgraded WebSocket must remain alive past HTTP header timeout"
+    );
+
+    client.quit().await;
+    task.abort();
+    daemon.shutdown_host().await.expect("clean shutdown");
+}
+
+#[test]
+fn write_token_creates_missing_parent_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("bleng-token-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let token_path = root.join("nested").join("desktop.sock.token");
+    write_token(&token_path, "secret-token").expect("write_token creates missing parent dirs");
+
+    let contents = std::fs::read_to_string(&token_path).expect("read token");
+    assert_eq!(contents.trim(), "secret-token");
+    let mode = std::fs::metadata(&token_path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+    let _ = std::fs::remove_dir_all(&root);
 }

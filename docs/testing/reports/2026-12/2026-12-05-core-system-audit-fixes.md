@@ -1,0 +1,74 @@
+# Core system audit fixes: crates, backends, and React Native / Tauri integrations
+
+Status: **landed in the working tree 2026-12-05, host-verified only.** No RF, simulator, or
+physical device lane was run for this change. Re-run Apple and Android device/RF lanes before
+treating platform backend changes as device evidence.
+
+Scope: `crates/bleng`, `crates/bleng-backend-kit`, `crates/bleng-ffi`, `crates/bleng-server`,
+`crates/bleng-wire`, `backends/apple`, `backends/android`, `backends/in-memory`,
+`tools/ubrn`, `integrations/react-native-bleng`, `integrations/tauri-plugin-bleng`,
+`tools/api_parity.py`, and `docs/research/abi-freeze/abi-freeze-inventory.md`.
+
+## Defects fixed
+
+### Batch A — L0/L2 engine, FFI, and platform backends
+
+| # | Area | Defect | Fix |
+|---|---|---|---|
+| A1 | `crates/bleng` | `GattInvalidated` + rejected `DisableNotifications` dispatch left a zombie subscription route that blocked GATT rediscovery (`GattBusy`) forever. | `SubscriptionReservations::resolve_dispatch` now removes any route marked `invalidated` alongside `SubscriptionDisposition::Remove`. |
+| A2 | `crates/bleng` | `BleEvent::GattInvalidated` bypassed `try_buffer_dispatch_pending_event`, letting an invalidated GATT database commit as live or dropping pre-invalidation notifications. | Buffered `GattInvalidated` behind pending `DiscoverGatt` and subscription transitions and replayed it safely on rejected dispatches. |
+| A3 | `crates/bleng` | `BackendPort::drop_data` called `fail_notification_overflow` before `NotificationStateChanged(Enabled)` bound `SubscriptionId`, silently dropping data without failing the lane. | Added `characteristic_id` to `fail_notification_overflow`; unbound lanes record pre-bind overflowed `SubscriptionId`s and fail closed immediately upon binding. |
+| A4 | `crates/bleng` | `Bleng::cancel_operation(command_id)` returned `NotInFlight` for same-connection parked submissions, which then still dispatched. | `BeginItem` carries `command_id`, `cancellable` (`false` for `BeginDisconnect`), and a pre-claim cancel hook; `request_operation_cancellation` checks `self.parked` first. |
+| A5 | `crates/bleng` | In-flight `RefreshGattCache` did not block concurrent GATT reads/writes/subscriptions; `Disconnect` during accepted unfinished `Connect` stalled when the backend reported connect error without `Disconnected`. | Added `IoReservations::has_pending_refresh()` checks across GATT/descriptor/subscription validation, and let `DisconnectReservation` accept `ConnectionStateChanged(Some(connect_cmd), Err)` as teardown evidence. |
+| A6 | `crates/bleng` | `WaiterTicket::wait_until` could discard a settled pre-close result as `Closed` if scheduling passed `deadline`; `From<ProviderError>` dropped backend `platform_details`. | Preserved `Timeout` claim hand-back when `completed_before_close` is true; routed `ProviderError::{Apple,Android}` through `gate_failure`. |
+| A7 | `crates/bleng-ffi` | `Central::shutdown()` / `shutdown_view()` on an unstarted `Central` called `tokio::task::spawn_blocking` outside any Tokio runtime (guaranteed panic across UniFFI). | Disposed unstarted backends on a dedicated OS thread with a runtime-free `oneshot` channel. Added `unstarted_shutdown_succeeds_without_ambient_tokio_runtime`. |
+| A8 | `crates/bleng-ffi` | `StartGuard` disarmed before `bleng.shutdown().await` (wedging `Starting` on cancel) and skipped `backend.dispose()` on shutdown failure; `retention::retire` failed immediately on `Starting`/`ShuttingDown` and blocked on timeout; `CentralBond::next_state` set `ended: true` on non-terminal errors; `Central::submit` held `self.inner` across `f(bleng)`; `finish_shutdown` marked `owner_closed: true` on `Platform` errors. | Kept `StartGuard` armed through cleanup, always disposed unattached backends, retried `Busy` within `SHUTDOWN_BUDGET` + called `runtime.shutdown_background()` in `retention::retire_owned`, distinguished non-terminal bond errors (`ended: false`), cloned `Arc<Bleng>` before unlocking in `submit`, and set `owner_closed` true only for `Ok` / `ResourcesNotZero`. |
+| A9 | `backends/apple` | `WatchdogKind::Disconnect` emitted `command_id: Some(disc_cmd)` with `Err`, leaving `bleng`'s `ConnectionReservation` permanently wedged (`PeripheralBusy`). | Emitted `command_id: None` on `WatchdogKind::Disconnect` expiry (matching `Retiring`). |
+| A10 | `backends/apple` | `handle_notification_state` ignored requested `enable` direction; `CBManagerState::Resetting` left invalid `CBPeripheral`s cached and `retain_peripheral` refused replacement; `initialize` held the state mutex across `CBCentralManager::initWithDelegate_queue_options` (iOS restoration deadlock risk); `didModifyServices:` lacked a discovery orphan fence and skipped empty `invalidatedServices`; `discovery.rs` treated `nil` collections as fatal `Internal` errors; `cancel_operation` never returned `AlreadyTerminal`; `fail_closed_after_panic` left `Connecting` links stranded; `didConnect` cancelled restored peripherals before adoption. | Checked `is_notifying == enable`, purged cached peripherals below `PoweredOff` and updated stale pointers in `retain_peripheral`, created `CBCentralManager` outside the state mutex, added `OrphanDiscovery` fencing and removed the `count() == 0` early return, treated `None` collections as empty, added `EventSink::observe_emitted` + bounded `completed_commands` history for `AlreadyTerminal`, settled `Connecting` on callback panic, and preserved restored peripherals in `didConnect`. |
+| A11 | `backends/android` | `BlengSeam.watchBonds` used `Context.RECEIVER_NOT_EXPORTED` on API 33+, blocking `ACTION_BOND_STATE_CHANGED` from `com.android.bluetooth` (UID 1002). | Switched API 33+ bond receiver registration to `Context.RECEIVER_EXPORTED`. |
+| A12 | `backends/android` | `AndroidScanMode::Opportunistic` mapped to `3` (`@SystemApi SCAN_MODE_AMBIENT_DISCOVERY`) instead of `-1` and collided with the `< 0` unset sentinel; stale `ForwardingCallback` forwarded `onScanFailed`/`onScanResult`; `on_dispatch_failed` ignored `link.orphan`; `discoverServices()` lacked an orphan fence; `connectGatt` raced fast `STATE_CONNECTED`; `disconnect` on `Connecting` waited 30s on `gatt.disconnect()`; `install_context` accepted `null` and pinned raw `Activity`; `IoKey` shared read/write variants; `on_rssi` mapped errors as ATT codes; disconnect watchdog/failure used `command_id: Some(command)`. | Mapped `Opportunistic => -1` with `i32::MIN` sentinel, guarded `ForwardingCallback` with `callback == this`, lifted `link.orphan` in `on_dispatch_failed`, added `orphan_discovery` fence, registered `GattBridge` before `connectGatt` and guarded `characteristicCache.put`, closed `Connecting` links immediately on `disconnect`, rejected null and normalized to `getApplicationContext()`, split `IoKey` by direction, passed `is_att = false` in `on_rssi`, and emitted `command_id: None` on disconnect timeout/failure. |
+| A13 | `backends/in-memory` | `FakeBackend::disconnect` orphaned held reads (`None` connection ID); `cancel_operation` returned `NotCancellable` instead of `NotInFlight`; negotiated MTU was not persisted. | Typed `BlockedOp::{Connect,Read}(ConnectionId)` so disconnect retires held reads, returned `CancelOutcome::NotInFlight`, and persisted negotiated MTU on `FakeLinkState`. |
+
+### Batch B — `bleng-server` & `bleng-wire`
+
+| # | Area | Defect | Fix |
+|---|---|---|---|
+| B1 | `crates/bleng-server` | Large `ScanStart.millis` panicked `Instant::now() + Duration` and stranded physical scans. | Validated `1..=MAX_SCAN_MILLIS` (24 h) in `scan_start` and used `checked_add` in `run_scan`. |
+| B2 | `crates/bleng-server` | `reattach()` did not update `lease.close`; stale-lease exits could alias and kill a new client's lease; eviction/writer death during 24 h `auto_connect` trapped sessions; `spawn_notification_pump` and 5 `finish_scan` callers discarded `evict()` scan sessions; `Quit`/protocol/timeout orphaned live operations; repeated `Hello` corrupted ownership; `Disconnect` dropped lease tracking before dispatch succeeded; `finish_scan` clobbered newer scans; carrier startup/exit leaked tasks or skipped `shutdown_host()`; `http.rs` used `eprintln!`, path-based `set_permissions`, inline CSP-blocked style, and single-header `Sec-WebSocket-Protocol` lookup. | Added per-session `session_token` checked on `release_now`/`begin_grace`/`record_*`, updated `lease.close` on `reattach`, added `writer_closed` notification and immediate abort+cancel on eviction/writer death/quit/protocol/timeout, rejected duplicate `Hello`, moved `drop_connection` after disconnect success, guarded `finish_scan` by active session and cleared `observing`, routed all overflows through cascading `handle_overflow`, dropped pre-`Hello` leases immediately, aborted sibling carriers and shut down host on exit, and cleaned up `http.rs` (`tracing::warn!`, fd `file.set_permissions`, CSP-clean placeholder, `get_all`). |
+| B3 | `crates/bleng-wire` | Doc comment claimed `ServerFrame::Error` `domain` could be `null`. | Updated doc comment to match non-null `FailureDomain`. |
+
+### Batch C — React Native & Tauri integrations
+
+| # | Area | Defect | Fix |
+|---|---|---|---|
+| C1 | `tools/ubrn` + `integrations/react-native-bleng` | Generated C++ `rsLambda` was a process-global unsynchronized `std::function` (Tokio-vs-teardown data race and overlapping-reload UAF/hang), and iOS `NativeBlengBridge.mm` lacked an install idempotency guard. | Added `tools/ubrn/ubrn-0.31.0-8-callback-thread-safety.patch` (mutex-guarded, `jsi::Runtime*`-tagged `rsLambda` in `CallbackFunction.cpp`/`wrapper.{hpp,cpp}`/`macros.cpp`, wired into `tools/ubrn/build-port.sh`), regenerated ubrn bindings + `SHA256SUMS`, and added `installed_` guard + atomic `token_` + off-JS-thread `retireHost` in `NativeBlengBridge.mm`. |
+| C2 | `integrations/react-native-bleng` | Android `NativeBlengBridgeModule` `hold()`/`invalidate()` async race could leak or evict a newer engine's `Central`; `bleng_bridge.cpp` lacked `cthis()` null check and `try/catch` around `JNIEXPORT`; `watchAdapter()` never detached its native lane and `dispose()` was a no-op on adapter/companion/subscription facades; `CentralSubscriptionFacade.detach()` raced batched `nextEvent()`; `shareLane`/`watchAdapter`/`watchEnd` leaked unhandled rejections on listener throws; `central.ts` routed unsupported platforms to Android; `android/build.gradle` ignored `rootProject.ext` and untrimmed ABI lists; `Package.swift` excluded nonexistent `"packaging"` instead of `"tests"`. | Synchronized `install`/`hold`/`retire`/`invalidate` with `lifecycleLock` + `invalidated` check, wrapped `bleng_bridge.cpp` with `try/catch` and null check, exposed `detach()` on `BlengAdapterObservation` & `BlengCompanionPresence` (and updated `tools/api_parity.py` + freeze inventory), implemented `dispose()` across facades, called `lane.detach()` in `watchAdapter`, guarded `CentralSubscriptionFacade` with `detached` + `generation`, isolated listener exceptions in `watch.ts`/`share.ts`, explicitly rejected unsupported `Platform.OS`, trimmed ABIs and respected `rootProject.ext`, and fixed `Package.swift` excludes. |
+| C3 | `integrations/tauri-plugin-bleng` | `HostState::retire()` was not cancel-safe (could deadlock `RunEvent::Exit`); `HostState.subscriptions` leaked on disconnect/`GattInvalidated`/overflow; concurrent `wait_*` deleted in-flight submissions on `bleng.operation_result_consumed`; `take_owner()` raced concurrent `begin_*`/`wait_*`; unwaited `begin_scan` wedged scanning; Android `PermissionRequest` spawned a JNI task per command with no coalescing or dialog timeout; `bond_next` bypassed `bleng::failure`; `beginSubscription().nextEvent()` threw synchronously before enable; `ScanLane.isScanning()` stuck true on delivery errors; post-retirement commands returned bookkeeping errors instead of `bleng.closed`; `install_link` stranded links on `Err(Unavailable)`; `begin_scan` `millis` was unvalidated with uncancellable sleep; `guest-js` lacked numeric validation and `ScanState` re-export; `begin_companion_association` omitted `deviceProfile`/`notifyOnDeviceNearby`. | Drove `owner.shutdown()` inside a detached task with a drop guard in `HostState::retire`, retired subscriptions on link end and terminal `subscription_next`, preserved submissions on `bleng.operation_result_consumed`, checked `is_retired()` under locks and at command entries, tracked/pruned unwaited scans via `pending_scan_session`, cached grants + coalesced in-flight asks + added 60s dialog timeout in `android.rs`, projected `bond_next` through `bleng::failure`, aborted bounded scan timers on stop/shutdown, validated `millis`/`timeoutMs`/`mtu` in Rust and JS, made `nextEvent` `async`, fixed `ScanLane.isScanning()` and watcher error isolation, forwarded companion options, strengthened `isFailure()`, and re-exported `ScanState`. |
+
+## API / inventory impact
+
+- **UniFFI snapshots (`api-snapshots/`):** unchanged (`verified 6 reviewed API snapshots`).
+- **Freeze inventory (`docs/research/abi-freeze/abi-freeze-inventory.md`):** regenerated cleanly to record `BlengAdapterObservation.detach` and `BlengCompanionPresence.detach` (aligned in `tools/api_parity.py`).
+- **ubrn generated tree (`integrations/react-native-bleng/{src,cpp}/generated`):** regenerated from the patched `ubrn-port` generator and verified via `just react-native::ubrn-generated-check`.
+
+## Verification commands run (all green)
+
+```text
+pixi run env -u RUSTC_WRAPPER cargo fmt --all -- --check
+pixi run env -u RUSTC_WRAPPER cargo fmt --manifest-path integrations/tauri-plugin-bleng/Cargo.toml -- --check
+pixi run env -u RUSTC_WRAPPER cargo clippy --workspace --all-targets -- -D warnings
+pixi run env -u RUSTC_WRAPPER cargo test --workspace --no-fail-fast   # outside sandbox for server socket tests
+pixi run env -u RUSTC_WRAPPER just tauri::plugin-lint
+pixi run env -u RUSTC_WRAPPER just tauri::plugin-test                 # 32 passed
+pixi run env -u RUSTC_WRAPPER just binding::snapshot-check            # 6 snapshots verified, 7 tests OK
+pixi run env -u RUSTC_WRAPPER just binding::freeze-inventory-check    # freeze_inventory=fresh
+pixi run env -u RUSTC_WRAPPER just react-native::ubrn-generated-check # ubrn_generated=fresh
+pixi run env -u RUSTC_WRAPPER just desktop::api-parity                # 8 tests OK
+pixi run python -m unittest tools.tests.test_layering                 # 3 tests OK
+pixi run python -m unittest discover -s tools/tests/android           # 29 tests OK
+(integrations/react-native-bleng) npm run typecheck
+(tests/consumers/react-native-bleng) npx --no-install jest --runInBand # 22 suites, 242 passed
+(frontends/dashboard) pixi run pnpm exec tsc --noEmit
+(frontends/dashboard) pixi run pnpm test                              # 7 files, 89 passed
+javac -Werror -cp .../android-37.0/android.jar backends/android/java/dev/blengine/bleng/rust/BlengSeam.java
+```

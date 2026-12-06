@@ -24,8 +24,8 @@ Swift/Kotlin test targets, not in this library.
 The maintained mobile modules consume only published production artifacts:
 
 ```text
-Android: standard RN Android library module + dev.blengine:bleng:0.0.1 + dev.blengine:blehub-android:0.0.1
-Apple:   staged combined apple-bleng UniFFI package + BleHubApple
+Android: standard RN Android library module + dev.blengine:bleng:0.0.1
+Apple:   staged combined apple-bleng UniFFI package (BlengFfi)
 ```
 
 The Apple package line is staged explicitly with:
@@ -34,12 +34,9 @@ The Apple package line is staged explicitly with:
 pixi run just react-native stage-apple-bleng
 ```
 
-This is separate from the default `apple-production` staging used by the BleHub-only RN package.
-Both lanes copy the shared backend Podspec from
-[`platforms/apple/packaging/BleHubApple.podspec`](../../platforms/apple/packaging/BleHubApple.podspec),
-not from integration-owned duplicates. This package retains its backend SwiftPM manifest under
-`packaging/apple/Package.swift`; `tools/react_native/stage_bleng_apple.py` generates its combined
-UniFFI Podspec. The BleHub-only lane keeps its own UniFFI template and native image.
+It stages the combined `BlengFfi` podspec and XCFramework (which includes the Rust CoreBluetooth
+backend assembled by `Central.nativeApple`) via `tools/react_native/stage_apple.py`. There is
+no separate Swift backend or `BleHubApple` umbrella pod.
 
 The formal iOS consumer has one maintained compile entry:
 
@@ -47,20 +44,31 @@ The formal iOS consumer has one maintained compile entry:
 pixi run just react-native formal-host-ios-build
 ```
 
-It stages the combined Apple package and checks/generates the locked Nitro glue; Node and Pod
+It stages the combined Apple package and proves the checked-in ubrn bindings are fresh; Node and Pod
 installation remain explicit prerequisites, not work hidden in the ordinary build. One [build
-owner](../../tools/react_native/bleng_ios_consumer.py) then validates the installed formal Podspec,
-compiles the four native adapter/owner sources in an isolated staged SwiftPM graph **without
-Nitro/React**, and builds the existing formal CocoaPods App/native-test workspace. The isolated
-target belongs to the formal host's `ios/PlatformContract`; its rendered project and build output
-live only in `.work/`.
+owner](../../tools/react_native/ios_consumer.py) then validates the installed formal Podspec and
+builds the formal CocoaPods App/native-test workspace. The iOS native contract is the bridge itself:
+`ios/NativeBlengBridge.mm` installs the generated JSI host objects into a real Hermes runtime and
+forwards owner retention to the image. The former Swift/Nitro platform contract, its isolated
+compile lane and the Swift/Nitro compile consumer have been retired.
+
+The package ships **two iOS manifests**: `BlengReactNative.podspec` (React Native's current default,
+CocoaPods) and `Package.swift` (React Native 0.88's opt-in SwiftPM autolinking, the same
+hand-authored community-library shape Reanimated/Screens/SVG use). Both consume the same
+`ios/NativeBlengBridge.mm` and generated `cpp/` wrappers. The SwiftPM manifest takes the image as a
+`BlengFfiNative` binary target; in this checkout staging links it into `apple/` (git-ignored and
+outside npm's `files`), and a published package replaces that target with `url:` + `checksum:`.
+
+`formal-host-ios-build` validates the SwiftPM manifest parses and stops there: the maintained host
+still builds through CocoaPods. A full SPM host build is a separate lane until React Native makes
+SwiftPM the default (0.89 target).
 
 `formal-host-ios-build` accepts one positional Just argument: omitted or `false` verifies the local
 Pods-preparation receipt; `true` explicitly passes Python `--refresh-pods`. Missing or stale
 preparation fails closed without adoption or fallback. Explicit refresh invalidates before install
 and seals only after successful installation. Source/native byte edits are accepted, while metadata,
-codegen, schema, dependency-membership or environment drift requires refresh. The host Podfile
-rejects a requested prebuilt React Native source fallback.
+schema, dependency-membership or environment drift requires refresh. The host Podfile rejects a
+requested prebuilt React Native source fallback.
 
 Missing package dependencies cannot be hidden by the host's explicit Pod dependencies. The build is
 unsigned generic iOS Simulator `build-for-testing`: it neither executes native/UI tests nor
@@ -69,108 +77,91 @@ source/local-package host is not a clean npm-tarball/artifact-only gate; the nat
 consumers retain their independent packaging/provenance responsibilities. The former standalone
 Swift/Nitro compile consumer and its duplicate npm/Pod setup have been retired. See the [iOS Pods
 preparation boundary](../../tools/react_native/README.md#formal-ios-pods-preparation-boundary) and
-[current candidate report](../../docs/testing/reports/2026-11-11-ios-pod-preparation-boundary.md).
+[current candidate report](../../docs/testing/reports/2026-11/2026-11-11-ios-pod-preparation-boundary.md).
 
-On Apple, `platforms/apple/Sources/BleHubApple` is the only backend source of truth. The
-`.work/staged/apple-bleng-react-native/BleHubApple/Sources` tree is generated staging output copied
-by the package recipe for CocoaPods and must not be edited directly. Android consumes the published
-`blehub-android` backend artifact rather than copying backend sources.
+On Apple, `backends/apple` (crate `bleng-backend-apple`, compiled into `libbleng_ffi.a`) is the only
+backend source of truth. Android consumes the published `dev.blengine:bleng` AAR (which includes
+`bleng-backend-android` and `BlengSeam`) rather than copying backend sources.
 
-Both platforms expose a lifecycle Nitro bridge with a typed initialization snapshot, backed by
-the Rust `Supervisor` and the native `PlatformSession` adapter. The Android package is a single root library module so RN CLI
-can autolink it directly; it does not require a nested `:library` project. Nitro's C++/JNI code is generated/minimal framework glue only;
-Swift implements the iOS HybridObject and Kotlin implements the Android HybridObject. No hand-written
-C++ BLeng or UniFFI business interface is maintained. `createBlengCentral()` exposes typed
-initialization/close, the approved scan operation projection, the connect/disconnect operation
-projection, the GATT discovery/read/write/RSSI projection, the notification subscription stream and
-the adapter-state observation lane (`beginAdapterObservation()`). It does not expose raw UniFFI
-handles, operation IDs, raw BLE commands/events, recovery context, generation IDs or policy plans.
-Owner retirement and fresh-owner recovery remain internal Supervisor actions, not JS methods.
+Both platforms expose the same object model through the ubrn (uniffi-bindgen-react-native) JSI
+bridge: `NativeBlengBridge` (Kotlin on Android, ObjC++ on iOS) installs the generated host objects,
+and the image assembles the Rust `Central` in-process. The Android package is a single root
+library module so RN CLI can autolink it directly; it does not require a nested `:library` project.
+The C++ is the generated ubrn glue plus one platform install file (`cpp/bleng_bridge.cpp` on
+Android, `ios/NativeBlengBridge.mm` on iOS). No hand-written C++ BLeng or UniFFI business interface
+is maintained. `createBlengCentral()` exposes typed initialization/close, the approved scan
+operation projection, the connect/disconnect operation projection, the GATT
+discovery/read/write/RSSI projection, the notification subscription stream and the adapter-state
+observation lane (`beginAdapterObservation()`). It does not expose raw UniFFI handles, operation
+IDs, or raw BLE commands/events. Owner retirement remains an internal `Central` action, not a JS method.
 Notifications are not implemented by importing artifact
 consumer code or adding `dev.bleng` dependencies to the legacy integration. Remaining RF/reload
 migration must retain meaningful host/HIL evidence before the internal probe and legacy host can be
 deleted.
 
-## Apple engine lifetime
+## Owner lifetime
 
-On iOS, `createBlengCentral()` materializes the private lifecycle TurboModule before
-constructing the Nitro owner, then binds that actual NativeState to the module instance belonging
-to this runtime. Missing module/binder, duplicate binding and cross-engine rebinding fail closed.
-The production native constructor also rejects `initialize()` while unbound; the factory cannot be
-bypassed by directly asking Nitro for the registered object name. Update the JS package and native
-binary together; an older binary without this module cannot satisfy the new factory.
+On both platforms, `createBlengCentral()` installs the generated JSI modules into the current engine
+on the first `initialize()`, constructs the Rust owner through `Central.nativeApple` /
+`Central.nativeAndroid`, and then hands the image the owner's UniFFI handle (`hold`). A missing
+install or an invalid pointer fails closed instead of continuing.
 
-One module retains at most 64 bound native owners until invalidation, including explicitly closed
-owners that could otherwise restart in the same live runtime. Capacity rejection does not claim
-or retire the rejected object. RN's `RCTInvalidating` callback permanently seals each bound owner
-and starts its existing native retirement barrier without calling into the old JS runtime.
-Synchronous callback return is not async cleanup completion or resource-zero. Native consumers
-may observe the retained result, including cleanup failure; no lifecycle controls, IDs or raw
-handles are exported to JS by this mechanism.
+The process-wide retention registry tracks each retained `Central` by monotonic `owner_id`. RN's engine teardown (`invalidate()` on
+Android, the ObjC++ module destructor on iOS) calls `retire`, which drains the owner under the
+image's bounded 10 s budget. A token from an older engine is refused, so a late teardown cannot close
+the newer engine's owner. Synchronous callback return is not async cleanup completion or
+resource-zero; native consumers may observe the retained result, including cleanup failure. No
+lifecycle controls, IDs or raw handles are exported to JS by this mechanism.
 
-An owning native host may attach the exact predecessor lifetime before binding any new owner.
-The successor's `initialize()` waits for the actual old RN callback and successful native retirement
-before constructing a backend, then revalidates its start ticket. Observation deadlines are
-bounded to 1–30 seconds; expiry does not cancel old cleanup or manufacture callback evidence.
-Invalidation cancels pending startup admission, and a failed intermediate engine cannot erase
-an earlier transition failure. There is no process-global current-engine registry.
+The iOS half is the same split, with one fewer seam: `ios/NativeBlengBridge.mm` installs the two
+generated host objects into the runtime and forwards `hold`/`retire` to the image's C surface
+(`bleng_central_retain` / `bleng_central_retire`). There is no Objective-C owner class and no
+Swift bridge; the ObjC++ module's destructor is the engine-teardown signal.
 
-The formal native target exercises real Hermes/manager invalidation and same-process, same-host
-`RCTHost` reload using a bundled entry that calls the actual package factory and `initialize()` over
-scripted BLE backends. The formal consumer's AppDelegate and reload harness now share one
-host-scoped `FormalReactNativeDelegate` that installs these predecessor relationships before RN
-receives a replacement module. It must belong to one factory/host, not be reused across hosts.
-Creation rejection returns a sealed, non-bindable module so RN can finish registration and invoke
-real invalidation; it never silently falls back or reports rejection as successful startup.
+The formal native bundle proves the install path in a real Hermes runtime on the simulator, and the
+`Central.nativeApple` owner starts and shuts down there (radio behaviour is a device-scene fact,
+not a simulator one). Invalidation cancels pending startup admission; there is no process-global
+current-engine registry.
 
-Simulator tests also mount a small Fabric status view and independently inspect its native
-UIKit subtree across reload. This is not the full workbench, a presented App window, physical
-BLE, mobile/RF, Android engine binding or completed legacy migration. See
-[runtime binding](../../docs/testing/reports/2026-11-10-apple-engine-runtime-binding.md),
-[scoped RCTHost reload](../../docs/testing/reports/2026-11-11-apple-rcthost-reload.md), and
-[shared App delegate/rendered-subtree evidence](../../docs/testing/reports/2026-11-11-apple-formal-delegate-rendered-reload.md).
+## Platform lifetime (ubrn)
 
-## Android engine lifetime
+Android's Nitro hybrids, their mapping files, the spec-less lifecycle TurboModule and the Kotlin
+engine-lifetime registry were removed. The Android native surface is now one codegen module,
+`NativeBlengBridgeModule` (from `specs/NativeBlengBridge.ts`), registered by a minimal
+`BlengReactNativePackage`. It loads `libbleng_ffi.so`, hands the Java seam the application
+context, installs the generated JSI host objects, and forwards the JS-owned `Central` handle to
+the image. `BlengReactNativePackage` registers nothing else on Android.
 
-Android now carries the same semantics, implemented where the platform actually provides a hook.
-`BlengEngineLifetime` (pure Kotlin) seals admission at first invalidation, retires every bound
-owner and aggregates their exact close receipts, links at most one successor, and gates that
-successor on the predecessor's clean retirement with a bounded 1–30 s observation window. A
-cancelled or never-dispatched predecessor gate cannot be reported as a clean retirement.
+The Android glue is split by what each layer can actually do:
 
-`BlengEngineLifetimeRegistry` resolves a lifetime only from the exact engine key; an unknown key
-returns `null` instead of a default, so there is no process-global current-engine shortcut.
-`HybridBlengCentral` binds to the lifetime of its own `ReactApplicationContext` at
-construction and refuses `initialize()` while unbound.
+- **Kotlin** registers the module, parses the pointer and forwards `hold`/`retire` — no lifetime
+  state of its own.
+- **C++** (`android/src/main/cpp/bleng_bridge.cpp`) only installs the two generated JSI host
+  objects. A JSI runtime and ubrn's `registerModule` are C++ APIs, and the `CallInvokerHolder` the
+  modules need is an fbjni hybrid object no Java or Rust caller can unwrap.
+- **The image** (`crates/bleng-ffi/src/retention/android.rs`, exported through the
+  `dev.blengine.bleng.rust.CentralLifetime` seam class) owns the retained owners: it tracks each
+  live `Central` by monotonic `owner_id` in a multi-slot retention registry and drives
+  `Central::shutdown` under a 10 s budget. Tokens make a late teardown of an old engine refuse to
+  close a newer engine's owner.
 
-`BleHubBlengEngineLifecycleModule` is the RN boundary: a spec-less TurboModule with no JavaScript
-method, created eagerly per engine, whose `invalidate()` retires that engine. RN 0.87 bridgeless
-`TurboModuleManager.invalidate()` is what delivers that callback. Engine retirement is permanent:
-the bound owner refuses a later `initialize()` from a torn-down engine, while an explicit `close()` still
-allows a JS-level restart.
+`AndroidRustCentralOwner` is now test-only: it moved to
+`tests/consumers/react-native-bleng/android/app/src/androidTest/`, so the package no longer ships
+a Kotlin-level owner nobody in production uses. Its `initializePlatform(context)` performs the
+two process-level steps (image load plus `BlengSeam.initialize`) once, and the companion
+inventory/presence/association instrumented tests use it directly.
 
-Successor gating has a production caller: `BleHubBlengEngineHostWiring` is owned by the host's
-`ReactPackage` instance, which lives as long as the host and therefore survives engine reloads.
-`getModule(name, context)` runs once per new engine and installs the exact predecessor there, and a
-refused link seals the successor instead of letting it start ungated. That package instance is the
-Android analogue of Apple's host-scoped delegate; there is no process-global current engine.
-
-Nitro's Android side has no Kotlin JSI binding hook, so `NitroModules.applicationContext` is the one
-engine-context source and the owner performs an exact-context lookup that fails closed. One live
-`ReactHost` per process is therefore required; a concurrent-engine setup is an unverified limitation,
-not a supported mode. There is no test-only bypass in production code.
-
-Verified: 45 JVM tests (including 21 new lifetime/registry/wiring tests), Android App plus
-`androidTest` compilation, and a **real device reload gate** (`formal-host-android-engine-reload-test`)
-that starts, reloads and destroys a real `ReactHost` in the formal host App's instrumentation
-process. See
-[parity report](../../docs/testing/reports/2026-11-11-android-engine-retirement-parity.md).
+The old Android lifetime registry, its host wiring and the real-device engine-reload gate exercised
+that removed layer, so they were deleted with it. The `AndroidRustCentralOwner` tests cover the
+surviving backend; the retention state machine has host unit tests in the image, and the
+install/hold/retire path is covered by the formal host build, the managed scan and the engine-reload
+gate on a real device.
 
 ## Connection projection
 
 One failure DTO serves every operation view. `BlengFailureInfo` (`domain`, `code`, `message`,
-optional platform details) is produced by Rust in `crates/bleng-supervisor/src/ffi/failure.rs` and
-projected mechanically by `BlengFailureMapping` on both platforms; scan and connection results never
+optional platform details) is produced by Rust in `crates/bleng/src/failure.rs` (wrapped for UniFFI
+in `crates/bleng-ffi/src/failure.rs`) and projected mechanically by both platforms through ubrn; scan and connection results never
 classify one runtime error differently. `code` is stable, `message` is display-only.
 
 Connecting starts from the capability an advertisement produced: `BlengPeripheral.beginConnect()`
@@ -184,7 +175,7 @@ native state unknown, so the UI keeps the capability instead of claiming a close
 
 Declared timeout values are validated by Rust before any submission allocates a command; a projected
 `input/invalid_timeout` failure means no command was sent. Submission, waiting, deadlines and
-cancellation stay inside BLeng — the Swift/Kotlin bridge only maps DTOs.
+cancellation stay inside BLeng — both platform bridges only forward the Rust DTOs.
 
 Verified: Rust `ffi_scan` integration tests cover success, single-consumer semantics and the
 retired-owner refusal of both capabilities; 5 Jest Workbench tests cover the JS path; the formal
@@ -207,8 +198,9 @@ Design decisions worth keeping:
   topology are not re-pointed. Submission stays bounded and accepted, and Rust rejects the stale
 topology at admission (`bleng.not_ready.gatt_not_ready`) with nothing dispatched — verified by a
   test that rediscovers and then addresses the retired topology.
-- **Descriptors are data only.** Nothing in BleHub's contract reads or writes a descriptor, so the
-  projection is `{ uuid }` and the descriptor handle is dropped rather than exported for symmetry.
+- **Descriptors are addressable capabilities.** `BlengGattDescriptor` exposes `uuid()`,
+  `beginRead()`, and `beginWrite(value)`, scoped to the exact discovered characteristic and GATT
+  session. Descriptor writes always expect an ATT response.
 - **Two-state service kind.** Both platform contracts answer primary/secondary for every
   discovered service (CoreBluetooth's `isPrimary`, Android's
   `SERVICE_TYPE_PRIMARY`/`SERVICE_TYPE_SECONDARY`), so `primary: bool` projects as
@@ -224,7 +216,7 @@ topology at admission (`bleng.not_ready.gatt_not_ready`) with nothing dispatched
 
 Verified: 5 Rust `ffi_scan` GATT tests (snapshot projection, single-consumer read/write, replaced
   topology, zero/negative RSSI, retired-supervisor detachment), 6 Jest Workbench GATT tests,
-  `bleng-snapshot-check`, and both formal App/test graphs compiling.
+  `snapshot-check`, and both formal App/test graphs compiling.
 Not verified: any of it on a real peripheral, or on a real iPhone. No characteristic has been read
 from or written to an actual device, so this is not RF or "works with real hardware" evidence.
 
@@ -280,7 +272,7 @@ retired-owner terminal, foreign-subscription filtering), 8 Jest Workbench tests,
 graphs compiling, and the macOS artifact consumer re-running the typed-operation chain against the
 regenerated package image. Not verified: a real notification from a real peripheral or iPhone, and
 the gated RF notification scenarios. See
-[notification subscription report](../../docs/testing/reports/2026-11-12-rn-notification-subscription.md).
+[notification subscription report](../../docs/testing/reports/2026-11/2026-11-12-rn-notification-subscription.md).
 
 ## Internal scan event handoff
 
@@ -318,8 +310,8 @@ const closed = await central.close()
 refusal is data, exactly as `close()` reports a cleanup failure. `requireOutcome` is the throwing
 view of that same union (built on the one `BlengOperationError`), not a second result type. The
 `snapshot` projects the exact `ForeignOwnerStart.adapterSnapshot` returned by Rust initialization.
-Swift/Kotlin only map the four adapter states, five authorization
-states and optional name; they do not infer readiness or reconstruct identity from callbacks.
+ubrn only maps the four adapter states, five authorization states and optional name; it does not
+infer readiness or reconstruct identity from callbacks.
 The scan and connection authorizations are independent. Missing names remain absent and empty
 names remain empty. Initialization may succeed with `poweredOff`, `unavailable`, `unknown`,
 `denied` or `notDetermined`; success means the session was initialized, not that BLE is usable.
@@ -343,7 +335,7 @@ command identity or recovery signal is part of this DTO. This replaces the earli
 The formal consumer owns mapping contract tests and UI tests. `pixi run just react-native
 formal-host-test` runs its Jest discovery; native mapping assertions require their separate
 native runtime gates. Component tests mock this formal package boundary, never the legacy probe.
-Factory tests exercise the actual package-source factory with isolated RN/Nitro dependencies.
+Factory tests exercise the actual package-source factory with isolated `react-native` dependencies.
 
 ## Typed scan projection (unfrozen candidate)
 
@@ -370,7 +362,7 @@ Advertisements carry an opaque owner-bound peripheral, optional native facts and
 observation delivery, exact context binding, timeout/error projection and retirement. Native
 `dispose()` ends observation only, not BLE scanning. Overflow fails explicitly, without implicit
 stop, retry or owner close. See the [scan contract](../../docs/research/react-native/react-native-bleng-scan-contract.md)
-and [candidate evidence](../../docs/testing/reports/2026-11-04-formal-rn-scan.md).
+and [candidate evidence](../../docs/testing/reports/2026-11/2026-11-04-formal-rn-scan.md).
 
 ## Awaiting one operation
 
@@ -401,7 +393,5 @@ receipt is returned unchanged, and native failures are never re-worded. `beginSc
 rather than a uniform rename that would hide which lane a caller is on. See
 [`pending-operation-layer.md`](../../docs/research/react-native/pending-operation-layer.md).
 
-The module deliberately excludes `blehub-uniffi` from the `blehub-android` dependency because the
-published BLeng AAR already contains the combined `blehub + bleng + bleng-supervisor` UniFFI
-Kotlin/native image.
-This preserves the one-image package invariant.
+The published BLeng AAR (`dev.blengine:bleng`) already contains the unified `bleng_core + bleng_ffi`
+UniFFI Kotlin/native image along with `bleng-backend-android`, preserving the single-image package invariant.

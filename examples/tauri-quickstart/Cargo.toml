@@ -23,10 +23,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 default = ["custom-protocol", "dev-fake-backend"]
 custom-protocol = ["tauri/custom-protocol"]
 # The demo defaults to the in-memory backend so it runs without a radio or a permission
-# prompt. It is a demo, not RF evidence.
+# prompt. It is a demo, not RF evidence. The owner comes from the adapter, so the test double
+# stays off this app's dependency list.
 dev-fake-backend = ["tauri-plugin-bleng/dev-fake-backend"]
-# Link the Rust CoreBluetooth backend (macOS/iOS); real radio, so it is never the demo default.
-apple-rust-backend = ["tauri-plugin-bleng/apple-rust-backend"]
+# Link the Rust CoreBluetooth backend (macOS/iOS) into the owner the plugin builds; real radio, so
+# it is never the demo default.
+apple-backend = ["tauri-plugin-bleng/apple-backend"]
 
 [dependencies]
 tauri = { version = "2", features = [] }

@@ -1,17 +1,17 @@
 """The tier edges: no package tier may reach a lane that runs a binary.
 
-The ownership rule is one-way (`crates`/`platforms` ← `integrations` ← apps, and `frontends`
+The ownership rule is one-way (`crates`/`backends` ← `integrations` ← apps, and `frontends`
 consumes packages), so a path dependency pointing the wrong way is a layering bug, not a
 convenience. Test doubles are their own tier: `testkits/` is reusable test-only Rust code, never a
 product library and never a test lane. This guard reads every `Cargo.toml` and the frontend's path
 aliases and fails on:
 
-* `crates/`, `platforms/`, `integrations/` or `frontends/` depending on `examples/` or
+* `crates/`, `backends/`, `integrations/` or `frontends/` depending on `examples/` or
   `tests/consumers/`;
 * `integrations/` or `frontends/` reaching `tests/` at all (a reusable tier carrying test lanes);
-* `crates/`, `platforms/`, `integrations/`, `frontends/`, `examples/` or `tests/consumers/` reaching
+* `crates/`, `backends/`, `integrations/`, `frontends/`, `examples/` or `tests/consumers/` reaching
   `testkits/` anywhere except `[dev-dependencies]` — a test double must never be a normal edge;
-* `testkits/` depending on anything but `crates/` and other `testkits/`;
+* `testkits/` depending on anything but `crates/`, `backends/in-memory` and other `testkits/`;
 * `examples/` depending on `tests/`;
 * `tests/consumers/` depending on `examples/` (consumers must stay self-contained);
 * any path dependency pointing outside the repository.
@@ -50,7 +50,7 @@ SKIP_PARTS = {
 # Tiers that may name a testkit in `[dependencies]` at all. A sample links one on purpose (its
 # `--backend fake` is the offline harness); a consumer may gate it behind its own feature; an
 # adapter may carry it **only** behind an off-by-default feature, so no host app inherits a test
-# double by installing the adapter. `crates/`, `platforms/` and `frontends/` never do.
+# double by installing the adapter. `crates/`, `backends/` and `frontends/` never do.
 TESTKIT_NORMAL_DEP_TIERS = {"examples", "integrations", "tests/consumers"}
 
 
@@ -131,6 +131,25 @@ def resolve_edge(
         return resolved.as_posix(), optional
 
 
+def _collect_edges(
+    path: Path,
+    workspace_root: Path,
+    table_label: str,
+    section: Any,
+    shared: dict[str, Any],
+    edges: list[Edge],
+) -> None:
+    if not isinstance(section, dict):
+        return
+    for name, spec in section.items():
+        if not isinstance(spec, dict):
+            continue
+        edge = resolve_edge(path, workspace_root, str(name), spec, shared)
+        if edge is not None:
+            target, optional = edge
+            edges.append(Edge(table_label, str(name), target, optional))
+
+
 def dependencies(path: Path) -> list[Edge]:
     """Every dependency that names a directory, with the table and `optional` flag that declare it."""
     document = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -141,16 +160,21 @@ def dependencies(path: Path) -> list[Edge]:
     shared = shared_dependencies(workspace_root)
     edges: list[Edge] = []
     for table in ("dependencies", "dev-dependencies", "build-dependencies"):
-        section: Any = document.get(table)
-        if not isinstance(section, dict):
-            continue
-        for name, spec in section.items():
-            if not isinstance(spec, dict):
+        _collect_edges(path, workspace_root, table, document.get(table), shared, edges)
+    target_section = document.get("target")
+    if isinstance(target_section, dict):
+        for target_tables in target_section.values():
+            if not isinstance(target_tables, dict):
                 continue
-            edge = resolve_edge(path, workspace_root, str(name), spec, shared)
-            if edge is not None:
-                target, optional = edge
-                edges.append(Edge(table, str(name), target, optional))
+            for table in ("dependencies", "dev-dependencies", "build-dependencies"):
+                _collect_edges(
+                    path,
+                    workspace_root,
+                    table,
+                    target_tables.get(table),
+                    shared,
+                    edges,
+                )
     return edges
 
 
@@ -176,10 +200,10 @@ class LayeringTests(unittest.TestCase):
             for edge in dependencies(path):
                 resolved = edge.target
                 where = f"{owner.as_posix()} [{edge.table}] {edge.name} → {resolved}"
-                if not (ROOT / resolved).exists():
+                if Path(resolved).is_absolute() or not (ROOT / resolved).exists():
                     problems.append(f"{where}: the target is not in this repository")
                     continue
-                if tier in {"crates", "platforms", "integrations", "frontends"}:
+                if tier in {"crates", "backends", "integrations", "frontends"}:
                     if resolved.startswith(("examples/", "tests/consumers/")):
                         problems.append(
                             f"{where}: a package tier may not depend on an app lane"
@@ -208,15 +232,55 @@ class LayeringTests(unittest.TestCase):
                                 f"{where}: a testkit must not be enabled by a default feature"
                             )
                 if tier == "testkits" and not resolved.startswith(
-                    ("crates/", "testkits/")
+                    ("crates/", "testkits/", "backends/in-memory")
                 ):
                     problems.append(
-                        f"{where}: a testkit may depend on crates/ and testkits/ only"
+                        f"{where}: a testkit may depend on crates/, backends/in-memory and testkits/ only"
                     )
                 if tier == "examples" and resolved.startswith("tests/"):
                     problems.append(f"{where}: a sample may not depend on a test lane")
                 if tier == "tests/consumers" and resolved.startswith("examples/"):
                     problems.append(f"{where}: a consumer must be self-contained")
+                if edge.table != "dev-dependencies":
+                    if owner.as_posix().startswith(
+                        (
+                            "crates/bleng-core/",
+                            "crates/bleng-backend-kit/",
+                        )
+                    ) and (
+                        resolved.startswith("backends/")
+                        or resolved
+                        in {
+                            "crates/bleng",
+                            "crates/bleng-wire",
+                            "crates/bleng-server",
+                            "crates/bleng-ffi",
+                        }
+                    ):
+                        problems.append(
+                            f"{where}: L0/L1 contract/primitive crate must not depend upward"
+                        )
+                    if tier == "backends" and resolved not in {
+                        "crates/bleng-core",
+                        "crates/bleng-backend-kit",
+                    }:
+                        problems.append(
+                            f"{where}: backend crate may depend on bleng-core and bleng-backend-kit only"
+                        )
+                    if owner.as_posix().startswith("crates/bleng/") and resolved in {
+                        "crates/bleng-wire",
+                        "crates/bleng-server",
+                        "crates/bleng-ffi",
+                    }:
+                        problems.append(
+                            f"{where}: L2 engine crate bleng must not depend upward on L3 crates"
+                        )
+                    if owner.as_posix().startswith(
+                        "integrations/tauri-plugin-bleng/"
+                    ) and resolved in {"crates/bleng-wire", "crates/bleng-server"}:
+                        problems.append(
+                            f"{where}: tauri-plugin-bleng must not depend on daemon wire/server crates"
+                        )
         self.assertEqual(problems, [], "\n".join(problems))
 
     def test_the_frontend_aliases_only_into_packages(self) -> None:

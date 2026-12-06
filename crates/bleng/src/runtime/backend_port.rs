@@ -2,23 +2,29 @@
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
-use blehub::{
-    BackendAssembly, BleBackend, BleEvent, BleEventSink, BleHubError, EventSinkError,
-    attach_backend,
+use bleng_core::{
+    BackendCapabilities, BackendError, BackendGate, BleBackend, BleEvent, BleEventSink,
+    EventSinkError,
 };
-use kameo::prelude::ActorRef;
+use tokio::sync::{Semaphore, mpsc};
 
-use crate::cleanup::{AssemblyAdmissionError, CleanupError};
+use crate::{
+    cleanup::{AssemblyAdmissionError, CleanupError},
+    lanes::ObservationHub,
+};
 
-use super::{BlengActor, RuntimeLifecycle, messages::IngressEvent};
+use super::{RuntimeLifecycle, messages::InboxItem};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AssemblyError {
     Admission(AssemblyAdmissionError),
-    Backend(BleHubError),
+    Backend(BackendError),
     WorkerStopped,
 }
 
@@ -28,40 +34,133 @@ impl From<AssemblyAdmissionError> for AssemblyError {
     }
 }
 
+/// Two independent ingress budgets.
+///
+/// *Data* (advertisements and notification values) is high-rate and individually expendable: when
+/// its budget is exhausted the item is dropped and only the observation it belonged to is affected
+/// (an advertisement is counted, a notification fails its own lane with an overflow). *Control*
+/// (terminals, state changes, discovery, I/O results) is never dropped; exhausting that budget means
+/// the actor has stopped draining and the owner faults. Keeping them apart is what stops a noisy
+/// peripheral from taking every link down with it.
+#[derive(Clone, Debug)]
+pub(crate) struct IngressPermits {
+    control: Arc<Semaphore>,
+    data: Arc<Semaphore>,
+}
+
+impl IngressPermits {
+    pub(crate) fn new(control: usize, data: usize) -> Self {
+        Self {
+            control: Arc::new(Semaphore::new(control)),
+            data: Arc::new(Semaphore::new(data)),
+        }
+    }
+
+    fn pool_for(&self, event: &BleEvent) -> &Arc<Semaphore> {
+        if is_data(event) {
+            &self.data
+        } else {
+            &self.control
+        }
+    }
+}
+
+fn is_data(event: &BleEvent) -> bool {
+    matches!(
+        event,
+        BleEvent::AdvertisementObserved { .. } | BleEvent::NotificationReceived { .. }
+    )
+}
+
 /// One shared backend boundary for assembly and callback delivery.
-/// The Hub retains this same allocation as a BleEventSink trait object; it
-/// receives no assembly interface and the port never retains the runtime owner.
 pub(crate) struct BackendPort {
-    actor: ActorRef<BlengActor>,
+    inbox_tx: mpsc::UnboundedSender<InboxItem>,
+    ingress_permits: IngressPermits,
     lifecycle: Arc<RuntimeLifecycle>,
+    observations: Arc<ObservationHub>,
+    capabilities: Arc<OnceLock<BackendCapabilities>>,
+    dropped_advertisements: AtomicU64,
+    dropped_notifications: AtomicU64,
 }
 
 impl BackendPort {
-    pub(super) fn new(actor: ActorRef<BlengActor>, lifecycle: Arc<RuntimeLifecycle>) -> Self {
-        Self { actor, lifecycle }
+    pub(super) fn new(
+        inbox_tx: mpsc::UnboundedSender<InboxItem>,
+        ingress_permits: IngressPermits,
+        lifecycle: Arc<RuntimeLifecycle>,
+        observations: Arc<ObservationHub>,
+        capabilities: Arc<OnceLock<BackendCapabilities>>,
+    ) -> Self {
+        Self {
+            inbox_tx,
+            ingress_permits,
+            lifecycle,
+            observations,
+            capabilities,
+            dropped_advertisements: AtomicU64::new(0),
+            dropped_notifications: AtomicU64::new(0),
+        }
     }
 
-    // The host must run this synchronous foreign boundary off the actor and
-    // UI threads. No ticket escapes: admission spans attach, claim, and cleanup.
+    /// The data budget is exhausted: drop this item and confine the damage to its own observation.
+    fn drop_data(&self, event: &BleEvent) {
+        match event {
+            BleEvent::AdvertisementObserved { .. } => {
+                let dropped = self.dropped_advertisements.fetch_add(1, Ordering::Relaxed) + 1;
+                if should_log(dropped) {
+                    tracing::warn!(
+                        target: "bleng::runtime",
+                        dropped_advertisements = dropped,
+                        "dropped advertisement under ingress backpressure"
+                    );
+                }
+            }
+            BleEvent::NotificationReceived {
+                connection_id,
+                gatt_session_id,
+                subscription_id,
+                characteristic_id,
+                ..
+            } => {
+                let dropped = self.dropped_notifications.fetch_add(1, Ordering::Relaxed) + 1;
+                if should_log(dropped) {
+                    tracing::warn!(
+                        target: "bleng::runtime",
+                        dropped_notifications = dropped,
+                        connection = connection_id.value,
+                        subscription = subscription_id.value,
+                        "notification lane failed: ingress backpressure dropped a value"
+                    );
+                }
+                self.observations.fail_notification_overflow(
+                    *connection_id,
+                    *gatt_session_id,
+                    *subscription_id,
+                    *characteristic_id,
+                );
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn assemble_backend(
         self: &Arc<Self>,
         backend: Arc<dyn BleBackend>,
     ) -> Result<(), AssemblyError> {
         self.lifecycle.with_admission(|admission| {
-            // Keep admission outside the unwind boundary. The blocking worker
-            // owns failure accounting even after its async caller is dropped.
             let assembled = catch_unwind(AssertUnwindSafe(|| {
                 let sink: Arc<dyn BleEventSink> = self.clone();
-                let assembly = BackendAssembly::new(sink);
-                attach_backend(assembly.ticket(), backend)?;
-                assembly.finish()
+                BackendGate::new(backend, sink)
             }));
             match assembled {
-                Ok(Ok(hub)) => admission
-                    .commit(hub, || self.lifecycle.is_open())
-                    .map_err(AssemblyError::from),
+                Ok(Ok(hub)) => {
+                    let capabilities = hub.capabilities();
+                    admission.commit(hub, || self.lifecycle.is_open())?;
+                    let _ = self.capabilities.set(capabilities);
+                    Ok(())
+                }
                 Ok(Err(error)) => {
-                    if matches!(error, BleHubError::BackendCleanup { .. }) {
+                    if matches!(error, BackendError::BackendCleanup { .. }) {
                         admission.record_failure(CleanupError::Backend(error.clone()));
                         self.lifecycle.fault();
                     }
@@ -84,14 +183,35 @@ impl BleEventSink for BackendPort {
                 detail: "BLeng ingress is closed or faulted".to_owned(),
             });
         }
-        self.actor
-            .tell(IngressEvent(event))
-            .try_send()
-            .map_err(|_| {
-                self.lifecycle.fault();
-                EventSinkError::Rejected {
-                    detail: "BLeng actor mailbox unavailable".to_owned(),
-                }
-            })
+        let Ok(permit) = Arc::clone(self.ingress_permits.pool_for(&event)).try_acquire_owned()
+        else {
+            if is_data(&event) {
+                self.drop_data(&event);
+                return Ok(());
+            }
+            self.lifecycle.fault();
+            return Err(EventSinkError::Rejected {
+                detail: "BLeng actor ingress unavailable".to_owned(),
+            });
+        };
+        if self
+            .inbox_tx
+            .send(InboxItem::Ingress(event, permit))
+            .is_err()
+        {
+            self.lifecycle.fault();
+            return Err(EventSinkError::Rejected {
+                detail: "BLeng actor ingress unavailable".to_owned(),
+            });
+        }
+        Ok(())
     }
 }
+
+fn should_log(dropped: u64) -> bool {
+    dropped == 1 || dropped.is_power_of_two() || dropped.is_multiple_of(256)
+}
+
+#[cfg(test)]
+#[path = "tests/backend_port.rs"]
+mod tests;

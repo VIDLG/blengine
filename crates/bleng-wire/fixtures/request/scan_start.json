@@ -1,0 +1,20 @@
+{
+  "type": "scanStart",
+  "millis": 5000,
+  "filters": {
+    "serviceUuids": [
+      "0000fff0-0000-1000-8000-00805f9b34fb"
+    ],
+    "namePrefix": "BleHub",
+    "exactName": null,
+    "minRssi": -70,
+    "companyId": 76,
+    "manufacturerData": {
+      "companyId": 76,
+      "data": "AQID",
+      "mask": null
+    },
+    "android": null,
+    "allowDuplicates": false
+  }
+}

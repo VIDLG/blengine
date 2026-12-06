@@ -75,6 +75,10 @@ REACT_NATIVE_OPS = frozenset(
     }
 )
 
+# A Tauri plan that explicitly declares `"mode": "harness"` drives `<SceneHarness />` with the
+# shared 21-scene vocabulary (every RN step plus the Tauri DOM/handoff steps).
+TAURI_HARNESS_OPS = TAURI_OPS | REACT_NATIVE_OPS
+
 _LANE_OPS = {TAURI: TAURI_OPS, REACT_NATIVE: REACT_NATIVE_OPS}
 
 
@@ -111,13 +115,19 @@ def validate_plan(document: Any, *, lane: str, source: str = "plan") -> list[str
     ):
         note(None, "`step_timeout_ms` must be a positive integer")
 
+    mode = document.get("mode")
+    if mode is not None and mode not in ("dashboard", "harness"):
+        note(None, f"`mode` must be 'dashboard' or 'harness', got {mode!r}")
+
     steps = document.get("steps")
     if not isinstance(steps, list) or not steps:
         note(None, "`steps` must be a non-empty list")
         return problems
 
     seen_reads: set[str] = set()
-    allowed = _LANE_OPS[lane]
+    allowed = (
+        TAURI_HARNESS_OPS if lane == TAURI and mode == "harness" else _LANE_OPS[lane]
+    )
 
     for index, step in enumerate(steps):
         if not isinstance(step, dict):

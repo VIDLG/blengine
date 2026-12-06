@@ -18,7 +18,7 @@ for each because the surfaces are different.
 
 ## RN
 
-- **Plans are Python builders that serialize to JSON** (`tools/react_native/scene_plans.py`). The
+- **Plans are Python builders that serialize to JSON** (`tools/rf/plans.py`). The
   host writes the plan (`BLEHUB_SCENE_PLAN`) and the App's own test target runs it in-process:
   `XCUIElement` on iOS (`BlengSceneDriverUITests.swift`), `UiDevice` on Android
   (`BlengSceneDriverInstrumentedTest`). No WDA, Appium, Maestro or helper APK.
@@ -31,7 +31,7 @@ for each because the surfaces are different.
   only a plan-declared system prompt; `handoff` pauses the in-process driver so the host can act
   (fixture emission, peer fault, drop) while the App process is alive.
 - **Receipt**: an `XCTAttachment` on iOS (read with `xcresulttool`) or an instrumented record;
-  `tools/react_native/scene_receipt.py` is the shared reader.
+  `tools/rf/receipt.py` is the shared reader.
 
 ## Tauri
 
@@ -43,15 +43,14 @@ for each because the surfaces are different.
   row, one advertisement).
 - **One environment step**: `handoff`, which writes a fixture coordination marker so a radio plan
   can act mid-scene (subscribe, withdraw the peer, let it return) instead of racing a host timer.
-  Its action vocabulary is closed and has one source, `tools/scenes/handoffs.json`: the validator
-  reads it, the driver embeds it at compile time (`include_str!`), and every macOS/iOS probe app
-  gets it as a generated Swift file (`tests/hil/apple/support/SceneHandoffMarkers.swift`). Python
-  producers name a marker through `handoffs.Marker.<NAME>`, Swift call sites through
-  `SceneHandoffMarkers`, and a gate (`tools/tests/test_handoff_vocabulary.py`) refuses a literal on
-  either side, so adding or renaming one is a single spec diff. The desktop lane writes into
+  Its action vocabulary is closed and has one source, `tests/scenes/spec/handoffs.json`: the validator
+  reads it and the driver embeds it at compile time (`include_str!`). Python producers name a marker
+  through `handoffs.Marker.<NAME>`, and a gate (`tools/tests/scenes/test_handoff_vocabulary.py`) refuses a
+  literal, so adding or renaming one is a single spec diff. (The generated Swift renderer for the
+  Apple probe apps went with the HIL probe on 2026-12-04.) The desktop lane writes into
   `BLENG_SCENE_COORDINATION` (the recipe set it when it started the fixture); a phone cannot write a
   host directory, so the plan hands off into its own sandbox beside the receipt and
-  `tools/tauri_mobile/android_scene.py --handoff` carries the request out and the acknowledgement
+  `tools/platform/android/app_ipc.py` carries the request out and the acknowledgement
   back.
 - **No system-prompt step**: a webview has no permission dialogs to answer, so `answerAlert` stays
   RN-only. Host actions *around* a scene (start/stop the fixture, background the app) still stay
@@ -68,9 +67,8 @@ Shared today, in host tooling (`tools/scenes/plan_schema.py`):
   called by both guards — every Tauri JSON plan and every plan the RN composer emits;
 - **canonical capability names** (`type`/`setText` → `set_text`) and the read-label rule
   (unique `as` within one plan);
-- the **`handoff` action vocabulary** (`tools/scenes/handoffs.json`, with each entry's
-  `acked` flag) — data, with one generated artifact (`tests/hil/apple/support/
-  SceneHandoffMarkers.swift`) for the probe apps, so no lane can hold a private copy;
+- the **`handoff` action vocabulary** (`tests/scenes/spec/handoffs.json`, with each entry's
+  `acked` flag) — data with exactly one spec, so no lane can hold a private copy;
 - the **guard idea** it enforces: the host's needs are a subset of the App's declared surface.
 
 Not shared, and not worth forcing:
@@ -100,7 +98,7 @@ of truth: one row per logical scene, listing the artifacts that implement it in 
 pixi run python -m tools.scenes.catalog   # shared / lane-specific / gaps / unclassified
 ```
 
-`tools/tests/test_scene_catalog.py` scans both lanes' real artifacts and enforces four rules:
+`tools/tests/scenes/test_scene_catalog.py` scans both lanes' real artifacts and enforces four rules:
 
 1. no artifact exists outside the catalog (a new Tauri file or RN plan key must be catalogued);
 2. no catalog row lists an artifact that no longer exists (a rename cannot leave a stale claim);
@@ -159,9 +157,11 @@ carrier, browser engine and backend — so "the same plan" never means "the same
 
 All three Tauri targets run the same fake lane, which is the point: one plan, one executor, one
 pinned surface — only the WebView engine and the process owner differ. On the phone the lane is
-opt-in per launch: the host pushes `files/bleng-scene-backend` (`fake`), Kotlin calls
-`blengInstallFakeOwner` instead of building the platform backend, and every radio run removes the
-marker. A production-shaped build carries no such symbol.
+opt-in per launch: the host pushes `bleng-scene-backend` into the app data directory
+(`app.path().app_data_dir()`, which both the plugin and the host resolve) and its **content is an
+owner name** (`fake`), so the plugin's Rust half asks its own name table at install and assembles
+that owner instead of the platform one. Every radio run removes the marker. No Kotlin knows about
+it, and no shipped build carries the path unless it was compiled with `dev-fake-backend`.
 
 That does not make the fake lane evidence about the phone's radio: it is the *surface* claim. The
 radio lane (`tauri::android-scene`) stays the stronger claim and is the one whose receipt a person

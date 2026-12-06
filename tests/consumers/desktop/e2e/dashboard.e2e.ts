@@ -78,8 +78,8 @@ test("cancel stops a connect the peer never answers", async ({ page }) => {
 
   await page.getByRole("button", { name: "Cancel" }).click();
   // The platform accepted the cancellation, and the operation's own terminal follows.
-  await expect(page.getByText(/cancel connect: accepted/)).toBeVisible();
-  await expect(page.getByText(/error \[connect\]/)).toBeVisible();
+  await expect(page.getByText(/cancel connect: requested/)).toBeVisible();
+  await expect(page.getByText(/bleng\.cancelled/)).toBeVisible();
   await expect(page.getByTestId("pending-operation")).toHaveCount(0);
   await expect(page.getByTestId("phase")).toHaveText("connected");
 });
@@ -100,7 +100,7 @@ test("a second link to the same peer is refused, not merged into the first", asy
   // engine's typed refusal. The dashboard must keep the first view and say why, instead of
   // inventing a second connection or dropping the one it has.
   await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await expect(page.getByText(/BLeng operation is busy/)).toBeVisible();
+  await expect(page.getByText(/bleng\.busy\.peripheral/)).toBeVisible();
   await expect(page.getByTestId("connection")).toContainText("connection");
   await expect(page.getByTestId("connection-tab")).toHaveCount(0);
   await expect(page.getByTestId("phase")).toHaveText("connected");

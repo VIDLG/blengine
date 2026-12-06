@@ -2,13 +2,13 @@
 use super::BlengActor;
 use crate::{
     runtime::{
-        RuntimeLifecycle, RuntimePhase,
+        CommandRoute, RuntimeLifecycle, RuntimePhase,
         reservations::{CancellationDecision, CancellationReceiver, CancellationStart},
         shared::IdGenerator,
     },
-    waiter::{WaiterError, WaiterExpectation, WaiterOutcome, WaiterSuccess},
+    waiter::{WaiterError, WaiterOutcome, WaiterSuccess},
 };
-use blehub::{
+use bleng_core::{
     BleEvent, CancelOutcome, CommandId, ConnectionId, ConnectionState, ConnectionStateResult,
     PeripheralId, ScanStopReason, ScanStopResult,
 };
@@ -20,8 +20,15 @@ type ResultReceiver = oneshot::Receiver<WaiterOutcome>;
 fn fixture() -> (BlengActor, mpsc::Receiver<BleEvent>, Arc<RuntimeLifecycle>) {
     let lifecycle = Arc::new(RuntimeLifecycle::new());
     let (tx, rx) = mpsc::channel(128);
+    let (internal_tx, _) = mpsc::unbounded_channel();
     (
-        BlengActor::with_ids(tx, Arc::clone(&lifecycle), Arc::new(IdGenerator::default())),
+        BlengActor::new(
+            Arc::new(crate::lanes::ObservationHub::new()),
+            Some(tx),
+            internal_tx,
+            Arc::clone(&lifecycle),
+            Arc::new(IdGenerator::default()),
+        ),
         rx,
         lifecycle,
     )
@@ -97,7 +104,9 @@ fn reserve_connect(
     connection: u64,
 ) -> (CommandId, ResultReceiver) {
     let (id, result) = actor
-        .register_waiter(WaiterExpectation::Connected(connection.into()))
+        .register_waiter(CommandRoute::Connection {
+            connection_id: connection.into(),
+        })
         .unwrap();
     actor.reservations.test_connections().reserve_connection(
         peripheral.into(),
@@ -120,11 +129,9 @@ fn ready_connection(actor: &mut BlengActor) {
 
 fn reserve_read(actor: &mut BlengActor, characteristic: u64) -> (CommandId, ResultReceiver) {
     let (id, result) = actor
-        .register_waiter(WaiterExpectation::CharacteristicRead(
-            10.into(),
-            30.into(),
-            characteristic.into(),
-        ))
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 10.into(),
+        })
         .unwrap();
     actor.reservations.test_connections().reserve_read(
         20.into(),
@@ -165,10 +172,10 @@ fn notification_state(command_id: CommandId, disabling: bool) -> BleEvent {
         subscription_id: 50.into(),
         characteristic_id: 40.into(),
         state: if disabling {
-            blehub::NotificationState::Disabled
+            bleng_core::NotificationState::Disabled
         } else {
-            blehub::NotificationState::Enabled {
-                actual_mode: Some(blehub::NotificationMode::Indication),
+            bleng_core::NotificationState::Enabled {
+                actual_mode: Some(bleng_core::NotificationMode::Indication),
             }
         },
     }
@@ -177,10 +184,9 @@ fn notification_state(command_id: CommandId, disabling: bool) -> BleEvent {
 fn resolve_notification_dispatch(
     actor: &mut BlengActor,
     command_id: CommandId,
-    result: Result<(), blehub::CommandDispatchError>,
+    result: Result<(), bleng_core::CommandDispatchError>,
 ) {
-    let prepared = kameo::actor::PreparedActor::<BlengActor>::new(kameo::mailbox::bounded(1));
-    actor.handle_dispatch_result(command_id, result, prepared.actor_ref().clone());
+    actor.handle_dispatch_result(command_id, result);
 }
 
 fn reserve_notification_transition(
@@ -194,12 +200,11 @@ fn reserve_notification_transition(
         resolve_notification_dispatch(actor, enable, Ok(()));
         assert_eq!(result.try_recv(), Ok(Ok(notification_success(false))));
     }
-    let expectation = if disabling {
-        WaiterExpectation::NotificationsDisabled(10.into(), 30.into(), 50.into(), 40.into())
-    } else {
-        WaiterExpectation::NotificationsEnabled(10.into(), 30.into(), 50.into(), 40.into())
-    };
-    let (id, result) = actor.register_waiter(expectation).unwrap();
+    let (id, result) = actor
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 10.into(),
+        })
+        .unwrap();
     if disabling {
         actor
             .reservations
@@ -215,7 +220,7 @@ fn reserve_notification_transition(
                 50.into(),
                 30.into(),
                 40.into(),
-                blehub::NotificationModeRequest::PlatformDefault,
+                bleng_core::NotificationModeRequest::PlatformDefault,
             );
     }
     (id, result)
@@ -230,7 +235,7 @@ fn notification_success(disabling: bool) -> WaiterSuccess {
             gatt_session_id: 30.into(),
             subscription_id: 50.into(),
             characteristic_id: 40.into(),
-            actual_mode: Some(blehub::NotificationMode::Indication),
+            actual_mode: Some(bleng_core::NotificationMode::Indication),
         }
     }
 }
@@ -306,7 +311,7 @@ fn notification_order_rejected_dispatch_with_same_route_callbacks_is_fail_closed
                 actor.handle_ingress_event(terminal(id));
             }
             actor.handle_ingress_event(notification(10.into()));
-            let error = blehub::CommandDispatchError::InvalidState {
+            let error = bleng_core::CommandDispatchError::InvalidState {
                 detail: "notification dispatch rejected after callback".into(),
             };
             resolve_notification_dispatch(&mut actor, id, Err(error.clone()));
@@ -424,11 +429,11 @@ fn disable_cancellation_receipt_retains_transition_and_applies_original_outcome_
         drain(&mut rx);
         let completion = actor.reservations.completion_observer(id).unwrap();
         let receipt = cancel(&mut actor, id);
-        let error = blehub::BleEventError {
+        let error = bleng_core::BleEventError {
             category: if accepted {
-                blehub::BleErrorCategory::Cancelled
+                bleng_core::BleErrorCategory::Cancelled
             } else {
-                blehub::BleErrorCategory::NotSupported
+                bleng_core::BleErrorCategory::NotSupported
             },
             message: "disable ended while its cancellation receipt was pending".into(),
             platform_details: None,
@@ -533,12 +538,9 @@ fn disable_cancellation_receipt_retains_transition_and_applies_original_outcome_
             assert_eq!(drain(&mut rx), vec![observed]);
             assert_eq!(result.try_recv(), Err(oneshot::error::TryRecvError::Closed));
             let (retry, mut retry_result) = actor
-                .register_waiter(WaiterExpectation::NotificationsDisabled(
-                    10.into(),
-                    30.into(),
-                    50.into(),
-                    40.into(),
-                ))
+                .register_waiter(CommandRoute::Connection {
+                    connection_id: 10.into(),
+                })
                 .unwrap();
             assert_ne!(retry, id);
             actor
@@ -657,9 +659,7 @@ fn publication_order_scan_stop_cannot_overtake_pending_start_evidence() {
     for accepted in [false, true] {
         for terminal_first in [false, true] {
             let (mut actor, mut rx, lifecycle) = fixture();
-            let (id, mut result) = actor
-                .register_waiter(WaiterExpectation::ScanStarted(1.into()))
-                .unwrap();
+            let (id, mut result) = actor.register_waiter(CommandRoute::ScanStart).unwrap();
             actor
                 .reservations
                 .test_scan()
@@ -745,9 +745,8 @@ fn publication_order_multiple_controls_share_one_connection_order_without_blocki
                 for event in &other_events {
                     actor.handle_ingress_event(event.clone());
                 }
-                let (scan, mut scan_result) = actor
-                    .register_waiter(WaiterExpectation::ScanStarted(1.into()))
-                    .unwrap();
+                let (scan, mut scan_result) =
+                    actor.register_waiter(CommandRoute::ScanStart).unwrap();
                 actor
                     .reservations
                     .test_scan()
@@ -854,11 +853,9 @@ fn publication_order_dispatch_rejection_finishes_pending_control_without_strandi
             (b, result_b, receipt_b)
         });
         let (a, mut result_a) = actor
-            .register_waiter(WaiterExpectation::CharacteristicRead(
-                10.into(),
-                30.into(),
-                40.into(),
-            ))
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
             .unwrap();
         actor
             .reservations
@@ -872,17 +869,21 @@ fn publication_order_dispatch_rejection_finishes_pending_control_without_strandi
         let event = notification(10.into());
         actor.handle_ingress_event(event.clone());
         assert!(drain(&mut rx).is_empty());
-        // Rejection takes no native-control dispatch path; the ActorRef is unused.
-        let prepared = kameo::actor::PreparedActor::<BlengActor>::new(kameo::mailbox::bounded(1));
-        actor.handle_dispatch_result(
-            a,
-            Err(blehub::CommandDispatchError::InvalidState {
-                detail: "test dispatch rejection".into(),
-            }),
-            prepared.actor_ref().clone(),
+        // Rejection takes no native-control dispatch path: the command is already terminal with the
+        // backend's dispatch rejection, so cancellation reports `AlreadyTerminal` without forging
+        // `Requested` or swallowing the rejection error.
+        let rejection = bleng_core::CommandDispatchError::InvalidState {
+            detail: "test dispatch rejection".into(),
+        };
+        actor.handle_dispatch_result(a, Err(rejection.clone()));
+        assert_eq!(
+            *receipt_a.borrow(),
+            Some(Ok(CancelOutcome::AlreadyTerminal))
         );
-        assert_eq!(*receipt_a.borrow(), Some(Ok(CancelOutcome::Requested)));
-        assert_eq!(result_a.try_recv(), Ok(Err(WaiterError::Cancelled)));
+        assert_eq!(
+            result_a.try_recv(),
+            Ok(Err(WaiterError::DispatchRejected(rejection)))
+        );
         if let Some((b, _result_b, receipt_b)) = sibling {
             assert!(
                 drain(&mut rx).is_empty(),
@@ -905,11 +906,12 @@ fn publication_order_retired_sibling_keeps_fifo_without_restoring_command_route(
     let (mut actor, mut rx, lifecycle) = fixture();
     ready_connection(&mut actor);
     assert_eq!(drain(&mut rx).len(), 2);
-    let prepared = kameo::actor::PreparedActor::<BlengActor>::new(kameo::mailbox::bounded(1));
     let reserve_rssi = |actor: &mut BlengActor| {
         let peripheral_id = actor.reservations.validate_rssi(10.into()).unwrap();
         let (id, result) = actor
-            .register_waiter(WaiterExpectation::RssiRead(10.into()))
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
             .unwrap();
         actor.reservations.reserve_rssi(peripheral_id, id);
         assert_eq!(
@@ -917,7 +919,7 @@ fn publication_order_retired_sibling_keeps_fifo_without_restoring_command_route(
             Err(WaiterError::OperationBusy),
             "another child cannot be admitted before this dispatch resolves"
         );
-        actor.handle_dispatch_result(id, Ok(()), prepared.actor_ref().clone());
+        actor.handle_dispatch_result(id, Ok(()));
         let completion = actor.reservations.attach_completion_observer(id);
         (id, result, completion)
     };
@@ -1066,8 +1068,8 @@ fn connect_result_after_rejected_control(stages: &[u8]) {
         let (id, mut result) = reserve_connect(&mut actor, 20, 10);
         let completion = actor.reservations.completion_observer(id).unwrap();
         let receipt = cancel(&mut actor, id);
-        let error = blehub::BleEventError {
-            category: blehub::BleErrorCategory::Connection,
+        let error = bleng_core::BleEventError {
+            category: bleng_core::BleErrorCategory::Connection,
             message: "original connect failure, not later loss".into(),
             platform_details: None,
         };
@@ -1170,8 +1172,8 @@ fn read_result_after_rejected_control(stages: &[u8]) {
         let (_, mut sibling_result) = reserve_read(&mut actor, 41);
         let completion = actor.reservations.completion_observer(id).unwrap();
         let receipt = cancel(&mut actor, id);
-        let error = blehub::BleEventError {
-            category: blehub::BleErrorCategory::Permission,
+        let error = bleng_core::BleEventError {
+            category: bleng_core::BleErrorCategory::Permission,
             message: "original read failure, not later loss".into(),
             platform_details: None,
         };
@@ -1277,8 +1279,8 @@ fn cancel_loss_cancelled_terminal_before_loss_preserves_target_without_delaying_
         let receipt = cancel(&mut actor, target);
         let cancelled = BleEvent::CommandCompleted {
             command_id: target,
-            error: Some(blehub::BleEventError {
-                category: blehub::BleErrorCategory::Cancelled,
+            error: Some(bleng_core::BleEventError {
+                category: bleng_core::BleErrorCategory::Cancelled,
                 message: "native cancellation won before its control receipt".into(),
                 platform_details: None,
             }),
@@ -1371,17 +1373,15 @@ fn cancel_loss_completed_disconnect_is_completed_while_sibling_control_retains_r
             Ok(20.into())
         );
         let (disconnect, mut disconnect_result) = actor
-            .register_waiter(WaiterExpectation::Disconnected(10.into()))
+            .register_disconnect_waiter_for_test(10.into())
             .unwrap();
         actor
             .reservations
             .test_connections()
             .reserve_disconnect(20.into(), disconnect);
         actor.reservations.resolve_dispatch(disconnect, &Ok(()));
-        let prepared = kameo::actor::PreparedActor::<BlengActor>::new(kameo::mailbox::bounded(1));
-        let request_cancel = |actor: &mut BlengActor| {
-            actor.request_operation_cancellation(disconnect, prepared.actor_ref().clone())
-        };
+        let request_cancel =
+            |actor: &mut BlengActor| actor.request_operation_cancellation(disconnect);
         assert!(matches!(
             request_cancel(&mut actor),
             Ok(CancellationStart::Answered(CancelOutcome::NotCancellable))
@@ -1493,9 +1493,7 @@ fn publication_order_connection_has_one_aggregate_64_event_bound() {
 #[test]
 fn publication_order_scan_has_a_64_event_bound_including_passive_stop() {
     let (mut actor, mut rx, lifecycle) = fixture();
-    let (id, mut result) = actor
-        .register_waiter(WaiterExpectation::ScanStarted(1.into()))
-        .unwrap();
+    let (id, mut result) = actor.register_waiter(CommandRoute::ScanStart).unwrap();
     actor
         .reservations
         .test_scan()

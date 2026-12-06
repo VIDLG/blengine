@@ -186,7 +186,7 @@ fn install_can_target_another_directory_and_reports_the_plan_as_json() {
 #[test]
 fn the_written_declaration_is_a_plist_launchd_can_parse() {
     let home = home("plutil");
-    agent_ok(&home, &["agent", "install", "--backend", "apple-rust"]);
+    agent_ok(&home, &["agent", "install", "--backend", "apple"]);
     let plist = plist_path(&home);
 
     // `plutil` is the same parser launchd uses: a well-formed-looking file is not enough.
@@ -238,7 +238,7 @@ fn the_written_declaration_is_a_plist_launchd_can_parse() {
     );
     assert_eq!(argument(1), "serve");
     assert_eq!(argument(2), "--backend");
-    assert_eq!(argument(3), "apple-rust");
+    assert_eq!(argument(3), "apple");
     assert_eq!(argument(4), "--socket");
     assert_eq!(argument(5), socket_path(&home).display().to_string());
 

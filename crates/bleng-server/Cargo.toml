@@ -4,19 +4,17 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "One-client typed session: dispatch, leases, bounded queues and local carriers (no binary, no UI)"
+description = "Multi-client local BLE daemon: dispatch, leases, bounded queues, and UDS/stdio/HTTP+WS carriers"
 
 [features]
 default = []
-# Forwards to the host's Rust CoreBluetooth backend (`platforms/apple-rust`).
-apple-rust-backend = ["bleng-host/apple-rust-backend"]
+apple-backend = ["bleng/apple-backend"]
 
 [dependencies]
 axum.workspace = true
-base64.workspace = true
-blehub.workspace = true
-bleng-host.workspace = true
-bleng-protocol.workspace = true
+bleng.workspace = true
+bleng-core = { workspace = true, features = ["wire"] }
+bleng-wire.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
@@ -24,9 +22,8 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "io-std", "sync"] }
 tokio-util = { workspace = true, features = ["codec"] }
+tracing.workspace = true
 
 [dev-dependencies]
+bleng-backend-in-memory.workspace = true
 tokio-tungstenite.workspace = true
-# The daemon's own tests drive the in-memory backend through the caller-supplied seam; the
-# library itself never links it.
-blehub-testkit.workspace = true

@@ -1,0 +1,19 @@
+{
+  "actions": [
+    { "name": "subscription-enabled", "acked": false },
+    { "name": "subscription-disabled", "acked": false },
+    { "name": "connected", "acked": false },
+    { "name": "peer-withdraw", "acked": true },
+    { "name": "peer-return", "acked": true },
+    { "name": "publish", "acked": true },
+    { "name": "hold-arm", "acked": true },
+    { "name": "hold-verify", "acked": true },
+    { "name": "hold-release", "acked": true },
+    { "name": "hold-reject", "acked": true },
+    { "name": "drop", "acked": true },
+    { "name": "withdraw", "acked": true },
+    { "name": "resume", "acked": true },
+    { "name": "background", "acked": true },
+    { "name": "activate", "acked": true }
+  ]
+}

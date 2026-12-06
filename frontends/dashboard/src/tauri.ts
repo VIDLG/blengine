@@ -7,7 +7,6 @@ import {
 } from "@blengine/tauri-bleng";
 import * as bleng from "@blengine/tauri-bleng";
 
-import { platformIdentity } from "@/failure";
 import { PROTOCOL_VERSION, type ClientRequest, type ServerFrame } from "@/protocol";
 import type { Transport, TransportEvents } from "@/transport";
 
@@ -39,14 +38,12 @@ const NOTIFICATION_PULL_TIMEOUT_MS = 5_000;
 function helloFrame(view: StartView): ServerFrame {
   return {
     type: "hello",
-    protocol_version: PROTOCOL_VERSION,
-    contract_version: view.contract_version,
+    protocolVersion: PROTOCOL_VERSION,
+    contractVersion: view.contractVersion,
     platform: view.platform,
     adapter: view.adapter,
-    client_id: CLIENT_ID,
-    scan: view.scanning && view.scan_session
-      ? { state: "active", session: view.scan_session }
-      : { state: "idle" },
+    clientId: CLIENT_ID,
+    scan: view.scan,
     connections: view.connections.map((item) => item.connection),
     // The topology itself is not restorable, so a reattach re-discovers it; only the ids matter.
     subscriptions: [],
@@ -66,9 +63,12 @@ function scanFrame(event: ScanEvent): ServerFrame {
         rssi: event.rssi,
         name: event.name,
         services: event.services,
+        manufacturerData: event.manufacturerData ?? [],
+        serviceData: event.serviceData ?? [],
+        connectable: event.connectable ?? null,
       };
     case "ended":
-      return { type: "scan_done", session: event.session };
+      return { type: "scanDone", session: event.session };
   }
 }
 
@@ -83,16 +83,16 @@ function notificationFrame(event: NotificationEvent): ServerFrame {
         value: event.value,
       };
     case "ended":
-      return { type: "notification_ended", subscription: event.subscription, reason: event.reason };
+      return { type: "notificationEnded", subscription: event.subscription, reason: event.reason };
   }
 }
 
 function endedFrame(end: ConnectionEndedView): ServerFrame {
   return {
-    type: "connection_ended",
+    type: "connectionEnded",
     connection: end.connection,
-    by: end.by,
-    message: end.error,
+    reason: end.reason,
+    message: end.message,
   };
 }
 
@@ -100,8 +100,9 @@ function endedFrame(end: ConnectionEndedView): ServerFrame {
  * A rejected promise is a frame the reducer can show, never a silent click.
  *
  * The failure's `message` is display text that deliberately carries no platform wording (the same
- * field the RN bridge exposes), so the platform's own identity is appended from the structured
- * `platform` details — the ATT code a peer's refusal is proved by lives there and nowhere else.
+ * field the RN bridge exposes); the platform's own diagnosis (`platform`) travels structured and
+ * the reducer renders it, so the ATT code a peer's refusal is proved by is never re-parsed out of
+ * a sentence.
  */
 function failureFrame(error: unknown): ServerFrame {
   if (!bleng.isFailure(error)) {
@@ -109,16 +110,18 @@ function failureFrame(error: unknown): ServerFrame {
     return {
       type: "error",
       category: "adapter",
+      domain: "lifecycle",
       code: "bleng.closed",
       message: detail?.message ?? "the plugin refused the request",
     };
   }
-  const identity = platformIdentity(error.platform);
   return {
     type: "error",
     category: "adapter",
+    domain: error.domain,
     code: error.code,
-    message: identity === null ? error.message : `${error.message} [${identity}]`,
+    message: error.message,
+    ...(error.platform !== undefined ? { platform: error.platform } : {}),
   };
 }
 
@@ -233,19 +236,24 @@ export function tauriTransport(events: TransportEvents): Transport {
       return;
     }
     ends.set(connection, undefined);
-    const stop = await bleng.watchEnd(connection, (event) => {
-      if (disposed) {
+    try {
+      const stop = await bleng.watchEnd(connection, (event) => {
+        if (disposed) {
+          return;
+        }
+        ends.delete(connection);
+        sessions.delete(connection);
+        frame(endedFrame(event));
+      });
+      // A retained end can arrive before this promise settles; then the entry is already gone.
+      if (disposed || !ends.has(connection)) {
+        stop();
         return;
       }
+      ends.set(connection, stop);
+    } catch {
       ends.delete(connection);
-      frame(endedFrame(event));
-    });
-    // A retained end can arrive before this promise settles; then the entry is already gone.
-    if (disposed || !ends.has(connection)) {
-      stop();
-      return;
     }
-    ends.set(connection, stop);
   };
 
   const sessionOf = (connection: string, announced: string): string => {
@@ -273,20 +281,20 @@ export function tauriTransport(events: TransportEvents): Transport {
       }
       case "cancel": {
         if (!pending) {
-          frame({ type: "cancel_result", operation: null, cancelled: false });
+          frame({ type: "cancelResult", operation: null, outcome: "notInFlight" });
           return;
         }
         const result = await pending.cancel();
         // The daemon frame carries a boolean; the plugin answers with the typed outcome, and only
         // `requested` means a controller accepted the request.
         frame({
-          type: "cancel_result",
+          type: "cancelResult",
           operation: "connect",
-          cancelled: result.outcome === "requested",
+          outcome: result.outcome,
         });
         return;
       }
-      case "scan_start": {
+      case "scanStart": {
         const lane = await bleng.beginScan({
           millis: request.millis ?? undefined,
           filters: request.filters,
@@ -294,7 +302,7 @@ export function tauriTransport(events: TransportEvents): Transport {
         scanLane = lane;
         // The start receipt is not a lane item: the scan is running once it is confirmed.
         const started = await lane.waitUntilStarted();
-        frame({ type: "scan_started", session: started.session });
+        frame({ type: "scanStarted", session: started.session });
         void pump(
           () => lane.nextEvent(SCAN_PULL_TIMEOUT_MS),
           scanFrame,
@@ -307,42 +315,50 @@ export function tauriTransport(events: TransportEvents): Transport {
         );
         return;
       }
-      case "scan_watch": {
+      case "scanWatch": {
         // There is one window and one owner here: `watch` is the same snapshot, not a new lease.
         const view = await bleng.status();
-        if (view.scanning && view.scan_session) {
-          frame({ type: "watching", session: view.scan_session });
+        if (view.scan.state === "active") {
+          frame({ type: "watching", session: view.scan.session });
         } else {
           frame({
             type: "error",
-            category: "scan",
+            category: "request",
+            domain: "input",
             code: "no_scan",
             message: "no scan is running in this window",
           });
         }
         return;
       }
-      case "scan_stop": {
+      case "scanStop": {
         const lane = scanLane;
-        scanLane = null;
         if (lane) {
           await run(lane.beginStop());
+          if (scanLane === lane) {
+            scanLane = null;
+          }
         }
         return;
       }
       case "connect": {
-        pending = request.auto_connect
+        const op = request.autoConnect
           ? await bleng.beginAutoConnect(request.peripheral)
           : await bleng.beginConnect(request.peripheral);
+        pending = op;
         try {
           // The receipt names the link; the end is its own retained pull, so it can never
           // overtake the connect this frame announces.
-          const { connection } = await pending.wait();
-          pending = null;
+          const { connection } = await op.wait(request.timeoutMs ?? undefined);
+          if (pending === op) {
+            pending = null;
+          }
           frame({ type: "connected", connection });
           void watchLinkEnd(connection);
         } catch (error) {
-          pending = null;
+          if (pending === op) {
+            pending = null;
+          }
           // The error frame is the request's terminal, and the reducer clears `pending` on it.
           throw error;
         }
@@ -354,11 +370,11 @@ export function tauriTransport(events: TransportEvents): Transport {
         frame({ type: "disconnected", connection: request.connection });
         return;
       }
-      case "discover_gatt": {
+      case "discoverGatt": {
         await discover(request.connection);
         return;
       }
-      case "read_characteristic": {
+      case "readCharacteristic": {
         const value = await run(
           bleng.beginReadCharacteristic({
             connection: request.connection,
@@ -375,7 +391,7 @@ export function tauriTransport(events: TransportEvents): Transport {
         });
         return;
       }
-      case "write_characteristic": {
+      case "writeCharacteristic": {
         await run(
           bleng.beginWriteCharacteristic(
             {
@@ -384,7 +400,7 @@ export function tauriTransport(events: TransportEvents): Transport {
               characteristic: request.characteristic,
             },
             request.value,
-            request.write_type,
+            request.writeType,
           ),
         );
         frame({
@@ -395,7 +411,7 @@ export function tauriTransport(events: TransportEvents): Transport {
         });
         return;
       }
-      case "read_descriptor": {
+      case "readDescriptor": {
         const value = await run(
           bleng.beginReadDescriptor({
             connection: request.connection,
@@ -405,7 +421,7 @@ export function tauriTransport(events: TransportEvents): Transport {
           }),
         );
         frame({
-          type: "descriptor_read",
+          type: "descriptorRead",
           connection: request.connection,
           session: request.session,
           characteristic: request.characteristic,
@@ -414,7 +430,7 @@ export function tauriTransport(events: TransportEvents): Transport {
         });
         return;
       }
-      case "write_descriptor": {
+      case "writeDescriptor": {
         await run(
           bleng.beginWriteDescriptor(
             {
@@ -427,7 +443,7 @@ export function tauriTransport(events: TransportEvents): Transport {
           ),
         );
         frame({
-          type: "descriptor_written",
+          type: "descriptorWritten",
           connection: request.connection,
           session: request.session,
           characteristic: request.characteristic,
@@ -435,86 +451,73 @@ export function tauriTransport(events: TransportEvents): Transport {
         });
         return;
       }
-      case "read_rssi": {
+      case "readRssi": {
         const rssi = await run(bleng.beginReadRssi(request.connection));
         frame({ type: "rssi", connection: request.connection, rssi });
         return;
       }
-      case "query_mtu":
-      case "request_mtu": {
+      case "queryMtu":
+      case "requestMtu": {
         const mtu =
-          request.type === "query_mtu"
+          request.type === "queryMtu"
             ? await run(bleng.beginQueryMtu(request.connection))
             : await run(bleng.beginRequestMtu(request.connection, request.mtu));
         frame({
           type: "mtu",
           connection: request.connection,
           mtu: mtu.mtu,
-          max_write_with_response: mtu.maximum_write_with_response,
-          max_write_without_response: mtu.maximum_write_without_response,
+          maximumWriteWithResponse: mtu.maximumWriteWithResponse,
+          maximumWriteWithoutResponse: mtu.maximumWriteWithoutResponse,
         });
         return;
       }
-      case "set_connection_priority": {
+      case "setConnectionPriority": {
         await run(bleng.beginSetConnectionPriority(request.connection, request.priority));
         frame({
-          type: "priority_set",
+          type: "prioritySet",
           connection: request.connection,
           priority: request.priority,
         });
         return;
       }
-      case "refresh_gatt_cache": {
+      case "refreshGattCache": {
         await run(bleng.beginGattCacheRefresh(request.connection));
         sessions.delete(request.connection);
-        frame({ type: "gatt_cache_refreshed", connection: request.connection });
+        frame({ type: "gattCacheRefreshed", connection: request.connection });
         return;
       }
-      case "create_bond": {
-        const bond = await run(
-          bleng.beginBond(request.connection, request.pin ?? undefined),
-        );
-        frame({ type: "bond_state", connection: request.connection, state: bond.state });
+      case "createBond": {
+        const bondOp = await bleng.beginBond(request.connection, request.pin ?? undefined);
+        const bond = await bondOp.wait(request.timeoutMs ?? undefined);
+        frame({ type: "bondState", connection: request.connection, state: bond.state });
         return;
       }
-      case "remove_bond": {
+      case "removeBond": {
         const bond = await run(bleng.beginRemoveBond(request.connection));
-        frame({ type: "bond_state", connection: request.connection, state: bond.state });
+        frame({ type: "bondState", connection: request.connection, state: bond.state });
         return;
       }
-      case "query_devices": {
+      case "queryDevices": {
         const devices = await run(
           bleng.beginDeviceQuery(request.kind, request.services ?? []),
         );
         frame({ type: "devices", kind: request.kind, devices });
         return;
       }
-      case "adopt_peripheral": {
+      case "adoptPeripheral": {
         // Adoption is validation plus a receipt: nothing is connected, and the key is already the
         // id every later request uses. The plugin refuses a key that is not one.
         const { peripheral } = await bleng.adoptPeripheral(request.key);
-        frame({ type: "peripheral_adopted", peripheral, source: "key" });
+        frame({ type: "peripheralAdopted", peripheral, source: "key" });
         return;
       }
-      case "adopt_platform": {
+      case "adoptPlatform": {
         // Unlike an inventory key, a platform identity is the backend's to resolve: the adapter
         // asks the platform and answers with a peripheral id, or a typed refusal. Nothing is
         // connected here either; the frame says `platform` so a client can tell the two apart
         // without relying on request order.
-        const { peripheral } = await run(bleng.adoptPlatform(request.platform_id));
-        frame({ type: "peripheral_adopted", peripheral, source: "platform" });
-        return;
-      }
-      case "associate_companion": {
-        await run(
-          bleng.beginCompanionAssociation(request.service_uuids, request.display_name ?? undefined),
-        );
-        frame({ type: "companion_associated" });
-        return;
-      }
-      case "set_adapter_enabled": {
-        await run(bleng.beginAdapterControl(request.enabled));
-        frame({ type: "adapter_set", enabled: request.enabled });
+        const { peripheral } = await run(bleng.adoptPlatform(request.platformId));
+        frame({ type: "peripheralAdopted", peripheral, source: "platform" });
         return;
       }
       case "subscribe": {
@@ -534,7 +537,7 @@ export function tauriTransport(events: TransportEvents): Transport {
           session: request.session,
           characteristic: request.characteristic,
           subscription: confirmed.subscription,
-          actual_mode: confirmed.actual_mode,
+          actualMode: confirmed.actualMode,
         });
         void pump(
           () => lane.nextEvent(NOTIFICATION_PULL_TIMEOUT_MS),
@@ -546,15 +549,15 @@ export function tauriTransport(events: TransportEvents): Transport {
       }
       case "unsubscribe": {
         const lane = subscriptions.get(request.subscription);
-        subscriptions.delete(request.subscription);
         if (lane) {
           await run(lane.beginDisable());
+          subscriptions.delete(request.subscription);
         }
         frame({ type: "unsubscribed", subscription: request.subscription });
         return;
       }
       case "quit": {
-        await bleng.shutdown();
+        await bleng.close();
         frame({ type: "bye" });
         return;
       }

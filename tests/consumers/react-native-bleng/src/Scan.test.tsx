@@ -64,6 +64,7 @@ function fixture() {
     cancelStart: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
     nextEvent: jest.fn<Promise<BlengScanNext>, [number]>().mockResolvedValue({ failure: timeout }),
     beginStop: jest.fn().mockReturnValue({ stop: stop as unknown as BlengScanStop }),
+    detach: jest.fn(),
   }
   const central = {
     initialize: jest.fn().mockResolvedValue({ snapshot }),
@@ -488,14 +489,14 @@ it('cancels start and stop independently from their original pending waits, not 
 it('bounds advertisement summaries and shared evidence, disclosing total observations and omitted samples', async () => {
   await startedApp()
   await press('start-scan')
-  for (let index = 0; index < 40; ++index) {
+  for (let index = 0; index < 56; ++index) {
     current.scan.nextEvent.mockResolvedValueOnce({ advertisement: advertisement(index) })
     await press('next-scan-event')
   }
-  expect(screen.getByTestId('scan-count')).toHaveTextContent(/40 advertisements observed; 32 samples omitted/)
-  expect(screen.getByTestId('scan-samples')).not.toHaveTextContent(/name="sample-31"/)
-  expect(screen.getByTestId('scan-samples')).toHaveTextContent(/name="sample-32"/)
-  expect(screen.getByTestId('scan-samples')).toHaveTextContent(/name="sample-39"/)
+  expect(screen.getByTestId('scan-count')).toHaveTextContent(/56 advertisements observed; 48 samples omitted/)
+  expect(screen.getByTestId('scan-samples')).not.toHaveTextContent(/name="sample-47"/)
+  expect(screen.getByTestId('scan-samples')).toHaveTextContent(/name="sample-48"/)
+  expect(screen.getByTestId('scan-samples')).toHaveTextContent(/name="sample-55"/)
   await press('workbench-evidence')
   expect(screen.getByTestId('evidence-omitted')).toHaveTextContent(/11 earlier observations omitted/)
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/scan-pull: succeeded/)

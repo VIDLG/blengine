@@ -23,10 +23,30 @@ PERMISSION_WRITE = 1 << 1
 
 PRIMARY_SERVICE = 0
 CCC_UUID = "2902"
+_BT_BASE_SUFFIX = "-0000-1000-8000-00805f9b34fb"
+
+
+def _btp_uuid(value: str) -> str:
+    """Use 16-bit short form for Bluetooth Base UUIDs so BTP matches `get_attributes()`."""
+    lower = value.casefold()
+    if (
+        len(lower) == 36
+        and lower.startswith("0000")
+        and lower.endswith(_BT_BASE_SUFFIX)
+    ):
+        return lower[4:8]
+    return lower
 
 
 class ProfileError(ValueError):
     """Raised when a scenario cannot be represented by the nRF fixture."""
+
+
+@dataclass(frozen=True)
+class DescriptorPlan:
+    uuid: str
+    permissions: int
+    initial_value: bytes
 
 
 @dataclass(frozen=True)
@@ -37,6 +57,7 @@ class CharacteristicPlan:
     permissions: int
     initial_value: bytes
     requires_ccc: bool
+    descriptors: tuple[DescriptorPlan, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -171,6 +192,40 @@ def load_profile(path: Path) -> ProfilePlan:
         initial_value = _hex(
             item.get("initial_value_hex", ""), field=f"{role}.initial_value_hex"
         )
+        raw_descriptors = item.get("descriptors", [])
+        if not isinstance(raw_descriptors, list):
+            raise ProfileError(f"{role}.descriptors must be a list")
+        descriptors: list[DescriptorPlan] = []
+        for desc_item in raw_descriptors:
+            if not isinstance(desc_item, dict):
+                raise ProfileError(f"{role}.descriptors entry must be an object")
+            desc_uuid = desc_item.get("uuid")
+            desc_props = desc_item.get("properties")
+            if not isinstance(desc_uuid, str) or not desc_uuid:
+                raise ProfileError(f"{role}.descriptors entry requires uuid")
+            if not isinstance(desc_props, list) or not desc_props:
+                raise ProfileError(f"{role}.descriptors entry requires properties")
+            desc_perms = 0
+            for prop in desc_props:
+                if prop == "read":
+                    desc_perms |= PERMISSION_READ
+                elif prop == "write":
+                    desc_perms |= PERMISSION_WRITE
+                else:
+                    raise ProfileError(
+                        f"unsupported descriptor property for {role}: {prop!r}"
+                    )
+            desc_initial = _hex(
+                desc_item.get("initial_value_hex", ""),
+                field=f"{role}.descriptors.initial_value_hex",
+            )
+            descriptors.append(
+                DescriptorPlan(
+                    uuid=desc_uuid,
+                    permissions=desc_perms,
+                    initial_value=desc_initial,
+                )
+            )
         characteristics.append(
             CharacteristicPlan(
                 role=role,
@@ -179,6 +234,7 @@ def load_profile(path: Path) -> ProfilePlan:
                 permissions=permissions,
                 initial_value=initial_value,
                 requires_ccc="notify" in properties or "indicate" in properties,
+                descriptors=tuple(descriptors),
             )
         )
         roles.add(role)
@@ -244,7 +300,8 @@ def _service_data(value: Any) -> tuple[str, bytes] | None:
     unknown = set(value) - {"uuid", "payload_hex"}
     if unknown:
         raise ProfileError(
-            "advertising.service_data has unknown field(s): " + ", ".join(sorted(unknown))
+            "advertising.service_data has unknown field(s): "
+            + ", ".join(sorted(unknown))
         )
     declared = value.get("uuid")
     if not isinstance(declared, str) or not declared:
@@ -317,6 +374,11 @@ def provision(commands: GattCommands, profile: ProfilePlan) -> dict[str, int]:
     }
     complete_characteristics = all(
         characteristic.uuid.casefold() in normalized_existing
+        and all(
+            _btp_uuid(descriptor.uuid) in normalized_existing
+            or descriptor.uuid.casefold() in normalized_existing
+            for descriptor in characteristic.descriptors
+        )
         for characteristic in profile.characteristics
     )
     if target_services and not complete_characteristics:
@@ -333,6 +395,12 @@ def provision(commands: GattCommands, profile: ProfilePlan) -> dict[str, int]:
             commands.set_value(
                 role_handles[characteristic.role], characteristic.initial_value
             )
+            for descriptor in characteristic.descriptors:
+                desc_handle = (
+                    normalized_existing.get(_btp_uuid(descriptor.uuid))
+                    or normalized_existing[descriptor.uuid.casefold()]
+                )
+                commands.set_value(desc_handle, descriptor.initial_value)
         return role_handles
 
     commands.add_service(PRIMARY_SERVICE, profile.service_uuid)
@@ -352,6 +420,16 @@ def provision(commands: GattCommands, profile: ProfilePlan) -> dict[str, int]:
             ) from error
         if characteristic.requires_ccc:
             commands.add_descriptor(0, PERMISSION_READ | PERMISSION_WRITE, CCC_UUID)
+        for descriptor in characteristic.descriptors:
+            commands.add_descriptor(
+                0, descriptor.permissions, _btp_uuid(descriptor.uuid)
+            )
+            try:
+                commands.set_value(0, descriptor.initial_value)
+            except BtpCommandError as error:
+                raise ProfileError(
+                    f"failed to initialize descriptor {descriptor.uuid} on {characteristic.role}: {error}"
+                ) from error
     commands.start_server()
     attributes = commands.get_attributes()
     normalized = {

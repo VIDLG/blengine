@@ -1,12 +1,12 @@
 use super::support::{
-    AdvertisementObservation, Arc, BleEvent, BleHub, CommandId, ConnectionId, DiscoverGattCommand,
-    Duration, EventIngressStatus, EventScenario, GattCharacteristicId, GattSessionId,
-    NotificationAction, NotificationMode, NotificationModeRequest, NotificationState, PeripheralId,
-    ReadCharacteristicCommand, RecordedCommand, RuntimeOwner, ScanOptions, ScanSessionId,
-    ScanStopReason, ScanStopResult, ScenarioBackend, SetNotificationsCommand, StartScanCommand,
-    StopScanCommand, SubscriptionId, WaiterError, WriteCharacteristicCommand, WriteType,
-    command_completed, connect_scenario, disconnected_event, init_command, init_snapshot,
-    init_snapshot_event, read_database,
+    AdvertisementObservation, Arc, BackendGate, BleEvent, CommandId, ConnectionId,
+    DiscoverGattCommand, Duration, EventIngressStatus, EventScenario, GattCharacteristicId,
+    GattSessionId, NotificationAction, NotificationMode, NotificationModeRequest,
+    NotificationState, PeripheralId, ReadCharacteristicCommand, RecordedCommand, RuntimeOwner,
+    ScanOptions, ScanSessionId, ScanStopReason, ScanStopResult, ScenarioBackend,
+    SetNotificationsCommand, StartScanCommand, StopScanCommand, SubscriptionId, WaiterError,
+    WriteCharacteristicCommand, WriteType, command_completed, connect_scenario, disconnected_event,
+    init_command, init_snapshot, init_snapshot_event, read_database,
 };
 
 #[test]
@@ -215,7 +215,7 @@ fn one_hub_two_peripherals_keep_gatt_operations_and_notification_routes_independ
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()

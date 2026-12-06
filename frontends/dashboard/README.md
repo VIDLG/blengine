@@ -68,7 +68,7 @@ pnpm run build       # tsc --noEmit && vite build → dist/
 ```
 
 Or from the repository root: `pixi run just desktop::web`, which also records a content
-fingerprint of the build's inputs in `dist/ui-build.json` (`tools/desktop_assets.py`). Two hosts
+fingerprint of the build's inputs in `dist/ui-build.json` (`tools/desktop/assets.py`). Two hosts
 embed `dist/` at compile time (the daemon and the Tauri workbench) while rebuilding it is a
 separate step, so the stamp is what lets
 `pixi run just desktop::web-stale` answer — by content, never by timestamps — whether the built
@@ -95,9 +95,9 @@ build-and-stamp pair, and `tauri::gate` starts with the check.
   forwards `data-*` to the native element, so `TextInput`'s test id lands on the real
   `<input>` the driver types into.
 - **No secrets in the bundle.** The token comes from `location.hash` and is offered
-  back as the `blehub-token.<token>` WebSocket subprotocol.
-- **The protocol is typed once.** `src/protocol.ts` *re-exports* the generated schema
-  (`crates/bleng-protocol/ts/`, imported as `@blengine/bleng-protocol`) and adds only behaviour.
+  back as the `bleng-token.<token>` WebSocket subprotocol.
+- **The protocol is typed once.** `src/protocol.ts` *re-exports* the generated daemon wire schema
+  (`crates/bleng-wire/ts/`, imported as `@blengine/bleng-wire`) alongside `@blengine/bleng-core` and adds only behaviour.
   A wire change therefore fails `tsc` here instead of drifting from a hand-written
   copy; the Rust tests are what prove the shape.
 - **A request is acceptance.** BLE results arrive as later frames; no component may
@@ -105,7 +105,7 @@ build-and-stamp pair, and `tauri::gate` starts with the check.
 - **Adapter state is unsolicited.** `adapter` frames arrive at any time; they update
   the Host section and never answer a request.
 
-## Transport seam (browser today, Tauri later)
+## Transport seam (browser and Tauri)
 
 `src/transport.ts` is the only place that knows how frames travel:
 

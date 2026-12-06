@@ -1,0 +1,7 @@
+[[set]]
+identifier = "admin"
+description = "Full BLE control including irreversible app-wide owner retirement (`allow-shutdown`)."
+permissions = [
+  "default",
+  "allow-shutdown",
+]

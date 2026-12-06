@@ -5,13 +5,14 @@ import {
   describeValue,
   scanSession,
   type ClientRequest,
-  type DeviceRecordDto,
+  type DeviceRecord,
   type GattService,
   type OperationKind,
   type ServerFrame,
   type AdapterSnapshot,
 } from "@/protocol";
-import { defaultTransport, isTauri, webSocketTransport, type Transport, type TransportFactory } from "@/transport";
+import { platformIdentity } from "@/failure";
+import { defaultTransport, isTauri, type Transport, type TransportFactory } from "@/transport";
 
 export type Phase = "idle" | "connecting" | "connected" | "reconnecting" | "rejected" | "stopped";
 
@@ -24,15 +25,15 @@ export interface Advertisement {
 }
 
 /**
- * The adapter snapshot as this page's table wants it: the wire's own `AdapterDto`, with the two
+ * The adapter snapshot as this page's table wants it: the wire's own `AdapterSnapshot`, with the two
  * long authorisation names shortened for the column headings. `hello` and `adapter` both carry an
- * `AdapterDto`, so both go through here.
+ * `AdapterSnapshot`, so both go through here.
  */
 function adaptAdapter(snapshot: AdapterSnapshot): DaemonState["adapter"] {
   return {
     state: snapshot.state,
-    scanAuth: snapshot.scan_authorization,
-    linkAuth: snapshot.connection_authorization,
+    scanAuth: snapshot.scanAuthorization,
+    linkAuth: snapshot.connectionAuthorization,
     name: snapshot.name,
   };
 }
@@ -92,7 +93,7 @@ export interface DaemonState {
   connections: Record<string, ConnectionView>;
   /** The connection the Connection section shows; a view choice, not a daemon request. */
   activeConnection: string | null;
-  devices: DeviceRecordDto[];
+  devices: DeviceRecord[];
   devicesKind: string | null;
   /** The last platform-identity adoption this page asked for, or `null` before the first one. */
   platformAdopt: PlatformAdoption | null;
@@ -203,9 +204,9 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
       return {
         ...state,
         host: {
-          client: frame.client_id,
+          client: frame.clientId,
           platform: frame.platform,
-          contract: frame.contract_version,
+          contract: frame.contractVersion,
         },
         adapter: adaptAdapter(frame.adapter),
         scanSession: scanSession(frame.scan),
@@ -225,15 +226,10 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         adapter: adaptAdapter(frame.adapter),
         log: pushLog(
           state,
-          `adapter: ${frame.adapter.state} (scan ${frame.adapter.scan_authorization})`,
+          `adapter: ${frame.adapter.state} (scan ${frame.adapter.scanAuthorization})`,
         ),
       };
-    case "adapter_set":
-      return {
-        ...state,
-        log: pushLog(state, `radio ${frame.enabled ? "on" : "off"} requested`),
-      };
-    case "scan_started":
+    case "scanStarted":
       return {
         ...state,
         scanning: true,
@@ -274,7 +270,7 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
           : [...state.advertisements, updated].slice(-MAX_ADVERTISEMENTS);
       return { ...state, advertisements };
     }
-    case "scan_done":
+    case "scanDone":
       return {
         ...state,
         scanning: false,
@@ -282,7 +278,7 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         note: "scan finished",
         log: pushLog(state, `scan finished: session ${frame.session}`),
       };
-    case "stop_requested":
+    case "stopRequested":
       return {
         ...state,
         note: "stop requested",
@@ -297,17 +293,17 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         activeConnection: frame.connection,
         log: pushLog(state, `connected: ${frame.connection}`),
       };
-    case "cancel_result":
+    case "cancelResult":
       return {
         ...state,
-        // A refused cancel leaves the request in flight; an accepted one keeps `pending`
-        // until the operation's own terminal arrives.
-        pending: frame.cancelled ? state.pending : null,
+        // Only `requested` keeps the wait: a controller accepted it and the operation's own
+        // terminal still follows. Every other answer means there is nothing left to wait for.
+        pending: frame.outcome === "requested" ? state.pending : null,
         log: pushLog(
           state,
           frame.operation === null
             ? "cancel: nothing was in flight"
-            : `cancel ${frame.operation}: ${frame.cancelled ? "accepted" : "refused"}`,
+            : `cancel ${frame.operation}: ${frame.outcome}`,
         ),
       };
     case "disconnected": {
@@ -324,7 +320,7 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         log: pushLog(state, `disconnected: ${frame.connection}`),
       };
     }
-    case "connection_ended": {
+    case "connectionEnded": {
       if (!(frame.connection in state.connections)) {
         // Also covers a lease's replayed end on reattach: the link it names is already gone, and
         // resurrecting a log line or a counter tick for it would be a fact about the past.
@@ -340,9 +336,9 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         // waiting on it, or a receipt must not depend on which carrier produced the page.
         log: pushLog(
           state,
-          frame.by === "operator"
+          frame.reason === "requested"
             ? `disconnected: ${frame.connection}`
-            : `link ended (${frame.by}): ${frame.connection}${detail}`,
+            : `link ended (${frame.reason}): ${frame.connection}${detail}`,
         ),
       };
     }
@@ -377,7 +373,7 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
           `notification ${frame.characteristic}: ${describeValue(frame.value)}`,
         ),
       };
-    case "descriptor_read":
+    case "descriptorRead":
       return {
         ...withView(state, frame.connection, (view) => ({
           ...view,
@@ -393,7 +389,7 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         ...state,
         log: pushLog(state, `wrote ${frame.characteristic} (${frame.session})`),
       };
-    case "descriptor_written":
+    case "descriptorWritten":
       return {
         ...state,
         log: pushLog(state, `wrote descriptor ${frame.descriptor} (${frame.session})`),
@@ -414,12 +410,12 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         })),
         log: pushLog(state, `mtu: ${describeMtu(frame)}`),
       };
-    case "priority_set":
+    case "prioritySet":
       return {
         ...state,
         log: pushLog(state, `connection priority requested: ${frame.priority}`),
       };
-    case "gatt_cache_refreshed":
+    case "gattCacheRefreshed":
       // The engine drops the discovered topology, so a stale tree (and its values)
       // would lie. Adapter/MTU/RSSI values are not topology and stay.
       return {
@@ -436,7 +432,7 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         })),
         log: pushLog(state, `gatt cache refreshed: ${frame.connection}`),
       };
-    case "bond_state":
+    case "bondState":
       return {
         ...withView(state, frame.connection, (view) => ({
           ...view,
@@ -451,7 +447,7 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         devicesKind: frame.kind,
         log: pushLog(state, `${frame.kind} inventory: ${frame.devices.length} device(s)`),
       };
-    case "peripheral_adopted":
+    case "peripheralAdopted":
       // The receipt says which request it answers, so a local admission and a backend resolution
       // stay two facts even when both are in flight.
       if (frame.source === "platform") {
@@ -478,7 +474,7 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         })),
         log: pushLog(
           state,
-          `subscribed ${frame.characteristic} → ${frame.actual_mode ?? "platform default"}`,
+          `subscribed ${frame.characteristic} → ${frame.actualMode ?? "platform default"}`,
         ),
       };
     case "unsubscribed": {
@@ -499,24 +495,34 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         log: pushLog(state, `unsubscribed ${frame.subscription}`),
       };
     }
-    case "notification_ended":
+    case "notificationEnded": {
+      const connections: Record<string, ConnectionView> = {};
+      for (const [id, view] of Object.entries(state.connections)) {
+        const entries = Object.entries(view.subscriptions).filter(
+          ([, subscription]) => subscription !== frame.subscription,
+        );
+        connections[id] =
+          entries.length === Object.keys(view.subscriptions).length
+            ? view
+            : { ...view, subscriptions: Object.fromEntries(entries) };
+      }
       return {
         ...state,
+        connections,
         log: pushLog(state, `notification ended: ${frame.subscription} (${frame.reason})`),
       };
-    case "companion_associated":
-      return {
-        ...state,
-        log: pushLog(
-          state,
-          "companion association accepted — the inventory is the list, not this receipt",
-        ),
-      };
+    }
     case "error": {
-      // `category` says which boundary answered (a closed set); `code` is that boundary's own
-      // finer code when it has one (an adapter's `scan_active`, …).
+      // `category` says which conversation answered (a closed set); `domain` is the shared
+      // operation path when a host produced the failure (`null` for a carrier refusal); `code` is
+      // the producer's finer word. The platform's own diagnosis travels structured, so the same
+      // words are rendered from one field, not re-parsed from the message.
       const fatal = frame.category === "protocol" || frame.category === "identity";
-      const what = frame.code === null ? frame.category : `${frame.category}/${frame.code}`;
+      const what = [frame.category, frame.domain, frame.code]
+        .filter((part): part is string => part !== null)
+        .join("/");
+      const platform = platformIdentity(frame.platform);
+      const message = platform === null ? frame.message : `${frame.message} [${platform}]`;
       return {
         ...state,
         // An error frame is a terminal for the request in flight.
@@ -525,10 +531,10 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         // for one thing at a time; nothing else can be in flight here.
         platformAdopt:
           state.platformAdopt?.phase === "pending"
-            ? { ...state.platformAdopt, phase: "failed", detail: frame.message }
+            ? { ...state.platformAdopt, phase: "failed", detail: message }
             : state.platformAdopt,
         fatal: state.fatal || fatal,
-        log: pushLog(state, `error [${what}]: ${frame.message}`),
+        log: pushLog(state, `error [${what}]: ${message}`),
       };
     }
     case "bye":
@@ -552,7 +558,7 @@ function readToken(): string | null {
 }
 
 function readClientId(): string {
-  const key = "blehub.client-id";
+  const key = "bleng.client-id";
   const stored = sessionStorage.getItem(key);
   if (stored) {
     return stored;
@@ -586,6 +592,13 @@ export interface DaemonOptions {
   transport?: TransportFactory;
 }
 
+function isFatalFrame(frame: ServerFrame): boolean {
+  return (
+    frame.type === "bye" ||
+    (frame.type === "error" && (frame.category === "protocol" || frame.category === "identity"))
+  );
+}
+
 /**
  * One connection to the daemon, with the identity kept in `sessionStorage` so a
  * dropped channel reattaches to the same lease instead of starting a new one.
@@ -599,10 +612,15 @@ export function useDaemon(options: DaemonOptions = {}): Daemon {
   const reconnectRef = useRef<number | null>(null);
   const attemptsRef = useRef(0);
   const fatalRef = useRef(false);
-  fatalRef.current = state.fatal;
+  useEffect(() => {
+    fatalRef.current = state.fatal;
+  }, [state.fatal]);
 
   const send = useCallback((request: ClientRequest) => {
-    transportRef.current?.send(request);
+    if (!transportRef.current) {
+      return;
+    }
+    transportRef.current.send(request);
     // Remember the one long wait the dashboard can issue, so the Connection section can
     // offer Cancel. The daemon accepts `cancel` for every operation kind.
     if (request.type === "connect") {
@@ -610,11 +628,11 @@ export function useDaemon(options: DaemonOptions = {}): Daemon {
     }
     // `adopt_platform` is the one inventory request with a wait: the backend has to ask the
     // platform. Remember which identity was asked for, so the answer can be attributed to it.
-    if (request.type === "adopt_platform") {
+    if (request.type === "adoptPlatform") {
       setState((current) => ({
         ...current,
         platformAdopt: {
-          platformId: request.platform_id,
+          platformId: request.platformId,
           phase: "pending",
           key: null,
           detail: null,
@@ -642,9 +660,7 @@ export function useDaemon(options: DaemonOptions = {}): Daemon {
     }
 
     const factory: TransportFactory =
-      customTransport ??
-      ((events) =>
-        tauri ? defaultTransport(token ?? "", events) : webSocketTransport(token ?? "", events));
+      customTransport ?? ((events) => defaultTransport(token ?? "", events));
 
     let disposed = false;
 
@@ -660,11 +676,16 @@ export function useDaemon(options: DaemonOptions = {}): Daemon {
           setState((current) => ({ ...current, phase: "connected" }));
           transport.send({
             type: "hello",
-            protocol_version: PROTOCOL_VERSION,
-            client_id: clientId,
+            protocolVersion: PROTOCOL_VERSION,
+            clientId: clientId,
           });
         },
-        onFrame: (frame) => setState((current) => apply(current, frame)),
+        onFrame: (frame) => {
+          if (isFatalFrame(frame)) {
+            fatalRef.current = true;
+          }
+          setState((current) => apply(current, frame));
+        },
         onClose: (opened) => {
           transportRef.current = null;
           if (disposed) {

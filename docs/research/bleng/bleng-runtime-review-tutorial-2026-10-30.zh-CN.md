@@ -684,7 +684,7 @@ io/
 └── write.rs    # write 匹配、证据记录、结果与完成判断
 ```
 
-先读 [`io/mod.rs`](../../../crates/bleng/src/runtime/reservations/io/mod.rs) 的集合边界，再按操作阅读 [`rssi.rs`](../../../crates/bleng/src/runtime/reservations/io/rssi.rs)、[`read.rs`](../../../crates/bleng/src/runtime/reservations/io/read.rs)、[`write.rs`](../../../crates/bleng/src/runtime/reservations/io/write.rs) 的局部证据。三个叶子模块私有，叶子类型与聚合层必需的方法/字段仅以 `pub(super)` 开放到父 `io` 模块，不向 connection 或 reservations facade 重导出；connection 只通过 `IoReservations` 获取命令进度。这是源码职责拆分，不引入 `IoOperation` trait、通用框架或 public ABI 变化。
+先读 [`io/mod.rs`](../../../crates/bleng/src/runtime/reservations/io.rs) 的集合边界，再按操作阅读 [`rssi.rs`](../../../crates/bleng/src/runtime/reservations/io.rs)、[`read.rs`](../../../crates/bleng/src/runtime/reservations/io.rs)、[`write.rs`](../../../crates/bleng/src/runtime/reservations/io.rs) 的局部证据。三个叶子模块私有，叶子类型与聚合层必需的方法/字段仅以 `pub(super)` 开放到父 `io` 模块，不向 connection 或 reservations facade 重导出；connection 只通过 `IoReservations` 获取命令进度。这是源码职责拆分，不引入 `IoOperation` trait、通用框架或 public ABI 变化。
 
 review 时问：
 

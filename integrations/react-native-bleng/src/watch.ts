@@ -6,9 +6,9 @@
  * so two consumers of the same stream should share it with `shareLane` instead of racing.
  */
 
-import type { BlengAdapterNext } from '../specs/BlengAdapterObservation.nitro'
-import type { BlengCentral } from '../specs/BlengCentral.nitro'
-import type { BlengConnection, BlengConnectionNext } from '../specs/BlengConnection.nitro'
+import type { BlengAdapterNext } from '../specs/BlengAdapterObservation'
+import type { BlengCentral } from '../specs/BlengCentral'
+import type { BlengConnection, BlengConnectionNext } from '../specs/BlengConnection'
 import { isBlengFailure } from './pending'
 
 /** The loop's own idle bound; a timeout is not a terminal and is retried. */
@@ -50,12 +50,22 @@ export async function watchAdapter(
       }
       if (stopped) return
       if (isIdle(event)) continue
-      listener(event)
       if (isBlengFailure(event) || 'ended' in event) stopped = true
+      try {
+        listener(event)
+      } catch {
+        // Isolate subscriber exceptions so the pull loop never triggers an unhandled rejection.
+      }
     }
   })()
   return () => {
+    if (stopped) return
     stopped = true
+    try {
+      lane.detach()
+    } catch {
+      // Detach is best-effort; observation cleanup must not throw to callers.
+    }
   }
 }
 
@@ -81,8 +91,12 @@ export async function watchEnd(
       }
       if (stopped) return
       if (isIdle(event)) continue
-      listener(event)
       stopped = true
+      try {
+        listener(event)
+      } catch {
+        // Isolate subscriber exceptions so the watcher never leaks an unhandled rejection.
+      }
     }
   })()
   return () => {

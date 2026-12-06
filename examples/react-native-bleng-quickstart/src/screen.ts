@@ -205,12 +205,21 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
       connection = linked
       patch({ link: 'connected' })
       // The end is retained, so a caller that starts listening late still learns about it.
-      void linked.awaitEnd(120_000).then(next => {
-        if ('ended' in next && connection === linked) {
-          connection = undefined
-          patch({ link: 'ended', error: `link ended: ${next.ended.reason}` })
+      void (async () => {
+        while (connection === linked) {
+          const next = await linked.awaitEnd(120_000)
+          if ('ended' in next) {
+            if (connection === linked) {
+              connection = undefined
+              patch({ link: 'ended', error: `link ended: ${next.ended.reason}` })
+            }
+            return
+          }
+          if (next.failure.code !== 'bleng.timeout') {
+            return
+          }
         }
-      })
+      })().catch(() => {})
     } catch (error) {
       patch({ link: 'none', error: describe(error) })
     }

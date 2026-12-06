@@ -1,6 +1,5 @@
-use blehub::{AdapterSnapshot, BleEvent, BleEventError, CommandDispatchError, CommandId};
+use bleng_core::{AdapterSnapshot, BleEvent, CommandDispatchError, CommandId};
 
-use super::super::shared::CompletionObserver;
 use crate::waiter::{WaiterError, WaiterOutcome, WaiterSuccess};
 
 use super::{
@@ -98,9 +97,16 @@ impl InitializationState {
         Ok(())
     }
 
-    pub(super) fn completion_observer(&self, command_id: CommandId) -> Option<CompletionObserver> {
-        self.reserved_for_cmd(command_id)
-            .map(|init| init.progress.completion_observer())
+    pub(in crate::runtime) fn progress(&self, command_id: CommandId) -> Option<&CommandProgress> {
+        self.reserved_for_cmd(command_id).map(|init| &init.progress)
+    }
+
+    pub(in crate::runtime) fn progress_mut(
+        &mut self,
+        command_id: CommandId,
+    ) -> Option<&mut CommandProgress> {
+        self.reserved_for_cmd_mut(command_id)
+            .map(|init| &mut init.progress)
     }
 
     pub(in crate::runtime) fn require_initialized(&self) -> Result<(), WaiterError> {
@@ -136,20 +142,6 @@ impl InitializationState {
             .filter(|init| init.progress.owns_command(command_id))
     }
 
-    /// Returns whether initialization owns the command, not whether it succeeded.
-    /// A matching duplicate still returns true; the first terminal is preserved.
-    pub(in crate::runtime) fn try_record_terminal(
-        &mut self,
-        command_id: CommandId,
-        result: &Result<(), BleEventError>,
-    ) -> bool {
-        let Some(init) = self.reserved_for_cmd_mut(command_id) else {
-            return false;
-        };
-        init.progress.record_terminal(result);
-        true
-    }
-
     delegate::delegate! {
         to |command_id: CommandId| self.reserved_for_cmd(command_id)? {
             /// Returns a deliverable result without advancing or releasing the reservation.
@@ -175,6 +167,7 @@ impl InitializationState {
         }
 
         let command_id = init.progress.command_id();
+        init.progress.confirm_completed();
         self.phase = InitializationPhase::Ready;
         Ok(Some(command_id))
     }

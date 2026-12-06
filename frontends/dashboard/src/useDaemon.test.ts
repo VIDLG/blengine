@@ -7,8 +7,8 @@ const characteristic: GattService["characteristics"][number] = {
   uuid: "0000fff1-0000-1000-8000-00805f9b34fb",
   properties: {
     readable: true,
-    writable_with_response: true,
-    writable_without_response: false,
+    writableWithResponse: true,
+    writableWithoutResponse: false,
     notifiable: true,
     indicatable: false,
   },
@@ -40,16 +40,16 @@ describe("daemon frames fold into UI state", () => {
     const state = fold([
       {
         type: "hello",
-        protocol_version: 2,
-        contract_version: 7,
+        protocolVersion: 10,
+        contractVersion: 7,
         platform: "test",
         adapter: {
-          state: "powered_on",
-          scan_authorization: "authorized",
-          connection_authorization: "authorized",
+          state: "poweredOn",
+          scanAuthorization: "authorized",
+          connectionAuthorization: "authorized",
           name: "Fake Desktop Adapter",
         },
-        client_id: "c1",
+        clientId: "c1",
         scan: { state: "active", session: "9" },
         connections: [],
         subscriptions: [],
@@ -57,7 +57,7 @@ describe("daemon frames fold into UI state", () => {
     ]);
 
     expect(state.host).toEqual({ client: "c1", platform: "test", contract: 7 });
-    expect(state.adapter?.state).toBe("powered_on");
+    expect(state.adapter?.state).toBe("poweredOn");
     expect(state.adapter?.name).toBe("Fake Desktop Adapter");
     expect(state.scanning).toBe(true);
     expect(state.scanSession).toBe("9");
@@ -68,15 +68,15 @@ describe("daemon frames fold into UI state", () => {
       {
         type: "adapter",
         adapter: {
-          state: "powered_off",
-          scan_authorization: "denied",
-          connection_authorization: "authorized",
+          state: "poweredOff",
+          scanAuthorization: "denied",
+          connectionAuthorization: "authorized",
           name: null,
         },
       },
     ]);
     expect(state.adapter).toEqual({
-      state: "powered_off",
+      state: "poweredOff",
       scanAuth: "denied",
       linkAuth: "authorized",
       name: null,
@@ -90,6 +90,9 @@ describe("daemon frames fold into UI state", () => {
       rssi: -50,
       name: "FakePeripheral",
       services: ["0000fff0-0000-1000-8000-00805f9b34fb"],
+      manufacturerData: [],
+      serviceData: [],
+      connectable: null,
     };
     const state = fold([advertisement, advertisement, advertisement]);
     expect(state.advertisements).toHaveLength(1);
@@ -106,7 +109,7 @@ describe("daemon frames fold into UI state", () => {
         session: "5",
         characteristic: "2",
         subscription: "6",
-        actual_mode: "notification",
+        actualMode: "notification",
       },
       { type: "notification", connection: "4", session: "5", characteristic: "2", value: "bm90aWZ5" },
       { type: "unsubscribed", subscription: "6" },
@@ -120,16 +123,16 @@ describe("daemon frames fold into UI state", () => {
     const state = fold([
       {
         type: "hello",
-        protocol_version: 2,
-        contract_version: 7,
+        protocolVersion: 10,
+        contractVersion: 7,
         platform: "test",
         adapter: {
-          state: "powered_on",
-          scan_authorization: "authorized",
-          connection_authorization: "authorized",
+          state: "poweredOn",
+          scanAuthorization: "authorized",
+          connectionAuthorization: "authorized",
           name: null,
         },
-        client_id: "c1",
+        clientId: "c1",
         scan: { state: "idle" },
         connections: ["4"],
         subscriptions: [
@@ -150,7 +153,7 @@ describe("daemon frames fold into UI state", () => {
       { type: "connected", connection: "4" },
       { type: "rssi", connection: "4", rssi: -50 },
       { type: "read", connection: "4", session: "5", characteristic: "2", value: "aGVsbG8=" },
-      { type: "gatt_cache_refreshed", connection: "4" },
+      { type: "gattCacheRefreshed", connection: "4" },
     ]);
     expect(view(state, "4").values["c2"]).toBeUndefined();
     expect(view(state, "4").values["rssi"]).toBe("-50 dBm");
@@ -166,9 +169,9 @@ describe("daemon frames fold into UI state", () => {
         session: "5",
         characteristic: "2",
         subscription: "6",
-        actual_mode: null,
+        actualMode: null,
       },
-      { type: "gatt_cache_refreshed", connection: "4" },
+      { type: "gattCacheRefreshed", connection: "4" },
     ]);
     expect(state.activeConnection).toBe("4");
     expect(view(state, "4").gattSession).toBeNull();
@@ -179,7 +182,7 @@ describe("daemon frames fold into UI state", () => {
   it("drops the connection on a passive end", () => {
     const state = fold([
       { type: "connected", connection: "4" },
-      { type: "connection_ended", connection: "4", by: "unrequested", message: null },
+      { type: "connectionEnded", connection: "4", reason: "unrequested", message: null },
     ]);
     expect(state.connections["4"]).toBeUndefined();
     expect(state.activeConnection).toBeNull();
@@ -193,7 +196,7 @@ describe("daemon frames fold into UI state", () => {
       { type: "connected", connection: "4" },
       { type: "disconnected", connection: "4" },
       { type: "connected", connection: "9" },
-      { type: "connection_ended", connection: "9", by: "unrequested", message: null },
+      { type: "connectionEnded", connection: "9", reason: "unrequested", message: null },
     ]);
     expect(state.linkEnds).toBe(2);
   });
@@ -204,7 +207,7 @@ describe("daemon frames fold into UI state", () => {
     // the one fact, so the counter and the log must not see two.
     const state = fold([
       { type: "connected", connection: "4" },
-      { type: "connection_ended", connection: "4", by: "operator", message: null },
+      { type: "connectionEnded", connection: "4", reason: "requested", message: null },
       { type: "disconnected", connection: "4" },
     ]);
     expect(state.linkEnds).toBe(1);
@@ -217,7 +220,7 @@ describe("daemon frames fold into UI state", () => {
 
   it("ignores a retained end for a link this page does not show", () => {
     const state = fold([
-      { type: "connection_ended", connection: "9", by: "unrequested", message: null },
+      { type: "connectionEnded", connection: "9", reason: "unrequested", message: null },
     ]);
     expect(state.linkEnds).toBe(0);
     expect(state.log).toEqual([]);
@@ -242,9 +245,9 @@ describe("daemon frames fold into UI state", () => {
 
     // Ending one link leaves the other alone, and the view choice moves to it.
     const after = apply(state, {
-      type: "connection_ended",
+      type: "connectionEnded",
       connection: "7",
-      by: "unrequested",
+      reason: "unrequested",
       message: null,
     });
     expect(Object.keys(after.connections)).toEqual(["4"]);
@@ -252,9 +255,13 @@ describe("daemon frames fold into UI state", () => {
   });
 
   it("treats protocol errors as fatal and host errors as recoverable", () => {
-    const hostError = fold([{ type: "error", category: "host", code: null, message: "not supported" }]);
+    const hostError = fold([
+      { type: "error", category: "host", domain: "operation", code: "not_supported", message: "not supported" },
+    ]);
     expect(hostError.fatal).toBe(false);
-    const protocolError = fold([{ type: "error", category: "protocol", code: null, message: "bad version" }]);
+    const protocolError = fold([
+      { type: "error", category: "protocol", domain: "input", code: "protocol", message: "bad version" },
+    ]);
     expect(protocolError.fatal).toBe(true);
   });
 
@@ -264,8 +271,8 @@ describe("daemon frames fold into UI state", () => {
         type: "mtu",
         connection: "4",
         mtu: null,
-        max_write_with_response: null,
-        max_write_without_response: null,
+        maximumWriteWithResponse: null,
+        maximumWriteWithoutResponse: null,
       },
     ]);
     expect(view(state, "4").values["mtu"]).toBe("mtu unknown (write unknown/unknown)");
@@ -279,7 +286,7 @@ describe("platform adoption state", () => {
   };
 
   it("records a platform resolution as an answer to the identity it asked for", () => {
-    const state = apply(asked, { type: "peripheral_adopted", peripheral: "7", source: "platform" });
+    const state = apply(asked, { type: "peripheralAdopted", peripheral: "7", source: "platform" });
     expect(state.platformAdopt).toEqual({
       platformId: "AA:BB:CC",
       phase: "answered",
@@ -291,7 +298,7 @@ describe("platform adoption state", () => {
 
   it("keeps a local key admission out of the platform record", () => {
     // Both requests answer with the same frame shape, so only the frame's own `source` may decide.
-    const state = apply(asked, { type: "peripheral_adopted", peripheral: "7", source: "key" });
+    const state = apply(asked, { type: "peripheralAdopted", peripheral: "7", source: "key" });
     expect(state.platformAdopt).toEqual(asked.platformAdopt);
     expect(state.log.at(-1)?.text).toContain("adopted peripheral 7");
   });
@@ -300,6 +307,7 @@ describe("platform adoption state", () => {
     const state = apply(asked, {
       type: "error",
       category: "host",
+      domain: "operation",
       code: "operation/bleng.not_found",
       message: "the platform never allocated this identity",
     });
@@ -315,7 +323,8 @@ describe("platform adoption state", () => {
     const state = apply(initialState(), {
       type: "error",
       category: "host",
-      code: null,
+      domain: "operation",
+      code: "not_supported",
       message: "not supported",
     });
     expect(state.platformAdopt).toBeNull();
@@ -325,20 +334,26 @@ describe("platform adoption state", () => {
 describe("cancellation state", () => {
   it("keeps waiting after an accepted cancel, then clears on the terminal", () => {
     let state: DaemonState = { ...initialState(), pending: "connect" };
-    state = apply(state, { type: "cancel_result", operation: "connect", cancelled: true });
+    state = apply(state, { type: "cancelResult", operation: "connect", outcome: "requested" });
     // The platform accepted the request; the operation's own terminal is still coming, so
     // the Cancel control must not disappear and pretend the wait is over.
     expect(state.pending).toBe("connect");
-    state = apply(state, { type: "error", category: "connect", code: null, message: "Cancelled" });
+    state = apply(state, {
+      type: "error",
+      category: "host",
+      domain: "operation",
+      code: "bleng.cancelled",
+      message: "Cancelled",
+    });
     expect(state.pending).toBeNull();
   });
 
   it("clears pending when the cancel found nothing to stop", () => {
     const pending: DaemonState = { ...initialState(), pending: "connect" };
     const state = apply(pending, {
-      type: "cancel_result",
+      type: "cancelResult",
       operation: null,
-      cancelled: false,
+      outcome: "notInFlight",
     });
     expect(state.pending).toBeNull();
     expect(state.log.at(-1)?.text).toContain("nothing was in flight");

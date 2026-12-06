@@ -45,7 +45,9 @@ GATT_GET_HANDLE_FROM_UUID = 0x22
 VENDOR_SET_ADVERTISING_POLICY = 0x20
 ADVERTISING_POLICY_VERSION = 1
 ADVERTISING_POLICY_CODES = {"one-shot": 0, "persistent": 1}
-ADVERTISING_POLICY_NAMES = {code: name for name, code in ADVERTISING_POLICY_CODES.items()}
+ADVERTISING_POLICY_NAMES = {
+    code: name for name, code in ADVERTISING_POLICY_CODES.items()
+}
 ADVERTISING_POLICY_RESPONSE_SIZE = 9
 
 
@@ -79,7 +81,9 @@ def decode_advertising_state(payload: bytes) -> AdvertisingState:
         raise BtpCommandError(f"unsupported advertising policy version {version}")
     policy = ADVERTISING_POLICY_NAMES.get(code)
     if policy is None:
-        raise BtpCommandError(f"firmware reported unknown advertising policy 0x{code:02x}")
+        raise BtpCommandError(
+            f"firmware reported unknown advertising policy 0x{code:02x}"
+        )
     return AdvertisingState(
         version=version,
         policy=policy,
@@ -226,7 +230,7 @@ class VendorCommands:
                     "vendor command (service=0xff opcode=0x20)"
                 )
             raise BtpCommandError(
-                "advertising policy is unavailable: " f"status=0x{response.payload.hex()}"
+                f"advertising policy is unavailable: status=0x{response.payload.hex()}"
             )
         state = decode_advertising_state(response.payload)
         if state.policy != policy:

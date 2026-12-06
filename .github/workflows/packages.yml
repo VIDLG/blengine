@@ -15,13 +15,11 @@ name: Packages
 on:
   pull_request:
     paths:
-      - "crates/bleng-protocol/**"
+      - "crates/bleng-core/ts/**"
       - "integrations/react-native-bleng/**"
       - "integrations/tauri-plugin-bleng/guest-js/**"
-      - "tools/package_dist.py"
-      - "tools/test_package_dist.py"
-      - "tools/test_dist_consumer.py"
-      - "tools/test_versions.py"
+      - "tools/packaging/**"
+      - "tools/tests/packaging/**"
       - "tests/consumers/packaged/**"
       - "just/package/mod.just"
       - "VERSION"
@@ -30,13 +28,11 @@ on:
   push:
     branches: [main]
     paths:
-      - "crates/bleng-protocol/**"
+      - "crates/bleng-core/ts/**"
       - "integrations/react-native-bleng/**"
       - "integrations/tauri-plugin-bleng/guest-js/**"
-      - "tools/package_dist.py"
-      - "tools/test_package_dist.py"
-      - "tools/test_dist_consumer.py"
-      - "tools/test_versions.py"
+      - "tools/packaging/**"
+      - "tools/tests/packaging/**"
       - "tests/consumers/packaged/**"
       - "just/package/mod.just"
       - "VERSION"
@@ -69,32 +65,27 @@ jobs:
 
       - name: Package tooling tests
         # No pnpm, no network, no device: manifests, delivery rules, the release export, versions.
-        run: >-
-          python3 -m unittest
-          tools.test_package_dist
-          tools.test_dist_consumer
-          tools.test_versions
-          -v
+        run: python3 -m unittest discover -s tools/tests/packaging -t . -v
 
       - name: Pack the npm lines
         run: |
           set -euo pipefail
-          python3 -m tools.package_dist npm crates/bleng-protocol/ts
-          python3 -m tools.package_dist npm integrations/react-native-bleng
-          python3 -m tools.package_dist npm integrations/tauri-plugin-bleng/guest-js
+          python3 -m tools.packaging.dist npm crates/bleng-core/ts
+          python3 -m tools.packaging.dist npm integrations/react-native-bleng
+          python3 -m tools.packaging.dist npm integrations/tauri-plugin-bleng/guest-js
 
       - name: Export the Release attachment set
-        run: python3 -m tools.package_dist release dist
+        run: python3 -m tools.packaging.dist release dist
 
       - name: Verify every package and the export
         # `verify` covers both halves of `dist/`: each package against its manifest, and the export
         # against `release.json` / `SHA256SUMS` / the asset bytes.
-        run: python3 -m tools.package_dist verify dist
+        run: python3 -m tools.packaging.dist verify dist
 
       - name: Freshness
         # npm lines are re-packed from their sources and compared by content; the export must be
         # `fresh` because it was written two steps ago. Native packages are `unverifiable` here.
-        run: python3 -m tools.package_dist stale dist
+        run: python3 -m tools.packaging.dist stale dist
 
       - name: Release checksums
         run: |
@@ -112,7 +103,7 @@ jobs:
         run: pnpm run typecheck
 
       - name: Load and exercise the installed entry points
-        # The barrel imports `react-native` and the Nitro/Tauri bridges at module load; `tsc` alone
+        # The barrel imports `react-native` and the ubrn/Tauri bridges at module load; `tsc` alone
         # would not notice a missing file, jest does.
         working-directory: tests/consumers/packaged
         run: pnpm run test

@@ -1,0 +1,8 @@
+{
+  "type": "writeCharacteristic",
+  "connection": "1",
+  "session": "2",
+  "characteristic": "3",
+  "value": "aGVsbG8=",
+  "writeType": "withResponse"
+}

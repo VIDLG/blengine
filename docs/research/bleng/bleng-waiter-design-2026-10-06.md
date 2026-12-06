@@ -98,7 +98,7 @@ returned token before evidence waiting. The reply is handoff metadata, not BLE
 completion; ticket waiting uses that same deadline, not a fresh relative timeout.
 
 All 11 `Begin*` types implement the private
-[`OperationResult`](../../../crates/bleng/src/runtime/messages.rs) trait. Each defines:
+[`OperationResult`](../../../crates/bleng/src/runtime/messages/mod.rs) trait. Each defines:
 
 - `Resource`: the newly allocated typed ID returned by `BeginReply`, or `()`;
 - `Output`: the operation's typed return value;
@@ -270,7 +270,7 @@ ownership or synchronization. The earlier inline-size measurement is not a
 current-layout claim.
 
 Rejected stop dispatch distinguishes independent native teardown from requested
-stop evidence. The [contract's `command_id()`](../../../crates/blehub/src/contract/events.rs)
+stop evidence. The [contract's `command_id()`](../../../crates/bleng-core/src/contract/events.rs)
 returns no command ID for `SystemSuspended` or `ScanStopResult::Err`. Their
 buffered events are replayed in order after removing the rejected stop slot;
 the actor settles `DispatchRejected` before publishing and recording teardown,
@@ -475,18 +475,18 @@ record-field visibility.
 | Owner / source | Responsibility |
 |---|---|
 | [`owner.rs`](../../../crates/bleng/src/runtime/owner.rs): `RuntimeOwner` | Owns the executor, `ActorRef`, outward `event_rx`, caller deadline/waiting policy, and shutdown coordination. It does not interpret BLE reservation evidence. |
-| [`messages.rs`](../../../crates/bleng/src/runtime/messages.rs) | Unified mailbox protocol: 11 `Begin*` requests with `OperationResult` success decoding, `BeginReply`, and admission handlers; `IngressEvent`/`DispatchResolved` and two forwarding handlers; `RetireWaiter` and its handler. Owns no state, caller deadlines, or waiting. |
+| [`messages.rs`](../../../crates/bleng/src/runtime/messages/mod.rs) | Unified mailbox protocol: 11 `Begin*` requests with `OperationResult` success decoding, `BeginReply`, and admission handlers; `IngressEvent`/`DispatchResolved` and two forwarding handlers; `RetireWaiter` and its handler. Owns no state, caller deadlines, or waiting. |
 | [`actor.rs`](../../../crates/bleng/src/runtime/actor.rs): `BlengActor` | Owns serialized BLE orchestration, `WaiterRegistry`, waiter delivery, `event_tx`, reservation storage, and all state coordination. Retains `Drop` and register/reserve methods, not a prelaunch rollback guard. |
 | [`backend_port.rs`](../../../crates/bleng/src/runtime/backend_port.rs) | Backend assembly and non-blocking ingress; imports `IngressEvent` directly from messages. Retains neither owner nor responsibility for interpreting reservation evidence. |
 | [`reservations/mod.rs`](../../../crates/bleng/src/runtime/reservations/mod.rs) | Documents ownership and exposes the runtime-facing state facade. No command-index map. |
-| [`dispatch.rs`](../../../crates/bleng/src/runtime/reservations/dispatch.rs) | `CommandProgress`: shared dispatch/first-terminal progress, bounded pre-ack buffering, and transient reconciliation outcomes. |
+| [`dispatch.rs`](../../../crates/bleng/src/runtime/reservations/command_progress.rs) | `CommandProgress`: shared dispatch/first-terminal progress, bounded pre-ack buffering, and transient reconciliation outcomes. |
 | [`initialization.rs`](../../../crates/bleng/src/runtime/reservations/initialization.rs) | Initialization evidence and readiness. |
 | [`scan.rs`](../../../crates/bleng/src/runtime/reservations/scan.rs) | Scan slot, start/stop evidence, and retirement. |
 | [`connections.rs`](../../../crates/bleng/src/runtime/reservations/connections.rs) | Peripheral-keyed roots, peripheral-slot admission, connection/command lookup and key resolution, operation installation, affected-connection-before-foreign-connect routing, and completed-root removal. |
 | [`connection.rs`](../../../crates/bleng/src/runtime/reservations/connection.rs) | One connection root, per-operation admission, the shared I/O/subscription-transition capacity bound, disconnect, child-progress traversal, local correlation/reconciliation, and retirement. |
 | [`gatt.rs`](../../../crates/bleng/src/runtime/reservations/gatt.rs) | Committed database and pending discovery evidence. |
-| [`io/mod.rs`](../../../crates/bleng/src/runtime/reservations/io/mod.rs) | `IoReservations`, three command-keyed one-shot RSSI/read/write maps, aggregate routing, and retirement; no long-lived database or subscription routes. |
-| [`io/rssi.rs`](../../../crates/bleng/src/runtime/reservations/io/rssi.rs), [`io/read.rs`](../../../crates/bleng/src/runtime/reservations/io/read.rs), [`io/write.rs`](../../../crates/bleng/src/runtime/reservations/io/write.rs) | Operation-specific event correlation, evidence recording, result selection, and completion checks. |
+| [`io/mod.rs`](../../../crates/bleng/src/runtime/reservations/io.rs) | `IoReservations`, three command-keyed one-shot RSSI/read/write maps, aggregate routing, and retirement; no long-lived database or subscription routes. |
+| [`io/rssi.rs`](../../../crates/bleng/src/runtime/reservations/io.rs), [`io/read.rs`](../../../crates/bleng/src/runtime/reservations/io.rs), [`io/write.rs`](../../../crates/bleng/src/runtime/reservations/io.rs) | Operation-specific event correlation, evidence recording, result selection, and completion checks. |
 | [`subscriptions.rs`](../../../crates/bleng/src/runtime/reservations/subscriptions.rs) | `SubscriptionReservations`: private subscription map, lookup/occupancy queries, installation, progress inventory, buffer selection, event/dispatch-result routing, result queries, and retirement. |
 | [`subscription.rs`](../../../crates/bleng/src/runtime/reservations/subscription.rs) | One subscription's enable/disable phase, mode verification, `validate_disable()`, `resolve_dispatch()`, and route disposition. |
 
@@ -514,7 +514,7 @@ and immediately applies its disposition after buffered evidence is drained. Thes
 rejection/failure handling and evidence retirement, not prelaunch rollback.
 Ingress/dispatch-result coordination belongs to
 [`actor.rs`](../../../crates/bleng/src/runtime/actor.rs), with admission and mailbox
-handlers unified in [`messages.rs`](../../../crates/bleng/src/runtime/messages.rs).
+handlers unified in [`messages.rs`](../../../crates/bleng/src/runtime/messages/mod.rs).
 Notification requests follow the same split as other commands: admission
 handlers live in messages.rs, caller-facing operations in owner.rs, and
 subscription collection/state in reservations/subscriptions.rs and subscription.rs.
@@ -536,7 +536,7 @@ no additional visibility for tests. End-to-end tests remain under `runtime/tests
 
 ### Command progress and derived state
 
-[`CommandProgress`](../../../crates/bleng/src/runtime/reservations/dispatch.rs)
+[`CommandProgress`](../../../crates/bleng/src/runtime/reservations/command_progress.rs)
 replaces `DispatchReservation` plus the separate terminal field on each concrete
 record. Every command's `progress` retains `command_id`, private `buffered_events`,
 private `dispatch_accepted`, and private `terminal_result: Option<Result<(), BleEventError>>`.
@@ -674,7 +674,7 @@ reservation installation, and native-dispatch submission precede the reply.
 Backend acceptance is reported separately by `DispatchResolved`; BLE completion
 still requires reservation evidence and waiter settlement.
 
-[`messages.rs`](../../../crates/bleng/src/runtime/messages.rs) defines one runtime-only
+[`messages.rs`](../../../crates/bleng/src/runtime/messages/mod.rs) defines one runtime-only
 `BeginReply<Resource = ()>` with named `command_id`, `result_rx`, and `resource`
 fields. Scan, connection, discovery, and notification-enable replies carry their
 new typed resource IDs; commands creating no resource use `()`, not an `Option`
@@ -1037,12 +1037,12 @@ merge, and changes no public ABI shape.
 
 The reviewed plan separates [failed-discovery cache preservation (§8.5)](../../../.plan/PLAN.md#85-gatt-discovery)
 from [subscription lifecycle (§8.8)](../../../.plan/PLAN.md#88-开启-notification).
-Apple can [queue native unsubscription before discovery](../../../platforms/apple/Sources/BleHubApple/AppleBleBackend.swift#L287-L301)
-and [retire those routes](../../../platforms/apple/Sources/BleHubApple/GattIoController.swift#L340-L390)
+Apple can queue native unsubscription before discovery
+and retire those routes (both the retired Swift backend and the current `backends/apple`)
 without a subscription-invalidation event; discovery may then fail while the old
 GATT database remains committed. Keeping an active BLeng route in that case would
 incorrectly imply subscription survival. Android discovery admission
-(now `platforms/android-rust`; it was the Kotlin backend when this was written)
+(now `platforms/android`; it was the Kotlin backend when this was written)
 already requires disabling subscriptions before rediscovery. The BLeng guard
 avoids relying on implicit backend unsubscription or changing the thin contract.
 
@@ -1149,7 +1149,7 @@ Each operation-specific reservation retains its own typed domain evidence and
 interprets it with the shared progress gate; no separate terminal field remains.
 
 For the distinction between scan session facts, explicit stop command evidence,
-and caller waiter lifetime, see the [scan reservation design](bleng-scan-reservations-design-2026-10-09.md)
+and caller waiter lifetime, see the [scan reservation design](bleng-scan-reservations-design-2026-10-09.zh-CN.md)
 ([中文](bleng-scan-reservations-design-2026-10-09.zh-CN.md)).
 
 The result decision now lives beside the state it interprets:
@@ -1442,7 +1442,7 @@ Local cached source was audited: `scopeguard-1.2.0/src/lib.rs` (`guard`, `Drop`,
 forwarding to the JoinHandle and `Drop` calling abort), and
 `tokio-1.53.1/src/sync/watch.rs` (`wait_for` executes its predicate under the watch
 read lock). These source facts support the reuse and the explicit
-[cleanup lock-order constraint](bleng-cleanup-design-2026-10-07.md#6-notifications-completion-and-retained-results);
+[cleanup lock-order constraint](bleng-cleanup-design-2026-10-07.zh-CN.md#6-notify完成条件与结果保留);
 they do not establish immediate task destruction or stronger native semantics.
 
 No additional actor, promise, cancellation, slot-map, or concurrent-map crate
@@ -1491,7 +1491,7 @@ shared result, closes the gate, starts cleanup, and awaits
 `shutdown_result_rx.wait_for(Option::is_some)`, then clones the retained result;
 channel closure errors map to `CleanupError::WorkerStopped`. The predicate needs
 no external ledger lock. Cancelling one close does not cancel the coordinator. Owner Drop remains non-awaiting kill plus
-`shutdown_background()`. See the [cleanup shutdown protocol](bleng-cleanup-design-2026-10-07.md#logical-shutdown-and-cleanup-integration)
+`shutdown_background()`. See the [cleanup shutdown protocol](bleng-cleanup-design-2026-10-07.zh-CN.md#逻辑关闭与-cleanup-集成)
 for the locked local Kameo evidence and independent cleanup-thread boundary.
 
 `HubCleanup` is a separate ownership/disposal coordinator. `AssemblyAdmission`

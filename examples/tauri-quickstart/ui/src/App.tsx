@@ -17,10 +17,13 @@ import {
   beginConnect,
   beginDisconnect,
   beginScan,
+  checkPermissions,
   connectionEnd,
   initialize,
   isFailure,
   isIdle,
+  requestPermissions,
+  type PermissionsView,
   type ScanEvent,
   type StartView,
 } from "@blengine/tauri-bleng";
@@ -87,6 +90,8 @@ function describePeer(peer: Peer): string {
 
 export default function App() {
   const [status, setStatus] = useState<StartView | null>(null);
+  // The OS runtime permission on its own, so the row can report a grant made after `initialize`.
+  const [permission, setPermission] = useState<PermissionsView | null>(null);
   const [peers, setPeers] = useState<Peer[]>([]);
   const [connection, setConnection] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -114,12 +119,35 @@ export default function App() {
     };
   }, []);
 
+  // No dialog: the adapter snapshot carries the same word, but only as it was observed at
+  // initialization, and the permission is the one fact that can change while the app runs.
+  useEffect(() => {
+    let cancelled = false;
+    checkPermissions()
+      .then((view) => {
+        if (!cancelled) setPermission(view);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const scan = useCallback(async () => {
     setPeers([]);
     setError(null);
     setBusy(true);
     setMessage("scanning…");
     try {
+      // Asking is idempotent: a grant answers at once, a definitive denial answers without a
+      // dialog, and only the two prompt states actually raise one.
+      const asked = await requestPermissions();
+      setPermission(asked);
+      if (asked.state === "denied") {
+        setError("Bluetooth permission is denied: allow it in the system settings.");
+        setMessage("");
+        return;
+      }
       const lane = await beginScan({ millis: 10_000 });
       const started = await lane.waitUntilStarted();
       setMessage(`scanning ${started.session}`);
@@ -161,12 +189,14 @@ export default function App() {
       setConnection(view.connection);
       setMessage(`connected ${view.connection}`);
       // The link's end is a retained fact, so this resolves even if the peer drops before we ask.
-      void connectionEnd(view.connection).then((end) => {
-        setConnection(null);
-        setMessage(
-          `link ended by ${end.by}` + (end.error === null ? "" : `: ${end.error}`),
-        );
-      });
+      void connectionEnd(view.connection)
+        .then((end) => {
+          setConnection(null);
+          setMessage(
+            `link ended by ${end.reason}` + (end.message === null ? "" : `: ${end.message}`),
+          );
+        })
+        .catch(() => {});
     } catch (rejection) {
       setError(failureText(rejection));
     } finally {
@@ -220,7 +250,7 @@ export default function App() {
               contract
             </Text>
             <Text type="code">
-              {status === null ? "—" : `v${status.contract_version}`}
+              {status === null ? "—" : `v${status.contractVersion}`}
             </Text>
           </HStack>
           <HStack gap={2}>
@@ -239,7 +269,7 @@ export default function App() {
             <Text color="secondary" xstyle={styles.factLabel}>
               scan auth
             </Text>
-            <Text type="code">{status?.adapter.scan_authorization ?? "—"}</Text>
+            <Text type="code">{permission?.state ?? status?.adapter.scanAuthorization ?? "—"}</Text>
           </HStack>
           <Divider />
           <HStack gap={2}>
@@ -273,7 +303,7 @@ export default function App() {
           {peers.length === 0 ? (
             <EmptyState
               title="No peer yet"
-              description="Start the fixture, then press Scan."
+              description="Power on a nearby BLE peripheral, then press Scan."
             />
           ) : (
             <VStack gap={2}>

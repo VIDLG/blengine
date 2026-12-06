@@ -37,14 +37,42 @@ def relative(target: Path, base: Path) -> str:
     return Path(os.path.relpath(target, base)).as_posix()
 
 
+def react_native_types() -> Path:
+    """The type entry point of the installed `react-native`, whatever layout it ships.
+
+    React Native moved its declarations between releases (`types/index.d.ts`, then
+    `types_generated/index.d.ts` behind an `exports` "types" condition), so the path is read from
+    the package's own manifest instead of being pinned here and breaking the gate on an upgrade.
+    """
+    package = HOST_NODE_MODULES / "react-native"
+    manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    candidates: list[str] = []
+    for key in ("types", "typings"):
+        if isinstance(manifest.get(key), str):
+            candidates.append(manifest[key])
+    root_export = manifest.get("exports", {}).get(".")
+    if isinstance(root_export, dict) and isinstance(root_export.get("types"), str):
+        candidates.append(root_export["types"])
+    candidates.append("types/index.d.ts")
+    for candidate in candidates:
+        path = package / candidate
+        if path.is_file():
+            return path
+    raise RuntimeError(
+        f"cannot find the react-native declarations in {relative(package, PROJECT_ROOT)} "
+        f"(looked for {', '.join(candidates)})"
+    )
+
+
 # Relative to the generated project's own directory: without `baseUrl` (deprecated in TypeScript 6)
 # a `paths` entry resolves from the config that declares it. Only the three resolutions a consumer
 # supplies are mapped; everything else resolves the ordinary way.
-RESOLUTIONS = {
-    "@blengine/react-native-bleng": PACKAGE_SOURCE,
-    "react": HOST_NODE_MODULES / "@types/react/index.d.ts",
-    "react-native": HOST_NODE_MODULES / "react-native/types/index.d.ts",
-}
+def resolutions() -> dict[str, Path]:
+    return {
+        "@blengine/react-native-bleng": PACKAGE_SOURCE,
+        "react": HOST_NODE_MODULES / "@types/react/index.d.ts",
+        "react-native": react_native_types(),
+    }
 
 
 def project(base: Path) -> dict[str, object]:
@@ -53,7 +81,7 @@ def project(base: Path) -> dict[str, object]:
         "extends": relative(EXAMPLE / "tsconfig.json", base),
         "compilerOptions": {
             "paths": {
-                name: [relative(path, base)] for name, path in RESOLUTIONS.items()
+                name: [relative(path, base)] for name, path in resolutions().items()
             },
             "typeRoots": [relative(HOST_NODE_MODULES / "@types", base)],
         },

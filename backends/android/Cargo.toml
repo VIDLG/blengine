@@ -1,0 +1,13 @@
+[package]
+name = "bleng-backend-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Rust Android implementation of bleng_core::BleBackend (thin Java seam over Android Framework BLE)"
+
+[dependencies]
+bleng-backend-kit.workspace = true
+bleng-core.workspace = true
+jni = { workspace = true }
+tracing.workspace = true

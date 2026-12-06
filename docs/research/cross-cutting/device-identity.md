@@ -39,7 +39,7 @@ RN 侧是异步 submission（`BlengPlatformAdopt` + `wait`），Tauri 侧是 `ad
 Android 只在平台/后端已知地址中解析（`NotFound` 否则），Apple 走
 `retrievePeripherals(withIdentifiers:)`。**Android 已有真机证据**：`adopt-platform` 场景在
 OnePlus PHB110 上不扫描地解析回当前链路的同一 key（`platformAdoptMatches=yes`，报告
-`docs/testing/reports/2026-11-29-adopt-platform-scene.md`）；iOS 仍需签名真机。两条 lane 现在
+`docs/testing/reports/2026-11/2026-11-29-adopt-platform-scene.md`）；iOS 仍需签名真机。两条 lane 现在
 都有这个场景：RN 的 managed 计划，以及 `tests/scenes/adopt-platform.json`（workbench 的
 `Adopt platform` 控件 + 机器面 `platform-adopt ... matches=yes`；macOS 窗口、浏览器、iOS 模拟器与
 Android 真机都已通过）。
@@ -117,7 +117,8 @@ const { connection } = await requireAccepted(peripheral.beginConnect()).wait(5_0
 - **ABI 变更**：`BleHub` 的 `DeviceRecord`（`crates/blehub/src/contract/commands.rs`）→ supervisor 的
   foreign record → 三个投影：RN（Nitro spec + 生成 types）、Tauri（plugin 的 `devices_query` 记录 +
   `@blengine/tauri-bleng` TS）、desktop（daemon 的 `ClientRequest`/`ServerFrame` + `bleng-protocol` 的
-  `DeviceDto` + `ts/`）。`DeviceDto::from` 是解构式实现：新增字段不回答就编不过，这是现成的守卡。
+  `ts/`）。桌面线现在直接用契约的 `DeviceRecord`（`blehub` 的 `wire` feature 给 serde），没有
+  第二份 `DeviceDto` 要同步；新增字段会自动出现在 `ts/` 生成物里。
   9 份快照与 `ts/` 生成物都会变；按仓库规则这是一次**已评审的 ABI 变更**，不能为了过门禁直接
   `snapshot-update`。
 - **桌面端的额外约束**：macOS 后端只有 `connected` 清单（`bonded`/`companion` 是 `not_supported`），所以
@@ -145,7 +146,7 @@ const { connection } = await requireAccepted(peripheral.beginConnect()).wait(5_0
 ## 8. 证据入口
 
 - 清单语义与平台事实：`integrations/react-native-bleng/API.md`（Device inventory and adopt）、
-  `tools/react_native/bleng_scan_evidence.py`（`devices-*` / `adopt` 场景）。
+  `tools/rf/evidence.py`（`devices-*` / `adopt` 场景）。
 - 现有不可变性规则：`.plan/PLAN.md` §1.3、§6.1（ID 所有权与"地址不跨边界"）。
 - 运行手册：`docs/testing/mobile-scene-lanes.md`。
 
@@ -194,7 +195,7 @@ const { connection } = await requireAccepted(peripheral.beginConnect()).wait(5_0
   `CBCentralManager` 传 restore identifier；系统在 `willRestoreState` 里交回被恢复的 `CBPeripheral`，
   后端把它记进自己的 identity 索引（`adoptRestored`），但**不发 canonical 事件**、也不声称已连。
   之后仍需 `queryDevices('connected')` + `adoptPeripheral(key)` 才成为可用能力。桌面/Tauri 的
-  `platforms/apple-rust` 用同一条规则（`src/restore.rs`：仅当 bundle 声明 `bluetooth-central` 时以
+  `platforms/apple` 用同一条规则（`src/restore.rs`：仅当 bundle 声明 `bluetooth-central` 时以
   bundle id 申请），未声明时传 `nil`，没有恢复路径。
 - **从不调用** `retrievePeripherals(withIdentifiers:)`：系统“知道但当前没连”的外设对今天的 API 不可见，
   这正是 `adoptPlatform` 要补的那一段。

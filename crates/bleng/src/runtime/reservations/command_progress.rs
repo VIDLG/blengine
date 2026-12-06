@@ -1,4 +1,4 @@
-use blehub::{BleEvent, BleEventError, CommandId};
+use bleng_core::{BleEvent, BleEventError, CommandId};
 
 use crate::{runtime::shared::CompletionObserver, waiter::WaiterError};
 
@@ -45,7 +45,7 @@ pub(super) enum BufferedEventDisposition {
 
 /// Common dispatch and terminal progress, not a generic BLE operation.
 /// Domain evidence and operation-specific error precedence remain in each record.
-pub(super) struct CommandProgress {
+pub(in crate::runtime) struct CommandProgress {
     command_id: CommandId,
     completion_observer: CompletionObserver,
     dispatch_accepted: bool,
@@ -67,8 +67,12 @@ impl CommandProgress {
         }
     }
 
-    pub(super) fn completion_observer(&self) -> CompletionObserver {
+    pub(in crate::runtime) fn completion_observer(&self) -> CompletionObserver {
         self.completion_observer.clone()
+    }
+
+    pub(super) fn confirm_completed(&self) {
+        self.completion_observer.confirm_completed();
     }
 
     delegate::delegate! {
@@ -76,13 +80,13 @@ impl CommandProgress {
             #[call(is_accepted)]
             pub(super) fn is_cancellation_accepted(&self) -> bool;
             #[call(has_request)]
-            pub(super) fn is_cancellation_requested(&self) -> bool;
+            pub(in crate::runtime) fn is_cancellation_requested(&self) -> bool;
             #[call(is_awaiting_result)]
             pub(super) fn is_awaiting_cancellation_result(&self) -> bool;
             #[call(resolve)]
-            pub(super) fn resolve_cancellation(&mut self, result: Result<blehub::CancelOutcome, WaiterError>);
+            pub(in crate::runtime) fn resolve_cancellation(&mut self, result: Result<bleng_core::CancelOutcome, WaiterError>);
             #[call(clear)]
-            pub(super) fn clear_cancellation(&mut self);
+            pub(in crate::runtime) fn clear_cancellation(&mut self);
         }
     }
 
@@ -109,7 +113,7 @@ impl CommandProgress {
 
     /// Claims the one native cancellation dispatch after acceptance.
     /// A pre-dispatch cancellation remains latched until dispatch resolves.
-    pub(super) fn try_claim_cancellation_dispatch(&mut self) -> bool {
+    pub(in crate::runtime) fn try_claim_cancellation_dispatch(&mut self) -> bool {
         if self.is_awaiting_dispatch_result() {
             return false;
         }
@@ -170,11 +174,12 @@ impl CommandProgress {
                 }
             }
         }
+        self.completion_observer.confirm_completed();
         resolution
     }
 
     /// The first terminal is authoritative; duplicate callbacks cannot replace it.
-    pub(super) fn record_terminal(&mut self, result: &Result<(), BleEventError>) {
+    pub(in crate::runtime) fn record_terminal(&mut self, result: &Result<(), BleEventError>) {
         if self.terminal_evidence.is_none() {
             self.terminal_evidence = Some(result.clone());
         }
@@ -228,13 +233,5 @@ impl CommandProgress {
             Some(Err(_)) => true,
             Some(Ok(())) => domain_evidence_ready,
         }
-    }
-}
-
-impl Drop for CommandProgress {
-    fn drop(&mut self) {
-        // Actor-owned retirement/rejection/loss ends the command even if its
-        // caller receiver is gone. Close/Fault still take precedence in control.
-        self.completion_observer.confirm_completed();
     }
 }

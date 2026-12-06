@@ -1,4 +1,4 @@
-use blehub::{
+use bleng_core::{
     BleErrorCategory, BleEvent, BleEventError, CommandDispatchError, NotificationModeRequest,
     ScanStopReason, ScanStopResult,
 };
@@ -49,7 +49,10 @@ fn pre_ack_buffer_is_bounded_and_replays_correlated_evidence_in_order() {
         initialization.record_event(event);
     }
     assert_eq!(initialization.waiter_result(1.into()), None);
-    assert!(initialization.try_record_terminal(1.into(), &Ok(())));
+    initialization
+        .progress_mut(1.into())
+        .unwrap()
+        .record_terminal(&Ok(()));
     let mut expected_snapshot = init_snapshot();
     expected_snapshot.name = Some("0".to_owned());
     assert_eq!(
@@ -109,7 +112,10 @@ fn init_publication_uses_one_64_event_buffer_and_keeps_earlier_passive_snapshots
         assert_eq!(resolution.events_to_replay, events);
         for event in &resolution.events_to_replay[..63] {
             if let BleEvent::CommandCompleted { command_id, .. } = event {
-                initialization.try_record_terminal(*command_id, &Ok(()));
+                initialization
+                    .progress_mut(*command_id)
+                    .unwrap()
+                    .record_terminal(&Ok(()));
             } else {
                 initialization.record_event(event);
             }
@@ -117,7 +123,10 @@ fn init_publication_uses_one_64_event_buffer_and_keeps_earlier_passive_snapshots
         assert_eq!(initialization.waiter_result(1.into()), None);
         let last = resolution.events_to_replay.last().unwrap();
         if let BleEvent::CommandCompleted { command_id, .. } = last {
-            initialization.try_record_terminal(*command_id, &Ok(()));
+            initialization
+                .progress_mut(*command_id)
+                .unwrap()
+                .record_terminal(&Ok(()));
         } else {
             initialization.record_event(last);
         }
@@ -179,7 +188,7 @@ fn initialization_dispatch_rejection_is_final_and_correlates_late_evidence() {
         ));
         initialization.record_event(&late);
     }
-    assert!(!initialization.try_record_terminal(1.into(), &Ok(())));
+    assert!(initialization.progress_mut(1.into()).is_none());
     assert_eq!(initialization.waiter_result(1.into()), None);
     initialization.advance_after_settlement().unwrap();
     assert_eq!(
@@ -198,7 +207,9 @@ fn scan_stop_rejection_discards_terminals_and_preserves_replay_order_across_conf
             command_id: 1.into(),
             scan_id: 10.into(),
         });
-        assert!(scan.try_record_terminal(1.into(), &Ok(())));
+        scan.progress_for_cmd_mut(1.into())
+            .unwrap()
+            .record_terminal(&Ok(()));
         scan.reserve_scan_stop(2.into());
 
         let terminal = BleEvent::CommandCompleted {
@@ -292,7 +303,10 @@ fn rejection_replay_preserves_distinct_io_and_subscription_loss_policies() {
             .resolve_dispatch_for_conn(10.into(), 1.into(), &Ok(()))
             .unwrap();
         connections.record_event(&connected_event(1, 10)).unwrap();
-        connections.record_terminal_for_conn(10.into(), 1.into(), &Ok(()));
+        connections
+            .progress_for_conn_mut(10.into(), 1.into())
+            .unwrap()
+            .record_terminal(&Ok(()));
         if subscription {
             connections.reserve_notification_enable(
                 1.into(),

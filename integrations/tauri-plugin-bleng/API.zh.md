@@ -4,7 +4,7 @@
 JavaScript 门面，每个命令都落在 `bleng_host::Host` 上——与桌面示例（`bleng-desktop`，CLI 及其
 `serve` 模式）使用的同一个组合根。
 
-> 这是 [`API.md`](API.md) 的中文镜像。两份文件由 `tools/tests/tauri_mobile/test_api_docs.py`
+> 这是 [`API.md`](API.md) 的中文镜像。两份文件由 `tools/tests/tauri/test_api_docs.py`
 > 钉住：[`commands.txt`](commands.txt) 里的每个命令都必须出现在两份副本里，章节结构也必须一致，
 > 所以任何一份都无法静默腐坏。
 
@@ -80,7 +80,7 @@ await disable.wait(5_000);
 
 | 形状 | 例子 | 如何等待 |
 |---|---|---|
-| **capability** | `beginConnect`、`beginReadCharacteristic`、`beginBond`、`beginAdapterControl` | `wait(ms)` 一次，`cancel()` 任意时刻 |
+| **capability** | `beginConnect`、`beginReadCharacteristic`、`beginBond` | `wait(ms)` 一次，`cancel()` 任意时刻 |
 | **cursor（游标 / lane）** | `beginScan`、`beginSubscription`、`adapterNext`、`connectionEnd` | `nextEvent(ms)` / 拉取本身，同一时刻只允许一个 |
 | **保留型** | `connectionEnd`、`bondNext` | 可重复读取；事实不会消失 |
 
@@ -108,14 +108,17 @@ const value = await submission.wait(5_000);   // 终止
 
 **会话与适配器**
 
-- `initialize`、`status`、`shutdown`
+- `initialize`、`status`、`shutdown` —— 最后一个在 JS 包装里叫 `close()`（`shutdown` 属于高权限命令，需显式授予 `bleng:allow-shutdown` 或 `bleng:admin`，不包含在 `bleng:default` 中）
 - `adapter_next` —— adapter 快照及其版本（`watchAdapter` 是它的 JS 糖）
-- `begin_adapter_control` —— 提交电台开关请求；`wait_operation` 是回执
+- `check_permissions`、`request_permissions` —— BLE 栈需要的系统运行时权限，一个词
+  （`authorized` / `denied` / `notDetermined`）；与 `initialize` 的 `scanAuthorization` 是
+  同一个 enum，`request_permissions` 会弹出 Android 的对话框
 
 **扫描**
 
-- `begin_scan` → `wait_scan_started`（确认的会话与 cursor）→ `scan_next`
+- `begin_scan` → `wait_scan_started`（确认的会话与 cursor）→ `scan_next` / `scan_next_batch`
 - `begin_scan_stop` —— 停止当前扫描；lane 的 `ended` 仍然是一次拉取
+- `detach_scan` —— 仅分离本地扫描观察 lane，不停止原生扫描
 
 **连接**
 
@@ -137,14 +140,14 @@ const value = await submission.wait(5_000);   // 终止
 
 **设备清单与伴侣**
 
-- `begin_device_query`、`adopt_peripheral`、`adopt_platform`、`begin_companion_association`
-- `begin_companion_presence`、`companion_presence_next`
+- `begin_device_query`、`adopt_peripheral`、`adopt_platform`
+- `begin_companion_presence`、`companion_presence_next`、`detach_companion_presence`
 
 **通知**
 
 - `begin_subscription` → `wait_subscription_enabled`（确认的模式与 cursor）→
-  `subscription_next`
-- `begin_disable_subscription`
+  `subscription_next` / `subscription_next_batch`
+- `begin_disable_subscription`、`detach_subscription`
 
 **两个通用出口**
 
@@ -152,7 +155,7 @@ const value = await submission.wait(5_000);   // 终止
 - `cancel_operation` —— 按 id 请求取消任意提交
 
 `wait_operation` 返回该提交所蕴含的视图：读的 `{ value }`、发现的 `{ session, services }`、
-MTU 的 `{ mtu, maximum_write_with_response, … }`、配对的 `{ state }`、设备数组、adopted 外设的
+MTU 的 `{ mtu, maximumWriteWithResponse, … }`、配对的 `{ state }`、设备数组、adopted 外设的
 `{ peripheral }`，或空回执的 `null`。guest 包装声明了类型，因此调用方永远不读裸 JSON。
 
 `adopt_platform` 是清单类任务里唯一**非本地**的一条：它要问后端平台是否认识某个已保存的
@@ -168,21 +171,21 @@ MTU 的 `{ mtu, maximum_write_with_response, … }`、配对的 `{ state }`、�
 **持续通知。** 同一时刻只保留一个待决拉取；超时是你的预算，不是终点。
 
 ```ts
-const lane = await bleng.beginSubscription(where, "require_notification");
-const { actual_mode } = await lane.waitUntilEnabled(5_000);
+const lane = await bleng.beginSubscription(where, "notification");
+const { actualMode } = await lane.waitUntilEnabled(5_000);
 for (;;) {
   const item = await lane.nextEvent(10_000);
   if (item.kind === "value") handle(item.value);
-  if (item.kind === "ended") break;          // 'requested' | 'connectionClosed' | 'overflowed' | …
+  if (item.kind === "ended") break;          // 'requested' | 'connectionClosed' | 'ownerClosed'
 }
 ```
 
 **链路自行断开。** 终点是保留的，所以重载后的窗口仍能读到。`reason` 为 `"requested"`
-（本窗口请求）、`"unrequested"`（对端、协议栈或适配器复位）或 `"owner_closed"`。
+（本窗口请求）、`"unrequested"`（对端、协议栈或适配器复位）或 `"ownerClosed"`。
 
 ```ts
 const stop = await bleng.watchEnd(connection, (end) => {
-  if (end.by === "unrequested") reconnect();
+  if (end.reason === "unrequested") reconnect();
 });
 ```
 
@@ -204,7 +207,7 @@ const stop = await bleng.watchAdapter(render);      // 然后是每次变化
 ## 扫描
 
 ```ts
-const scan = await bleng.beginScan({ millis: 5_000, filters: { service_uuids: [HEART_RATE] } });
+const scan = await bleng.beginScan({ millis: 5_000, filters: { serviceUuids: [HEART_RATE] } });
 const started = await scan.waitUntilStarted(5_000);  // { session }
 const next = await scan.nextEvent(5_000);            // { kind: "advertisement" } | { kind: "ended" }
 ```
@@ -217,7 +220,9 @@ const next = await scan.nextEvent(5_000);            // { kind: "advertisement" 
 - 已有一个待决 `nextEvent` 时再拉取，会以 `delivery` 域的 `delivery.pull_busy` 拒绝；待决拉取与
   原生扫描都不受影响。
 - `bleng.timeout` 是你自己的空闲上界，它从不停止原生扫描。
-- 扫描 lane 有界（64 个事件）；停止拉取的消费者会让 lane 以 `overflowed` 结束，而不是静默丢失广告。
+- 扫描 lane 有界（64 个事件）；停止拉取的消费者会让下一次拉取以
+  `delivery.advertisement_overflow`（或 `delivery.byte_overflow`）拒绝，lane fail-closed，而不是
+  静默丢失广告。`ended.reason` 为 `"requested" | "systemSuspended" | "failed"`。
 - `cancelStart()` 可以撤回尚未落定的开始。停止是拆除的权威，因此不可取消。
 
 ## 连接
@@ -238,19 +243,20 @@ const stop = await bleng.watchEnd(connection, onEnd);
 ## 通知
 
 ```ts
-const lane = await bleng.beginSubscription(where, "require_indication");
-const { actual_mode } = await lane.waitUntilEnabled(5_000);   // 'notification' | 'indication' | null
+const lane = await bleng.beginSubscription(where, "indication");
+const { actualMode } = await lane.waitUntilEnabled(5_000);   // 'notification' | 'indication' | null
 const item = await lane.nextEvent(5_000);                     // { kind: "value" } | { kind: "ended" }
 const disable = await lane.beginDisable();
 await disable.wait(5_000);                                    // 同时也是 lane 的终止
 ```
 
-- 请求模式为 `platform_default` | `require_notification` | `require_indication`；结果里的
-  `actual_mode` 是平台的选择，平台未报告时为 `null`。
+- 请求模式为 `platformDefault` | `notification` | `indication`；结果里的 `actualMode` 是平台的
+  选择，平台未报告时为 `null`。
 - 值 lane 在**提交时**就已注册，因此对端在 `waitUntilEnabled` 待决期间发送的值已经可读。
 - `nextEvent` 需要已确认的订阅：先调用 `waitUntilEnabled`。在此之前拉取或 disable 是调用方
   的 bug，以 `subscription_not_enabled` 拒绝。
-- 终点在 `beginDisable` 退休订阅之前一直保留。`overflowed` 只结束这条 lane；原生订阅继续运行。
+- 终点在 `beginDisable` 退休订阅之前一直保留。停止拉取的消费者会让下一次拉取以
+  `delivery.value_overflow`（或 `delivery.byte_overflow`）拒绝；原生订阅继续运行。
 
 ## GATT、MTU 与配对
 
@@ -294,10 +300,9 @@ const { peripheral } = await bleng.adoptPeripheral(devices[0].key);
 
 - 清单记录是数据，不是 capability；adopt 是显式的，`beginConnect` 之前不会连接任何东西。
 - `kind` 为 `"connected" | "bonded" | "companion"`。Android 三者都支持；Apple 只支持 `connected`。
-- `beginCompanionAssociation` 从不等设备，只等平台的关联回执；`beginCompanionPresence` 是
-  针对已 opt-in 关联的边沿触发 lane。
-- `beginAdapterControl` 同样只是回执，它从不报告状态：`adapter_next`（或 `watchAdapter`）是
-  唯一能说明电台实际到达哪里的接口。
+- `beginCompanionPresence` 是针对已 opt-in 伴侣关联的边沿触发 lane；不再观察时调用
+  `detachCompanionPresence`。
+- 适配器电源状态为只读观察（`adapter_next` / `watchAdapter`）：Apple 与现代 Android 均不向应用提供切换系统蓝牙开关的公开 API。
 
 ## 失败、边界与生命周期
 
@@ -308,13 +313,13 @@ interface Failure {
   domain: "input" | "submission" | "operation" | "observation" | "delivery" | "lifecycle";
   code: string;      // 控制流分支用这个
   message: string;    // 仅用于展示
-  platform?: PlatformDetailsDto;   // 平台自报的状态 / ATT code（当它报告时）
+  platform?: PlatformErrorDetails;   // 平台自报的状态 / ATT code（当它报告时）
 }
 ```
 
-- 这个投影与 React Native 桥使用的是**同一张表**（`bleng_host::OperationFailure`，由 supervisor
+- 这个投影与 React Native 桥使用的是**同一张表**（`bleng_host::OperationFailure`，由 `bleng::failure`
   构建），所以同一个 code 在两边的含义不可能不同：`bleng.timeout`、`bleng.cancelled`、
-  `bleng.dispatch_rejected.not_supported`、`delivery.pull_busy`、`supervisor.busy` 都是共享词汇。
+  `bleng.dispatch_rejected.not_supported`、`delivery.pull_busy`、`central.busy` 都是共享词汇。
 - `domain` 指明边界；`code` 稳定。`platform` 携带 `{ platform, code?, name?, message?, status?,
   att_code? }`——供日志使用，永不用于控制流。
 - 窗口记账有自己的一套 code，因为 React Native 持有对象，而这里持有 id：`unknown_operation`、
@@ -325,8 +330,8 @@ interface Failure {
   `cancel_operation` 仍可撤回它，重试会得到 `bleng.operation_result_consumed`，而真正的终止会花掉
   这个 id（之后再问就是 `unknown_operation`）。用错了 `wait_*`（`wrong_operation`）不会花掉任何东西。
 - 每条 lane 最多一个待决拉取。第二次拉取是契约违反，不是队列。
-- `shutdown` 退休 owner；它不能替代 `beginDisconnect` 或 `beginDisable`，除它返回的快照外，
-  也不证明原生资源为零。
+- `close()`（即 `shutdown` 命令）退休 owner；它不能替代 `beginDisconnect` 或 `beginDisable`，
+  除它返回的快照外，也不证明原生资源为零。
 - 进程死亡不是资源归零。这里没有任何跨冷启动恢复的承诺。
 
 ### 平台说明

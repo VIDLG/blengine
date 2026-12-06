@@ -3,8 +3,8 @@ nrf_control := "python -m tests.peripherals.nrf52840.provider"
 # Run nRF software regressions without hardware or firmware tools.
 # Cross-repository broker tests explicitly skip if nrftest is not configured.
 nrf52840-test:
-    python -W error::ResourceWarning -m unittest discover -s tests/peripherals/nrf52840 -t .
-    python -W error::ResourceWarning -m unittest tools.tests.react_native.test_rf_fixture
+    python -W error::ResourceWarning -m unittest discover -s tests/peripherals/nrf52840/tests -t .
+    python -W error::ResourceWarning -m unittest tools.tests.rf.test_rf_fixture
 
 # Read-only inventory of every configured DK J-Link identity and its current VCOMs.
 # Device names and serials come from blehub.local.toml; no DK count or name is assumed.
@@ -39,10 +39,6 @@ nrf52840-direct-start fixture_request="":
 # Run the long-lived direct provider-owned BTP fixture in the foreground.
 nrf52840-direct-serve fixture_request="":
     if test -n {{ quote(fixture_request) }}; then {{ nrf_control }} direct-serve --fixture-request {{ quote(fixture_request) }}; else {{ nrf_control }} direct-serve; fi
-
-# Retired transitional entry: fails closed; use direct-start with a v2 fixture request.
-nrf52840-start:
-    {{ nrf_control }} start
 
 # Verify that the nRF52840 fixture emitted its readiness marker.
 nrf52840-ready:

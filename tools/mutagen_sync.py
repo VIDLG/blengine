@@ -19,8 +19,8 @@ EXTRA_IGNORES = ("NUL",)
 class MutagenSettings:
     executable: str
     host: str | None
-    user: str
-    remote_path: str
+    user: str | None
+    remote_path: str | None
     session_name: str
 
 
@@ -86,25 +86,19 @@ def resolve_settings(arguments: argparse.Namespace) -> MutagenSettings:
     return MutagenSettings(
         executable=_resolve_executable(executable),
         host=_configured_value(arguments, "host", "BLEHUB_MUTAGEN_HOST", None),
-        user=_required_value(
-            _configured_value(arguments, "user", "BLEHUB_MUTAGEN_USER", "vision"),
-            "user",
-        ),
-        remote_path=_required_value(
-            _configured_value(
-                arguments,
-                "remote_path",
-                "BLEHUB_MUTAGEN_REMOTE_PATH",
-                "~/projects/blehub",
-            ),
+        user=_configured_value(arguments, "user", "BLEHUB_MUTAGEN_USER", None),
+        remote_path=_configured_value(
+            arguments,
             "remote_path",
+            "BLEHUB_MUTAGEN_REMOTE_PATH",
+            None,
         ),
         session_name=_required_value(
             _configured_value(
                 arguments,
                 "session_name",
                 "BLEHUB_MUTAGEN_SESSION_NAME",
-                "blehub",
+                "blengine",
             ),
             "session_name",
         ),
@@ -113,7 +107,9 @@ def resolve_settings(arguments: argparse.Namespace) -> MutagenSettings:
 
 def render_project(settings: MutagenSettings) -> str:
     host = _required_value(settings.host, "host")
-    endpoint = f"{settings.user}@{host}:{settings.remote_path}"
+    user = _required_value(settings.user, "user")
+    remote_path = _required_value(settings.remote_path, "remote_path")
+    endpoint = f"{user}@{host}:{remote_path}"
     lines = [
         "sync:",
         "  defaults:",
@@ -150,7 +146,7 @@ def project_command(action: str, settings: MutagenSettings) -> list[str]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Manage BleHub's Mutagen project.")
+    parser = argparse.ArgumentParser(description="Manage BLEngine's Mutagen project.")
     parser.add_argument(
         "command", choices=("start", "list", "flush", "terminate", "render")
     )

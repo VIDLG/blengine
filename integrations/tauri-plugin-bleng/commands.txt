@@ -1,19 +1,22 @@
 # The plugin's one command surface: one command per line, in declaration order.
 # `build.rs` turns each line into its ACL permission (`allow-<command>`, `_` -> `-`); `lib.rs`
 # reads the same file for the runtime list; the guest-js `COMMANDS` list and `API.md`/`API.zh.md`
-# are pinned to it by `tools/tests/tauri_mobile/test_api_docs.py`. A command missing here has no
+# are pinned to it by `tools/tests/tauri/test_api_docs.py`. A command missing here has no
 # permission and fails at invoke time instead of existing, so adding one is one line here plus its
 # handler.
 
 initialize
 status
+check_permissions
+request_permissions
 adapter_next
 shutdown
-begin_adapter_control
 begin_scan
 wait_scan_started
 scan_next
+scan_next_batch
 begin_scan_stop
+detach_scan
 begin_connect
 begin_auto_connect
 wait_connect
@@ -35,12 +38,14 @@ bond_next
 begin_device_query
 adopt_peripheral
 adopt_platform
-begin_companion_association
 begin_companion_presence
 companion_presence_next
+detach_companion_presence
 begin_subscription
 wait_subscription_enabled
 subscription_next
+subscription_next_batch
 begin_disable_subscription
+detach_subscription
 wait_operation
 cancel_operation

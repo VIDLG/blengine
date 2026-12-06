@@ -3,8 +3,8 @@
 本文件回答一个问题：**RN 包新增的能力里，哪些已经有真机证据，哪些只有单元测试，哪些完全没有。**
 它记录职责与缺口，不改变任何 gate：一个场景在真机上通过仍然只是候选事实（`host_gate=pending`）。
 
-权威来源：`integrations/react-native-bleng/specs/*.nitro.ts`（能力集由 `tools/tests/react_native/test_api_docs.py`
-从 spec 派生）。平台事实来源：`platforms/android-rust/src` (+ `java/.../BleHubSeam.java`) 与
+权威来源：`integrations/react-native-bleng/specs/*.ts`（能力集由 `tools/tests/react_native/test_api_docs.py`
+从 spec 派生）。平台事实来源：`platforms/android/src` (+ `java/.../BleHubSeam.java`) 与
 `platforms/apple/Sources/BleHubApple/AppleBleBackend.swift`（逐条读过，见下表引注）。
 
 ## 四档证据
@@ -12,7 +12,7 @@
 | 档 | 含义 | 位置 |
 |---|---|---|
 | **J** | jest：只证明 App 把回答呈现对了，包边界是 mock 的 | `tests/consumers/react-native-bleng/src/*.test.*` |
-| **S** | managed 场景：真机、真 App、真 peer（nRF52840），一条完整 trace | `tools/react_native/bleng_scan_evidence.py` 的 `SCENES` |
+| **S** | managed 场景：真机、真 App、真 peer（nRF52840），一条完整 trace | `tools/rf/evidence.py` 的 `SCENES` |
 | **L** | native lane：真机但没有 App UI（instrumented/XCUITest 专用测试） | adapter-transition / permission-transition / multi-link / notification overflow / engine-reload |
 | **—** | 无 | |
 

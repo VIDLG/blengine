@@ -57,9 +57,9 @@ runCLI({
                 timeout=20,
                 check=True,
             )
-            discovered = {Path(path) for path in json.loads(result.stdout)}
-            self.assertEqual(discovered, expected)
-            self.assertFalse(discovered & device)
+            discovered = {Path(path).resolve() for path in json.loads(result.stdout)}
+            self.assertEqual(discovered, {path.resolve() for path in expected})
+            self.assertFalse(discovered & {path.resolve() for path in device})
 
     def test_the_legacy_probe_host_and_integration_are_gone(self) -> None:
         self.assertFalse(RETIRED_CONSUMER.exists())
@@ -88,24 +88,23 @@ runCLI({
         tests = (
             FORMAL / "ios/BleHubBlengHostNativeTests/BleHubBlengHostNativeTests.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn("@testable import BlengReactNative", tests)
-        self.assertIn(
-            "testFormalRustSupervisorOwnerStartsAndClosesWithoutProbeSurface", tests
-        )
-        self.assertIn(
-            "testNativeNitroPromisesResolveAndRejectWithoutProbeSurface", tests
-        )
+        self.assertIn("import BlengFfi", tests)
+        self.assertIn("testGeneratedHostObjectsInstallIntoAHermesRuntime", tests)
+        self.assertIn("testNativeAppleOwnerStartsAndShutsDown", tests)
         self.assertNotIn("XCTAssertTrue(true)", tests)
         podfile = (FORMAL / "ios/Podfile").read_text(encoding="utf-8")
         native_target = podfile.split('target "BleHubBlengHostNativeTests" do', 1)[1]
         self.assertIn('pod "BlengReactNative"', native_target)
 
-    def test_formal_ios_contract_does_not_require_a_second_consumer_source_root(
-        self,
-    ) -> None:
-        contract = FORMAL / "ios/PlatformContract"
-        self.assertTrue((contract / "project.yml").is_file())
-        self.assertTrue((contract / "Sources/LifecycleCompileSmoke.swift").is_file())
+    def test_formal_ios_contract_is_the_ubrn_bridge_only(self) -> None:
+        # The Swift/Nitro platform contract and its isolated compile lane retired with the iOS
+        # Nitro bridge; the ubrn bridge compiles inside the App and its native bundle.
+        self.assertFalse((FORMAL / "ios/PlatformContract").exists())
+        self.assertTrue(
+            (FORMAL / "ios/BleHubBlengHostNativeTests/BlengBridgeHarness.mm").is_file()
+        )
+        package_ios = ROOT / "integrations/react-native-bleng/ios"
+        self.assertEqual(sorted(path.name for path in package_ios.glob("*.swift")), [])
         retired = CONSUMERS / "apple/bleng-rn-ios"
         for manifest in ("project.yml", "nitro-project.yml", "package.json", "Podfile"):
             self.assertFalse((retired / manifest).exists())
@@ -118,11 +117,11 @@ runCLI({
         native_tests = FORMAL / "android/app/src/androidTest"
         sources = list(native_tests.rglob("*.kt"))
         text = "\n".join(path.read_text(encoding="utf-8") for path in sources)
-        self.assertIn("HybridBlengCentral()", text)
-        # The bridge test must assert a *platform detail*, not only the generic outcome: that is
-        # what tells the consumer image apart from a library-only smoke test. `PlatformErrorDetails`
-        # is the type every backend failure carries those facts in.
-        self.assertIn("PlatformErrorDetails", text)
+        # Android's surviving native tests drive the Rust central that the consumer image owns;
+        # the Nitro hybrids are gone, so their names must not reappear.
+        self.assertIn("AndroidRustCentralOwner()", text)
+        self.assertIn("DeviceQueryKind.COMPANION", text)
+        self.assertNotIn("HybridBleng", text)
         self.assertNotIn("HybridBleHubProbe", text)
         self.assertNotIn("BuildConfig.APPLICATION_ID", text)
         app = (FORMAL / "android/app/build.gradle").read_text(encoding="utf-8")

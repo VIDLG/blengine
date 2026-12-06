@@ -312,16 +312,37 @@ def load_session_profile(contract: FixtureContract, path: Path) -> ProfilePlan:
             )
         for item in items:
             number, properties = expected[item["role"]]
+            allowed_keys = {"role", "uuid", "properties", "initial_value_hex"}
+            if item["role"] == "updates":
+                allowed_keys.add("descriptors")
             if (
                 item["uuid"].casefold()
                 != f"fff{number}0000-0000-4000-8000-000000000000"
                 or len(item["properties"]) != len(properties)
                 or set(item["properties"]) != properties
-                or set(item) != {"role", "uuid", "properties", "initial_value_hex"}
+                or not set(item).issubset(allowed_keys)
+                or not {"role", "uuid", "properties", "initial_value_hex"}.issubset(
+                    set(item)
+                )
             ):
                 raise ProfileError(
                     "multifunction requires canonical characteristics without authorization"
                 )
+            if "descriptors" in item:
+                descs = item["descriptors"]
+                if (
+                    not isinstance(descs, list)
+                    or len(descs) != 1
+                    or not isinstance(descs[0], dict)
+                    or set(descs[0]) != {"uuid", "properties", "initial_value_hex"}
+                    or str(descs[0]["uuid"]).casefold()
+                    != "00002901-0000-1000-8000-00805f9b34fb"
+                    or set(descs[0]["properties"]) != {"read", "write"}
+                    or str(descs[0]["initial_value_hex"]).casefold() != "426c65487562"
+                ):
+                    raise ProfileError(
+                        "multifunction updates descriptors must be canonical CUD 0x2901 read/write"
+                    )
         if (
             service.get("primary") is not True
             or service.get("advertise") is not True
@@ -392,9 +413,10 @@ def prepare_session(
     lane already runs. `persistent` is opt-in and requires the installed contract to
     declare the capability, so an old image fails here rather than 25 s into a scan.
     """
-    if session_id is not None:
-        if type(session_id) is not str or str(uuid.UUID(session_id)) != session_id:
-            raise ValueError("explicit fixture session_id must be a canonical UUID")
+    if session_id is not None and (
+        type(session_id) is not str or str(uuid.UUID(session_id)) != session_id
+    ):
+        raise ValueError("explicit fixture session_id must be a canonical UUID")
     if advertising_policy not in ADVERTISING_POLICIES:
         raise ValueError(
             "advertising_policy must be one of " + ", ".join(ADVERTISING_POLICIES)

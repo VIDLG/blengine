@@ -1,17 +1,16 @@
 use std::collections::HashMap;
 
-use blehub::{
-    BleEvent, BleEventError, CommandDispatchError, CommandId, ConnectionId, ConnectionState,
+use bleng_core::{
+    BleEvent, CommandDispatchError, CommandId, ConnectionId, ConnectionState,
     ConnectionStateResult, GattCharacteristicId, GattDescriptorId, GattSessionId,
     NotificationModeRequest, PeripheralId, SubscriptionId,
 };
 
 use crate::waiter::{WaiterError, WaiterOutcome};
 
-use super::super::shared::CompletionObserver;
 use super::{
-    CancellationDecision, DispatchResolution, GattAccess, PublicationDecision, ReconciliationFault,
-    connection::ConnectionReservation,
+    CancellationDecision, CommandProgress, DispatchResolution, GattAccess, IoKind,
+    PublicationDecision, ReconciliationFault, connection::ConnectionReservation,
 };
 
 /// Actor-local ownership of connection lifecycles, keyed only by peripheral.
@@ -54,57 +53,12 @@ impl ConnectionReservations {
         Ok(peripheral_id)
     }
 
-    pub(in crate::runtime) fn validate_rssi(
+    pub(in crate::runtime) fn validate_connection_io(
         &self,
         connection_id: ConnectionId,
     ) -> Result<PeripheralId, WaiterError> {
         let (peripheral_id, connection) = self.require_entry_for_conn(connection_id)?;
-        connection.validate_rssi()?;
-        Ok(peripheral_id)
-    }
-
-    pub(in crate::runtime) fn validate_mtu(
-        &self,
-        connection_id: ConnectionId,
-    ) -> Result<PeripheralId, WaiterError> {
-        let (peripheral_id, connection) = self.require_entry_for_conn(connection_id)?;
-        connection.validate_mtu()?;
-        Ok(peripheral_id)
-    }
-
-    pub(in crate::runtime) fn validate_set_connection_priority(
-        &self,
-        connection_id: ConnectionId,
-    ) -> Result<PeripheralId, WaiterError> {
-        let (peripheral_id, connection) = self.require_entry_for_conn(connection_id)?;
-        connection.validate_set_connection_priority()?;
-        Ok(peripheral_id)
-    }
-
-    pub(in crate::runtime) fn validate_create_bond(
-        &self,
-        connection_id: ConnectionId,
-    ) -> Result<PeripheralId, WaiterError> {
-        let (peripheral_id, connection) = self.require_entry_for_conn(connection_id)?;
-        connection.validate_create_bond()?;
-        Ok(peripheral_id)
-    }
-
-    pub(in crate::runtime) fn validate_remove_bond(
-        &self,
-        connection_id: ConnectionId,
-    ) -> Result<PeripheralId, WaiterError> {
-        let (peripheral_id, connection) = self.require_entry_for_conn(connection_id)?;
-        connection.validate_remove_bond()?;
-        Ok(peripheral_id)
-    }
-
-    pub(in crate::runtime) fn validate_refresh_gatt_cache(
-        &self,
-        connection_id: ConnectionId,
-    ) -> Result<PeripheralId, WaiterError> {
-        let (peripheral_id, connection) = self.require_entry_for_conn(connection_id)?;
-        connection.validate_refresh_gatt_cache()?;
+        connection.validate_connection_io()?;
         Ok(peripheral_id)
     }
 
@@ -186,58 +140,8 @@ impl ConnectionReservations {
                 session_id: GattSessionId,
             );
 
-            /// Registers a pending RSSI read on an existing connection.
-            pub(in crate::runtime) fn reserve_rssi(&mut self, command_id: CommandId);
-
-            /// Registers a pending MTU query/request on an existing connection.
-            pub(in crate::runtime) fn reserve_mtu(&mut self, command_id: CommandId);
-
-            /// Registers a pending connection-priority request on an existing connection.
-            pub(in crate::runtime) fn reserve_set_connection_priority(
-                &mut self,
-                command_id: CommandId,
-            );
-
-            /// Registers a pending bond request on an existing connection.
-            pub(in crate::runtime) fn reserve_create_bond(&mut self, command_id: CommandId);
-
-            /// Registers a pending bond-removal request on an existing connection.
-            pub(in crate::runtime) fn reserve_remove_bond(&mut self, command_id: CommandId);
-            pub(in crate::runtime) fn reserve_refresh_gatt_cache(&mut self, command_id: CommandId);
-
-            /// Registers a pending characteristic read.
-            pub(in crate::runtime) fn reserve_read(
-                &mut self,
-                command_id: CommandId,
-                session_id: GattSessionId,
-                characteristic_id: GattCharacteristicId,
-            );
-
-            /// Registers a pending characteristic write.
-            pub(in crate::runtime) fn reserve_write(
-                &mut self,
-                command_id: CommandId,
-                session_id: GattSessionId,
-                characteristic_id: GattCharacteristicId,
-            );
-
-            /// Registers a pending descriptor read.
-            pub(in crate::runtime) fn reserve_descriptor_read(
-                &mut self,
-                command_id: CommandId,
-                session_id: GattSessionId,
-                characteristic_id: GattCharacteristicId,
-                descriptor_id: GattDescriptorId,
-            );
-
-            /// Registers a pending descriptor write.
-            pub(in crate::runtime) fn reserve_descriptor_write(
-                &mut self,
-                command_id: CommandId,
-                session_id: GattSessionId,
-                characteristic_id: GattCharacteristicId,
-                descriptor_id: GattDescriptorId,
-            );
+            /// Registers a connection-local one-shot link or GATT I/O operation.
+            pub(in crate::runtime) fn reserve_io(&mut self, command_id: CommandId, kind: IoKind);
 
             pub(in crate::runtime) fn reserve_notification_enable(
                 &mut self,
@@ -259,20 +163,37 @@ impl ConnectionReservations {
 
     // Command queries.
 
-    pub(super) fn completion_observer_for_conn(
+    pub(in crate::runtime) fn progress_for_conn(
         &self,
         connection_id: ConnectionId,
         command_id: CommandId,
-    ) -> Option<CompletionObserver> {
-        let connection = self.reserved_for_conn(connection_id)?;
-        let progress = connection.progress_for_cmd(command_id)?;
-        Some(progress.completion_observer())
+    ) -> Option<&CommandProgress> {
+        self.reserved_for_conn(connection_id)?
+            .progress_for_cmd(command_id)
+    }
+
+    pub(in crate::runtime) fn progress_for_conn_mut(
+        &mut self,
+        connection_id: ConnectionId,
+        command_id: CommandId,
+    ) -> Option<&mut CommandProgress> {
+        self.reserved_for_conn_mut(connection_id)?
+            .progress_for_cmd_mut(command_id)
     }
 
     delegate::delegate! {
         to |connection_id: ConnectionId| self.reserved_for_conn(connection_id)? {
             pub(super) fn disconnect_command(&self) -> Option<CommandId>;
         }
+    }
+
+    pub(super) fn survives_disconnect(
+        &self,
+        connection_id: ConnectionId,
+        command_id: CommandId,
+    ) -> bool {
+        self.reserved_for_conn(connection_id)
+            .is_some_and(|connection| connection.survives_disconnect(command_id))
     }
 
     /// Collects accepted commands for loss settlement without exposing connection records.
@@ -385,17 +306,6 @@ impl ConnectionReservations {
         Some(resolution)
     }
 
-    pub(in crate::runtime) fn record_terminal_for_conn(
-        &mut self,
-        connection_id: ConnectionId,
-        command_id: CommandId,
-        result: &Result<(), BleEventError>,
-    ) {
-        if let Some(connection) = self.reserved_for_conn_mut(connection_id) {
-            connection.try_record_terminal(command_id, result);
-        }
-    }
-
     // Cancellation.
 
     delegate::delegate! {
@@ -406,43 +316,6 @@ impl ConnectionReservations {
                 command_id: CommandId,
             ) -> Option<CancellationDecision>;
         }
-    }
-
-    pub(super) fn try_claim_cancellation_dispatch_for_conn(
-        &mut self,
-        connection_id: ConnectionId,
-        command_id: CommandId,
-    ) -> bool {
-        self.reserved_for_conn_mut(connection_id)
-            .is_some_and(|connection| connection.try_claim_cancellation_dispatch(command_id))
-    }
-
-    pub(super) fn try_resolve_cancellation_for_conn(
-        &mut self,
-        connection_id: ConnectionId,
-        command_id: CommandId,
-        result: Result<blehub::CancelOutcome, WaiterError>,
-    ) -> bool {
-        self.reserved_for_conn_mut(connection_id)
-            .is_some_and(|connection| connection.try_resolve_cancellation(command_id, result))
-    }
-
-    pub(super) fn try_clear_cancellation_for_conn(
-        &mut self,
-        connection_id: ConnectionId,
-        command_id: CommandId,
-    ) -> bool {
-        self.reserved_for_conn_mut(connection_id)
-            .is_some_and(|connection| connection.try_clear_cancellation(command_id))
-    }
-
-    pub(super) fn is_cancellation_requested_for_conn(
-        &self,
-        connection_id: ConnectionId,
-        command_id: CommandId,
-    ) -> bool {
-        self.reserved_for_conn(connection_id)
-            .is_some_and(|connection| connection.is_cancellation_requested(command_id))
     }
 
     // Public event ordering.
@@ -494,18 +367,26 @@ impl ConnectionReservations {
     /// Call only after settling affected waiters, including after late callbacks.
     /// Releases completed child operations and connection roots, returning every
     /// command route that can now be removed from the coordinator.
-    pub(in crate::runtime) fn retire_completed(&mut self) -> Vec<CommandId> {
+    pub(in crate::runtime) fn retire_completed_with_failed_disconnects(
+        &mut self,
+    ) -> (Vec<CommandId>, Vec<ConnectionId>) {
         let mut retired = Vec::new();
+        let mut failed_disconnects = Vec::new();
         self.by_peripheral.retain(|_, connection| {
-            retired.extend(connection.retire_completed_operations());
+            let (ops, disconnect_failed) = connection.retire_completed_operations();
+            retired.extend(ops);
             if connection.is_retirable() {
+                connection.confirm_retired();
                 retired.extend(connection.command_ids());
                 false
             } else {
+                if disconnect_failed {
+                    failed_disconnects.push(connection.connection_id());
+                }
                 true
             }
         });
-        retired
+        (retired, failed_disconnects)
     }
 
     // Private lookup; entry variants also retain the peripheral key.
@@ -518,6 +399,16 @@ impl ConnectionReservations {
         self.by_peripheral
             .get_mut(&peripheral_id)
             .expect("validated connection")
+    }
+
+    /// See [`ConnectionReservation::is_awaiting_any_dispatch_result`]; an unknown connection has
+    /// nothing in flight and is never a reason to wait.
+    pub(in crate::runtime) fn is_awaiting_dispatch_result(
+        &self,
+        connection_id: ConnectionId,
+    ) -> bool {
+        self.reserved_for_conn(connection_id)
+            .is_some_and(ConnectionReservation::is_awaiting_any_dispatch_result)
     }
 
     fn reserved_for_conn(&self, connection_id: ConnectionId) -> Option<&ConnectionReservation> {
@@ -583,7 +474,8 @@ impl ConnectionReservations {
             | BleEvent::DescriptorRead { connection_id, .. }
             | BleEvent::DescriptorWritten { connection_id, .. }
             | BleEvent::NotificationStateChanged { connection_id, .. }
-            | BleEvent::NotificationReceived { connection_id, .. } => Some(*connection_id),
+            | BleEvent::NotificationReceived { connection_id, .. }
+            | BleEvent::GattInvalidated { connection_id, .. } => Some(*connection_id),
             BleEvent::GattDiscovered { database, .. } => Some(database.connection_id),
             _ => None,
         }

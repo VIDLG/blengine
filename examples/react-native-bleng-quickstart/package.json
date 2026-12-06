@@ -2,6 +2,7 @@
   "name": "@blengine/react-native-bleng-quickstart",
   "version": "0.0.1",
   "private": true,
+  "license": "MIT",
   "description": "Minimal runnable example for @blengine/react-native-bleng",
   "main": "index.js",
   "scripts": {
@@ -10,15 +11,15 @@
   },
   "dependencies": {
     "@blengine/react-native-bleng": "file:../../integrations/react-native-bleng",
+    "@ubjs/core": "0.31.0-8",
     "react": "19.3.0",
-    "react-native": "0.87.1",
-    "react-native-nitro-modules": "0.37.1"
+    "react-native": "0.88.1"
   },
   "devDependencies": {
     "@babel/core": "7.29.7",
     "@babel/runtime": "7.29.7",
-    "@react-native/babel-preset": "0.87.1",
-    "@react-native/metro-config": "0.87.1",
+    "@react-native/babel-preset": "0.88.1",
+    "@react-native/metro-config": "0.88.1",
     "@types/react": "19.3.0",
     "babel-plugin-react-compiler": "1.0.0",
     "typescript": "6.0.3"

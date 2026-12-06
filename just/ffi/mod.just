@@ -1,99 +1,31 @@
 set working-directory := "../.."
 
-# Stable UniFFI cross-language runtime gates for the production BleHub ABI.
+# Stable UniFFI cross-language runtime gates for the unified `bleng-ffi` image.
 
-bindgen_run := "pixi run -e jvm"
 android_run := "pixi run -e android"
 apple_run := "pixi run -e apple-ci"
-# Set BLEHUB_VERBOSE=true for first-run Cargo/Gradle diagnostics without rtk.
-verbose := env_var_or_default("BLEHUB_VERBOSE", "false")
-uniffi_manifest := "crates/blehub-uniffi/Cargo.toml"
-generated_root := "tests/ffi/generated"
-uniffi_library := if os() == "windows" {
-    ".work/cargo-target/debug/blehub_uniffi.dll"
-} else if os() == "macos" {
-    ".work/cargo-target/debug/libblehub_uniffi.dylib"
-} else {
-    ".work/cargo-target/debug/libblehub_uniffi.so"
-}
+# Set BLENG_VERBOSE=true for first-run Cargo/Gradle diagnostics without rtk.
+verbose := env_var_or_default("BLENG_VERBOSE", "false")
 
-[private]
-build:
-    {{bindgen_run}} {{if verbose == "true" { "" } else { "rtk " }}}cargo {{if verbose == "true" { "" } else { "--quiet " }}}build --locked --manifest-path {{uniffi_manifest}}
-
-
-[private]
-build-macos:
-    {{apple_run}} rtk cargo build --quiet --locked --manifest-path {{uniffi_manifest}}
-
-[private]
-generate-swift-macos: build-macos
-    rm -rf {{generated_root}}/swift-macos
-    {{apple_run}} rtk cargo run --quiet --locked --manifest-path {{uniffi_manifest}} --features bindgen --bin uniffi-bindgen -- generate .work/cargo-target/debug/libblehub_uniffi.dylib --language swift --out-dir {{generated_root}}/swift-macos --no-format
-
-# Run the Stable UniFFI macOS Swift runtime gate.
-swift-macos: generate-swift-macos
-    {{apple_run}} python -m tools.test_uniffi_runtime_swift_macos
-
-# Build the production XCFramework/Swift package.
-# Run on the real macOS/Xcode host with all Rust Apple targets present.
-apple-package:
-    {{apple_run}} python -m tools.swift_toolchain verify
-    {{apple_run}} python -m tools.apple.package_uniffi
-    pixi run python -m tools.artifact_fingerprint write apple-production
-
-# Formal two-component BLeng package. It is a separate package line from
-# apple-package and does not make blehub-uniffi depend on BLeng.
+# Formal BLeng package: the shipped two-component (`bleng_core` + `bleng_ffi`) Apple image.
 [macos]
 apple-bleng-package:
-    {{apple_run}} python -m tools.swift_toolchain verify
-    {{apple_run}} python -m tools.apple.package_uniffi --bleng
-
-[private]
-generate-android-kotlin: build
-    {{bindgen_run}} {{if verbose == "true" { "" } else { "rtk " }}}cargo run {{if verbose == "true" { "" } else { "--quiet " }}}--locked --manifest-path {{uniffi_manifest}} --features bindgen --bin uniffi-bindgen -- generate {{uniffi_library}} --language kotlin --config tests/ffi/config/uniffi.android.toml --out-dir {{generated_root}}/android-kotlin --no-format
-
-[private]
-build-android-native:
-    {{android_run}} python -m tools.android_toolchain verify
-    {{android_run}} python -m tools.build_uniffi_android --manifest {{uniffi_manifest}} --output-root {{generated_root}}/android-jni --library-name libblehub_uniffi.so
-
-[private]
-publish-android: generate-android-kotlin build-android-native
-    {{android_run}} python -m tools.run_android -- {{if verbose == "true" { "gradle" } else { "rtk gradle" }}} -p tests/ffi/runtime/android :bindings:assembleRelease :bindings:publishReleasePublicationToFixtureRepository --no-daemon
-
-# Incrementally compile production bindings/backend and instrumentation; never use a device.
-android-build: publish-android
-    {{android_run}} python -m tools.run_android -- {{if verbose == "true" { "gradle" } else { "rtk gradle" }}} -p tests/ffi/runtime/android :bindings:assembleDebugAndroidTest --no-daemon
+    {{ apple_run }} python -m tools.platform.ios.swift_toolchain verify
+    {{ apple_run }} python -m tools.packaging.apple_uniffi --bleng
+    python -m tools.packaging.fingerprint write apple-bleng
 
 # Explicit clean candidate reconstruction; ordinary checks keep Cargo/Gradle incremental state.
 # Only generated bindings/JNI and the owning Gradle build output are cleaned.
 android-candidate-build:
-    {{android_run}} python -m tools.run_android -- {{if verbose == "true" { "gradle" } else { "rtk gradle" }}} -p tests/ffi/runtime/android :bindings:clean --no-daemon
-    rm -rf {{generated_root}}/android-kotlin {{generated_root}}/android-jni
-    pixi run just ffi android-bleng-build
+    {{ android_run }} python -m tools.platform.android.run_android -- {{ if verbose == "true" { "gradle" } else { "rtk gradle" } }} -p crates/bleng-ffi/android :bindings:clean --no-daemon
+    rm -rf .work/android-bleng/generated
+    just ffi::android-bleng-build
 
-# Run the Stable UniFFI Android ART production-ABI runtime gate.
-# The project-owned runner uses adb push + pm install, avoiding Gradle UTP streamed-install hangs.
-# Set BLEHUB_VERBOSE=true on first setup to disable rtk through the build chain.
-android device="auto": android-build
-    {{android_run}} python -m tools.android.run_instrumentation --device {{device}} --test-apk tests/ffi/runtime/android/bindings/build/outputs/apk/androidTest/debug/bindings-debug-androidTest.apk --test-component dev.blehub.ffi.runtime.android.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blehub.ffi.runtime.UniFfiAndroidRuntimeTest --log .work/android-instrumentation/production-bindings.log
-
-# Host-only checks for the formal BLeng package export and native-image audit.
-android-bleng-test-tools:
-    {{android_run}} python -m unittest tools.test_package_bleng_android
-
-# Formal blehub+bleng AAR and artifact-only APK build.
+# Formal `bleng_core+bleng_ffi` Android AAR build & ELF audit for React Native.
 # Static only: never selects, installs on, or starts an Android device.
 android-bleng-build:
-    {{android_run}} python -m tools.package_bleng_android
+    {{ android_run }} python -m tools.packaging.android_aar
 
 # Re-audit the staged BLeng AAR ELFs with NDK llvm-nm, without rebuilding.
 android-bleng-audit:
-    {{android_run}} python -m tools.package_bleng_android --audit-only
-
-# Explicit BLeng ART gate. Installs through adb push + pm install, so no UI
-# confirmation or Gradle streamed install is required. `device` is the ADB serial.
-android-bleng device: android-bleng-build
-    test -n {{ quote(device) }}
-    {{android_run}} python -m tools.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk .work/android-bleng/consumer/app/outputs/apk/debug/app-debug.apk --test-apk .work/android-bleng/consumer/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.consumer.bleng.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.consumer.bleng.PublishedBlengTest --log .work/android-bleng/logs/art-instrumentation.log
+    {{ android_run }} python -m tools.packaging.android_aar --audit-only

@@ -1,6 +1,6 @@
 use super::support::{
-    Arc, BleHub, CancelOutcome, CancellationPolicy, Duration, EventIngressStatus, EventScenario,
-    GattCharacteristicId, PeripheralId, RuntimeOwner, ScenarioBackend, WaiterError,
+    Arc, BackendGate, CancelOutcome, CancellationPolicy, Duration, EventIngressStatus,
+    EventScenario, GattCharacteristicId, PeripheralId, RuntimeOwner, ScenarioBackend, WaiterError,
     connect_scenario, read_command, read_discovery, read_terminal, read_value,
 };
 
@@ -16,7 +16,7 @@ fn native_cancellation_rejection_does_not_cancel_the_original_waiter() {
         CancellationPolicy::Reject,
     );
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -71,7 +71,7 @@ fn waiting_and_cancelling_share_control_without_consuming_the_result_slot() {
         CancellationPolicy::Accept,
     );
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -125,7 +125,7 @@ fn accepted_native_cancellation_finishes_waiter_but_keeps_late_native_evidence_s
         CancellationPolicy::Accept,
     );
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -198,11 +198,9 @@ fn completed_close_pending_cancel_fault_still_overrides_original_result() {
 
 fn completed_close_with_pending_control(faulted: bool, failed: bool, waiting_states: &[bool]) {
     use super::support::{
-        BackendCapabilities, BackendEventIngressHandle, BleBackend, BleErrorCategory,
-        BleEventError, BleHubError, CancelOperationRequest, CommandDispatchError, ConnectCommand,
-        DisconnectCommand, DiscoverGattCommand, HoldActor, InitializeCommand, Mutex, Notify,
-        ReadCharacteristicCommand, ReadRssiCommand, SetNotificationsCommand, StartScanCommand,
-        StopScanCommand, WriteCharacteristicCommand, mpsc,
+        BackendCapabilities, BackendError, BackendEventIngressHandle, BleBackend, BleErrorCategory,
+        BleEventError, CancelOperationRequest, CommandDispatchError, HoldActor, Mutex, Notify,
+        mpsc,
     };
     use crate::runtime::messages::BeginRead;
     use std::{
@@ -217,41 +215,19 @@ fn completed_close_with_pending_control(faulted: bool, failed: bool, waiting_sta
     }
 
     impl BleBackend for GatedCancellation {
-        fn adopt_platform(
-            &self,
-
-            _command: blehub::AdoptPlatformCommand,
-        ) -> Result<(), blehub::CommandDispatchError> {
-            Err(blehub::CommandDispatchError::NotSupported {
-                detail: "this backend cannot resolve a platform identity".to_owned(),
-            })
+        fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
+            self.inner.capabilities()
         }
-        delegate::delegate! {
-            to self.inner {
-                fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
-                fn bind_event_ingress(&self, ingress: Arc<BackendEventIngressHandle>) -> Result<(), BleHubError>;
-                fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError>;
-                fn set_adapter_enabled(&self, command: blehub::SetAdapterEnabledCommand) -> Result<(), CommandDispatchError>;
-                fn query_devices(&self, command: blehub::QueryDevicesCommand) -> Result<(), CommandDispatchError>;
-            fn associate_companion_device(&self, command: blehub::AssociateCompanionDeviceCommand) -> Result<(), CommandDispatchError>;
-                fn refresh_gatt_cache(&self, command: blehub::RefreshGattCacheCommand) -> Result<(), CommandDispatchError>;
-                fn start_scan(&self, command: StartScanCommand) -> Result<(), CommandDispatchError>;
-                fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError>;
-                fn connect(&self, command: ConnectCommand) -> Result<(), CommandDispatchError>;
-                fn disconnect(&self, command: DisconnectCommand) -> Result<(), CommandDispatchError>;
-                fn discover_gatt(&self, command: DiscoverGattCommand) -> Result<(), CommandDispatchError>;
-                fn read_characteristic(&self, command: ReadCharacteristicCommand) -> Result<(), CommandDispatchError>;
-                fn write_characteristic(&self, command: WriteCharacteristicCommand) -> Result<(), CommandDispatchError>;
-                fn set_notifications(&self, command: SetNotificationsCommand) -> Result<(), CommandDispatchError>;
-                fn read_rssi(&self, command: ReadRssiCommand) -> Result<(), CommandDispatchError>;
-                fn mtu(&self, command: blehub::MtuCommand) -> Result<(), CommandDispatchError>;
-            fn set_connection_priority(&self, command: blehub::SetConnectionPriorityCommand) -> Result<(), CommandDispatchError>;
-            fn create_bond(&self, command: blehub::CreateBondCommand) -> Result<(), CommandDispatchError>;
-            fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError>;
-            fn read_descriptor(&self, command: blehub::ReadDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn write_descriptor(&self, command: blehub::WriteDescriptorCommand) -> Result<(), CommandDispatchError>;
-                fn dispose(&self) -> Result<(), BleHubError>;
-            }
+
+        fn bind_event_ingress(
+            &self,
+            ingress: Arc<BackendEventIngressHandle>,
+        ) -> Result<(), BackendError> {
+            self.inner.bind_event_ingress(ingress)
+        }
+
+        fn dispatch(&self, command: bleng_core::BleCommand) -> Result<(), CommandDispatchError> {
+            self.inner.dispatch(command)
         }
 
         fn cancel_operation(
@@ -265,6 +241,10 @@ fn completed_close_with_pending_control(faulted: bool, failed: bool, waiting_sta
                 .recv_timeout(Duration::from_secs(5))
                 .expect("test must release the native cancellation call");
             self.inner.cancel_operation(request)
+        }
+
+        fn dispose(&self) -> Result<(), BackendError> {
+            self.inner.dispose()
         }
     }
 
@@ -362,14 +342,11 @@ fn completed_close_with_pending_control(faulted: bool, failed: bool, waiting_sta
             let actor_release = Arc::new(Notify::new());
             let release_actor =
                 scopeguard::guard(Arc::clone(&actor_release), |release| release.notify_one());
-            owner
-                .actor
-                .tell(HoldActor {
-                    entered: Arc::clone(&actor_entered),
-                    release: actor_release,
-                })
-                .try_send()
-                .unwrap();
+            HoldActor {
+                entered: Arc::clone(&actor_entered),
+                release: actor_release,
+            }
+            .send_to(&owner.actor);
             tokio::time::timeout(Duration::from_secs(2), actor_entered.notified())
                 .await
                 .unwrap();
@@ -461,10 +438,10 @@ fn completed_close_with_pending_control(faulted: bool, failed: bool, waiting_sta
 #[test]
 fn link_loss_keeps_the_pending_native_cancel_receipt_answerable() {
     use super::support::{
-        BackendCapabilities, BackendEventIngressHandle, BleBackend, BleHubError, Mutex, Notify,
-        ReadCharacteristicCommand, ReadRssiCommand, mpsc,
+        BackendCapabilities, BackendError, BackendEventIngressHandle, BleBackend, Mutex, Notify,
+        mpsc,
     };
-    use blehub::{BleEvent, ConnectionId, ConnectionState, ConnectionStateResult};
+    use bleng_core::{BleEvent, ConnectionId, ConnectionState, ConnectionStateResult};
 
     struct GatedCancellation {
         inner: ScenarioBackend,
@@ -473,47 +450,28 @@ fn link_loss_keeps_the_pending_native_cancel_receipt_answerable() {
     }
 
     impl BleBackend for GatedCancellation {
-        fn adopt_platform(
-            &self,
-
-            _command: blehub::AdoptPlatformCommand,
-        ) -> Result<(), blehub::CommandDispatchError> {
-            Err(blehub::CommandDispatchError::NotSupported {
-                detail: "this backend cannot resolve a platform identity".to_owned(),
-            })
+        fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
+            self.inner.capabilities()
         }
-        delegate::delegate! {
-            to self.inner {
-                fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
-                fn bind_event_ingress(&self, ingress: Arc<BackendEventIngressHandle>) -> Result<(), BleHubError>;
-                fn initialize(&self, command: blehub::InitializeCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn set_adapter_enabled(&self, command: blehub::SetAdapterEnabledCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn query_devices(&self, command: blehub::QueryDevicesCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn associate_companion_device(&self, command: blehub::AssociateCompanionDeviceCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn refresh_gatt_cache(&self, command: blehub::RefreshGattCacheCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn start_scan(&self, command: blehub::StartScanCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn stop_scan(&self, command: blehub::StopScanCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn connect(&self, command: blehub::ConnectCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn disconnect(&self, command: blehub::DisconnectCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn discover_gatt(&self, command: blehub::DiscoverGattCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn read_characteristic(&self, command: ReadCharacteristicCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn write_characteristic(&self, command: blehub::WriteCharacteristicCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn set_notifications(&self, command: blehub::SetNotificationsCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn read_rssi(&self, command: ReadRssiCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn mtu(&self, command: blehub::MtuCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn set_connection_priority(&self, command: blehub::SetConnectionPriorityCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn create_bond(&self, command: blehub::CreateBondCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn read_descriptor(&self, command: blehub::ReadDescriptorCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn write_descriptor(&self, command: blehub::WriteDescriptorCommand) -> Result<(), blehub::CommandDispatchError>;
-                fn dispose(&self) -> Result<(), BleHubError>;
-            }
+
+        fn bind_event_ingress(
+            &self,
+            ingress: Arc<BackendEventIngressHandle>,
+        ) -> Result<(), BackendError> {
+            self.inner.bind_event_ingress(ingress)
+        }
+
+        fn dispatch(
+            &self,
+            command: bleng_core::BleCommand,
+        ) -> Result<(), bleng_core::CommandDispatchError> {
+            self.inner.dispatch(command)
         }
 
         fn cancel_operation(
             &self,
-            _request: blehub::CancelOperationRequest,
-        ) -> Result<CancelOutcome, blehub::CommandDispatchError> {
+            _request: bleng_core::CancelOperationRequest,
+        ) -> Result<CancelOutcome, bleng_core::CommandDispatchError> {
             self.entered.notify_one();
             self.release
                 .lock()
@@ -521,6 +479,10 @@ fn link_loss_keeps_the_pending_native_cancel_receipt_answerable() {
                 .recv_timeout(Duration::from_secs(5))
                 .expect("test must release the native cancellation call");
             Ok(CancelOutcome::Requested)
+        }
+
+        fn dispose(&self) -> Result<(), BackendError> {
+            self.inner.dispose()
         }
     }
 
@@ -589,7 +551,7 @@ fn link_loss_keeps_the_pending_native_cancel_receipt_answerable() {
 }
 
 async fn wait_until_read_is_accepted(
-    handle: &blehub_testkit::ScenarioBackendHandle,
+    handle: &bleng_testkit::ScenarioBackendHandle,
     read: &mut std::pin::Pin<Box<impl std::future::Future<Output = Result<Vec<u8>, WaiterError>>>>,
 ) {
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -607,7 +569,7 @@ async fn wait_until_read_is_accepted(
     .expect("read dispatch did not become accepted");
 }
 
-async fn wait_until_command_is_accepted(handle: &blehub_testkit::ScenarioBackendHandle) {
+async fn wait_until_command_is_accepted(handle: &bleng_testkit::ScenarioBackendHandle) {
     tokio::time::timeout(Duration::from_secs(1), async {
         while handle.commands().len() != 3 {
             tokio::task::yield_now().await;

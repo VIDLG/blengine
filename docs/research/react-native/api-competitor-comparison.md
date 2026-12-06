@@ -12,7 +12,7 @@
 
 | 库 | 版本 | 证据来源 |
 |---|---|---|
-| `@blengine/react-native-bleng`（本仓库） | `0.0.1`，ABI **未冻结** | `integrations/react-native-bleng/specs/*.nitro.ts`、`src/index.ts`、`API.md` |
+| `@blengine/react-native-bleng`（本仓库） | `0.0.1`，ABI **未冻结** | `integrations/react-native-bleng/specs/*.ts`、`src/index.ts`、`API.md` |
 | `react-native-ble-plx` | 3.5.1 | `contrib/react-native-ble-plx/src/index.d.ts`、`BleManager.js` |
 | `react-native-ble-manager` | 12.5.3 | `contrib/react-native-ble-manager/src/index.ts`、`docs/methods.markdown` |
 | `react-native-ble-nitro` | 1.15.1 | `contrib/react-native-ble-nitro/src/manager.ts`、`src/specs/NativeBleNitro.nitro.ts` |
@@ -169,7 +169,7 @@ graph TD
 
 - 竞品结论来自其上表所列版本的源码/类型定义（已验证）；性能、二进制、CI 未比较。
 - 本仓库结论来自当前 `specs/` 与 `API.md`（已验证）。
-- 本轮未做任何真机 RF 或配对操作；`createBond` / `removeBond` / `autoConnect` / Android 扫描调参只有编译/合成测试证据，iOS 侧是 `not_supported`，均不构成真机通过。（**2026-11-29 更新**：Apple 已改为接受 `autoConnect`；本节描述的是 2026-11-25 的证据边界，见 `docs/testing/reports/2026-11-29-apple-auto-connect.md`。）
+- 本轮未做任何真机 RF 或配对操作；`createBond` / `removeBond` / `autoConnect` / Android 扫描调参只有编译/合成测试证据，iOS 侧是 `not_supported`，均不构成真机通过。（**2026-11-29 更新**：Apple 已改为接受 `autoConnect`；本节描述的是 2026-11-25 的证据边界，见 `docs/testing/reports/2026-11/2026-11-29-apple-auto-connect.md`。）
 
 ## 9. 本轮编译/构建验证（2026-11-25，无 RF）
 
@@ -179,7 +179,7 @@ graph TD
 - API 快照：`binding::snapshot-check` 校验 3 份、`binding::bleng-snapshot-check` 校验 6 份（含 32 个组件测试）；`freeze-inventory` 及单测通过。
 - Android：`ffi::android-backend-build`（真实编译 `platforms/android`）通过；`ffi::android-bleng-build` 产出 AAR、通过 ELF 单镜像审计并完成 consumer APK 构建。
 - Apple（Rust 后端）：`swift test --package-path platforms/apple` 99/99 通过。
-- RN：`npm run typecheck`、`react-native::bleng-android-unit-test`、`quickstart-typecheck`、`formal-host-check`、`formal-host-ios-build`（含 Pods 刷新与模拟器构建）通过。
+- RN：`npm run typecheck`、consumer Jest、`quickstart-typecheck`、`formal-host-check`、`formal-host-ios-build`（含 Pods 刷新与模拟器构建）通过。
 
 **Companion presence / association 补充（同一 2026-11-25；真实 appear + 真实 disappear，仍非物理距离变化）**
 
@@ -258,8 +258,8 @@ refreshGatt, timeout, connectionPriority }`；它的 `BleError` 把"平台无关
 
 ### 10.6 顺带核对到的一处跨端不一致：ATT 码（P2，无 ABI 变更）
 
-`BlengPlatformDetails` 已经有 `status?` 与 `attCode?` 两个字段（`specs/BlengFailure.nitro.ts`），
-但两端填充方式不同：
+`BlengPlatformDetails` 已经有 `status?` 与 `attCode?` 两个字段（`specs/BlengFailure.ts`），
+但两端填充方式不同（2026-12-03 起 iOS 也走 ubrn/Rust，下面的 Swift 适配器描述是历史）：
 
 - **iOS**：`AppleEventMapper` 在 `nsError.domain == CBATTErrorDomain` 时填 `attCode`，同时把 `code` 设为数字串、
   `status` 设为原始状态（`AppleEventMapper.swift:98`）。

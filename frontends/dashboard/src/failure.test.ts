@@ -1,25 +1,25 @@
 import { describe, expect, it } from "vitest";
 
-import type { PlatformDetailsDto } from "@blengine/tauri-bleng";
+import type { PlatformErrorDetails } from "@blengine/tauri-bleng";
 
 import { platformIdentity } from "./failure";
 
 /** One platform record, with only the fields this test cares about overridden. */
-function details(overrides: Partial<PlatformDetailsDto>): PlatformDetailsDto {
+function details(overrides: Partial<PlatformErrorDetails>): PlatformErrorDetails {
   return {
     platform: "apple",
     code: null,
     name: null,
     message: null,
     status: null,
-    att_code: null,
+    attCode: null,
     ...overrides,
   };
 }
 
 describe("the platform identity a log line carries", () => {
   it("is the same sentence the engine's own display prints", () => {
-    // `crates/blehub`'s `platform_identity_keeps_the_att_code` is the twin of this case: a peer's
+    // `crates/bleng-core`'s `platform_identity_keeps_the_att_code` is the twin of this case: a peer's
     // ATT refusal is proved by the code, and the sentence a scene reads must not depend on which
     // carrier delivered it.
     expect(
@@ -29,7 +29,7 @@ describe("the platform identity a log line carries", () => {
           name: "CBATTErrorDomain",
           message: "The request was not supported.",
           status: 14,
-          att_code: 14,
+          attCode: 14,
         }),
       ),
     ).toBe("Apple CBATTErrorDomain/14, att 14");

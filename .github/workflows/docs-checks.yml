@@ -1,9 +1,10 @@
 # Documentation contracts that do not need a device, a radio or a native build.
 #
-# The API reference pair is pinned by `tools/tests/react_native/test_api_docs.py`, the generated
-# TypeDoc site by `test_api_site.py`, and every Mermaid block in `docs/` is parsed. All of it is
-# Node + stdlib Python, so this is the cheapest gate in the repository and the only one that can run
-# on every docs change without a macOS runner or a physical device.
+# The API reference pairs are pinned by `tools/tests/react_native/test_api_docs.py` and
+# `tools/tests/tauri/test_api_docs.py`, the generated TypeDoc site by `test_api_site.py`, and every
+# Mermaid block in project-authored Markdown is parsed. All of it is Node + stdlib Python, so this
+# is the cheapest gate in the repository and can run on every docs change without a macOS runner or
+# a physical device.
 name: Docs checks
 
 on:
@@ -15,7 +16,10 @@ on:
       - "integrations/react-native-bleng/typedoc.json"
       - "integrations/react-native-bleng/typedoc-readme.md"
       - "integrations/react-native-bleng/package*.json"
+      - "integrations/tauri-plugin-bleng/commands.txt"
+      - "integrations/tauri-plugin-bleng/guest-js/**"
       - "tools/tests/react_native/**"
+      - "tools/tests/tauri/test_api_docs.py"
       - "tools/check_mermaid.mjs"
       - "package.json"
       - "package-lock.json"
@@ -29,7 +33,10 @@ on:
       - "integrations/react-native-bleng/typedoc.json"
       - "integrations/react-native-bleng/typedoc-readme.md"
       - "integrations/react-native-bleng/package*.json"
+      - "integrations/tauri-plugin-bleng/commands.txt"
+      - "integrations/tauri-plugin-bleng/guest-js/**"
       - "tools/tests/react_native/**"
+      - "tools/tests/tauri/test_api_docs.py"
       - "tools/check_mermaid.mjs"
       - "package.json"
       - "package-lock.json"
@@ -53,8 +60,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          # TypeDoc resolves Nitro and React types from the package's own install, so both lockfiles
-          # are part of the cache key.
+          # TypeDoc resolves React Native and `@ubjs/core` types from the package's own install, so
+          # both lockfiles are part of the cache key.
           cache-dependency-path: |
             package-lock.json
             integrations/react-native-bleng/package-lock.json
@@ -72,6 +79,7 @@ jobs:
           python3 -m unittest
           tools.tests.react_native.test_api_docs
           tools.tests.react_native.test_api_site
+          tools.tests.tauri.test_api_docs
           -v
 
       - name: Mermaid syntax

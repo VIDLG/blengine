@@ -8,14 +8,14 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.annotation.RequiresApi
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.blengine.reactnative.bleng.AndroidRustSupervisorOwner
-import dev.bleng_supervisor.ForeignCompanionPresence
-import dev.bleng_supervisor.SupervisedCompanionPresenceObservation
+import dev.blengine.reactnative.bleng.AndroidRustCentralOwner
+import dev.bleng_core.CompanionPresence
+import dev.bleng_ffi.CentralCompanionPresenceObservation
+import dev.bleng_ffi.ForeignCompanionPresenceObservation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -47,19 +47,16 @@ class BlengCompanionPresenceInstrumentedTest {
         shell("cmd companiondevice associate 0 ${context.packageName} $MAC")
         val association = awaitAssociation(manager)
 
-        val owner = AndroidRustSupervisorOwner(context)
-        val started = try {
+        AndroidRustCentralOwner.initializePlatform(context)
+        val owner = AndroidRustCentralOwner()
+        try {
             withTimeout(START_TIMEOUT_MS) { owner.start() }
         } catch (error: Throwable) {
             closeQuietly(owner)
             throw error
         }
         try {
-            val submission = owner.beginObserveCompanionPresenceView(started.context)
-            assertNull("presence observation must be accepted", submission.failure)
-            val observation = requireNotNull(submission.presenceObservation) {
-                "presence observation produced no lane"
-            }
+            val observation = owner.beginObserveCompanionPresence()
 
             startObserving(manager, association)
             shell("cmd companiondevice simulate-device-appeared ${association.id}")
@@ -89,19 +86,23 @@ class BlengCompanionPresenceInstrumentedTest {
      * for" would read its own earlier event and fail for the wrong reason.
      */
     private suspend fun awaitPresenceState(
-        observation: SupervisedCompanionPresenceObservation,
+        observation: CentralCompanionPresenceObservation,
         expected: Boolean,
-    ): ForeignCompanionPresence {
-        var last: ForeignCompanionPresence? = null
+    ): CompanionPresence {
+        var last: CompanionPresence? = null
         repeat(MAX_PRESENCE_PULLS) {
-            val next = withTimeout(READ_TIMEOUT_MS) { observation.nextEvent(PULL_TIMEOUT_MS) }
-            assertNull("presence observation must not fail", next.failure)
-            val presence = next.presence
-            if (presence != null && presence.present == expected) return presence
-            if (presence == null) {
-                throw AssertionError("presence observation ended without the expected state")
+            when (val next = withTimeout(READ_TIMEOUT_MS) { observation.nextObservation(PULL_TIMEOUT_MS) }) {
+                is ForeignCompanionPresenceObservation.Presence -> {
+                    val presence = next.presence
+                    if (presence.present == expected) return presence
+                    last = presence
+                }
+                is ForeignCompanionPresenceObservation.Ended -> {
+                    throw AssertionError(
+                        "presence observation ended (${next.reason}) without the expected state",
+                    )
+                }
             }
-            last = presence
         }
         throw AssertionError(
             "presence lane never reported present=$expected (last=${last?.present})",
@@ -157,7 +158,7 @@ class BlengCompanionPresenceInstrumentedTest {
                 .executeShellCommand(command),
         ).bufferedReader().use { reader -> reader.readText() }
 
-    private suspend fun closeQuietly(owner: AndroidRustSupervisorOwner) {
+    private suspend fun closeQuietly(owner: AndroidRustCentralOwner) {
         runCatching { withTimeout(START_TIMEOUT_MS) { owner.closeResult() } }
     }
 
@@ -165,7 +166,7 @@ class BlengCompanionPresenceInstrumentedTest {
         const val MAC = "AA:BB:CC:DD:EE:02"
         const val START_TIMEOUT_MS = 60_000L
         const val READ_TIMEOUT_MS = 60_000L
-        const val PULL_TIMEOUT_MS = 30_000.0
+        const val PULL_TIMEOUT_MS = 30_000u
         const val ASSOCIATION_ATTEMPTS = 50
         const val ASSOCIATION_POLL_MS = 100L
         const val MAX_PRESENCE_PULLS = 8

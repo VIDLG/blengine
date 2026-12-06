@@ -9,42 +9,19 @@
 /* Begin PBXBuildFile section */
 		0C80B921A6F3F58F76C31292 /* libPods-BleHubBlengHost.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 5DCACB8F33CDC322A6C60F78 /* libPods-BleHubBlengHost.a */; };
 		13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB51A68108700A75B9A /* Images.xcassets */; };
-		2D66252B07F121436A6C7DA4 /* libPods-BleHubBlengHostDeviceTests.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 2A1EEE95AED0F114B0E65A09 /* libPods-BleHubBlengHostDeviceTests.a */; };
 		3D411897BD48DC73806E0BFE /* libPods-BleHubBlengHostNativeTests.a in Frameworks */ = {isa = PBXBuildFile; fileRef = D182E2D8CDA64F7D22A3E9E6 /* libPods-BleHubBlengHostNativeTests.a */; };
 		761780ED2CA45674006654EE /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 761780EC2CA45674006654EE /* AppDelegate.swift */; };
 		81AB9BB82411601600AC10FF /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */; };
 		831C616CCB663414869EDA2D /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */; };
-		8DAA47D7ECCE17F81DAF2045 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F92C97A01F5BD82601F53383 /* Foundation.framework */; };
-		8F480B5083D517BD554222EC /* BlengMultiLinkDeviceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A02E0383451E52ED6AC9E1A /* BlengMultiLinkDeviceTests.swift */; };
 		A10000000000000000000003 /* BleHubBlengHostUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* BleHubBlengHostUITests.swift */; };
 		A1000000000000000000000E /* BleHubBlengHostNativeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000010 /* BleHubBlengHostNativeTests.swift */; };
-		A10000000000000000000020 /* BlengPermissionAuthorizationUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000021 /* BlengPermissionAuthorizationUITests.swift */; };
-		A10000000000000000000022 /* BlengSceneDriverUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000023 /* BlengSceneDriverUITests.swift */; };
 		A20000000000000000000001 /* FormalNativeProcessIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* FormalNativeProcessIdentity.swift */; };
-		A20000000000000000000002 /* RfFixtureConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* RfFixtureConfiguration.swift */; };
-		A30000000000000000000001 /* BlengEngineRuntimeHarness.mm in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000002 /* BlengEngineRuntimeHarness.mm */; };
-		A40000000000000000000001 /* BlengHostReload.jsbundle in Resources */ = {isa = PBXBuildFile; fileRef = A40000000000000000000002 /* BlengHostReload.jsbundle */; };
-		A40000000000000000000003 /* BlengHostReloadHarness.mm in Sources */ = {isa = PBXBuildFile; fileRef = A40000000000000000000004 /* BlengHostReloadHarness.mm */; };
-		A40000000000000000000006 /* libReactAppDependencyProvider.a in Frameworks */ = {isa = PBXBuildFile; fileRef = A40000000000000000000007 /* libReactAppDependencyProvider.a */; };
+		A20000000000000000000005 /* NativeProcessIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* NativeProcessIdentity.swift */; };
+		A30000000000000000000001 /* BlengBridgeHarness.mm in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000002 /* BlengBridgeHarness.mm */; };
 		A50000000000000000000001 /* FormalReactNativeDelegate.mm in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000003 /* FormalReactNativeDelegate.mm */; };
-		A50000000000000000000002 /* FormalReactNativeDelegate.mm in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000003 /* FormalReactNativeDelegate.mm */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		17EC149D2DD63FAC8EA0F4BC /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 83CBB9F71A601CBA00E9B192 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = 13B07F861A680F5B00A75B9A;
-			remoteInfo = BleHubBlengHost;
-		};
-		A10000000000000000000009 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 83CBB9F71A601CBA00E9B192 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = 13B07F861A680F5B00A75B9A;
-			remoteInfo = BleHubBlengHost;
-		};
 		A10000000000000000000018 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 83CBB9F71A601CBA00E9B192 /* Project object */;
@@ -59,13 +36,9 @@
 		13B07FB51A68108700A75B9A /* Images.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Images.xcassets; path = BleHubBlengHost/Images.xcassets; sourceTree = "<group>"; };
 		13B07FB61A68108700A75B9A /* Info.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = Info.plist; path = BleHubBlengHost/Info.plist; sourceTree = "<group>"; };
 		13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = PrivacyInfo.xcprivacy; path = BleHubBlengHost/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
-		2A1EEE95AED0F114B0E65A09 /* libPods-BleHubBlengHostDeviceTests.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-BleHubBlengHostDeviceTests.a"; sourceTree = BUILT_PRODUCTS_DIR; };
-		2E1E1AA23495ACCC0E289951 /* Pods-BleHubBlengHostDeviceTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-BleHubBlengHostDeviceTests.release.xcconfig"; path = "Target Support Files/Pods-BleHubBlengHostDeviceTests/Pods-BleHubBlengHostDeviceTests.release.xcconfig"; sourceTree = "<group>"; };
 		3B4392A12AC88292D35C810B /* Pods-BleHubBlengHost.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-BleHubBlengHost.debug.xcconfig"; path = "Target Support Files/Pods-BleHubBlengHost/Pods-BleHubBlengHost.debug.xcconfig"; sourceTree = "<group>"; };
-		4A02E0383451E52ED6AC9E1A /* BlengMultiLinkDeviceTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BlengMultiLinkDeviceTests.swift; sourceTree = "<group>"; };
 		5709B34CF0A7D63546082F79 /* Pods-BleHubBlengHost.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-BleHubBlengHost.release.xcconfig"; path = "Target Support Files/Pods-BleHubBlengHost/Pods-BleHubBlengHost.release.xcconfig"; sourceTree = "<group>"; };
 		5DCACB8F33CDC322A6C60F78 /* libPods-BleHubBlengHost.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-BleHubBlengHost.a"; sourceTree = BUILT_PRODUCTS_DIR; };
-		67CB0237CBC0E2BF233742C1 /* BleHubBlengHostDeviceTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BleHubBlengHostDeviceTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		761780EC2CA45674006654EE /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = BleHubBlengHost/AppDelegate.swift; sourceTree = "<group>"; };
 		81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; name = LaunchScreen.storyboard; path = BleHubBlengHost/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		A10000000000000000000001 /* BleHubBlengHostUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BleHubBlengHostUITests.swift; sourceTree = "<group>"; };
@@ -74,20 +47,13 @@
 		A10000000000000000000011 /* BleHubBlengHostNativeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BleHubBlengHostNativeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000019 /* Pods-BleHubBlengHostNativeTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-BleHubBlengHostNativeTests.debug.xcconfig"; path = "Target Support Files/Pods-BleHubBlengHostNativeTests/Pods-BleHubBlengHostNativeTests.debug.xcconfig"; sourceTree = "<group>"; };
 		A1000000000000000000001A /* Pods-BleHubBlengHostNativeTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-BleHubBlengHostNativeTests.release.xcconfig"; path = "Target Support Files/Pods-BleHubBlengHostNativeTests/Pods-BleHubBlengHostNativeTests.release.xcconfig"; sourceTree = "<group>"; };
-		A10000000000000000000021 /* BlengPermissionAuthorizationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlengPermissionAuthorizationUITests.swift; sourceTree = "<group>"; };
-		A10000000000000000000023 /* BlengSceneDriverUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlengSceneDriverUITests.swift; sourceTree = "<group>"; };
 		A20000000000000000000003 /* FormalNativeProcessIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FormalNativeProcessIdentity.swift; path = BleHubBlengHost/FormalNativeProcessIdentity.swift; sourceTree = "<group>"; };
-		A20000000000000000000004 /* RfFixtureConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RfFixtureConfiguration.swift; path = ../../../hil/apple/support/RfFixtureConfiguration.swift; sourceTree = "<group>"; };
-		A30000000000000000000002 /* BlengEngineRuntimeHarness.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = BlengEngineRuntimeHarness.mm; sourceTree = "<group>"; };
-		A30000000000000000000003 /* BlengEngineRuntimeHarness.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BlengEngineRuntimeHarness.h; sourceTree = "<group>"; };
-		A40000000000000000000002 /* BlengHostReload.jsbundle */ = {isa = PBXFileReference; lastKnownFileType = file; name = BlengHostReload.jsbundle; path = "build/native-test-resources/BlengHostReload.jsbundle"; sourceTree = SOURCE_ROOT; };
-		A40000000000000000000004 /* BlengHostReloadHarness.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = BlengHostReloadHarness.mm; sourceTree = "<group>"; };
-		A40000000000000000000005 /* BlengHostReloadHarness.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BlengHostReloadHarness.h; sourceTree = "<group>"; };
-		A40000000000000000000007 /* libReactAppDependencyProvider.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; name = libReactAppDependencyProvider.a; path = ReactAppDependencyProvider/libReactAppDependencyProvider.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000006 /* NativeProcessIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NativeProcessIdentity.swift; path = BleHubBlengHost/NativeProcessIdentity.swift; sourceTree = "<group>"; };
+		A30000000000000000000002 /* BlengBridgeHarness.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = BlengBridgeHarness.mm; sourceTree = "<group>"; };
+		A30000000000000000000003 /* BlengBridgeHarness.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BlengBridgeHarness.h; sourceTree = "<group>"; };
 		A50000000000000000000003 /* FormalReactNativeDelegate.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = FormalReactNativeDelegate.mm; path = BleHubBlengHost/FormalReactNativeDelegate.mm; sourceTree = "<group>"; };
 		A50000000000000000000004 /* FormalReactNativeDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = FormalReactNativeDelegate.h; path = BleHubBlengHost/FormalReactNativeDelegate.h; sourceTree = "<group>"; };
 		A50000000000000000000005 /* BleHubBlengHost-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "BleHubBlengHost-Bridging-Header.h"; path = "BleHubBlengHost/BleHubBlengHost-Bridging-Header.h"; sourceTree = "<group>"; };
-		CAC3BD82C8DCC2759C732456 /* Pods-BleHubBlengHostDeviceTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-BleHubBlengHostDeviceTests.debug.xcconfig"; path = "Target Support Files/Pods-BleHubBlengHostDeviceTests/Pods-BleHubBlengHostDeviceTests.debug.xcconfig"; sourceTree = "<group>"; };
 		D182E2D8CDA64F7D22A3E9E6 /* libPods-BleHubBlengHostNativeTests.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-BleHubBlengHostNativeTests.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		ED297162215061F000B7C4FE /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
 		F92C97A01F5BD82601F53383 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
@@ -99,15 +65,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				0C80B921A6F3F58F76C31292 /* libPods-BleHubBlengHost.a in Frameworks */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		87B74CEC76DC757EFFC7705E /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				8DAA47D7ECCE17F81DAF2045 /* Foundation.framework in Frameworks */,
-				2D66252B07F121436A6C7DA4 /* libPods-BleHubBlengHostDeviceTests.a in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -123,7 +80,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				3D411897BD48DC73806E0BFE /* libPods-BleHubBlengHostNativeTests.a in Frameworks */,
-				A40000000000000000000006 /* libReactAppDependencyProvider.a in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -138,8 +94,8 @@
 				A50000000000000000000003 /* FormalReactNativeDelegate.mm */,
 				A50000000000000000000004 /* FormalReactNativeDelegate.h */,
 				A50000000000000000000005 /* BleHubBlengHost-Bridging-Header.h */,
+				A20000000000000000000006 /* NativeProcessIdentity.swift */,
 				A20000000000000000000003 /* FormalNativeProcessIdentity.swift */,
-				A20000000000000000000004 /* RfFixtureConfiguration.swift */,
 				13B07FB61A68108700A75B9A /* Info.plist */,
 				81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */,
 				13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */,
@@ -153,20 +109,9 @@
 				ED297162215061F000B7C4FE /* JavaScriptCore.framework */,
 				5DCACB8F33CDC322A6C60F78 /* libPods-BleHubBlengHost.a */,
 				D182E2D8CDA64F7D22A3E9E6 /* libPods-BleHubBlengHostNativeTests.a */,
-				A40000000000000000000007 /* libReactAppDependencyProvider.a */,
 				FE25A0B7ED349770758A81B6 /* iOS */,
-				2A1EEE95AED0F114B0E65A09 /* libPods-BleHubBlengHostDeviceTests.a */,
 			);
 			name = Frameworks;
-			sourceTree = "<group>";
-		};
-		62DED17F065CC428BE0DD0DC /* BleHubBlengHostDeviceTests */ = {
-			isa = PBXGroup;
-			children = (
-				4A02E0383451E52ED6AC9E1A /* BlengMultiLinkDeviceTests.swift */,
-			);
-			name = BleHubBlengHostDeviceTests;
-			path = BleHubBlengHostDeviceTests;
 			sourceTree = "<group>";
 		};
 		832341AE1AAA6A7D00B99B32 /* Libraries */ = {
@@ -186,7 +131,6 @@
 				83CBBA001A601CBA00E9B192 /* Products */,
 				2D16E6871FA4F8E400B85C8A /* Frameworks */,
 				BBD78D7AC51CEA395F1C20DB /* Pods */,
-				62DED17F065CC428BE0DD0DC /* BleHubBlengHostDeviceTests */,
 			);
 			indentWidth = 2;
 			sourceTree = "<group>";
@@ -199,7 +143,6 @@
 				13B07F961A680F5B00A75B9A /* BleHubBlengHost.app */,
 				A10000000000000000000002 /* BleHubBlengHostUITests.xctest */,
 				A10000000000000000000011 /* BleHubBlengHostNativeTests.xctest */,
-				67CB0237CBC0E2BF233742C1 /* BleHubBlengHostDeviceTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -208,8 +151,6 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000001 /* BleHubBlengHostUITests.swift */,
-				A10000000000000000000021 /* BlengPermissionAuthorizationUITests.swift */,
-				A10000000000000000000023 /* BlengSceneDriverUITests.swift */,
 			);
 			path = BleHubBlengHostUITests;
 			sourceTree = "<group>";
@@ -218,11 +159,8 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000010 /* BleHubBlengHostNativeTests.swift */,
-				A30000000000000000000002 /* BlengEngineRuntimeHarness.mm */,
-				A30000000000000000000003 /* BlengEngineRuntimeHarness.h */,
-				A40000000000000000000004 /* BlengHostReloadHarness.mm */,
-				A40000000000000000000005 /* BlengHostReloadHarness.h */,
-				A40000000000000000000002 /* BlengHostReload.jsbundle */,
+				A30000000000000000000002 /* BlengBridgeHarness.mm */,
+				A30000000000000000000003 /* BlengBridgeHarness.h */,
 			);
 			path = BleHubBlengHostNativeTests;
 			sourceTree = "<group>";
@@ -234,8 +172,6 @@
 				5709B34CF0A7D63546082F79 /* Pods-BleHubBlengHost.release.xcconfig */,
 				A10000000000000000000019 /* Pods-BleHubBlengHostNativeTests.debug.xcconfig */,
 				A1000000000000000000001A /* Pods-BleHubBlengHostNativeTests.release.xcconfig */,
-				2E1E1AA23495ACCC0E289951 /* Pods-BleHubBlengHostDeviceTests.release.xcconfig */,
-				CAC3BD82C8DCC2759C732456 /* Pods-BleHubBlengHostDeviceTests.debug.xcconfig */,
 			);
 			path = Pods;
 			sourceTree = "<group>";
@@ -311,25 +247,6 @@
 			productReference = A10000000000000000000011 /* BleHubBlengHostNativeTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
-		F604F15CD116DC4CCA69820B /* BleHubBlengHostDeviceTests */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = 4F340F974B1A7A3F78D3FA91 /* Build configuration list for PBXNativeTarget "BleHubBlengHostDeviceTests" */;
-			buildPhases = (
-				FF43AACDCEE0BDDA6068320F /* [CP] Check Pods Manifest.lock */,
-				D6A1F0B43BAE5145EE1A1239 /* Sources */,
-				87B74CEC76DC757EFFC7705E /* Frameworks */,
-				D01FD2BEAC8024D26A987544 /* Resources */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-				773FF7C941913EE98AD7415E /* PBXTargetDependency */,
-			);
-			name = BleHubBlengHostDeviceTests;
-			productName = BleHubBlengHostDeviceTests;
-			productReference = 67CB0237CBC0E2BF233742C1 /* BleHubBlengHostDeviceTests.xctest */;
-			productType = "com.apple.product-type.bundle.unit-test";
-		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -367,7 +284,6 @@
 				13B07F861A680F5B00A75B9A /* BleHubBlengHost */,
 				A10000000000000000000008 /* BleHubBlengHostUITests */,
 				A10000000000000000000014 /* BleHubBlengHostNativeTests */,
-				F604F15CD116DC4CCA69820B /* BleHubBlengHostDeviceTests */,
 			);
 		};
 /* End PBXProject section */
@@ -391,14 +307,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A10000000000000000000016 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				A40000000000000000000001 /* BlengHostReload.jsbundle in Resources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		D01FD2BEAC8024D26A987544 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -536,28 +444,6 @@
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-BleHubBlengHost/Pods-BleHubBlengHost-resources.sh\"\n";
 			showEnvVarsInLog = 0;
 		};
-		FF43AACDCEE0BDDA6068320F /* [CP] Check Pods Manifest.lock */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
-				"${PODS_ROOT}/Manifest.lock",
-			);
-			name = "[CP] Check Pods Manifest.lock";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-				"$(DERIVED_FILE_DIR)/Pods-BleHubBlengHostDeviceTests-checkManifestLockResult.txt",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
-			showEnvVarsInLog = 0;
-		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -567,8 +453,8 @@
 			files = (
 				761780ED2CA45674006654EE /* AppDelegate.swift in Sources */,
 				A50000000000000000000001 /* FormalReactNativeDelegate.mm in Sources */,
+				A20000000000000000000005 /* NativeProcessIdentity.swift in Sources */,
 				A20000000000000000000001 /* FormalNativeProcessIdentity.swift in Sources */,
-				A20000000000000000000002 /* RfFixtureConfiguration.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -577,8 +463,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000003 /* BleHubBlengHostUITests.swift in Sources */,
-				A10000000000000000000020 /* BlengPermissionAuthorizationUITests.swift in Sources */,
-				A10000000000000000000022 /* BlengSceneDriverUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -587,33 +471,16 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1000000000000000000000E /* BleHubBlengHostNativeTests.swift in Sources */,
-				A30000000000000000000001 /* BlengEngineRuntimeHarness.mm in Sources */,
-				A40000000000000000000003 /* BlengHostReloadHarness.mm in Sources */,
-				A50000000000000000000002 /* FormalReactNativeDelegate.mm in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		D6A1F0B43BAE5145EE1A1239 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				8F480B5083D517BD554222EC /* BlengMultiLinkDeviceTests.swift in Sources */,
+				A30000000000000000000001 /* BlengBridgeHarness.mm in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		773FF7C941913EE98AD7415E /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			name = BleHubBlengHost;
-			target = 13B07F861A680F5B00A75B9A /* BleHubBlengHost */;
-			targetProxy = 17EC149D2DD63FAC8EA0F4BC /* PBXContainerItemProxy */;
-		};
 		A1000000000000000000000A /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 13B07F861A680F5B00A75B9A /* BleHubBlengHost */;
-			targetProxy = A10000000000000000000009 /* PBXContainerItemProxy */;
 		};
 		A10000000000000000000017 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -688,40 +555,6 @@
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VERSIONING_SYSTEM = "apple-generic";
-			};
-			name = Release;
-		};
-		59BF110B3D799B481C15031F /* Release */ = {
-			isa = XCBuildConfiguration;
-			baseConfigurationReference = 2E1E1AA23495ACCC0E289951 /* Pods-BleHubBlengHostDeviceTests.release.xcconfig */;
-			buildSettings = {
-				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
-				BUNDLE_LOADER = "$(TEST_HOST)";
-				CLANG_ENABLE_MODULES = YES;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = (
-					"$(inherited)",
-					"$(PODS_ROOT)/Headers/Private",
-					"$(PODS_ROOT)/Headers/Private/NitroModules",
-					"$(PODS_ROOT)/Headers/Private/BleHubReactNativeBleng",
-					"\"$(PODS_CONFIGURATION_BUILD_DIR)/BleHubReactNativeBleng/Swift Compatibility Header\"",
-				);
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				LIBRARY_SEARCH_PATHS = (
-					"$(SDKROOT)/usr/lib/swift",
-					"$(inherited)",
-					"$(PODS_CONFIGURATION_BUILD_DIR)/ReactAppDependencyProvider",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host.tests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
-				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/BleHubBlengHostNativeTests/BlengEngineRuntimeHarness.h";
-				SWIFT_OBJC_INTEROP_MODE = objcxx;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/BleHubBlengHost.app/BleHubBlengHost";
 			};
 			name = Release;
 		};
@@ -881,42 +714,6 @@
 			};
 			name = Release;
 		};
-		872DADB627725D06257C8CCC /* Debug */ = {
-			isa = XCBuildConfiguration;
-			baseConfigurationReference = CAC3BD82C8DCC2759C732456 /* Pods-BleHubBlengHostDeviceTests.debug.xcconfig */;
-			buildSettings = {
-				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
-				BUNDLE_LOADER = "$(TEST_HOST)";
-				CLANG_ENABLE_MODULES = YES;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				ENABLE_TESTABILITY = YES;
-				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = (
-					"$(inherited)",
-					"$(PODS_ROOT)/Headers/Private",
-					"$(PODS_ROOT)/Headers/Private/NitroModules",
-					"$(PODS_ROOT)/Headers/Private/BleHubReactNativeBleng",
-					"\"$(PODS_CONFIGURATION_BUILD_DIR)/BleHubReactNativeBleng/Swift Compatibility Header\"",
-				);
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				LIBRARY_SEARCH_PATHS = (
-					"$(SDKROOT)/usr/lib/swift",
-					"$(inherited)",
-					"$(PODS_CONFIGURATION_BUILD_DIR)/ReactAppDependencyProvider",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host.tests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
-				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/BleHubBlengHostNativeTests/BlengEngineRuntimeHarness.h";
-				SWIFT_OBJC_INTEROP_MODE = objcxx;
-				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/BleHubBlengHost.app/BleHubBlengHost";
-			};
-			name = Debug;
-		};
 		A1000000000000000000000B /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -966,20 +763,16 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PODS_ROOT)/Headers/Private",
-					"$(PODS_ROOT)/Headers/Private/NitroModules",
-					"$(PODS_ROOT)/Headers/Private/BleHubReactNativeBleng",
-					"\"$(PODS_CONFIGURATION_BUILD_DIR)/BleHubReactNativeBleng/Swift Compatibility Header\"",
 				);
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LIBRARY_SEARCH_PATHS = (
 					"$(SDKROOT)/usr/lib/swift",
 					"$(inherited)",
-					"$(PODS_CONFIGURATION_BUILD_DIR)/ReactAppDependencyProvider",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
-				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/BleHubBlengHostNativeTests/BlengEngineRuntimeHarness.h";
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/BleHubBlengHostNativeTests/BlengBridgeHarness.h";
 				SWIFT_OBJC_INTEROP_MODE = objcxx;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
@@ -999,20 +792,16 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PODS_ROOT)/Headers/Private",
-					"$(PODS_ROOT)/Headers/Private/NitroModules",
-					"$(PODS_ROOT)/Headers/Private/BleHubReactNativeBleng",
-					"\"$(PODS_CONFIGURATION_BUILD_DIR)/BleHubReactNativeBleng/Swift Compatibility Header\"",
 				);
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LIBRARY_SEARCH_PATHS = (
 					"$(SDKROOT)/usr/lib/swift",
 					"$(inherited)",
-					"$(PODS_CONFIGURATION_BUILD_DIR)/ReactAppDependencyProvider",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.blengine.reactnative.host.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
-				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/BleHubBlengHostNativeTests/BlengEngineRuntimeHarness.h";
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/BleHubBlengHostNativeTests/BlengBridgeHarness.h";
 				SWIFT_OBJC_INTEROP_MODE = objcxx;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -1027,15 +816,6 @@
 			buildConfigurations = (
 				13B07F941A680F5B00A75B9A /* Debug */,
 				13B07F951A680F5B00A75B9A /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		4F340F974B1A7A3F78D3FA91 /* Build configuration list for PBXNativeTarget "BleHubBlengHostDeviceTests" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				59BF110B3D799B481C15031F /* Release */,
-				872DADB627725D06257C8CCC /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

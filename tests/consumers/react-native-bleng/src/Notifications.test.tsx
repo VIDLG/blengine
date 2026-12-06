@@ -62,6 +62,7 @@ function fixture() {
       } as BlengScanAdvertisement,
     }),
     beginStop: jest.fn().mockReturnValue({ stop: { wait: jest.fn(), cancel: jest.fn() } }),
+    detach: jest.fn(),
   }
   const central = {
     initialize: jest.fn().mockResolvedValue({ snapshot }),
@@ -160,6 +161,7 @@ async function subscribed(mode: 'notification' | 'indication' | 'unreported' = '
   current.beginSubscription.mockReturnValue({
     notifications: {
       waitUntilEnabled: current.enableWait,
+      cancel: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
       nextEvent: current.nextEvent,
       beginDisable: current.beginDisable,
       detach: jest.fn(),
@@ -197,6 +199,7 @@ it('subscribes with the advertised mode and reports the actual mode', async () =
   current.beginSubscription.mockReturnValue({
     notifications: {
       waitUntilEnabled: current.enableWait,
+      cancel: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
       nextEvent: current.nextEvent,
       beginDisable: current.beginDisable,
       detach: jest.fn(),
@@ -235,6 +238,7 @@ it('detaches the lane after a refused enable and subscribes on the retry', async
   current.beginSubscription.mockReturnValue({
     notifications: {
       waitUntilEnabled: current.enableWait,
+      cancel: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
       nextEvent: current.nextEvent,
       beginDisable: current.beginDisable,
       detach,

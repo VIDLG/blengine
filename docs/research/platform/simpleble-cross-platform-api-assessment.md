@@ -7,7 +7,7 @@
 - 审计 revision：`ceb2f295a2cca0d38d19a5a30946e8997ffc2f61`
 - revision 日期：2026-08-26
 - revision 标题：`Fix SimpleJavaBLE JPMS compatibility`
-- BleHub 相关研究：[BoltFFI 原生后端与 Rust 直连平台 API 的技术评估](../integrations/boltffi-vs-rust-native-ble-backends.md)
+- 相关历史研究：早期 BoltFFI 与 Rust 直连平台 API 评估（已随方案退役，见 Git 历史）
 - BleHub command/event 基线：[BleHub 跨平台命令下行与事件上行契约](cross-platform-command-event-contract.md)
 
 ## 1. 评估问题与结论

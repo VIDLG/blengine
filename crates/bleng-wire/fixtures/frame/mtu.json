@@ -1,0 +1,7 @@
+{
+  "type": "mtu",
+  "connection": "1",
+  "mtu": 247,
+  "maximumWriteWithResponse": 244,
+  "maximumWriteWithoutResponse": 244
+}

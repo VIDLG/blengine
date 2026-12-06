@@ -2,64 +2,125 @@
 //!
 //! The platform decides which entry runs:
 //!
-//! * **Desktop** (`src/main.rs`, binary `bleng-desktop-window`): the plugin assembles the owner
-//!   itself (`init(Backend)`), because a desktop Rust process can create its own backend.
-//! * **iOS / Android** ([`run`], the `mobile_entry_point`): the platform owns the BLE stack —
-//!   CoreBluetooth needs a `CBCentralManager` created in the app's own process with the app's
-//!   `Info.plist` strings, and Android needs the app's `BluetoothManager` plus its permission
-//!   results — so the plugin is installed deferred (`init_deferred`), every command waits, and
-//!   [`install_owner`] hands it the owner once the platform has one.
-//! * **iOS with the Rust CoreBluetooth backend** (`apple-rust-backend`): there is no
-//!   app-provided native object to hand over — `platforms/apple-rust` creates the central in this
-//!   process itself — so the plugin assembles during setup exactly as it does on desktop.
-//!
-//! Both halves use the **same** construction seams: the plugin is one crate with `assembled.rs`
-//! / `mobile.rs`, and every Apple owner is built by `bleng_host::provider::backend(AppleRust)`,
-//! the same call the macOS host makes. The samples differ in *when* the owner exists, never in
-//! how the radio is built.
-//!
-//! The two mobile platforms differ in *who* can create the backend:
-//!
-//! * **iOS** — Rust can build the Apple backend itself: `platforms/apple-rust` creates the
-//!   central in this process, so `apple-rust-backend` lets the plugin assemble during setup and
-//!   the launch only records which lane it is looking at.
-//! * **Android** — the plugin owns the platform half: its Kotlin class (`integrations/tauri-plugin-bleng/android`)
-//!   hands the seam the app's context, and the owner is assembled by the plugin during setup. This
-//!   app only records what it observes and can run a host-pushed scene plan.
+//! * **Desktop** (`src/main.rs`, binary `bleng-desktop-window`): the binary parses its options and
+//!   passes the owner choice to the plugin, which installs the owner during setup.
+//! * **Android** ([`run`], the `mobile_entry_point`): the plugin ships the platform half itself, so
+//!   this app asks for `BackendChoice::Android`. Setup registers the Kotlin class before the
+//!   host constructs the selected backend. The app writes no bootstrap, Gradle or Kotlin code.
+//! * **iOS** ([`run`]): with `apple-backend`, `backends/apple` creates the central in
+//!   this process, using the same setup as the desktop window. Without that feature
+//!   there is no radio, and a launch that sets `BLENG_SCENE_BACKEND=fake` drives the in-memory
+//!   backend instead — a simulator has no radio, and the plan lane is not a radio run.
 
-use std::sync::Arc;
+use std::error::Error;
 
-use bleng_host::{BleBackend, Host};
+use tauri_plugin_bleng::BackendChoice;
+
+/// The receipt contract the host tools read (one declaration: `tests/scenes/spec/receipts.json`).
+///
+/// The workbench is a test host, so it embeds the spec rather than repeating a lane's file names:
+/// the path the device writes and the path the host reads are the same string, and a rename is one
+/// diff plus a rebuild.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod contract {
+    use std::collections::BTreeMap;
+    use std::sync::OnceLock;
+
+    const SPEC: &str = include_str!("../../../scenes/spec/receipts.json");
+
+    #[derive(serde::Deserialize)]
+    struct Document {
+        lanes: BTreeMap<String, Lane>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Lane {
+        plan: Option<String>,
+        scene_receipt: String,
+        bootstrap_receipt: Option<String>,
+    }
+
+    /// The names this app reads: the plan it is given, the evidence it publishes, the progress file
+    /// it appends to. Every field is used on at least one mobile target (`plan` and
+    /// `bootstrap_receipt` on Android; `scene_receipt` on both).
+    #[allow(dead_code)]
+    pub struct Names {
+        pub plan: String,
+        pub scene_receipt: String,
+        pub bootstrap_receipt: String,
+    }
+
+    pub fn names() -> &'static Names {
+        static NAMES: OnceLock<Names> = OnceLock::new();
+        NAMES.get_or_init(|| {
+            let document: Document =
+                serde_json::from_str(SPEC).expect("tests/scenes/spec/receipts.json is malformed");
+            let lane = &document.lanes["tauri"];
+            Names {
+                plan: lane.plan.clone().expect("the tauri lane declares a plan"),
+                scene_receipt: lane.scene_receipt.clone(),
+                bootstrap_receipt: lane
+                    .bootstrap_receipt
+                    .clone()
+                    .expect("the tauri lane declares a bootstrap receipt"),
+            }
+        })
+    }
+}
 
 // The mobile scene driver is the same one the desktop binary runs: one plan vocabulary, one
 // executor and one pinned `data-testid` surface. Declaring it here lets the Android workbench
-// (a host-pushed plan in `files/`) and the iOS workbench (`BLENG_SCENE_PLAN`) run a plan after the
-// plugin installed the owner; there is no second runner.
+// (a host-pushed plan in the app data directory) and the iOS workbench (`BLENG_SCENE_PLAN`) run a
+// plan after the plugin installed the owner; there is no second runner.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod scene;
 
-/// Assembles the one owner around the backend the platform created, and hands it to the plugin.
+/// The owner this launch runs, recorded before the window exists.
 ///
-/// `backend_label` is the recovery identity (`"apple"`, `"android"`), never a UI string: it is what
-/// a supervisor report names when a recovery decision is attributed to this backend.
+/// An explicit flag wins; otherwise the launch's request, otherwise the build's default. The lane
+/// reads `backend=` from the receipt, so the choice is written here and the assembly outcome right
+/// after the app object is built ([`record_bootstrap`]). A request this build cannot parse is a
+/// configuration error, not a degraded app: there is nothing to install.
+pub fn launch_choice(chosen: Option<BackendChoice>) -> Result<BackendChoice, Box<dyn Error>> {
+    let choice = match chosen {
+        Some(choice) => choice,
+        // The build's default: the real radio when it links one, otherwise the in-memory owner,
+        // which is what the simulator lanes and `cargo run` need. A build with neither answers the
+        // in-memory choice, so the plugin fails in setup with `NotLinked`, naming the feature.
+        None => requested_owner()?.unwrap_or(if cfg!(feature = "apple-backend") {
+            BackendChoice::Apple
+        } else {
+            BackendChoice::InMemory
+        }),
+    };
+    // The receipt names the lane, so it records the canonical label and not the spelling used.
+    receipt::record(&format!("backend={}", choice.label()));
+    Ok(choice)
+}
+
+/// Records whether the plugin assembled and installed the owner.
 ///
-/// A second call is refused by the plugin rather than replacing the live owner, so a duplicated
-/// platform callback is a visible error instead of two owners on one radio.
-pub fn install_owner<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    backend: Arc<dyn BleBackend>,
-    backend_label: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let host = tauri::async_runtime::block_on(Host::assemble_with(backend, backend_label))?;
-    // The platform's answer at assembly is a fact the receipt can hold before any lane exists:
-    // `start()` has already asked the backend for its adapter state. The observation lane adds
-    // later changes; identical consecutive lines are collapsed by `receipt::record`.
-    #[cfg(all(target_vendor = "apple", feature = "apple-rust-backend"))]
-    {
-        let state = tauri_plugin_bleng::AdapterDto::from(host.adapter_snapshot()).state;
-        receipt::record(&format!("adapter={state}"));
+/// The receipt exists so that "nothing was installed" is a fact a lane can read, instead of a
+/// window that opened and then answered no command.
+pub fn record_bootstrap<R: tauri::Runtime>(built: &Result<tauri::App<R>, tauri::Error>) {
+    match built {
+        Ok(_) => receipt::record("bootstrap=installed"),
+        Err(error) => receipt::record(&format!("bootstrap=error {error}")),
     }
-    tauri_plugin_bleng::deliver_backend(app, host)
+}
+
+/// The owner a scene lane asked for, if any.
+///
+/// `BLENG_SCENE_BACKEND` is the iOS scene tool's own launch variable
+/// (`tools/tauri_mobile/ios_scene.py`); its value is an owner name, so this launch resolves it with
+/// the same parser the `--backend` flag uses. A name this build cannot produce fails here by name
+/// instead of silently running the real radio.
+fn requested_owner() -> Result<Option<BackendChoice>, Box<dyn Error>> {
+    #[cfg(target_os = "ios")]
+    if let Ok(name) = std::env::var("BLENG_SCENE_BACKEND") {
+        return Ok(Some(BackendChoice::parse(&name)?));
+    }
+    Ok(None)
 }
 
 /// Routes this app's — and the plugin's and backend crates' — `tracing` records to the sink each
@@ -92,19 +153,22 @@ pub fn init_logging() {
 
 /// The mobile entry point.
 ///
-/// * **Android** — the plugin owns the platform half: its Kotlin class hands the seam its
-///   `Context` and the owner is assembled during plugin setup. This app only runs the scene its
-///   host tool left in `files/`, and records what it observes.
-/// * **iOS** — installs the owner here (`setup`), because Rust can build that backend itself.
+/// * **Android** — the plugin owns the platform half: its Kotlin class hands the seam the app's
+///   `Context` and the owner is built during plugin setup. This app only runs the scene its host
+///   tool left in `files/`, and records what it observes.
+/// * **iOS** — this app builds the owner ([`owner`]), because Rust can build that backend itself.
 ///
-/// Desktop never calls this; its binary builds the window with `init(Backend)`.
+/// Desktop never calls this; its binary builds the window with `owner(choice)`.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "ios")]
+    let ios_formal_session = start_ios_formal_identity(&context.config().identifier);
     init_logging();
     // A receipt left by a previous launch must not be read as this launch's answer.
     #[cfg(any(
-        all(target_vendor = "apple", feature = "apple-rust-backend"),
-        all(target_os = "ios", feature = "apple-rust-backend"),
+        all(target_vendor = "apple", feature = "apple-backend"),
+        all(target_os = "ios", feature = "apple-backend"),
         all(target_os = "ios", feature = "dev-fake-backend")
     ))]
     {
@@ -114,57 +178,75 @@ pub fn run() {
         receipt::reset();
     }
 
-    // On iOS the Rust backend needs nothing from the app's platform code, so the plugin assembles
-    // the owner in its own setup. A launch that asks for the in-memory backend keeps the deferred
-    // path: a simulator has no radio, and the plan lane is not a radio run.
-    #[cfg(all(target_os = "ios", feature = "apple-rust-backend"))]
-    let plugin = if fake_lane_requested() {
-        tauri_plugin_bleng::init_deferred()
-    } else {
-        tauri_plugin_bleng::init(tauri_plugin_bleng::Backend::AppleRust)
+    // Android asks for the platform backend its plugin ships.
+    #[cfg(target_os = "android")]
+    let plugin = tauri_plugin_bleng::init(BackendChoice::Android);
+    #[cfg(not(target_os = "android"))]
+    let plugin = {
+        let choice = match launch_choice(None) {
+            Ok(choice) => choice,
+            Err(error) => {
+                receipt::record(&format!("bootstrap=error {error}"));
+                panic!("cannot resolve the owner: {error}");
+            }
+        };
+        tauri_plugin_bleng::init(choice)
     };
-    #[cfg(not(all(target_os = "ios", feature = "apple-rust-backend")))]
-    let plugin = tauri_plugin_bleng::init_deferred();
 
-    tauri::Builder::default()
+    let built = tauri::Builder::default()
         .plugin(plugin)
-        .setup(|_app| {
-            // Android: the plugin assembled the owner during its own setup. This app only joins the
-            // receipt the plugin started and runs a host-pushed plan, if one exists.
+        .setup(move |app| {
+            // A desktop build observes nothing here: the scene harness reads its own receipt.
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let _ = app;
+            // Android: the plugin installed the owner during its own setup, so this app owns the
+            // whole receipt — the progress facts, the JSON verdict and the plan it is handed. The
+            // directory is Tauri's app data dir, the same one the host tool pushes into and reads
+            // from.
             #[cfg(target_os = "android")]
             {
-                if let Some(directory) = tauri_plugin_bleng::android_files_dir() {
-                    // The same file the plugin writes `bootstrap=` facts to; this side adds the
-                    // adapter lane and the scene verdict. The plugin reset it at load.
-                    receipt::set_path(directory.join("bleng-bootstrap.txt"));
-                    observe_adapter(_app.handle());
-                    run_scene_in(_app.handle(), &directory);
+                if let Ok(directory) = tauri::Manager::path(app).app_data_dir() {
+                    let _ = std::fs::create_dir_all(&directory);
+                    // The app owns the whole receipt on this platform: the plugin's only development
+                    // job is the owner marker, which it consumes before we get here. Starting from
+                    // empty is what keeps a previous launch from being read as this one's answer.
+                    receipt::set_path(directory.join(&contract::names().bootstrap_receipt));
+                    receipt::reset();
+                    // The owner exists: the plugin's setup ran before this hook, and a failure there
+                    // would have stopped the app. This is the first moment the path is known on
+                    // Android, so the bootstrap fact is written here (desktop/iOS write it after
+                    // `build`, where the launch supplied the path).
+                    receipt::record("bootstrap=installed");
+                    observe_adapter(app.handle());
+                    run_scene_in(app.handle(), &directory);
                 }
             }
 
-            // iOS: Rust can build the Apple backend itself, or — on a simulator, where
-            // CoreBluetooth has no radio — the in-memory one a scene plan can drive.
+            // iOS: the owner was installed by the plugin during setup, so the pull loop and
+            // plan runner can start here (the formal-identity files were already published
+            // synchronously at the top of `run()` before UIKit finished launching).
             #[cfg(target_os = "ios")]
             {
-                if install_ios_owner(_app.handle()) {
-                    run_requested_scene(_app.handle());
-                }
+                observe_adapter(app.handle());
+                run_requested_scene(app.handle(), ios_formal_session);
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("cannot run the Bleng Tauri app");
+        .build(context);
+    // Android records `bootstrap=installed` inside its setup, where the receipt path is known;
+    // everywhere else the path came from the launch, so the fact is written here.
+    #[cfg(not(target_os = "android"))]
+    record_bootstrap(&built);
+    built
+        .expect("cannot run the Bleng Tauri app")
+        .run(|_app, _event| {});
 }
 
-/// The receipt is the mobile lane's observable answer, so it exists only where a mobile bootstrap
-/// installs an owner: Android's JNI seam, the Apple-linked iOS build, and the iOS workbench built
-/// with the in-memory or the Rust backend.
-#[cfg(any(
-    target_os = "android",
-    all(target_vendor = "apple", feature = "apple-rust-backend"),
-    all(target_os = "ios", feature = "apple-rust-backend"),
-    all(target_os = "ios", feature = "dev-fake-backend")
-))]
+/// The receipt is the mobile lane's observable answer: the host tool cannot read an app's stdout.
+///
+/// Unconditional on purpose: a desktop build without a mobile lane writes nothing (no path is ever
+/// named), and keeping the module out of `cfg` keeps the app's control flow readable.
+#[allow(dead_code)]
 mod receipt {
     use std::io::Write;
     use std::path::{Path, PathBuf};
@@ -185,9 +267,8 @@ mod receipt {
 
     /// Drops a previous launch's lines so they cannot be read as this launch's answer.
     ///
-    /// Android does not call this: the plugin resets the same file when its Kotlin half reports
-    /// the files directory, before the first fact of the launch.
-    #[cfg(any(target_vendor = "apple", target_os = "ios"))]
+    /// Android does not call this: the plugin resets the same file when it starts, before the first
+    /// fact of the launch.
     pub fn reset() {
         *LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         if let Some(path) = path() {
@@ -200,7 +281,8 @@ mod receipt {
     ///
     /// The lines are facts, not one verdict:
     ///
-    /// * `bootstrap=installed|error …` — the owner was (or was not) assembled and delivered;
+    /// * `bootstrap=installed|error …` — the owner was (or was not) built and installed;
+    /// * `backend=apple|fake` — which lane this launch is;
     /// * `adapter=<state>` — the platform's answer about its own radio, one line per change.
     ///
     /// The file exists because the other two channels are awkward to read from a script: `simctl
@@ -246,7 +328,7 @@ mod receipt {
 /// `SIMCTL_CHILD_BLENG_BOOTSTRAP_RECEIPT=Documents/…` is the iOS way to ask for a receipt: the
 /// app's `HOME` is its container, so the name is joined there.
 #[cfg(any(
-    all(target_vendor = "apple", feature = "apple-rust-backend"),
+    all(target_vendor = "apple", feature = "apple-backend"),
     all(target_os = "ios", feature = "dev-fake-backend")
 ))]
 fn receipt_from_environment() -> Option<std::path::PathBuf> {
@@ -266,10 +348,10 @@ fn receipt_from_environment() -> Option<std::path::PathBuf> {
 fn observe_adapter<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    // Registering twice would duplicate every line; the platform may call its install seam only
-    // once, but this makes the invariant local instead of an assumption about the caller.
-    static REGISTERED: AtomicBool = AtomicBool::new(false);
-    if REGISTERED.swap(true, Ordering::SeqCst) {
+    // Guard against concurrent duplicate observer tasks while allowing a fresh observer to be
+    // spawned whenever `reopen(&app)` opens a new BLE owner between batched scenes.
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    if ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
 
@@ -295,126 +377,328 @@ fn observe_adapter<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
                 Err(_) => break,
             }
         }
+        ACTIVE.store(false, Ordering::SeqCst);
     });
-}
-
-/// Installs the iOS owner: the in-memory backend when the launch asks for it (a simulator has no
-/// radio), otherwise the production Apple backend. Returns whether an owner was installed.
-#[cfg(target_os = "ios")]
-fn install_ios_owner<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
-    #[cfg(feature = "dev-fake-backend")]
-    {
-        if fake_lane_requested() {
-            return install_fake_owner(app);
-        }
-    }
-    // The plugin assembled this owner in its own setup, so there is nothing to install here. The
-    // receipt keeps one vocabulary — `installed` means an owner exists — and `backend=apple-rust`
-    // says which one, exactly as the in-memory lane says `backend=fake`.
-    #[cfg(feature = "apple-rust-backend")]
-    {
-        // The pull loop starts first: the plugin's assembled owner seeds the adapter lane, and
-        // its first observation is the platform's own answer about its radio.
-        observe_adapter(app);
-        receipt::record("backend=apple-rust");
-        receipt::record("bootstrap=installed");
-        true
-    }
-    #[cfg(not(feature = "apple-rust-backend"))]
-    {
-        receipt::record(
-            "bootstrap=error: no backend linked (build with apple-rust-backend, or launch with \
-             BLENG_SCENE_BACKEND=fake)",
-        );
-        false
-    }
-}
-
-/// Whether this launch asked for the in-memory backend.
-#[cfg(all(target_os = "ios", feature = "dev-fake-backend"))]
-fn fake_lane_requested() -> bool {
-    std::env::var("BLENG_SCENE_BACKEND").as_deref() == Ok("fake")
-}
-
-/// Installs the in-memory backend on iOS (simulator), for the fake scene lane.
-///
-/// Android's fake lane is the plugin's own `dev-fake-backend` path (it reads the host tool's
-/// marker); this app only installs the iOS one, where the plugin's deferred path expects the host
-/// to hand over an owner.
-#[cfg(all(target_os = "ios", feature = "dev-fake-backend"))]
-pub(crate) fn install_fake_owner<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
-    observe_adapter(app);
-    let backend: std::sync::Arc<dyn BleBackend> =
-        std::sync::Arc::new(blehub_testkit::environment::FakeBackend::new());
-    match install_owner(app, backend, "test") {
-        Ok(()) => {
-            // The lane selection is a fact the receipt must carry: the host tool asked for the
-            // in-memory backend, and a launch that silently installed a platform controller
-            // instead would turn a software run into a radio one. Written first, so a reader that
-            // just saw `bootstrap=` can already answer which backend it was.
-            receipt::record("backend=fake");
-            receipt::record("bootstrap=installed");
-            true
-        }
-        Err(error) => {
-            receipt::record(&format!("bootstrap=error {error}"));
-            false
-        }
-    }
 }
 
 /// Runs the plan the host tool left beside the receipt.
 ///
-/// Android cannot set an environment variable for the app, so the plan's presence is the opt-in:
-/// `files/bleng-scene.json` runs the shared scene executor and writes
-/// `files/bleng-scene-receipt.json`. That turns "an owner exists" into "a command crossed the
-/// webview, the plugin, the host and the Android backend": the plan taps the dashboard's own
-/// controls.
-#[cfg(target_os = "android")]
-fn run_scene_in<R: tauri::Runtime>(app: &tauri::AppHandle<R>, directory: &std::path::Path) {
-    let plan_path = directory.join("bleng-scene.json");
-    if !plan_path.is_file() {
-        return;
-    }
-    match scene::read_plan(&plan_path) {
-        Ok(plan) => {
-            let out = directory.join("bleng-scene-receipt.json");
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let code = scene::run(&app, &plan, &out).await;
-                receipt::record(&format!(
-                    "scene={} code={code}",
-                    if code == 0 { "passed" } else { "failed" }
-                ));
-            });
+/// Watches `directory` for `bleng-scene.json`, reopening a freshly retired BLE owner between
+/// scenes so a batched mobile session runs sequential independent owners in one app process.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn spawn_plan_watcher<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    directory: std::path::PathBuf,
+    fallback_external: Option<std::path::PathBuf>,
+) {
+    let names = contract::names();
+    let plan_name = names.plan.clone();
+    let default_receipt_name = names.scene_receipt.clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut seen_run_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut parse_error_since: Option<std::time::Instant> = None;
+        loop {
+            let primary = directory.join(&plan_name);
+            let plan_path = if primary.is_file() {
+                Some(primary)
+            } else {
+                fallback_external
+                    .as_ref()
+                    .map(|ext| ext.join(&plan_name))
+                    .filter(|candidate| candidate.is_file())
+            };
+            if let Some(plan_path) = plan_path {
+                let target_dir = plan_path
+                    .parent()
+                    .unwrap_or(directory.as_path())
+                    .to_path_buf();
+                match scene::read_plan(&plan_path) {
+                    Ok(plan) => {
+                        parse_error_since = None;
+                        let already_ran = plan
+                            .run_id
+                            .as_ref()
+                            .is_some_and(|id| seen_run_ids.contains(id));
+                        if already_ran {
+                            let _ = std::fs::remove_file(&plan_path);
+                        } else {
+                            let receipt_name = match &plan.run_id {
+                                Some(id) => format!("bleng-scene-receipt-{id}.json"),
+                                None => default_receipt_name.clone(),
+                            };
+                            if let Some(id) = &plan.run_id {
+                                if seen_run_ids.len() >= 256 {
+                                    seen_run_ids.clear();
+                                }
+                                seen_run_ids.insert(id.clone());
+                            } else {
+                                let _ = std::fs::remove_file(&plan_path);
+                            }
+                            let out = target_dir.join(receipt_name);
+                            if tauri_plugin_bleng::is_retired(&app) {
+                                if let Err(error) = tauri_plugin_bleng::reopen(&app).await {
+                                    scene::write_plan_error(
+                                        &out,
+                                        &plan.scene,
+                                        plan.run_id.as_deref(),
+                                        &error,
+                                    );
+                                    if plan.run_id.is_some() {
+                                        let _ = std::fs::remove_file(&plan_path);
+                                    }
+                                    continue;
+                                }
+                                observe_adapter(&app);
+                            }
+                            scene::run(&app, &plan, &out).await;
+                            // Delete run-scoped plan only AFTER the receipt is published so an
+                            // in-flight `devicectl device copy to` never sees the file vanish.
+                            if plan.run_id.is_some() {
+                                let _ = std::fs::remove_file(&plan_path);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        // On iOS, `devicectl device copy to` is non-atomic. Give an in-flight
+                        // copy up to 1s across watcher ticks before declaring a plan error.
+                        let since = *parse_error_since.get_or_insert_with(std::time::Instant::now);
+                        if since.elapsed() >= std::time::Duration::from_secs(1) {
+                            parse_error_since = None;
+                            let parsed_run_id = std::fs::read_to_string(&plan_path)
+                                .ok()
+                                .and_then(|raw| {
+                                    serde_json::from_str::<serde_json::Value>(&raw).ok()
+                                })
+                                .and_then(|v| v.get("run_id")?.as_str().map(str::to_owned));
+                            let _ = std::fs::remove_file(&plan_path);
+                            let receipt_name = match &parsed_run_id {
+                                Some(id) => format!("bleng-scene-receipt-{id}.json"),
+                                None => default_receipt_name.clone(),
+                            };
+                            let out = target_dir.join(&receipt_name);
+                            scene::write_plan_error(&out, "plan", parsed_run_id.as_deref(), &error);
+                        }
+                    }
+                }
+            } else {
+                parse_error_since = None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        Err(error) => receipt::record(&format!("scene=plan-error {error}")),
-    }
+    });
 }
 
-/// Runs the plan the launch named, once the owner exists.
-///
-/// iOS has no adb-style file push, so the host writes the plan into the app's container and
-/// passes `BLENG_SCENE_PLAN` at launch; a relative name is joined with the app's `HOME`.
+/// Runs any pre-staged plan in `directory` and continues watching for subsequent batched scenes.
+#[cfg(target_os = "android")]
+fn run_scene_in<R: tauri::Runtime>(app: &tauri::AppHandle<R>, directory: &std::path::Path) {
+    let external = std::path::PathBuf::from(format!(
+        "/sdcard/Android/data/{}/files",
+        app.config().identifier
+    ));
+    spawn_plan_watcher(app, directory.to_path_buf(), Some(external));
+}
+
+/// Runs the plan the launch named, or watches `Documents/bleng-scene.json` when launched
+/// under a formal managed identity (`--blehub-formal-identity-run-id <uuid>`).
 #[cfg(target_os = "ios")]
-fn run_requested_scene<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    let Some(plan_path) = scene_plan_from_environment() else {
+fn run_requested_scene<R: tauri::Runtime>(app: &tauri::AppHandle<R>, formal_session: bool) {
+    if let Some(plan_path) = scene_plan_from_environment() {
+        let scene_name = plan_path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("plan")
+            .to_owned();
+        let out = scene_receipt_from_environment()
+            .unwrap_or_else(|| plan_path.with_file_name(&contract::names().scene_receipt));
+        match scene::read_plan(&plan_path) {
+            Ok(plan) => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    scene::run(&app, &plan, &out).await;
+                });
+            }
+            Err(error) => {
+                let parsed_run_id = std::fs::read_to_string(&plan_path)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .and_then(|v| v.get("run_id")?.as_str().map(str::to_owned));
+                scene::write_plan_error(&out, &scene_name, parsed_run_id.as_deref(), &error);
+            }
+        }
+        return;
+    }
+    if !formal_session {
+        return;
+    }
+    let Some(home) = std::env::var_os("HOME") else {
         return;
     };
-    match scene::read_plan(&plan_path) {
-        Ok(plan) => {
-            let out = plan_path.with_file_name("bleng-scene-receipt.json");
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let code = scene::run(&app, &plan, &out).await;
-                receipt::record(&format!(
-                    "scene={} code={code}",
-                    if code == 0 { "passed" } else { "failed" }
-                ));
-            });
-        }
-        Err(error) => receipt::record(&format!("scene=plan-error {error}")),
+    spawn_plan_watcher(app, std::path::PathBuf::from(home).join("Documents"), None);
+}
+
+#[cfg(target_os = "ios")]
+fn start_ios_formal_identity(bundle_id: &str) -> bool {
+    let Some(run_id) = formal_identity_run_id(std::env::args()) else {
+        return false;
+    };
+    let Some(home) = std::env::var_os("HOME") else {
+        return false;
+    };
+    let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) else {
+        return false;
+    };
+    let bundle_id = bundle_id.to_owned();
+    let root = std::path::PathBuf::from(home)
+        .join("Documents")
+        .join("blehub-formal-identity")
+        .join(&run_id);
+    if std::fs::create_dir_all(&root).is_err() {
+        return false;
     }
+    let boot_id = random_uuid_v4();
+    let pid = std::process::id();
+    let identity = serde_json::json!({
+        "boot_id": boot_id,
+        "bundle_id": bundle_id,
+        "executable": exe.to_string_lossy(),
+        "pid": pid,
+        "run_id": run_id,
+    });
+    let inspection_path = root.join("native-inspection.json");
+    let identity_path = root.join("native-identity.json");
+    let request_path = root.join("identity-request.json");
+    let sentinel = serde_json::json!({
+        "challenge": serde_json::Value::Null,
+        "identity": identity,
+    });
+    if write_json_atomic(&inspection_path, &sentinel).is_err()
+        || write_json_atomic(&identity_path, &identity).is_err()
+    {
+        return false;
+    }
+    let _ = std::thread::Builder::new()
+        .name("bleng-ios-identity".to_owned())
+        .spawn(move || {
+            let mut last_challenge: Option<String> = None;
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&request_path)
+                    && let Ok(request) = serde_json::from_str::<serde_json::Value>(&text)
+                    && request.get("boot_id").and_then(|v| v.as_str()) == Some(boot_id.as_str())
+                    && let Some(challenge) = request.get("challenge").and_then(|v| v.as_str())
+                    && is_canonical_uuid(challenge)
+                    && last_challenge.as_deref() != Some(challenge)
+                {
+                    let response = serde_json::json!({
+                        "challenge": challenge,
+                        "identity": identity,
+                    });
+                    if write_json_atomic(&inspection_path, &response).is_ok() {
+                        last_challenge = Some(challenge.to_owned());
+                    }
+                }
+                let delay = if last_challenge.is_some() { 250 } else { 50 };
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+        });
+    true
+}
+
+#[cfg(any(target_os = "ios", test))]
+#[allow(dead_code)]
+fn formal_identity_run_id<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let items: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    let flag = "--blehub-formal-identity-run-id";
+    if items
+        .iter()
+        .any(|item| item.starts_with(&format!("{flag}=")))
+    {
+        return None;
+    }
+    let positions: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| (item == flag).then_some(idx))
+        .collect();
+    if positions.len() != 1 {
+        return None;
+    }
+    let value = items.get(positions[0] + 1)?;
+    is_canonical_uuid(value).then(|| value.clone())
+}
+
+#[cfg(any(target_os = "ios", test))]
+#[allow(dead_code)]
+fn is_canonical_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (idx, &byte) in bytes.iter().enumerate() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            if byte != b'-' {
+                return false;
+            }
+        } else if !matches!(byte, b'0'..=b'9' | b'a'..=b'f') {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(any(target_os = "ios", test))]
+#[allow(dead_code)]
+fn random_uuid_v4() -> String {
+    use std::io::Read as _;
+    let mut bytes = [0u8; 16];
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        let _ = file.read_exact(&mut bytes);
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15],
+    )
+}
+
+#[cfg(any(target_os = "ios", test))]
+#[allow(dead_code)]
+fn write_json_atomic(path: &std::path::Path, value: &serde_json::Value) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    let encoded = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+    std::fs::write(&tmp, encoded)?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(target_os = "ios")]
+fn scene_receipt_from_environment() -> Option<std::path::PathBuf> {
+    let value = std::env::var_os("BLENG_SCENE_RECEIPT")?;
+    let path = std::path::PathBuf::from(value);
+    if path.is_absolute() {
+        return Some(path);
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(std::path::Path::new(&home).join(path))
 }
 
 #[cfg(target_os = "ios")]

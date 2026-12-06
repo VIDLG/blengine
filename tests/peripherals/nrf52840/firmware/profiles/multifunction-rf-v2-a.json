@@ -41,7 +41,17 @@
       "notify",
       "indicate"
      ],
-     "initial_value_hex": "00"
+     "initial_value_hex": "00",
+     "descriptors": [
+      {
+       "uuid": "00002901-0000-1000-8000-00805f9b34fb",
+       "properties": [
+        "read",
+        "write"
+       ],
+       "initial_value_hex": "426c65487562"
+      }
+     ]
     },
     {
      "role": "indications",

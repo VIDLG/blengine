@@ -1,7 +1,7 @@
 # Awaiting one BLeng operation：便捷层的边界
 
 本文说明 `@blengine/react-native-bleng` 里那层 async/await 便捷接口（`src/pending.ts`）为什么存在、
-它被允许做什么、以及它明确不做哪些事。提交契约本身以 Nitro spec 为准，本文只解释分层与命名。
+它被允许做什么、以及它明确不做哪些事。提交契约本身以 TypeScript spec 为准，本文只解释分层与命名。
 
 ## 结论
 
@@ -57,7 +57,7 @@
 
 ## 为什么不在 `begin*()` 上挂 `.pending()` / `.wait()`
 
-`begin*()` 返回的是**数据联合**（`{ connect } | { failure }`，Nitro 生成的记录），不是带方法的
+`begin*()` 返回的是**数据联合**（`{ connect } | { failure }`，生成的记录），不是带方法的
 对象。让它能链式调用只有两条路：
 
 - 改原生 ABI，让 `begin*` 返回一个带方法的 HybridObject —— 那方法就无法把失败表达为数据（要么抛，

@@ -711,8 +711,7 @@ def mutation_committed(status: Status, requested: bytes) -> bool:
     _value(requested)
     return (
         cleanup_ready(status)
-        and status.ticket.operation
-        in (Operation.RESPONSE_WRITE, Operation.CCC_WRITE)
+        and status.ticket.operation in (Operation.RESPONSE_WRITE, Operation.CCC_WRITE)
         and status.winner is Winner.COMMIT
         and status.outcome is Outcome.COMMITTED
         and status.flags & required == required
@@ -905,7 +904,10 @@ class FaultController(VendorCommands):
         limits = self.require_idle(timeout=timeout)
         _require(limits.peer_present, f"ARM {operation.name} requires a connected peer")
         if peer is not None:
-            _require(limits.peer == peer, f"ARM {operation.name} requires the exact live peer")
+            _require(
+                limits.peer == peer,
+                f"ARM {operation.name} requires the exact live peer",
+            )
         common = ArmCommon(
             limits.boot_nonce,
             self.owner_nonce,

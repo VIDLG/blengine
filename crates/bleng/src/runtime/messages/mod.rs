@@ -1,63 +1,28 @@
 //! Actor mailbox protocol: command requests, asynchronous inputs, and waiter control.
-//!
-//! `Begin*` messages own bounded eager submissions. Handlers validate BLE state,
-//! register the submission's original sender, claim dispatch, and install native
-//! reservations. Admission errors settle that same result channel; there is no
-//! admission reply channel or caller-side begin task. Resource metadata is written
-//! once by admission, before the actor can reconcile backend evidence.
-//! `IngressEvent` and `DispatchResolved` carry callbacks and native receipts;
-//! cancellation after claim and reservation retirement remain actor-owned.
-//!
-//! Success without a payload is `()`, not an invented acknowledgement object.
-//! In particular, backend dispatch `Ok(())` means accepted for dispatch, not BLE
-//! completion. `DispatchResolved` carries the full result to the actor; actual
-//! operation data and completion arrive through correlated callback evidence.
 
-use blehub::{
-    AdapterSnapshot, AdoptPlatformCommand, AssociateCompanionDeviceCommand, BleEvent,
-    BluetoothUuid, BondState, CommandDispatchError, CommandId, ConnectCommand, ConnectionId,
-    ConnectionPriority, CreateBondCommand, DeviceQueryKind, DisconnectCommand, DiscoverGattCommand,
-    GattCharacteristicId, GattDatabase, GattDescriptorId, GattSessionId, InitializeCommand,
-    MtuCommand, MtuInfo, NotificationAction, NotificationMode, NotificationModeRequest,
-    PeripheralId, QueryDevicesCommand, ReadCharacteristicCommand, ReadDescriptorCommand,
-    ReadRssiCommand, RefreshGattCacheCommand, RemoveBondCommand, ScanOptions, ScanSessionId,
-    SetAdapterEnabledCommand, SetConnectionPriorityCommand, SetNotificationsCommand,
-    StartScanCommand, StopScanCommand, SubscriptionId, WriteCharacteristicCommand,
-    WriteDescriptorCommand, WriteType,
-};
-use kameo::prelude::{Context, Message};
+use bleng_core::{CommandDispatchError, CommandId};
+use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
-use crate::waiter::{WaiterError, WaiterExpectation, WaiterSuccess};
+use crate::waiter::{WaiterError, WaiterSuccess};
 
-use super::{actor::BlengActor, reservations::GattAccess, shared::OperationSubmission};
+use super::{CommandRoute, TopLevelKind, actor::BlengActor, reservations::CancellationStart};
 
 mod adapter;
-mod companion;
 mod connection;
 mod io;
 mod scan;
 mod subscription;
 
-pub(crate) use adapter::{
-    BeginAdoptPlatform, BeginInitialize, BeginQueryDevices, BeginSetAdapterEnabled,
-};
-pub(crate) use companion::BeginAssociateCompanion;
+pub(crate) use adapter::{BeginAdoptPlatform, BeginInitialize, BeginQueryDevices};
 pub(crate) use connection::{
-    BeginConnect, BeginCreateBond, BeginDisconnect, BeginDiscoverGatt, BeginMtu,
-    BeginRefreshGattCache, BeginRemoveBond, BeginRssi, BeginSetConnectionPriority,
+    BeginBond, BeginConnect, BeginDisconnect, BeginDiscoverGatt, BeginMtu, BeginRefreshGattCache,
+    BeginRssi, BeginSetConnectionPriority, BondAction,
 };
 pub(crate) use io::{BeginRead, BeginReadDescriptor, BeginWrite, BeginWriteDescriptor};
 pub(crate) use scan::{BeginScan, BeginStop};
 pub(crate) use subscription::{BeginDisableNotifications, BeginEnableNotifications};
 
-// Command requests and typed result decoding.
-
 /// Ties a submitted request to its actor-allocated resource and typed success.
-///
-/// Correlation is a bounded snapshot of request IDs, not native state or an
-/// operation result. The owner extracts it before moving the message into
-/// bounded enqueue, without retaining or cloning the request payload.
-/// Decoding has no lifecycle dependency: the owner handles a rejected success.
 pub(crate) trait OperationSpec: Send + 'static {
     /// Actor-allocated ID, or `()` for commands creating no resource.
     type Resource: Send + Sync + Copy + 'static;
@@ -72,77 +37,66 @@ pub(crate) trait OperationSpec: Send + 'static {
         resource: Self::Resource,
         success: WaiterSuccess,
     ) -> Option<Self::Output>;
-}
 
-// Backend ingress.
+    /// Executes synchronous validation, waiter registration, reservation, and background dispatch.
+    fn handle_begin(self, actor: &mut BlengActor);
 
-/// One backend callback, distinct from native dispatch and cancellation acknowledgements.
-pub(super) struct IngressEvent(pub(super) BleEvent);
+    /// The connection this submission is ordered behind, if any.
+    ///
+    /// Required without a default so every operation explicitly chooses whether same-connection
+    /// submissions park behind an unanswered dispatch.
+    fn admission_scope(&self) -> Option<bleng_core::ConnectionId>;
 
-impl Message<IngressEvent> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        IngressEvent(event): IngressEvent,
-        _: &mut Context<Self, Self::Reply>,
-    ) {
-        self.handle_ingress_event(event);
+    /// Whether caller cancellation may withdraw this operation while parked or in flight.
+    /// Disconnect is the teardown authority and cannot be cancelled.
+    fn is_cancellable() -> bool {
+        true
     }
 }
 
-// Native dispatch acknowledgement.
-
-/// Native dispatch acknowledgement delivered back through the actor mailbox.
-pub(super) struct DispatchResolved {
-    pub(super) id: CommandId,
-    pub(super) result: Result<(), CommandDispatchError>,
+/// One submission as it crosses the inbox: its identity, ordering scope, cancellation hook, and
+/// admission closure.
+pub(crate) struct BeginItem {
+    pub(crate) command_id: CommandId,
+    pub(crate) scope: Option<bleng_core::ConnectionId>,
+    pub(crate) cancellable: bool,
+    pub(crate) cancel: Box<dyn FnOnce() -> bool + Send>,
+    pub(crate) run: Box<dyn FnOnce(&mut BlengActor) + Send>,
 }
 
-impl Message<DispatchResolved> for BlengActor {
-    type Reply = ();
-
-    async fn handle(&mut self, message: DispatchResolved, ctx: &mut Context<Self, Self::Reply>) {
-        self.handle_dispatch_result(message.id, message.result, ctx.actor_ref().clone());
-    }
+/// Items placed in the actor's single FIFO inbox.
+///
+/// Using one FIFO preserves exact causality between synchronous callbacks pushed during native
+/// `dispatch(hub)` (`InboxItem::Ingress`) and the subsequent dispatch result (`InboxItem::Internal`),
+/// while bounded permits on `Begin` (64) and `Ingress` (512) enforce backpressure independently.
+pub(crate) enum InboxItem {
+    Begin(BeginItem, OwnedSemaphorePermit),
+    RequestCancellation {
+        command_id: CommandId,
+        reply: oneshot::Sender<Result<CancellationStart, WaiterError>>,
+    },
+    Ingress(bleng_core::BleEvent, OwnedSemaphorePermit),
+    Internal(InternalCompletion),
+    #[cfg(test)]
+    Test(super::actor::TestActorFn),
 }
 
-// Native cancellation acknowledgement.
-
-/// Native cancellation acknowledgement returned through the actor mailbox.
-/// The result is the backend's typed answer, not BLE teardown.
-pub(super) struct CancellationResolved {
-    pub(super) id: CommandId,
-    pub(super) result: Result<blehub::CancelOutcome, WaiterError>,
+/// Internal completion acknowledgements delivered on the single FIFO inbox.
+pub(crate) enum InternalCompletion {
+    DispatchResolved(DispatchResolved),
+    CancellationResolved(CancellationResolved),
 }
 
-impl Message<CancellationResolved> for BlengActor {
-    type Reply = ();
-
-    async fn handle(&mut self, message: CancellationResolved, _: &mut Context<Self, Self::Reply>) {
-        self.handle_cancellation_result(message.id, message.result);
-    }
+/// Native dispatch acknowledgement delivered back to the actor.
+pub(crate) struct DispatchResolved {
+    pub(crate) id: CommandId,
+    pub(crate) result: Result<(), CommandDispatchError>,
 }
 
-// Caller-side explicit operation control.
-
-/// Requests cancellation of an existing command without allocating a new ID.
-/// The actor reply is a receipt channel for native control acceptance; native
-/// stop and recovery remain asynchronous and belong to the original reservation.
-pub(super) struct RequestCancellation {
-    pub(super) command_id: CommandId,
-}
-
-impl Message<RequestCancellation> for BlengActor {
-    type Reply = Result<super::reservations::CancellationStart, WaiterError>;
-
-    async fn handle(
-        &mut self,
-        message: RequestCancellation,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        self.request_operation_cancellation(message.command_id, ctx.actor_ref().clone())
-    }
+/// Native cancellation acknowledgement returned to the actor.
+pub(crate) struct CancellationResolved {
+    pub(crate) id: CommandId,
+    pub(crate) result: Result<bleng_core::CancelOutcome, WaiterError>,
 }
 
 #[cfg(test)]

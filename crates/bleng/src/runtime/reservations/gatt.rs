@@ -1,4 +1,4 @@
-use blehub::{
+use bleng_core::{
     BleEvent, CommandDispatchError, CommandId, ConnectionId, GattCharacteristicId, GattDatabase,
     GattDescriptorId, GattSessionId,
 };
@@ -80,6 +80,23 @@ impl GattReservation {
         }
     }
 
+    /// Drops the committed database unconditionally after an explicit GATT cache refresh succeeds.
+    pub(super) fn clear_committed(&mut self) {
+        self.database = None;
+    }
+
+    /// Drops the committed database when the platform invalidated exactly that session. A
+    /// discovery in flight commits a *new* session and is left to its own terminal.
+    pub(super) fn invalidate(&mut self, session_id: GattSessionId) {
+        if self
+            .database
+            .as_ref()
+            .is_some_and(|database| database.gatt_session_id == session_id)
+        {
+            self.database = None;
+        }
+    }
+
     pub(super) fn progress(&self) -> Option<&CommandProgress> {
         self.discovery.as_ref().map(|discovery| &discovery.progress)
     }
@@ -149,6 +166,7 @@ impl GattReservation {
             return None;
         }
         let discovery = self.discovery.take().expect("completed discovery exists");
+        discovery.progress.confirm_completed();
         let command_id = discovery.progress.command_id();
         if discovery.is_successful() {
             self.database = discovery.draft_database;
@@ -220,6 +238,10 @@ impl GattDiscoveryReservation {
                     && self.session_id == database.gatt_session_id
                     && expected == database.connection_id
             }
+            BleEvent::GattInvalidated {
+                connection_id,
+                gatt_session_id,
+            } => expected == *connection_id && self.session_id == *gatt_session_id,
             BleEvent::CommandCompleted { command_id, .. } => {
                 self.progress.owns_command(*command_id)
             }

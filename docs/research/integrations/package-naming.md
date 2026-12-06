@@ -1,53 +1,41 @@
-# 对外坐标系命名（2026-11-29 决策并执行）
+# 对外坐标系命名（2026-12-06 对齐四层架构）
 
-## 0. 结论
+> **2026-12-06 更新**：2026-12-05 四层架构与命名大一统已彻底退役历史 `blehub*` / `bleng-protocol` /
+> `BleHubUniFfi` / `BleHubApple` / `blehub-android` / `blehub-uniffi` 名称。当前生效的对外坐标系以下表为准；
+> §1–§3 保留 2026-11-29 坐标迁移的历史决策脉络供追溯。
 
-| 层 | 决定 | 状态 |
+## 0. 当前生效结论
+
+| 层 | 当前命名 | 状态 |
 |---|---|---|
-| npm scope | `@blengine/*`；包名均含包线词：`bleng-protocol`、`react-native-bleng`、`tauri-bleng` | **已执行** |
-| Maven group | **`dev.blengine`**（原 `dev.blehub`） | **已执行** |
-| Maven artifact | `bleng`、`blehub-android`、`blehub-uniffi` | 不变 |
-| `dist/` 目录名 | npm 用 npm 名；原生包用**产品标签** `bleng-android` / `bleng-apple`（不是 Java 命名空间） | **已执行** |
-| 版本 / license | `VERSION` = `0.0.1`；MIT | **已执行**（`tools/test_versions.py` 守卫） |
-| RN 适配器 pod / Nitro 模块 | **`BlengReactNative`**（含 Android C++ lib/namespace、Kotlin `com.margelo.nitro.blengreactnative`） | **已执行** |
-| 合并 UniFFI 镜像 pod | `BleHubUniFfi`（+ `BleHubUniFfiNative.xcframework`） | **不变**（见 §2.1） |
-| 引擎 Apple 后端 pod | `BleHubApple`（与 `dev.blengine:blehub-android` 对称） | 不变 |
-| Kotlin 包名 | `dev.blehub.*`（引擎 lib 的包；`uniffi.toml` 的 `package_name`） | 不变（引擎身份） |
-| App / bundle 身份 | `dev.blengine.<role>`（测试宿主、取证 App、tauri 应用、desktop launchd job） | **已执行**（见 §3.2） |
+| npm scope（对外 `dist/` 三条线） | `@blengine/bleng-core`、`@blengine/react-native-bleng`、`@blengine/tauri-bleng` | **已执行** |
+| npm（内部守护进程线协议，不进 `dist/`） | `@blengine/bleng-wire`（`crates/bleng-wire/ts`） | **已执行** |
+| Maven group & artifact（单 AAR） | **`dev.blengine:bleng`**（含 Rust Android 后端、`BlengSeam`、Kotlin UniFFI 绑定） | **已执行** |
+| `dist/` 目录名 | npm 用 npm 名；原生包用产品标签 `bleng-android` / `bleng-apple` | **已执行** |
+| 版本 / license | 根 `VERSION` = `0.0.1`；MIT（由 `tools/tests/packaging/test_versions.py` 守卫） | **已执行** |
+| RN 适配器 pod / SPM 包 | **`BlengReactNative`**（iOS ObjC++ TurboModule；Android `dev.blengine.reactnative` + `dev.blengine.reactnative.bridge`） | **已执行** |
+| Apple UniFFI 镜像 pod / SPM 包（单包） | **`BlengFfi`**（+ `BlengFfiNative.xcframework`；原 `BleHubUniFfi` / `BleHubApple` 已合并并退役） | **已执行** |
+| Android Java seam & Kotlin 绑定包名 | Java seam：`dev.blengine.bleng.rust.*`；AAR Kotlin 绑定：`dev.bleng_core` / `dev.bleng_ffi` | **已执行** |
+| Tauri 插件（Rust crate + Android 插件半） | `tauri-plugin-bleng`（`publish = false`）；Android Gradle namespace `dev.blengine.bleng` | **已执行** |
+| App / bundle 身份（样例与测试宿主） | `dev.blengine.<role>`（测试宿主、取证 App、Tauri 应用、桌面 launchd job） | **已执行**（见 §3.2） |
 
-判据一句话：**对外坐标 = 组织 + 产品/引擎名；代码身份 = 引擎模块名；适配器 = 包线名。**
-
-- `blehub` 是 **BLE 引擎/契约**的名字：crate、`BleHubApple`（引擎后端，Android 侧叫 `blehub-android`）、
-  `BleHubUniFfi`（UniFFI 包装模块，两个 flavor 共用）、Kotlin 包、C 符号（`blehubFFI.h`）。
-- `bleng` 是**产品线/适配器**的名字：npm 包、Maven 的 `bleng` artifact、`BlengReactNative`（适配器 pod）。
-- group/scope 留给**组织**（`dev.blengine` / `@blengine`）。
-
-为什么**不**把所有东西都叫 `bleng`：
-
-1. `BleHubApple` 与 `dev.blengine:blehub-android` 是同一层东西（引擎的平台后端），只改一侧会让两个平台
-   的引擎件名字不一致；
-2. UniFFI 包装模块 `BleHubUniFfi` 被 `BleHubApple` 源码**按名字 import**，而同一份源码要用
-   **engine-only 与 combined 两个 flavor** 各编译一次——改成按 flavor 分名就必须在每个文件里写
-   `#if canImport(...)`，只会让两个 flavor 的差异渗进源码。
-
-为什么**适配器改名而引擎不改**：pod 名与 Nitro 模块名是**集成身份**（窗口/App 认它），改成与 npm 适配器
-一致才不产生两套词汇；而 `import` 背后的引擎模块名是**实现身份**，与 Kotlin 包、crate 名一致就行。
+> 历史背景（2026-11-29 迁移记录，保留供审计）：下方 §1–§3 记录了最初从 `dev.blehub` 迁到 `dev.blengine` 时的分析与边界取舍；其中提到的 `blehub-*`、`BleHubApple`、`platforms/*` 均已在 2026-12-05 重构中进一步收敛为上述单层命名。
 
 ## 1. 已执行的改动（坐标层）
 
 | 文件 | 改动 |
 |---|---|
-| `platforms/android-rust/java` + `tests/ffi/runtime/android-bleng/bindings/build.gradle.kts` | 唯一的 Android 后端源与 `groupId`（`bleng`）；Kotlin 后卫 `platforms/android` 已于 2026-11-30 退役 |
+| `platforms/android/java` + `tests/ffi/runtime/android-bleng/bindings/build.gradle.kts` | 唯一的 Android 后端源与 `groupId`（`bleng`）；Kotlin 后端（当时在 `platforms/android`）已于 2026-11-30 退役，该路径自 2026-12-03 起由 Rust 后端使用 |
 | `tests/ffi/runtime/android/bindings/build.gradle.kts` | `groupId`（`blehub-uniffi`） |
-| `tools/package_bleng_android.py` | `ARTIFACT_PATH`（`dev/blengine/bleng/…`） |
+| `tools/packaging/android_aar.py` | `ARTIFACT_PATH`（`dev/blengine/bleng/…`） |
 | `integrations/react-native-bleng/android/build.gradle` | 一条 `api`（`dev.blengine:bleng`） |
 | `tests/consumers/android/bleng/app/build.gradle.kts` | 依赖 + 断言 group + `includeModule` 过滤 + staged AAR 路径 |
 | `integrations/tauri-plugin-bleng/android/build.gradle.kts` | 平台半随插件分发（`build.rs` 的 `.android_path("android")` → 消费方 `tauri-build` 接成 Gradle 子工程），无独立 ARTIFACT 依赖；旧 `tools/tauri_mobile/android_owner_bootstrap.py` 已于 2026-12-01 删除 |
-| `tools/package_dist.py` / `just/package/mod.just` / `tools/test_dist_consumer.py` | 默认包名 `bleng-android`、manifest 的 `group`、守卫的 group 前缀 |
-| `integrations/react-native-bleng/nitro.json` | `iosModuleName`/`androidCxxLibName` → `BlengReactNative`，`cxxNamespace`/`androidNamespace` → `blengreactnative` |
-| `integrations/react-native-bleng/BlengReactNative.podspec`（原 `BleHubReactNativeBleng.podspec`） | `spec.name`、`load "nitrogen/generated/ios/BlengReactNative+autolinking.rb"`，并导出 Swift 兼容头路径（见 §2.1） |
-| RN Android Kotlin 包 | `com.margelo.nitro.blengreactnative`（生成）与 `dev.blengine.reactnative.bleng`（手写） |
-| `tools/apple/package_uniffi.py` / `stage_bleng_apple.py` / `platforms/apple/packaging` | 包装模块 `BleHubUniFfi` + `BleHubUniFfiNative.xcframework` |
+| `tools/packaging/dist.py` / `just/package/mod.just` / `tools/tests/packaging/test_dist_consumer.py` | 默认包名 `bleng-android`、manifest 的 `group`、守卫的 group 前缀 |
+| `integrations/react-native-bleng/nitro.json`（已删除，2026-12-03） | `iosModuleName`/`androidCxxLibName` → `BlengReactNative`，`cxxNamespace`/`androidNamespace` → `blengreactnative` |
+| `integrations/react-native-bleng/BlengReactNative.podspec`（原 `BleHubReactNativeBleng.podspec`） | `spec.name`；旧的 `load "nitrogen/generated/ios/…"` 已随 Nitro 删除 |
+| RN Android Kotlin 包 | `dev.blengine.reactnative`（autolinking 入口）与 `dev.blengine.reactnative.bridge`（codegen 模块）；旧的 `com.margelo.nitro.blengreactnative` 与 Android Nitro 层已于 2026-12-03 删除 |
+| `tools/packaging/apple_uniffi.py` / `tools/react_native/stage_apple.py` | 包装模块 `BlengFfi` + `BlengFfiNative.xcframework` |
 | RN/Tauri/HIL/consumer 的 Swift 源 | `import BleHubUniFfi` |
 | `crates/bleng-host/build.rs` | 检查 `BleHubUniFfiNative.xcframework` |
 | 文档 | `packaging.md`、`native-package-channels.md`、RN/quickstart README、workbench `APP.md`、tauri mobile bootstrap |
@@ -56,22 +44,24 @@
 重新 stage 与验证：
 
 ```
-pixi run just ffi publish-android            # blehub-uniffi
-pixi run just ffi android-bleng-build        # bleng（含 artifact-only consumer）
+pixi run just ffi::android-bleng-build       # bleng（含 artifact-only consumer）
 pixi run just package::maven                 # → dist/bleng-android/0.0.1/repo/
 pixi run just package::verify                # dist_packages=5 verified=5
-pixi run just ffi apple-bleng-package        # BleHubUniFfi + BleHubUniFfiNative.xcframework
+pixi run just ffi::apple-bleng-package       # BlengFfi + BlengFfiNative.xcframework
 pixi run just react-native::stage-apple-bleng
-pixi run just react-native formal-host-android-build
-pixi run just react-native formal-host-ios-build
+pixi run just react-native::formal-host-android-build
+pixi run just react-native::formal-host-ios-build
 ```
 
-`tools/package_dist.py maven` 新增一条硬校验：**staged 坐标的 group 必须等于 manifest 的 `group`**。
+`just package::maven`（`python -m tools.packaging.dist maven`）新增一条硬校验：**staged 坐标的 group 必须等于 manifest 的 `group`**。
 否则一次"改了 group 但没重建 staging"会静默产出旧坐标，而现在它会直接失败并要求重建 staging。
 
 ## 2. 名字分层的理由（与已完成的“未执行项”）
 
-### 2.1 一个真实缺陷：Swift 兼容头不在消费者的搜索路径里
+### 2.1 一个真实缺陷：Swift 兼容头不在消费者的搜索路径里（历史）
+
+> 本节记录的是 Nitro 时代的问题；2026-12-03 起 iOS 桥为 ObjC++ + 生成的 C++，不再生成 Swift
+> 兼容头。保留是因为它说明“C++ 消费者搜索路径”这一类打包缺陷。
 
 Nitro 生成的 C++ umbrella 会 `#include "<Module>-Swift.h"`。Xcode 26 把那个头放在
 `$(PODS_CONFIGURATION_BUILD_DIR)/<Pod>/Swift Compatibility Header/`，而 CocoaPods 只把它加进**本 pod
@@ -91,10 +81,11 @@ api-snapshots。所以**不改**，并在这一层显式声明 "engine word = co
 
 ### 3.1 UniFFI 包装模块：按**交集**命名，flavor 是数据不是名字
 
-两个 flavor（engine-only = `blehub-uniffi`；combined = `bleng-uniffi`）必须共享**同一个模块名**，因为
-`BleHubApple` 的源码按名字 `import` 它、而同一份源码要用两个 flavor 各编一次。因此名字必须对**两个 flavor
+两个 flavor（engine-only = `blehub-uniffi`；combined = `bleng-ffi`）必须共享**同一个模块名**，因为
+`BleHubApple` 的源码按名字 `import` 它、而同一份源码要用两个 flavor 各编一次。engine-only flavor 自
+2026-12-03 起是 ABI/HIL fixture，不发布；发布的是 combined flavor。因此名字必须对**两个 flavor
 都成立**：交集是 `blehub`，所以模块叫 `BleHubUniFfi`；flavor 写在包目录名（`apple-production` /
-`apple-bleng`）与 `.flavor` 标记里，由 `stage_backend.py` 读取。
+`apple-bleng`）与 `.flavor` 标记里，由 `tools/react_native/stage_apple.py` 读取。
 
 被否决的两个方案：
 
@@ -118,7 +109,7 @@ api-snapshots。所以**不改**，并在这一层显式声明 "engine word = co
 | Apple probes / consumers | `dev.blengine.bleng-apple-*`、`dev.blengine.bleng-ios-artifact-consumer`、`dev.blengine.ios-probe`、`dev.blengine.macos-initialization-probe`、`dev.blengine.hil.ios-*` |
 | 取证 App 与通知命名空间 | `dev.blengine.formal[-rn|-host]`、`dev.blengine.native-hil`、`dev.blengine.fixture.*` |
 | Tauri workbench / quickstart | `dev.blengine.workbench` / `dev.blengine.quickstart`（`tauri.conf.json`、Android `namespace`/`applicationId`、iOS bundle） |
-| Tauri 插件的 Android 半 | Kotlin 包与 Gradle `namespace` 为 `dev.blengine.bleng`（插件是包，不是 App）；其唯一 JNI 符号为 `Java_dev_blengine_bleng_BlengPluginKt_noteFilesDir` |
+| Tauri 插件的 Android 半 | Kotlin 包与 Gradle `namespace` 为 `dev.blengine.bleng`（插件是包，不是 App）；**没有** Kotlin↔Rust JNI 符号（app 目录走 Tauri `app.path()`）；真正的 JNI 面是平台 seam 的 `Java_dev_blengine_blehub_rust_BleHubSeam_*` |
 | 桌面样例的 launchd job | `dev.blengine.desktop` |
 
 **刻意保留的引擎身份**（不是遗漏）：Kotlin 引擎包 `dev.blehub.*`、`dev.bleng*`/`dev.bleng_supervisor` UniFFI

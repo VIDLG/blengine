@@ -6,6 +6,7 @@
     "paths": {
       "@blengine/react-native-bleng": ["../../../integrations/react-native-bleng/src/index.ts"],
       "@blengine/react-native-bleng/*": ["../../../integrations/react-native-bleng/*"],
+      "@blengine/scene-contract": ["../../../frontends/scene-contract/index.ts"],
       "react": ["./node_modules/@types/react/index.d.ts"],
       "react-native": ["./node_modules/react-native/types/index.d.ts"]
     },

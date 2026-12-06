@@ -16,24 +16,34 @@ class CleanWorkTests(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            artifact_root = root / ".work/react-native-ios-artifact-consumer"
-            old = artifact_root / "run-old"
-            new = artifact_root / "run-new"
+            artifact_root = root / ".work/android-scene-driver"
+            old = artifact_root / "2026-11-24-a"
+            new = artifact_root / "2026-12-06-a"
             old.mkdir(parents=True)
             new.mkdir()
             (old / "evidence.log").write_text("old", encoding="utf-8")
             (new / "evidence.log").write_text("new", encoding="utf-8")
-            (old / "evidence.log").touch()
-            (new / "evidence.log").touch()
+            os.utime(old, (1000, 1000))
+            os.utime(new, (2000, 2000))
 
             items = clean_work.build_plan(root, keep_runs=1)
             paths = {item.path for item in items}
             self.assertIn(old, paths)
             self.assertNotIn(new, paths)
             # The collector root is a run window, not a `host/` child: a name this policy
-            # does not declare must never be removed, so `run-*` children are the unit.
+            # does not declare must never be removed, so run children are the unit.
             self.assertNotIn(artifact_root, paths)
             self.assertNotIn(artifact_root / "host", paths)
+
+    def test_retired_native_consumers_are_cleaned_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            retired_apple = root / ".work/apple-bleng-ios-consumer"
+            retired_android = root / ".work/react-native-android-artifact-consumer"
+            retired_apple.mkdir(parents=True)
+            retired_android.mkdir(parents=True)
+            items = {item.path for item in clean_work.build_plan(root)}
+            self.assertEqual(items, {retired_apple, retired_android})
 
     def test_large_roots_require_explicit_flags(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -154,6 +164,63 @@ class CleanWorkTests(unittest.TestCase):
                 {item.path.name for item in items},
                 {"0a0b0c0d-1111-4000-8000-000000000001"},
             )
+
+    def test_stray_tests_work_root_is_cleaned_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stray = root / "tests/.work"
+            stray.mkdir(parents=True)
+            (stray / "stale.bin").write_bytes(b"1234")
+            items = clean_work.build_plan(root)
+            self.assertEqual({item.path for item in items}, {stray})
+
+    def test_retired_staged_roots_are_cleaned_while_active_staged_roots_survive(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            retired = root / ".work/staged/apple-production"
+            active = root / ".work/staged/apple-bleng"
+            retired.mkdir(parents=True)
+            active.mkdir(parents=True)
+            items = {item.path for item in clean_work.build_plan(root)}
+            self.assertIn(retired, items)
+            self.assertNotIn(active, items)
+
+    def test_retired_cargo_targets_are_cleaned_while_active_targets_survive(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            retired = root / ".work/cargo-target/bleng-snapshot"
+            active = root / ".work/cargo-target/debug"
+            retired.mkdir(parents=True)
+            active.mkdir(parents=True)
+            items = {item.path for item in clean_work.build_plan(root)}
+            self.assertIn(retired, items)
+            self.assertNotIn(active, items)
+
+    def test_orphans_require_explicit_flag_and_preserve_active_work_roots(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            active_dir = root / ".work/ubrn-port"
+            active_file = root / ".work/freeze-closed-loop.json"
+            orphan_dir = root / ".work/old-one-off-probe"
+            orphan_file = root / ".work/verify99.log"
+            active_dir.mkdir(parents=True)
+            orphan_dir.mkdir(parents=True)
+            active_file.write_text("{}\n", encoding="utf-8")
+            orphan_file.write_text("log\n", encoding="utf-8")
+
+            self.assertEqual(clean_work.build_plan(root), [])
+            items = {
+                item.path for item in clean_work.build_plan(root, include_orphans=True)
+            }
+            self.assertEqual(items, {orphan_dir, orphan_file})
+            self.assertNotIn(active_dir, items)
+            self.assertNotIn(active_file, items)
 
 
 if __name__ == "__main__":

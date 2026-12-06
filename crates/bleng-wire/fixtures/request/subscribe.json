@@ -1,0 +1,7 @@
+{
+  "type": "subscribe",
+  "connection": "1",
+  "session": "2",
+  "characteristic": "3",
+  "mode": "platformDefault"
+}

@@ -1,25 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   The permissions the backend uses, declared by the plugin so an integrator's manifest merge
-  supplies them to the app. The set splits by platform version because the two eras use different
-  permissions for the same operation.
+  supplies them to the host app.
 
-  API 31+ (runtime, granted to the app's process):
+  From API 31 (Android 12) on, these two are the whole runtime gate:
     BLUETOOTH_SCAN     scanning. `neverForLocation` asserts no scan result is used to derive
                        location — that is what lets the app avoid ACCESS_FINE_LOCATION, and it is
                        required: without it the scanner starts and delivers nothing.
     BLUETOOTH_CONNECT  connecting, GATT, the device name, bonding.
 
-  API <= 30 (install-time, granted by manifest merge alone):
-    BLUETOOTH            connecting and reading the device name.
-    BLUETOOTH_ADMIN      scanning and bonding — `BluetoothLeScanner.startScan` and
-                         `BluetoothDevice.createBond` are both annotated
-                         `@RequiresLegacyBluetoothAdminPermission` below S
-                         (docs/platform-api-reference/android/BluetoothLeScanner.java).
-    ACCESS_FINE_LOCATION scanning results.
-
-  Keep the `maxSdkVersion` caps: without them every Android 12+ install would request location even
-  though BLUETOOTH_SCAN covers it.
+  The plugin's minSdk is 31, so the pre-Android-12 entries (`BLUETOOTH`, `BLUETOOTH_ADMIN`,
+  `ACCESS_FINE_LOCATION`) are not carried here: below that floor the scan gate is a dangerous
+  location permission, and this package does not run there.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission
@@ -27,7 +19,25 @@
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+    <!--
+      Companion presence. `getMyAssociations()` needs the feature declaration, and
+      `required="false"` keeps the package installable without it. The presence service is bound
+      by the system only once the host has opted in with `notifyOnDeviceNearby` and declared
+      `REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE`; the plugin ships no permission or opt-in of its
+      own. The service's class is the platform crate's Java seam and forwards one platform fact to
+      the Rust backend.
+    -->
+    <uses-feature
+        android:name="android.software.companion_device_setup"
+        android:required="false" />
+    <application>
+        <service
+            android:name="dev.blengine.bleng.rust.CompanionDeviceService"
+            android:exported="true"
+            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE">
+            <intent-filter>
+                <action android:name="android.companion.CompanionDeviceService" />
+            </intent-filter>
+        </service>
+    </application>
 </manifest>

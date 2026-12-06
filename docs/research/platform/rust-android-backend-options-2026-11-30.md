@@ -34,7 +34,7 @@ compiled shim still needs the same Java classes and reflection, and is strictly 
 
 1. **Rust core** implementing `blehub::BleBackend`, owning identity indexes, the per-link serialized
    I/O lane, watchdogs, GATT mapping and event emission — the same structure now in
-   `platforms/apple-rust`.
+   `platforms/apple`.
 2. **Thin Java seam** (not Kotlin, so the boundary stays free of coroutines and app concerns):
    - the app calls `BleHubSeam.initialize(context)` once; Rust caches the `JavaVM`, a `GlobalRef`
      of the seam class and a `GlobalRef` of the context (no `JNI_OnLoad`, no `ndk-context`: the

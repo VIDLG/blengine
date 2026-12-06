@@ -1,5 +1,5 @@
 use super::support::{
-    Arc, BleErrorCategory, BleEvent, BleEventError, BleHub, BlockedDispatch,
+    Arc, BackendGate, BleErrorCategory, BleEvent, BleEventError, BlockedDispatch,
     BlockingDispatchBackend, BluetoothUuid, CommandDispatchError, CommandId, ConnectionId,
     ConnectionState, ConnectionStateResult, DiscoverGattCommand, Duration, EventIngressStatus,
     EventReadError, EventScenario, GattCharacteristicId, GattSessionId, Mutex, NotificationAction,
@@ -12,7 +12,7 @@ use super::support::{
 };
 
 #[test]
-fn disable_active_subscription_rejects_during_other_characteristic_enable_dispatch() {
+fn disable_active_subscription_parks_behind_other_characteristic_enable_dispatch() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let a = GattCharacteristicId { value: 31 };
     let mut database = read_database();
@@ -53,10 +53,10 @@ fn disable_active_subscription_rejects_during_other_characteristic_enable_dispat
         notification_enabled_scenario(3, 3),
         EventScenario::accept(RecordedCommand::SetNotifications(enable_a)),
         EventScenario::emit_before_return(
-            notification_command(6, 3, NotificationAction::Disable),
+            notification_command(5, 3, NotificationAction::Disable),
             vec![
-                notification_state(6, 3, NotificationState::Disabled),
-                read_terminal(6, None),
+                notification_state(5, 3, NotificationState::Disabled),
+                read_terminal(5, None),
             ],
         ),
     ]);
@@ -71,7 +71,7 @@ fn disable_active_subscription_rejects_during_other_characteristic_enable_dispat
         finished: Arc::clone(&finished),
     };
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -110,17 +110,24 @@ fn disable_active_subscription_rejects_during_other_characteristic_enable_dispat
                 result = &mut enabling_a => panic!("enable A unexpectedly completed: {result:?}"),
                 _ = entered.notified() => {}
             }
+            // Disable B is ordered behind enable A's unanswered dispatch, not refused.
+            let disabling_b =
+                owner.disable_notifications(connection, session, b, Duration::from_secs(2));
+            tokio::pin!(disabling_b);
+            tokio::select! {
+                result = &mut disabling_b => panic!("disable B settled while parked: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(30)) => {}
+            }
             assert_eq!(
-                owner
-                    .disable_notifications(connection, session, b, Duration::from_secs(2))
-                    .await,
-                Err(WaiterError::OperationBusy)
+                handle.commands().len(),
+                3,
+                "parked disable B must not dispatch yet"
             );
-            assert_eq!(handle.commands().len(), 3, "disable B must not dispatch");
             release_tx.send(()).unwrap();
             tokio::time::timeout(Duration::from_secs(2), finished.notified())
                 .await
                 .unwrap();
+            assert_eq!(disabling_b.await, Ok(()));
             let mut enabled_a = notification_state(
                 4,
                 4,
@@ -147,12 +154,6 @@ fn disable_active_subscription_rejects_during_other_characteristic_enable_dispat
                 ))
             );
         }
-        assert_eq!(
-            owner
-                .disable_notifications(connection, session, b, Duration::from_secs(2))
-                .await,
-            Ok(())
-        );
         assert_eq!(handle.commands().len(), 5);
         owner.close().await.unwrap();
     });
@@ -174,7 +175,7 @@ fn notification_enable_requires_state_and_terminal_and_value_does_not_complete_i
         )),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -263,7 +264,7 @@ fn notification_transition_blocks_read_and_write_and_read_or_write_blocks_enable
         EventScenario::accept(write_command(9, &[2], WriteType::WithResponse)),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -467,7 +468,7 @@ fn notification_disable_failure_releases_transition_for_retry() {
         gatt_scenario(7, 1, 4),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -581,7 +582,7 @@ fn notification_enable_timeout_keeps_native_slot_until_late_failure_then_retries
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -660,7 +661,7 @@ fn notification_enable_is_completed_as_disconnected_and_connection_is_retired() 
         connect_scenario(5, 4, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -755,7 +756,7 @@ fn notification_callbacks_before_rejected_enable_or_disable_fail_closed() {
         ));
         let (backend, handle) = ScenarioBackend::scripted(scenarios);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -854,7 +855,7 @@ fn notification_disconnect_before_rejected_enable_preserves_rejection_and_allows
         connect_scenario(4, 4, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -917,7 +918,7 @@ fn notification_require_indication_mismatch_faults_instead_of_succeeding() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -972,7 +973,7 @@ fn stale_notification_after_disable_cannot_revive_route_or_complete_read() {
         EventScenario::accept(read_command(5)),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1082,7 +1083,7 @@ fn notification_rediscovery_invalidates_old_subscription_and_gatt_session() {
         )),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1205,6 +1206,104 @@ fn notification_rediscovery_invalidates_old_subscription_and_gatt_session() {
 }
 
 #[test]
+fn gatt_invalidation_retires_the_session_and_its_routes_so_rediscovery_can_proceed() {
+    let owner = RuntimeOwner::new_assuming_initialized().unwrap();
+    let mut database = read_database();
+    database.gatt_session_id = GattSessionId { value: 4 };
+    let (backend, handle) = ScenarioBackend::scripted([
+        connect_scenario(1, 1, 10),
+        notification_discovery(2),
+        notification_enabled_scenario(3, 3),
+        EventScenario::emit_before_return(
+            RecordedCommand::DiscoverGatt(DiscoverGattCommand {
+                command_id: CommandId { value: 7 },
+                connection_id: ConnectionId { value: 1 },
+                gatt_session_id: GattSessionId { value: 4 },
+            }),
+            vec![
+                BleEvent::GattDiscovered {
+                    command_id: CommandId { value: 7 },
+                    database,
+                },
+                read_terminal(7, None),
+            ],
+        ),
+    ]);
+    owner
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .unwrap();
+    let host = tokio::runtime::Builder::new_multi_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    // Command ids are allocated per submission, refused ones included: discover 4, disable 5 and
+    // read 6 are refused locally, so the rediscovery that reaches the backend is 7.
+    host.block_on(async {
+        let connection = owner
+            .connect(PeripheralId { value: 10 }, Duration::from_secs(2))
+            .await
+            .unwrap();
+        let session = owner
+            .discover_gatt_session(connection, Duration::from_secs(2))
+            .await
+            .unwrap();
+        let (subscription, _) = owner
+            .enable_notifications(
+                connection,
+                session,
+                GattCharacteristicId { value: 30 },
+                NotificationModeRequest::PlatformDefault,
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+        // While the route is active, rediscovery is refused without dispatching.
+        assert_eq!(
+            owner
+                .discover_gatt_session(connection, Duration::from_secs(1))
+                .await,
+            Err(WaiterError::GattBusy)
+        );
+
+        assert_eq!(
+            handle.emit(BleEvent::GattInvalidated {
+                connection_id: connection,
+                gatt_session_id: session,
+            }),
+            EventIngressStatus::Delivered
+        );
+
+        // The dead session addresses nothing: no disable, no read, and no revived route.
+        assert_eq!(
+            owner
+                .disable_notifications(connection, session, subscription, Duration::from_secs(1))
+                .await,
+            Err(WaiterError::SubscriptionNotActive)
+        );
+        assert_eq!(
+            owner
+                .read_characteristic(
+                    connection,
+                    session,
+                    GattCharacteristicId { value: 30 },
+                    Duration::from_secs(1)
+                )
+                .await,
+            Err(WaiterError::GattNotReady)
+        );
+        // Without the invalidation the stale route would block rediscovery forever (the backend
+        // has no subscription left to disable). Now a fresh discovery commits a new session.
+        let new_session = owner
+            .discover_gatt_session(connection, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(new_session, GattSessionId { value: 4 });
+        owner.close().await.unwrap();
+    });
+    assert_eq!(handle.commands().len(), 4);
+}
+
+#[test]
 fn notification_rediscovery_waits_for_late_disable_without_blocking_other_devices() {
     for cancelled in [false, true] {
         for state_first in [false, true] {
@@ -1220,7 +1319,7 @@ fn notification_rediscovery_waits_for_late_disable_without_blocking_other_device
                 gatt_scenario(10, 1, 7),
             ]);
             owner
-                .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+                .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
                 .unwrap();
             let host = tokio::runtime::Builder::new_multi_thread()
                 .enable_time()
@@ -1386,7 +1485,7 @@ fn notification_active_route_blocks_read_but_allows_both_write_modes() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1476,7 +1575,7 @@ fn notification_disable_timeout_retains_transition_until_late_state_and_terminal
             notification_enabled_scenario(9, 4),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()

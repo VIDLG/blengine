@@ -1,0 +1,7 @@
+{
+  "type": "error",
+  "category": "protocol",
+  "domain": "input",
+  "code": "protocol",
+  "message": "unsupported protocol version 1; server speaks 10"
+}

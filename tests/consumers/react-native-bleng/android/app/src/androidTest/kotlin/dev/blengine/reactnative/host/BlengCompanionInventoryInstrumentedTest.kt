@@ -1,12 +1,11 @@
 package dev.blengine.reactnative.host
 
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.blengine.reactnative.bleng.AndroidRustSupervisorOwner
-import dev.blehub.DeviceQueryKind
+import dev.blengine.reactnative.bleng.AndroidRustCentralOwner
+import dev.bleng_core.DeviceQueryKind
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,24 +21,20 @@ class BlengCompanionInventoryInstrumentedTest {
     @Test
     fun companionInventoryIsReadThroughTheRealBackend() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val owner = AndroidRustSupervisorOwner(context)
-        val started = try {
+        AndroidRustCentralOwner.initializePlatform(context)
+        val owner = AndroidRustCentralOwner()
+        try {
             withTimeout(START_TIMEOUT_MS) { owner.start() }
         } catch (error: Throwable) {
             closeQuietly(owner)
             throw error
         }
         try {
-            val submission = owner.beginQueryDevicesView(
-                started.context,
+            val query = owner.beginQueryDevices(
                 DeviceQueryKind.COMPANION,
                 emptyList(),
             )
-            assertNull("companion inventory must be accepted", submission.failure)
-            val query = requireNotNull(submission.query) { "companion inventory produced no query" }
-            val result = withTimeout(READ_TIMEOUT_MS) { query.waitResult(10_000.0) }
-            assertNull("companion inventory must not fail", result.failure)
-            val devices = requireNotNull(result.devices) { "companion inventory produced no list" }
+            val devices = withTimeout(READ_TIMEOUT_MS) { query.wait(10_000u) }
             devices.forEach { record ->
                 assertTrue("an inventory record always carries a key", record.key.isNotEmpty())
                 assertFalse(
@@ -56,7 +51,7 @@ class BlengCompanionInventoryInstrumentedTest {
         }
     }
 
-    private suspend fun closeQuietly(owner: AndroidRustSupervisorOwner) {
+    private suspend fun closeQuietly(owner: AndroidRustCentralOwner) {
         runCatching { withTimeout(START_TIMEOUT_MS) { owner.closeResult() } }
     }
 

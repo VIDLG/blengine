@@ -1,14 +1,8 @@
 export type {
-  BlengAdapterControl,
-  BlengAdapterControlAccepted,
-  BlengAdapterControlSubmission,
   BlengAdapterSnapshot,
   BlengAdapterState,
   BlengAuthorizationState,
   BlengCloseResult,
-  BlengCompanionAssociation,
-  BlengCompanionAssociationAccepted,
-  BlengCompanionAssociationSubmission,
   BlengDeviceInfo,
   BlengDeviceQueryKind,
   BlengDeviceQuery,
@@ -26,26 +20,26 @@ export type {
   BlengPlatformAdoptResult,
   BlengPlatformAdoptSubmission,
   BlengCentral,
-} from '../specs/BlengCentral.nitro'
+} from '../specs/BlengCentral'
 
 export type {
   BlengCancelOutcome, BlengFailure, BlengFailureDomain, BlengFailureInfo, BlengReceipt,
   BlengPlatform, BlengPlatformDetails,
-} from '../specs/BlengFailure.nitro'
+} from '../specs/BlengFailure'
 
-export type { BlengEnd, BlengEndReason } from '../specs/BlengEnd.nitro'
+export type { BlengEnd, BlengEndReason } from '../specs/BlengEnd'
 
 export type {
   BlengAdapterEndedEvent,
   BlengAdapterNext, BlengAdapterObservation, BlengAdapterObservationAccepted,
   BlengAdapterObservationSubmission, BlengAdapterSnapshotEvent,
-} from '../specs/BlengAdapterObservation.nitro'
+} from '../specs/BlengAdapterObservation'
 
 export type {
   BlengCompanionPresence, BlengCompanionPresenceAccepted,
   BlengCompanionPresenceEndedEvent,
   BlengCompanionPresenceEvent, BlengCompanionPresenceNext, BlengCompanionPresenceSubmission,
-} from '../specs/BlengCompanionPresence.nitro'
+} from '../specs/BlengCompanionPresence'
 
 export type {
   BlengScan, BlengScanOptions, BlengScanSubmission, BlengScanStop, BlengScanStopSubmission,
@@ -53,7 +47,7 @@ export type {
   BlengScanEndedEvent, BlengPeripheral,
   BlengManufacturerData, BlengServiceData, BlengScanAccepted, BlengScanStopAccepted,
   BlengManufacturerDataFilter, BlengAndroidScanOptions, BlengAndroidScanMode, BlengAndroidScanPhy,
-} from '../specs/BlengScan.nitro'
+} from '../specs/BlengScan'
 
 export type {
   BlengCharacteristicProperties, BlengDescriptorRead, BlengDescriptorReadAccepted,
@@ -67,7 +61,7 @@ export type {
   BlengReadOutcome, BlengReadResult, BlengReadSubmission, BlengRssi, BlengRssiAccepted,
   BlengRssiOutcome, BlengRssiResult, BlengRssiSubmission, BlengServiceKind, BlengWrite,
   BlengWriteAccepted, BlengWriteSubmission, BlengWriteType,
-} from '../specs/BlengGatt.nitro'
+} from '../specs/BlengGatt'
 
 export type {
   BlengSubscriptionDisable, BlengSubscriptionDisableAccepted,
@@ -76,7 +70,7 @@ export type {
   BlengSubscriptionNext, BlengSubscription, BlengSubscriptionAccepted,
   BlengSubscriptionOutcome, BlengSubscriptionResult,
   BlengSubscriptionSubmission, BlengSubscriptionValueEvent,
-} from '../specs/BlengSubscription.nitro'
+} from '../specs/BlengSubscription'
 
 export type {
   BlengConnect, BlengConnection, BlengConnectionPriority, BlengDisconnect, BlengPriority,
@@ -87,7 +81,7 @@ export type {
   BlengConnectAccepted, BlengConnectOutcome, BlengDisconnectAccepted,
   BlengConnectionEndedEvent, BlengConnectionNext,
   BlengGattCacheRefresh, BlengGattCacheRefreshAccepted, BlengGattCacheRefreshSubmission,
-} from '../specs/BlengConnection.nitro'
+} from '../specs/BlengConnection'
 
 export { BlengOperationError, pendingOperation, run, isBlengFailure, wasCancelRequested, requireAccepted, requireOutcome } from './pending'
 export type { AbortSignalLike, Operation, OperationSubmission, PendingOperation } from './pending'

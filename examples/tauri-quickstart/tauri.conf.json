@@ -5,7 +5,7 @@
   "identifier": "dev.blengine.quickstart",
   "build": {
     "frontendDist": "ui/dist",
-    "beforeBuildCommand": "sh -c 'root=$(git rev-parse --show-toplevel) && cd \"$root/examples/tauri-quickstart/ui\" && pixi run pnpm run build && cd \"$root\" && exec pixi run python -m tools.desktop_assets stamp --ui quickstart'"
+    "beforeBuildCommand": "sh -c 'root=$(git rev-parse --show-toplevel) && cd \"$root/examples/tauri-quickstart/ui\" && pixi run pnpm run build && cd \"$root\" && exec pixi run python -m tools.desktop.assets stamp --ui quickstart'"
   },
   "app": {
     "windows": [
@@ -22,6 +22,7 @@
     }
   },
   "bundle": {
+    "android": { "minSdkVersion": 31 },
     "active": true,
     "targets": ["app"],
     "icon": ["icons/icon.icns"],

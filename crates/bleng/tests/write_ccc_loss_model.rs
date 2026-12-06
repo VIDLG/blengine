@@ -6,12 +6,12 @@ use std::{
     time::Duration,
 };
 
-use blehub::*;
-use blehub_testkit::{EventScenario, RecordedCommand, ScenarioBackend, ScenarioBackendHandle};
 use bleng::{
     Bleng, BlengError, BlengNotReadyReason, DisableNotificationsOperation,
     EnableNotificationsOperation, WriteOperation,
 };
+use bleng_core::*;
+use bleng_testkit::{EventScenario, RecordedCommand, ScenarioBackend, ScenarioBackendHandle};
 use tokio::sync::mpsc;
 
 const DEADLINE: u64 = 5000;
@@ -225,57 +225,39 @@ impl LaneBackend {
 }
 
 impl BleBackend for LaneBackend {
-    fn adopt_platform(
-        &self,
-        _command: blehub::AdoptPlatformCommand,
-    ) -> Result<(), blehub::CommandDispatchError> {
-        Err(blehub::CommandDispatchError::NotSupported {
-            detail: "this backend cannot resolve a platform identity".to_owned(),
-        })
+    fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
+        self.inner.capabilities()
     }
-    delegate::delegate! {
-        to self.inner {
-            fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
-            fn bind_event_ingress(&self, ingress: Arc<BackendEventIngressHandle>) -> Result<(), BleHubError>;
-            fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError>;
-            fn set_adapter_enabled(&self, command: blehub::SetAdapterEnabledCommand) -> Result<(), CommandDispatchError>;
-            fn query_devices(&self, command: blehub::QueryDevicesCommand) -> Result<(), CommandDispatchError>;
-            fn associate_companion_device(&self, command: blehub::AssociateCompanionDeviceCommand) -> Result<(), CommandDispatchError>;
-            fn refresh_gatt_cache(&self, command: blehub::RefreshGattCacheCommand) -> Result<(), CommandDispatchError>;
-            fn start_scan(&self, command: StartScanCommand) -> Result<(), CommandDispatchError>;
-            fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError>;
-            fn connect(&self, command: ConnectCommand) -> Result<(), CommandDispatchError>;
-            fn disconnect(&self, command: DisconnectCommand) -> Result<(), CommandDispatchError>;
-            fn discover_gatt(&self, command: DiscoverGattCommand) -> Result<(), CommandDispatchError>;
-            fn read_characteristic(&self, command: ReadCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn read_rssi(&self, command: ReadRssiCommand) -> Result<(), CommandDispatchError>;
-            fn mtu(&self, command: blehub::MtuCommand) -> Result<(), CommandDispatchError>;
-            fn set_connection_priority(&self, command: blehub::SetConnectionPriorityCommand) -> Result<(), CommandDispatchError>;
-            fn create_bond(&self, command: blehub::CreateBondCommand) -> Result<(), CommandDispatchError>;
-            fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError>;
-            fn read_descriptor(&self, command: blehub::ReadDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn write_descriptor(&self, command: blehub::WriteDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
-            fn dispose(&self) -> Result<(), BleHubError>;
+
+    fn bind_event_ingress(
+        &self,
+        ingress: Arc<BackendEventIngressHandle>,
+    ) -> Result<(), BackendError> {
+        self.inner.bind_event_ingress(ingress)
+    }
+
+    fn dispatch(&self, command: bleng_core::BleCommand) -> Result<(), CommandDispatchError> {
+        let track = matches!(
+            command,
+            bleng_core::BleCommand::WriteCharacteristic(_)
+                | bleng_core::BleCommand::SetNotifications(_)
+        );
+        self.inner.dispatch(command.clone())?;
+        if track {
+            self.accepted(command);
         }
-    }
-
-    fn write_characteristic(
-        &self,
-        command: WriteCharacteristicCommand,
-    ) -> Result<(), CommandDispatchError> {
-        self.inner.write_characteristic(command.clone())?;
-        self.accepted(RecordedCommand::WriteCharacteristic(command));
         Ok(())
     }
 
-    fn set_notifications(
+    fn cancel_operation(
         &self,
-        command: SetNotificationsCommand,
-    ) -> Result<(), CommandDispatchError> {
-        self.inner.set_notifications(command)?;
-        self.accepted(RecordedCommand::SetNotifications(command));
-        Ok(())
+        request: CancelOperationRequest,
+    ) -> Result<CancelOutcome, CommandDispatchError> {
+        self.inner.cancel_operation(request)
+    }
+
+    fn dispose(&self) -> Result<(), BackendError> {
+        self.inner.dispose()
     }
 }
 
@@ -334,13 +316,16 @@ fn emit(handle: &ScenarioBackendHandle, event: BleEvent) {
     assert_eq!(handle.emit(event), EventIngressStatus::Delivered);
 }
 
-async fn observe(bleng: &Bleng, event: BleEvent) {
+async fn observe_snapshot(bleng: &Bleng, expected: AdapterSnapshot) {
+    let mut watch = bleng.watch_adapter();
+    if watch.borrow().clone() == expected {
+        return;
+    }
     bounded(async {
-        loop {
-            if bleng.next_event(DEADLINE).await.unwrap() == Some(event.clone()) {
-                break;
-            }
-        }
+        watch
+            .wait_for(|snapshot| snapshot == &expected)
+            .await
+            .expect("adapter watch should observe restored snapshot");
     })
     .await;
 }
@@ -453,11 +438,29 @@ async fn run(case: Case) {
         }))
         .await
         .unwrap();
-    assert_eq!(bleng.initialize(DEADLINE).await.unwrap(), snapshot());
-    let connection = bleng.connect(10.into(), DEADLINE).await.unwrap();
+    assert_eq!(
+        bleng
+            .begin_initialize()
+            .unwrap()
+            .wait(DEADLINE)
+            .await
+            .unwrap(),
+        snapshot()
+    );
+    let connection = bleng
+        .begin_connect(10.into())
+        .unwrap()
+        .wait(DEADLINE)
+        .await
+        .unwrap();
     assert_eq!(connection, 1.into());
     assert_eq!(
-        bleng.discover_gatt(connection, DEADLINE).await.unwrap(),
+        bleng
+            .begin_discover_gatt(connection)
+            .unwrap()
+            .wait(DEADLINE)
+            .await
+            .unwrap(),
         database(1, 2)
     );
     if matches!(case, Case::DisablePermissionLoss) {
@@ -552,8 +555,8 @@ async fn run(case: Case) {
         command_id: None,
         snapshot: snapshot(),
     };
-    emit(&handle, restored.clone());
-    observe(&bleng, restored).await;
+    emit(&handle, restored);
+    observe_snapshot(&bleng, snapshot()).await;
     let before_reconnect = handle.commands();
     assert_eq!(before_reconnect.len(), (head_id + 1) as usize);
     assert!(matches!(
@@ -605,12 +608,19 @@ async fn run(case: Case) {
     assert!(lane.lock().unwrap().is_empty());
     assert_eq!(handle.dispose_count(), 0);
 
-    let fresh_connection = bleng.connect(10.into(), DEADLINE).await.unwrap();
+    let fresh_connection = bleng
+        .begin_connect(10.into())
+        .unwrap()
+        .wait(DEADLINE)
+        .await
+        .unwrap();
     assert_eq!(fresh_connection, 4.into());
     assert_ne!(fresh_connection, connection);
     assert_eq!(
         bleng
-            .discover_gatt(fresh_connection, DEADLINE)
+            .begin_discover_gatt(fresh_connection)
+            .unwrap()
+            .wait(DEADLINE)
             .await
             .unwrap(),
         database(4, 5)

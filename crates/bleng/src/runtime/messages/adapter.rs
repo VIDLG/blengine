@@ -1,12 +1,13 @@
-use super::*;
+use bleng_core::{
+    AdapterSnapshot, AdoptPlatformCommand, BluetoothUuid, ConnectionId, DeviceQueryKind,
+    DeviceRecord, InitializeCommand, PeripheralId, QueryDevicesCommand,
+};
+
+use super::{BlengActor, CommandRoute, OperationSpec, TopLevelKind};
+use crate::{runtime::shared::OperationSubmission, waiter::WaiterSuccess};
 
 pub(crate) struct BeginInitialize {
     pub(crate) submission: OperationSubmission,
-}
-
-pub(crate) struct BeginSetAdapterEnabled {
-    pub(crate) submission: OperationSubmission,
-    pub(crate) enabled: bool,
 }
 
 pub(crate) struct BeginQueryDevices {
@@ -25,6 +26,10 @@ impl OperationSpec for BeginInitialize {
     type Output = AdapterSnapshot;
     type Correlation = ();
 
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        None
+    }
+
     fn correlation(&self) -> Self::Correlation {}
 
     fn decode_success(
@@ -37,31 +42,30 @@ impl OperationSpec for BeginInitialize {
             _ => None,
         }
     }
-}
 
-impl OperationSpec for BeginSetAdapterEnabled {
-    type Resource = ();
-    type Output = ();
-    type Correlation = ();
-
-    fn correlation(&self) -> Self::Correlation {}
-
-    fn decode_success(
-        (): Self::Correlation,
-        (): Self::Resource,
-        success: WaiterSuccess,
-    ) -> Option<Self::Output> {
-        match success {
-            WaiterSuccess::AdapterCommandCompleted => Some(()),
-            _ => None,
-        }
+    fn handle_begin(self, actor: &mut BlengActor) {
+        actor.admit_operation(self.submission.clone(), |actor| {
+            actor.require_not_started()?;
+            let command_id =
+                actor.register_operation_waiter(&self.submission, CommandRoute::Initialization)?;
+            actor.dispatch_command(
+                &self.submission,
+                command_id,
+                |reservations| reservations.reserve_initialize(command_id),
+                InitializeCommand { command_id },
+            )
+        });
     }
 }
 
 impl OperationSpec for BeginQueryDevices {
     type Resource = ();
-    type Output = Vec<blehub::DeviceRecord>;
+    type Output = Vec<DeviceRecord>;
     type Correlation = ();
+
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        None
+    }
 
     fn correlation(&self) -> Self::Correlation {}
 
@@ -75,12 +79,26 @@ impl OperationSpec for BeginQueryDevices {
             _ => None,
         }
     }
+
+    fn handle_begin(self, actor: &mut BlengActor) {
+        actor.admit_top_level(self.submission, TopLevelKind::DevicesQuery, |command_id| {
+            QueryDevicesCommand {
+                command_id,
+                kind: self.kind,
+                service_uuids: self.service_uuids,
+            }
+        });
+    }
 }
 
 impl OperationSpec for BeginAdoptPlatform {
     type Resource = ();
     type Output = PeripheralId;
     type Correlation = ();
+
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        None
+    }
 
     fn correlation(&self) -> Self::Correlation {}
 
@@ -94,141 +112,13 @@ impl OperationSpec for BeginAdoptPlatform {
             _ => None,
         }
     }
-}
 
-impl Message<BeginInitialize> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginInitialize,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = (|| {
-            self.require_open()?;
-            self.require_not_started()?;
-            let command_id = self
-                .register_operation_waiter(&message.submission, WaiterExpectation::Initialized)?;
-            self.launch_dispatch(
-                ctx,
-                &message.submission,
+    fn handle_begin(self, actor: &mut BlengActor) {
+        actor.admit_top_level(self.submission, TopLevelKind::AdoptPlatform, |command_id| {
+            AdoptPlatformCommand {
                 command_id,
-                |reservations| {
-                    reservations.reserve_initialize(command_id);
-                },
-                move |hub| hub.initialize(InitializeCommand { command_id }),
-            )?;
-            Ok(())
-        })();
-        submission.resolve(result);
-    }
-}
-
-impl Message<BeginSetAdapterEnabled> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginSetAdapterEnabled,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = (|| {
-            self.require_open()?;
-            self.require_initialized()?;
-            self.require_adapter_available()?;
-            let command_id = self.register_operation_waiter(
-                &message.submission,
-                WaiterExpectation::AdapterControl,
-            )?;
-            self.launch_dispatch(
-                ctx,
-                &message.submission,
-                command_id,
-                |reservations| {
-                    reservations.reserve_adapter_control(command_id);
-                },
-                move |hub| {
-                    hub.set_adapter_enabled(SetAdapterEnabledCommand {
-                        command_id,
-                        enabled: message.enabled,
-                    })
-                },
-            )?;
-            Ok(())
-        })();
-        submission.resolve(result);
-    }
-}
-
-impl Message<BeginQueryDevices> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginQueryDevices,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = (|| {
-            self.require_open()?;
-            self.require_initialized()?;
-            self.require_devices_query_available()?;
-            let command_id = self
-                .register_operation_waiter(&message.submission, WaiterExpectation::DevicesListed)?;
-            self.launch_dispatch(
-                ctx,
-                &message.submission,
-                command_id,
-                |reservations| {
-                    reservations.reserve_device_query(command_id);
-                },
-                move |hub| {
-                    hub.query_devices(QueryDevicesCommand {
-                        command_id,
-                        kind: message.kind,
-                        service_uuids: message.service_uuids,
-                    })
-                },
-            )?;
-            Ok(())
-        })();
-        submission.resolve(result);
-    }
-}
-
-impl Message<BeginAdoptPlatform> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginAdoptPlatform,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = (|| {
-            self.require_open()?;
-            self.require_initialized()?;
-            self.require_platform_adoption_available()?;
-            let command_id = self
-                .register_operation_waiter(&message.submission, WaiterExpectation::AdoptPlatform)?;
-            self.launch_dispatch(
-                ctx,
-                &message.submission,
-                command_id,
-                |reservations| {
-                    reservations.reserve_platform_adoption(command_id);
-                },
-                move |hub| {
-                    hub.adopt_platform(AdoptPlatformCommand {
-                        command_id,
-                        platform_id: message.platform_id,
-                    })
-                },
-            )?;
-            Ok(())
-        })();
-        submission.resolve(result);
+                platform_id: self.platform_id,
+            }
+        });
     }
 }

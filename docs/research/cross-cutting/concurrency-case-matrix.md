@@ -194,14 +194,13 @@ emptiness. Admission claims `io_driver_running` under that lock before the
 native driver starts; callback completion and driver yield/retirement transfer
 ownership under the same lock. An empty queue can coexist with an active
 driver between phases, so checking only `is_empty()` could start a second owner.
-See archived [`gatt/io.rs`](../../../platforms/archive/windows/src/gatt/io.rs).
+See archived Windows backend `gatt/io.rs` (in Git history).
 
 A disconnect callback may inspect the cleanup gate before taking final locks,
 but must recheck it under the final state lock before retiring a connection.
 If cleanup began meanwhile, defer the disconnect and let the cleanup path drain
 it. The earlier check is not sufficient against a check-to-use race. See
-archived [`connection.rs`](../../../platforms/archive/windows/src/connection.rs) and
-archived [`gatt/tests.rs`](../../../platforms/archive/windows/src/gatt/tests.rs).
+archived Windows backend `connection.rs` and `gatt/tests.rs` (in Git history).
 These are source-backed invariants, not a claim of a Windows runtime rerun.
 
 ## 8. RSSI case matrix

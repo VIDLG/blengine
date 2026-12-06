@@ -1,0 +1,43 @@
+[package]
+name = "bleng-backend-apple"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Rust CoreBluetooth implementation of bleng_core::BleBackend (macOS, iOS)"
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+bleng-backend-kit.workspace = true
+bleng-core.workspace = true
+dispatch2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-core-bluetooth = { workspace = true, features = [
+    "std",
+    "dispatch2",
+    "CBAdvertisementData",
+    "CBAttribute",
+    "CBCentralManager",
+    "CBCentralManagerConstants",
+    "CBCharacteristic",
+    "CBDescriptor",
+    "CBError",
+    "CBManager",
+    "CBPeer",
+    "CBPeripheral",
+    "CBService",
+    "CBUUID",
+] }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "NSArray",
+    "NSBundle",
+    "NSData",
+    "NSDictionary",
+    "NSError",
+    "NSEnumerator",
+    "NSObject",
+    "NSString",
+    "NSUUID",
+    "NSValue",
+] }
+tracing.workspace = true

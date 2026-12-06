@@ -11,7 +11,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from testkits.rf_lab.markers import SERVICE
 from tests.peripherals.nrf52840 import cancellation_control as control_api
 from tests.peripherals.nrf52840 import fixture_session
 from tests.peripherals.nrf52840.fault_control import (
@@ -24,6 +23,7 @@ from tests.peripherals.nrf52840.fault_control import (
     ticket_document,
 )
 from tests.peripherals.nrf52840.support.fault_emulator import read_receipt
+from tests.peripherals.nrf52840.support.markers import SERVICE
 
 ROOT = Path(__file__).resolve().parents[4]
 

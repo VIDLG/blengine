@@ -4,22 +4,31 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Async BLeng facade over one owner: submission, typed operation handles, cancellation, resource-zero shutdown"
+description = "Platform-neutral Tokio BLE operation engine, bounded observation lanes, and failure projection"
 
+[features]
+default = []
+apple-backend = ["dep:bleng-backend-apple"]
+android-backend = ["dep:bleng-backend-android"]
+in-memory-backend = ["dep:bleng-backend-in-memory"]
 
 [dependencies]
-async-trait.workspace = true
-blehub.workspace = true
+bleng-backend-in-memory = { workspace = true, optional = true }
+bleng-core.workspace = true
 delegate.workspace = true
-derive_more.workspace = true
-kameo.workspace = true
-scopeguard.workspace = true
-tokio.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
 tokio-util.workspace = true
 tracing.workspace = true
-thiserror.workspace = true
-uniffi.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+bleng-backend-apple = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+bleng-backend-android = { workspace = true, optional = true }
 
 [dev-dependencies]
-blehub-testkit.workspace = true
+bleng-backend-in-memory.workspace = true
+bleng-testkit.workspace = true
 proptest.workspace = true
+scopeguard.workspace = true

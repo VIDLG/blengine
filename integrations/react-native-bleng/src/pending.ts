@@ -1,4 +1,4 @@
-import type { BlengFailure, BlengFailureInfo, BlengReceipt } from '../specs/BlengFailure.nitro'
+import type { BlengFailure, BlengFailureInfo, BlengReceipt } from '../specs/BlengFailure'
 import { failureReason } from './reason'
 
 /**

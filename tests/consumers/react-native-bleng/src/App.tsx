@@ -9,10 +9,16 @@ import {
 } from './ManualScan'
 import { CommandConsole } from './CommandConsole'
 import { ProbeConsole } from './ProbeConsole'
+import { EVIDENCE_LIMIT } from '@blengine/scene-contract'
 import { encodeActionLedger } from './actionLedger'
 import { useManualScan } from './useManualScan'
 import type { ScanAction } from './useManualScan'
 import { encodeRunStatus, runStatusFacts } from './runStatus'
+import {
+  notifyHarnessEpochMounted, setHarnessResetHandler, useHarnessNodes,
+} from './sceneHarnessRegistry'
+import type { HarnessNode } from './sceneHarnessRegistry'
+import { startSceneWatcher } from './sceneRunner'
 
 type SessionState = 'idle' | 'starting' | 'started' | 'closing' | 'closed' | 'closedWithError' | 'failed'
 type WorkbenchPage = 'Tests' | 'Current run' | 'Probe' | 'Evidence'
@@ -30,8 +36,9 @@ interface RunEvidence {
   snapshot?: BlengAdapterSnapshot
 }
 
-// This is a bounded UI summary, not the host's durable evidence bundle.
-const EVIDENCE_LIMIT = 32
+// The write payload a run starts with. A scene that writes declares its own value; this is
+// what a fresh run shows before one does.
+const DEFAULT_WRITE_TEXT = '01'
 const pages = [
   ['tests', 'Tests'], ['current', 'Current run'], ['probe', 'Probe'], ['evidence', 'Evidence'],
 ] as const
@@ -54,14 +61,27 @@ function traceNavigationPhase(phase: 'request' | 'commit', page: WorkbenchPage):
 }
 
 export default function App(): React.JSX.Element {
+  const [harnessEpoch, setHarnessEpoch] = useState(0)
+
+  useEffect(() => {
+    setHarnessResetHandler(() => {
+      setHarnessEpoch(epoch => epoch + 1)
+    })
+    const stopWatcher = startSceneWatcher()
+    return () => {
+      stopWatcher()
+      setHarnessResetHandler(undefined)
+    }
+  }, [])
+
   return (
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-      <Workbench />
+      <Workbench key={harnessEpoch} epoch={harnessEpoch} />
     </SafeAreaProvider>
   )
 }
 
-function Workbench(): React.JSX.Element {
+function Workbench({ epoch }: { epoch: number }): React.JSX.Element {
   // Run ownership lives above the view switch. Browsing never creates, retires or replaces it.
   const centralRef = useRef<BlengCentral | undefined>(undefined)
   const actionPending = useRef(false)
@@ -100,9 +120,27 @@ function Workbench(): React.JSX.Element {
 
   const scan = useManualScan({ centralRef, centralReady: state === 'started' && !!snapshot,
     controlsEnabled: !busy && !!snapshot, record, settle })
+  const scanOwnerClosingRef = useRef(scan.ownerClosing)
+  scanOwnerClosingRef.current = scan.ownerClosing
+
+  useEffect(() => {
+    notifyHarnessEpochMounted(epoch)
+  }, [epoch])
+
+  // If a batched scene fails before tapping `close-session`, resetting `<Workbench />` must
+  // still retire any live native Central so the platform single-owner lease cannot leak into
+  // subsequent scenes in the same process.
+  useEffect(() => () => {
+    const central = centralRef.current
+    scanOwnerClosingRef.current()
+    centralRef.current = undefined
+    if (central) {
+      void central.close().catch(() => {})
+    }
+  }, [])
   // Write payload is a screen input, not run state. The declared characteristic lives in
   // the scan controller, because the projection resolves it against its own topology.
-  const [writeText, setWriteText] = useState('01')
+  const [writeText, setWriteText] = useState(DEFAULT_WRITE_TEXT)
   // One pinned machine-readable snapshot of every scalar fact a scene polls for. It is
   // derived in this render pass from the same state the labelled panels read, so the two
   // cannot disagree; see `runStatus.ts` for why a scene needs it as one node.
@@ -112,6 +150,7 @@ function Workbench(): React.JSX.Element {
     gattMatch: scan.gattTargetStatus, gattProps: scan.gattTargetProperties,
     gattReads: scan.gattReads,
     gattReadTotal: scan.gattReadTotal,
+    mtuQueryTotal: scan.mtuQueryTotal,
     // A monotonic settled-read count for the CCCD lane: the scene advances it so a read is
     // proven fresh even when the expected bytes equal the value already on screen.
     descriptorReadTotal: scan.descriptorReadTotal,
@@ -127,7 +166,12 @@ function Workbench(): React.JSX.Element {
     if (actionPending.current || snapshot) return
     actionPending.current = true
     const sequence = record('start', !centralRef.current)
-    if (!centralRef.current) scan.reset()
+    if (!centralRef.current) {
+      // A new session is a new run: every input that declares what it does starts from its
+      // default again, so a batched sequence cannot inherit the previous scene's request.
+      scan.reset()
+      setWriteText(DEFAULT_WRITE_TEXT)
+    }
     setPage('Current run')
     setState('starting')
     setError(undefined)
@@ -195,6 +239,46 @@ function Workbench(): React.JSX.Element {
       traceClosePhase('js.close.finally')
     }
   }
+
+  const actionLedgerText = encodeActionLedger(evidence?.entries ?? [], evidence?.omitted ?? 0)
+  const workbenchHarnessNodes: Record<string, HarnessNode | undefined> = {
+    [Ids.workbench.title]: { text: () => 'BLEHUB FORMAL RN CONSUMER', press: () => { Keyboard.dismiss() } },
+    [Ids.workbench.page]: { text: () => page },
+    [Ids.workbench.state]: { text: () => state },
+    [Ids.workbench.error]: error ? { text: () => error } : undefined,
+    [Ids.workbench.retirementWarning]: state === 'closedWithError'
+      ? { text: () => 'Owner is closed, but cleanup failed. This is not resource-zero or a passed host gate. Only an explicit Start session creates another owner; no cleanup retry is implied.' }
+      : undefined,
+    [Ids.workbench.runStatus]: { text: () => runStatus },
+    [Ids.workbench.scanLatest]: scan.view.total > 0
+      ? { text: () => scan.view.samples[scan.view.samples.length - 1] ?? '' }
+      : undefined,
+    [Ids.workbench.notifyLatest]: scan.view.notifyTotal > 0
+      ? { text: () => scan.view.notifySamples[scan.view.notifySamples.length - 1] ?? '' }
+      : undefined,
+    [Ids.workbench.startSession]: {
+      text: () => 'Start session',
+      disabled: () => busy || !!snapshot,
+      press: () => { void start() },
+    },
+    [Ids.workbench.closeSession]: {
+      text: () => 'Close session',
+      disabled: () => busy,
+      press: () => { void close() },
+    },
+    [Ids.workbench.actionLedger]: { text: () => actionLedgerText },
+  }
+  for (const [identifier, title] of pages) {
+    workbenchHarnessNodes[Ids.nav.page(identifier)] = {
+      text: () => title,
+      disabled: () => false,
+      press: () => {
+        traceNavigationPhase('request', title)
+        setPage(title)
+      },
+    }
+  }
+  useHarnessNodes(workbenchHarnessNodes)
 
   return (
     <SafeAreaView style={styles.safeArea} mode="padding" edges={['top', 'right', 'bottom', 'left']}>
@@ -281,7 +365,7 @@ function Workbench(): React.JSX.Element {
             scene taps must stay above it.
             ─────────────────────────────────────────────────────────────────────── */}
         <Text testID={Ids.workbench.actionLedger} style={styles.ledger}>
-          {encodeActionLedger(evidence?.entries ?? [], evidence?.omitted ?? 0)}
+          {actionLedgerText}
         </Text>
         {/* ── Content: everything a human reads ─────────────────────────────────────
             Narration, the topology index, bounded sample lists and history. It may be
@@ -358,6 +442,12 @@ function SnapshotCard({ snapshot, prefix = '', compact = false }: {
   prefix?: string
   compact?: boolean
 }): React.JSX.Element {
+  useHarnessNodes({
+    [Ids.snapshot.adapterState(prefix)]: { text: () => snapshot.state },
+    [Ids.snapshot.scanAuthorization(prefix)]: { text: () => snapshot.scanAuthorization },
+    [Ids.snapshot.connectionAuthorization(prefix)]: { text: () => snapshot.connectionAuthorization },
+    [Ids.snapshot.adapterName(prefix)]: { text: () => snapshot.name ?? 'not reported' },
+  })
   return (
     <View style={compact ? styles.snapshotCardCompact : styles.statusCard}>
       {compact ? (

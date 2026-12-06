@@ -13,15 +13,6 @@ LOCAL_CONFIG_PATH = PROJECT_ROOT / "blehub.local.toml"
 DEFAULT_TOOLCHAIN_ROOT = Path.home() / ".cache" / "blehub" / "toolchains"
 
 
-def _shared_qemu_root() -> Path:
-    if os.name == "nt":
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        if local_app_data and local_app_data.strip():
-            return _normalized_path(local_app_data) / "QEMU"
-        return Path.home() / "AppData" / "Local" / "QEMU"
-    return Path.home() / ".cache" / "qemu"
-
-
 @dataclass(frozen=True)
 class ConfiguredPath:
     path: Path
@@ -91,16 +82,6 @@ def resolve_toolchain_root(name: str, environment_variable: str) -> ConfiguredPa
     return ConfiguredPath(
         (DEFAULT_TOOLCHAIN_ROOT / name).resolve(),
         "portable user-cache default",
-    )
-
-
-def resolve_qemu_root(environment_variable: str) -> ConfiguredPath:
-    override = _toolchain_override("qemu", environment_variable)
-    if override is not None:
-        return override
-    return ConfiguredPath(
-        _shared_qemu_root().resolve(),
-        "shared user QEMU installation default",
     )
 
 
@@ -186,10 +167,7 @@ def resolve_local_value(
 def report() -> None:
     print(f"local_config={LOCAL_CONFIG_PATH}")
     print(f"local_config_exists={str(LOCAL_CONFIG_PATH.is_file()).lower()}")
-    configured_roots = (
-        ("android", resolve_android_sdk_root()),
-        ("qemu", resolve_qemu_root("BLEHUB_QEMU_ROOT")),
-    )
+    configured_roots = (("android", resolve_android_sdk_root()),)
     for name, configured in configured_roots:
         print(f"{name}_root={configured.path}")
         print(f"{name}_root_source={configured.source}")
@@ -210,25 +188,11 @@ def report() -> None:
         print(f"{table}_{key}_source={configured.source}")
 
     for key, environment_variable, default in (
-        ("vendor_id", "BLEHUB_PERIPHERAL_USB_VENDOR_ID", None),
-        ("product_id", "BLEHUB_PERIPHERAL_USB_PRODUCT_ID", None),
-        ("serial", "BLEHUB_PERIPHERAL_USB_SERIAL", None),
-        ("qmp_id", "BLEHUB_PERIPHERAL_USB_QMP_ID", "ble-controller"),
-        ("bus", "BLEHUB_PERIPHERAL_USB_BUS", "xhci.0"),
-    ):
-        configured = resolve_local_value(
-            "peripheral_usb", key, environment_variable, default
-        )
-        value = configured.value if configured.value is not None else "<unset>"
-        print(f"peripheral_usb_{key}={value}")
-        print(f"peripheral_usb_{key}_source={configured.source}")
-
-    for key, environment_variable, default in (
         ("executable", "BLEHUB_MUTAGEN_EXE", "mutagen"),
         ("host", "BLEHUB_MUTAGEN_HOST", None),
-        ("user", "BLEHUB_MUTAGEN_USER", "vision"),
-        ("remote_path", "BLEHUB_MUTAGEN_REMOTE_PATH", "~/projects/blehub"),
-        ("session_name", "BLEHUB_MUTAGEN_SESSION_NAME", "blehub"),
+        ("user", "BLEHUB_MUTAGEN_USER", None),
+        ("remote_path", "BLEHUB_MUTAGEN_REMOTE_PATH", None),
+        ("session_name", "BLEHUB_MUTAGEN_SESSION_NAME", "blengine"),
     ):
         configured = resolve_local_value("mutagen", key, environment_variable, default)
         value = configured.value if configured.value is not None else "<unset>"
@@ -238,7 +202,7 @@ def report() -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Resolve BleHub machine-local paths and endpoint settings."
+        description="Resolve BLEngine machine-local paths and endpoint settings."
     )
     parser.add_argument("command", choices=("report",))
     return parser.parse_args()

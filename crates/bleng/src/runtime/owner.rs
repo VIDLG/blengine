@@ -1,79 +1,54 @@
 //! Runtime owner, operation admission, and caller-side waiter tickets.
-//!
-//! Begin synchronously enqueues a bounded entry and progresses without wait().
-//! Convenience submission/wait shares one absolute deadline; typed wait has an
-//! independent deadline. Delivery retirement never requests native cancellation.
-//!
-//! Closing has two separate watch channels, not one stream of BLE events:
-//! - `RuntimeLifecycle` publishes phase changes (Open -> Closed/Faulted). This
-//!   wakes the coordinator; it does not mean teardown has finished.
-//! - The coordinator, spawned once in `new()`, stops/joins the actor, drops its
-//!   returned state, awaits `HubCleanup`, then publishes the retained
-//!   `shutdown_result`. Each `close()` clones the receiver and sees that same
-//!   final result, even if another close waiter is dropped or the result was
-//!   published earlier. If the coordinator exits without publishing, its sole
-//!   sender drops and close callers receive WorkerStopped.
-//!
-//! `HubCleanup` has its own wake-up signal for admission/disposal progress; its
-//! locked state decides completion. Separately, the actor mailbox carries
-//! commands and ingress, the bounded event FIFO feeds `next_event()`, and each
-//! operation's oneshot settles only that operation's `wait()`.
-//! Joining the actor task, not merely closing its mailbox, is the teardown
-//! barrier. Owner Drop is a non-awaiting fallback, not a successful close result.
 
 use std::{
     future::Future,
     io,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, OnceLock, Weak},
     task::{Context, Poll},
-    time::Duration,
 };
 
-use crate::{
-    cleanup::CleanupError,
-    waiter::{WaiterError, WaiterSender},
-};
-use blehub::{BleBackend, BleEvent, CommandId};
-use kameo::{
-    actor::{ActorRef, PreparedActor},
-    error::{ActorStopReason, PanicError, SendError},
-    mailbox,
-    message::Message,
-};
+use bleng_core::{BackendCapabilities, BleBackend, CommandId};
 use tokio::{
     runtime::{Builder, Runtime},
-    sync::{Mutex, mpsc, watch},
+    sync::{Semaphore, mpsc, watch},
     task::JoinHandle,
 };
-use tokio_util::task::AbortOnDropHandle;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
-use super::{
-    AssemblyError, BackendPort, BlengActor, RuntimeLifecycle, RuntimePhase,
-    messages::OperationSpec,
-    operation::{OperationControl, OperationHandoff, OperationTicket, WaiterTicket},
-    shared::{IdGenerator, OperationSubmission},
+#[cfg(test)]
+use bleng_core::BleEvent;
+
+use crate::{
+    cleanup::{CleanupError, ResourceSnapshot},
+    lanes::ObservationHub,
+    waiter::{WaiterError, WaiterSender},
 };
 
-// Owner/flow tests live inside this privacy boundary; actor-only fixtures and
-// assertions remain in actor.rs's test children. No production field is exposed.
+use super::{
+    AssemblyError, BackendPort, BlengActor, IngressPermits, RuntimeLifecycle, RuntimePhase,
+    actor::{ActorHandle, TrySendBeginError},
+    messages::{BeginItem, OperationSpec},
+    operation::{OperationControl, OperationHandoff, OperationTicket, WaiterTicket},
+    shared::{IdGenerator, OperationSubmission, StartFailureTarget},
+};
+
 #[cfg(test)]
 #[path = "tests/mod.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::EventReadError;
 
-/// Bounded mailbox for commands, ingress events, and lifecycle messages.
-/// New submissions may be rejected; losing already-accepted ingress faults the runtime.
-const ACTOR_MAILBOX_CAPACITY: usize = 64;
-/// Bounded event FIFO; overflow faults the runtime instead of losing events.
-const EVENT_CHANNEL_CAPACITY: usize = 64;
-
-/// Errors produced while reading the bounded public event FIFO.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum EventReadError {
-    Timeout,
-    Fault,
-}
+/// Single worker thread for one owner's serialized actor and short-lived wait state machines;
+/// native backend assembly, dispatch, and cancellation run on `spawn_blocking`.
+const OWNER_WORKER_THREADS: usize = 1;
+/// Bounded caller submission command queue.
+const COMMAND_CHANNEL_CAPACITY: usize = 64;
+/// Bounded backend callback ingress for control events (terminals, state, results).
+const CONTROL_INGRESS_CAPACITY: usize = 512;
+/// Bounded backend callback ingress for expendable data (advertisements, notification values).
+const DATA_INGRESS_CAPACITY: usize = 1024;
 
 /// Private task failure is distinct from the result returned by a BLE operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,11 +58,6 @@ pub(crate) enum TaskFailure {
     WorkerStopped,
 }
 
-/// Faults the owner if a caller-bound future panics while being dropped.
-/// Tokio may drop it after the caller abandoned its JoinHandle, so no waiter
-/// remains to inspect a task result. The pinned allocation avoids unsafe projection.
-/// A second panic during the future's own poll unwind can still abort the process
-/// before the outer poll boundary has a chance to catch the first one.
 struct FaultOnTaskDrop<F: Future> {
     future: Option<Pin<Box<F>>>,
     lifecycle: Arc<RuntimeLifecycle>,
@@ -107,8 +77,6 @@ impl<F: Future> FaultOnTaskDrop<F> {
         }
     }
 
-    /// Drops the retained future, faulting the owner and reporting a destructor panic.
-    /// A destructor failure must override successful polling before caller delivery.
     fn drop_future_catching_panic(&mut self) -> Result<(), TaskFailure> {
         if catch_unwind(AssertUnwindSafe(|| drop(self.future.take()))).is_err() {
             self.lifecycle.fault();
@@ -120,58 +88,41 @@ impl<F: Future> FaultOnTaskDrop<F> {
 
 impl<F: Future> Drop for FaultOnTaskDrop<F> {
     fn drop(&mut self) {
-        // The helper already faults the lifecycle on error; Drop cannot propagate it.
         let _ = self.drop_future_catching_panic();
     }
 }
 
-/// Coordinates actor teardown and native cleanup independently of close callers.
-/// If its task is aborted or panics, even before the first poll, Drop faults the
-/// lifecycle and kills the actor. The task's sole result sender then drops,
-/// waking close callers with WorkerStopped instead of leaving them waiting.
 struct ShutdownCoordinator {
-    actor: ActorRef<BlengActor>,
+    shutdown_token: CancellationToken,
     lifecycle: Arc<RuntimeLifecycle>,
+    observations: Arc<ObservationHub>,
     finished: bool,
 }
 
 impl ShutdownCoordinator {
     async fn coordinate_shutdown(
         self,
-        mut actor_task: JoinHandle<Result<(BlengActor, ActorStopReason), PanicError>>,
+        mut actor_task: JoinHandle<()>,
         sender: watch::Sender<Option<Result<(), CleanupError>>>,
     ) {
         let mut phase_rx = self.lifecycle.subscribe_phase();
         let actor_join_outcome = tokio::select! {
-            // Consume unexpected completion even while the gate is Open:
-            // the returned actor's Drop faults it and retires waiters.
             outcome = &mut actor_task => outcome,
             _ = async {
-                // Do not retain watch::Ref across shutdown awaits.
                 let _ = phase_rx.wait_for(|phase| *phase != RuntimePhase::Open).await;
             } => {
+                self.observations.revoke();
                 self.lifecycle.start_cleanup();
-                let _ = self.actor.stop_gracefully().await;
+                self.shutdown_token.cancel();
                 actor_task.await
             }
         };
-        let actor_stopped = match actor_join_outcome {
-            Ok(Ok((actor, reason))) => {
-                // Joining covers on_stop/unregister, unlike mailbox closure.
-                // The returned actor still owns state until explicitly dropped.
-                drop(actor);
-                // Kameo returns Ok((actor, reason)) even for a handler
-                // panic, and records on_stop failures separately.
-                !matches!(reason, ActorStopReason::Panicked(_))
-                    && matches!(self.actor.get_shutdown_result(), Some(Ok(_)))
-            }
-            _ => {
-                self.lifecycle.fault();
-                false
-            }
-        };
+        let actor_stopped = actor_join_outcome.is_ok();
+        if !actor_stopped {
+            self.lifecycle.fault();
+        }
+        self.observations.revoke();
         self.lifecycle.start_cleanup();
-        // Even a failed actor join must wait for native cleanup before publishing.
         let cleanup_outcome = self.lifecycle.wait_for_cleanup().await;
         if !actor_stopped {
             self.finish(Err(CleanupError::WorkerStopped), sender);
@@ -194,31 +145,23 @@ impl Drop for ShutdownCoordinator {
     fn drop(&mut self) {
         if !self.finished {
             self.lifecycle.fault();
+            self.observations.revoke();
             self.lifecycle.start_cleanup();
-            self.actor.kill();
+            self.shutdown_token.cancel();
         }
     }
 }
 
-/// Owns the Tokio runtime and actor for one BLeng instance.
-///
-/// Each instance builds its own multithreaded runtime with timers enabled;
-/// it neither borrows the caller's runtime nor uses a process-global executor.
-/// Facade operations run through this owner, so another runtime can drive the
-/// caller's async wait without becoming the executor for BLeng operations.
-/// The public facade holds this owner behind `Arc`; foreign callers interact
-/// through synchronous submission and async waiting, never Tokio or Kameo types.
+/// Owns the single Tokio runtime, actor, backend assembly slot, and observation hub.
 pub(crate) struct RuntimeOwner {
-    // Runtime ownership keeps the actor executor alive for this BLeng instance.
     runtime: Option<Runtime>,
-    actor: ActorRef<BlengActor>,
+    actor: ActorHandle,
     command_ids: Arc<IdGenerator>,
     lifecycle: Arc<RuntimeLifecycle>,
-    // One bounded FIFO is intentionally single-consumer. Concurrent next_event
-    // calls serialize on this guard and divide the stream; they do not broadcast.
-    public_event_rx: Mutex<mpsc::Receiver<BleEvent>>,
-    // Only the coordinator holds the sender: its unexpected exit closes this
-    // channel and wakes every close caller with WorkerStopped.
+    observations: Arc<ObservationHub>,
+    capabilities: Arc<OnceLock<BackendCapabilities>>,
+    #[cfg(test)]
+    public_event_rx: tokio::sync::Mutex<mpsc::Receiver<BleEvent>>,
     shutdown_result_rx: watch::Receiver<Option<Result<(), CleanupError>>>,
     #[cfg(test)]
     coordinator_abort: tokio::task::AbortHandle,
@@ -226,56 +169,96 @@ pub(crate) struct RuntimeOwner {
 
 impl RuntimeOwner {
     pub(crate) fn new() -> io::Result<Self> {
-        let runtime = Builder::new_multi_thread().enable_time().build()?;
-        let (public_event_tx, public_event_rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+        // One owner needs very little scheduling: a single actor, short-lived waits and the blocking
+        // pool for backend dispatch. Default worker count (one per CPU) multiplied by every owner and
+        // every host runtime (Tauri, RN) is pure overhead, so one named worker is enough.
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(OWNER_WORKER_THREADS)
+            .thread_name("bleng-owner")
+            .enable_time()
+            .build()?;
+        let (inbox_tx, inbox_rx) = mpsc::unbounded_channel();
+        let cmd_permits = Arc::new(Semaphore::new(COMMAND_CHANNEL_CAPACITY));
+        let ingress_permits = IngressPermits::new(CONTROL_INGRESS_CAPACITY, DATA_INGRESS_CAPACITY);
+        let shutdown_token = CancellationToken::new();
+
+        #[cfg(test)]
+        let (public_event_tx, public_event_rx) = mpsc::channel(512);
+
         let (shutdown_result_tx, shutdown_result_rx) = watch::channel(None);
         let lifecycle = Arc::new(RuntimeLifecycle::new());
         let command_ids = Arc::new(IdGenerator::default());
-        let prepared = PreparedActor::new(mailbox::bounded(ACTOR_MAILBOX_CAPACITY));
-        let actor = prepared.actor_ref().clone();
-        let actor_task = {
-            let _runtime_guard = runtime.enter();
-            prepared.spawn(BlengActor::with_ids(
-                public_event_tx,
-                Arc::clone(&lifecycle),
-                Arc::clone(&command_ids),
-            ))
+        let observations = Arc::new(ObservationHub::new());
+        let capabilities = Arc::new(OnceLock::new());
+
+        let actor_impl = BlengActor::new(
+            Arc::clone(&observations),
+            #[cfg(test)]
+            Some(public_event_tx),
+            inbox_tx.clone(),
+            Arc::clone(&lifecycle),
+            #[cfg(test)]
+            Arc::clone(&command_ids),
+        );
+
+        let actor = ActorHandle {
+            inbox_tx,
+            cmd_permits,
+            ingress_permits,
+            shutdown_token: shutdown_token.clone(),
         };
-        // One coordinator owns teardown independently of all close callers.
-        // It retains no RuntimeOwner, so it cannot keep the owner/runtime alive.
+
+        let actor_task = runtime
+            .handle()
+            .spawn(actor_impl.run(inbox_rx, shutdown_token.clone()));
+
         let guard = ShutdownCoordinator {
-            actor: actor.clone(),
+            shutdown_token,
             lifecycle: Arc::clone(&lifecycle),
+            observations: Arc::clone(&observations),
             finished: false,
         };
         let coordinator_task = runtime
             .handle()
             .spawn(guard.coordinate_shutdown(actor_task, shutdown_result_tx));
         #[cfg(not(test))]
-        drop(coordinator_task); // Detach: close callers observe the watch channel.
+        drop(coordinator_task);
+
         Ok(Self {
             runtime: Some(runtime),
             actor,
             command_ids,
             lifecycle,
-            public_event_rx: Mutex::new(public_event_rx),
+            observations,
+            capabilities,
+            #[cfg(test)]
+            public_event_rx: tokio::sync::Mutex::new(public_event_rx),
             shutdown_result_rx,
             #[cfg(test)]
             coordinator_abort: coordinator_task.abort_handle(),
         })
     }
 
-    /// Nonblocking lifecycle request; the existing coordinator owns all teardown.
+    pub(crate) fn observations(&self) -> &Arc<ObservationHub> {
+        &self.observations
+    }
+
+    pub(crate) fn capabilities(&self) -> Option<BackendCapabilities> {
+        self.capabilities.get().cloned()
+    }
+
+    pub(crate) fn resource_counts(&self) -> ResourceSnapshot {
+        self.lifecycle.resource_counts()
+    }
+
     pub(crate) fn request_close(&self) {
+        self.observations.revoke();
         self.lifecycle.request_close();
     }
 
     pub(crate) async fn close(&self) -> Result<(), CleanupError> {
         let mut shutdown_result_rx = self.shutdown_result_rx.clone();
         self.request_close();
-
-        // The watch receiver observes the coordinator's retained result, not
-        // lifecycle phase changes. No close caller owns or cancels teardown.
         let outcome = shutdown_result_rx
             .wait_for(Option::is_some)
             .await
@@ -283,29 +266,44 @@ impl RuntimeOwner {
         outcome.clone().unwrap_or(Err(CleanupError::WorkerStopped))
     }
 
-    /// Synchronous bounded enqueue. No task, native entry or actor admission runs
-    /// on the caller. A full mailbox rejects only this submission, not the Hub.
     pub(crate) fn submit_operation<M: OperationSpec>(
         &self,
-        preserve_completed_result_on_close: bool,
         make_message: impl FnOnce(OperationSubmission<M::Resource>) -> M,
-    ) -> Result<OperationHandoff<M>, WaiterError>
-    where
-        BlengActor: Message<M>,
-    {
+    ) -> Result<OperationHandoff<M::Output>, WaiterError> {
+        self.submit_operation_with_start_target(None, make_message)
+    }
+
+    pub(crate) fn submit_operation_with_start_target<M: OperationSpec>(
+        &self,
+        attach_target: Option<&mut dyn FnMut(CommandId) -> Weak<dyn StartFailureTarget>>,
+        make_message: impl FnOnce(OperationSubmission<M::Resource>) -> M,
+    ) -> Result<OperationHandoff<M::Output>, WaiterError> {
         self.lifecycle.require_submission_ready()?;
         let id = self.command_ids.allocate()?.into();
         let (sender, receiver) = WaiterSender::new();
-        let submission = OperationSubmission::new(id, sender);
+        let cancellable = M::is_cancellable();
+        let submission = OperationSubmission::new(id, sender, cancellable);
+        if let Some(attach) = attach_target {
+            submission.attach_start_target(attach(id));
+        }
         let message = make_message(submission.clone());
         let correlation = message.correlation();
-        match self.actor.tell(message).try_send() {
+        let scope = message.admission_scope();
+        let cancel_submission = submission.clone();
+        let item = BeginItem {
+            command_id: id,
+            scope,
+            cancellable,
+            cancel: Box::new(move || cancel_submission.state.try_cancel_before_claim()),
+            run: Box::new(move |actor| message.handle_begin(actor)),
+        };
+        match self.actor.try_send_begin(item) {
             Ok(()) => {}
-            Err(SendError::MailboxFull(_)) => {
+            Err(TrySendBeginError::Full) => {
                 self.lifecycle.require_open()?;
                 return Err(WaiterError::SubmissionQueueFull);
             }
-            Err(_) => {
+            Err(TrySendBeginError::Closed) => {
                 self.lifecycle.require_open()?;
                 self.lifecycle.fault();
                 return Err(WaiterError::TransportFault);
@@ -317,16 +315,13 @@ impl RuntimeOwner {
             self.actor.clone(),
             Arc::clone(&self.lifecycle),
         );
-        Ok(OperationTicket::new(waiter, submission, correlation)
-            .into_handoff(preserve_completed_result_on_close))
+        Ok(OperationTicket::from_spec::<M>(waiter, submission, correlation).into_handoff())
     }
 
-    /// Linearizes cancellation on the actor. This control request has no
-    /// independent waiter or timeout and does not imply native completion.
     pub(crate) async fn cancel_operation(
         &self,
         command_id: CommandId,
-    ) -> Result<blehub::CancelOutcome, WaiterError> {
+    ) -> Result<bleng_core::CancelOutcome, WaiterError> {
         OperationControl {
             actor: self.actor.clone(),
             lifecycle: Arc::clone(&self.lifecycle),
@@ -338,8 +333,11 @@ impl RuntimeOwner {
 
     fn backend_port(&self) -> Arc<BackendPort> {
         Arc::new(BackendPort::new(
-            self.actor.clone(),
+            self.actor.inbox_tx.clone(),
+            self.actor.ingress_permits.clone(),
             Arc::clone(&self.lifecycle),
+            Arc::clone(&self.observations),
+            Arc::clone(&self.capabilities),
         ))
     }
 
@@ -361,40 +359,6 @@ impl RuntimeOwner {
         }
     }
 
-    pub(crate) async fn next_event(
-        &self,
-        timeout: Duration,
-    ) -> Result<Option<BleEvent>, EventReadError> {
-        tokio::time::timeout(timeout, async {
-            let mut public_event_rx = self.public_event_rx.lock().await;
-            let mut phase_rx = self.lifecycle.subscribe_phase();
-            loop {
-                match self.lifecycle.phase() {
-                    RuntimePhase::Faulted => return Err(EventReadError::Fault),
-                    RuntimePhase::Closed => return Ok(None),
-                    RuntimePhase::Open => {}
-                }
-                tokio::select! {
-                    event = public_event_rx.recv() => {
-                        match self.lifecycle.phase() {
-                            RuntimePhase::Faulted => return Err(EventReadError::Fault),
-                            RuntimePhase::Closed => return Ok(None),
-                            RuntimePhase::Open => {}
-                        }
-                        return Ok(event);
-                    }
-                    _ = phase_rx.changed() => {}
-                }
-            }
-        })
-        .await
-        .map_err(|_| EventReadError::Timeout)?
-    }
-
-    /// Runs a caller-bound task on this instance's runtime. Dropping the wait
-    /// aborts only this task, not an already-dispatched native BLE command.
-    /// A single task panic in poll or drop faults the owner even if its caller
-    /// already dropped the wait.
     pub(crate) async fn run_task<T: Send + 'static>(
         self: &Arc<Self>,
         future: impl Future<Output = T> + Send + 'static,
@@ -409,12 +373,10 @@ impl RuntimeOwner {
             if task_outcome.is_err() {
                 guarded.lifecycle.fault();
             }
-            // Future destructors can panic after poll succeeds; that failure wins.
             guarded.drop_future_catching_panic()?;
             task_outcome
         }))
         .await;
-        // Keep the runtime alive until the task has finished or been aborted.
         drop(owner);
         match join_outcome {
             Ok(task_outcome) => task_outcome,
@@ -443,9 +405,7 @@ impl RuntimeOwner {
 impl Drop for RuntimeOwner {
     fn drop(&mut self) {
         self.request_close();
-        // `Drop` cannot await Kameo shutdown; kill is the non-blocking final
-        // fallback. It is harmless if the actor already stopped normally.
-        self.actor.kill();
+        self.actor.shutdown_token.cancel();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }

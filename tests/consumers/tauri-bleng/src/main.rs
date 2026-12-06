@@ -12,7 +12,8 @@
 use std::path::PathBuf;
 
 use clap::{CommandFactory, Parser};
-use tauri_plugin_bleng::Backend;
+
+use tauri_plugin_bleng::BackendChoice;
 
 mod scene;
 
@@ -28,28 +29,18 @@ struct Args {
     #[arg(long = "scene-out", value_name = "RECEIPT", requires = "scene")]
     receipt: Option<PathBuf>,
 
-    /// Backend to assemble.
+    /// Owner to build.
     ///
-    /// `fake` never touches a radio and is not RF evidence; `apple-rust` is the real
-    /// CoreBluetooth backend. Defaults to `apple-rust` when this build links it, else to `fake`.
+    /// `apple` is the real CoreBluetooth backend (`apple`/`macos`/`rust` are accepted
+    /// spellings); `fake` is the in-memory owner, which never touches a radio and is not RF
+    /// evidence. Defaults to `apple` when this build links it, else to `fake`.
     #[arg(
         long,
         env = "BLENG_DESKTOP_BACKEND",
         value_name = "BACKEND",
-        value_parser = parse_backend
+        value_parser = BackendChoice::parse
     )]
-    backend: Option<Backend>,
-}
-
-/// A backend name, parsed by the plugin so the accepted spellings have one owner.
-fn parse_backend(value: &str) -> Result<Backend, String> {
-    Backend::parse(value).ok_or_else(|| {
-        if cfg!(feature = "dev-fake-backend") {
-            "expected `fake` or `apple-rust`".to_owned()
-        } else {
-            "expected `apple-rust`".to_owned()
-        }
-    })
+    backend: Option<BackendChoice>,
 }
 
 fn main() {
@@ -69,28 +60,6 @@ fn main() {
     let receipt = args
         .receipt
         .unwrap_or_else(|| PathBuf::from("scene-receipt.json"));
-
-    // The build decides the default; an explicit choice (flag, or the same option through
-    // `BLENG_DESKTOP_BACKEND`) always wins. A build with neither backend is a configuration
-    // error, reported the way clap reports one.
-    let backend = match args.backend {
-        Some(backend) => backend,
-        None if cfg!(feature = "apple-rust-backend") => Backend::AppleRust,
-        #[cfg(feature = "dev-fake-backend")]
-        None => {
-            tracing::warn!(
-                "no apple-rust-backend linked; using the in-memory fake (not RF evidence)"
-            );
-            Backend::Fake
-        }
-        #[cfg(not(feature = "dev-fake-backend"))]
-        None => Args::command()
-            .error(
-                clap::error::ErrorKind::MissingRequiredArgument,
-                "no backend: build with `--features apple-rust-backend`, or pass `--backend`",
-            )
-            .exit(),
-    };
 
     let builder = tauri::Builder::default();
 
@@ -112,8 +81,14 @@ fn main() {
         }))
     };
 
+    // The build decides the default; an explicit choice (flag, or the same option through
+    // `BLENG_DESKTOP_BACKEND`) always wins. A build with no backend at all stops the process in
+    // setup — a window that cannot answer one BLE command is not a workbench.
+    let choice = bleng_tauri_lib::launch_choice(args.backend)
+        .unwrap_or_else(|error| panic!("cannot resolve the owner: {error}"));
+
     let app = builder
-        .plugin(tauri_plugin_bleng::init(backend))
+        .plugin(tauri_plugin_bleng::init(choice))
         .setup(move |app| {
             if let Some(plan) = plan {
                 let handle = app.handle().clone();
@@ -126,8 +101,9 @@ fn main() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("cannot build the BLEngine window");
+        .build(tauri::generate_context!());
+    bleng_tauri_lib::record_bootstrap(&app);
+    let app = app.expect("cannot build the BLEngine window");
 
     app.run(|app, event| {
         if matches!(event, tauri::RunEvent::Exit) {

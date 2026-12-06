@@ -1,0 +1,24 @@
+[[set]]
+identifier = "read-only"
+description = "Least-privilege preset: observe, connect, discover GATT, read values/RSSI/MTU, and subscribe to notifications without GATT writes, bonding mutations, or shutdown."
+permissions = [
+  "observe-only",
+  "allow-adopt-peripheral",
+  "allow-adopt-platform",
+  "allow-begin-connect",
+  "allow-begin-auto-connect",
+  "allow-wait-connect",
+  "allow-connection-end",
+  "allow-begin-disconnect",
+  "allow-begin-discover-gatt",
+  "allow-begin-read-characteristic",
+  "allow-begin-read-descriptor",
+  "allow-begin-read-rssi",
+  "allow-begin-query-mtu",
+  "allow-begin-subscription",
+  "allow-wait-subscription-enabled",
+  "allow-subscription-next",
+  "allow-subscription-next-batch",
+  "allow-detach-subscription",
+  "allow-begin-disable-subscription",
+]

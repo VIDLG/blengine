@@ -15,11 +15,12 @@
     "noEmit": true,
     "skipLibCheck": true,
     "types": ["vite/client", "node"],
-    "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"],
       "@blengine/tauri-bleng": ["../../integrations/tauri-plugin-bleng/guest-js/index.ts"],
-      "@blengine/bleng-protocol": ["../../crates/bleng-protocol/ts/index.ts"],
+      "@blengine/bleng-core": ["../../crates/bleng-core/ts/index.ts"],
+      "@blengine/bleng-wire": ["../../crates/bleng-wire/ts/index.ts"],
+      "@blengine/scene-contract": ["../scene-contract/index.ts"],
       "@tauri-apps/api/*": ["./node_modules/@tauri-apps/api/*"]
     }
   },

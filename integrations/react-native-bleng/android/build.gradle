@@ -1,41 +1,103 @@
-import com.android.build.api.dsl.LibraryExtension
-
 plugins {
   id 'com.android.library'
   id 'org.jetbrains.kotlin.android'
 }
 
-ext.minSdkVersion = 24
-ext.targetSdkVersion = 36
-ext.compileSdkVersion = 36
-ext.ndkVersion = '28.2.13676358'
+// RN codegen for `specs/NativeBlengBridge.ts`: generates `NativeBlengBridgeSpec` (Java) into
+// `build/generated/source/codegen/java` and adds it to this module's main source set. The app's
+// autolinking also compiles the generated JNI provider and registers it for `NativeBlengBridge`.
+apply plugin: 'com.facebook.react'
+
+// Apply the build-directory override before `android {}` reads it, so the ubrn staging path is
+// final before the CMake arguments below capture it.
+def earlyBuildDirOverride = System.getenv("BLENG_RN_ANDROID_BUILD_DIR")
+if (earlyBuildDirOverride) {
+  layout.buildDirectory.set(new File(earlyBuildDirOverride, project.name))
+}
 
 def reactNativeArchitectures() {
   def value = rootProject.findProperty('reactNativeArchitectures')
-  return value ? value.split(',') : ['arm64-v8a', 'x86_64']
+  return value
+    ? value.split(',').collect { it.trim() }.findAll { !it.isEmpty() }
+    : ['arm64-v8a', 'x86_64']
 }
 
-def nitroPrefabFix = rootProject.file('../node_modules/react-native-nitro-modules/android/fix-prefab.gradle')
-if (!nitroPrefabFix.isFile()) {
-  nitroPrefabFix = file('../node_modules/react-native-nitro-modules/android/fix-prefab.gradle')
+def safeExtGet(prop, fallback) {
+  return rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
 }
-apply from: nitroPrefabFix
+
+// ---------------------------------------------------------------------------------------------
+// ubrn/JSI bridge staging
+//
+// The JNI bridge calls UniFFI symbols exported by `libbleng_ffi.so`, so the bridge
+// target must link that image. The image ships inside the `dev.blengine:bleng` AAR (the same
+// artifact the Kotlin seam uses); this configuration resolves it a second time only to extract the
+// native slice into a stable directory for CMake. Nothing is added to the package by this block:
+// AGP still packages the AAR's own `jni/` entries.
+// ---------------------------------------------------------------------------------------------
+// The AAR coordinate is the package's own version. Reading it from the manifest keeps one
+// declaration site: `tools/tests/packaging/test_versions.py` already pins that manifest to `VERSION`.
+def blengVersion = new groovy.json.JsonSlurper().parse(new File(project.projectDir, '../package.json')).version
+def blengFfiDir = layout.buildDirectory.dir('bleng-ffi')
+
+configurations {
+  // Resolve-only: this configuration extracts a native slice, so it is never published under the
+  // package's coordinates nor consumable by another project.
+  blengFfi {
+    canBeConsumed = false
+    canBeResolved = true
+  }
+}
+
+dependencies {
+  // The same coordinate the module depends on; this configuration only extracts its jni/ slice.
+  blengFfi "dev.blengine:bleng:$blengVersion@aar"
+}
+
+def stageBlengFfi = tasks.register('stageBlengFfi', Sync) {
+  into blengFfiDir
+  from({ configurations.blengFfi.collect { zipTree(it) } }) {
+    include 'jni/**'
+    eachFile { details -> details.path = details.path.replaceFirst('^jni/', '') }
+    includeEmptyDirs = false
+  }
+}
+
+// The image must exist before CMake configures the bridge target.
+tasks.configureEach { task ->
+  if (task.name.startsWith('configureCMake') || task.name.startsWith('buildCMake')) {
+    task.dependsOn(stageBlengFfi)
+  }
+}
 
 android {
-  namespace 'dev.blengine.reactnative.bleng'
-  compileSdk 36
-  buildToolsVersion '36.0.0'
-  ndkVersion '28.2.13676358'
+  namespace 'dev.blengine.reactnative'
+  compileSdk safeExtGet('compileSdkVersion', 36)
+  ndkVersion safeExtGet('ndkVersion', '28.2.13676358')
+
+  // The RN Gradle plugin also adds the codegen output in `finalizeDsl`. Declaring it here keeps the
+  // generated `NativeBlengBridgeSpec` on this module's java compile classpath explicitly (the same
+  // thing react-native-safe-area-context does).
+  sourceSets {
+    main {
+      java.srcDirs += project.layout.buildDirectory.dir('generated/source/codegen/java').get().asFile
+    }
+  }
 
   defaultConfig {
-    minSdk 24
+    minSdk 31
 
     consumerProguardFiles 'consumer-rules.pro'
     externalNativeBuild {
       cmake {
-        cppFlags '-frtti -fexceptions -Wall -Wextra -fstack-protector-all'
-        arguments '-DANDROID_STL=c++_shared', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
-        // Match Nitro's native slices instead of configuring AGP's default four ABIs.
+        cppFlags '-frtti -fexceptions -fstack-protector-all'
+        arguments '-DANDROID_STL=c++_shared',
+          '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+          '-DBLENG_FFI_ROOT=' + blengFfiDir.get().asFile.absolutePath
+        // The AAR ships native slices for these ABIs only, and CMake needs
+        // `${BLENG_FFI_ROOT}/${ANDROID_ABI}/libbleng_ffi.so` for every ABI it builds. The filter
+        // therefore follows the host App's `reactNativeArchitectures`; adding an ABI below without a
+        // matching slice in the image fails at CMake configure time.
         abiFilters (*reactNativeArchitectures())
       }
     }
@@ -49,17 +111,7 @@ android {
   }
 
   buildFeatures {
-    buildConfig true
     prefab true
-  }
-
-  packaging {
-    jniLibs.pickFirsts += [
-      '**/libc++_shared.so',
-      '**/libfbjni.so',
-      '**/libjsi.so',
-      '**/libreactnative.so',
-    ]
   }
 
   compileOptions {
@@ -70,49 +122,12 @@ android {
 
 kotlin {
   jvmToolchain(17)
-  sourceSets {
-    main.kotlin.srcDir('../nitrogen/generated/android/kotlin')
-  }
 }
 
 dependencies {
-  // One artifact: the BLeng image also carries the Android backend (`Supervisor.nativeAndroid`)
-  // and its Java seam, so the Kotlin backend's AAR is not a dependency any more.
-  api 'dev.blengine:bleng:0.0.1'
-  api 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2'
-  implementation 'com.facebook.react:react-android:0.87.1'
-  api project(':react-native-nitro-modules')
-  implementation 'androidx.annotation:annotation:1.9.1'
-  testImplementation 'junit:junit:4.13.2'
-
-}
-
-allprojects {
-  // A consumer may redirect this module's build output with
-  // `BLENG_RN_ANDROID_BUILD_DIR=<absolute dir>`; the package itself never names a path, so an
-  // installed copy keeps Gradle's default and cannot write outside the consumer's project. Our own
-  // host sets it to keep gigabytes out of the checked-out package (`just/react-native`).
-  def overrideBuildDir = System.getenv("BLENG_RN_ANDROID_BUILD_DIR")
-  if (overrideBuildDir) {
-    layout.buildDirectory.set(new File(overrideBuildDir, project.name))
-  }
-  configurations.configureEach {
-    resolutionStrategy.eachDependency {
-      if (requested.group == 'com.facebook.react' && requested.name == 'react-native') {
-        useTarget 'com.facebook.react:react-android:0.87.1'
-      }
-    }
-  }
-}
-
-subprojects {
-  afterEvaluate {
-    extensions.findByType(LibraryExtension)?.compileOptions {
-      sourceCompatibility JavaVersion.VERSION_17
-      targetCompatibility JavaVersion.VERSION_17
-    }
-  }
-  tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-    kotlinOptions.jvmTarget = '17'
-  }
+  // One artifact carries the image, the Android backend and the Java seam. Production code here
+  // only needs the seam; the UniFFI Kotlin surface is a test concern, so it is not `api`.
+  implementation "dev.blengine:bleng:$blengVersion"
+  // Defer React Native version selection to the consuming host application's BOM / resolution.
+  implementation 'com.facebook.react:react-android'
 }

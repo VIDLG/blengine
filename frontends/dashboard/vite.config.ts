@@ -20,7 +20,7 @@ const outDir = fileURLToPath(new URL("./dist", import.meta.url));
  */
 function externalizeLayerStatement(): Plugin {
   return {
-    name: "blehub-externalize-layer-statement",
+    name: "bleng-externalize-layer-statement",
     enforce: "post",
     writeBundle() {
       const file = resolve(outDir, "index.html");
@@ -67,8 +67,14 @@ export default defineConfig({
       ),
       // The generated client-protocol schema: the dashboard types against it directly, so a wire
       // change fails this build instead of drifting from a hand-written copy.
-      "@blengine/bleng-protocol": fileURLToPath(
-        new URL("../../crates/bleng-protocol/ts/index.ts", import.meta.url),
+      "@blengine/bleng-core": fileURLToPath(
+        new URL("../../crates/bleng-core/ts/index.ts", import.meta.url),
+      ),
+      "@blengine/bleng-wire": fileURLToPath(
+        new URL("../../crates/bleng-wire/ts/index.ts", import.meta.url),
+      ),
+      "@blengine/scene-contract": fileURLToPath(
+        new URL("../scene-contract/index.ts", import.meta.url),
       ),
       // `guest-js` lives outside this package, so Node resolution cannot walk to this project's
       // `node_modules`. The plugin's only peer dependency is the Tauri API.

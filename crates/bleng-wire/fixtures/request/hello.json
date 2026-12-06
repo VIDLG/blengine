@@ -1,0 +1,5 @@
+{
+  "type": "hello",
+  "protocolVersion": 10,
+  "clientId": "cli-1"
+}

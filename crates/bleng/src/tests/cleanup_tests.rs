@@ -1,14 +1,10 @@
-use super::{
-    AssemblyAdmissionError, CleanupError, CleanupStartResult, HubCleanup, HubRegistration,
+use super::{AssemblyAdmissionError, BackendCleanup, CleanupError, CleanupStartResult};
+use bleng_core::{
+    BackendCapabilities, BackendError, BackendEventIngressHandle, BackendGate, BleBackend,
+    BleEvent, BleEventSink, CancelOperationRequest, CancelOutcome, CommandDispatchError,
+    EventSinkError,
 };
-use blehub::{
-    BackendCapabilities, BackendEventIngressHandle, BleBackend, BleEvent, BleEventSink, BleHub,
-    BleHubError, CancelOperationRequest, CancelOutcome, CommandDispatchError, ConnectCommand,
-    DisconnectCommand, DiscoverGattCommand, EventSinkError, InitializeCommand,
-    ReadCharacteristicCommand, ReadRssiCommand, SetNotificationsCommand, StartScanCommand,
-    StopScanCommand, WriteCharacteristicCommand,
-};
-use blehub_testkit::ScenarioBackend;
+use bleng_testkit::ScenarioBackend;
 
 use std::{
     sync::{
@@ -19,13 +15,12 @@ use std::{
     time::Duration,
 };
 
-impl HubCleanup {
-    // Test fixtures need a direct attach path so cleanup behavior can be tested
-    // independently from backend assembly admission. Keep that bypass in the
-    // test module rather than exposing it from production cleanup code.
-    pub(crate) fn attach(&self, hub: Arc<BleHub>) -> Result<(), AssemblyAdmissionError> {
-        self.shared
-            .register_owned_hub(hub, HubRegistration::Unadmitted, || true)
+impl BackendCleanup {
+    pub(crate) fn commit_for_test(
+        self: &Arc<Self>,
+        gate: Arc<BackendGate>,
+    ) -> Result<(), AssemblyAdmissionError> {
+        self.with_admission(|| true, |admission| admission.commit(gate, || true))
     }
 }
 
@@ -42,47 +37,33 @@ struct BlockingDisposeBackend {
     entered_tx: SyncSender<()>,
     release_rx: std::sync::Mutex<Receiver<()>>,
     attempts: Arc<AtomicUsize>,
-    error: BleHubError,
+    error: BackendError,
 }
 
 impl BleBackend for BlockingDisposeBackend {
-    fn adopt_platform(
-        &self,
-        _command: blehub::AdoptPlatformCommand,
-    ) -> Result<(), blehub::CommandDispatchError> {
-        Err(blehub::CommandDispatchError::NotSupported {
-            detail: "this backend cannot resolve a platform identity".to_owned(),
-        })
-    }
-    delegate::delegate! {
-        to self.inner {
-            fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
-            fn bind_event_ingress(&self, ingress: Arc<BackendEventIngressHandle>) -> Result<(), BleHubError>;
-            fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError>;
-            fn set_adapter_enabled(&self, command: blehub::SetAdapterEnabledCommand) -> Result<(), CommandDispatchError>;
-            fn query_devices(&self, command: blehub::QueryDevicesCommand) -> Result<(), CommandDispatchError>;
-            fn associate_companion_device(&self, command: blehub::AssociateCompanionDeviceCommand) -> Result<(), CommandDispatchError>;
-            fn refresh_gatt_cache(&self, command: blehub::RefreshGattCacheCommand) -> Result<(), CommandDispatchError>;
-            fn start_scan(&self, command: StartScanCommand) -> Result<(), CommandDispatchError>;
-            fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError>;
-            fn connect(&self, command: ConnectCommand) -> Result<(), CommandDispatchError>;
-            fn disconnect(&self, command: DisconnectCommand) -> Result<(), CommandDispatchError>;
-            fn discover_gatt(&self, command: DiscoverGattCommand) -> Result<(), CommandDispatchError>;
-            fn read_characteristic(&self, command: ReadCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn write_characteristic(&self, command: WriteCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn set_notifications(&self, command: SetNotificationsCommand) -> Result<(), CommandDispatchError>;
-            fn read_rssi(&self, command: ReadRssiCommand) -> Result<(), CommandDispatchError>;
-            fn mtu(&self, command: blehub::MtuCommand) -> Result<(), CommandDispatchError>;
-            fn set_connection_priority(&self, command: blehub::SetConnectionPriorityCommand) -> Result<(), CommandDispatchError>;
-            fn create_bond(&self, command: blehub::CreateBondCommand) -> Result<(), CommandDispatchError>;
-            fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError>;
-            fn read_descriptor(&self, command: blehub::ReadDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn write_descriptor(&self, command: blehub::WriteDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
-        }
+    fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
+        self.inner.capabilities()
     }
 
-    fn dispose(&self) -> Result<(), BleHubError> {
+    fn bind_event_ingress(
+        &self,
+        ingress: Arc<BackendEventIngressHandle>,
+    ) -> Result<(), BackendError> {
+        self.inner.bind_event_ingress(ingress)
+    }
+
+    fn dispatch(&self, command: bleng_core::BleCommand) -> Result<(), CommandDispatchError> {
+        self.inner.dispatch(command)
+    }
+
+    fn cancel_operation(
+        &self,
+        request: CancelOperationRequest,
+    ) -> Result<CancelOutcome, CommandDispatchError> {
+        self.inner.cancel_operation(request)
+    }
+
+    fn dispose(&self) -> Result<(), BackendError> {
         self.attempts.fetch_add(1, Ordering::SeqCst);
         self.entered_tx
             .send(())
@@ -114,23 +95,26 @@ impl Drop for ReleaseOnDrop {
 }
 
 #[test]
-fn rejected_hub_before_admitted_primary_does_not_lose_primary_cleanup_slot() {
+fn concurrent_admission_is_rejected_while_primary_admission_is_in_flight() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
         .unwrap();
-    let cleanup = Arc::new(HubCleanup::new());
+    let cleanup = Arc::new(BackendCleanup::new());
     let admission = cleanup.begin_admission(|| true).unwrap();
-    let (rejected_backend, rejected_handle) = ScenarioBackend::scripted([]);
-    let rejected = BleHub::new(Arc::new(rejected_backend), Arc::new(Sink)).unwrap();
-    assert_eq!(
-        cleanup.attach(rejected),
-        Err(AssemblyAdmissionError::AdditionalHubRejected)
-    );
+    assert!(matches!(
+        cleanup.begin_admission(|| true),
+        Err(AssemblyAdmissionError::SlotOccupied)
+    ));
 
     let (primary_backend, primary_handle) = ScenarioBackend::scripted([]);
-    let primary = BleHub::new(Arc::new(primary_backend), Arc::new(Sink)).unwrap();
+    let primary = BackendGate::new(Arc::new(primary_backend), Arc::new(Sink)).unwrap();
     admission.commit(primary, || true).unwrap();
+    assert!(matches!(
+        cleanup.begin_admission(|| true),
+        Err(AssemblyAdmissionError::SlotOccupied)
+    ));
+
     cleanup.start_cleanup();
     runtime.block_on(async {
         for _ in 0..2 {
@@ -140,7 +124,6 @@ fn rejected_hub_before_admitted_primary_does_not_lose_primary_cleanup_slot() {
             );
         }
     });
-    assert_eq!(rejected_handle.dispose_count(), 1);
     assert_eq!(primary_handle.dispose_count(), 1);
 }
 
@@ -150,7 +133,7 @@ fn empty_close_is_repeatable_after_a_cancelled_waiter() {
         .enable_time()
         .build()
         .unwrap();
-    let cleanup = HubCleanup::new();
+    let cleanup = BackendCleanup::new();
     let pending = runtime.block_on(async {
         tokio::time::timeout(std::time::Duration::ZERO, cleanup.wait_for_completion()).await
     });
@@ -170,17 +153,17 @@ fn blocking_dispose_does_not_block_start_or_runtime_and_shares_error_after_cance
         .enable_time()
         .build()
         .unwrap();
-    let cleanup = Arc::new(HubCleanup::new());
+    let cleanup = Arc::new(BackendCleanup::new());
     let (backend, backend_handle) = ScenarioBackend::scripted([]);
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let mut release = ReleaseOnDrop(Some(release_tx));
     let attempts = Arc::new(AtomicUsize::new(0));
-    let error = BleHubError::BackendCleanup {
+    let error = BackendError::BackendCleanup {
         detail: "bounded disposal failure".to_owned(),
         platform_details: None,
     };
-    let hub = BleHub::new(
+    let gate = BackendGate::new(
         Arc::new(BlockingDisposeBackend {
             inner: backend,
             entered_tx,
@@ -191,7 +174,7 @@ fn blocking_dispose_does_not_block_start_or_runtime_and_shares_error_after_cance
         Arc::new(Sink),
     )
     .unwrap();
-    assert!(cleanup.attach(hub).is_ok());
+    assert!(cleanup.commit_for_test(gate).is_ok());
 
     let (started_tx, started_rx) = mpsc::sync_channel(1);
     let starter_cleanup = Arc::clone(&cleanup);
@@ -250,27 +233,23 @@ fn discarded_disposal_worker_preserves_root_and_failure_remains_observable() {
         .enable_time()
         .build()
         .unwrap();
-    let cleanup = HubCleanup::new();
+    let cleanup = Arc::new(BackendCleanup::new());
     let (backend, handle) = ScenarioBackend::scripted([]);
-    let hub = BleHub::new(Arc::new(backend), Arc::new(Sink)).unwrap();
-    let identity = Arc::downgrade(&hub);
-    cleanup.attach(hub).unwrap();
-    let CleanupStartResult::Started {
-        primary: Some(disposal),
-    } = cleanup.shared.state.lock().unwrap().start_cleanup()
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(Sink)).unwrap();
+    let identity = Arc::downgrade(&gate);
+    cleanup.commit_for_test(gate).unwrap();
+    let CleanupStartResult::Started { gate: Some(gate) } =
+        cleanup.shared.state.lock().unwrap().start_cleanup()
     else {
         panic!("primary disposal target missing");
     };
-    let slot = disposal.slot;
 
-    // Builder::spawn drops the supplied closure when it cannot create a thread.
-    // Exercise that ownership path without exhausting actual OS resources.
-    drop(disposal.into_worker(Arc::clone(&cleanup.shared)));
+    drop(Arc::clone(&cleanup.shared).into_disposal_worker(gate));
     assert_eq!(handle.dispose_count(), 0);
     assert_eq!(identity.strong_count(), 1);
     cleanup
         .shared
-        .record_disposal_result(slot, Err(CleanupError::WorkerStopped));
+        .record_disposal_result(Err(CleanupError::WorkerStopped));
     runtime.block_on(async {
         for _ in 0..2 {
             assert_eq!(
@@ -282,120 +261,29 @@ fn discarded_disposal_worker_preserves_root_and_failure_remains_observable() {
         }
     });
 
-    // The failure policy intentionally leaks the root allocation. Release this
-    // fixture's native resources explicitly without changing the recorded error.
     identity.upgrade().unwrap().dispose().unwrap();
     assert_eq!(handle.dispose_count(), 1);
 }
 
 #[test]
-fn duplicate_owned_hub_is_rejected_without_disposing_the_live_backend() {
+fn commit_after_cleanup_started_disposes_immediately_and_propagates_disposal_error() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
         .unwrap();
-    let cleanup = HubCleanup::new();
-    let (backend, handle) = ScenarioBackend::scripted([]);
-    let hub = BleHub::new(Arc::new(backend), Arc::new(Sink)).unwrap();
-    cleanup.attach(Arc::clone(&hub)).unwrap();
-    assert_eq!(
-        cleanup.attach(hub),
-        Err(AssemblyAdmissionError::DuplicateOwnedHub)
-    );
-    assert_eq!(handle.dispose_count(), 0);
+    let cleanup = Arc::new(BackendCleanup::new());
+    let admission = cleanup.begin_admission(|| true).unwrap();
     cleanup.start_cleanup();
-    runtime.block_on(async {
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), cleanup.wait_for_completion())
-                .await
-                .unwrap(),
-            Ok(())
-        );
-    });
-    assert_eq!(handle.dispose_count(), 1);
-}
-
-#[test]
-fn rejected_second_hub_is_tracked_and_its_error_is_repeatable() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_time()
-        .build()
-        .unwrap();
-    let cleanup = HubCleanup::new();
-    let (primary_backend, primary_handle) = ScenarioBackend::scripted([]);
-    let primary = BleHub::new(Arc::new(primary_backend), Arc::new(Sink)).unwrap();
-    cleanup.attach(primary).unwrap();
 
     let (backend, handle) = ScenarioBackend::scripted([]);
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let mut release = ReleaseOnDrop(Some(release_tx));
-    let error = BleHubError::BackendCleanup {
-        detail: "rejected assembly cleanup failed".to_owned(),
-        platform_details: None,
-    };
-    let rejected = BleHub::new(
-        Arc::new(BlockingDisposeBackend {
-            inner: backend,
-            entered_tx,
-            release_rx: std::sync::Mutex::new(release_rx),
-            attempts: Arc::new(AtomicUsize::new(0)),
-            error: error.clone(),
-        }),
-        Arc::new(Sink),
-    )
-    .unwrap();
-    assert_eq!(
-        cleanup.attach(Arc::clone(&rejected)),
-        Err(AssemblyAdmissionError::AdditionalHubRejected)
-    );
-    assert_eq!(
-        cleanup.attach(rejected),
-        Err(AssemblyAdmissionError::DuplicateOwnedHub)
-    );
-    entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    cleanup.start_cleanup();
-    runtime.block_on(async {
-        assert!(
-            tokio::time::timeout(Duration::from_millis(30), cleanup.wait_for_completion())
-                .await
-                .is_err()
-        );
-    });
-    release.release();
-    runtime.block_on(async {
-        for _ in 0..2 {
-            assert_eq!(
-                tokio::time::timeout(Duration::from_secs(2), cleanup.wait_for_completion())
-                    .await
-                    .unwrap(),
-                Err(CleanupError::Backend(error.clone()))
-            );
-        }
-    });
-    assert_eq!(primary_handle.dispose_count(), 1);
-    assert_eq!(handle.dispose_count(), 1);
-}
-
-#[test]
-fn late_cleanup_error_is_observable_after_an_earlier_successful_close() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_time()
-        .build()
-        .unwrap();
-    let cleanup = HubCleanup::new();
-    cleanup.start_cleanup();
-    runtime.block_on(async { assert_eq!(cleanup.wait_for_completion().await, Ok(())) });
-
-    let (backend, handle) = ScenarioBackend::scripted([]);
-    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
-    let (release_tx, release_rx) = mpsc::sync_channel(1);
-    let mut release = ReleaseOnDrop(Some(release_tx));
-    let error = BleHubError::BackendCleanup {
+    let error = BackendError::BackendCleanup {
         detail: "late assembly cleanup failed".to_owned(),
         platform_details: None,
     };
-    let late = BleHub::new(
+    let late = BackendGate::new(
         Arc::new(BlockingDisposeBackend {
             inner: backend,
             entered_tx,
@@ -406,7 +294,10 @@ fn late_cleanup_error_is_observable_after_an_earlier_successful_close() {
         Arc::new(Sink),
     )
     .unwrap();
-    assert_eq!(cleanup.attach(late), Err(AssemblyAdmissionError::Closed));
+    assert_eq!(
+        admission.commit(late, || false),
+        Err(AssemblyAdmissionError::Closed)
+    );
     entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     runtime.block_on(async {
         assert!(
@@ -430,23 +321,23 @@ fn late_cleanup_error_is_observable_after_an_earlier_successful_close() {
 }
 
 #[test]
-fn attach_racing_close_is_accounted_for() {
+fn commit_racing_close_is_accounted_for() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
         .unwrap();
-    let cleanup = Arc::new(HubCleanup::new());
+    let cleanup = Arc::new(BackendCleanup::new());
     let (backend, handle) = ScenarioBackend::scripted([]);
-    let hub = BleHub::new(Arc::new(backend), Arc::new(Sink)).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(Sink)).unwrap();
+    let admission = cleanup.begin_admission(|| true).unwrap();
     let (ready_tx, ready_rx) = mpsc::sync_channel(0);
-    let other = Arc::clone(&cleanup);
-    let attach = std::thread::spawn(move || {
+    let commit = std::thread::spawn(move || {
         ready_tx.send(()).unwrap();
-        other.attach(hub)
+        admission.commit(gate, || true)
     });
     ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     cleanup.start_cleanup();
-    let outcome = attach.join().unwrap();
+    let outcome = commit.join().unwrap();
     assert!(matches!(
         outcome,
         Ok(()) | Err(AssemblyAdmissionError::Closed)
@@ -463,15 +354,15 @@ fn attach_racing_close_is_accounted_for() {
 }
 
 #[test]
-fn cancelled_waiter_does_not_cancel_disposal_or_allow_late_attachment() {
+fn cancelled_waiter_does_not_cancel_disposal_or_allow_late_admission() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
         .unwrap();
-    let cleanup = HubCleanup::new();
+    let cleanup = Arc::new(BackendCleanup::new());
     let (backend, backend_handle) = ScenarioBackend::scripted([]);
-    let hub = BleHub::new(Arc::new(backend), Arc::new(Sink)).unwrap();
-    assert!(cleanup.attach(hub).is_ok());
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(Sink)).unwrap();
+    assert!(cleanup.commit_for_test(gate).is_ok());
     let cancelled = runtime.block_on(async {
         tokio::time::timeout(std::time::Duration::ZERO, cleanup.wait_for_completion()).await
     });
@@ -482,20 +373,8 @@ fn cancelled_waiter_does_not_cancel_disposal_or_allow_late_attachment() {
         assert_eq!(cleanup.wait_for_completion().await, Ok(()));
     });
     assert_eq!(backend_handle.dispose_count(), 1);
-
-    let (late_backend, late_handle) = ScenarioBackend::scripted([]);
-    let late_hub = BleHub::new(Arc::new(late_backend), Arc::new(Sink)).unwrap();
-    assert_eq!(
-        cleanup.attach(late_hub),
+    assert!(matches!(
+        cleanup.begin_admission(|| false),
         Err(AssemblyAdmissionError::Closed)
-    );
-    runtime.block_on(async {
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), cleanup.wait_for_completion())
-                .await
-                .unwrap(),
-            Ok(())
-        );
-    });
-    assert_eq!(late_handle.dispose_count(), 1);
+    ));
 }

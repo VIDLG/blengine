@@ -1,7 +1,7 @@
 # `@blengine/react-native-bleng` — API
 
-React Native 的有类型 BLE Central。所有操作都由一个 Rust 引擎拥有；这个包是它的 Nitro 桥，
-外加一层很小的 await 便捷接口。
+React Native 的有类型 BLE Central。所有操作都由一个 Rust 引擎拥有；这个包是它的 ubrn
+（uniffi-bindgen-react-native）JSI 桥，外加一层很小的 await 便捷接口。
 
 > 这是 [`API.md`](API.md) 的中文镜像。两个文件都被
 > `tools/tests/react_native/test_api_docs.py` 钉住：任何一个能力只要在其中一份里缺失，测试就会红，
@@ -27,7 +27,6 @@ React Native 的有类型 BLE Central。所有操作都由一个 Rust 引擎拥�
 - [扫描](#扫描)
 - [连接](#连接)
 - [设备清单与 adopt](#设备清单与-adopt)
-- [companion 关联](#companion-关联)
 - [companion 在场](#companion-在场)
 - [GATT](#gatt)
 - [MTU](#mtu)
@@ -105,7 +104,7 @@ await central.close()
 | 流程 | 快速开始没展示的部分 | 详见 |
 |---|---|---|
 | 适配器就绪与权限 | 蓝牙关着或权限被拒时 `initialize()` 仍会 resolve。检查 `snapshot.state` 与两个授权；之后的 scan/connect 可能以 `adapter_unavailable` 或 `permission` code 失败。 | [adapter 状态](#adapter-状态) |
-| 适配器变化与开关 | 初始化后收音机仍可能变化。`beginAdapterObservation()` 观察平台报告；`beginAdapterControl(enabled)` 请求开关（Android；Apple 以 `not_supported` 拒绝）。 | [adapter 状态](#adapter-状态) |
+| 适配器变化 | 初始化后收音机仍可能变化（包括 `'resetting'`）。`beginAdapterObservation()` 观察平台报告。 | [adapter 状态](#adapter-状态) |
 | 连接结束与重连 | 链路可能非请求地结束。`connection.awaitEnd(ms)` 可保留、可重读；`isConnected()` 是这条 lane 的观察；`beginAutoConnect()` 请求常驻连接（两端都支持；但二者都不在链路结束后自动重连）。 | [连接](#连接) |
 | 写入与 descriptor | 快速开始只读。写入用 `beginWrite()`（有/无响应），descriptor 用自己的 `beginRead()` / `beginWrite()`。 | [GATT](#gatt) |
 | 订阅通知 | 多数对端会推送值。`beginSubscription(mode)` 是一条 lane；用 `nextEvent(ms)` 拉取，用 `beginDisable()` 停止。 | [订阅](#订阅) |
@@ -119,7 +118,7 @@ await central.close()
 | MTU 与优先级 | Android 可查询/请求 MTU、设置连接优先级；Apple 两者都没有。 | [MTU](#mtu)、[连接优先级](#连接优先级) |
 | 绑定与缓存刷新 | Android `beginBond(pin)` / `beginRemoveBond()` 与 `beginGattCacheRefresh()`；Apple 两者都拒绝。 | [绑定](#绑定)、[GATT 缓存刷新](#gatt-缓存刷新) |
 | 清单与 adopt | `beginDeviceQuery(kind, serviceUuids)` 是只读清单（Apple 只支持 `connected`）；`adoptPeripheral(key)` 重新寻址 iOS 恢复的链路。 | [设备清单与 adopt](#设备清单与-adopt) |
-| companion 关联与在场 | 仅 Android：`beginCompanionAssociation(...)` 与 `beginCompanionPresence()`；Apple 两者都拒绝。 | [companion 关联](#companion-关联)、[companion 在场](#companion-在场) |
+| companion 在场 | 仅 Android：`beginCompanionPresence()` 流式上报已关联设备的在场变化；Apple 以 `not_supported` 拒绝。 | [companion 在场](#companion-在场) |
 | 后台与恢复 | iOS 需要 `bluetooth-central` 后台模式与 restore identifier；Android 有自己的前台/后台约束。 | [平台注意事项](#平台注意事项) |
 | 宿主声明的权限 | 宿主 App 声明蓝牙（以及 companion）权限；本包不声明 companion 权限。 | [平台注意事项](#平台注意事项) |
 
@@ -227,7 +226,6 @@ for (;;) {
 - `snapshot` 是平台的报告（`state` + 两个授权），不是 App 的推断。
 - 它不回放：`bleng.timeout` 是“没有变化”，不是“没有电台”。
 - 多个观察者可以共存，每个都收到之后的每次快照（有界，溢出 fail closed）。
-- `beginAdapterControl(enabled)` 是请求；状态仍然从这条 lane 到达。
 
 **同时用两条链路**
 
@@ -312,19 +310,17 @@ if ('failure' in submission) {
 **会话、适配器与清单**
 
 - `BlengCentral` — `createBlengCentral()` — `initialize`、`close`、`beginScan`、
-  `beginAdapterControl`、`beginAdapterObservation`、`beginCompanionAssociation`、
-  `beginCompanionPresence`、`beginDeviceQuery`、`adoptPeripheral`、`adoptPlatform`
-- `BlengAdapterObservation` — `central.beginAdapterObservation()` — `nextEvent`
-- `BlengCompanionPresence` — `central.beginCompanionPresence()` — `nextEvent`
-- `BlengAdapterControl` — `central.beginAdapterControl(enabled)` — `wait`、`cancel`
-- `BlengCompanionAssociation` — `central.beginCompanionAssociation(...)` — `wait`、`cancel`
+  `beginAdapterObservation`、`beginCompanionPresence`、`beginDeviceQuery`、`adoptPeripheral`、
+  `adoptPlatform`
+- `BlengAdapterObservation` — `central.beginAdapterObservation()` — `nextEvent`、`detach`
+- `BlengCompanionPresence` — `central.beginCompanionPresence()` — `nextEvent`、`detach`
 - `BlengDeviceQuery` — `central.beginDeviceQuery(kind, serviceUuids)` — `wait`、`cancel`
 - `BlengPlatformAdopt` — `central.adoptPlatform(platformId)` — `wait`、`cancel`
 
 **扫描与连接**
 
 - `BlengScan` — `central.beginScan()` — `waitUntilStarted`、`nextEvent`、`beginStop`、
-  `cancelStart`、`isScanning`
+  `cancelStart`、`isScanning`、`detach`
 - `BlengScanStop` — `scan.beginStop()` — `wait`、`cancel`
 - `BlengPeripheral` — 一条扫描广告 — `key`、`localName`、`beginConnect`、`beginAutoConnect`
 - `BlengConnect` — `peripheral.beginConnect()` — `wait`、`cancel`
@@ -357,12 +353,12 @@ if ('failure' in submission) {
 
 **流**
 
-- `BlengSubscription` — `characteristic.beginSubscription()` — `waitUntilEnabled`、`nextEvent`、
-  `beginDisable`、`detach`
+- `BlengSubscription` — `characteristic.beginSubscription()` — `waitUntilEnabled`、`cancel`、
+  `nextEvent`、`beginDisable`、`detach`
 - `BlengSubscriptionDisable` — `notifications.beginDisable()` — `wait`、`cancel`
 
 包含每个联合成员在内的完整导出类型清单，由生成的
-[`abi-freeze-inventory.md`](../../docs/research/bleng/abi-freeze-inventory.md#2-js--nitro-面) 给出；
+[`abi-freeze-inventory.md`](../../docs/research/abi-freeze/abi-freeze-inventory.md#2-js--规格面) 给出；
 这一页写的是行为，不是类型清单。
 
 ## 会话与 React 接线
@@ -384,11 +380,6 @@ if ('failure' in submission) {
 
 - `central.beginScan(options)` → `BlengScanSubmission` —— `{ serviceUuids, namePrefix?, exactName?,
   companyId?, minRssi?, manufacturerData?, allowDuplicates }`。
-- `central.beginAdapterControl(enabled)` → `BlengAdapterControlSubmission` —— `{ control }` 或失败；只是回执，
-  状态看 adapter lane。
-- `central.beginCompanionAssociation(serviceUuids, displayName?, deviceProfile?,
-  notifyOnDeviceNearby?)` → `BlengCompanionAssociationSubmission` —— `{ association }` 或失败；平台选择器，
-  提交后不可取消。
 - `central.beginDeviceQuery(kind, serviceUuids)` → `BlengDeviceQuerySubmission` —— `{ query }` 或失败；只读清单。
 - `central.beginCompanionPresence()` → `BlengCompanionPresenceSubmission` —— `{ companionPresence }` 或失败；
   已 opt-in 关联的在场变化。
@@ -398,7 +389,7 @@ if ('failure' in submission) {
   （`BlengPlatformAdoptSubmission` = `BlengPlatformAdoptAccepted` | `BlengFailure`；
   `BlengPlatformAdoptResult` = `BlengPlatformAdoptOutcome` | `BlengFailure`。）
 
-`state` 是 `'unknown' | 'unavailable' | 'poweredOff' | 'poweredOn'`；授权状态是
+`state` 是 `'unknown' | 'unavailable' | 'poweredOff' | 'poweredOn' | 'resetting'`；授权状态是
 `'notRequired' | 'notDetermined' | 'denied' | 'restricted' | 'authorized'`。
 
 `initialize()` 有库内上界（当前为 30 秒的 owner 装配，含 backend attach 与初始化操作）。命中上界会返回
@@ -506,14 +497,8 @@ const next = await lane.nextEvent(30_000) // { snapshot } | { ended } | { failur
   其他观察者不受影响）。
 - 它是 coexisting lane：同一 central 上可以有多个观察者，每个都收到注册之后的每一条快照；
   缓冲有界（64 条），溢出 fail closed 而不是静默丢状态。
-- 观察**不**触发恢复、**不**改变收音机：收音机真的被关掉时，失败的是那些操作，而不是这条流。
-
-`central.beginAdapterControl(isEnabled)` 返回 `{ control }`，从不返回快照：
-`control.wait(ms)` 消费平台回执（`BlengAdapterControl`，属于
-`BlengAdapterControlSubmission` = `BlengAdapterControlAccepted` | `BlengFailure`）。回执只代表
-平台接受了请求；真正的收音机状态仍然走 adapter lane。Android 在 targetSdk 33+ 可能拒绝
-（需要用户确认），Apple 一律以 `bleng.dispatch_rejected.not_supported` 拒绝 —— 两者都不会被
-报成成功。
+- 观察**不**触发恢复、**不**改变收音机：收音机真的被关掉（或报告 `'resetting'` 使缓存的原生句柄失效）时，
+  失败的是那些操作，而不是这条流。
 
 ## 扫描
 
@@ -560,6 +545,7 @@ const next = await scan.nextEvent(5_000)          // 同一时刻只能有一个
 - **同一时间只能有一个挂起 pull。** 第二次并发 `nextEvent` 会 resolve 成 `{ failure }`，
   `domain: 'delivery'`、`code: 'delivery.pull_busy'`；它**不会** throw，也不会影响已挂起的 pull
   和原生扫描。多个消费者应改用 `shareLane`（见下文），而不是抢着发两次 pull。
+- `scan.detach()` 只结束本地观察；原生扫描保持独立，直到显式 stop。
 - 观察事件的投递是一条有界 FIFO（64 条，保留最旧的）；溢出时以 `ended.reason='overflowed'`
   结束这条 lane，而不是静默丢掉一条广告。所以要持续 pull：让它被填满的正是“停止 pull 的消费者”。
 
@@ -673,38 +659,6 @@ iOS 按 UUID 保留系统已知外设（状态恢复可拉起你的 App）。“
 关联，不是链路：关联设备可能不在场，所以这些记录的 `connected`/`bonded` 都是 `false`，`localName`
 是平台给出的关联显示名（如果有）。该查询不需要运行时权限，也不会绑定或唤醒设备。
 
-## companion 关联
-
-```ts
-const submission = central.beginCompanionAssociation(
-  [HEART_RATE],
-  'My Watch',                                  // displayName，可选
-  'android.app.role.COMPANION_DEVICE_WATCH',   // deviceProfile，可选
-  true,                                        // notifyOnDeviceNearby，可选
-)
-const { association } = requireAccepted(submission)
-await association.wait(60_000)                 // 提交后不可取消
-```
-
-`central.beginCompanionAssociation(...)` 请求一次关联，返回
-`BlengCompanionAssociationSubmission`（`BlengCompanionAssociationAccepted` | `BlengFailure`）。
-
-- **仅 Android，且需要 API 33+。** Android 会弹出它自己的选择器；`wait(ms)` 在平台回报关联时成功，
-  用户拒绝或平台拒绝时失败。更早的版本只把结果回给 Activity，所以直接拒绝，而不是半支持。
-- **不可取消。** 选择器是平台 UI，不是引擎工作，没有东西可取消。`association.cancel()` 只为形状
-  统一而存在，会 resolve 成 `outcome: 'notCancellable'` 的 receipt。
-- **`deviceProfile` 是宿主的。** 它是宿主自己的平台 profile（例如
-  `android.app.role.COMPANION_DEVICE_WATCH`）；声明匹配的 `REQUEST_COMPANION_PROFILE_*` 权限由宿主
-  App 负责。本包不声明任何 companion 权限，也没有默认 profile。
-- **回执不是设备。** 要用 `beginDeviceQuery('companion', [])` 读回清单，并在连接前
-  `adoptPeripheral(key)`。
-- **`notifyOnDeviceNearby: true`** 让这次关联 opt-in 到场（presence）投递。它要求宿主声明
-  `REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE`；没有声明时，命令会在弹出选择器之前就失败，而不是留下
-  一条永远不会触发的 presence lane。presence 在关联时就在平台上被 arm；之后再打开 lane 不会为从未
-  opt-in 的关联补上订阅，所以这类关联的 lane 按设计保持静默。库会随包提供平台绑定的
-  `CompanionDeviceService`，但不申请权限、也不启用任何默认 profile。
-- Apple 以 `bleng.dispatch_rejected.not_supported` 拒绝。
-
 ## companion 在场
 
 ```ts
@@ -715,8 +669,9 @@ const next = await lane.nextEvent(30_000) // { present, key, localName? } | { en
 - 每当一个**已 opt-in** 的关联设备出现或消失，Android 就上报一次变化。presence 是关联事实，不是
   链路：`present` 从不表示已连接。`key` 与 `BlengDeviceInfo.key` 是同一个 owner 作用域的清单 key，
   所以 `adoptPeripheral(key)` 仍然是拿到可连接 capability 的唯一方式。
-- 它是边沿触发的：lane 只上报安装之后的变化，从不重放当前状态。请在
-  `beginCompanionAssociation(..., notifyOnDeviceNearby: true)` 结算之后再打开它。
+- 它是边沿触发的：lane 只上报安装之后的变化，从不重放当前状态。建立伴随设备关联以及声明
+  `REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE` 权限由宿主 App 负责（库随包提供平台绑定的
+  `CompanionDeviceService` 接收系统回调，但不申请权限也不弹出选择器）。
 - 同一时刻只有一个挂起 pull，缓冲有界（64 条），终态与 adapter lane 一样保留：`ended.reason` 是
   `'ownerClosed'` 或 `'detached'`。超时是你的边界，不结束观察。
 - Apple 以 `not_supported` 失败（`BlengFailure.code`）拒绝，因为 CoreBluetooth 没有关联模型。
@@ -885,6 +840,7 @@ await disable.wait(5_000)                                // 同时也是这条�
 - `ended.reason` 是 `'requested'`（这次或另一次 disable）、`'connectionClosed'`、`'ownerClosed'` 或
   `'overflowed'`。`'overflowed'` 只结束这一条观察 lane；原生订阅会一直运行到显式 disable。
 - `nextEvent` 必须被 pull，这条流才保持可读；慢消费者只会以自己的 `overflowed` 结束，而不是静默丢值。
+- `cancel()` 请求取消 enable 操作；与所有 cancel 一样，它只是请求，不会回滚已经建立的订阅。
 - `detach()` 只结束观察。原生订阅会一直留着，直到一次显式 disable。
 - 一次"被接受的 enable"不是"已建立的订阅"，一次 disable 回执也不是"对端已停止发送"的证明。
 
@@ -983,16 +939,16 @@ if (wasCancelRequested(receipt)) {
 }
 ```
 
-拒绝不是缺陷：拆机（stop、disconnect）以及平台选择器 / 电源请求是自己结束方式的权威，所以调用方
-无法越权。`BlengOperationError` 永远不会携带取消结果 —— 没有什么需要 `catch`。
+拒绝不是缺陷：拆机（stop、disconnect）是自己结束方式的权威，所以调用方无法越权。
+`BlengOperationError` 永远不会携带取消结果 —— 没有什么需要 `catch`。
 
-Tauri 适配器用同一组五个答案，但拼写是 canonical 的 `strum` 标签（`requested`、
-`already_terminal`、`not_in_flight`、`not_cancellable`、`owner_unavailable`）；本包用 camelCase，
-是因为其余 Nitro 联合面都是 camelCase。
+Tauri 适配器用同一组五个 camelCase 答案，因此两个 JavaScript 面上的 `requested` 判断或对
+`outcome` 的 switch 完全一致；canonical 的 `strum` 标签（snake_case）只是 daemon 日志的写法，
+不是 JS 枚举的拼写。
 
 | `cancel()` 可能 `requested` | 回答 `notCancellable` |
 |---|---|
-| GATT 读 / 写、descriptor 读 / 写、RSSI、MTU 查询 / 请求、连接优先级、bond / 解绑、GATT 缓存刷新、connect、订阅 enable / disable、scan start | `initialize()`、`scan.beginStop()`、`connection.beginDisconnect()`、`beginAdapterControl()`、`beginDeviceQuery()`、`beginCompanionAssociation()` |
+| GATT 读 / 写、descriptor 读 / 写、RSSI、MTU 查询 / 请求、连接优先级、bond / 解绑、GATT 缓存刷新、connect、订阅 enable / disable、scan start | `initialize()`、`scan.beginStop()`、`connection.beginDisconnect()`、`beginDeviceQuery()` |
 
 ## 共享一条 lane
 
@@ -1056,7 +1012,7 @@ const stopEnd = await watchEnd(connection, (next) => {
 遇到未知 `code` 时回退到 `message`，新增 `code` 不需要重新发版即可展示。
 
 `code` 可以新增；改名或删除是破坏性变更。当前的完整空间在
-[`abi-freeze-inventory.md`](../../docs/research/bleng/abi-freeze-inventory.md)。
+[`abi-freeze-inventory.md`](../../docs/research/abi-freeze/abi-freeze-inventory.md)。
 
 `platform.status` 是平台报的数值状态（Android GATT status、Apple `CBError` code）；
 `platform.attCode` 是失败来自 ATT 响应时的数值 ATT code。控制流继续只看 `code`；数值字段用于诊断
@@ -1065,7 +1021,7 @@ const stopEnd = await watchEnd(connection, (next) => {
 ### 你真正会用来分支的 code
 
 完整 code 是点分且稳定的；下面是常见子集（全集在
-[`abi-freeze-inventory.md`](../../docs/research/bleng/abi-freeze-inventory.md)）。
+[`abi-freeze-inventory.md`](../../docs/research/abi-freeze/abi-freeze-inventory.md)）。
 
 | code | domain | 含义 | 通常怎么响应 |
 |---|---|---|---|
@@ -1079,7 +1035,7 @@ const stopEnd = await watchEnd(connection, (next) => {
 | `invalid_scan_options` | input | 某个 scan 过滤值无法表示，或违反规范过滤规则 | 修正过滤条件 —— message 会指出字段；本次没有提交任何东西 |
 
 | `bleng.operation_result_consumed` | operation | 唯一一次 wait 已被消费 | 提交新 operation |
-| `supervisor.busy` | lifecycle | 另一个 lifecycle 调用仍在进行（`initialize`、`close`、恢复步骤） | 什么都没派发；等它结束后重试 |
+| `central.busy` | lifecycle | 另一个 lifecycle 调用仍在进行（`initialize`、`close`） | 什么都没派发；等它结束后重试 |
 | `delivery.pull_busy` | delivery | 第二次并发 pull | 一次只 pull 一个，或用 `shareLane` |
 
 ### 怎么区分成功与失败
@@ -1308,7 +1264,7 @@ const { connection } = await run(peripheral.beginConnect(), 10_000)
   `notifications.nextEvent(ms)`；关闭是它自己的有界回执。
 - **断开**：`cancelDeviceConnection(id)` → `connection.beginDisconnect()`；链路结束也可以从
   `connection.awaitEnd(ms)` 观察。
-- **平台差异**：MTU 请求、连接优先级、绑定/解绑、适配器电源、GATT 缓存刷新与 companion 关联都是
+- **平台差异**：MTU 请求、连接优先级、绑定/解绑、GATT 缓存刷新与 companion 清单/在场都是
   Android-only；Apple 返回 `bleng.dispatch_rejected.not_supported`，不会假装成功。
 
 如果你手里只有别的库的 ID，用 `beginDeviceQuery(kind, serviceUuids)` 找到 owner 作用域的 `key`，

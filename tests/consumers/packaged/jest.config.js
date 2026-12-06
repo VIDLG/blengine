@@ -18,10 +18,9 @@ module.exports = {
     'node_modules/(?!(?:\\.pnpm/[^/]+/node_modules/)?(?:@blengine)/)',
   ],
   moduleNameMapper: {
-    // There is no native binary and no Tauri runtime here; exactly these three modules are
+    // There is no native binary and no Tauri runtime here; exactly these two modules are
     // stubbed. Everything else under test is the installed tarball.
     '^react-native$': '<rootDir>/src/native/react-native.mock.ts',
-    '^react-native-nitro-modules$': '<rootDir>/src/native/nitro.mock.ts',
     '^@tauri-apps/api/(core|event)$': '<rootDir>/src/native/tauri-api.mock.ts',
   },
 };

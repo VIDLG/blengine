@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use blehub::{
+use bleng_core::{
     BleEvent, CommandDispatchError, CommandId, ConnectionId, GattCharacteristicId, GattSessionId,
     NotificationModeRequest, SubscriptionId,
 };
@@ -67,6 +67,19 @@ impl SubscriptionReservations {
             .get(&subscription_id)
             .ok_or(WaiterError::SubscriptionNotActive)?
             .validate_disable(session_id)
+    }
+
+    /// The session these routes were addressed through no longer exists. Stable routes go now;
+    /// a route still in transition keeps its command until the backend's terminal retires it, and
+    /// is then removed whatever that terminal says.
+    pub(super) fn invalidate_session(&mut self, session_id: GattSessionId) {
+        self.subscriptions.retain(|_, route| {
+            if route.session_id != session_id {
+                return true;
+            }
+            route.invalidate();
+            route.is_transitioning()
+        });
     }
 
     pub(super) fn reserve_enable(
@@ -172,7 +185,9 @@ impl SubscriptionReservations {
                 route.resolve_dispatch(command_id, result, connection_id)
             {
                 let subscription_id = *subscription_id;
-                if matches!(disposition, SubscriptionDisposition::Remove) {
+                if matches!(disposition, SubscriptionDisposition::Remove)
+                    || (result.is_err() && route.is_invalidated())
+                {
                     self.subscriptions.remove(&subscription_id);
                 }
                 return Some(resolution);
@@ -202,6 +217,7 @@ impl SubscriptionReservations {
             };
             retired.push(retirement.command_id);
             matches!(retirement.disposition, SubscriptionDisposition::Keep)
+                && !route.is_invalidated()
         });
         retired
     }

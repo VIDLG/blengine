@@ -26,16 +26,15 @@ const pulls: unknown[] = [];
 
 const startView = {
   platform: "test",
-  contract_version: 1,
+  contractVersion: 1,
   adapter: {
-    state: "powered_on",
-    scan_authorization: "authorized",
-    connection_authorization: "authorized",
+    state: "poweredOn",
+    scanAuthorization: "authorized",
+    connectionAuthorization: "authorized",
     name: "FakeAdapter",
   },
-  adapter_version: 1,
-  scanning: false,
-  scan_session: null,
+  adapterVersion: 1,
+  scan: { state: "idle" },
   connections: [],
   subscriptions: [],
 } as const;
@@ -130,7 +129,7 @@ async function send(request: ClientRequest) {
 
 describe("the typed Tauri surface", () => {
   it("calls the plugin's commands, not a protocol tunnel", async () => {
-    const { channel, frames } = await send({ type: "hello", protocol_version: 2, client_id: null });
+    const { channel, frames } = await send({ type: "hello", protocolVersion: 10, clientId: null });
 
     await vi.waitFor(() => expect(frames).toHaveLength(1));
     // The plugin command carries its arguments; there is no request frame anywhere.
@@ -138,7 +137,7 @@ describe("the typed Tauri surface", () => {
     expect(frames[0]).toMatchObject({
       type: "hello",
       platform: "test",
-      adapter: { state: "powered_on", name: "FakeAdapter" },
+      adapter: { state: "poweredOn", name: "FakeAdapter" },
       scan: { state: "idle" },
     });
     channel.close();
@@ -150,27 +149,31 @@ describe("the typed Tauri surface", () => {
       { kind: "ended", session: "5", reason: "requested", error: null },
     );
     const { channel, frames } = await send({
-      type: "scan_start",
+      type: "scanStart",
       millis: 5_000,
       filters: {
-        service_uuids: [],
-        name_prefix: null,
-        exact_name: null,
-        min_rssi: null,
-        company_id: null,
-        manufacturer_data: null,
-        allow_duplicates: false,
+        serviceUuids: [],
+        namePrefix: null,
+        exactName: null,
+        minRssi: null,
+        companyId: null,
+        manufacturerData: null,
+        android: null,
+        allowDuplicates: false,
       },
     });
 
-    await vi.waitFor(() => expect(frames.some((f) => f.type === "scan_done")).toBe(true));
-    expect(frames[0]).toEqual({ type: "scan_started", session: "5" });
+    await vi.waitFor(() => expect(frames.some((f) => f.type === "scanDone")).toBe(true));
+    expect(frames[0]).toEqual({ type: "scanStarted", session: "5" });
     expect(frames).toContainEqual({
       type: "event",
       peripheral: "1",
       rssi: -50,
       name: "FakePeripheral",
       services: ["fff0"],
+      manufacturerData: [],
+      serviceData: [],
+      connectable: null,
     });
     // The lane is a cursor: the page asks again only because the last answer was an item, and
     // it stops on the terminal instead of polling a dead lane forever.
@@ -190,22 +193,22 @@ describe("the typed Tauri surface", () => {
         return new Promise(() => {});
       }
       if (command === "plugin:bleng|connection_end") {
-        return { connection: "9", by: "unrequested", error: null };
+        return { connection: "9", reason: "unrequested", message: null };
       }
       return null;
     });
-    const { channel, frames } = await send({ type: "hello", protocol_version: 2, client_id: null });
+    const { channel, frames } = await send({ type: "hello", protocolVersion: 10, clientId: null });
 
     // The retained end is read per restored link; a live link parks the watcher instead.
     await vi.waitFor(() =>
       expect(argsOf("connection_end")).toEqual({ connection: "9", timeoutMs: 30000 }),
     );
-    await vi.waitFor(() => expect(frames.some((f) => f.type === "connection_ended")).toBe(true));
+    await vi.waitFor(() => expect(frames.some((f) => f.type === "connectionEnded")).toBe(true));
     channel.close();
   });
 
   it("takes `connected` from the connect receipt and the end from its own pull", async () => {
-    const { channel, frames } = await send({ type: "connect", peripheral: "1", auto_connect: false });
+    const { channel, frames } = await send({ type: "connect", peripheral: "1", autoConnect: false });
 
     await vi.waitFor(() =>
       expect(argsOf("wait_connect")).toEqual({ operation: 7, timeoutMs: undefined }),
@@ -214,7 +217,40 @@ describe("the typed Tauri surface", () => {
     // the end arrives on its own retained pull rather than a separate carrier.
     await vi.waitFor(() => expect(frames.some((f) => f.type === "connected")).toBe(true));
     expect(argsOf("begin_connect")).toEqual({ peripheral: "1" });
-    expect(frames.some((f) => f.type === "connection_ended")).toBe(false);
+    expect(frames.some((f) => f.type === "connectionEnded")).toBe(false);
+    channel.close();
+  });
+
+  it("forwards optional timeoutMs on connect and createBond", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "plugin:event|listen") return 1;
+      if (command === "plugin:event|unlisten") return null;
+      if (command === "plugin:bleng|initialize" || command === "plugin:bleng|status") {
+        return startView;
+      }
+      if (command === "plugin:bleng|adapter_next" || command === "plugin:bleng|connection_end") {
+        return new Promise(() => {});
+      }
+      if (command === "plugin:bleng|begin_connect") return { operation: 7 };
+      if (command === "plugin:bleng|wait_connect") return { connection: "1" };
+      if (command === "plugin:bleng|begin_bond") return { operation: 12 };
+      if (command === "plugin:bleng|wait_operation") return { state: "bonded" };
+      return null;
+    });
+    const { channel, frames } = await send({
+      type: "connect",
+      peripheral: "1",
+      autoConnect: false,
+      timeoutMs: 45_000,
+    });
+    await vi.waitFor(() =>
+      expect(argsOf("wait_connect")).toEqual({ operation: 7, timeoutMs: 45_000 }),
+    );
+    channel.send({ type: "createBond", connection: "1", pin: null, timeoutMs: 60_000 });
+    await vi.waitFor(() =>
+      expect(argsOf("wait_operation")).toEqual({ operation: 12, timeoutMs: 60_000 }),
+    );
+    await vi.waitFor(() => expect(frames.some((f) => f.type === "bondState")).toBe(true));
     channel.close();
   });
 
@@ -234,26 +270,26 @@ describe("the typed Tauri surface", () => {
       }
       if (command === "plugin:bleng|connection_end") {
         expect(args).toEqual({ connection: "1", timeoutMs: 30000 });
-        return { connection: "1", by: "unrequested", error: null };
+        return { connection: "1", reason: "unrequested", message: null };
       }
       return null;
     });
-    const { channel, frames } = await send({ type: "connect", peripheral: "99", auto_connect: false });
+    const { channel, frames } = await send({ type: "connect", peripheral: "99", autoConnect: false });
 
     await vi.waitFor(() =>
-      expect(frames.filter((f) => f.type === "connected" || f.type === "connection_ended")).toEqual([
+      expect(frames.filter((f) => f.type === "connected" || f.type === "connectionEnded")).toEqual([
         { type: "connected", connection: "1" },
-        { type: "connection_ended", connection: "1", by: "unrequested", message: null },
+        { type: "connectionEnded", connection: "1", reason: "unrequested", message: null },
       ]),
     );
     channel.close();
   });
 
   it("remembers the discovered GATT session instead of trusting the click", async () => {
-    const { channel, frames } = await send({ type: "discover_gatt", connection: "1" });
+    const { channel, frames } = await send({ type: "discoverGatt", connection: "1" });
     await vi.waitFor(() => expect(frames.some((f) => f.type === "gatt")).toBe(true));
 
-    channel.send({ type: "read_characteristic", connection: "1", session: "0", characteristic: "2" });
+    channel.send({ type: "readCharacteristic", connection: "1", session: "0", characteristic: "2" });
     await vi.waitFor(() => {
       expect(argsOf("begin_read_characteristic")).toEqual({
         connection: "1",
@@ -265,7 +301,7 @@ describe("the typed Tauri surface", () => {
   });
 
   it("adopts an inventory key as an explicit step", async () => {
-    const { channel, frames } = await send({ type: "adopt_peripheral", key: "1" });
+    const { channel, frames } = await send({ type: "adoptPeripheral", key: "1" });
 
     // An inventory record is data; adopting it is the explicit step that makes it addressable, and
     // the receipt is a fact the page can show.
@@ -274,7 +310,7 @@ describe("the typed Tauri surface", () => {
     );
     await vi.waitFor(() =>
       expect(frames).toContainEqual({
-        type: "peripheral_adopted",
+        type: "peripheralAdopted",
         peripheral: "1",
         source: "key",
       }),
@@ -301,14 +337,14 @@ describe("the typed Tauri surface", () => {
       }
       return null;
     });
-    const { channel, frames } = await send({ type: "adopt_platform", platform_id: "AA:BB:CC" });
+    const { channel, frames } = await send({ type: "adoptPlatform", platformId: "AA:BB:CC" });
 
     // The backend resolution is a wait, and the receipt says so: a page that also adopted a local
     // key can tell the two answers apart without depending on request order.
     await vi.waitFor(() => expect(argsOf("adopt_platform")).toEqual({ platformId: "AA:BB:CC" }));
     await vi.waitFor(() =>
       expect(frames).toContainEqual({
-        type: "peripheral_adopted",
+        type: "peripheralAdopted",
         peripheral: "1",
         source: "platform",
       }),
@@ -332,12 +368,13 @@ describe("the typed Tauri surface", () => {
       }
       return null;
     });
-    const { channel, frames } = await send({ type: "read_rssi", connection: "1" });
+    const { channel, frames } = await send({ type: "readRssi", connection: "1" });
 
     await vi.waitFor(() =>
       expect(frames).toContainEqual({
         type: "error",
         category: "adapter",
+        domain: "lifecycle",
         code: "bleng.closed",
         message: "the BLE owner has been shut down",
       }),
@@ -345,11 +382,11 @@ describe("the typed Tauri surface", () => {
     channel.close();
   });
 
-  it("carries the platform's own ATT answer into the log line", async () => {
+  it("carries the platform's own ATT answer into the frame", async () => {
     // The failure's `message` is display text only; the ATT code a peer's refusal is proved by
     // lives in `platform`. A window that printed the message alone made `radio-write-reject`
-    // unwitnessable, while the daemon carrier — whose `message` already ends with the identity —
-    // passed the same plan.
+    // unwitnessable, so the frame carries the platform record structured and the reducer renders
+    // it. The daemon's error frame carries the same field.
     invoke.mockImplementation(async (command: string) => {
       if (command === "plugin:event|listen") {
         return 1;
@@ -374,29 +411,36 @@ describe("the typed Tauri surface", () => {
             name: "CBATTErrorDomain",
             message: "The request was not supported.",
             status: 14,
-            att_code: 14,
+            attCode: 14,
           },
         };
       }
       return null;
     });
     const { channel, frames } = await send({
-      type: "write_characteristic",
+      type: "writeCharacteristic",
       connection: "1",
       session: "2",
       characteristic: "3",
       value: "eA==",
-      write_type: "with_response",
+      writeType: "withResponse",
     });
 
     await vi.waitFor(() =>
       expect(frames).toContainEqual({
         type: "error",
         category: "adapter",
+        domain: "operation",
         code: "bleng.operation.gatt",
-        message:
-          "write_characteristic: CoreBluetooth characteristic write with response failed " +
-          "[Apple CBATTErrorDomain/14, att 14]",
+        message: "write_characteristic: CoreBluetooth characteristic write with response failed",
+        platform: {
+          platform: "apple",
+          code: "14",
+          name: "CBATTErrorDomain",
+          message: "The request was not supported.",
+          status: 14,
+          attCode: 14,
+        },
       }),
     );
     channel.close();
@@ -444,7 +488,7 @@ describe("the browser carrier", () => {
     });
     listeners.get("open")?.({});
     expect(opened).toHaveBeenCalled();
-    expect(sockets[0]?.protocols).toEqual(["blehub-token.t0ken"]);
+    expect(sockets[0]?.protocols).toEqual(["bleng-token.t0ken"]);
 
     transport.send({ type: "status" });
     expect(JSON.parse(sockets[0]?.sent[0] ?? "null")).toEqual({ type: "status" });

@@ -30,11 +30,11 @@ export function isTauri(): boolean {
 
 /**
  * The browser carrier: a same-origin WebSocket, with the per-install token offered
- * as the `blehub-token.<token>` subprotocol (never a URL).
+ * as the `bleng-token.<token>` subprotocol (never a URL).
  */
 export function webSocketTransport(token: string, events: TransportEvents): Transport {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  const socket = new WebSocket(`${scheme}://${location.host}/ws`, [`blehub-token.${token}`]);
+  const socket = new WebSocket(`${scheme}://${location.host}/ws`, [`bleng-token.${token}`]);
   let opened = false;
 
   socket.addEventListener("open", () => {

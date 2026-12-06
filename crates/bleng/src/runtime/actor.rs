@@ -1,116 +1,26 @@
 //! Actor root: serialized orchestration, reservation admission, and caller settlement.
-//!
-//! # Ownership and responsibilities
-//!
-//! ```text
-//! RuntimeOwner (private Tokio runtime, actor handle, public_event_rx, shutdown_result_rx)
-//! +-- BlengActor (serialized orchestration state)
-//! |   +-- public_event_tx -> bounded BLE event FIFO -> RuntimeOwner::next_event()
-//! |   +-- waiters: CommandId -> expectation + oneshot result_tx
-//! |   +-- test-only direct-waiter allocator (release builds omit it)
-//! |   +-- resource_id_gen: independent scan/connection/GATT/subscription ID allocation
-//! |   +-- reservations: ReservationCoordinator (route-directed reservation coordination)
-//! |       +-- initialization: private NotStarted / Pending / Ready / Rejected phases
-//! |       +-- scan: private Idle / Reserved phases (one reusable scan slot)
-//! |       +-- connections: ConnectionReservations (private peripheral-keyed map)
-//! |           +-- connect/disconnect correlation
-//! |           +-- GATT: committed database + pending discovery
-//! |           +-- read/write/RSSI operation slots
-//! |           +-- subscriptions: SubscriptionId -> route + pending transition
-//! +-- RuntimeLifecycle (also shared by actor, backend port, and dispatch tasks)
-//!     +-- atomic phase + watch phase_tx
-//!     +-- HubCleanup: admission, Hub ownership, disposal, completion accounting
-//! ```
-//!
-//! The actor owns mutable operation state; shared lifecycle controls admission
-//! and fault/close transitions. Waiters stay actor-local so registration and
-//! settlement are serialized without another lock. Hub disposal belongs to
-//! cleanup, not to a reservation or waiter destructor.
-//!
-//! # Event ingress is not the public event queue
-//!
-//! ```text
-//! native backend -> BleHub ingress -> BackendPort (BleEventSink)
-//!                -> IngressEvent in actor mailbox -> BlengActor
-//! ```
-//!
-//! BackendPort implements the sink; BlengActor processes its mailbox messages.
-//! The actor publishes BLE events through public_event_tx, records correlated evidence,
-//! settles eligible waiters, then retires completed native reservations.
-//! RuntimeOwner owns public_event_rx; concurrent next_event() calls serialize on it
-//! and divide one FIFO stream rather than receiving broadcast copies. Mailbox
-//! or event-FIFO overflow faults the lifecycle instead of silently losing work.
-//!
-//! # Channel roles
-//!
-//! - public_event_tx / public_event_rx: the shared bounded BleEvent stream exposed by next_event().
-//! - result_tx / result_rx: one command's exactly-once waiter result, not an event stream.
-//! - phase_tx / phase_rx: lifecycle wake-ups; the atomic RuntimePhase is authoritative.
-//! - cleanup_signal_tx / cleanup_signal_rx: cleanup wake-ups; locked cleanup state
-//!   decides completion, not a particular signal value.
-//! - shutdown_result_tx / shutdown_result_rx: the coordinator alone publishes the
-//!   retained actor-shutdown/cleanup outcome; if it exits early, receiver closure
-//!   wakes close callers with WorkerStopped instead of leaving them pending.
-//!
-//! Channel endpoint variables use a semantic name plus _tx / _rx. Payloads,
-//! actor handles, Notify values, and receiver type aliases are not endpoints to
-//! rename by this rule. Watch notifications may coalesce; subscribers recheck
-//! the authoritative phase or cleanup state instead of treating them as a log.
-//!
-//! # ID allocation
-//!
-//! Command and resource sequences are independent and start at 1. Resources
-//! share a sequence across scan, connection, GATT session, and subscription IDs;
-//! typed command/resource IDs may have equal numeric values. Allocation is
-//! actor-confined, allows gaps after failure/cancellation, and never rolls back,
-//! reuses an issued value, or wraps. Each sequence exhausts independently.
-//!
-//! # Cancellation before mutation
-//!
-//! Commands finish fallible checks and waiter registration before launch_dispatch.
-//! The atomic caller submission is checked before invoking a synchronous reservation
-//! closure. Losing that race cancels only the waiter; no native reservation exists
-//! to roll back. The winning path registers state before spawning native dispatch,
-//! with no intervening await or normal-error return.
-//!
-//! # Waiters and reservations have different lifetimes
-//!
-//! A waiter owns caller delivery; its reservation owns native callback evidence.
-//! Local evidence and transitions live together in reservations/. The actor
-//! keeps its lifecycle and reservation roots private. messages.rs uses admission,
-//! registration, and input-processing methods, never mutable state getters.
-//! This root owns dispatch submission, event reconciliation, and coordination between
-//! reservations and caller delivery. The mailbox protocol defines requests,
-//! asynchronous inputs, and waiter control without a second command index.
-//! Imports are explicit rather than parent globs.
-//! Timeout retires only the waiter, not already-dispatched BLE work.
-//! Explicit cancellation first latches the original command, waits for native control
-//! acceptance, and only then settles its waiter as cancelled. A rejected control
-//! request clears the latch so the original operation can continue. Late callbacks
-//! still reconcile and retire the retained reservation; caller cancellation is
-//! never used as a native-retirement signal.
-//! Initialization becomes Ready only after dispatch acceptance, a correlated
-//! snapshot, and a successful terminal; success is settled before its evidence
-//! is released. Readiness is distinct from adapter power and runtime phase.
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
 };
 
-use blehub::CancelOutcome;
-use blehub::{
-    BleEvent, BleHub, CommandDispatchError, CommandId, ConnectionId, GattCharacteristicId,
+use bleng_core::CancelOutcome;
+use bleng_core::{
+    BackendGate, BleEvent, CommandDispatchError, CommandId, ConnectionId, GattCharacteristicId,
     GattDescriptorId, GattSessionId, PeripheralId, ScanSessionId, SubscriptionId,
 };
-use kameo::prelude::{Actor, ActorRef, Context};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
-use crate::waiter::{WaiterCloseReason, WaiterError, WaiterExpectation, WaiterRegistry};
+use crate::{
+    lanes::ObservationHub,
+    waiter::{WaiterCloseReason, WaiterError, WaiterRegistry},
+};
 
 use super::{
-    CommandRoute, RuntimeLifecycle, RuntimePhase,
-    messages::{CancellationResolved, DispatchResolved},
+    CommandRoute, RuntimeLifecycle, RuntimePhase, TopLevelKind,
+    messages::{BeginItem, CancellationResolved, DispatchResolved, InboxItem, InternalCompletion},
     reservations::{
         CancellationDecision, CancellationStart, DispatchAction, GattAccess, PublicationDecision,
         ReservationCoordinator, is_connection_lost,
@@ -128,57 +38,195 @@ mod test_support;
 
 #[cfg(test)]
 pub(super) use test_support::{
-    AssumeInitialized, BeginInitializeAfterCleanup, BeginInitializeWithBlockedReservation,
-    CancelledConnectionLeaf, CancelledRediscovery, CheckConsumedIds, HoldActor, RegisterWaiter,
+    BeginInitializeAfterCleanup, BeginInitializeWithBlockedReservation, CancelledConnectionLeaf,
+    CancelledLeafKind, CancelledRediscovery, HoldActor, TestActorFn,
 };
 
+/// Cloneable handle to the single [`BlengActor`] FIFO inbox and bounded permit pools.
+#[derive(Clone)]
+pub(crate) struct ActorHandle {
+    pub(super) inbox_tx: mpsc::UnboundedSender<InboxItem>,
+    pub(super) cmd_permits: Arc<Semaphore>,
+    pub(super) ingress_permits: super::IngressPermits,
+    pub(super) shutdown_token: CancellationToken,
+}
+
+impl ActorHandle {
+    pub(super) fn try_send_begin(&self, item: BeginItem) -> Result<(), TrySendBeginError> {
+        let Ok(permit) = Arc::clone(&self.cmd_permits).try_acquire_owned() else {
+            return Err(TrySendBeginError::Full);
+        };
+        if self.inbox_tx.send(InboxItem::Begin(item, permit)).is_err() {
+            return Err(TrySendBeginError::Closed);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn request_cancellation(
+        &self,
+        command_id: CommandId,
+    ) -> Result<CancellationStart, WaiterError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .inbox_tx
+            .send(InboxItem::RequestCancellation {
+                command_id,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return Err(WaiterError::TransportFault);
+        }
+        reply_rx.await.unwrap_or(Err(WaiterError::TransportFault))
+    }
+}
+
+pub(super) enum TrySendBeginError {
+    Full,
+    Closed,
+}
+
 /// Single serialized owner of BLeng orchestration state.
-///
-/// Native callbacks arrive through the actor mailbox. Reservations record the
-/// correlation state needed to reconcile dispatch, domain, terminal, and late
-/// events without exposing runtime state through UniFFI.
-#[derive(Actor)]
 pub(crate) struct BlengActor {
-    // Accessed only by publish_event(); process_event() uses that policy.
-    // RuntimeOwner owns public_event_rx; public Bleng::next_event() reads through it.
-    // This is neither backend ingress nor the per-command waiter result channel.
-    // try_send is non-blocking; a full or closed queue faults the lifecycle.
-    public_event_tx: mpsc::Sender<BleEvent>,
-    // Runtime-internal shared capability, not exposed lifecycle/cleanup storage.
-    // Dispatch tasks must clone it; actor failure closes this same gate and
-    // starts cleanup even if the actor mailbox is unusable.
+    pub(super) observations: Arc<ObservationHub>,
+    #[cfg(test)]
+    public_event_tx: Option<mpsc::Sender<BleEvent>>,
+    inbox_tx: mpsc::UnboundedSender<InboxItem>,
     lifecycle: Arc<RuntimeLifecycle>,
-    // Caller delivery only; actor confinement linearizes admission and settlement
-    // without a lock. Retiring a waiter does not retire its native reservation.
     waiters: WaiterRegistry,
-    // Direct actor tests register waiters without RuntimeOwner submission.
-    // This per-instance allocator is compiled out of production builds.
     #[cfg(test)]
     test_command_id_gen: Arc<IdGenerator>,
     resource_id_gen: IdGenerator,
-    // ReservationCoordinator owns the domain roots and route-directed coordination;
-    // waiter settlement remains here because it combines reservations with waiters.
     reservations: ReservationCoordinator,
+    /// Same-connection submissions waiting for that connection's in-flight dispatch to answer, in
+    /// submission order. Each keeps its submission permit, so the queue is bounded by it.
+    parked: std::collections::VecDeque<(BeginItem, OwnedSemaphorePermit)>,
 }
 
 impl BlengActor {
-    pub(super) fn with_ids(
-        public_event_tx: mpsc::Sender<BleEvent>,
+    pub(super) fn new(
+        observations: Arc<ObservationHub>,
+        #[cfg(test)] public_event_tx: Option<mpsc::Sender<BleEvent>>,
+        inbox_tx: mpsc::UnboundedSender<InboxItem>,
         lifecycle: Arc<RuntimeLifecycle>,
-        _command_id_gen: Arc<IdGenerator>,
+        #[cfg(test)] test_command_id_gen: Arc<IdGenerator>,
     ) -> Self {
         Self {
+            observations,
+            #[cfg(test)]
             public_event_tx,
+            inbox_tx,
             lifecycle,
             waiters: WaiterRegistry::new(),
             #[cfg(test)]
-            test_command_id_gen: _command_id_gen,
+            test_command_id_gen,
             resource_id_gen: IdGenerator::default(),
             reservations: ReservationCoordinator::default(),
+            parked: std::collections::VecDeque::new(),
         }
     }
 
-    // Pure forwarding, grouped by owner; policy and coordination stay explicit below.
+    pub(super) async fn run(
+        mut self,
+        mut inbox_rx: mpsc::UnboundedReceiver<InboxItem>,
+        shutdown_token: CancellationToken,
+    ) {
+        loop {
+            tokio::select! {
+                biased;
+                item = inbox_rx.recv() => {
+                    let Some(item) = item else {
+                        break;
+                    };
+                    self.handle_inbox_item(item).await;
+                }
+                _ = shutdown_token.cancelled() => {
+                    while let Ok(item) = inbox_rx.try_recv() {
+                        self.handle_inbox_item(item).await;
+                    }
+                    break;
+                }
+            }
+        }
+        // Whatever is still parked is admitted now; with the lifecycle no longer open each one
+        // answers through its own submission instead of being dropped unanswered.
+        for (item, _permit) in std::mem::take(&mut self.parked) {
+            (item.run)(&mut self);
+        }
+    }
+
+    async fn handle_inbox_item(&mut self, item: InboxItem) {
+        let parked_before = self.parked.len();
+        self.dispatch_inbox_item(item).await;
+        // A parked submission can only become admissible after something else happened (a
+        // dispatch answer, an event, a cancellation result), never because another one parked.
+        if !self.parked.is_empty() && self.parked.len() == parked_before {
+            self.admit_parked();
+        }
+    }
+
+    /// Parks a same-connection submission behind that connection's unanswered dispatch, or
+    /// behind an earlier parked submission for it (submission order is preserved per connection).
+    fn should_park(&self, scope: Option<ConnectionId>) -> bool {
+        scope.is_some_and(|connection| {
+            self.parked
+                .iter()
+                .any(|(parked, _)| parked.scope == Some(connection))
+                || self.reservations.connection_awaits_dispatch(connection)
+        })
+    }
+
+    /// Admits parked submissions, oldest first, whose connection no longer awaits a dispatch
+    /// answer. Admitting one usually dispatches it, which blocks that connection's later entries
+    /// again until the new dispatch answers.
+    fn admit_parked(&mut self) {
+        let mut blocked = std::collections::HashSet::new();
+        let mut keep = std::collections::VecDeque::new();
+        for (item, permit) in std::mem::take(&mut self.parked) {
+            let connection = item.scope.expect("only scoped submissions park");
+            if blocked.contains(&connection)
+                || self.reservations.connection_awaits_dispatch(connection)
+            {
+                blocked.insert(connection);
+                keep.push_back((item, permit));
+                continue;
+            }
+            (item.run)(self);
+            drop(permit);
+        }
+        self.parked = keep;
+    }
+
+    async fn dispatch_inbox_item(&mut self, item: InboxItem) {
+        match item {
+            InboxItem::Begin(item, permit) => {
+                if self.should_park(item.scope) {
+                    self.parked.push_back((item, permit));
+                    return;
+                }
+                let _permit: OwnedSemaphorePermit = permit;
+                (item.run)(self);
+            }
+            InboxItem::RequestCancellation { command_id, reply } => {
+                let _ = reply.send(self.request_operation_cancellation(command_id));
+            }
+            InboxItem::Ingress(event, permit) => {
+                let _permit: OwnedSemaphorePermit = permit;
+                self.handle_ingress_event(event);
+            }
+            InboxItem::Internal(internal) => match internal {
+                InternalCompletion::DispatchResolved(message) => {
+                    self.handle_dispatch_result(message.id, message.result);
+                }
+                InternalCompletion::CancellationResolved(message) => {
+                    self.handle_cancellation_result(message.id, message.result);
+                }
+            },
+            #[cfg(test)]
+            InboxItem::Test(run) => run(self).await,
+        }
+    }
+
     delegate::delegate! {
         to self.lifecycle {
             pub(super) fn require_open(&self) -> Result<(), WaiterError>;
@@ -189,39 +237,14 @@ impl BlengActor {
             pub(super) fn allocate_resource_id(&mut self) -> Result<u64, WaiterError>;
         }
 
-
         to self.reservations {
             pub(super) fn require_initialized(&self) -> Result<(), WaiterError>;
-
             pub(super) fn require_not_started(&self) -> Result<(), WaiterError>;
-
-            pub(super) fn require_adapter_available(&self) -> Result<(), WaiterError>;
-
-            pub(super) fn require_devices_query_available(&self) -> Result<(), WaiterError>;
-
-            pub(super) fn require_platform_adoption_available(&self) -> Result<(), WaiterError>;
-
-            pub(super) fn require_companion_association_available(&self) -> Result<(), WaiterError>;
-
-
+            pub(super) fn require_top_level_available(&self, kind: TopLevelKind) -> Result<(), WaiterError>;
             pub(super) fn require_peripheral_available(&self, peripheral_id: PeripheralId) -> Result<(), WaiterError>;
-
             pub(super) fn validate_disconnect(&self, connection_id: ConnectionId) -> Result<PeripheralId, WaiterError>;
-
             pub(super) fn validate_gatt_discovery(&self, connection_id: ConnectionId) -> Result<PeripheralId, WaiterError>;
-
-            pub(super) fn validate_rssi(&self, connection_id: ConnectionId) -> Result<PeripheralId, WaiterError>;
-
-            pub(super) fn validate_mtu(&self, connection_id: ConnectionId) -> Result<PeripheralId, WaiterError>;
-
-            pub(super) fn validate_set_connection_priority(&self, connection_id: ConnectionId) -> Result<PeripheralId, WaiterError>;
-
-            pub(super) fn validate_create_bond(&self, connection_id: ConnectionId) -> Result<PeripheralId, WaiterError>;
-
-            pub(super) fn validate_remove_bond(&self, connection_id: ConnectionId) -> Result<PeripheralId, WaiterError>;
-
-            pub(super) fn validate_refresh_gatt_cache(&self, connection_id: ConnectionId) -> Result<PeripheralId, WaiterError>;
-
+            pub(super) fn validate_connection_io(&self, connection_id: ConnectionId) -> Result<PeripheralId, WaiterError>;
             pub(super) fn validate_descriptor_access(
                 &self,
                 connection_id: ConnectionId,
@@ -229,7 +252,6 @@ impl BlengActor {
                 characteristic_id: GattCharacteristicId,
                 descriptor_id: GattDescriptorId,
             ) -> Result<PeripheralId, WaiterError>;
-
             pub(super) fn validate_gatt_access(
                 &self,
                 connection_id: ConnectionId,
@@ -237,71 +259,161 @@ impl BlengActor {
                 characteristic_id: GattCharacteristicId,
                 access: GattAccess,
             ) -> Result<PeripheralId, WaiterError>;
-
             pub(super) fn validate_notification_enable(
                 &self,
                 connection_id: ConnectionId,
                 session_id: GattSessionId,
                 characteristic_id: GattCharacteristicId,
             ) -> Result<PeripheralId, WaiterError>;
-
             pub(super) fn validate_notification_disable(
                 &self,
                 connection_id: ConnectionId,
                 session_id: GattSessionId,
                 subscription_id: SubscriptionId,
             ) -> Result<(PeripheralId, GattCharacteristicId), WaiterError>;
-
-
             pub(super) fn require_scan_available(&self) -> Result<(), WaiterError>;
-
             pub(super) fn validate_scan_stop(&self, session_id: ScanSessionId) -> Result<(), WaiterError>;
-
-
         }
+    }
+
+    pub(super) fn admit_operation<R>(
+        &mut self,
+        submission: OperationSubmission<R>,
+        run: impl FnOnce(&mut Self) -> Result<R, WaiterError>,
+    ) {
+        let result = (|| {
+            self.require_open()?;
+            run(self)
+        })();
+        submission.resolve(result);
+    }
+
+    pub(super) fn dispatch_command<R, C: Into<bleng_core::BleCommand> + Send + 'static>(
+        &mut self,
+        submission: &OperationSubmission<R>,
+        command_id: CommandId,
+        reserve: impl FnOnce(&mut ReservationCoordinator),
+        command: C,
+    ) -> Result<(), WaiterError> {
+        self.launch_dispatch(submission, command_id, reserve, move |gate| {
+            gate.dispatch(command)
+        })
+    }
+
+    pub(super) fn admit_top_level<C: Into<bleng_core::BleCommand> + Send + 'static>(
+        &mut self,
+        submission: OperationSubmission,
+        kind: TopLevelKind,
+        build: impl FnOnce(CommandId) -> C,
+    ) {
+        self.admit_operation(submission.clone(), |actor| {
+            actor.require_initialized()?;
+            actor.require_top_level_available(kind)?;
+            let command_id =
+                actor.register_operation_waiter(&submission, CommandRoute::TopLevel(kind))?;
+            actor.dispatch_command(
+                &submission,
+                command_id,
+                |reservations| reservations.reserve_top_level(kind, command_id),
+                build(command_id),
+            )
+        });
+    }
+
+    pub(super) fn admit_validated_io<C: Into<bleng_core::BleCommand> + Send + 'static>(
+        &mut self,
+        submission: OperationSubmission,
+        connection_id: ConnectionId,
+        validate: impl FnOnce(&Self) -> Result<PeripheralId, WaiterError>,
+        kind: super::reservations::IoKind,
+        build: impl FnOnce(CommandId) -> C,
+    ) {
+        self.admit_operation(submission.clone(), |actor| {
+            actor.require_initialized()?;
+            let peripheral_id = validate(actor)?;
+            let command_id = actor.register_waiter_with_policy(
+                &submission,
+                CommandRoute::Connection { connection_id },
+                !kind.survives_disconnect(),
+            )?;
+            actor.dispatch_command(
+                &submission,
+                command_id,
+                |reservations| reservations.reserve_io(peripheral_id, command_id, kind),
+                build(command_id),
+            )
+        });
+    }
+
+    pub(super) fn admit_connection_io<C: Into<bleng_core::BleCommand> + Send + 'static>(
+        &mut self,
+        submission: OperationSubmission,
+        connection_id: ConnectionId,
+        kind: super::reservations::IoKind,
+        build: impl FnOnce(CommandId) -> C,
+    ) {
+        self.admit_validated_io(
+            submission,
+            connection_id,
+            |actor| actor.validate_connection_io(connection_id),
+            kind,
+            build,
+        );
     }
 
     pub(super) fn register_operation_waiter<R>(
         &mut self,
         submission: &OperationSubmission<R>,
-        expectation: WaiterExpectation,
+        route: CommandRoute,
+    ) -> Result<CommandId, WaiterError> {
+        let fails_on_disconnect = matches!(route, CommandRoute::Connection { .. });
+        self.register_waiter_with_policy(submission, route, fails_on_disconnect)
+    }
+
+    pub(super) fn register_disconnect_waiter(
+        &mut self,
+        submission: &OperationSubmission,
+        connection_id: ConnectionId,
+    ) -> Result<CommandId, WaiterError> {
+        self.register_waiter_with_policy(
+            submission,
+            CommandRoute::Connection { connection_id },
+            false,
+        )
+    }
+
+    fn register_waiter_with_policy<R>(
+        &mut self,
+        submission: &OperationSubmission<R>,
+        route: CommandRoute,
+        fails_on_disconnect: bool,
     ) -> Result<CommandId, WaiterError> {
         if !submission.state.is_cancelled() {
             self.waiters.register_sender(
                 submission.id,
-                expectation,
+                fails_on_disconnect,
                 submission.state.result_tx.clone(),
             )?;
-            self.reservations
-                .register_command(submission.id, CommandRoute::from(expectation));
+            self.reservations.register_command(submission.id, route);
         }
         Ok(submission.id)
     }
 
-    /// Acquires the dispatch root before the atomic cancel-versus-claim point.
-    /// Preparation failure settles the waiter without installing a reservation.
-    /// After claim, reservation installation is synchronous/infallible and precedes
-    /// native dispatch; no await or normal-error path may intervene.
-    pub(super) fn launch_dispatch<R: kameo::Reply, Resource>(
+    pub(super) fn launch_dispatch<Resource>(
         &mut self,
-        actor_context: &Context<Self, R>,
         submission: &OperationSubmission<Resource>,
         command_id: CommandId,
         reserve: impl FnOnce(&mut ReservationCoordinator),
-        dispatch: impl FnOnce(Arc<BleHub>) -> Result<(), CommandDispatchError> + Send + 'static,
+        dispatch: impl FnOnce(Arc<BackendGate>) -> Result<(), CommandDispatchError> + Send + 'static,
     ) -> Result<(), WaiterError> {
-        let hub = match self.lifecycle.hub_for_dispatch() {
+        let hub = match self.lifecycle.gate_for_dispatch() {
             Ok(hub) => hub,
             Err(error) => {
-                // Do not publish before rejection wins the submission CAS.
-                // The shared sender remains available to cancellation/resolve.
                 self.waiters.discard(command_id);
                 self.reservations.remove_commands([command_id]);
                 return Err(error);
             }
         };
-        // CAS is the cancellation-versus-dispatch linearization point. Only
-        // explicit cancellation can revoke an unclaimed eager request.
         if !submission.try_claim() {
             self.waiters.cancel(command_id);
             self.reservations.remove_commands([command_id]);
@@ -311,16 +423,17 @@ impl BlengActor {
         let completion = self.reservations.attach_completion_observer(command_id);
         submission.observe_completion(completion);
         let lifecycle = Arc::clone(&self.lifecycle);
-        let actor = actor_context.actor_ref().clone();
+        let inbox_tx = self.inbox_tx.clone();
         tokio::task::spawn_blocking(move || {
             match catch_unwind(AssertUnwindSafe(|| dispatch(hub))) {
                 Ok(result) => {
-                    if actor
-                        .tell(DispatchResolved {
-                            id: command_id,
-                            result,
-                        })
-                        .try_send()
+                    if inbox_tx
+                        .send(InboxItem::Internal(InternalCompletion::DispatchResolved(
+                            DispatchResolved {
+                                id: command_id,
+                                result,
+                            },
+                        )))
                         .is_err()
                         && lifecycle.is_open()
                     {
@@ -333,16 +446,27 @@ impl BlengActor {
         Ok(())
     }
 
-    /// Starts native cancellation without conflating it with caller waiter
-    /// retirement. The caller waits for the native control receipt; the waiter is
-    /// settled only after that receipt succeeds, while the reservation remains
-    /// until native terminal evidence permits retirement.
     pub(super) fn request_operation_cancellation(
         &mut self,
         command_id: CommandId,
-        actor: ActorRef<Self>,
     ) -> Result<CancellationStart, WaiterError> {
         self.require_open()?;
+        if let Some(position) = self
+            .parked
+            .iter()
+            .position(|(item, _)| item.command_id == command_id)
+        {
+            if !self.parked[position].0.cancellable {
+                return Ok(CancellationStart::Answered(CancelOutcome::NotCancellable));
+            }
+            let (item, _permit) = self.parked.remove(position).expect("located parked item");
+            let outcome = if (item.cancel)() {
+                CancelOutcome::Requested
+            } else {
+                CancelOutcome::AlreadyTerminal
+            };
+            return Ok(CancellationStart::Answered(outcome));
+        }
         let Some(decision) = self.reservations.request_cancellation(command_id) else {
             return Ok(CancellationStart::Answered(CancelOutcome::NotInFlight));
         };
@@ -353,7 +477,7 @@ impl BlengActor {
                     .reservations
                     .try_claim_cancellation_dispatch(command_id)
                 {
-                    self.dispatch_native_cancellation(command_id, actor);
+                    self.dispatch_native_cancellation(command_id);
                 }
                 Ok(CancellationStart::Pending(receiver))
             }
@@ -366,15 +490,10 @@ impl BlengActor {
         }
     }
 
-    /// Native cancellation is a detached control-plane call. Its return value
-    /// confirms only that the backend accepted the control request; the original
-    /// reservation still waits for its own callback/recovery evidence.
-    fn dispatch_native_cancellation(&mut self, command_id: CommandId, actor: ActorRef<Self>) {
-        let hub = match self.lifecycle.hub_for_dispatch() {
+    fn dispatch_native_cancellation(&mut self, command_id: CommandId) {
+        let hub = match self.lifecycle.gate_for_dispatch() {
             Ok(hub) => hub,
             Err(error) => {
-                // A closed owner answers the caller; only a still-open runtime that cannot reach
-                // its hub is a fault.
                 let faulted = !matches!(error, WaiterError::Closed);
                 self.handle_cancellation_result(command_id, Err(error));
                 if faulted {
@@ -384,6 +503,7 @@ impl BlengActor {
             }
         };
         let lifecycle = Arc::clone(&self.lifecycle);
+        let inbox_tx = self.inbox_tx.clone();
         tokio::task::spawn_blocking(move || {
             let result = match catch_unwind(AssertUnwindSafe(|| hub.cancel_operation(command_id))) {
                 Ok(result) => result.map_err(WaiterError::DispatchRejected),
@@ -392,12 +512,13 @@ impl BlengActor {
                     Err(WaiterError::TransportFault)
                 }
             };
-            if actor
-                .tell(CancellationResolved {
-                    id: command_id,
-                    result,
-                })
-                .try_send()
+            if inbox_tx
+                .send(InboxItem::Internal(
+                    InternalCompletion::CancellationResolved(CancellationResolved {
+                        id: command_id,
+                        result,
+                    }),
+                ))
                 .is_err()
                 && lifecycle.is_open()
             {
@@ -411,17 +532,16 @@ impl BlengActor {
         command_id: CommandId,
         result: Result<CancelOutcome, WaiterError>,
     ) {
-        // Only `Requested` means a controller accepted: the other arms are answers, and they must
-        // not withdraw the caller's waiter.
         let requested = matches!(result, Ok(CancelOutcome::Requested));
         let public_events = self
             .reservations
-            .resolve_cancellation_and_release_public_events(command_id, result.clone());
+            .resolve_cancellation_and_release_public_events(command_id, result);
         if let Some(completion) = self.reservations.command_completion(command_id) {
+            if requested {
+                completion.confirm_completed();
+            }
             completion.resolve_cancellation_outcome(requested);
         }
-        // Evidence was already recorded. Publish only, preserving arrival order;
-        // replaying process_event here would settle/reconcile the same callback twice.
         for event in public_events {
             if self.publish_event(&event).is_err() {
                 return;
@@ -433,19 +553,13 @@ impl BlengActor {
             self.reservations.try_clear_cancellation(command_id);
             self.settle_waiter_if_ready(command_id);
         }
-        // Native completion may already be recorded while its control receipt
-        // was pending. Settle caller delivery before releasing that evidence.
         self.advance_and_retire_reservations();
     }
 
-    /// Reconciles one backend callback without exposing reservation state to handlers.
     pub(super) fn handle_ingress_event(&mut self, event: BleEvent) {
         if !self.lifecycle.is_open() {
             return;
         }
-        // Foreign-command disconnects remain visible publicly, but must neither
-        // enter another command's dispatch buffer nor mutate its native lifecycle.
-        // Its own connection's publication order still applies.
         if self.reservations.is_foreign_disconnect(&event) {
             self.process_event(event);
             return;
@@ -463,23 +577,23 @@ impl BlengActor {
         }
     }
 
-    /// Applies native dispatch acknowledgement before replaying its buffered callbacks.
     pub(super) fn handle_dispatch_result(
         &mut self,
         command_id: CommandId,
         result: Result<(), CommandDispatchError>,
-        actor: ActorRef<Self>,
     ) {
-        // Dispatch reconciliation may release the reservation; retain only its
-        // existing completion link long enough to publish authoritative rejection.
         let completion = self.reservations.command_completion(command_id);
         let cancellation_requested =
             result.is_err() && self.reservations.is_cancellation_requested(command_id);
         if cancellation_requested {
-            // A rejected native dispatch never became cancellable. The caller's cancel did win
-            // locally (the waiter is retired), so the receipt is `Requested`: the operation's own
-            // terminal is the dispatch rejection that follows, not a native cancellation.
-            self.handle_cancellation_result(command_id, Ok(CancelOutcome::Requested));
+            // Dispatch was rejected before native cancellation could run; the operation is already
+            // terminal with the dispatch error, never `CancelOutcome::Requested`.
+            self.handle_cancellation_result(command_id, Ok(CancelOutcome::AlreadyTerminal));
+        }
+        if result.is_err()
+            && let Some(connection_id) = self.reservations.disconnect_connection(command_id)
+        {
+            self.observations.clear_operator_disconnect(connection_id);
         }
         let resolution = self.reservations.resolve_dispatch(command_id, &result);
         if result.is_ok()
@@ -487,7 +601,7 @@ impl BlengActor {
                 .reservations
                 .try_claim_cancellation_dispatch(command_id)
         {
-            self.dispatch_native_cancellation(command_id, actor);
+            self.dispatch_native_cancellation(command_id);
         }
         match resolution.action {
             DispatchAction::NoAction => {}
@@ -501,10 +615,7 @@ impl BlengActor {
                 self.lifecycle.fault();
             }
         }
-        if let Err(error) = result
-            && !cancellation_requested
-        {
-            // Rejection wins before replayed passive loss can affect this waiter.
+        if let Err(error) = result {
             if let Some(completion) = completion {
                 completion.record_outcome(false, false);
             }
@@ -537,7 +648,6 @@ impl BlengActor {
                 return;
             }
         }
-        // Publication cannot be retracted if admission raced concurrent shutdown.
         if !self.lifecycle.is_open() || self.reservations.is_foreign_disconnect(&event) {
             return;
         }
@@ -556,31 +666,26 @@ impl BlengActor {
         self.advance_and_retire_reservations();
     }
 
-    /// Settle caller delivery before retiring native reservations, including for late callbacks.
     fn settle_event_waiters(&mut self, event: &BleEvent) {
-        if let BleEvent::ConnectionStateChanged { connection_id, .. } = event
-            && is_connection_lost(event, *connection_id)
-        {
-            // Dispatch-pending callbacks stay buffered until dispatch resolves.
-            // Completed results survive in the waiter owner; all unfinished
-            // connection-bound waiters still fail immediately, even during cancel.
-            let command_ids = self.reservations.accepted_command_ids(*connection_id);
-            let disconnect_command = self.reservations.disconnect_command(*connection_id);
-            for command_id in &command_ids {
-                // Explicit disconnect still requires its own terminal. A completed
-                // native result awaiting cancellation must keep its deferred outcome.
-                if Some(*command_id) == disconnect_command {
-                    continue;
+        if let BleEvent::ConnectionStateChanged { connection_id, .. } = event {
+            if is_connection_lost(event, *connection_id) {
+                let command_ids = self.reservations.accepted_command_ids(*connection_id);
+                for command_id in &command_ids {
+                    if self
+                        .reservations
+                        .survives_disconnect(*connection_id, *command_id)
+                    {
+                        continue;
+                    }
+                    if let Some(completion) = self.reservations.command_completion(*command_id)
+                        && !completion.is_completed()
+                    {
+                        completion.confirm_completed();
+                        completion.record_outcome(false, false);
+                    }
                 }
-                if let Some(completion) = self.reservations.command_completion(*command_id)
-                    && !completion.is_completed()
-                {
-                    completion.record_outcome(false, false);
-                }
+                self.waiters.disconnect_commands(command_ids);
             }
-            self.waiters.disconnect_commands(command_ids);
-            // Passive loss may complete an explicit disconnect's domain evidence,
-            // but its own terminal is still required for successful settlement.
             if let Some(command_id) = self.reservations.disconnect_command(*connection_id) {
                 self.settle_waiter_if_ready(command_id);
             }
@@ -595,39 +700,33 @@ impl BlengActor {
         }
     }
 
-    /// Advances and retires reservations after waiter settlement.
     fn advance_and_retire_reservations(&mut self) {
-        if self.reservations.advance_and_retire().is_err() {
-            // Accepted initialization failure invalidates even a caller-retired Hub.
-            self.lifecycle.fault();
+        match self.reservations.advance_and_retire() {
+            Ok(failed_disconnects) => {
+                for connection_id in failed_disconnects {
+                    self.observations.clear_operator_disconnect(connection_id);
+                }
+            }
+            Err(_) => self.lifecycle.fault(),
         }
     }
 
-    /// Checks admission and enqueues one outward event before evidence processing.
-    /// Success means local enqueue only; process_event() rechecks the lifecycle before
-    /// processing evidence. Queue failure faults the lifecycle.
     fn publish_event(&self, event: &BleEvent) -> Result<(), WaiterError> {
         self.require_open()?;
-        if self.public_event_tx.try_send(event.clone()).is_err() {
-            self.lifecycle.fault();
-            return Err(WaiterError::TransportFault);
+        self.observations.publish_event(event);
+        #[cfg(test)]
+        if let Some(tx) = &self.public_event_tx {
+            let _ = tx.try_send(event.clone());
         }
         Ok(())
     }
 
-    /// Settles a caller waiter from the authoritative reservation state.
-    ///
-    /// The reservation may outlive the waiter after timeout or cancellation;
-    /// this method is therefore intentionally a no-op when no result is ready
-    /// or when the waiter has already retired.
     fn settle_waiter_if_ready(&mut self, command_id: CommandId) {
         let has_waiter = self.waiters.contains(command_id);
         let cancellation_requested = self.reservations.is_cancellation_requested(command_id);
         if !cancellation_requested && self.waiters.try_finish_deferred(command_id) {
             return;
         }
-        // Direct actor tests may install reservations without launch_dispatch;
-        // production submissions always have the directory-owned observer.
         let completion = self
             .reservations
             .command_completion(command_id)
@@ -642,12 +741,8 @@ impl BlengActor {
         if let Some(result) = self.reservations.waiter_result(command_id) {
             if let Some(completion) = completion {
                 completion.confirm_completed();
-                // This summary survives caller pruning but must not freeze a
-                // native success while cancellation still owns the final result.
                 completion.record_outcome(result.is_ok(), cancellation_requested);
             }
-            // Control owns delivery while pending or accepted, but not the
-            // authoritative native completion observation retained by the handle.
             if has_waiter {
                 if cancellation_requested {
                     self.waiters.defer_result(command_id, result);
@@ -661,16 +756,9 @@ impl BlengActor {
 
 impl Drop for BlengActor {
     fn drop(&mut self) {
-        // Runs for every actor teardown, not only failures. RuntimeOwner::close()
-        // closes the gate before stop_gracefully() and waits for actor shutdown
-        // plus cleanup. RuntimeOwner::Drop also closes it before the kill fallback.
-        // Fault-driven teardown already has a Faulted gate; preserve that reason.
         if self.lifecycle.is_open() {
-            // Only an actor that stops while admission is still open is unexpected.
-            // Retire its Hub rather than leave live native state or stranded waiters.
             self.lifecycle.fault();
         }
-        // Normal teardown also releases/fails every remaining caller waiter.
         let reason = if self.lifecycle.phase() == RuntimePhase::Faulted {
             WaiterCloseReason::TransportFault
         } else {

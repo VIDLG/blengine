@@ -1,6 +1,6 @@
 // The *packed* Tauri guest package, loaded as a downstream window would load it: identity
 // constants, the command list and the failure guard must be there, and the wire types must still be
-// reachable through `@blengine/bleng-protocol` (which the install resolved from `dist/`).
+// reachable through `@blengine/bleng-core` (which the install resolved from `dist/`).
 import { COMMANDS, PLUGIN_NAME, adapterNext, isFailure, isIdle } from '@blengine/tauri-bleng'
 import type { Failure, ScanFiltersInput } from '@blengine/tauri-bleng'
 
@@ -28,6 +28,6 @@ it('narrows a failure by its stable domain and code', () => {
 })
 
 it('keeps the caller-side filter shape importable', () => {
-  const filters: ScanFiltersInput = { service_uuids: [], allow_duplicates: false }
-  expect(filters.service_uuids).toEqual([])
+  const filters: ScanFiltersInput = { serviceUuids: [], allowDuplicates: false }
+  expect(filters.serviceUuids).toEqual([])
 })

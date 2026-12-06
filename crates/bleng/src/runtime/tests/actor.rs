@@ -1,16 +1,13 @@
 use super::BlengActor;
 use crate::{
-    runtime::{RuntimeLifecycle, shared::IdGenerator},
-    waiter::{WaiterError, WaiterExpectation},
+    runtime::{CommandRoute, RuntimeLifecycle, shared::IdGenerator},
+    waiter::WaiterError,
 };
-use blehub::{BleEvent, CancelOutcome, GattCharacteristicId, GattSessionId, PeripheralId};
+use bleng_core::{BleEvent, CancelOutcome, GattCharacteristicId, GattSessionId, PeripheralId};
 use std::sync::Arc;
 
 #[path = "publication.rs"]
 mod publication;
-
-#[path = "operation_observation.rs"]
-mod operation_observation;
 
 #[test]
 fn explicit_cancellation_retains_pre_dispatch_reservation_until_dispatch_resolves() {
@@ -18,7 +15,14 @@ fn explicit_cancellation_retains_pre_dispatch_reservation_until_dispatch_resolve
 
     let lifecycle = Arc::new(RuntimeLifecycle::new());
     let (event_tx, _event_rx) = channel(1);
-    let mut actor = BlengActor::with_ids(event_tx, lifecycle, Arc::new(IdGenerator::default()));
+    let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut actor = BlengActor::new(
+        Arc::new(crate::lanes::ObservationHub::new()),
+        Some(event_tx),
+        internal_tx,
+        lifecycle,
+        Arc::new(IdGenerator::default()),
+    );
     let connection_id = 10.into();
     let peripheral_id = PeripheralId { value: 20 };
     let session_id = GattSessionId { value: 30 };
@@ -30,11 +34,7 @@ fn explicit_cancellation_retains_pre_dispatch_reservation_until_dispatch_resolve
         connection_id,
     );
     let (command_id, mut result_rx) = actor
-        .register_waiter(WaiterExpectation::CharacteristicRead(
-            connection_id,
-            session_id,
-            characteristic_id,
-        ))
+        .register_waiter(CommandRoute::Connection { connection_id })
         .unwrap();
     actor.reservations.test_connections().reserve_read(
         peripheral_id,
@@ -105,13 +105,16 @@ fn cancellation_receipt_survives_early_terminal(
     cancelled_terminal: bool,
 ) {
     use crate::{runtime::reservations::CancellationDecision, waiter::WaiterSuccess};
-    use blehub::{BleErrorCategory, BleEventError, ConnectionState, ConnectionStateResult};
+    use bleng_core::{BleErrorCategory, BleEventError, ConnectionState, ConnectionStateResult};
     use tokio::sync::{mpsc::channel, oneshot::error::TryRecvError};
 
     let lifecycle = Arc::new(RuntimeLifecycle::new());
     let (event_tx, mut event_rx) = channel(16);
-    let mut actor = BlengActor::with_ids(
-        event_tx,
+    let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut actor = BlengActor::new(
+        Arc::new(crate::lanes::ObservationHub::new()),
+        Some(event_tx),
+        internal_tx,
         Arc::clone(&lifecycle),
         Arc::new(IdGenerator::default()),
     );
@@ -141,11 +144,7 @@ fn cancellation_receipt_survives_early_terminal(
     });
 
     let (command_id, mut result_rx) = actor
-        .register_waiter(WaiterExpectation::CharacteristicRead(
-            connection_id,
-            session_id,
-            characteristic_id,
-        ))
+        .register_waiter(CommandRoute::Connection { connection_id })
         .unwrap();
     actor.reservations.test_connections().reserve_read(
         peripheral_id,
@@ -275,89 +274,72 @@ fn cancellation_receipt_survives_early_terminal(
 }
 
 #[test]
-fn typed_boundary_pending_public_evidence_and_release_overflow_fail_closed() {
+fn typed_boundary_pending_public_evidence_overflow_fails_closed() {
     use crate::runtime::reservations::CancellationDecision;
     use tokio::sync::mpsc::channel;
-    for overflow_on_release in [false, true] {
-        let lifecycle = Arc::new(RuntimeLifecycle::new());
-        let (event_tx, mut event_rx) = channel(1);
-        let mut actor = BlengActor::with_ids(
-            event_tx,
-            Arc::clone(&lifecycle),
-            Arc::new(IdGenerator::default()),
-        );
-        let peripheral = PeripheralId { value: 20 };
+    let lifecycle = Arc::new(RuntimeLifecycle::new());
+    let (event_tx, mut event_rx) = channel(1);
+    let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut actor = BlengActor::new(
+        Arc::new(crate::lanes::ObservationHub::new()),
+        Some(event_tx),
+        internal_tx,
+        Arc::clone(&lifecycle),
+        Arc::new(IdGenerator::default()),
+    );
+    let peripheral = PeripheralId { value: 20 };
+    actor
+        .reservations
+        .test_connections()
+        .reserve_connection(peripheral, 0.into(), 10.into());
+    let (command_id, mut result_rx) = actor
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 10.into(),
+        })
+        .unwrap();
+    actor.reservations.test_connections().reserve_read(
+        peripheral,
+        command_id,
+        30.into(),
+        40.into(),
+    );
+    actor.reservations.resolve_dispatch(command_id, &Ok(()));
+    let receipt = match actor.reservations.request_cancellation(command_id) {
+        Some(CancellationDecision::Accepted(receipt)) => receipt,
+        _ => panic!("cancellation must be admitted"),
+    };
+    assert!(
         actor
             .reservations
-            .test_connections()
-            .reserve_connection(peripheral, 0.into(), 10.into());
-        let (command_id, mut result_rx) = actor
-            .register_waiter(WaiterExpectation::CharacteristicRead(
-                10.into(),
-                30.into(),
-                40.into(),
-            ))
-            .unwrap();
-        actor.reservations.test_connections().reserve_read(
-            peripheral,
-            command_id,
-            30.into(),
-            40.into(),
-        );
-        actor.reservations.resolve_dispatch(command_id, &Ok(()));
-        let receipt = match actor.reservations.request_cancellation(command_id) {
-            Some(CancellationDecision::Accepted(receipt)) => receipt,
-            _ => panic!("cancellation must be admitted"),
-        };
-        assert!(
-            actor
-                .reservations
-                .try_claim_cancellation_dispatch(command_id)
-        );
-        let domain = BleEvent::CharacteristicRead {
-            command_id,
-            connection_id: 10.into(),
-            gatt_session_id: 30.into(),
-            characteristic_id: 40.into(),
-            value: vec![1],
-        };
-        if overflow_on_release {
-            let unrelated = BleEvent::CommandCompleted {
-                command_id: 99.into(),
-                error: None,
-            };
-            actor.handle_ingress_event(unrelated.clone());
-            actor.handle_ingress_event(domain);
-            actor.handle_ingress_event(BleEvent::CommandCompleted {
-                command_id,
-                error: None,
-            });
-            assert!(lifecycle.is_open());
-            actor.handle_cancellation_result(command_id, Ok(CancelOutcome::NotCancellable));
-            assert_eq!(event_rx.try_recv(), Ok(unrelated));
-        } else {
-            for _ in 0..64 {
-                actor.handle_ingress_event(domain.clone());
-            }
-            assert!(
-                lifecycle.is_open(),
-                "the connection publication scope admits 64 callbacks"
-            );
-            actor.handle_ingress_event(domain);
-            assert!(receipt.borrow().is_none());
-        }
-        assert_eq!(lifecycle.phase(), crate::runtime::RuntimePhase::Faulted);
-        assert_eq!(
-            event_rx.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        );
-        drop(actor);
-        assert_eq!(
-            result_rx.try_recv(),
-            Ok(Err(WaiterError::TransportFault)),
-            "overflow must never settle target success"
-        );
+            .try_claim_cancellation_dispatch(command_id)
+    );
+    let domain = BleEvent::CharacteristicRead {
+        command_id,
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+        characteristic_id: 40.into(),
+        value: vec![1],
+    };
+    for _ in 0..64 {
+        actor.handle_ingress_event(domain.clone());
     }
+    assert!(
+        lifecycle.is_open(),
+        "the connection publication scope admits 64 callbacks"
+    );
+    actor.handle_ingress_event(domain);
+    assert!(receipt.borrow().is_none());
+    assert_eq!(lifecycle.phase(), crate::runtime::RuntimePhase::Faulted);
+    assert_eq!(
+        event_rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    );
+    drop(actor);
+    assert_eq!(
+        result_rx.try_recv(),
+        Ok(Err(WaiterError::TransportFault)),
+        "overflow must never settle target success"
+    );
 }
 
 #[test]
@@ -367,8 +349,11 @@ fn event_publication_rejects_a_closed_or_faulted_gate_before_enqueueing() {
     for faulted in [false, true] {
         let lifecycle = Arc::new(RuntimeLifecycle::new());
         let (event_tx, mut event_rx) = channel(1);
-        let actor = BlengActor::with_ids(
-            event_tx,
+        let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let actor = BlengActor::new(
+            Arc::new(crate::lanes::ObservationHub::new()),
+            Some(event_tx),
+            internal_tx,
             Arc::clone(&lifecycle),
             Arc::new(IdGenerator::default()),
         );

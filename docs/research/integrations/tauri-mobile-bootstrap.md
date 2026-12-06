@@ -1,61 +1,30 @@
-# Tauri mobile bootstrap: from a platform BLE stack to a delivered Bleng owner
+# Tauri mobile bootstrap: from a platform BLE stack to a Bleng owner
 
 Status: **implemented and measured (Android real BLE 2026-11-30; iOS simulator assembly
-2026-11-28/30).** Architecture source: `PLAN.md` §5.7; adapter comparison:
+2026-11-28/30).** Those runs cover the bootstrap implementation at the time.
+Architecture source: `PLAN.md` §5.7; adapter comparison:
 [`tauri-and-react-native-adapters.md`](tauri-and-react-native-adapters.md).
 
-## Why there is a deferred path at all
+## One public entry, one setup hook
 
-`tauri_plugin_bleng::init(Backend)` assembles an owner during the plugin's `setup` hook. That is
-enough on macOS and on iOS, where the plugin itself can build the backend
-(`Backend::AppleRust` → `platforms/apple-rust`, which creates the central in this process).
+`init(choice)` accepts the backend selected by the app — on Android that is
+`BackendChoice::AndroidRust`, because the plugin ships that platform half. During setup on Android
+the plugin registers its shipped Kotlin class so `BleHubSeam` has the app's `Context` before
+assembly. A `dev-fake-backend` build may name another owner from a single-use launch marker; the
+feature is the opt-in. The plugin calls `Host::assemble` with the resolved choice and installs the
+owner before webview commands can run. `bleng-host::provider` owns the backend constructors.
 
-It is not enough on Android: the framework's `BluetoothManager`, the runtime permission result
-and the `Activity` all belong to the app, and a JNI request can arrive before Tauri's Rust
-start-up has run. So the plugin has a second entry point: `init_deferred()` installs an empty
-owner state, every command **waits** on it instead of failing (a page that loads before the
-platform callback is fine), and the app delivers an owner when it has one. Nothing else differs —
-same commands, same pull cursors, same `guest-js`.
+One install path, one owner: `HostState` is created in `install()` and nowhere else, so a second
+installing call cannot exist and a command cannot wait for an owner that may not arrive. After
+shutdown every command refuses with `bleng.closed`.
 
-## The whole Rust side (implemented)
-
-`tests/consumers/tauri-bleng/src/lib.rs`:
-
-```rust
-pub fn install_owner<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    backend: Arc<dyn BleBackend>,
-    backend_label: &str, // "apple" or "android": the recovery identity, never a UI string
-) -> Result<(), Box<dyn std::error::Error>> {
-    let host = tauri::async_runtime::block_on(Host::assemble_with(backend, backend_label))?;
-    tauri_plugin_bleng::deliver_backend(app, host)
-}
-```
-
-`Host::assemble_with` is the mobile seam of `crates/bleng-host`: the caller supplies the backend,
-so platform ownership stays where the platform requires it. `deliver_backend` takes a **ready
-`Host`**, never a backend object — there is no ticket registry, no UniFFI handoff and no second
-runtime to reconcile. Everything after that — supervisor, recovery policy, resource-zero
-shutdown — is the desktop path unchanged.
-
-Delivery is one-shot by construction: the plugin refuses a second delivery (`owner_active`) and
-refuses one after shutdown (`closed`). That is deliberate — a duplicated platform callback must be
-a visible error, not two owners on one radio. Tests
-(`tests/consumers/tauri-bleng/src/lib_tests.rs`) pin all three cases;
-`pixi run just tauri::workbench-test` runs them on the host with the fake backend.
-
-## Desktop/mobile reuse: one constructor, two moments
-
-The mobile lane does not get its own way of building a radio.
-`bleng_host::provider::backend(BackendChoice::AppleRust)` is the one Apple constructor:
+## Desktop and mobile provider choices
 
 | Host | Code | When |
 |---|---|---|
-| Desktop workbench / iOS | plugin `setup` → `Host::assemble(BackendChoice::AppleRust)` → `provider::backend` → `AppleBackend` (no Swift, no launcher) | at start-up |
-| Android (plugin) | the plugin's Kotlin half (`BlengPlugin`) runs `BleHubSeam.initialize`, then the plugin's Rust half builds `AndroidBackend` and installs the owner | when the plugin's setup returns |
-| Any host with its own stack | `install_owner(backend, label)` → `Host::assemble_with` → `deliver_backend` | when the caller delivers |
+| Desktop workbench / iOS | `init(BackendChoice::AppleRust)` → `Host::assemble` → `provider::backend` → `AppleBackend` (no Swift, no launcher) | during plugin `setup` |
+| Android (plugin) | `init(BackendChoice::AndroidRust)` → the Kotlin half runs `BleHubSeam.initialize` → `Host::assemble` → `AndroidBackend` | during plugin `setup` |
 
-So "deferred" is about **who must create the platform object**, not about a different adapter.
 
 **Two apps, one crate each, three targets in the workbench.** The former `examples/desktop/tauri`
 and `examples/tauri-quickstart-mobile` were merged on 2026-11-28, then split on 2026-11-29 into:
@@ -72,14 +41,14 @@ Both use the same `tauri.conf.json` shape, capability set and plugin.
 ## iOS: what is actually wired
 
 Nothing on iOS needs a second bootstrap file and there is no Swift package to link: the plugin
-assembles `platforms/apple-rust` during `setup`, and the app only records what it sees.
+assembles `platforms/apple` during `setup`, and the app only records what it sees.
 
 ```sh
 cd tests/consumers/tauri-bleng
 cargo tauri ios init --ci --skip-targets-install
 pixi run just tauri::ios-project
 # The pinned pixi toolchain has no iOS std; use the system (rustup) toolchain.
-cargo tauri ios build --debug --target aarch64-sim --no-sign --features apple-rust-backend \
+cargo tauri ios build --debug --target aarch64-sim --no-sign --features apple-backend \
   --config '{"build":{"beforeBuildCommand":"true"}}'
 pixi run just tauri::ios-bootstrap                # installs, launches, reads the receipt
 # ios_bootstrap=installed adapter=unavailable device=<udid> app=dev.blengine.workbench
@@ -106,7 +75,7 @@ Two build facts that look like failures and are not:
 The app records two facts, one line each, in a file when `BLENG_BOOTSTRAP_RECEIPT` names one
 (`simctl` passes `SIMCTL_CHILD_*` without the prefix); an ordinary launch writes nothing:
 
-- `backend=apple-rust|fake` — which owner was assembled;
+- `backend=apple|fake` — which owner was assembled;
 - `bootstrap=installed|error …` — `setup` assembled it and delivered the owner;
 - `adapter=<state>` — each distinct answer the plugin fanned out on `bleng://adapter`.
 
@@ -116,18 +85,18 @@ log (`xcrun simctl spawn <device> log show --predicate 'process == "BleHub"'` sh
 predicate. `tools/tauri_mobile/ios_bootstrap.py` reads the receipt (install, launch, wait).
 
 **Measured on the simulator (2026-11-28, re-confirmed with the Rust backend):**
-`backend=apple-rust bootstrap=installed adapter=unavailable`. The bootstrap is real; the adapter
+`backend=apple bootstrap=installed adapter=unavailable`. The bootstrap is real; the adapter
 lane is open but CoreBluetooth never answers, because the simulator has no `bluetoothd` — its own
 log says `XPC connection invalid`. No adapter state is invented. A physical iPhone is the only
 place `adapter=powered_on` can appear.
 
 > The `no restore identifier` line is expected, not a defect: state restoration is requested only
 > when the bundle declares `bluetooth-central` (asking for it otherwise makes CoreBluetooth abort),
-> and `platforms/apple-rust/src/restore.rs` owns that rule.
+> and `platforms/apple/src/restore.rs` owns that rule.
 
 ## Android: the plugin ships the platform half (2026-12-01)
 
-Android's backend is **Rust** (`platforms/android-rust`), which creates its own scanner through the
+Android's backend is **Rust** (`platforms/android`), which creates its own scanner through the
 platform crate's Java seam. The plugin therefore owns the Android half, exactly as Tauri plugins
 are distributed: `integrations/tauri-plugin-bleng/build.rs` declares `.android_path("android")`,
 and the **consuming app's** `tauri-build` turns that into `tauri.settings.gradle` +
@@ -139,41 +108,47 @@ The module (`integrations/tauri-plugin-bleng/android/`) contains only the framew
 1. **`BlengPlugin.kt`** (registered from Rust with `api.register_android_plugin("dev.blengine.bleng",
    "BlengPlugin")`) initializes `BleHubSeam.initialize(applicationContext)` in its **constructor**.
    The constructor is the initialization point because Tauri may register the plugin before a
-   webview exists, and `Plugin.load` is skipped in that case. Its one `@Command`,
-   `requestBluetoothPermissions`, asks for `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` on API 31+ and is
-   called from Rust through the `PluginHandle` Tauri returns at registration (`run_mobile_plugin`),
-   from the first radio entry (`initialize`, `begin_scan`, `begin_connect`, `begin_auto_connect`,
-   `begin_adapter_control`) — not on Activity resume, so adding the plugin never raises a dialog.
+   webview exists, and `Plugin.load` is skipped in that case. That is the whole class body plus the
+   `@Permission` declaration: the plugin's `minSdk` is 31, so one group
+   (`BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` + `neverForLocation`) is the runtime gate and there is
+   nothing to branch on. Tauri derives `checkPermissions` / `requestPermissions` from the
+   declaration and persists each answer (`PluginPermStates`); `src/android.rs` calls those two
+   commands through the `PluginHandle` Tauri returns at registration — from every radio operation
+   (the submission path asks before it reaches the owner, so no command can forget it) and from the
+   plugin's own `check_permissions` / `request_permissions` — and projects the answer onto the
+   adapter's authorization vocabulary. Nothing is raised on Activity resume, so adding the plugin
+   never opens a dialog.
    There is **no BLE command layer in Kotlin and no JSON tunnel**: every BLE command is a Rust
    `#[tauri::command]`.
-2. The same file's tail is the **one** JNI call back into Rust: a top-level
-   `external fun noteFilesDir(path)` (symbol
-   `Java_dev_blengine_bleng_BlengPluginKt_noteFilesDir`). It exists for the development receipt and
-   the dev fake-lane marker only; production compiles both out. It stays in `BlengPlugin.kt` rather
-   than a second file because the `Kt` facade name would then be a second symbol to keep in sync
-   with nothing gained — `tools/tests/test_plugin_jni.py` derives the name from the source.
-3. **`AndroidManifest.xml`** declares the permissions so manifest merge supplies them to the host
-   app: `BLUETOOTH_SCAN` with `usesPermissionFlags="neverForLocation"` (without it Android 12+
-   filters scan results) and `BLUETOOTH_CONNECT` for API 31+, plus `BLUETOOTH`, `BLUETOOTH_ADMIN`
-   (required by `startScan`/`createBond` below S) and `ACCESS_FINE_LOCATION` capped at API 30.
-4. **`build.gradle.kts`** adds `platforms/android-rust/java` as a source dir, so the Rust backend's
+2. The class declares **no** JNI surface: the app's own directories are the framework's business, so
+   `src/android.rs` asks Tauri for `app.path().app_data_dir()` (the app's data directory, created on
+   demand) instead of having Kotlin report `filesDir`. That removed the old top-level
+   `external fun noteFilesDir` and its symbol entirely — the app sandbox never reaches the platform
+   seam, and `tools/tests/tauri/test_plugin_jni.py` pins that the Kotlin half declares no `external fun`.
+3. **`AndroidManifest.xml`** declares the two permissions of the 31+ model so manifest merge
+   supplies them to the host app: `BLUETOOTH_SCAN` with `usesPermissionFlags="neverForLocation"`
+   (without it Android 12+ filters scan results) and `BLUETOOTH_CONNECT`. The pre-12 entries are
+   not carried because the package does not run below API 31.
+4. **`build.gradle.kts`** adds `platforms/android/java` as a source dir, so the Rust backend's
    Java seam (`dev.blengine.blehub.rust.BleHubSeam`) has one definition compiled into whichever image
    links `blehub-android`.
 5. **`consumer-rules.pro`** keeps that seam (`-keep class …BleHubSeam { *; }`). Its static methods
    are invoked from Rust by name, so R8 cannot see the callers: a minified release build of the
    quickstart had 26 of 28 of them removed, i.e. one `NoSuchMethodError` per capability. The rest of
    the Kotlin half is kept by `:tauri-android`'s rules and AGP's native-method default.
-   `tools/tests/test_plugin_minify.py` pins the rule to the seam's source.
+   `tools/tests/tauri/test_plugin_minify.py` pins the rule to the seam's source.
 
-Right after registration returns, `src/android.rs` builds `blehub_android::AndroidBackend` and
-installs the one owner. There is no second backend image, no
-`uniffi.component.blehub.libraryOverride` and no `--backend android-rust` choice.
+After registration, the shared setup constructs the selected owner through `bleng-host`.
+Development builds can request a different choice through the single-use marker, which the plugin
+reads in its setup (`src/lib.rs`) and consumes once; the mechanism is portable, but Android is the
+only platform whose launch cannot name its owner any other way.
 
 The workbench (`tests/consumers/tauri-bleng`) is now an **ordinary consumer**: it writes no Kotlin,
-no `src/android.rs` and no generated-project patch. It only joins the receipt file the plugin
-started (`android_files_dir()`), observes the adapter lane and runs a host-pushed plan. The report
-is
-[`2026-12-01-tauri-plugin-android-distribution.md`](../../testing/reports/2026-12-01-tauri-plugin-android-distribution.md).
+no `src/android.rs` and no generated-project patch. It resolves the same app data directory through
+Tauri (`app.path().app_data_dir()`), owns the receipt a scene lane reads (the plugin writes nothing
+on that platform; its only development job is consuming the single-use owner marker), observes the
+adapter lane and runs a host-pushed plan. The report is
+[`2026-12-01-tauri-plugin-android-distribution.md`](../../testing/reports/2026-12/2026-12-01-tauri-plugin-android-distribution.md).
 
 Until 2026-12-01 the platform half lived in the workbench itself: a tracked `BlengBootstrap.kt`, a
 `src/android.rs` with two `Java_dev_blengine_workbench_BlengNativeKt_*` entry points, and
@@ -183,16 +158,15 @@ Kotlin and run the patch — so it was replaced by `android_path`, which is the 
 mechanism and needs no integrator code. The old Kotlin-constructed backend had already been retired
 on 2026-11-30: its handoff ticket, `deliverBackend` call, AAR, `uniffi.component.blehub.libraryOverride`
 property and marker all went then (report
-[`2026-11-30-tauri-android-kotlin-backend-retirement.md`](../../testing/reports/2026-11-30-tauri-android-kotlin-backend-retirement.md)).
+[`2026-11-30-tauri-android-kotlin-backend-retirement.md`](../../testing/reports/2026-11/2026-11-30-tauri-android-kotlin-backend-retirement.md)).
 
 ### Two defects this lane caught
 
 - **`BLUETOOTH_SCAN` without `neverForLocation` scans but delivers nothing.** The first device run
   logged `scan started` / `scan finished` and zero advertisements. Android 12+ filters results for
   an app that does not hold location access, so the manifest now mirrors the RN host:
-  `BLUETOOTH_SCAN` with `usesPermissionFlags="neverForLocation"`, plus
-  `ACCESS_FINE_LOCATION maxSdkVersion=30` and the legacy entries. The same plan then delivered 19
-  advertisements.
+  `BLUETOOTH_SCAN` with `usesPermissionFlags="neverForLocation"` (the pre-12 entries were dropped
+  when the plugin's floor became API 31). The same plan then delivered 19 advertisements.
 - **The adapter lane's first snapshot is order-dependent.** Relying on `bleng://adapter` for
   `adapter=…` wrote the line only sometimes. The bootstrap now records the state the assembly
   already asked the backend for (`Host::start` → `adapter_snapshot`) before delivery, and
@@ -207,16 +181,17 @@ property and marker all went then (report
 
 The app must also keep the BLE owner alive across `onDestroy`/config changes exactly as it keeps any
 other native resource: the owner is the radio, so a recreated `Activity` must not build a second one
-— a second `install_owner` is refused, which is the intended answer.
+— a second install is impossible by construction (one `HostState`, created once), which is the
+intended answer.
 
 ## What proves what
 
 | Claim | Evidence |
 |---|---|
 | The sample compiles for device/simulator/Android | `tauri::mobile-app-check <target>` (host toolchain) |
-| The deferred owner accepts exactly one platform owner | `tauri::workbench-test` (mock runtime, fake backend) |
-| The plugin's command surface is identical on both paths | `integrations/tauri-plugin-bleng` tests: `a_deferred_host_waits_for_its_backend` |
-| The iOS app assembles the Apple backend at launch | `tauri::ios-bootstrap` → `backend=apple-rust bootstrap=installed adapter=unavailable` (simulator); `unavailable` is CoreBluetooth's assembly answer (no `bluetoothd`), not a pending command |
+| The plugin installs exactly one owner and has no waiting command | `integrations/tauri-plugin-bleng` tests (29 mock-runtime cases, `pixi run just tauri::plugin-test`) |
+| The plugin's command surface is the pinned one | `the_command_surface_is_pinned` (same crate), which `guest-js` also pins |
+| The iOS app assembles the Apple backend at launch | `tauri::ios-bootstrap` → `backend=apple bootstrap=installed adapter=unavailable` (simulator); `unavailable` is CoreBluetooth's assembly answer (no `bluetoothd`), not a pending command |
 | Android installs the Rust backend, and the radio answers | `tauri::android-scene` → `android_bootstrap=installed adapter=powered_on` (OnePlus PHB110, Android 16) |
 | A command crosses webview → IPC → plugin → host → Android backend → radio | `tauri::android-scene tests/scenes/radio-gatt.json` → `scene=passed`: real advertisements, `connection 2`, 21 characteristics, `fff30000` reads `42 6c 65 48 75 62` |
 | A real subscription delivers a real notification | `radio-fixture a <dir>` + `mobile-radio-notify.json <dir>` → `scene=passed notification=applied` |
@@ -231,7 +206,7 @@ other native resource: the owner is the radio, so a recreated `Activity` must no
 2. `cd tests/consumers/tauri-bleng && cargo tauri ios init` / `cargo tauri android init` — creates `gen/apple` /
    `gen/android`; on iOS then `pixi run just tauri::ios-project` (CoreBluetooth framework + usage
    strings), because `init` overwrites the generated project.
-3. Build `--features apple-rust-backend` (iOS) or, on Android, just `cargo tauri android build`
+3. Build `--features apple-backend` (iOS) or, on Android, just `cargo tauri android build`
    (the plugin's module is wired in by `tauri-build`), then install.
 4. Android: grant `BLUETOOTH_SCAN`/`BLUETOOTH_CONNECT` (`adb shell su -c pm grant …`) until the app
    requests them itself, then `pixi run just tauri::android-scene [plan]`.

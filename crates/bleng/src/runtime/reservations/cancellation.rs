@@ -1,5 +1,5 @@
 use crate::waiter::WaiterError;
-use blehub::CancelOutcome;
+use bleng_core::CancelOutcome;
 use tokio::sync::watch;
 
 pub(in crate::runtime) type CancellationReceiver =

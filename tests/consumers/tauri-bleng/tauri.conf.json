@@ -7,7 +7,7 @@
     "frontendDist": "../../../frontends/dashboard/dist",
     "devUrl": "http://localhost:5173",
     "beforeDevCommand": "sh -c 'cd \"$(git rev-parse --show-toplevel)/frontends/dashboard\" && exec pixi run pnpm run dev'",
-    "beforeBuildCommand": "sh -c 'root=$(git rev-parse --show-toplevel) && cd \"$root/frontends/dashboard\" && pixi run pnpm run build && cd \"$root\" && exec pixi run python -m tools.desktop_assets stamp'"
+    "beforeBuildCommand": "sh -c 'root=$(git rev-parse --show-toplevel) && cd \"$root/frontends/dashboard\" && pixi run pnpm run build && cd \"$root\" && exec pixi run python -m tools.desktop.assets stamp'"
   },
   "app": {
     "windows": [
@@ -24,6 +24,7 @@
     }
   },
   "bundle": {
+    "android": { "minSdkVersion": 31 },
     "active": true,
     "targets": ["app"],
     "icon": ["icons/icon.icns"],

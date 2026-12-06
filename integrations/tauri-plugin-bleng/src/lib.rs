@@ -14,156 +14,279 @@
 //! *how* a capability travels: RN hands back an object, a webview gets an id. See
 //! `docs/research/integrations/tauri-and-react-native-adapters.md`.
 //!
-//! Dependency direction is the point: the crate depends on the neutral libraries (`bleng-host` to
-//! compose one owner, `bleng-protocol` for the serde projection and the labels) and on **nothing**
-//! from `examples/`. The backend is an argument, not a decision made here, so the same adapter
-//! serves a Tauri mobile host with its own platform backend (see [`deliver_backend`]).
+//! Dependency direction is the point: the crate depends on the neutral libraries (`bleng` to
+//! compose one owner, `bleng-core` for the contract records and wire helpers) and on **nothing**
+//! from `examples/` or `bleng-wire`. The owner is **named, never guessed**: the app passes the
+//! [`BackendChoice`] it selected, and [`init`] assembles and installs it once the platform is ready
+//! — after Android, which ships its own Kotlin half, has registered it.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+// Tauri IPC commands return `Result<T, OperationFailure>` by value as the serialized rejection payload.
+#![allow(clippy::result_large_err)]
 
-use tauri::Runtime;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bleng::Bleng;
+use bleng_core::{BackendCapabilities, BackendError};
 use tauri::plugin::{Builder, TauriPlugin};
+use tauri::{AppHandle, Manager, Runtime};
+
+use crate::error::FailureExt;
+use crate::host::HostState;
 
 #[cfg(target_os = "android")]
 mod android;
-mod assembled;
 mod commands;
 mod error;
 mod host;
-mod mobile;
-mod models;
 mod pending;
+mod views;
 
-#[cfg(target_os = "android")]
-pub use android::files_dir as android_files_dir;
-pub use bleng_host::FailureDomain;
-pub use bleng_protocol::AdapterDto;
+pub use bleng::provider::BackendChoice;
+pub use bleng_core::{AdapterSnapshot, CompanionPresence, FailureDomain, MtuInfo};
+pub use commands::{COMMAND_LIST, commands};
 pub use error::Failure;
-pub use mobile::deliver_backend;
-pub use models::{
-    AdapterNextView, BondStateView, BondView, CancelView, CompanionPresenceView,
-    ConnectionEndedView, ConnectionView, GattView, MtuView, NotificationView, OperationView,
-    PeripheralView, ScanEventView, ScanStartedView, ShutdownView, StartView, SubscribedView,
-    SubscriptionView, ValueView,
+pub use views::{
+    AdapterNextView, BondStateView, BondView, CancelView, ConnectionEndedView, ConnectionView,
+    GattView, NotificationView, OperationView, PeripheralView, PermissionsView, ScanEndReason,
+    ScanEventView, ScanStartedView, ShutdownView, StartView, SubscriptionView, ValueView,
 };
+
+/// Maximum time `RunEvent::Exit` waits for owner shutdown before returning to the UI thread.
+const EXIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Retires the plugin's BLE owner on `RunEvent::Exit` with a bounded wait and without panicking
+/// when plugin state is absent or when called from inside an active async runtime.
+pub(crate) fn retire_on_exit<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = host::try_shared(app) else {
+        return;
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    tauri::async_runtime::spawn(async move {
+        let outcome = tokio::time::timeout(EXIT_SHUTDOWN_TIMEOUT, state.retire()).await;
+        let _ = tx.send(outcome);
+    });
+    match rx.recv_timeout(EXIT_SHUTDOWN_TIMEOUT) {
+        Ok(Ok(Ok(_))) => {}
+        Ok(Ok(Err(error))) => {
+            tracing::warn!(
+                target: "tauri_plugin_bleng::lifecycle",
+                code = %error.code,
+                message = %error.message,
+                "BLE owner shutdown on app exit reported a failure"
+            );
+        }
+        Ok(Err(_)) | Err(_) => {
+            tracing::warn!(
+                target: "tauri_plugin_bleng::lifecycle",
+                timeout_secs = EXIT_SHUTDOWN_TIMEOUT.as_secs(),
+                "timed out waiting for BLE owner shutdown on app exit"
+            );
+        }
+    }
+}
 
 /// The plugin name, and its ACL key: Tauri keys the manifest with the crate name minus
 /// `tauri-plugin-`.
 pub const PLUGIN_NAME: &str = "bleng";
 
-/// The command names, one per line — the same file `build.rs` turns into the ACL.
+/// Initializes the plugin around the owner `choice` names.
 ///
-/// A single source for both sides: adding a command is one line here, and a command without a
-/// permission fails at invoke time instead of becoming silently unreachable. `guest-js/index.ts`
-/// pins the same names, so a rename fails a test rather than a window.
-pub const COMMAND_LIST: &str = include_str!("../commands.txt");
-
-/// Every command the webview may invoke (unprefixed; `plugin:bleng|` is the IPC prefix).
-pub fn commands() -> impl Iterator<Item = &'static str> {
-    COMMAND_LIST
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-}
-
-/// Initializes the plugin on a host that can build its own backend: the owner is assembled during
-/// setup. That is the desktop window today; a host that cannot name a backend (a phone) uses
-/// [`init_deferred`] instead.
+/// Assembly happens exactly once, during plugin setup: after the platform's app object exists and
+/// before any webview command can arrive. The app decides *which* backend it runs (a `--backend`
+/// flag, its environment, or the build's default), the plugin decides *when* it is created, and the
+/// moment is the one every mobile lane is device-verified against.
 ///
-/// `choice` is [`Backend::AppleRust`] in production on macOS (requires the `apple-rust-backend` feature
-/// and the Swift staging package) and [`Backend::Fake`] for development — the fake never touches
-/// a radio and is not RF evidence.
-pub fn init<R: Runtime>(choice: Backend) -> TauriPlugin<R> {
-    builder()
-        .setup(move |app, _api| {
-            assembled::assemble(app, choice)?;
-            Ok(())
-        })
-        .build()
-}
-
-/// Initializes the plugin on a mobile host.
+/// ```ignore
+/// tauri::Builder::default()
+///     .plugin(tauri_plugin_bleng::init(tauri_plugin_bleng::BackendChoice::Apple))
+/// ```
 ///
-/// * **Android** — the plugin owns the platform half: its Kotlin class (shipped in `android/`,
-///   wired into the consuming app by `.android_path`) hands the seam its `Context`, and the owner
-///   is assembled here, during setup. A host app writes no bootstrap code.
-/// * **iOS and anything else** — no owner yet: every command waits until the app calls
-///   [`deliver_backend`], so a page that loads before the platform callback is fine.
-pub fn init_deferred<R: Runtime>() -> TauriPlugin<R> {
-    builder()
+/// On Android the choice is [`BackendChoice::Android`]: the plugin ships that platform half, and
+/// setup registers its Kotlin bridge (which hands the seam the app's `Context`) before assembly. A
+/// `dev-fake-backend` build may name another owner from a single-use launch marker: that feature is
+/// the opt-in, so in every other build the app's own choice stands.
+pub fn init<R: Runtime>(choice: BackendChoice) -> TauriPlugin<R> {
+    Builder::new(PLUGIN_NAME)
         .setup(move |app, api| {
+            // Android alone needs platform work before the backend exists: its BLE stack reads the
+            // app's `Context`, which only the shipped Kotlin class hands over — registering it here
+            // constructs that class, and the handle it returns is how a webview's permission
+            // commands reach the OS.
             #[cfg(target_os = "android")]
-            {
-                // Registration constructs the Kotlin class and runs its `init`, which is what
-                // initializes the platform seam; the owner can only be built after it. The handle
-                // is kept so `initialize` can ask the Kotlin half for the runtime permissions
-                // once, when a host actually asks for a radio capability.
+            let ask_permission: Arc<dyn Fn() + Send + Sync> = {
                 let handle = api.register_android_plugin("dev.blengine.bleng", "BlengPlugin")?;
-                tauri::Manager::manage(app, android::PermissionRequest::new(handle));
-                android::install(app)?;
-            }
+                app.manage(Arc::new(android::PermissionRequest::new(handle)));
+                let app = app.clone();
+                Arc::new(move || android::spawn_permission_request(&app))
+            };
+            // Every other platform has no OS gate to raise: CoreBluetooth prompts by itself the
+            // first time a central is used, and a desktop host has no dialog at all.
             #[cfg(not(target_os = "android"))]
-            mobile::assemble_deferred(app)?;
-            let _ = api;
+            let ask_permission: Arc<dyn Fn() + Send + Sync> = {
+                let _ = api;
+                Arc::new(|| {})
+            };
+            // A development lane may name the owner it wants for one launch. Its marker is readable
+            // only here — the app's data directory exists once the app object does — and the app's
+            // own choice stands when there is none.
+            #[cfg(all(target_os = "android", feature = "dev-fake-backend"))]
+            let choice = take_requested_owner(app)?.unwrap_or(choice);
+            // `setup` is not a runtime thread, so assembly blocks here: the one moment every
+            // platform creates the owner, after the platform's app object exists and before any
+            // webview command can arrive.
+            let (bleng, capabilities) = tauri::async_runtime::block_on(assemble_owner(choice))?;
+            install(app, bleng, capabilities, ask_permission, Some(choice));
             Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::initialize,
+            commands::status,
+            commands::check_permissions,
+            commands::request_permissions,
+            commands::adapter_next,
+            commands::shutdown,
+            commands::begin_scan,
+            commands::wait_scan_started,
+            commands::scan_next,
+            commands::scan_next_batch,
+            commands::begin_scan_stop,
+            commands::detach_scan,
+            commands::begin_connect,
+            commands::begin_auto_connect,
+            commands::wait_connect,
+            commands::connection_end,
+            commands::begin_disconnect,
+            commands::begin_discover_gatt,
+            commands::begin_read_characteristic,
+            commands::begin_write_characteristic,
+            commands::begin_read_descriptor,
+            commands::begin_write_descriptor,
+            commands::begin_read_rssi,
+            commands::begin_query_mtu,
+            commands::begin_request_mtu,
+            commands::begin_set_connection_priority,
+            commands::begin_gatt_cache_refresh,
+            commands::begin_bond,
+            commands::begin_remove_bond,
+            commands::bond_next,
+            commands::begin_device_query,
+            commands::adopt_peripheral,
+            commands::adopt_platform,
+            commands::begin_companion_presence,
+            commands::companion_presence_next,
+            commands::detach_companion_presence,
+            commands::begin_subscription,
+            commands::wait_subscription_enabled,
+            commands::subscription_next,
+            commands::subscription_next_batch,
+            commands::begin_disable_subscription,
+            commands::detach_subscription,
+            commands::wait_operation,
+            commands::cancel_operation,
+        ])
+        .on_event(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                retire_on_exit(app);
+            }
         })
         .build()
 }
 
-/// Asks the platform for the Bluetooth permissions a radio operation needs.
+/// Installs one owner as the plugin's shared state.
 ///
-/// Android only; a no-op elsewhere. Called when a host asks for its first BLE capability
-/// ([`commands::initialize`]), so merely installing the plugin never raises a system dialog.
-#[cfg(not(target_os = "android"))]
-fn request_platform_permissions<R: Runtime>(_app: &tauri::AppHandle<R>) {}
-
-#[cfg(target_os = "android")]
-fn request_platform_permissions<R: Runtime>(app: &tauri::AppHandle<R>) {
-    android::request_permissions(app);
+/// This is the last step of every platform's setup and the only place a [`HostState`] is created.
+/// The owner arrives assembled, so nothing here can choose or build a backend; `ask_permission` is
+/// how this host raises its OS runtime-permission dialog, called by the submission path so no
+/// command can forget it. The adapter lane is opened *before* the owner moves into the shared state,
+/// so a snapshot offered between assembly and the first pull is recorded rather than lost.
+pub(crate) async fn assemble_owner(
+    choice: BackendChoice,
+) -> Result<(Arc<Bleng>, BackendCapabilities), Box<dyn std::error::Error>> {
+    let backend = bleng::provider::backend(choice)?;
+    let (bleng, _) = Bleng::open(backend, Duration::from_secs(10)).await?;
+    let Some(capabilities) = bleng.capabilities() else {
+        let _ = bleng.shutdown().await;
+        return Err(Box::new(BackendError::BackendAssembly {
+            detail: "an opened owner reported no backend capabilities".to_owned(),
+        }));
+    };
+    Ok((bleng, capabilities))
 }
 
-fn builder<R: Runtime>() -> Builder<R> {
-    Builder::new(PLUGIN_NAME).invoke_handler(tauri::generate_handler![
-        commands::initialize,
-        commands::status,
-        commands::adapter_next,
-        commands::shutdown,
-        commands::begin_adapter_control,
-        commands::begin_scan,
-        commands::wait_scan_started,
-        commands::scan_next,
-        commands::begin_scan_stop,
-        commands::begin_connect,
-        commands::begin_auto_connect,
-        commands::wait_connect,
-        commands::connection_end,
-        commands::begin_disconnect,
-        commands::begin_discover_gatt,
-        commands::begin_read_characteristic,
-        commands::begin_write_characteristic,
-        commands::begin_read_descriptor,
-        commands::begin_write_descriptor,
-        commands::begin_read_rssi,
-        commands::begin_query_mtu,
-        commands::begin_request_mtu,
-        commands::begin_set_connection_priority,
-        commands::begin_gatt_cache_refresh,
-        commands::begin_bond,
-        commands::begin_remove_bond,
-        commands::bond_next,
-        commands::begin_device_query,
-        commands::adopt_peripheral,
-        commands::adopt_platform,
-        commands::begin_companion_association,
-        commands::begin_companion_presence,
-        commands::companion_presence_next,
-        commands::begin_subscription,
-        commands::wait_subscription_enabled,
-        commands::subscription_next,
-        commands::begin_disable_subscription,
-        commands::wait_operation,
-        commands::cancel_operation,
-    ])
+fn spawn_adapter_watcher(
+    state: &Arc<HostState>,
+    mut watch: tokio::sync::watch::Receiver<AdapterSnapshot>,
+    generation: u64,
+) {
+    let state_watch = Arc::clone(state);
+    tauri::async_runtime::spawn(async move {
+        while watch.changed().await.is_ok() {
+            if state_watch.owner_generation() != generation {
+                break;
+            }
+            let snapshot = watch.borrow_and_update().clone();
+            if !state_watch.track_adapter_for_generation(generation, &snapshot) {
+                break;
+            }
+        }
+    });
+}
+
+fn install<R: Runtime>(
+    app: &AppHandle<R>,
+    bleng: Arc<Bleng>,
+    capabilities: BackendCapabilities,
+    ask_permission: Arc<dyn Fn() + Send + Sync>,
+    choice: Option<BackendChoice>,
+) {
+    let watch = bleng.watch_adapter();
+    let mut state = HostState::new(bleng, capabilities).with_permission_ask(ask_permission);
+    if let Some(choice) = choice {
+        state = state.with_choice(choice);
+    }
+    let state = Arc::new(state);
+    let generation = state.owner_generation();
+    spawn_adapter_watcher(&state, watch, generation);
+    app.manage(state);
+}
+
+/// The owner this launch asks for, if a development lane dropped the single-use marker.
+///
+/// Android cannot set an environment variable for another app's process, so a file in the app's
+/// data directory is the opt-in: `bleng-scene-backend`, holding an owner name. Reading it
+/// **removes** it — presence is the request, and a marker left behind would silently select a
+/// backend for a later launch. A read failure or an empty file means "no request", because
+/// installing a test double in a radio run is the worse mistake; a name this build cannot parse is
+/// an error, so a garbled request never falls back to the radio and produces false evidence.
+///
+/// The mechanism is portable — Tauri's app data directory and plain file IO — and lives with its
+/// caller because the gate is the launch, not the platform code: Android is the only platform whose
+/// launch cannot name its owner any other way (a desktop app parses its own flag or environment,
+/// and the iOS workbench reads `BLENG_SCENE_BACKEND` in its own process).
+///
+/// The marker's name is the plugin's only development literal, and the receipt and every other
+/// scene-lane artifact belong to the app a lane drives. `tests/scenes/spec/receipts.json` declares it
+/// and `tools/tests/scenes/test_receipt_vocabulary.py` pins this literal to it.
+#[cfg(all(target_os = "android", feature = "dev-fake-backend"))]
+fn take_requested_owner<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<BackendChoice>, Box<dyn std::error::Error>> {
+    const MARKER: &str = "bleng-scene-backend";
+
+    let Some(marker) = app.path().app_data_dir().ok().map(|dir| dir.join(MARKER)) else {
+        return Ok(None);
+    };
+    let Ok(name) = std::fs::read_to_string(&marker) else {
+        return Ok(None);
+    };
+    let _ = std::fs::remove_file(&marker);
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(BackendChoice::parse(name)?))
 }
 
 /// Releases the owner and reports native resource retirement.
@@ -173,13 +296,41 @@ fn builder<R: Runtime>() -> Builder<R> {
 /// instead would release the owner without verifying resource-zero, which is exactly what the
 /// snapshot exists to prove. A second call is a no-op that repeats the same snapshot.
 pub async fn shutdown<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<ShutdownView, Failure> {
-    let state = {
-        use tauri::Manager as _;
-        app.state::<std::sync::Arc<host::HostState>>()
-            .inner()
-            .clone()
+    let Some(state) = host::try_shared(app) else {
+        return Err(Failure::shutting_down());
     };
     state.retire().await
+}
+
+/// Returns whether the plugin's current BLE owner has already been retired via [`shutdown`].
+pub fn is_retired<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    host::try_shared(app).is_none_or(|state| state.is_retired())
+}
+
+/// Assembles and installs a fresh BLE owner after [`shutdown`] retired the previous one.
+///
+/// Only available to Rust hosts (such as batched scene runners) so each scene in a batched mobile
+/// session still gets an independent `Bleng` owner and proves resource-zero on shutdown without
+/// reinstalling or cold-launching the app between scenes.
+pub async fn reopen<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
+    let state = host::try_shared(app).ok_or_else(|| {
+        "cannot reopen plugin state before the plugin has been installed".to_owned()
+    })?;
+    let _reopen_guard = state.lock_reopen().await;
+    // Always await `retire()` even if `is_retired()` is already true: an earlier shutdown may
+    // still be completing `owner.shutdown().await`, and `install_reopened` must not reset
+    // `retirement` before that task has finished and recorded its outcome.
+    let _ = state.retire().await.map_err(|error| error.message)?;
+    let choice = state.choice().ok_or_else(|| {
+        "cannot reopen plugin state that was installed without a BackendChoice".to_owned()
+    })?;
+    let (bleng, _capabilities) = assemble_owner(choice)
+        .await
+        .map_err(|error| format!("cannot assemble reopened BLE owner: {error}"))?;
+    let watch = bleng.watch_adapter();
+    let generation = state.install_reopened(bleng)?;
+    spawn_adapter_watcher(&state, watch, generation);
+    Ok(())
 }
 
 /// Pulls one adapter change for a host that is not a webview.
@@ -191,38 +342,7 @@ pub async fn adapter_next<R: Runtime>(
     after: u64,
     timeout_ms: Option<u64>,
 ) -> Result<AdapterNextView, Failure> {
-    use tauri::Manager as _;
-    let state = app
-        .state::<std::sync::Arc<host::HostState>>()
-        .inner()
-        .clone();
-    commands::adapter_next_impl(&state, after, timeout_ms).await
-}
-
-/// The backend an app asks this adapter to build.
-///
-/// A host app passes one to [`init`]; the choice is the app's, never the plugin's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Backend {
-    /// The Rust CoreBluetooth backend (macOS/iOS), `platforms/apple-rust`, built directly.
-    AppleRust,
-    /// In-memory double for development: no radio, not RF evidence. Only exists when the
-    /// `dev-fake-backend` feature is enabled, which a real host never turns on.
-    #[cfg(feature = "dev-fake-backend")]
-    Fake,
-}
-
-impl Backend {
-    /// Parses the value an app reads from its environment or configuration.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            // `apple`/`macos` are the spellings older configs use; there is one Apple backend.
-            "apple" | "macos" | "apple-rust" | "apple_rust" | "rust" => Some(Self::AppleRust),
-            #[cfg(feature = "dev-fake-backend")]
-            "fake" => Some(Self::Fake),
-            _ => None,
-        }
-    }
+    commands::adapter_next_impl(&host::shared(app), after, timeout_ms).await
 }
 
 #[cfg(test)]

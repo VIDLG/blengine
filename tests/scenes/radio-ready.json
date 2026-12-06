@@ -8,6 +8,6 @@
     { "op": "read", "id": "scan-auth", "as": "scan_authorization" },
     { "op": "read", "id": "link-auth", "as": "connection_authorization" },
     { "op": "read", "id": "adapter-state", "as": "adapter_state" },
-    { "op": "wait", "id": "adapter-state", "equals": "powered_on", "timeout_ms": 20000 }
+    { "op": "wait", "id": "adapter-state", "equals": "poweredOn", "timeout_ms": 20000 }
   ]
 }

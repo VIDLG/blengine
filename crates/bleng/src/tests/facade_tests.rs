@@ -2,18 +2,48 @@ use crate::error::{
     BlengBusyReason, BlengContractFailure, BlengError, BlengNotReadyReason, BlengResource,
 };
 use crate::{CancelOutcome, cleanup, runtime, waiter};
-use blehub::{
+use bleng_core::{
     AdapterSnapshot, AdapterState, AuthorizationState, BleErrorCategory, BleEvent, BleEventError,
     BluetoothUuid, CharacteristicProperties, CommandDispatchError, CommandId, ConnectCommand,
     ConnectionId, ConnectionState, ConnectionStateResult, DiscoverGattCommand, GattCharacteristic,
     GattCharacteristicId, GattDatabase, GattService, GattServiceId, GattSessionId,
     InitializeCommand, PeripheralId, Platform, PlatformErrorDetails, ReadCharacteristicCommand,
 };
-use blehub_testkit::{CancellationPolicy, EventScenario, RecordedCommand, ScenarioBackend};
+use bleng_testkit::{CancellationPolicy, EventScenario, RecordedCommand, ScenarioBackend};
 use std::sync::Arc;
 
 #[path = "scan_observation.rs"]
 mod scan_observation;
+
+impl super::Bleng {
+    /// Test-only direct access to the bounded event FIFO.
+    pub(crate) async fn next_event(&self, timeout_ms: u64) -> Result<Option<BleEvent>, BlengError> {
+        let timeout = super::validate_timeout(timeout_ms)?;
+        let owner = Arc::clone(&self.owner);
+        self.owner
+            .run_task(async move { owner.next_event(timeout).await })
+            .await?
+            .map_err(BlengError::from)
+    }
+}
+
+/// Waits until a dropped wait's private task has been torn down and its claim is back in the slot:
+/// a pending operation then answers a 1 ms wait with `Timeout` instead of `OperationResultConsumed`.
+macro_rules! await_claim_returned {
+    ($operation:expr) => {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                match $operation.wait(1).await {
+                    Err(BlengError::Timeout) => break,
+                    Err(BlengError::OperationResultConsumed) => tokio::task::yield_now().await,
+                    other => panic!("pending operation settled unexpectedly: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("a dropped wait hands its claim back")
+    };
+}
 
 #[test]
 fn synchronous_submission_is_eager_bounded_and_cancel_wins_before_claim() {
@@ -127,7 +157,7 @@ fn completed_admission_errors_and_queued_cancellation_keep_typed_close_fault_pre
                 } else {
                     bleng
                         .owner
-                        .read_settlement_barrier(operation.operation.result_slot.clone(), true)
+                        .read_settlement_barrier(operation.result_slot.clone(), true)
                         .await;
                     assert!(matches!(
                         operation.cancel().await,
@@ -183,7 +213,7 @@ fn typed_wait_budget_includes_private_runtime_scheduling_delay() {
             .unwrap();
         bleng
             .owner
-            .read_settlement_barrier(operation.operation.result_slot.clone(), true)
+            .read_settlement_barrier(operation.result_slot.clone(), true)
             .await;
 
         // Occupy actual executor workers, before ResultSlot can compute a deadline.
@@ -228,10 +258,17 @@ fn typed_wait_budget_includes_private_runtime_scheduling_delay() {
         let result = tokio::time::timeout(Duration::from_secs(2), &mut wait)
             .await
             .expect("typed wait did not finish after releasing the executor");
-        assert!(matches!(
-            operation.wait(2000).await,
-            Err(BlengError::OperationResultConsumed)
-        ));
+        // The operation had already settled (it names no connection), but the budget ran out while
+        // the executor was blocked. A timeout hands the claim back, so that settled answer is still
+        // readable instead of being lost as `OperationResultConsumed`.
+        let settled = operation.wait(2000).await;
+        assert!(
+            !matches!(
+                settled,
+                Err(BlengError::OperationResultConsumed | BlengError::Timeout)
+            ),
+            "{settled:?}"
+        );
         bleng.shutdown().await.unwrap();
         assert!(handle.commands().is_empty());
         assert!(matches!(result, Err(BlengError::Timeout)), "{result:?}");
@@ -239,7 +276,7 @@ fn typed_wait_budget_includes_private_runtime_scheduling_delay() {
 }
 
 #[test]
-fn typed_wait_dropped_before_private_task_poll_stays_consumed() {
+fn typed_wait_dropped_before_private_task_poll_hands_the_claim_back() {
     assert_typed_wait_claim_before_private_task_poll(true);
 }
 
@@ -249,7 +286,7 @@ fn typed_concurrent_wait_claims_before_private_task_poll() {
 }
 
 fn assert_typed_wait_claim_before_private_task_poll(drop_scheduled_wait: bool) {
-    use blehub::*;
+    use bleng_core::*;
     use std::{
         future::Future,
         sync::{
@@ -266,41 +303,19 @@ fn assert_typed_wait_claim_before_private_task_poll(drop_scheduled_wait: bool) {
     }
 
     impl BleBackend for CountCancellation {
-        fn adopt_platform(
-            &self,
-
-            _command: blehub::AdoptPlatformCommand,
-        ) -> Result<(), blehub::CommandDispatchError> {
-            Err(blehub::CommandDispatchError::NotSupported {
-                detail: "this backend cannot resolve a platform identity".to_owned(),
-            })
+        fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
+            self.backend.capabilities()
         }
-        delegate::delegate! {
-            to self.backend {
-                fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
-                fn bind_event_ingress(&self, ingress: Arc<BackendEventIngressHandle>) -> Result<(), BleHubError>;
-                fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError>;
-                fn set_adapter_enabled(&self, command: blehub::SetAdapterEnabledCommand) -> Result<(), CommandDispatchError>;
-                fn query_devices(&self, command: blehub::QueryDevicesCommand) -> Result<(), CommandDispatchError>;
-            fn associate_companion_device(&self, command: blehub::AssociateCompanionDeviceCommand) -> Result<(), CommandDispatchError>;
-                fn refresh_gatt_cache(&self, command: blehub::RefreshGattCacheCommand) -> Result<(), CommandDispatchError>;
-                fn start_scan(&self, command: StartScanCommand) -> Result<(), CommandDispatchError>;
-                fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError>;
-                fn connect(&self, command: ConnectCommand) -> Result<(), CommandDispatchError>;
-                fn disconnect(&self, command: DisconnectCommand) -> Result<(), CommandDispatchError>;
-                fn discover_gatt(&self, command: DiscoverGattCommand) -> Result<(), CommandDispatchError>;
-                fn read_characteristic(&self, command: ReadCharacteristicCommand) -> Result<(), CommandDispatchError>;
-                fn write_characteristic(&self, command: WriteCharacteristicCommand) -> Result<(), CommandDispatchError>;
-                fn set_notifications(&self, command: SetNotificationsCommand) -> Result<(), CommandDispatchError>;
-                fn read_rssi(&self, command: ReadRssiCommand) -> Result<(), CommandDispatchError>;
-                fn mtu(&self, command: blehub::MtuCommand) -> Result<(), CommandDispatchError>;
-            fn set_connection_priority(&self, command: blehub::SetConnectionPriorityCommand) -> Result<(), CommandDispatchError>;
-            fn create_bond(&self, command: blehub::CreateBondCommand) -> Result<(), CommandDispatchError>;
-            fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError>;
-            fn read_descriptor(&self, command: blehub::ReadDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn write_descriptor(&self, command: blehub::WriteDescriptorCommand) -> Result<(), CommandDispatchError>;
-                fn dispose(&self) -> Result<(), BleHubError>;
-            }
+
+        fn bind_event_ingress(
+            &self,
+            ingress: Arc<BackendEventIngressHandle>,
+        ) -> Result<(), BackendError> {
+            self.backend.bind_event_ingress(ingress)
+        }
+
+        fn dispatch(&self, command: bleng_core::BleCommand) -> Result<(), CommandDispatchError> {
+            self.backend.dispatch(command)
         }
 
         fn cancel_operation(
@@ -309,6 +324,10 @@ fn assert_typed_wait_claim_before_private_task_poll(drop_scheduled_wait: bool) {
         ) -> Result<CancelOutcome, CommandDispatchError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.backend.cancel_operation(request)
+        }
+
+        fn dispose(&self) -> Result<(), BackendError> {
+            self.backend.dispose()
         }
     }
 
@@ -356,7 +375,7 @@ fn assert_typed_wait_claim_before_private_task_poll(drop_scheduled_wait: bool) {
             }))
             .await
             .unwrap();
-        bleng.initialize(2000).await.unwrap();
+        bleng.begin_initialize().unwrap().wait(2000).await.unwrap();
         let operation = bleng.begin_start_scan(ScanOptions::default()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
             while handle.commands().len() != 2 {
@@ -432,6 +451,11 @@ fn assert_typed_wait_claim_before_private_task_poll(drop_scheduled_wait: bool) {
             operation.cancel().await.unwrap();
             assert_eq!(calls.load(Ordering::SeqCst), 1);
             assert!(matches!(first.await, Err(BlengError::Cancelled)));
+            // A delivered outcome retires the claim.
+            assert!(matches!(
+                operation.wait(2000).await,
+                Err(BlengError::OperationResultConsumed)
+            ));
         } else {
             // Caller retirement must leave native work and its public result alone.
             for event in [
@@ -459,11 +483,10 @@ fn assert_typed_wait_claim_before_private_task_poll(drop_scheduled_wait: bool) {
             })
             .await
             .unwrap();
+            // The dropped wait never delivered anything, so it handed the claim back and the
+            // completed start is still claimable.
+            assert!(operation.wait(2000).await.is_ok());
         }
-        assert!(matches!(
-            operation.wait(2000).await,
-            Err(BlengError::OperationResultConsumed)
-        ));
         bleng.shutdown().await.unwrap();
         assert_eq!(
             calls.load(Ordering::SeqCst),
@@ -489,8 +512,7 @@ fn queued_timeout_and_dropped_wait_do_not_disable_explicit_cancellation() {
                 .begin_read_characteristic(1.into(), 2.into(), 30.into())
                 .unwrap();
             if drop_wait {
-                let (entered, release_wait) =
-                    operation.operation.result_slot.pause_wait_for_test(false);
+                let (entered, release_wait) = operation.result_slot.pause_wait_for_test(false);
                 let waiting = Arc::clone(&operation);
                 let wait = tokio::spawn(async move { waiting.wait(2000).await });
                 tokio::time::timeout(std::time::Duration::from_secs(2), entered)
@@ -500,6 +522,7 @@ fn queued_timeout_and_dropped_wait_do_not_disable_explicit_cancellation() {
                 wait.abort();
                 assert!(wait.await.unwrap_err().is_cancelled());
                 drop(release_wait);
+                await_claim_returned!(operation);
             } else {
                 assert!(matches!(operation.wait(1).await, Err(BlengError::Timeout)));
             }
@@ -507,6 +530,12 @@ fn queued_timeout_and_dropped_wait_do_not_disable_explicit_cancellation() {
             assert!(matches!(
                 operation.cancel().await,
                 Ok(CancelOutcome::AlreadyTerminal)
+            ));
+            // The earlier wait handed its claim back, so the cancellation is what this wait reads;
+            // only then is the result consumed.
+            assert!(matches!(
+                operation.wait(2000).await,
+                Err(BlengError::Cancelled)
             ));
             assert!(matches!(
                 operation.wait(2000).await,
@@ -528,7 +557,7 @@ fn event_error(category: BleErrorCategory) -> BleEventError {
     }
 }
 
-async fn read_operation_fixture() -> (Arc<super::Bleng>, blehub_testkit::ScenarioBackendHandle) {
+async fn read_operation_fixture() -> (Arc<super::Bleng>, bleng_testkit::ScenarioBackendHandle) {
     let initialize_id = CommandId { value: 1 };
     let connect_id = CommandId { value: 2 };
     let discover_id = CommandId { value: 3 };
@@ -661,17 +690,24 @@ async fn read_operation_fixture() -> (Arc<super::Bleng>, blehub_testkit::Scenari
     );
     let bleng = super::Bleng::new().unwrap();
     bleng.assemble_backend(Arc::new(backend)).await.unwrap();
-    bleng.initialize(2_000).await.unwrap();
+    bleng.begin_initialize().unwrap().wait(2_000).await.unwrap();
     bleng
-        .connect(PeripheralId { value: 10 }, 2_000)
+        .begin_connect(PeripheralId { value: 10 })
+        .unwrap()
+        .wait(2_000)
         .await
         .unwrap();
-    bleng.discover_gatt(connection_id, 2_000).await.unwrap();
+    bleng
+        .begin_discover_gatt(connection_id)
+        .unwrap()
+        .wait(2_000)
+        .await
+        .unwrap();
     (bleng, handle)
 }
 
 #[test]
-fn facade_convenience_keeps_one_deadline_while_typed_wait_gets_its_own_budget() {
+fn typed_wait_gets_its_own_budget_independent_of_submission_delay() {
     use std::time::Duration;
     use tokio::time::{Instant, sleep_until};
 
@@ -680,71 +716,58 @@ fn facade_convenience_keeps_one_deadline_while_typed_wait_gets_its_own_budget() 
         .build()
         .unwrap();
     caller.block_on(async {
-        for typed in [false, true] {
-            let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(
-                RecordedCommand::Initialize(InitializeCommand {
-                    command_id: 1.into(),
+        let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(
+            RecordedCommand::Initialize(InitializeCommand {
+                command_id: 1.into(),
+            }),
+        )]);
+        let bleng = super::Bleng::new().unwrap();
+        bleng.assemble_backend(Arc::new(backend)).await.unwrap();
+        let release = bleng.owner.hold_actor_for_test().await;
+        let release = scopeguard::guard(release, |release| release.notify_one());
+        let started = Instant::now();
+        let operation = async {
+            let operation = bleng.begin_initialize()?;
+            sleep_until(started + Duration::from_millis(200)).await;
+            operation.wait(350).await
+        };
+        let evidence = async {
+            sleep_until(started + Duration::from_millis(200)).await;
+            release.notify_one();
+            sleep_until(started + Duration::from_millis(450)).await;
+            assert_eq!(handle.commands().len(), 1);
+            let snapshot = AdapterSnapshot {
+                state: AdapterState::PoweredOn,
+                scan_authorization: AuthorizationState::Authorized,
+                connection_authorization: AuthorizationState::Authorized,
+                name: None,
+            };
+            assert_eq!(
+                handle.emit(BleEvent::AdapterSnapshotChanged {
+                    command_id: Some(1.into()),
+                    snapshot,
                 }),
-            )]);
-            let bleng = super::Bleng::new().unwrap();
-            bleng.assemble_backend(Arc::new(backend)).await.unwrap();
-            let release = bleng.owner.hold_actor_for_test().await;
-            let release = scopeguard::guard(release, |release| release.notify_one());
-            let started = Instant::now();
-            let operation = async {
-                if typed {
-                    let operation = bleng.begin_initialize()?;
-                    sleep_until(started + Duration::from_millis(200)).await;
-                    operation.wait(350).await
-                } else {
-                    bleng.initialize(350).await
-                }
-            };
-            let evidence = async {
-                sleep_until(started + Duration::from_millis(200)).await;
-                release.notify_one();
-                sleep_until(started + Duration::from_millis(450)).await;
-                assert_eq!(handle.commands().len(), 1);
-                let snapshot = AdapterSnapshot {
-                    state: AdapterState::PoweredOn,
-                    scan_authorization: AuthorizationState::Authorized,
-                    connection_authorization: AuthorizationState::Authorized,
-                    name: None,
-                };
-                assert_eq!(
-                    handle.emit(BleEvent::AdapterSnapshotChanged {
-                        command_id: Some(1.into()),
-                        snapshot,
-                    }),
-                    blehub::EventIngressStatus::Delivered
-                );
-                assert_eq!(
-                    handle.emit(BleEvent::CommandCompleted {
-                        command_id: 1.into(),
-                        error: None,
-                    }),
-                    blehub::EventIngressStatus::Delivered
-                );
-            };
-            let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
-                tokio::join!(operation, evidence)
-            })
-            .await
-            .unwrap();
-            if typed {
-                assert!(
-                    result.is_ok(),
-                    "typed wait has an independent budget: {result:?}"
-                );
-            } else {
-                assert!(
-                    matches!(result, Err(BlengError::Timeout)),
-                    "submission must spend the convenience budget, not reset it: {result:?}"
-                );
-            }
-            bleng.shutdown().await.unwrap();
-            assert_eq!(handle.dispose_count(), 1);
-        }
+                bleng_core::EventIngressStatus::Delivered
+            );
+            assert_eq!(
+                handle.emit(BleEvent::CommandCompleted {
+                    command_id: 1.into(),
+                    error: None,
+                }),
+                bleng_core::EventIngressStatus::Delivered
+            );
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(operation, evidence)
+        })
+        .await
+        .unwrap();
+        assert!(
+            result.is_ok(),
+            "typed wait has an independent budget: {result:?}"
+        );
+        bleng.shutdown().await.unwrap();
+        assert_eq!(handle.dispose_count(), 1);
     });
 }
 
@@ -760,7 +783,7 @@ fn typed_boundary_retired_wait_observes_late_native_completion_without_receiver(
                 let (bleng, handle) = read_operation_fixture().await;
                 let operation = bleng.begin_read_characteristic(1.into(), 2.into(), 30.into()).unwrap();
                 if dropped_wait {
-                    let (entered, release) = operation.operation.result_slot.pause_wait_for_test(false);
+                    let (entered, release) = operation.result_slot.pause_wait_for_test(false);
                     let waiting = Arc::clone(&operation);
                     let wait = tokio::spawn(async move { waiting.wait(2000).await });
                     tokio::time::timeout(std::time::Duration::from_secs(2), entered).await.unwrap().unwrap();
@@ -770,22 +793,25 @@ fn typed_boundary_retired_wait_observes_late_native_completion_without_receiver(
                 } else {
                     assert!(matches!(operation.wait(1).await, Err(BlengError::Timeout)));
                 }
-                assert!(matches!(operation.wait(2000).await, Err(BlengError::OperationResultConsumed)));
+                // The retired wait handed its claim back; the read is still pending.
+                await_claim_returned!(operation);
                 // Retiring caller delivery does not end native work or disable cancellation.
                 operation.cancel().await.unwrap();
                 assert_eq!(handle.emit(BleEvent::CharacteristicRead {
                     command_id: 4.into(), connection_id: 1.into(), gatt_session_id: 2.into(),
                     characteristic_id: 30.into(), value: vec![0xde, 0xad],
-                }), blehub::EventIngressStatus::Delivered);
+                }), bleng_core::EventIngressStatus::Delivered);
                 assert_eq!(handle.emit(BleEvent::CommandCompleted {
                     command_id: 4.into(), error: failed.then(|| event_error(BleErrorCategory::Internal)),
-                }), blehub::EventIngressStatus::Delivered);
+                }), bleng_core::EventIngressStatus::Delivered);
                 // Public terminal plus the subsequent actor ask orders this after retirement.
                 loop {
                     if matches!(bleng.next_event(2000).await.unwrap(), Some(BleEvent::CommandCompleted { command_id, .. }) if command_id == 4.into()) { break; }
                 }
                 assert!(matches!(operation.cancel().await, Ok(CancelOutcome::AlreadyTerminal)),
                     "dropped_wait={dropped_wait}, failed={failed}: actor completion must survive receiver retirement");
+                // The settled outcome is still claimable once, then consumed.
+                assert!(!matches!(operation.wait(2000).await, Err(BlengError::OperationResultConsumed)));
                 assert!(matches!(operation.wait(2000).await, Err(BlengError::OperationResultConsumed)));
                 bleng.shutdown().await.unwrap();
             }
@@ -974,10 +1000,9 @@ fn public_read_operation_wait_and_cancel_are_independent() {
             _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
         }
         drop(dropped_wait);
-        assert!(matches!(
-            dropped.wait(1).await,
-            Err(BlengError::OperationResultConsumed)
-        ));
+        // Dropping the caller future aborts its private task; the claim returns to the slot once
+        // that task is torn down (asynchronously), never lost.
+        await_claim_returned!(dropped);
         assert!(dropped.cancel().await.is_ok());
         bleng.shutdown().await.unwrap();
     });
@@ -985,30 +1010,30 @@ fn public_read_operation_wait_and_cancel_are_independent() {
 
 async fn complete_unclaimed_read(
     bleng: &super::Bleng,
-    handle: &blehub_testkit::ScenarioBackendHandle,
+    handle: &bleng_testkit::ScenarioBackendHandle,
     operation: &super::ReadOperation,
     error: Option<BleEventError>,
 ) {
     assert_eq!(
         handle.emit(BleEvent::CharacteristicRead {
-            command_id: operation.operation.command_id,
+            command_id: operation.command_id(),
             connection_id: ConnectionId { value: 1 },
             gatt_session_id: GattSessionId { value: 2 },
             characteristic_id: GattCharacteristicId { value: 30 },
             value: vec![0xde, 0xad],
         }),
-        blehub::EventIngressStatus::Delivered
+        bleng_core::EventIngressStatus::Delivered
     );
     assert_eq!(
         handle.emit(BleEvent::CommandCompleted {
-            command_id: operation.operation.command_id,
+            command_id: operation.command_id(),
             error,
         }),
-        blehub::EventIngressStatus::Delivered
+        bleng_core::EventIngressStatus::Delivered
     );
     bleng
         .owner
-        .read_settlement_barrier(operation.operation.result_slot.clone(), true)
+        .read_settlement_barrier(operation.result_slot.clone(), true)
         .await;
 }
 
@@ -1027,62 +1052,6 @@ async fn assert_unclaimed_read_result(operation: &super::ReadOperation, failed: 
         operation.wait(2_000).await,
         Err(BlengError::OperationResultConsumed)
     ));
-}
-
-#[test]
-fn convenience_wait_keeps_close_and_fault_precedence_over_settled_results_and_deadlines() {
-    use std::time::Duration;
-    use tokio::time::Instant;
-
-    let caller = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
-    caller.block_on(async {
-        for fault in [false, true] {
-            for failed in [false, true] {
-                for expired in [false, true] {
-                    let (bleng, handle) = read_operation_fixture().await;
-                    // Exercise the same submission/wait boundary as convenience,
-                    // holding result delivery until after the lifecycle transition.
-                    let original_deadline = super::completion_deadline(2000).unwrap();
-                    let operation = super::ReadOperation {
-                        operation: bleng
-                            .submit_read_characteristic(1.into(), 2.into(), 30.into(), false)
-                            .unwrap(),
-                    };
-                    complete_unclaimed_read(
-                        &bleng,
-                        &handle,
-                        &operation,
-                        failed.then(|| event_error(BleErrorCategory::Internal)),
-                    )
-                    .await;
-                    if fault {
-                        bleng.owner.fault_read_runtime_for_test();
-                    } else {
-                        bleng.shutdown().await.unwrap();
-                    }
-                    let deadline = if expired {
-                        Instant::now() - Duration::from_millis(1)
-                    } else {
-                        original_deadline
-                    };
-                    let result = operation.operation.wait_until(deadline).await;
-                    assert!(
-                        matches!(result, Err(BlengError::TransportFault)) && fault
-                            || matches!(result, Err(BlengError::Closed)) && !fault,
-                        "fault={fault}, failed={failed}, expired={expired}: {result:?}"
-                    );
-                    assert!(matches!(
-                        operation.wait(2000).await,
-                        Err(BlengError::OperationResultConsumed)
-                    ));
-                    bleng.shutdown().await.unwrap();
-                }
-            }
-        }
-    });
 }
 
 #[test]
@@ -1178,10 +1147,7 @@ fn read_result_slot_cancel_observes_completion_while_wait_owns_ticket() {
                     failed.then(|| event_error(BleErrorCategory::Internal)),
                 )
                 .await;
-                let (entered, release) = operation
-                    .operation
-                    .result_slot
-                    .pause_wait_for_test(after_result);
+                let (entered, release) = operation.result_slot.pause_wait_for_test(after_result);
                 let waiting_operation = Arc::clone(&operation);
                 let wait = tokio::spawn(async move { waiting_operation.wait(2_000).await });
                 tokio::time::timeout(std::time::Duration::from_secs(2), entered)
@@ -1274,7 +1240,7 @@ fn read_result_slot_fault_overrides_ready_result_before_waiter_resumes() {
                     GattCharacteristicId { value: 30 },
                 )
                 .unwrap();
-            let mut wait = Box::pin(operation.operation.result_slot.wait(Duration::from_secs(2)));
+            let mut wait = Box::pin(operation.result_slot.wait(Duration::from_secs(2)));
             let initial = poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx))).await;
             assert!(
                 initial.is_pending(),
@@ -1317,7 +1283,7 @@ fn read_result_slot_shutdown_pending_or_partial_evidence_is_closed() {
             if let Some(domain) = partial {
                 let event = if domain {
                     BleEvent::CharacteristicRead {
-                        command_id: operation.operation.command_id,
+                        command_id: operation.command_id(),
                         connection_id: ConnectionId { value: 1 },
                         gatt_session_id: GattSessionId { value: 2 },
                         characteristic_id: GattCharacteristicId { value: 30 },
@@ -1325,15 +1291,18 @@ fn read_result_slot_shutdown_pending_or_partial_evidence_is_closed() {
                     }
                 } else {
                     BleEvent::CommandCompleted {
-                        command_id: operation.operation.command_id,
+                        command_id: operation.command_id(),
                         error: None,
                     }
                 };
-                assert_eq!(handle.emit(event), blehub::EventIngressStatus::Delivered);
+                assert_eq!(
+                    handle.emit(event),
+                    bleng_core::EventIngressStatus::Delivered
+                );
             }
             bleng
                 .owner
-                .read_settlement_barrier(operation.operation.result_slot.clone(), false)
+                .read_settlement_barrier(operation.result_slot.clone(), false)
                 .await;
             bleng.shutdown().await.unwrap();
             assert!(matches!(
@@ -1674,18 +1643,6 @@ fn dropping_facade_waiter_aborts_private_task_and_releases_its_capture() {
 }
 
 #[test]
-fn event_reader_errors_preserve_timeout_and_transport_categories() {
-    assert!(matches!(
-        BlengError::from(runtime::EventReadError::Timeout),
-        BlengError::Timeout
-    ));
-    assert!(matches!(
-        BlengError::from(runtime::EventReadError::Fault),
-        BlengError::TransportFault
-    ));
-}
-
-#[test]
 fn waiter_errors_preserve_canonical_and_local_categories() {
     assert!(matches!(
         BlengError::from(waiter::WaiterError::Operation(event_error(
@@ -1749,7 +1706,7 @@ fn waiter_errors_preserve_canonical_and_local_categories() {
 
 #[test]
 fn assembly_and_cleanup_errors_preserve_canonical_errors() {
-    let canonical = blehub::BleHubError::BackendCleanup {
+    let canonical = bleng_core::BackendError::BackendCleanup {
         detail: "dispose failed".to_owned(),
         platform_details: Some(Box::new(PlatformErrorDetails {
             platform: Platform::Test,
@@ -1770,18 +1727,10 @@ fn assembly_and_cleanup_errors_preserve_canonical_errors() {
     ));
     assert!(matches!(
         BlengError::from(runtime::AssemblyError::Admission(
-            cleanup::AssemblyAdmissionError::AdditionalHubRejected
+            cleanup::AssemblyAdmissionError::SlotOccupied
         )),
         BlengError::Busy {
             reason: BlengBusyReason::BackendSlotOccupied
-        }
-    ));
-    assert!(matches!(
-        BlengError::from(runtime::AssemblyError::Admission(
-            cleanup::AssemblyAdmissionError::DuplicateOwnedHub
-        )),
-        BlengError::ContractFailure {
-            reason: BlengContractFailure::DuplicateHubOwnership
         }
     ));
 }

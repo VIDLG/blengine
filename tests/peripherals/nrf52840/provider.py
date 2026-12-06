@@ -273,15 +273,6 @@ def direct_start(
     require_v2_coordination(coordination_mode)
     _require_fixture_request(fixture_request)
     selected_port = _port(port)
-    if coordination_mode == "ccc-disable-reject-attested":
-        from .ccc_disable_reject import validate_control
-        from .fixture_session import load_session
-
-        if fixture_request is None or coordination_path is None:
-            raise Nrf52840Error(
-                "ccc-disable-reject-attested requires --fixture-request and --coordination-path"
-            )
-        validate_control(Path(coordination_path), load_session(fixture_request))
     if coordination_mode == "desktop-write-reject":
         from .cancellation_control import require_multifunction
         from .desktop_fault import REQUIRED_CAPABILITIES, load_control
@@ -290,20 +281,6 @@ def direct_start(
         if fixture_request is None or coordination_path is None:
             raise Nrf52840Error(
                 "desktop-write-reject requires --fixture-request and --coordination-path"
-            )
-        require_multifunction(
-            load_session(fixture_request),
-            required_capabilities=REQUIRED_CAPABILITIES,
-        )
-        _ = load_control(Path(coordination_path))
-    if coordination_mode == "desktop-read-hold":
-        from .cancellation_control import require_multifunction
-        from .fixture_session import load_session
-        from .read_hold import REQUIRED_CAPABILITIES, load_control
-
-        if fixture_request is None or coordination_path is None:
-            raise Nrf52840Error(
-                "desktop-read-hold requires --fixture-request and --coordination-path"
             )
         require_multifunction(
             load_session(fixture_request),
@@ -537,12 +514,8 @@ def parse_args() -> argparse.Namespace:
             "auto-connect",
             "host-close",
             "recovery",
-            "recovery-ios",
             "recovery-ten",
-            "system-loss-attested",
-            "ccc-disable-reject-attested",
             "desktop-write-reject",
-            "desktop-read-hold",
             "desktop-ccc-enable-reject",
             "desktop-ccc-disable-reject",
         ),
@@ -561,12 +534,8 @@ def parse_args() -> argparse.Namespace:
             "auto-connect",
             "host-close",
             "recovery",
-            "recovery-ios",
             "recovery-ten",
-            "system-loss-attested",
-            "ccc-disable-reject-attested",
             "desktop-write-reject",
-            "desktop-read-hold",
             "desktop-ccc-enable-reject",
             "desktop-ccc-disable-reject",
         ),

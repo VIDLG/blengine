@@ -11,9 +11,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.react_native import ios_app_cleanup as cleanup
-from tools.react_native import ios_sdk
-from tools.tests.react_native.support.coredevice_fake import (
+from tools.platform.ios import app_cleanup as cleanup
+from tools.platform.ios import sdk as ios_sdk
+from tools.tests.support.coredevice_fake import (
     BUNDLE,
     DEVICE,
     Device,

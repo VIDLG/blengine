@@ -6,7 +6,7 @@ receipts, refusals and what each failure is allowed to promise.
 
 The TypeDoc site is a different artifact with a different owner: **TypeScript owns it**. It is
 generated from `integrations/react-native-bleng/src/index.ts` (the package's public entry point, which
-re-exports every Nitro spec) and answers only "what exactly does this declaration say" — signatures,
+re-exports every TypeScript spec) and answers only "what exactly does this declaration say" — signatures,
 union arms, optional fields, narrowed results. No prose is authored for it, so it cannot drift from
 the specs, and it must never be edited to describe behaviour.
 
@@ -24,7 +24,7 @@ partial site.
 ## Rules that keep it derived
 
 - **One entry point.** `src/index.ts` is the only source of truth for what is public. Adding a page
-  means adding an export, not a config entry; `excludeExternals` keeps Nitro's inherited `HybridObject`
+  means adding an export, not a config entry; `excludeExternals` keeps the generated object's inherited `HybridObject`
   members off every capability page.
 - **The output directory is generated.** `integrations/react-native-bleng/site/` is gitignored; nothing
   is reviewed or committed from it. Regenerate instead of patching HTML.

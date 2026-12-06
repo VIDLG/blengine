@@ -19,7 +19,7 @@ pixi run just package::smoke   # = package::all, then install, typecheck and jes
 | run | `jest --runInBand` | an entry point that throws at load; behavior that drifted from the shipped code |
 
 The runtime step is where a packaging defect actually surfaces. The React Native barrel imports
-`react-native` and the Nitro bridge at module load, and the Tauri guest imports the Tauri API; if
+`react-native` and the `ubrn` JSI bridge at module load, and the Tauri guest imports the Tauri API; if
 the packed tree is missing a file or names a module it does not declare, `tsc` is still happy and
 jest is not.
 
@@ -31,22 +31,20 @@ answers the other question — "did the *packed* thing keep working?" — and is
 because it repacks first. One directory cannot be both without either slowing the inner loop or
 letting the artifact proof go stale.
 
-Native escalation: `tests/consumers/android|apple` already consume artifacts (the staged UniFFI
-image and the AAR/SwiftPM packages) rather than backend sources. This lane is the same rule applied
-to the JavaScript package line. `.work/staged` is a **build input**, never a deliverable — see
-[`packaging.md` §4.0](../../../../docs/research/integrations/packaging.md).
+`.work/staged` is a **build input**, never a deliverable — see
+[`packaging.md` §4.0](../../../docs/research/integrations/packaging.md).
 
 ## The pinned paths
 
 `package.json` names each tarball as
 `file:../../../dist/<name>/<version>/<scope>-<name>-<version>.tgz`. Those three paths are the only
-place a version bump has to be written twice; `tools/test_dist_consumer.py` and
-`tools/test_versions.py` fail when they disagree with `VERSION` and the packed source's own
+place a version bump has to be written twice; `tools/tests/packaging/test_dist_consumer.py` and
+`tools/tests/packaging/test_versions.py` fail when they disagree with `VERSION` and the packed source's own
 `package.json`, so a bump cannot silently leave this lane pointing at a tarball that will not be
 built.
 
 `pnpm-workspace.yaml` carries one `overrides` entry: `@blengine/tauri-bleng` depends on
-`@blengine/bleng-protocol@0.0.1`, a version that exists only in `dist/`, and pnpm resolves each spec
+`@blengine/bleng-core@0.0.1`, a version that exists only in `dist/`, and pnpm resolves each spec
 independently — a direct `file:` dependency does not satisfy the transitive range. This is also why
 the lane is real evidence: it proves an integrator can install *both* tarballs and get a
 compilable graph.
@@ -60,7 +58,7 @@ currently holds, and the artifact's own `manifest.json` is where its sha256 live
    that is the `@blengine` allowlist; under pnpm the package physically lives at
    `node_modules/.pnpm/<hash>/node_modules/@blengine/...`, so the pattern names both layouts.
    Without it jest fails on the first `export type`.
-2. **`react-native`, `react-native-nitro-modules` and `@tauri-apps/api` are stubbed here**, and
+2. **`react-native` and `@tauri-apps/api` are stubbed here**, and
    only here: this lane has no native binary and no Tauri runtime. Everything else under test is
    the installed tarball, unmocked.
 
@@ -70,6 +68,6 @@ currently holds, and the artifact's own `manifest.json` is where its sha256 live
 |---|---|
 | `src/react-native.ts`, `src/tauri.ts` | downstream programs: compile-time proof (a renamed export fails here) |
 | `src/react-native.test.ts`, `src/tauri.test.ts` | runtime proof: the installed entry loads and keeps its behavior |
-| `src/native/*.mock.ts` | the three stubs above, each stating what it replaces |
+| `src/native/*.mock.ts` | the two stubs above (`react-native` and `@tauri-apps/api`), each stating what it replaces |
 | `tsconfig.json` | `strict`, `noEmit`, `skipLibCheck`; no `paths`/`baseUrl`, so no alias can point at the checkout |
 | `jest.config.js` | `@swc/jest` transform (this lane is not about RN rendering), `testEnvironment: 'node'` |

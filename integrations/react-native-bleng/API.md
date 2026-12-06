@@ -1,7 +1,7 @@
 # `@blengine/react-native-bleng` — API
 
 Typed BLE Central for React Native. One Rust engine owns every operation; this package is the
-Nitro bridge to it, plus a small await layer.
+ubrn (uniffi-bindgen-react-native) JSI bridge to it, plus a small await layer.
 
 > This is the English mirror of [`API.zh.md`](API.zh.md). Both files are pinned by
 > `tools/tests/react_native/test_api_docs.py`: a capability missing from either copy fails the
@@ -28,7 +28,6 @@ Nitro bridge to it, plus a small await layer.
 - [Scan](#scan)
 - [Connect](#connect)
 - [Device inventory and adopt](#device-inventory-and-adopt)
-- [Companion association](#companion-association)
 - [Companion presence](#companion-presence)
 - [GATT](#gatt)
 - [MTU](#mtu)
@@ -108,7 +107,7 @@ its own section.
 | flow | what the quick start does not show | read |
 |---|---|---|
 | Adapter readiness and permissions | `initialize()` resolves even with the radio off or access denied. Check `snapshot.state` and both authorizations; a later scan/connect can fail with the `adapter_unavailable` or `permission` code. | [Adapter state](#adapter-state) |
-| Adapter changes and power | The radio can change after initialize. `beginAdapterObservation()` streams the platform's report; `beginAdapterControl(enabled)` asks for a power change (Android; Apple refuses `not_supported`). | [Adapter state](#adapter-state) |
+| Adapter changes | The radio can change after initialize (including `'resetting'`). `beginAdapterObservation()` streams the platform's report. | [Adapter state](#adapter-state) |
 | Connection end and reconnect | A link can end unrequested. `connection.awaitEnd(ms)` is retained and re-readable; `isConnected()` is this lane's observation; `beginAutoConnect()` asks for a standing link (both platforms; neither reconnects after a link ends). | [Connect](#connect) |
 | Writing and descriptors | The quick start only reads. Use `beginWrite()` (with/without response) and a descriptor's own `beginRead()` / `beginWrite()`. | [GATT](#gatt) |
 | Notifications | Most peers push values. `beginSubscription(mode)` is a lane; pull with `nextEvent(ms)` and stop it with `beginDisable()`. | [Notifications](#notifications) |
@@ -122,7 +121,7 @@ its own section.
 | MTU and priority | Android can query/request MTU and set connection priority; Apple exposes neither. | [MTU](#mtu), [Connection priority](#connection-priority) |
 | Bond and cache refresh | Android `beginBond(pin)` / `beginRemoveBond()` and `beginGattCacheRefresh()`; Apple refuses both. | [Bonding](#bonding), [GATT cache refresh](#gatt-cache-refresh) |
 | Inventories and adoption | `beginDeviceQuery(kind, serviceUuids)` is a read-only inventory (Apple supports only `connected`); `adoptPeripheral(key)` re-addresses an iOS-restored link. | [Device inventory and adopt](#device-inventory-and-adopt) |
-| Companion association and presence | Android-only: `beginCompanionAssociation(...)` and `beginCompanionPresence()`; Apple refuses both. | [Companion association](#companion-association), [Companion presence](#companion-presence) |
+| Companion presence | Android-only: `beginCompanionPresence()` streams presence for associated peers; Apple refuses with `not_supported`. | [Companion presence](#companion-presence) |
 | Background and restoration | iOS needs the `bluetooth-central` background mode and a restore identifier; Android has its own foreground/background constraints. | [Platform notes](#platform-notes) |
 | Host-declared permissions | The host app declares Bluetooth (and companion) permissions; this package declares no companion permission. | [Platform notes](#platform-notes) |
 
@@ -235,7 +234,6 @@ for (;;) {
 - `snapshot` is the platform's report (`state` + both authorizations), never an App inference.
 - It replays nothing; `bleng.timeout` means “no change”, not “no radio”.
 - Several observers coexist and each receives every later snapshot (bounded, overflow fails closed).
-- `beginAdapterControl(enabled)` is a request; the state still arrives on this lane.
 
 **Two links at once**
 
@@ -322,19 +320,17 @@ but only an operation the platform can still withdraw accepts a cancel — see
 **Session, adapter and inventory**
 
 - `BlengCentral` — `createBlengCentral()` — `initialize`, `close`, `beginScan`,
-  `beginAdapterControl`, `beginAdapterObservation`, `beginCompanionAssociation`,
-  `beginCompanionPresence`, `beginDeviceQuery`, `adoptPeripheral`, `adoptPlatform`
-- `BlengAdapterObservation` — `central.beginAdapterObservation()` — `nextEvent`
-- `BlengCompanionPresence` — `central.beginCompanionPresence()` — `nextEvent`
-- `BlengAdapterControl` — `central.beginAdapterControl(enabled)` — `wait`, `cancel`
-- `BlengCompanionAssociation` — `central.beginCompanionAssociation(...)` — `wait`, `cancel`
+  `beginAdapterObservation`, `beginCompanionPresence`, `beginDeviceQuery`, `adoptPeripheral`,
+  `adoptPlatform`
+- `BlengAdapterObservation` — `central.beginAdapterObservation()` — `nextEvent`, `detach`
+- `BlengCompanionPresence` — `central.beginCompanionPresence()` — `nextEvent`, `detach`
 - `BlengDeviceQuery` — `central.beginDeviceQuery(kind, serviceUuids)` — `wait`, `cancel`
 - `BlengPlatformAdopt` — `central.adoptPlatform(platformId)` — `wait`, `cancel`
 
 **Scanning and connecting**
 
 - `BlengScan` — `central.beginScan()` — `waitUntilStarted`, `nextEvent`, `beginStop`,
-  `cancelStart`, `isScanning`
+  `cancelStart`, `isScanning`, `detach`
 - `BlengScanStop` — `scan.beginStop()` — `wait`, `cancel`
 - `BlengPeripheral` — a scan advertisement — `key`, `localName`, `beginConnect`, `beginAutoConnect`
 - `BlengConnect` — `peripheral.beginConnect()` — `wait`, `cancel`
@@ -367,12 +363,12 @@ but only an operation the platform can still withdraw accepts a cancel — see
 
 **Streams**
 
-- `BlengSubscription` — `characteristic.beginSubscription()` — `waitUntilEnabled`, `nextEvent`,
-  `beginDisable`, `detach`
+- `BlengSubscription` — `characteristic.beginSubscription()` — `waitUntilEnabled`, `cancel`,
+  `nextEvent`, `beginDisable`, `detach`
 - `BlengSubscriptionDisable` — `notifications.beginDisable()` — `wait`, `cancel`
 
 The full list of exported types — including every union member — is the generated
-[`abi-freeze-inventory.md`](../../docs/research/bleng/abi-freeze-inventory.md#2-js--nitro-面); this
+[`abi-freeze-inventory.md`](../../docs/research/abi-freeze/abi-freeze-inventory.md#2-js--规格面); this
 page documents behaviour, not the type inventory.
 
 ## Session and app wiring
@@ -396,11 +392,6 @@ page documents behaviour, not the type inventory.
 
 - `central.beginScan(options)` → `BlengScanSubmission` — `{ serviceUuids, namePrefix?, exactName?,
   companyId?, minRssi?, manufacturerData?, allowDuplicates }`.
-- `central.beginAdapterControl(enabled)` → `BlengAdapterControlSubmission` — `{ control }` or failure;
-  receipt only, observe the adapter lane for state.
-- `central.beginCompanionAssociation(serviceUuids, displayName?, deviceProfile?,
-  notifyOnDeviceNearby?)` → `BlengCompanionAssociationSubmission` — `{ association }` or failure;
-  platform chooser, never cancellable.
 - `central.beginDeviceQuery(kind, serviceUuids)` → `BlengDeviceQuerySubmission` — `{ query }` or
   failure; read-only inventory.
 - `central.beginCompanionPresence()` → `BlengCompanionPresenceSubmission` — `{ companionPresence }` or
@@ -413,7 +404,7 @@ page documents behaviour, not the type inventory.
   `BlengPlatformAdoptAccepted` | `BlengFailure`; `BlengPlatformAdoptResult` = `BlengPlatformAdoptOutcome`
   | `BlengFailure`.)
 
-`state` is `'unknown' | 'unavailable' | 'poweredOff' | 'poweredOn'`; authorization is
+`state` is `'unknown' | 'unavailable' | 'poweredOff' | 'poweredOn' | 'resetting'`; authorization is
 `'notRequired' | 'notDetermined' | 'denied' | 'restricted' | 'authorized'`.
 
 `initialize()` is bounded by the library (currently 30 s of owner assembly, including backend
@@ -530,14 +521,8 @@ const next = await lane.nextEvent(30_000) // { snapshot } | { ended } | { failur
 - It is a coexisting lane: several observers on one central each receive every snapshot offered after
   they registered. Storage is bounded (64) and overflow fails closed instead of dropping state.
 - Observing **never** triggers recovery and **never** changes the radio: when the radio really goes
-  away, the operations are what fail, not this stream.
-
-`central.beginAdapterControl(isEnabled)` returns `{ control }` and never a snapshot:
-`control.wait(ms)` consumes the platform receipt (a `BlengAdapterControl`, part of a
-`BlengAdapterControlSubmission` = `BlengAdapterControlAccepted` | `BlengFailure`). A receipt only
-means the platform accepted the request; the actual radio state still arrives through the adapter
-lane. Android may refuse on targetSdk 33+ (user confirmation required), and Apple always refuses
-with `bleng.dispatch_rejected.not_supported` — neither is reported as success.
+  away (or reports `'resetting'`, invalidating cached native handles), the operations are what fail,
+  not this stream.
 
 ## Scan
 
@@ -589,6 +574,7 @@ and cannot address native state. The same key in another owner means nothing.
   `domain: 'delivery'`, `code: 'delivery.pull_busy'`; it does **not** throw, and it leaves the
   pending pull and the native scan untouched. Several consumers should use `shareLane` (see below)
   instead of racing two pulls.
+- `scan.detach()` ends local observation only; native scanning stays independent until stopped.
 - Observation delivery is a bounded FIFO (64 events, oldest retained); overflow ends this lane as
   `ended.reason='overflowed'` instead of dropping an advertisement silently. Pull continuously: a
   consumer that stops pulling is what fills it.
@@ -726,42 +712,6 @@ is a system association, not a link: an associated device may be absent, so thos
 `connected: false` and `bonded: false`, and `localName` is the association's display name when the
 platform has one. The query needs no runtime permission and does not bind or wake the device.
 
-## Companion association
-
-```ts
-const submission = central.beginCompanionAssociation(
-  [HEART_RATE],
-  'My Watch',                                  // displayName, optional
-  'android.app.role.COMPANION_DEVICE_WATCH',   // deviceProfile, optional
-  true,                                        // notifyOnDeviceNearby, optional
-)
-const { association } = requireAccepted(submission)
-await association.wait(60_000)                 // never cancellable after submission
-```
-
-`central.beginCompanionAssociation(...)` requests one association and returns a
-`BlengCompanionAssociationSubmission` (`BlengCompanionAssociationAccepted` | `BlengFailure`).
-
-- **Android only, API 33+.** Android shows its own chooser; `wait(ms)` settles when the platform
-  reports the association, and fails when the user declines or the platform refuses. Older releases
-  deliver the outcome only to an Activity, so they are refused rather than half-supported.
-- **Not cancellable.** The chooser is platform UI, not engine work; there is nothing to cancel.
-  `association.cancel()` exists for shape uniformity and resolves with `outcome: 'notCancellable'`.
-- **`deviceProfile` is yours.** It is the host's own platform profile (for example
-  `android.app.role.COMPANION_DEVICE_WATCH`); declaring the matching
-  `REQUEST_COMPANION_PROFILE_*` permission is the host App's responsibility. This package declares
-  no companion permission and no default profile.
-- **A receipt is not a device.** Read it back with `beginDeviceQuery('companion', [])` and
-  `adoptPeripheral(key)` before connecting.
-- **`notifyOnDeviceNearby: true`** opts the association in to presence delivery. It requires the
-  host to declare `REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE`; without the declaration the command
-  fails before showing the chooser instead of leaving a presence lane that can never fire. Presence
-  is armed on the platform at association time — opening the lane later does not arm an association
-  that was never opted in, so a lane for such an association stays silent by design. The library
-  ships the platform-bound `CompanionDeviceService`, but asks for no permission and enables no
-  default profile.
-- Apple refuses with `bleng.dispatch_rejected.not_supported`.
-
 ## Companion presence
 
 ```ts
@@ -774,7 +724,9 @@ const next = await lane.nextEvent(30_000) // { present, key, localName? } | { en
   owner-scoped inventory key as `BlengDeviceInfo.key`, so `adoptPeripheral(key)` is still how you
   obtain a connectable capability.
 - It is edge-triggered: a lane reports transitions after it was installed, never a replayed current
-  state. Open it after `beginCompanionAssociation(..., notifyOnDeviceNearby: true)` resolves.
+  state. Associating a device and declaring `REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE` remain the
+  host App's responsibility (the library ships the platform-bound `CompanionDeviceService` to
+  receive system callbacks, but asks for no permission and shows no chooser).
 - One pending pull, bounded storage (64), and the same retained terminal as the adapter lane:
   `ended.reason` is `'ownerClosed'` or `'detached'`. A timeout is your bound and never ends
   observation.
@@ -968,6 +920,8 @@ await disable.wait(5_000)                                // also the stream's te
   running until an explicit disable.
 - `nextEvent` must be pulled to keep the stream readable; a slow consumer ends only its own lane
   with `overflowed` instead of losing a value silently.
+- `cancel()` requests cancellation of the enable operation; like every cancel, it is a request, not
+  a rollback of an already-established subscription.
 - `detach()` ends observation only. The native subscription stays until an explicit disable.
 - An accepted enable is not an established subscription, and a disable receipt is not proof the
   peer stopped sending.
@@ -1073,17 +1027,17 @@ if (wasCancelRequested(receipt)) {
 }
 ```
 
-Refusal is not a defect: a teardown (stop, disconnect), a platform chooser and a power request are
-each the authority over their own end, so a caller cannot supersede them. `BlengOperationError`
-never carries a cancellation outcome — there is nothing to `catch`.
+Refusal is not a defect: a teardown (stop, disconnect) is the authority over its own end, so a
+caller cannot supersede it. `BlengOperationError` never carries a cancellation outcome — there is
+nothing to `catch`.
 
-The Tauri adapter answers with the same five arms using the canonical `strum` labels
-(`requested`, `already_terminal`, `not_in_flight`, `not_cancellable`, `owner_unavailable`); this
-package spells them camelCase because the rest of its Nitro union surface is camelCase.
+The Tauri adapter answers with the same five camelCase arms, so a `requested` check or a switch
+over `outcome` is identical on both JavaScript surfaces; the canonical `strum` label (snake_case) is
+what the daemon logs, not what the JS enum spells.
 
 | `cancel()` can be `requested` | answers `notCancellable` |
 |---|---|
-| GATT read / write, descriptor read / write, RSSI, MTU query / request, connection priority, bond / remove bond, GATT cache refresh, connect, subscription enable / disable, scan start | `initialize()`, `scan.beginStop()`, `connection.beginDisconnect()`, `beginAdapterControl()`, `beginDeviceQuery()`, `beginCompanionAssociation()` |
+| GATT read / write, descriptor read / write, RSSI, MTU query / request, connection priority, bond / remove bond, GATT cache refresh, connect, subscription enable / disable, scan start | `initialize()`, `scan.beginStop()`, `connection.beginDisconnect()`, `beginDeviceQuery()` |
 
 ## Sharing one lane
 
@@ -1154,7 +1108,7 @@ One projection for every view: `{ failure: { domain, code, message, platform? } 
 unknown code, so a newly added `code` stays displayable without a package release.
 
 New `code` values may be added; renaming or removing one is a breaking change. The full current
-space is in [`abi-freeze-inventory.md`](../../docs/research/bleng/abi-freeze-inventory.md).
+space is in [`abi-freeze-inventory.md`](../../docs/research/abi-freeze/abi-freeze-inventory.md).
 
 `platform.status` carries the platform's numeric status when it reports one (Android GATT status,
 Apple `CBError` code); `platform.attCode` is the numeric ATT code when the failure came from an ATT
@@ -1164,7 +1118,7 @@ platform-specific handling.
 ### Codes you will actually branch on
 
 Full codes are dotted and stable; the list below is the common subset (the complete set is in
-[`abi-freeze-inventory.md`](../../docs/research/bleng/abi-freeze-inventory.md)).
+[`abi-freeze-inventory.md`](../../docs/research/abi-freeze/abi-freeze-inventory.md)).
 
 | code | domain | meaning | typical response |
 |---|---|---|---|
@@ -1178,7 +1132,7 @@ Full codes are dotted and stable; the list below is the common subset (the compl
 | `invalid_scan_options` | input | a scan filter cannot be represented, or breaks the canonical filter rule | fix the filter — the message names the field; nothing was submitted |
 
 | `bleng.operation_result_consumed` | operation | the single wait was already consumed | submit a new operation |
-| `supervisor.busy` | lifecycle | another lifecycle call is in flight (`initialize`, `close`, a recovery step) | nothing was dispatched; retry after it finishes |
+| `central.busy` | lifecycle | another lifecycle call is in flight (`initialize`, `close`) | nothing was dispatched; retry after it finishes |
 | `delivery.pull_busy` | delivery | a second concurrent pull | one pull at a time, or `shareLane` |
 
 ### Telling success from failure
@@ -1428,8 +1382,8 @@ Common translations:
   `notifications.nextEvent(ms)`; disable is its own bounded receipt.
 - **Disconnect**: `cancelDeviceConnection(id)` → `connection.beginDisconnect()`; the link's end is
   also observed through `connection.awaitEnd(ms)`.
-- **Platform gaps**: MTU request, connection priority, bond/unbond, adapter power, GATT cache
-  refresh and companion association are Android-only; Apple returns
+- **Platform gaps**: MTU request, connection priority, bond/unbond, GATT cache refresh, and
+  companion inventory/presence are Android-only; Apple returns
   `bleng.dispatch_rejected.not_supported` instead of pretending.
 
 If all you have is another library's ID, use `beginDeviceQuery(kind, serviceUuids)` to find the

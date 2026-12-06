@@ -5,10 +5,12 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-use blehub::BleHub;
+use bleng_core::BackendGate;
 
 use crate::{
-    cleanup::{AssemblyAdmission, AssemblyAdmissionError, CleanupError, HubCleanup},
+    cleanup::{
+        AssemblyAdmission, AssemblyAdmissionError, BackendCleanup, CleanupError, ResourceSnapshot,
+    },
     waiter::WaiterError,
 };
 use tokio::sync::watch;
@@ -19,8 +21,7 @@ use tokio::sync::watch;
 /// `AtomicU8` so phase transitions can use compare-and-exchange without a
 /// mutex.
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::TryFrom)]
-#[try_from(repr)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RuntimePhase {
     /// Runtime accepts commands and ingress events.
     Open = 0,
@@ -36,11 +37,24 @@ impl From<RuntimePhase> for u8 {
     }
 }
 
+impl TryFrom<u8> for RuntimePhase {
+    type Error = u8;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Open),
+            1 => Ok(Self::Faulted),
+            2 => Ok(Self::Closed),
+            other => Err(other),
+        }
+    }
+}
+
 /// Shared lifecycle controller for ingress, actor delivery, and backend cleanup.
 ///
 /// This is not just a status snapshot: it controls phase transitions and starts
 /// cleanup on faults even when the actor or its mailbox is unavailable.
-/// HubCleanup owns disposal mechanics; callers use this controller's operations
+/// BackendCleanup owns disposal mechanics; callers use this controller's operations
 /// rather than accessing or replacing its cleanup owner.
 ///
 /// `RuntimePhase::Open` is the only dispatchable state. A fault or explicit
@@ -53,7 +67,7 @@ impl From<RuntimePhase> for u8 {
 pub(crate) struct RuntimeLifecycle {
     phase: AtomicU8,
     phase_tx: watch::Sender<RuntimePhase>,
-    cleanup: Arc<HubCleanup>,
+    cleanup: Arc<BackendCleanup>,
 }
 
 impl RuntimeLifecycle {
@@ -62,7 +76,7 @@ impl RuntimeLifecycle {
         Self {
             phase: AtomicU8::new(RuntimePhase::Open.into()),
             phase_tx,
-            cleanup: Arc::new(HubCleanup::new()),
+            cleanup: Arc::new(BackendCleanup::new()),
         }
     }
 
@@ -83,8 +97,8 @@ impl RuntimeLifecycle {
     /// Acquires a dispatchable root and maps lifecycle/cleanup gates to one result.
     /// Check phase after the cleanup lock so close/fault wins over a missing root.
     /// The returned root is not a lease against subsequent close or native disposal.
-    pub(super) fn hub_for_dispatch(&self) -> Result<Arc<BleHub>, WaiterError> {
-        let hub = self.cleanup.hub_for_dispatch();
+    pub(super) fn gate_for_dispatch(&self) -> Result<Arc<BackendGate>, WaiterError> {
+        let hub = self.cleanup.gate_for_dispatch();
         self.require_open()?;
         hub.ok_or(WaiterError::BackendNotAssembled)
     }
@@ -92,7 +106,7 @@ impl RuntimeLifecycle {
     /// Checks the open gate and assembled Hub before enqueueing a command.
     /// This snapshot does not reserve the Hub; actor dispatch checks again.
     pub(super) fn require_submission_ready(&self) -> Result<(), WaiterError> {
-        self.hub_for_dispatch().map(|_| ())
+        self.gate_for_dispatch().map(|_| ())
     }
 
     /// Reserves assembly admission only while this lifecycle is open.
@@ -109,17 +123,13 @@ impl RuntimeLifecycle {
 
     delegate::delegate! {
         to self.cleanup {
-
             pub(super) fn start_cleanup(&self);
 
-            /// Waits for native Hub cleanup, not actor or executor shutdown.
+            pub(crate) fn resource_counts(&self) -> ResourceSnapshot;
+
+            /// Waits for native backend gate cleanup, not actor or executor shutdown.
             #[call(wait_for_completion)]
             pub(super) async fn wait_for_cleanup(&self) -> Result<(), CleanupError>;
-
-            // Direct attachment bypasses production assembly only in fixtures.
-            #[cfg(test)]
-            #[call(attach)]
-            pub(super) fn attach_hub(&self, hub: Arc<BleHub>) -> Result<(), AssemblyAdmissionError>;
         }
     }
 

@@ -1,0 +1,9 @@
+{
+  "type": "adapter",
+  "adapter": {
+    "state": "poweredOff",
+    "scanAuthorization": "authorized",
+    "connectionAuthorization": "notDetermined",
+    "name": "Mac mini"
+  }
+}

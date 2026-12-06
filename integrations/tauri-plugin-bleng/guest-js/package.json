@@ -14,7 +14,7 @@
     ".": "./index.ts"
   },
   "dependencies": {
-    "@blengine/bleng-protocol": "0.0.1"
+    "@blengine/bleng-core": "0.0.1"
   },
   "peerDependencies": {
     "@tauri-apps/api": "^2.12.0"

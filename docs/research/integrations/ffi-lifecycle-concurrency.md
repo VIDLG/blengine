@@ -2,10 +2,7 @@
 
 - 状态：架构调研与推荐；最终约束以 [`.plan/PLAN.md`](../../../.plan/PLAN.md) 为准
 - 日期：2026-08-29
-- 适用范围：Rust-owned `BleHub`、foreign `BleBackend`、exported `BackendEventIngressHandle`、Rust-only `BleEventSink` 的并发与 FFI 生命周期
-- FFI 选择证据：[UniFFI 与 BoltFFI 技术评估](uniffi-vs-boltffi-for-blehub.md)
-- Direct handle ownership：[为什么必须使用 `Arc`](direct-ingress-handle-ownership.md)
-- 历史 workaround：[BoltFFI event ingress workaround](boltffi-event-ingress-workaround.md)
+- 适用范围：Rust-owned `BackendGate` / `Bleng`、FFI 生命周期与并发竞态设计（早期 Phase 0 的 BoltFFI 评估与 token-ingress workaround 调研已随方案退役，保留在 Git 历史）
 
 ## 1. 结论摘要
 
@@ -393,7 +390,7 @@ close返回后保证：
 
 ## 10. 验证计划
 
-完整case以[`docs/testing/ffi-runtime.md`](../../testing/ffi-runtime.md)为执行目录。2026-08-29 production candidate已通过pure Rust、Windows Kotlin/JVM、Windows Swift、Android 16 arm64真机、Android 16 x86_64模拟器和Android AAR consumer的适用对象图case；macOS production candidate、完整event wire、final performance/package与少数扩展catalog case仍未完成。至少包括：
+完整历史 case 记录在早期 `ffi-runtime.md`（已随 `blehub-uniffi` 退役，见 Git 历史）。2026-08-29 production candidate已通过pure Rust、Windows Kotlin/JVM、Windows Swift、Android 16 arm64真机、Android 16 x86_64模拟器和Android AAR consumer的适用对象图case；macOS production candidate、完整event wire、final performance/package与少数扩展catalog case仍未完成。至少包括：
 
 - pure Rust deterministic barrier tests；
 - generated desktop Kotlin/JVM、Android ART/AAR和Swift runtime tests；

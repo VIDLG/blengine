@@ -1,15 +1,12 @@
 use super::support::{
-    Arc, AssemblyAdmissionError, BackendCapabilities, BackendEventIngressHandle, BleBackend,
-    BleEvent, BleHubError, CancelOperationRequest, CancelOutcome, CommandDispatchError, CommandId,
-    ConnectCommand, DisconnectCommand, DiscoverGattCommand, Duration, EventIngressStatus,
-    EventScenario, InitializeCommand, Mutex, ReadCharacteristicCommand, ReadRssiCommand,
-    RecordedCommand, RuntimeOwner, ScanOptions, ScanSessionId, ScenarioBackend,
-    SetNotificationsCommand, StartScanCommand, StopScanCommand, WaiterError,
-    WriteCharacteristicCommand, command_completed, init_command, init_snapshot,
-    init_snapshot_event,
+    Arc, AssemblyAdmissionError, BackendCapabilities, BackendError, BackendEventIngressHandle,
+    BleBackend, BleEvent, CancelOperationRequest, CancelOutcome, CommandDispatchError, CommandId,
+    Duration, EventIngressStatus, EventScenario, Mutex, RecordedCommand, RuntimeOwner, ScanOptions,
+    ScanSessionId, ScenarioBackend, StartScanCommand, WaiterError, command_completed, init_command,
+    init_snapshot, init_snapshot_event,
 };
 use crate::runtime::{AssemblyError, RuntimeLifecycle};
-use blehub::{BLEHUB_CONTRACT_VERSION, Platform};
+use bleng_core::{BLENG_CONTRACT_VERSION, Platform};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     mpsc::{self, Receiver, SyncSender},
@@ -90,14 +87,16 @@ fn rejected_owned_assembly_rolls_back_without_attaching_a_half_hub() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted_with_capabilities(
         BackendCapabilities {
-            contract_version: BLEHUB_CONTRACT_VERSION + 1,
+            contract_version: BLENG_CONTRACT_VERSION + 1,
             ..BackendCapabilities::new(Platform::Test)
         },
         [],
     );
     assert!(matches!(
         owner.backend_port().assemble_backend(Arc::new(backend)),
-        Err(AssemblyError::Backend(BleHubError::FfiContract { .. }))
+        Err(AssemblyError::Backend(
+            BackendError::ContractViolation { .. }
+        ))
     ));
     assert!(handle.ingress_for_callback().is_none());
     assert_eq!(handle.dispose_count(), 1);
@@ -134,58 +133,41 @@ struct FailingAssemblyBackend {
 }
 
 impl BleBackend for FailingAssemblyBackend {
-    fn adopt_platform(
-        &self,
-        _command: blehub::AdoptPlatformCommand,
-    ) -> Result<(), blehub::CommandDispatchError> {
-        Err(blehub::CommandDispatchError::NotSupported {
-            detail: "this backend cannot resolve a platform identity".to_owned(),
-        })
-    }
-    fn capabilities(&self) -> Result<BackendCapabilities, BleHubError> {
+    fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
         if matches!(self.failure, AssemblyFailure::CapabilitiesPanic) {
             self.gate.wait();
             panic!("controlled assembly capabilities panic");
         }
-        Err(BleHubError::FfiContract {
+        Err(BackendError::ContractViolation {
             detail: "controlled assembly rejection".to_owned(),
         })
     }
 
-    delegate::delegate! {
-        to self.inner {
-            fn bind_event_ingress(&self, ingress: Arc<BackendEventIngressHandle>) -> Result<(), BleHubError>;
-            fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError>;
-            fn set_adapter_enabled(&self, command: blehub::SetAdapterEnabledCommand) -> Result<(), CommandDispatchError>;
-            fn query_devices(&self, command: blehub::QueryDevicesCommand) -> Result<(), CommandDispatchError>;
-            fn associate_companion_device(&self, command: blehub::AssociateCompanionDeviceCommand) -> Result<(), CommandDispatchError>;
-            fn refresh_gatt_cache(&self, command: blehub::RefreshGattCacheCommand) -> Result<(), CommandDispatchError>;
-            fn start_scan(&self, command: StartScanCommand) -> Result<(), CommandDispatchError>;
-            fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError>;
-            fn connect(&self, command: ConnectCommand) -> Result<(), CommandDispatchError>;
-            fn disconnect(&self, command: DisconnectCommand) -> Result<(), CommandDispatchError>;
-            fn discover_gatt(&self, command: DiscoverGattCommand) -> Result<(), CommandDispatchError>;
-            fn read_characteristic(&self, command: ReadCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn write_characteristic(&self, command: WriteCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn set_notifications(&self, command: SetNotificationsCommand) -> Result<(), CommandDispatchError>;
-            fn read_rssi(&self, command: ReadRssiCommand) -> Result<(), CommandDispatchError>;
-            fn mtu(&self, command: blehub::MtuCommand) -> Result<(), CommandDispatchError>;
-            fn set_connection_priority(&self, command: blehub::SetConnectionPriorityCommand) -> Result<(), CommandDispatchError>;
-            fn create_bond(&self, command: blehub::CreateBondCommand) -> Result<(), CommandDispatchError>;
-            fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError>;
-            fn read_descriptor(&self, command: blehub::ReadDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn write_descriptor(&self, command: blehub::WriteDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
-        }
+    fn bind_event_ingress(
+        &self,
+        ingress: Arc<BackendEventIngressHandle>,
+    ) -> Result<(), BackendError> {
+        self.inner.bind_event_ingress(ingress)
     }
 
-    fn dispose(&self) -> Result<(), BleHubError> {
+    fn dispatch(&self, command: bleng_core::BleCommand) -> Result<(), CommandDispatchError> {
+        self.inner.dispatch(command)
+    }
+
+    fn cancel_operation(
+        &self,
+        request: CancelOperationRequest,
+    ) -> Result<CancelOutcome, CommandDispatchError> {
+        self.inner.cancel_operation(request)
+    }
+
+    fn dispose(&self) -> Result<(), BackendError> {
         self.dispose_attempts.fetch_add(1, Ordering::SeqCst);
         self.gate.wait();
         if matches!(self.failure, AssemblyFailure::RollbackPanic) {
             panic!("controlled assembly rollback panic");
         }
-        Err(BleHubError::BackendCleanup {
+        Err(BackendError::BackendCleanup {
             detail: "controlled rollback cleanup failure".to_owned(),
             platform_details: None,
         })
@@ -254,18 +236,18 @@ fn assert_failed_assembly_is_retained(
                 // The canonical assembly error includes both the primary
                 // rejection and the cleanup diagnostic, and must survive close.
                 let error = if let Some(result) = assembly_result {
-                    let Err(AssemblyError::Backend(error @ BleHubError::BackendCleanup { .. })) = result else {
+                    let Err(AssemblyError::Backend(error @ BackendError::BackendCleanup { .. })) = result else {
                         panic!("unexpected assembly result: {result:?}");
                     };
                     error
                 } else {
-                    BleHubError::BackendCleanup {
+                    BackendError::BackendCleanup {
                         detail: format!(
                             "assembly rollback at capabilities failed after `{}`: `{}`",
-                            BleHubError::FfiContract {
+                            BackendError::ContractViolation {
                                 detail: "controlled assembly rejection".to_owned(),
                             },
-                            BleHubError::BackendCleanup {
+                            BackendError::BackendCleanup {
                                 detail: "controlled rollback cleanup failure".to_owned(),
                                 platform_details: None,
                             },
@@ -378,42 +360,32 @@ struct GatedAssemblyBackend {
 }
 
 impl BleBackend for GatedAssemblyBackend {
-    fn capabilities(&self) -> Result<BackendCapabilities, BleHubError> {
+    fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
         if let Some(gate) = &self.capabilities_gate {
             gate.wait();
         }
         self.inner.capabilities()
     }
 
-    delegate::delegate! {
-        to self.inner {
-            fn bind_event_ingress(&self, ingress: Arc<BackendEventIngressHandle>) -> Result<(), BleHubError>;
-            fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError>;
-            fn set_adapter_enabled(&self, command: blehub::SetAdapterEnabledCommand) -> Result<(), CommandDispatchError>;
-            fn query_devices(&self, command: blehub::QueryDevicesCommand) -> Result<(), CommandDispatchError>;
-            fn adopt_platform(&self, command: blehub::AdoptPlatformCommand) -> Result<(), CommandDispatchError>;
-            fn associate_companion_device(&self, command: blehub::AssociateCompanionDeviceCommand) -> Result<(), CommandDispatchError>;
-            fn refresh_gatt_cache(&self, command: blehub::RefreshGattCacheCommand) -> Result<(), CommandDispatchError>;
-            fn start_scan(&self, command: StartScanCommand) -> Result<(), CommandDispatchError>;
-            fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError>;
-            fn connect(&self, command: ConnectCommand) -> Result<(), CommandDispatchError>;
-            fn disconnect(&self, command: DisconnectCommand) -> Result<(), CommandDispatchError>;
-            fn discover_gatt(&self, command: DiscoverGattCommand) -> Result<(), CommandDispatchError>;
-            fn read_characteristic(&self, command: ReadCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn write_characteristic(&self, command: WriteCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn set_notifications(&self, command: SetNotificationsCommand) -> Result<(), CommandDispatchError>;
-            fn read_rssi(&self, command: ReadRssiCommand) -> Result<(), CommandDispatchError>;
-            fn mtu(&self, command: blehub::MtuCommand) -> Result<(), CommandDispatchError>;
-            fn set_connection_priority(&self, command: blehub::SetConnectionPriorityCommand) -> Result<(), CommandDispatchError>;
-            fn create_bond(&self, command: blehub::CreateBondCommand) -> Result<(), CommandDispatchError>;
-            fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError>;
-            fn read_descriptor(&self, command: blehub::ReadDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn write_descriptor(&self, command: blehub::WriteDescriptorCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
-        }
+    fn bind_event_ingress(
+        &self,
+        ingress: Arc<BackendEventIngressHandle>,
+    ) -> Result<(), BackendError> {
+        self.inner.bind_event_ingress(ingress)
     }
 
-    fn dispose(&self) -> Result<(), BleHubError> {
+    fn dispatch(&self, command: bleng_core::BleCommand) -> Result<(), CommandDispatchError> {
+        self.inner.dispatch(command)
+    }
+
+    fn cancel_operation(
+        &self,
+        request: CancelOperationRequest,
+    ) -> Result<CancelOutcome, CommandDispatchError> {
+        self.inner.cancel_operation(request)
+    }
+
+    fn dispose(&self) -> Result<(), BackendError> {
         if let Some(gate) = &self.dispose_gate {
             gate.wait();
         }
@@ -445,7 +417,7 @@ fn close_waits_for_admitted_foreign_attach_and_rejects_late_assembly() {
     assert_eq!(
         port.assemble_backend(Arc::new(duplicate)),
         Err(AssemblyError::Admission(
-            AssemblyAdmissionError::AdditionalHubRejected
+            AssemblyAdmissionError::SlotOccupied
         ))
     );
     let host = tokio::runtime::Builder::new_multi_thread()
@@ -650,7 +622,7 @@ fn cancelled_assembly_waiter_leaves_admitted_attach_owned_by_close() {
         assert_eq!(
             owner.assemble_backend(Arc::new(duplicate)).await,
             Err(AssemblyError::Admission(
-                AssemblyAdmissionError::AdditionalHubRejected
+                AssemblyAdmissionError::SlotOccupied
             ))
         );
         assert!(
@@ -676,7 +648,7 @@ fn close_waits_for_foreign_assembly_failure_rollback() {
     let port = owner.backend_port();
     let (backend, handle) = ScenarioBackend::scripted_with_capabilities(
         BackendCapabilities {
-            contract_version: BLEHUB_CONTRACT_VERSION + 1,
+            contract_version: BLENG_CONTRACT_VERSION + 1,
             ..BackendCapabilities::new(Platform::Test)
         },
         [],
@@ -715,7 +687,9 @@ fn close_waits_for_foreign_assembly_failure_rollback() {
     });
     assert!(matches!(
         attach.join().unwrap(),
-        Err(AssemblyError::Backend(BleHubError::FfiContract { .. }))
+        Err(AssemblyError::Backend(
+            BackendError::ContractViolation { .. }
+        ))
     ));
     assert_eq!(handle.dispose_count(), 1);
 }

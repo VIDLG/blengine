@@ -1,0 +1,254 @@
+"""Scene targets derived from the fixture profile, never from a scene constant.
+
+Every managed scene has to name the characteristic it acts on and, where it writes, the
+payload it sends. Both are facts of the profile the host already leased: a scene that
+declared its own UUID, mode or byte would be asserting something the fixture may refuse,
+and a host that could not prove which role it drove.
+
+Nothing here touches a device, a driver or an evidence bundle. The drivers consume these
+derivations; the profile stays the only source.
+"""
+
+from __future__ import annotations
+
+from tests.peripherals.nrf52840 import fixture_session
+from tests.peripherals.nrf52840.fixture_session import FixtureSession
+from tests.peripherals.nrf52840.profile import PROPERTY_BITS, load_profile
+
+# Deterministic 64-byte ASCII payload (> 20-byte default ATT MTU-3 limit, fits cleanly within
+# a single post-negotiation ATT PDU on both Android 248/248 and iOS 512/248).
+LARGE_MTU_PAYLOAD = "BLENG-MTU-64B-0123456789abcdef0123456789abcdef0123456789abcdef!!"
+
+
+def subscription_target(
+    plan: FixtureSession, characteristic_role: str
+) -> tuple[str, str, str]:
+    """Derive one subscription target from the fixture profile alone.
+
+    The scene never hardcodes a characteristic UUID, a mode or a payload: the
+    profile is the only source. The App requests exactly the mode a characteristic
+    advertises, so the mode this scene must see follows those same properties.
+    """
+    profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
+    characteristic = next(
+        (item for item in profile.characteristics if item.role == characteristic_role),
+        None,
+    )
+    if characteristic is None:
+        raise ValueError(f"fixture profile has no {characteristic_role!r} role")
+    if characteristic.properties & PROPERTY_BITS["notify"]:
+        mode = "notification"
+    elif characteristic.properties & PROPERTY_BITS["indicate"]:
+        mode = "indication"
+    else:
+        raise ValueError(
+            f"fixture {characteristic_role!r} characteristic is neither notifiable "
+            "nor indicatable"
+        )
+    if not profile.notification_value:
+        raise ValueError("fixture profile has no notification value to emit")
+    return characteristic.uuid, mode, profile.notification_value.hex()
+
+
+def read_only_target(
+    plan: FixtureSession, characteristic_role: str
+) -> tuple[str, bytes]:
+    """Derive a read-only target and its provisioned value from the fixture profile alone."""
+    profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
+    characteristic = next(
+        (item for item in profile.characteristics if item.role == characteristic_role),
+        None,
+    )
+    if characteristic is None:
+        raise ValueError(f"fixture profile has no {characteristic_role!r} role")
+    if not characteristic.properties & PROPERTY_BITS["read"]:
+        raise ValueError(
+            f"fixture {characteristic_role!r} characteristic is not readable"
+        )
+    if not characteristic.initial_value:
+        raise ValueError(
+            f"fixture {characteristic_role!r} characteristic provisions no initial value"
+        )
+    return characteristic.uuid, characteristic.initial_value
+
+
+def read_write_target(
+    plan: FixtureSession, characteristic_role: str
+) -> tuple[str, bytes]:
+    """Derive the read/write target and its provisioned value from the profile alone.
+
+    The scene never names a characteristic: the profile is the only source, and a role that
+    is not both readable and writable is a profile defect rather than something the scene
+    works around.
+
+    The provisioned value is returned for its *length*, not as an expected reading. The
+    tester stores an attribute value of one length and rejects a longer write with
+    `invalid attribute length`, so the fixture — not the scene — decides how many bytes a
+    legal write has. What the peer reports when read stays an observation.
+    """
+    profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
+    characteristic = next(
+        (item for item in profile.characteristics if item.role == characteristic_role),
+        None,
+    )
+    if characteristic is None:
+        raise ValueError(f"fixture profile has no {characteristic_role!r} role")
+    if not characteristic.properties & PROPERTY_BITS["read"]:
+        raise ValueError(
+            f"fixture {characteristic_role!r} characteristic is not readable"
+        )
+    if not characteristic.properties & (
+        PROPERTY_BITS["write"] | PROPERTY_BITS["write_without_response"]
+    ):
+        raise ValueError(
+            f"fixture {characteristic_role!r} characteristic is not writable"
+        )
+    if not characteristic.initial_value:
+        raise ValueError(
+            f"fixture {characteristic_role!r} characteristic provisions no value length"
+        )
+    return characteristic.uuid, characteristic.initial_value
+
+
+# Printable ASCII the App's write input can carry, in preference order. The payload byte is
+# chosen from this set so the value written is never the value the peer already holds.
+_WRITE_BYTES = b"789abcdef"
+
+
+def _io_write_payload(initial_value: bytes) -> bytes:
+    """A legal, printable payload of exactly the length this fixture provisions.
+
+    The length is a fixture fact: the tester rejects a write longer than the value it
+    currently holds, and a scene that chose its own length would be guessing. The byte is
+    chosen to differ from the peer's provisioned value so the read-back proves that the
+    write reached the peer's store rather than echoing it.
+    """
+    if not initial_value:
+        raise ValueError("fixture provisions no value to write over")
+    if len(initial_value) > 16:
+        raise ValueError(
+            f"fixture provisions {len(initial_value)} bytes; this scene's declared write "
+            "input is bounded to 16 bytes"
+        )
+    payload = bytes([_WRITE_BYTES[0]]) * len(initial_value)
+    if payload != initial_value:
+        return payload
+    for byte in _WRITE_BYTES[1:]:
+        candidate = bytes([byte]) * len(initial_value)
+        if candidate != initial_value:
+            return candidate
+    raise ValueError("fixture value leaves no printable payload that differs from it")
+
+
+def _io_write_no_response_payload(initial_value: bytes, first_payload: bytes) -> bytes:
+    """A second legal, printable payload distinct from both initial and first write values."""
+    if not initial_value:
+        raise ValueError("fixture provisions no value to write over")
+    if len(initial_value) > 16:
+        raise ValueError(
+            f"fixture provisions {len(initial_value)} bytes; this scene's declared write "
+            "input is bounded to 16 bytes"
+        )
+    for byte in _WRITE_BYTES:
+        candidate = bytes([byte]) * len(initial_value)
+        if candidate != initial_value and candidate != first_payload:
+            return candidate
+    raise ValueError(
+        "fixture value leaves no second printable payload distinct from initial and first write"
+    )
+
+
+def io_target(plan: FixtureSession, characteristic_role: str) -> tuple[str, bytes]:
+    """The read/write target and the exact payload a scene writes to it.
+
+    The characteristic is named by the profile, the write length is what the fixture
+    provisions, and the bytes differ from the provisioned value so a read-back can prove the
+    peer stored the write. A lane that repeated any part of this would be inventing a
+    payload the fixture may refuse.
+    """
+    characteristic_uuid, provisioned_value = read_write_target(
+        plan, characteristic_role
+    )
+    return characteristic_uuid, _io_write_payload(provisioned_value)
+
+
+def advertising_service_data(plan: FixtureSession) -> tuple[str, bytes] | None:
+    """The service-data section the fixture advertises, straight from the profile.
+
+    A scene asserts what the peer really sent, so this is the profile's declaration rather than a
+    constant in the driver — the same rule the characteristic targets follow. It reads the profile
+    file the run already leased; the fixture's own `prepare_session` is what authorizes it.
+    """
+    return load_profile(plan.profile_path).service_data
+
+
+def advertising_manufacturer_data(plan: FixtureSession) -> tuple[int, bytes] | None:
+    """The manufacturer-data section the fixture advertises, straight from the profile."""
+    return load_profile(plan.profile_path).manufacturer_data
+
+
+def derive_scene_targets(
+    plan: FixtureSession, scene: object
+) -> tuple[
+    dict[str, str] | None,
+    dict[str, str] | None,
+    tuple[str, bytes] | None,
+    str,
+]:
+    """Derive `(subscription, gatt, expected_service_data, expected_local_name)` for one scene."""
+    from tools.rf.driver import GATT_TARGET_KEYS, SUBSCRIPTION_KINDS
+
+    kind = scene.kind
+    role = scene.characteristic_role
+    sub: dict[str, str] | None = None
+    if kind in SUBSCRIPTION_KINDS:
+        if role is None:
+            raise ValueError("a subscription scene needs a profile role")
+        target_uuid, target_mode, target_value = subscription_target(plan, role)
+        sub = {
+            "uuid": target_uuid,
+            "mode": target_mode,
+            "value": target_value,
+        }
+
+    gatt: dict[str, str] | None = None
+    required_gatt = GATT_TARGET_KEYS.get(kind)
+    if required_gatt is not None:
+        if role is None:
+            raise ValueError(f"a {kind} scene needs a profile role")
+        if kind in ("disconnect", "descriptor-io"):
+            if sub is None:
+                raise ValueError(f"a {kind} scene needs its subscription target")
+            gatt = {"uuid": sub["uuid"]}
+        elif kind == "link-facts":
+            target_uuid, _ = read_write_target(plan, role)
+            gatt = {"uuid": target_uuid, "write": LARGE_MTU_PAYLOAD}
+        elif "expected_hex" in required_gatt:
+            target_uuid, initial_value = read_only_target(plan, role)
+            gatt = {"uuid": target_uuid, "expected_hex": initial_value.hex()}
+        elif "write" in required_gatt:
+            target_uuid, provisioned_value = read_write_target(plan, role)
+            write_payload = _io_write_payload(provisioned_value)
+            gatt = {"uuid": target_uuid, "write": write_payload.decode("ascii")}
+            if "write_no_response" in required_gatt:
+                nr_payload = _io_write_no_response_payload(
+                    provisioned_value, write_payload
+                )
+                gatt["write_no_response"] = nr_payload.decode("ascii")
+        else:
+            target_uuid, _ = read_write_target(plan, role)
+            gatt = {"uuid": target_uuid}
+
+    return sub, gatt, advertising_service_data(plan), plan.contract.local_name
+
+
+__all__ = [
+    "LARGE_MTU_PAYLOAD",
+    "advertising_manufacturer_data",
+    "advertising_service_data",
+    "derive_scene_targets",
+    "io_target",
+    "read_only_target",
+    "read_write_target",
+    "subscription_target",
+]

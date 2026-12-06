@@ -1,4 +1,4 @@
-use blehub::{
+use bleng_core::{
     BleEvent, BleEventError, CommandDispatchError, CommandId, ConnectionId, ConnectionState,
     ConnectionStateResult, GattCharacteristicId, GattDescriptorId, GattSessionId,
     NotificationModeRequest, SubscriptionId,
@@ -8,9 +8,9 @@ use crate::waiter::{WaiterError, WaiterOutcome, WaiterSuccess};
 
 use super::{
     BufferedEventDisposition, CancellationDecision, CommandProgress, DispatchAction,
-    DispatchResolution, GattAccess, PublicationDecision, PublicationGate, PublicationRelease,
-    ReconciliationFault, ScopedPublication, gatt::GattReservation, io::IoReservations,
-    is_connection_lost, subscriptions::SubscriptionReservations,
+    DispatchResolution, GattAccess, IoKind, PublicationDecision, PublicationGate,
+    PublicationRelease, ReconciliationFault, ScopedPublication, gatt::GattReservation,
+    io::IoReservations, is_connection_lost, subscriptions::SubscriptionReservations,
 };
 
 /// Shared admission bound for retained RSSI/read/write commands and subscription transitions.
@@ -52,6 +52,10 @@ impl ConnectionReservation {
     }
 
     // Identity and command queries.
+
+    pub(super) fn connection_id(&self) -> ConnectionId {
+        self.connection_id
+    }
 
     pub(super) fn matches_connection_id(&self, connection_id: ConnectionId) -> bool {
         self.connection_id == connection_id
@@ -104,6 +108,10 @@ impl ConnectionReservation {
             .map(DisconnectReservation::command_id)
     }
 
+    pub(super) fn survives_disconnect(&self, command_id: CommandId) -> bool {
+        self.disconnect_command() == Some(command_id) || self.io.survives_disconnect(command_id)
+    }
+
     pub(super) fn command_ids(&self) -> impl Iterator<Item = CommandId> + '_ {
         self.command_progresses().map(CommandProgress::command_id)
     }
@@ -136,6 +144,10 @@ impl ConnectionReservation {
 
     pub(super) fn validate_gatt_discovery(&self) -> Result<(), WaiterError> {
         self.require_connected()?;
+        if self.progress.is_awaiting_dispatch_result() || self.has_child_awaiting_dispatch_result()
+        {
+            return Err(WaiterError::OperationBusy);
+        }
         if self.disconnect.is_some()
             || self.gatt.has_pending_discovery()
             || self.io.len() != 0
@@ -146,43 +158,7 @@ impl ConnectionReservation {
         Ok(())
     }
 
-    pub(super) fn validate_rssi(&self) -> Result<(), WaiterError> {
-        self.require_connected()?;
-        if self.disconnect.is_some() || self.has_child_awaiting_dispatch_result() {
-            return Err(WaiterError::OperationBusy);
-        }
-        self.require_native_io_operation_capacity()
-    }
-
-    pub(super) fn validate_mtu(&self) -> Result<(), WaiterError> {
-        self.require_connected()?;
-        if self.disconnect.is_some() || self.has_child_awaiting_dispatch_result() {
-            return Err(WaiterError::OperationBusy);
-        }
-        self.require_native_io_operation_capacity()
-    }
-
-    pub(super) fn validate_set_connection_priority(&self) -> Result<(), WaiterError> {
-        self.require_connected()?;
-        if self.disconnect.is_some() || self.has_child_awaiting_dispatch_result() {
-            return Err(WaiterError::OperationBusy);
-        }
-        self.require_native_io_operation_capacity()
-    }
-
-    pub(super) fn validate_create_bond(&self) -> Result<(), WaiterError> {
-        self.require_connected()?;
-        if self.disconnect.is_some() || self.has_child_awaiting_dispatch_result() {
-            return Err(WaiterError::OperationBusy);
-        }
-        self.require_native_io_operation_capacity()
-    }
-
-    pub(super) fn validate_remove_bond(&self) -> Result<(), WaiterError> {
-        self.validate_create_bond()
-    }
-
-    pub(super) fn validate_refresh_gatt_cache(&self) -> Result<(), WaiterError> {
+    pub(super) fn validate_connection_io(&self) -> Result<(), WaiterError> {
         self.require_connected()?;
         if self.disconnect.is_some() || self.has_child_awaiting_dispatch_result() {
             return Err(WaiterError::OperationBusy);
@@ -202,7 +178,7 @@ impl ConnectionReservation {
         }
         self.gatt
             .require_descriptor(session_id, characteristic_id, descriptor_id)?;
-        if self.gatt.has_pending_discovery() {
+        if self.gatt.has_pending_discovery() || self.io.has_pending_refresh() {
             return Err(WaiterError::GattBusy);
         }
         self.require_native_io_operation_capacity()
@@ -228,7 +204,7 @@ impl ConnectionReservation {
         {
             return Err(WaiterError::OperationBusy);
         }
-        if self.gatt.has_pending_discovery() {
+        if self.gatt.has_pending_discovery() || self.io.has_pending_refresh() {
             return Err(WaiterError::GattBusy);
         }
         // Enable keeps its existing precedence: pending discovery before duplicate route.
@@ -252,6 +228,7 @@ impl ConnectionReservation {
         self.require_connected()?;
         if self.disconnect.is_some()
             || self.gatt.has_pending_discovery()
+            || self.io.has_pending_refresh()
             || self.has_child_awaiting_dispatch_result()
         {
             return Err(WaiterError::OperationBusy);
@@ -276,38 +253,8 @@ impl ConnectionReservation {
             );
         }
         to self.io {
-            pub(super) fn reserve_rssi(&mut self, command_id: CommandId);
-            pub(super) fn reserve_mtu(&mut self, command_id: CommandId);
-            pub(super) fn reserve_set_connection_priority(&mut self, command_id: CommandId);
-            pub(super) fn reserve_create_bond(&mut self, command_id: CommandId);
-            pub(super) fn reserve_remove_bond(&mut self, command_id: CommandId);
-            pub(super) fn reserve_refresh_gatt_cache(&mut self, command_id: CommandId);
-            pub(super) fn reserve_read(
-                &mut self,
-                command_id: CommandId,
-                session_id: GattSessionId,
-                characteristic_id: GattCharacteristicId,
-            );
-            pub(super) fn reserve_write(
-                &mut self,
-                command_id: CommandId,
-                session_id: GattSessionId,
-                characteristic_id: GattCharacteristicId,
-            );
-            pub(super) fn reserve_descriptor_read(
-                &mut self,
-                command_id: CommandId,
-                session_id: GattSessionId,
-                characteristic_id: GattCharacteristicId,
-                descriptor_id: GattDescriptorId,
-            );
-            pub(super) fn reserve_descriptor_write(
-                &mut self,
-                command_id: CommandId,
-                session_id: GattSessionId,
-                characteristic_id: GattCharacteristicId,
-                descriptor_id: GattDescriptorId,
-            );
+            #[call(reserve)]
+            pub(super) fn reserve_io(&mut self, command_id: CommandId, kind: IoKind);
         }
         to self.subscriptions {
             #[call(reserve_enable)]
@@ -352,32 +299,27 @@ impl ConnectionReservation {
             BleEvent::GattDiscovered { .. } => self
                 .gatt
                 .pending_progress_for_event_mut(event, connection_id),
-            BleEvent::RssiRead { .. } => self
-                .io
-                .pending_rssi_progress_for_event_mut(event, connection_id),
-            BleEvent::MtuRead { .. } => self
-                .io
-                .pending_mtu_progress_for_event_mut(event, connection_id),
-            BleEvent::BondStateChanged { .. } => self
-                .io
-                .pending_bond_progress_for_event_mut(event, connection_id),
-            BleEvent::CharacteristicRead { .. } => self
-                .io
-                .pending_read_progress_for_event_mut(event, connection_id),
-            BleEvent::CharacteristicWritten { .. } => self
-                .io
-                .pending_write_progress_for_event_mut(event, connection_id),
-
-            BleEvent::DescriptorRead { .. } => self
-                .io
-                .pending_descriptor_read_progress_for_event_mut(event, connection_id),
-            BleEvent::DescriptorWritten { .. } => self
-                .io
-                .pending_descriptor_write_progress_for_event_mut(event, connection_id),
+            BleEvent::RssiRead { .. }
+            | BleEvent::MtuRead { .. }
+            | BleEvent::BondStateChanged { .. }
+            | BleEvent::CharacteristicRead { .. }
+            | BleEvent::CharacteristicWritten { .. }
+            | BleEvent::DescriptorRead { .. }
+            | BleEvent::DescriptorWritten { .. } => {
+                self.io.pending_progress_for_event_mut(event, connection_id)
+            }
             BleEvent::NotificationStateChanged { .. } | BleEvent::NotificationReceived { .. } => {
                 self.subscriptions
                     .pending_progress_for_event_mut(event, connection_id)
             }
+            BleEvent::GattInvalidated { .. } => self
+                .gatt
+                .pending_progress_for_event_mut(event, connection_id)
+                .or_else(|| self.io.pending_progress_for_event_mut(event, connection_id))
+                .or_else(|| {
+                    self.subscriptions
+                        .pending_progress_for_event_mut(event, connection_id)
+                }),
             _ => None,
         };
         let Some(progress) = progress else {
@@ -426,10 +368,11 @@ impl ConnectionReservation {
                     }
                     _ => {}
                 }
+                let connect_command = self.progress.command_id();
                 if let Some(slot) = self.disconnect.as_mut() {
-                    // Passive errors prove teardown but do not replace the
-                    // explicit disconnect command's authoritative terminal.
-                    slot.record_event(event, connection_id);
+                    // Passive errors and failed connect teardown prove link end but do not
+                    // replace the explicit disconnect command's authoritative terminal.
+                    slot.record_event(event, connection_id, connect_command);
                 }
             }
             BleEvent::GattDiscovered { .. } => {
@@ -447,23 +390,17 @@ impl ConnectionReservation {
             BleEvent::NotificationStateChanged { .. } => {
                 self.subscriptions.record_event(event, connection_id)?;
             }
+            BleEvent::GattInvalidated {
+                gatt_session_id, ..
+            } => {
+                // The backend has already retired the session's in-flight work with terminals;
+                // what remains here is the committed topology and the routes addressed through it.
+                self.gatt.invalidate(*gatt_session_id);
+                self.subscriptions.invalidate_session(*gatt_session_id);
+            }
             _ => {}
         }
         Ok(())
-    }
-
-    /// Returns command ownership, including duplicates, not operation success.
-    /// The owning progress preserves the first terminal.
-    pub(super) fn try_record_terminal(
-        &mut self,
-        command_id: CommandId,
-        result: &Result<(), BleEventError>,
-    ) -> bool {
-        if let Some(progress) = self.progress_for_cmd_mut(command_id) {
-            progress.record_terminal(result);
-            return true;
-        }
-        false
     }
 
     pub(super) fn resolve_dispatch(
@@ -493,7 +430,8 @@ impl ConnectionReservation {
             .as_mut()
             .filter(|disconnect| disconnect.owns_command(command_id))
         {
-            let resolution = disconnect.resolve_dispatch(result, connection_id);
+            let connect_cmd = self.progress.command_id();
+            let resolution = disconnect.resolve_dispatch(result, connection_id, connect_cmd);
             if result.is_err() {
                 self.disconnect = None;
             }
@@ -531,36 +469,6 @@ impl ConnectionReservation {
         }
         self.progress_for_cmd_mut(command_id)
             .map(CommandProgress::request_cancellation)
-    }
-
-    pub(super) fn try_claim_cancellation_dispatch(&mut self, command_id: CommandId) -> bool {
-        self.progress_for_cmd_mut(command_id)
-            .is_some_and(CommandProgress::try_claim_cancellation_dispatch)
-    }
-
-    pub(super) fn try_resolve_cancellation(
-        &mut self,
-        command_id: CommandId,
-        result: Result<blehub::CancelOutcome, WaiterError>,
-    ) -> bool {
-        let Some(progress) = self.progress_for_cmd_mut(command_id) else {
-            return false;
-        };
-        progress.resolve_cancellation(result);
-        true
-    }
-
-    pub(super) fn try_clear_cancellation(&mut self, command_id: CommandId) -> bool {
-        let Some(progress) = self.progress_for_cmd_mut(command_id) else {
-            return false;
-        };
-        progress.clear_cancellation();
-        true
-    }
-
-    pub(super) fn is_cancellation_requested(&self, command_id: CommandId) -> bool {
-        self.progress_for_cmd(command_id)
-            .is_some_and(CommandProgress::is_cancellation_requested)
     }
 
     // Connection-scoped public event ordering.
@@ -630,9 +538,11 @@ impl ConnectionReservation {
     }
 
     /// Called after waiter settlement, even when the caller already retired.
-    /// Returns every child command whose native reservation was released.
-    pub(super) fn retire_completed_operations(&mut self) -> Vec<CommandId> {
+    /// Returns every child command whose native reservation was released and whether an explicit
+    /// disconnect command failed without ending the link.
+    pub(super) fn retire_completed_operations(&mut self) -> (Vec<CommandId>, bool) {
         let mut retired = self.subscriptions.retire_completed();
+        let mut disconnect_failed = false;
         if self
             .disconnect
             .as_ref()
@@ -642,13 +552,19 @@ impl ConnectionReservation {
                 .disconnect
                 .take()
                 .expect("disconnect reservation exists");
+            disconnect.progress.confirm_completed();
             retired.push(disconnect.command_id());
+            disconnect_failed = true;
         }
-        retired.extend(self.io.retire_completed());
+        let (retired_io, gatt_cache_refreshed) = self.io.retire_completed();
+        if gatt_cache_refreshed {
+            self.gatt.clear_committed();
+        }
+        retired.extend(retired_io);
         if let Some(command_id) = self.gatt.retire_completed_discovery() {
             retired.push(command_id);
         }
-        retired
+        (retired, disconnect_failed)
     }
 
     /// Only ended or failed connection lifecycles can retire. Publication, dispatch,
@@ -671,14 +587,26 @@ impl ConnectionReservation {
         {
             return false;
         }
+        if self.io.has_pending_bond_removal() {
+            return false;
+        }
         !self.command_progresses().any(|progress| {
             progress.is_awaiting_dispatch_result() || progress.is_awaiting_cancellation_result()
         })
     }
 
+    pub(super) fn confirm_retired(&self) {
+        for progress in self.command_progresses() {
+            progress.confirm_completed();
+        }
+    }
+
     // Private command lookup, admission helpers, and event predicates.
 
-    fn progress_for_cmd_mut(&mut self, command_id: CommandId) -> Option<&mut CommandProgress> {
+    pub(super) fn progress_for_cmd_mut(
+        &mut self,
+        command_id: CommandId,
+    ) -> Option<&mut CommandProgress> {
         if self.progress.owns_command(command_id) {
             return Some(&mut self.progress);
         }
@@ -703,6 +631,14 @@ impl ConnectionReservation {
             return Err(WaiterError::ConnectionNotActive);
         }
         Ok(())
+    }
+
+    /// Whether any command on this connection (the connect itself included) has been handed to
+    /// the backend and has not yet answered its dispatch. Admission parks same-connection
+    /// submissions behind this instead of refusing them.
+    pub(super) fn is_awaiting_any_dispatch_result(&self) -> bool {
+        self.command_progresses()
+            .any(CommandProgress::is_awaiting_dispatch_result)
     }
 
     fn has_child_awaiting_dispatch_result(&self) -> bool {
@@ -770,8 +706,9 @@ impl ConnectionReservation {
         event: &BleEvent,
     ) -> Result<bool, ReconciliationFault> {
         let connection_id = self.connection_id;
+        let connect_cmd = self.progress.command_id();
         if let Some(disconnect) = self.disconnect.as_mut()
-            && disconnect.should_buffer_event(event, connection_id)
+            && disconnect.should_buffer_event(event, connection_id, connect_cmd)
         {
             disconnect
                 .progress
@@ -785,66 +722,7 @@ impl ConnectionReservation {
             progress.buffer_dispatch_pending_event(event.clone())?;
             return Ok(true);
         }
-        if let Some(progress) = self
-            .io
-            .pending_rssi_progress_for_event_mut(event, connection_id)
-        {
-            progress.buffer_dispatch_pending_event(event.clone())?;
-            return Ok(true);
-        }
-        if let Some(progress) = self
-            .io
-            .pending_mtu_progress_for_event_mut(event, connection_id)
-        {
-            progress.buffer_dispatch_pending_event(event.clone())?;
-            return Ok(true);
-        }
-        if let Some(progress) = self
-            .io
-            .pending_priority_progress_for_event_mut(event, connection_id)
-        {
-            progress.buffer_dispatch_pending_event(event.clone())?;
-            return Ok(true);
-        }
-        if let Some(progress) = self
-            .io
-            .pending_refresh_progress_for_event_mut(event, connection_id)
-        {
-            progress.buffer_dispatch_pending_event(event.clone())?;
-            return Ok(true);
-        }
-        if let Some(progress) = self
-            .io
-            .pending_bond_progress_for_event_mut(event, connection_id)
-        {
-            progress.buffer_dispatch_pending_event(event.clone())?;
-            return Ok(true);
-        }
-        if let Some(progress) = self
-            .io
-            .pending_read_progress_for_event_mut(event, connection_id)
-        {
-            progress.buffer_dispatch_pending_event(event.clone())?;
-            return Ok(true);
-        }
-        if let Some(progress) = self
-            .io
-            .pending_write_progress_for_event_mut(event, connection_id)
-        {
-            progress.buffer_dispatch_pending_event(event.clone())?;
-            return Ok(true);
-        }
-        if let Some(progress) = self
-            .io
-            .pending_descriptor_read_progress_for_event_mut(event, connection_id)
-        {
-            progress.buffer_dispatch_pending_event(event.clone())?;
-            return Ok(true);
-        }
-        if let Some(progress) = self
-            .io
-            .pending_descriptor_write_progress_for_event_mut(event, connection_id)
-        {
+        if let Some(progress) = self.io.pending_progress_for_event_mut(event, connection_id) {
             progress.buffer_dispatch_pending_event(event.clone())?;
             return Ok(true);
         }
@@ -910,8 +788,14 @@ impl DisconnectReservation {
     }
 
     /// Dispatch timing applies only to buffering, not domain evidence recording.
-    fn should_buffer_event(&self, event: &BleEvent, expected: ConnectionId) -> bool {
-        self.progress.is_awaiting_dispatch_result() && self.matches_related_event(event, expected)
+    fn should_buffer_event(
+        &self,
+        event: &BleEvent,
+        expected: ConnectionId,
+        connect_cmd: CommandId,
+    ) -> bool {
+        self.progress.is_awaiting_dispatch_result()
+            && self.matches_related_event(event, expected, Some(connect_cmd))
     }
 
     /// Resolves this disconnect's evidence; the parent owns slot removal on rejection.
@@ -919,21 +803,33 @@ impl DisconnectReservation {
         &mut self,
         result: &Result<(), CommandDispatchError>,
         connection_id: ConnectionId,
+        connect_cmd: CommandId,
     ) -> DispatchResolution {
         if result.is_ok() {
             return self.progress.resolve_accepted_dispatch();
         }
         self.progress
             .resolve_rejected_dispatch(DispatchAction::NoAction, |event| {
-                classify_rejected_child_event(event, connection_id)
+                if matches!(
+                    event,
+                    BleEvent::ConnectionStateChanged {
+                        command_id: Some(id),
+                        connection_id: event_connection,
+                        result: ConnectionStateResult::Err { .. },
+                    } if *id == connect_cmd && *event_connection == connection_id
+                ) {
+                    BufferedEventDisposition::Replay
+                } else {
+                    classify_rejected_child_event(event, connection_id)
+                }
             })
     }
 
     /// Records correlated disconnect evidence for this explicit operation.
-    /// Passive failure and command-correlated disconnect both prove the domain
-    /// side of completion.
-    fn record_event(&mut self, event: &BleEvent, expected: ConnectionId) {
-        if self.matches_related_event(event, expected) {
+    /// Passive failure, failed pending connect teardown, and command-correlated disconnect all
+    /// prove the domain side of completion.
+    fn record_event(&mut self, event: &BleEvent, expected: ConnectionId, connect_cmd: CommandId) {
+        if self.matches_related_event(event, expected, Some(connect_cmd)) {
             self.disconnect_evidence = true;
         }
     }
@@ -954,8 +850,13 @@ impl DisconnectReservation {
             && self.disconnect_evidence
     }
 
-    /// Matches related disconnect, terminal, and passive failure events, not success.
-    fn matches_related_event(&self, event: &BleEvent, expected: ConnectionId) -> bool {
+    /// Matches related disconnect, terminal, and passive/connect failure events, not success.
+    fn matches_related_event(
+        &self,
+        event: &BleEvent,
+        expected: ConnectionId,
+        connect_cmd: Option<CommandId>,
+    ) -> bool {
         match event {
             BleEvent::ConnectionStateChanged {
                 command_id,
@@ -973,6 +874,11 @@ impl DisconnectReservation {
                 connection_id,
                 result: ConnectionStateResult::Err { .. },
             } => *connection_id == expected,
+            BleEvent::ConnectionStateChanged {
+                command_id: Some(id),
+                connection_id,
+                result: ConnectionStateResult::Err { .. },
+            } => *connection_id == expected && connect_cmd == Some(*id),
             BleEvent::CommandCompleted { command_id, .. } => {
                 self.progress.owns_command(*command_id)
             }
@@ -981,20 +887,27 @@ impl DisconnectReservation {
     }
 }
 
-/// Ordinary child rejection permits only independent, passive connection loss.
+/// Ordinary child rejection permits independent passive connection loss and session invalidation.
 /// I/O maps and fixed discovery/disconnect slots share this connection-level policy;
 /// subscriptions deliberately retain their broader commanded-loss policy.
 fn classify_rejected_child_event(
     event: &BleEvent,
     connection_id: ConnectionId,
 ) -> BufferedEventDisposition {
-    if matches!(
+    if (matches!(
         event,
         BleEvent::ConnectionStateChanged {
             command_id: None,
             ..
         }
-    ) && is_connection_lost(event, connection_id)
+    ) && is_connection_lost(event, connection_id))
+        || matches!(
+            event,
+            BleEvent::GattInvalidated {
+                connection_id: event_connection,
+                ..
+            } if *event_connection == connection_id
+        )
     {
         BufferedEventDisposition::Replay
     } else {

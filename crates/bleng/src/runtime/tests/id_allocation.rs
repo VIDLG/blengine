@@ -1,9 +1,8 @@
 use super::support::{
-    Arc, BleHub, ConnectCommand, ConnectionId, Duration, EventIngressStatus, EventScenario,
+    Arc, BackendGate, ConnectCommand, ConnectionId, Duration, EventIngressStatus, EventScenario,
     RecordedCommand, RuntimeOwner, ScenarioBackend, command_completed, connect_scenario,
     connected_event,
 };
-use crate::runtime::actor::CheckConsumedIds;
 
 #[test]
 fn failed_waiter_registration_and_cancellation_consume_ids_without_reuse() {
@@ -13,7 +12,12 @@ fn failed_waiter_registration_and_cancellation_consume_ids_without_reuse() {
         .build()
         .unwrap();
     host.block_on(async {
-        owner.actor.ask(CheckConsumedIds).await.unwrap();
+        owner
+            .actor
+            .ask_test(|actor| Box::pin(async move { actor.check_consumed_ids_for_test() }))
+            .await
+            .unwrap()
+            .unwrap();
         owner.close().await.unwrap();
     });
 }
@@ -33,7 +37,7 @@ fn equal_valued_command_and_connection_ids_still_require_exact_correlation() {
             EventScenario::accept(second_connect.clone()),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()

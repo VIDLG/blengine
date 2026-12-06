@@ -1,12 +1,13 @@
 """The fixture coordination markers a scene `handoff` step may write.
 
-`handoffs.json` beside this module is the one declaration. This module is the Python door to it;
-the Tauri driver (`tests/consumers/tauri-bleng/src/scene.rs`) embeds the same file at compile time,
-and the Swift probe app gets `SceneHandoffMarkers.swift` generated from it. So there are three
-consumers and one source: a rename is the spec's diff and nothing else.
+`tests/scenes/spec/handoffs.json` is the one declaration. This module is the Python door to it,
+and the Tauri driver (`tests/consumers/tauri-bleng/src/scene.rs`) embeds the same file at compile
+time. The Swift HIL probe that used a generated `SceneHandoffMarkers.swift` was retired with the
+Swift Apple backend on 2026-12-04, so there is one spec and two consumers: a rename is the spec's
+diff and nothing else.
 
-Consumers name a marker through `Marker.<NAME>`, never a literal, and `tools/tests/
-test_handoff_vocabulary.py` refuses a literal in any module that imports this one. That is the rule
+Consumers name a marker through `Marker.<NAME>`, never a literal, and
+`tools/tests/scenes/test_handoff_vocabulary.py` refuses a literal in any module that imports this one. That is the rule
 that keeps the vocabulary from forking again: it did once, when the driver's table and the
 validator's frozen set each listed `peer-withdrawn`/`peer-returned` and the validator rejected two
 steps the driver executed.
@@ -34,7 +35,9 @@ from enum import StrEnum
 from pathlib import Path
 
 #: The checked-in declaration every consumer derives from.
-SPEC_PATH = Path(__file__).with_name("handoffs.json")
+SPEC_PATH = (
+    Path(__file__).resolve().parents[2] / "tests" / "scenes" / "spec" / "handoffs.json"
+)
 
 #: What a peer appends to an acked action's name to report that it did the thing.
 ACK_SUFFIX = "-applied"

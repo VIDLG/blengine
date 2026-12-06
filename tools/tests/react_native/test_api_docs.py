@@ -1,7 +1,7 @@
 """The package's API reference must name every capability a user can call, in both languages.
 
 A reference that drifts from the specs is worse than none: it is the first thing a new consumer
-reads. The capability set is derived from the Nitro specs themselves (every interface that declares
+reads. The capability set is derived from the package specs themselves (every interface that declares
 a method), so adding a capability without documenting it fails here.
 
 The reference ships as a mirror pair — `API.zh.md` (中文) and `API.md` (English). Both are checked
@@ -30,7 +30,7 @@ READMES = {
 }
 # The exhaustive type inventory is generated from the specs, so it cannot rot; the reference
 # is prose. A public name must appear in at least one of them.
-INVENTORY = ROOT / "docs" / "research" / "bleng" / "abi-freeze-inventory.md"
+INVENTORY = ROOT / "docs" / "research" / "abi-freeze" / "abi-freeze-inventory.md"
 INDEX = PACKAGE / "src" / "index.ts"
 
 # The derived-layer claim, stated in each language's own words. Keep these aligned with the text:
@@ -54,7 +54,10 @@ _EXPORT_BLOCK = re.compile(r"export (?:type )?\{([^}]*)\}", re.DOTALL)
 def capabilities() -> list[str]:
     """Interfaces that declare at least one method: the things a caller invokes."""
     names: list[str] = []
-    for path in sorted(SPEC_ROOT.glob("*.nitro.ts")):
+    for path in sorted(SPEC_ROOT.glob("*.ts")):
+        # The bridge install surface and the base object are not capabilities.
+        if path.name in {"BlengObject.ts", "NativeBlengBridge.ts"}:
+            continue
         current: str | None = None
         has_method = False
         for line in path.read_text(encoding="utf-8").splitlines():

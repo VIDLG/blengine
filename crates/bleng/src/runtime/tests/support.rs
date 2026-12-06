@@ -6,30 +6,27 @@ use crate::runtime::{
     messages::{
         BeginConnect, BeginDisableNotifications, BeginDisconnect, BeginDiscoverGatt,
         BeginEnableNotifications, BeginInitialize, BeginRead, BeginRssi, BeginScan, BeginStop,
-        BeginWrite, OperationSpec,
+        BeginWrite, DispatchResolved, InboxItem, InternalCompletion, OperationSpec,
     },
+    operation::OperationTicket,
     shared::OperationSubmission,
 };
-use crate::runtime::{
-    RuntimePhase,
-    actor::{AssumeInitialized, RegisterWaiter},
-    messages::DispatchResolved,
-    owner::WaiterTicket,
-};
-use kameo::{error::SendError, message::Message};
+use crate::runtime::{RuntimePhase, owner::WaiterTicket};
+use crate::waiter::WaiterSender;
 use tokio::time::Instant;
 
 pub(super) use crate::runtime::actor::HoldActor;
 
-pub(super) use crate::runtime::{EventReadError, RuntimeOwner};
+pub(super) use crate::runtime::{CommandRoute, RuntimeOwner, TopLevelKind};
 pub(super) use crate::{
+    BlengError, NotificationSubscription,
     cleanup::AssemblyAdmissionError,
-    waiter::{WaiterError, WaiterExpectation, WaiterSuccess},
+    waiter::{WaiterError, WaiterSuccess},
 };
-pub(super) use blehub::{
+pub(super) use bleng_core::{
     AdapterSnapshot, AdapterState, AdvertisementObservation, AuthorizationState,
-    BackendCapabilities, BackendEventIngressHandle, BleBackend, BleErrorCategory, BleEvent,
-    BleEventError, BleEventSink, BleHub, BleHubError, BluetoothUuid, CancelOperationRequest,
+    BackendCapabilities, BackendError, BackendEventIngressHandle, BackendGate, BleBackend,
+    BleErrorCategory, BleEvent, BleEventError, BleEventSink, BluetoothUuid, CancelOperationRequest,
     CancelOutcome, CharacteristicProperties, CommandDispatchError, CommandId, ConnectCommand,
     ConnectionId, ConnectionState, ConnectionStateResult, DisconnectCommand, DiscoverGattCommand,
     EventIngressStatus, GattCharacteristic, GattCharacteristicId, GattDatabase, GattService,
@@ -39,7 +36,7 @@ pub(super) use blehub::{
     SetNotificationsCommand, StartScanCommand, StopScanCommand, SubscriptionId,
     WriteCharacteristicCommand, WriteType,
 };
-pub(super) use blehub_testkit::{
+pub(super) use bleng_testkit::{
     CancellationPolicy, EventScenario, RecordedCommand, ScenarioBackend,
 };
 pub(super) use std::{
@@ -48,39 +45,63 @@ pub(super) use std::{
 };
 pub(super) use tokio::sync::{Notify, oneshot};
 
-// A barrier ask runs after submitted ingress and any dispatch acknowledgement
-// needed to settle buffered read evidence.
-struct ReadCompletionBarrier(ResultSlot<BeginRead>);
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum EventReadError {
+    Timeout,
+    Fault,
+}
 
-impl Message<ReadCompletionBarrier> for BlengActor {
-    type Reply = bool;
-
-    async fn handle(
-        &mut self,
-        message: ReadCompletionBarrier,
-        _: &mut kameo::message::Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        message.0.is_completed()
+impl From<EventReadError> for BlengError {
+    fn from(error: EventReadError) -> Self {
+        match error {
+            EventReadError::Timeout => Self::Timeout,
+            EventReadError::Fault => Self::TransportFault,
+        }
     }
 }
 
-// Operation-specific shorthands belong only to owner/actor tests. These tests
-// intentionally bypass the foreign facade to inject admission and lifecycle races.
 impl RuntimeOwner {
+    pub(crate) async fn next_event(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<BleEvent>, EventReadError> {
+        tokio::time::timeout(timeout, async {
+            let mut public_event_rx = self.public_event_rx.lock().await;
+            let mut phase_rx = self.lifecycle.subscribe_phase();
+            loop {
+                match self.lifecycle.phase() {
+                    RuntimePhase::Faulted => return Err(EventReadError::Fault),
+                    RuntimePhase::Closed => return Ok(None),
+                    RuntimePhase::Open => {}
+                }
+                tokio::select! {
+                    event = public_event_rx.recv() => {
+                        match self.lifecycle.phase() {
+                            RuntimePhase::Faulted => return Err(EventReadError::Fault),
+                            RuntimePhase::Closed => return Ok(None),
+                            RuntimePhase::Open => {}
+                        }
+                        return Ok(event);
+                    }
+                    _ = phase_rx.changed() => {}
+                }
+            }
+        })
+        .await
+        .map_err(|_| EventReadError::Timeout)?
+    }
+
     pub(crate) fn fault_read_runtime_for_test(&self) {
         self.lifecycle.fault();
     }
 
-    pub(crate) async fn read_settlement_barrier(
-        &self,
-        slot: ResultSlot<BeginRead>,
-        completed: bool,
-    ) {
+    pub(crate) async fn read_settlement_barrier(&self, slot: ResultSlot<Vec<u8>>, completed: bool) {
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
+                let s = slot.clone();
                 if self
                     .actor
-                    .ask(ReadCompletionBarrier(slot.clone()))
+                    .ask_test(move |_| Box::pin(async move { s.completion_probe().is_completed() }))
                     .await
                     .unwrap()
                     == completed
@@ -92,27 +113,73 @@ impl RuntimeOwner {
         .await
         .expect("actor did not reach the expected read settlement");
     }
+
     pub(super) fn begin_operation<M: OperationSpec>(
         &self,
         make_message: impl FnOnce(OperationSubmission<M::Resource>) -> M,
-    ) -> Result<OperationHandoff<M>, WaiterError>
-    where
-        BlengActor: Message<M>,
-    {
-        self.submit_operation(true, make_message)
+    ) -> Result<OperationHandoff<M::Output>, WaiterError> {
+        self.submit_operation(make_message)
     }
 
-    /// Runs admission and evidence waiting under one absolute deadline.
+    pub(super) fn begin_async_operation<M: OperationSpec>(
+        &self,
+        make_message: impl FnOnce(OperationSubmission<M::Resource>) -> M,
+        run_async: impl for<'a> FnOnce(
+            M,
+            &'a mut BlengActor,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = ()> + Send + 'a>,
+        > + Send
+        + 'static,
+    ) -> Result<OperationHandoff<M::Output>, WaiterError> {
+        self.lifecycle.require_submission_ready()?;
+        let id = self.command_ids.allocate()?.into();
+        let (sender, receiver) = WaiterSender::new();
+        let submission = OperationSubmission::new(id, sender, M::is_cancellable());
+        let message = make_message(submission.clone());
+        let correlation = message.correlation();
+        if self
+            .actor
+            .try_send_test_fn(move |actor| run_async(message, actor))
+            .is_err()
+        {
+            self.lifecycle.require_open()?;
+            self.lifecycle.fault();
+            return Err(WaiterError::TransportFault);
+        }
+        let waiter = WaiterTicket::new(
+            id,
+            receiver,
+            self.actor.clone(),
+            Arc::clone(&self.lifecycle),
+        );
+        Ok(OperationTicket::from_spec::<M>(waiter, submission, correlation).into_handoff())
+    }
+
     pub(super) async fn run_operation<M: OperationSpec>(
         &self,
         timeout: Duration,
         make_message: impl FnOnce(OperationSubmission<M::Resource>) -> M,
-    ) -> Result<M::Output, WaiterError>
-    where
-        BlengActor: Message<M>,
-    {
+    ) -> Result<M::Output, WaiterError> {
         let deadline = Instant::now() + timeout;
-        let pending = self.submit_operation(false, make_message)?;
+        let pending = self.submit_operation(make_message)?;
+        pending.result_slot().wait_until(deadline).await
+    }
+
+    pub(super) async fn run_async_operation<M: OperationSpec>(
+        &self,
+        timeout: Duration,
+        make_message: impl FnOnce(OperationSubmission<M::Resource>) -> M,
+        run_async: impl for<'a> FnOnce(
+            M,
+            &'a mut BlengActor,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = ()> + Send + 'a>,
+        > + Send
+        + 'static,
+    ) -> Result<M::Output, WaiterError> {
+        let deadline = Instant::now() + timeout;
+        let pending = self.begin_async_operation(make_message, run_async)?;
         pending.result_slot().wait_until(deadline).await
     }
 
@@ -249,6 +316,7 @@ impl RuntimeOwner {
             mode,
         })
         .await
+        .map(|sub: NotificationSubscription| (sub.subscription, sub.actual_mode))
     }
 
     pub(super) async fn disable_notifications(
@@ -270,13 +338,11 @@ impl RuntimeOwner {
     pub(crate) async fn hold_actor_for_test(&self) -> Arc<Notify> {
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        self.actor
-            .tell(HoldActor {
-                entered: Arc::clone(&entered),
-                release: Arc::clone(&release),
-            })
-            .try_send()
-            .unwrap();
+        HoldActor {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }
+        .send_to(&self.actor);
         tokio::time::timeout(Duration::from_secs(2), entered.notified())
             .await
             .expect("actor did not enter the submission gate");
@@ -287,8 +353,11 @@ impl RuntimeOwner {
         let owner = Self::new()?;
         owner
             .actor
-            .tell(AssumeInitialized)
-            .try_send()
+            .try_send_test_fn(|actor| {
+                Box::pin(async move {
+                    actor.assume_initialized_for_test();
+                })
+            })
             .expect("new actor has mailbox capacity");
         Ok(owner)
     }
@@ -296,16 +365,22 @@ impl RuntimeOwner {
     pub(super) async fn register_waiter(
         &self,
         id: CommandId,
-        expectation: WaiterExpectation,
+        route: CommandRoute,
     ) -> Result<WaiterTicket, WaiterError> {
         match self.lifecycle.phase() {
             RuntimePhase::Closed => return Err(WaiterError::Closed),
             RuntimePhase::Faulted => return Err(WaiterError::TransportFault),
             _ => {}
         }
-        let result_rx = match self.actor.ask(RegisterWaiter { id, expectation }).await {
-            Ok(result_rx) => result_rx,
-            Err(SendError::HandlerError(error)) => return Err(error),
+        let result_rx = match self
+            .actor
+            .ask_test(move |actor| {
+                Box::pin(async move { actor.register_waiter_for_test(id, route) })
+            })
+            .await
+        {
+            Ok(Ok(result_rx)) => result_rx,
+            Ok(Err(error)) => return Err(error),
             Err(_) => {
                 self.lifecycle.fault();
                 return Err(match self.lifecycle.phase() {
@@ -325,8 +400,10 @@ impl RuntimeOwner {
     pub(super) fn resolve_dispatch(&self, id: CommandId, result: Result<(), CommandDispatchError>) {
         if self
             .actor
-            .tell(DispatchResolved { id, result })
-            .try_send()
+            .inbox_tx
+            .send(InboxItem::Internal(InternalCompletion::DispatchResolved(
+                DispatchResolved { id, result },
+            )))
             .is_err()
             && self.lifecycle.phase() == RuntimePhase::Open
         {
@@ -348,11 +425,9 @@ impl RuntimeOwner {
         self.lifecycle.phase() == RuntimePhase::Closed
     }
 
-    pub(super) fn attach_hub(&self, hub: Arc<BleHub>) -> Result<(), AssemblyAdmissionError> {
-        if self.lifecycle.phase() != RuntimePhase::Open {
-            self.lifecycle.start_cleanup();
-        }
-        self.lifecycle.attach_hub(hub)
+    pub(super) fn attach_hub(&self, hub: Arc<BackendGate>) -> Result<(), AssemblyAdmissionError> {
+        self.lifecycle
+            .with_admission(|admission| admission.commit(hub, || self.lifecycle.is_open()))
     }
 
     pub(super) fn event_sink(&self) -> Arc<dyn BleEventSink> {
@@ -364,7 +439,7 @@ impl RuntimeOwner {
     }
 
     pub(super) async fn wait_for_actor_stop_for_test(&self) {
-        self.actor.wait_for_shutdown().await;
+        self.actor.inbox_tx.closed().await;
     }
 }
 
@@ -394,99 +469,48 @@ impl BlockingDispatchBackend {
 }
 
 impl BleBackend for BlockingDispatchBackend {
-    fn adopt_platform(
-        &self,
-        _command: blehub::AdoptPlatformCommand,
-    ) -> Result<(), blehub::CommandDispatchError> {
-        Err(blehub::CommandDispatchError::NotSupported {
-            detail: "this backend cannot resolve a platform identity".to_owned(),
-        })
-    }
-    delegate::delegate! {
-        to self.inner {
-            fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
-            fn bind_event_ingress(&self, ingress: Arc<BackendEventIngressHandle>) -> Result<(), BleHubError>;
-            fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError>;
-            fn set_adapter_enabled(&self, command: blehub::SetAdapterEnabledCommand) -> Result<(), CommandDispatchError>;
-            fn query_devices(&self, command: blehub::QueryDevicesCommand) -> Result<(), CommandDispatchError>;
-            fn associate_companion_device(&self, command: blehub::AssociateCompanionDeviceCommand) -> Result<(), CommandDispatchError>;
-            fn refresh_gatt_cache(&self, command: blehub::RefreshGattCacheCommand) -> Result<(), CommandDispatchError>;
-            fn start_scan(&self, command: StartScanCommand) -> Result<(), CommandDispatchError>;
-            fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError>;
-            fn connect(&self, command: ConnectCommand) -> Result<(), CommandDispatchError>;
-            fn disconnect(&self, command: DisconnectCommand) -> Result<(), CommandDispatchError>;
-            fn discover_gatt(&self, command: DiscoverGattCommand) -> Result<(), CommandDispatchError>;
-            fn read_characteristic(&self, command: ReadCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn write_characteristic(&self, command: WriteCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
-            fn dispose(&self) -> Result<(), BleHubError>;
-        }
+    fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
+        self.inner.capabilities()
     }
 
-    fn set_notifications(
+    fn bind_event_ingress(
         &self,
-        command: SetNotificationsCommand,
-    ) -> Result<(), CommandDispatchError> {
-        let should_block = match (&self.blocked, &command.action) {
+        ingress: Arc<BackendEventIngressHandle>,
+    ) -> Result<(), BackendError> {
+        self.inner.bind_event_ingress(ingress)
+    }
+
+    fn dispatch(&self, command: bleng_core::BleCommand) -> Result<(), CommandDispatchError> {
+        let should_block = match (&self.blocked, &command) {
             (
                 BlockedDispatch::NotificationEnable(characteristic),
-                NotificationAction::Enable { .. },
-            ) => *characteristic == command.characteristic_id,
+                bleng_core::BleCommand::SetNotifications(cmd),
+            ) => {
+                matches!(cmd.action, NotificationAction::Enable { .. })
+                    && *characteristic == cmd.characteristic_id
+            }
+            (BlockedDispatch::Rssi, bleng_core::BleCommand::ReadRssi(_)) => true,
             _ => false,
         };
         if should_block {
             self.wait();
         }
-        let result = self.inner.set_notifications(command);
+        let result = self.inner.dispatch(command);
         if should_block {
             self.finished.notify_one();
         }
         result
     }
 
-    fn read_rssi(&self, command: ReadRssiCommand) -> Result<(), CommandDispatchError> {
-        let should_block = matches!(self.blocked, BlockedDispatch::Rssi);
-        if should_block {
-            self.wait();
-        }
-        let result = self.inner.read_rssi(command);
-        if should_block {
-            self.finished.notify_one();
-        }
-        result
-    }
-
-    fn mtu(&self, command: blehub::MtuCommand) -> Result<(), CommandDispatchError> {
-        self.inner.mtu(command)
-    }
-
-    fn set_connection_priority(
+    fn cancel_operation(
         &self,
-        command: blehub::SetConnectionPriorityCommand,
-    ) -> Result<(), CommandDispatchError> {
-        self.inner.set_connection_priority(command)
+        request: CancelOperationRequest,
+    ) -> Result<CancelOutcome, CommandDispatchError> {
+        self.inner.cancel_operation(request)
     }
 
-    fn create_bond(&self, command: blehub::CreateBondCommand) -> Result<(), CommandDispatchError> {
-        self.inner.create_bond(command)
-    }
-
-    fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError> {
-        self.inner.remove_bond(command)
-    }
-
-    fn read_descriptor(
-        &self,
-        command: blehub::ReadDescriptorCommand,
-    ) -> Result<(), CommandDispatchError> {
-        self.inner.read_descriptor(command)
-    }
-
-    fn write_descriptor(
-        &self,
-        command: blehub::WriteDescriptorCommand,
-    ) -> Result<(), CommandDispatchError> {
-        self.inner.write_descriptor(command)
+    fn dispose(&self) -> Result<(), BackendError> {
+        self.inner.dispose()
     }
 }
 

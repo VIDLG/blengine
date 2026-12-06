@@ -1,26 +1,88 @@
 //! Shared ID allocation and predispatch submission mechanics for one runtime.
 
 use std::sync::{
-    Arc, OnceLock,
+    Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 
-use blehub::CommandId;
+use bleng_core::CommandId;
 
-use crate::{
-    operation_observation::OperationOutcomeObservation,
-    waiter::{WaiterError, WaiterSender},
-};
+use crate::waiter::{WaiterError, WaiterSender};
+
+/// Lock-free start-failure sink implemented by operation-coupled observation lanes
+/// (`ScanDelivery`, `NotificationDelivery`, `BondProgressDelivery`).
+pub(crate) trait StartFailureTarget: Send + Sync {
+    fn mark_start_failed(&self);
+}
+
+struct StartState {
+    succeeded: Option<bool>,
+    deferred_native: Option<bool>,
+    target: Weak<dyn StartFailureTarget>,
+}
+
+/// Optional start-failure observer attached to an operation-coupled observation lane.
+pub(crate) struct StartObserver(Mutex<StartState>);
+
+impl StartObserver {
+    pub(crate) fn new(target: Weak<dyn StartFailureTarget>) -> Self {
+        Self(Mutex::new(StartState {
+            succeeded: None,
+            deferred_native: None,
+            target,
+        }))
+    }
+
+    pub(crate) fn record_completion(&self, succeeded: bool, cancellation_pending: bool) {
+        let notify = {
+            let mut state = self.0.lock().expect("start observer lock");
+            if state.succeeded.is_some() {
+                None
+            } else if cancellation_pending {
+                state.deferred_native.get_or_insert(succeeded);
+                None
+            } else {
+                let final_succeeded = state.deferred_native.unwrap_or(succeeded);
+                state.succeeded = Some(final_succeeded);
+                state.deferred_native = None;
+                (!final_succeeded).then(|| state.target.upgrade()).flatten()
+            }
+        };
+        if let Some(target) = notify {
+            target.mark_start_failed();
+        }
+    }
+
+    pub(crate) fn resolve_cancellation(&self, accepted: bool) {
+        let notify = {
+            let mut state = self.0.lock().expect("start observer lock");
+            if state.succeeded.is_some() {
+                None
+            } else {
+                let final_succeeded = if accepted {
+                    false
+                } else {
+                    match state.deferred_native {
+                        Some(v) => v,
+                        None => return,
+                    }
+                };
+                state.succeeded = Some(final_succeeded);
+                state.deferred_native = None;
+                (!final_succeeded).then(|| state.target.upgrade()).flatten()
+            }
+        };
+        if let Some(target) = notify {
+            target.mark_start_failed();
+        }
+    }
+}
 
 /// Cloneable observation of actor-confirmed native completion.
-///
-/// The actor/reservation retirement path is the only writer. Readers may outlive
-/// caller delivery, so this latch is separate from waiter/result ownership.
 #[derive(Default)]
 struct CompletionState {
     completed: AtomicBool,
-    // Optional result classification, not the native-retirement latch above.
-    outcome_observation: OnceLock<Arc<OperationOutcomeObservation>>,
+    start: OnceLock<Arc<StartObserver>>,
 }
 
 #[derive(Clone, Default)]
@@ -36,14 +98,14 @@ impl CompletionObserver {
     }
 
     pub(in crate::runtime) fn record_outcome(&self, succeeded: bool, cancellation_pending: bool) {
-        if let Some(observation) = self.0.outcome_observation.get() {
-            observation.record_completion(succeeded, cancellation_pending);
+        if let Some(observer) = self.0.start.get() {
+            observer.record_completion(succeeded, cancellation_pending);
         }
     }
 
     pub(in crate::runtime) fn resolve_cancellation_outcome(&self, accepted: bool) {
-        if let Some(observation) = self.0.outcome_observation.get() {
-            observation.resolve_cancellation(accepted);
+        if let Some(observer) = self.0.start.get() {
+            observer.resolve_cancellation(accepted);
         }
     }
 }
@@ -67,10 +129,8 @@ impl IdGenerator {
 }
 
 /// One atomic linearization point for explicit predispatch cancellation versus claim.
-/// Dropping caller delivery never changes this phase.
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::TryFrom)]
-#[try_from(repr)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SubmissionPhase {
     Pending = 0,
     Claimed = 1,
@@ -84,11 +144,26 @@ impl From<SubmissionPhase> for u8 {
     }
 }
 
+impl TryFrom<u8> for SubmissionPhase {
+    type Error = u8;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Pending),
+            1 => Ok(Self::Claimed),
+            2 => Ok(Self::Cancelled),
+            3 => Ok(Self::LocallySettled),
+            other => Err(other),
+        }
+    }
+}
+
 pub(super) struct SubmissionState {
     phase: AtomicU8,
+    cancellable: bool,
     pub(super) result_tx: WaiterSender,
     completion: OnceLock<CompletionObserver>,
-    pub(super) outcome_observation: OnceLock<Arc<OperationOutcomeObservation>>,
+    start: OnceLock<Arc<StartObserver>>,
 }
 
 impl SubmissionState {
@@ -115,7 +190,14 @@ impl SubmissionState {
                 .is_some_and(CompletionObserver::is_completed)
     }
 
+    pub(super) fn is_cancellable(&self) -> bool {
+        self.cancellable
+    }
+
     pub(super) fn try_cancel_before_claim(&self) -> bool {
+        if !self.cancellable {
+            return false;
+        }
         if self
             .phase
             .compare_exchange(
@@ -126,8 +208,8 @@ impl SubmissionState {
             )
             .is_ok()
         {
-            if let Some(observation) = self.outcome_observation.get() {
-                observation.record_completion(false, false);
+            if let Some(observer) = self.start.get() {
+                observer.record_completion(false, false);
             }
             self.result_tx.send(Err(WaiterError::Cancelled));
             true
@@ -136,8 +218,7 @@ impl SubmissionState {
         }
     }
 
-    /// Admission rejection competes at the same CAS as cancellation/claim. It
-    /// cannot publish first and then incorrectly allow a cancellation receipt.
+    /// Admission rejection competes at the same CAS as cancellation/claim.
     pub(super) fn reject(&self, error: WaiterError) {
         match self.phase.compare_exchange(
             SubmissionPhase::Pending.into(),
@@ -146,12 +227,11 @@ impl SubmissionState {
             Ordering::Acquire,
         ) {
             Ok(_) => {
-                // Owner retirement is observed separately, not as a failed start.
-                // Preserve its precise typed error without notifying or caching failure.
+                // Owner retirement is observed via OwnerRetired rather than StartFailed.
                 if !matches!(error, WaiterError::Closed | WaiterError::TransportFault)
-                    && let Some(observation) = self.outcome_observation.get()
+                    && let Some(observer) = self.start.get()
                 {
-                    observation.record_completion(false, false);
+                    observer.record_completion(false, false);
                 }
                 self.result_tx.send(Err(error));
             }
@@ -165,8 +245,7 @@ impl SubmissionState {
     }
 }
 
-/// Queued entry and handle share identity and access to the sole result sender. Resource
-/// metadata is written only by actor admission, before it processes BLE evidence.
+/// Queued entry and handle share identity and access to the sole result sender.
 pub(crate) struct OperationSubmission<Resource = ()> {
     pub(super) id: CommandId,
     pub(super) state: Arc<SubmissionState>,
@@ -184,24 +263,22 @@ impl<R> Clone for OperationSubmission<R> {
 }
 
 impl<R> OperationSubmission<R> {
-    /// Keeps the initial phase and result/resource slots private to the submission protocol.
-    pub(super) fn new(id: CommandId, result_tx: WaiterSender) -> Self {
+    pub(super) fn new(id: CommandId, result_tx: WaiterSender, cancellable: bool) -> Self {
         Self {
             id,
             state: Arc::new(SubmissionState {
                 phase: AtomicU8::new(SubmissionPhase::Pending.into()),
+                cancellable,
                 result_tx,
                 completion: OnceLock::new(),
-                outcome_observation: OnceLock::new(),
+                start: OnceLock::new(),
             }),
             resource: Arc::new(OnceLock::new()),
         }
     }
 
-    /// Opts in before actor submission; registration may occur after settlement.
-    /// Most operations need only typed wait and the independent completion latch.
-    pub(crate) fn enable_outcome_observation(&self) {
-        self.state.outcome_observation.get_or_init(Default::default);
+    pub(crate) fn attach_start_target(&self, target: Weak<dyn StartFailureTarget>) {
+        let _ = self.state.start.set(Arc::new(StartObserver::new(target)));
     }
 
     pub(super) fn try_claim(&self) -> bool {
@@ -226,11 +303,8 @@ impl<R> OperationSubmission<R> {
     }
 
     pub(super) fn observe_completion(&self, completion: CompletionObserver) {
-        if let Some(observation) = self.state.outcome_observation.get() {
-            let _ = completion
-                .0
-                .outcome_observation
-                .set(Arc::clone(observation));
+        if let Some(observer) = self.state.start.get() {
+            let _ = completion.0.start.set(Arc::clone(observer));
         }
         let _ = self.state.completion.set(completion);
     }

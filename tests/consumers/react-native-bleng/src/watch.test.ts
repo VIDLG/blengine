@@ -1,10 +1,9 @@
-// The package barrel imports the Nitro bridge at module load. Only the native boundaries are
+// The package barrel imports react-native at module load. Only that boundary is
 // stubbed; `watchAdapter` / `watchEnd` are the real pure-JS loops.
 const reactNativeMock = {
   Platform: { OS: 'ios' },
   TurboModuleRegistry: { getEnforcing: jest.fn() },
 }
-const nitroMock = { NitroModules: { createHybridObject: jest.fn() } }
 const resolveModule = (require as typeof require & {
   resolve(name: string, options?: { paths: string[] }): string
 }).resolve
@@ -13,7 +12,6 @@ const consumerDirectory = dirname(resolveModule('../package.json'))
 const packageSourceDirectory = dirname(resolveModule('@blengine/react-native-bleng'))
 for (const directory of [consumerDirectory, packageSourceDirectory]) {
   jest.doMock(resolveModule('react-native', { paths: [directory] }), () => reactNativeMock)
-  jest.doMock(resolveModule('react-native-nitro-modules', { paths: [directory] }), () => nitroMock)
 }
 const { watchAdapter, watchEnd } = jest.requireActual<typeof import('@blengine/react-native-bleng')>(
   '@blengine/react-native-bleng',
@@ -94,13 +92,13 @@ describe('watchAdapter', () => {
     const seen: AdapterEvent[] = []
     await watchAdapter(
       centralWith({
-        failure: { domain: 'lifecycle', code: 'supervisor.busy', message: 'busy' },
+        failure: { domain: 'lifecycle', code: 'central.busy', message: 'busy' },
       }),
       (event) => seen.push(event),
     )
     await flush()
     expect(seen).toEqual([
-      { failure: { domain: 'lifecycle', code: 'supervisor.busy', message: 'busy' } },
+      { failure: { domain: 'lifecycle', code: 'central.busy', message: 'busy' } },
     ])
   })
 

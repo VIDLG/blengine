@@ -1,137 +1,188 @@
 //! The one table of submitted operations this window still holds.
-//!
-//! A webview cannot hold a Rust capability across an `invoke`, so the adapter keeps the submission
-//! and hands the window an opaque numeric id. This module is that bookkeeping and nothing else: a
-//! submitted `bleng_host::PendingCommand` already answers both of a window's questions — consume the
-//! terminal, request cancellation — so the table only adds the id and the lane bookkeeping.
-//!
-//! Nothing here invents an answer: `wait` forwards to the command's own terminal and projects it,
-//! `cancel` forwards the request. The three lane-bound submissions carry what their answer came
-//! with (a link-end lane, an advertisement cursor, a value lane), because a promise that resolved
-//! without binding its lane would leave a window unable to hear the thing it just started.
-//!
-//! The numbers are per-window and meaningless after a reload, exactly like the RN handles are
-//! meaningless after a JS runtime restart.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use bleng_host::{
-    CancelOutcome, ConnectOperation, ConnectionLane, EnableNotificationsOperation,
-    NotificationDelivery, OperationTerminal, PendingCommand, PendingOperation, ScanHandle,
+use bleng::lanes::{ConnectionLane, NotificationDelivery, ScanDelivery};
+use bleng::{
+    CancelHandle, CancelOutcome, ConnectOperation, DisableNotificationsOperation,
+    EnableNotificationsOperation, Operation, StartScanOperation, StopScanOperation,
 };
-use bleng_protocol::OperationKindDto;
+use bleng_core::{OperationKind, ScanSessionId};
 use serde_json::Value;
 
-use crate::error::Failure;
-use crate::models::Project;
+use crate::error::{Failure, FailureExt};
+use crate::views::Project;
 
-/// What one submitted operation can still do.
-///
-/// Deliberately just the two exits: `wait` consumes the single terminal, `cancel` only *requests*
-/// cancellation. There is no third verb here.
+/// Type-erased terminal view of one plain submitted [`Operation`] for `wait_operation`.
 #[async_trait]
 pub(crate) trait Pending: Send + Sync {
-    /// Consumes the terminal and projects it for the window.
+    fn cancel_handle(&self) -> CancelHandle;
     async fn wait(&self, timeout_ms: u64) -> Result<Value, Failure>;
-
-    /// Requests cancellation. The terminal still follows; nothing is rolled back.
-    async fn cancel(&self) -> Result<CancelOutcome, Failure>;
 }
 
-/// The host's own submission, erased to the two exits — no wrapper type, no second identity.
-///
-/// The projection is the only thing this layer decides: the submission already fixed the concrete
-/// operation, so `O::Output` is projected by the call site that knew the type.
 #[async_trait]
-impl<O> Pending for PendingCommand<O>
+impl<T> Pending for Operation<T>
 where
-    O: OperationTerminal + PendingOperation + 'static,
-    O::Output: Project,
+    T: Project + Send + 'static,
 {
+    fn cancel_handle(&self) -> CancelHandle {
+        Operation::cancel_handle(self)
+    }
+
     async fn wait(&self, timeout_ms: u64) -> Result<Value, Failure> {
-        let output = PendingCommand::wait(self, timeout_ms)
+        let output = Operation::wait(self, timeout_ms)
             .await
-            .map_err(|error| Failure::terminal(self.kind(), error))?;
+            .map_err(|error| Failure::terminal(Operation::kind(self), error))?;
         output
             .project()
-            .map_err(|error| Failure::encode_failed(self.kind(), error))
-    }
-
-    async fn cancel(&self) -> Result<CancelOutcome, Failure> {
-        PendingCommand::cancel(self)
-            .await
-            .map_err(|error| Failure::terminal(self.kind(), error))
+            .map_err(|error| Failure::encode_failed(Operation::kind(self), error))
     }
 }
 
-/// One submission as the window's cancel path sees it: the wire name and the two exits.
-#[derive(Clone)]
-pub(crate) struct OperationEntry {
-    pub(crate) kind: OperationKindDto,
-    pub(crate) pending: Arc<dyn Pending>,
+/// What one subscription enable was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SubscriptionTarget {
+    pub(crate) connection: u64,
+    pub(crate) session: u64,
+    pub(crate) characteristic: u64,
 }
 
-impl OperationEntry {
-    pub(crate) fn new<O>(command: Arc<PendingCommand<O>>) -> Self
-    where
-        O: OperationTerminal + PendingOperation + 'static,
-        O::Output: Project,
-    {
-        Self {
-            kind: command.kind(),
-            pending: command,
-        }
-    }
+/// Everything a scan start's typed wait needs: command handle, delivery lane, and auto-stop budget.
+pub(crate) struct ScanStartSubmission {
+    pub(crate) command: Arc<StartScanOperation>,
+    pub(crate) delivery: Arc<ScanDelivery>,
+    pub(crate) stop_after_ms: Option<u64>,
+}
+
+/// Everything an enable's typed wait installs.
+pub(crate) struct SubscriptionEnable {
+    pub(crate) command: Arc<EnableNotificationsOperation>,
+    pub(crate) delivery: Arc<NotificationDelivery>,
+    pub(crate) target: SubscriptionTarget,
+}
+
+/// Extra host-side bookkeeping to settle once a generic `wait_operation` completes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GenericCompletion {
+    Plain,
+    DisableSubscription(u64),
+    StopScan(ScanSessionId),
 }
 
 /// Everything one window still holds for a submitted operation.
-///
-/// The variant is what `wait_operation` is allowed to answer: only the ones whose whole answer is
-/// their own terminal. A lane-bound submission is answered by its own `wait_*`, which is also where
-/// the lane gets installed — so a window cannot end up with a connect that has no end lane.
-///
-/// `Clone` is the point: a `wait_*` clones one of these out of the table, awaits outside the lock,
-/// and only then spends the id — so `cancel_operation` can still reach the operation while its own
-/// wait is in flight.
 #[derive(Clone)]
 pub(crate) enum Submitted {
-    /// A plain request/response: `wait_operation` answers it.
-    Plain(OperationEntry),
-    /// A connect, with the link-end lane it was submitted with.
+    Plain(Arc<dyn Pending>),
     Connect {
-        entry: OperationEntry,
-        command: Arc<PendingCommand<ConnectOperation>>,
+        command: Arc<ConnectOperation>,
         lane: Arc<ConnectionLane>,
     },
-    /// A scan start, with the advertisement cursor it was submitted with. `bounded` is the
-    /// `millis` the caller asked the plugin to stop the scan with, applied once the start is
-    /// confirmed.
     ScanStart {
-        entry: OperationEntry,
-        handle: Arc<ScanHandle>,
-        bounded: Option<u64>,
+        command: Arc<StartScanOperation>,
+        delivery: Arc<ScanDelivery>,
+        stop_after_ms: Option<u64>,
     },
-    /// A subscription enable, with the value lane it was submitted with.
-    Subscription {
-        entry: OperationEntry,
-        command: Arc<PendingCommand<EnableNotificationsOperation>>,
+    StopScan {
+        command: Arc<StopScanOperation>,
+        session: ScanSessionId,
+    },
+    EnableSubscription {
+        command: Arc<EnableNotificationsOperation>,
         delivery: Arc<NotificationDelivery>,
+        target: SubscriptionTarget,
+    },
+    DisableSubscription {
+        command: Arc<DisableNotificationsOperation>,
+        subscription: u64,
     },
 }
 
 impl Submitted {
-    pub(crate) fn entry(&self) -> &OperationEntry {
+    pub(crate) fn plain<T>(command: Arc<Operation<T>>) -> Self
+    where
+        T: Project + Send + 'static,
+    {
+        Self::Plain(command)
+    }
+
+    pub(crate) async fn cancel(&self) -> Result<CancelOutcome, Failure> {
+        let handle = self.cancel_handle();
+        let kind = handle.kind();
+        handle
+            .cancel()
+            .await
+            .map_err(|error| Failure::terminal(kind, error))
+    }
+
+    pub(crate) fn waitable(&self) -> Result<(&dyn Pending, GenericCompletion), OperationKind> {
         match self {
-            Self::Plain(entry)
-            | Self::Connect { entry, .. }
-            | Self::ScanStart { entry, .. }
-            | Self::Subscription { entry, .. } => entry,
+            Self::Plain(pending) => Ok((pending.as_ref(), GenericCompletion::Plain)),
+            Self::DisableSubscription {
+                command,
+                subscription,
+            } => Ok((
+                command.as_ref(),
+                GenericCompletion::DisableSubscription(*subscription),
+            )),
+            Self::StopScan { command, session } => {
+                Ok((command.as_ref(), GenericCompletion::StopScan(*session)))
+            }
+            other => Err(other.kind()),
         }
     }
 
-    /// The wire's name for this submission, for a refusal that says which verb to use instead.
-    pub(crate) fn kind(&self) -> OperationKindDto {
-        self.entry().kind
+    pub(crate) fn into_connect(
+        self,
+    ) -> Result<(Arc<ConnectOperation>, Arc<ConnectionLane>), OperationKind> {
+        match self {
+            Self::Connect { command, lane } => Ok((command, lane)),
+            other => Err(other.kind()),
+        }
+    }
+
+    pub(crate) fn into_scan_start(self) -> Result<ScanStartSubmission, OperationKind> {
+        match self {
+            Self::ScanStart {
+                command,
+                delivery,
+                stop_after_ms,
+            } => Ok(ScanStartSubmission {
+                command,
+                delivery,
+                stop_after_ms,
+            }),
+            other => Err(other.kind()),
+        }
+    }
+
+    pub(crate) fn into_enable_subscription(self) -> Result<SubscriptionEnable, OperationKind> {
+        match self {
+            Self::EnableSubscription {
+                command,
+                delivery,
+                target,
+            } => Ok(SubscriptionEnable {
+                command,
+                delivery,
+                target,
+            }),
+            other => Err(other.kind()),
+        }
+    }
+
+    fn cancel_handle(&self) -> CancelHandle {
+        match self {
+            Self::Plain(pending) => pending.cancel_handle(),
+            Self::Connect { command, .. } => command.cancel_handle(),
+            Self::ScanStart { command, .. } => command.cancel_handle(),
+            Self::StopScan { command, .. } => command.cancel_handle(),
+            Self::EnableSubscription { command, .. } => command.cancel_handle(),
+            Self::DisableSubscription { command, .. } => command.cancel_handle(),
+        }
+    }
+
+    fn kind(&self) -> OperationKind {
+        self.cancel_handle().kind()
     }
 }

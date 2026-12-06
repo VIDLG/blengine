@@ -17,3 +17,5 @@ mod rssi;
 mod scan;
 mod support;
 mod transport;
+
+pub(crate) use support::EventReadError;

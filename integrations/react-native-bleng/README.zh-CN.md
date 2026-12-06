@@ -18,8 +18,8 @@ Refresh 会保留同一个 central 和活着的 capability。完整 reload 是�
 被维护的移动模块只消费已发布的产物：
 
 ```text
-Android: 标准 RN Android library module + dev.blengine:bleng:0.0.1 + dev.blengine:blehub-android:0.0.1
-Apple:   已 staged 的 combined apple-bleng UniFFI 包 + BleHubApple
+Android: 标准 RN Android library module + dev.blengine:bleng:0.0.1
+Apple:   已 staged 的 combined apple-bleng UniFFI 包（BlengFfi）
 ```
 
 Apple 包线由下面这条命令显式 staging：
@@ -28,11 +28,9 @@ Apple 包线由下面这条命令显式 staging：
 pixi run just react-native stage-apple-bleng
 ```
 
-它与默认的 `apple-production` staging（供 BleHub-only RN 包使用）是两条线。两者都复制
-[`platforms/apple/packaging/BleHubApple.podspec`](../../platforms/apple/packaging/BleHubApple.podspec)
-里的后端 Podspec，而不是复制集成方自己的副本。本包保留它在 `packaging/apple/Package.swift`
-下的后端 SwiftPM manifest；`tools/react_native/stage_bleng_apple.py` 生成它组合后的 UniFFI
-Podspec。BleHub-only 线保留自己的 UniFFI 模板与原生镜像。
+它通过 `tools/react_native/stage_apple.py` 将组合的 `BlengFfi` podspec 与 XCFramework
+（其中已内嵌由 `Central.nativeApple` 装配的 Rust CoreBluetooth 后端）stage 到本地。不再存在独立的
+Swift 后端或 `BleHubApple` umbrella pod。
 
 正式 iOS 消费者只有一个受维护的编译入口：
 
@@ -40,11 +38,20 @@ Podspec。BleHub-only 线保留自己的 UniFFI 模板与原生镜像。
 pixi run just react-native formal-host-ios-build
 ```
 
-它 stage 组合 Apple 包，并检查/生成锁定的 Nitro glue；Node 与 Pod 安装仍然是显式前置条件，
-不是藏在普通构建里的工作。一个[构建所有者](../../tools/react_native/bleng_ios_consumer.py)
-校验已安装的正式 Podspec、在**不含 Nitro/React** 的隔离 staged SwiftPM 图里编译四个原生
-adapter/owner 源，然后构建既有的正式 CocoaPods App/原生测试 workspace。隔离目标属于正式宿主
-的 `ios/PlatformContract`；它渲染出来的工程与构建产物只落在 `.work/`。
+它 stage 组合 Apple 包，并证明检入的 ubrn 绑定仍是最新；Node 与 Pod 安装仍然是显式前置条件，
+不是藏在普通构建里的工作。一个[构建所有者](../../tools/react_native/ios_consumer.py)
+校验已安装的正式 Podspec，然后构建既有的正式 CocoaPods App/原生测试 workspace。iOS 原生契约就是桥本身：
+`ios/NativeBlengBridge.mm` 把生成的 JSI host objects 装进真实的 Hermes runtime，并把 owner 保留转发给镜像。
+此前的 Swift/Nitro 平台契约、它的隔离编译 lane 与 Swift/Nitro 编译消费者已退休。
+
+包现在有**两套 iOS manifest**：`BlengReactNative.podspec`（RN 当前默认的 CocoaPods 路径）和
+`Package.swift`（RN 0.88 的 opt-in SwiftPM autolinking，与 Reanimated/Screens/SVG 相同的
+hand-authored community-library 形态）。两者编译同一份 `ios/NativeBlengBridge.mm` 与生成的 `cpp/`。
+SwiftPM manifest 以 `BlengFfiNative` binary target 接入镜像：仓库内由 staging 链接到 `apple/`
+（git-ignored，且不在 npm `files` 中），发布时改为 `url:` + `checksum:`。
+
+`formal-host-ios-build` 只校验 SwiftPM manifest 能解析；维护中的宿主仍走 CocoaPods。完整的 SPM 宿主
+构建要等 RN 把 SwiftPM 设为默认（0.89 目标）。
 
 `formal-host-ios-build` 接受一个位置参数：省略或 `false` 表示校验本地 Pods 准备回执；`true`
 显式传入 Python 的 `--refresh-pods`。缺失或陈旧的准备会 fail closed，不采用、不降级。显式刷新
@@ -56,34 +63,32 @@ adapter/owner 源，然后构建既有的正式 CocoaPods App/原生测试 works
 RF/恢复证据。这个正式的源码/本地包宿主不是干净的 npm-tarball/artifact-only 门禁；原生 staged
 包消费者保留它们各自的打包/来源责任。此前独立的 Swift/Nitro 编译消费者及其重复的 npm/Pod
 配置已退休。见 [iOS Pods 准备边界](../../tools/react_native/README.md#formal-ios-pods-preparation-boundary)
-与[当前候选报告](../../docs/testing/reports/2026-11-11-ios-pod-preparation-boundary.md)。
+与[当前候选报告](../../docs/testing/reports/2026-11/2026-11-11-ios-pod-preparation-boundary.md)。
 
-在 Apple 上，`platforms/apple/Sources/BleHubApple` 是唯一后端真源。
-`.work/staged/apple-bleng-react-native/BleHubApple/Sources` 是打包 recipe 为 CocoaPods 复制的
-生成 staging 产物，禁止直接编辑。Android 消费已发布的 `blehub-android` 后端产物，而不是复制
+在 Apple 上，`backends/apple`（`bleng-backend-apple` crate，编译进 `libbleng_ffi.a`）是唯一后端真源。
+Android 消费已发布的 `dev.blengine:bleng` AAR（内含 `bleng-backend-android` 与 `BlengSeam`），而不是复制
 后端源码。
 
-两个平台都暴露一个生命周期 Nitro 桥，带类型化初始化快照，背后是 Rust `Supervisor` 与原生
-`PlatformSession` 适配器。Android 包是一个单一根 library 模块，所以 RN CLI 能直接自动链接它；
-它不需要嵌套的 `:library` 工程。Nitro 的 C++/JNI 代码只是生成/最小化的框架胶水；Swift 实现 iOS
-HybridObject，Kotlin 实现 Android HybridObject。没有任何手写的 C++ BLeng 或 UniFFI 业务接口。
+两个平台通过 ubrn（uniffi-bindgen-react-native）JSI 桥暴露同一套对象模型：
+`NativeBlengBridge`（Android 是 Kotlin，iOS 是 ObjC++）把生成的 host objects 装进 Hermes 运行时，
+由镜像在进程内组装 Rust `Central`。Android 包是一个单一根 library 模块，所以 RN CLI 能直接
+自动链接它；它不需要嵌套的 `:library` 工程。C++ 只是生成的 ubrn 胶水加一个平台安装文件
+（Android 的 `cpp/bleng_bridge.cpp`、iOS 的 `ios/NativeBlengBridge.mm`）。没有任何手写的
+C++ BLeng 或 UniFFI 业务接口。
 `createBlengCentral()` 暴露类型化的初始化/关闭、已批准的扫描操作投影、连接/断开操作投影、
 GATT 发现/读/写/RSSI 投影、订阅流以及 adapter 状态观察 lane（`beginAdapterObservation()`）。
-它不暴露裸 UniFFI 句柄、operation ID、裸 BLE 命令/事件、恢复上下文、generation ID 或策略计划。
-owner 退休与 fresh-owner 恢复仍是 Supervisor 内部动作，不是 JS 方法。
+它不暴露裸 UniFFI 句柄、operation ID 或裸 BLE 命令/事件。
+owner 退休仍是 `Central` 内部动作，不是 JS 方法。
 
-## Apple 引擎生命周期
+## Owner 生命周期
 
-在 iOS 上，`createBlengCentral()` 先实例化私有的生命周期 TurboModule，再构造 Nitro owner，
-然后把那个真实的 NativeState 绑定到属于当前 runtime 的模块实例。模块/绑定器缺失、重复绑定、
-跨引擎重绑都会 fail closed。生产原生构造器同样拒绝未绑定时的 `initialize()`；工厂不能通过直接向
-Nitro 要注册对象名来绕过。JS 包与原生二进制必须一起更新：没有该模块的旧二进制无法满足新工厂。
+在两个平台上，`createBlengCentral()` 首次 `initialize()` 时把生成的 JSI 模块装进当前引擎，通过
+`Central.nativeApple` / `Central.nativeAndroid` 构造 Rust owner，然后把它的 UniFFI 句柄交给镜像
+（`hold`）。安装缺失或指针非法会 fail closed，而不是继续。
 
-一个模块在失效前最多保留 64 个已绑定原生 owner，包括那些显式关闭、否则可能在同一个 live
-runtime 里重启的 owner。容量拒绝既不认领也不退休被拒绝的对象。RN 的 `RCTInvalidating` 回调会
-永久封存每个已绑定 owner，并启动它既有的原生退休屏障，而不调用旧的 JS runtime。同步回调返回
-不等于异步清理完成或资源归零。原生消费者可以观察保留的结果（包括清理失败）；本机制不向 JS
-导出任何生命周期控制、ID 或裸句柄。
+进程级多槽位保留注册表按单调 `owner_id` 追踪每个被持有的 `Central`。RN 的引擎销毁（Android 的 `invalidate()`、iOS 的 ObjC++ 模块析构）调用
+`retire`，由镜像在 10 s 预算内 drain owner。旧引擎的 token 会被拒绝，因此迟到的销毁无法关闭新引擎的
+owner。同步回调返回不等于异步清理完成或资源归零。
 
 拥有原生宿主的一方可以在绑定新 owner 之前挂上确切的 predecessor 生命周期。继任者的 `initialize()`
 会等待真实的旧 RN 回调与成功的原生退休，然后构造 backend，再重新校验它的 start ticket。观察
@@ -98,47 +103,46 @@ RN 完成注册并触发真实失效；它绝不静默回退，也不把拒绝�
 
 模拟器测试还会挂载一个小的 Fabric 状态视图，并在 reload 前后独立检查它的原生 UIKit 子树。这不是
 完整工作台、已呈现的 App 窗口、物理 BLE、mobile/RF、Android 引擎绑定或已完成的旧线迁移。见
-[runtime binding](../../docs/testing/reports/2026-11-10-apple-engine-runtime-binding.md)、
-[scoped RCTHost reload](../../docs/testing/reports/2026-11-11-apple-rcthost-reload.md)、
-[shared App delegate/rendered-subtree evidence](../../docs/testing/reports/2026-11-11-apple-formal-delegate-rendered-reload.md)。
+[runtime binding](../../docs/testing/reports/2026-11/2026-11-10-apple-engine-runtime-binding.md)、
+[scoped RCTHost reload](../../docs/testing/reports/2026-11/2026-11-11-apple-rcthost-reload.md)、
+[shared App delegate/rendered-subtree evidence](../../docs/testing/reports/2026-11/2026-11-11-apple-formal-delegate-rendered-reload.md)。
 
-## Android 引擎生命周期
+## Android 引擎生命周期（ubrn）
 
-Android 现在承载同一套语义，实现落在平台真正提供钩子的地方。`BlengEngineLifetime`（纯 Kotlin）
-在第一次失效时封存准入、退休每个已绑定 owner 并汇总它们确切的关闭回执、最多连接一个继任者，
-并用 1–30 秒的有界观察窗口把继任者闸在 predecessor 的干净退休之后。被取消或从未派发的
-predecessor 闸门不能被报成干净退休。
+Android 的 Nitro hybrids、它们的映射文件、无 spec 的生命周期 TurboModule 以及 Kotlin 引擎
+生命周期 registry 都已删除。Android 原生面现在只有一个 codegen 模块
+`NativeBlengBridgeModule`（来自 `specs/NativeBlengBridge.ts`），由最小化的
+`BlengReactNativePackage` 注册。它加载 `libbleng_ffi.so`、把 application context 交给 Java
+seam、安装生成的 JSI host objects，并把 JS 侧 `Central` 的句柄转交给镜像。
+`BlengReactNativePackage` 在 Android 上不再注册其他东西。
 
-`BlengEngineLifetimeRegistry` 只按确切的引擎 key 解析生命周期；未知 key 返回 `null` 而不是默认值，
-所以没有进程级"当前引擎"捷径。`HybridBlengCentral` 在构造时绑定到自己
-`ReactApplicationContext` 的生命周期，并在未绑定时拒绝 `initialize()`。
+Android 胶水按「每层只能做什么」切分：
 
-`BleHubBlengEngineLifecycleModule` 是 RN 边界：一个无 spec、没有 JavaScript 方法的 TurboModule，
-每个引擎急切创建，它的 `invalidate()` 退休该引擎。RN 0.87 的 bridgeless
-`TurboModuleManager.invalidate()` 正是投递该回调的东西。引擎退休是永久的：已绑定 owner 会拒绝
-来自已拆除引擎的后续 `initialize()`，而显式 `close()` 仍允许 JS 层重启。
+- **Kotlin** 注册模块、解析指针、转发 `hold`/`retire`，自己不保存生命周期状态。
+- **C++**（`android/src/main/cpp/bleng_bridge.cpp`）只安装两个生成的 JSI host object。JSI 运行时和
+  ubrn 的 `registerModule` 是 C++ API，而模块需要的 `CallInvokerHolder` 是 fbjni hybrid 对象，
+  Java 和 Rust 都取不到。
+- **镜像**（`crates/bleng-ffi/src/retention/android.rs`，经
+  `dev.blengine.bleng.rust.CentralLifetime` seam 类导出）拥有被持有的 owner：按单调 `owner_id`
+  维护多槽位持有注册表，并在 10 秒预算内驱动 `Central::shutdown`。token 保证旧引擎迟到的
+  teardown 不会关掉新引擎的 owner。
 
-继任者闸门有生产调用方：`BleHubBlengEngineHostWiring` 由宿主的 `ReactPackage` 实例拥有，该实例
-与宿主同寿，因此能跨引擎 reload 存活。`getModule(name, context)` 每个新引擎运行一次，并在那里
-安装确切的 predecessor；被拒的连接会封存继任者，而不是让它无闸启动。那个 package 实例是
-Apple 宿主作用域 delegate 在 Android 的对应物；没有进程级当前引擎。
+`AndroidRustCentralOwner` 只是原生测试的 Kotlin 级 owner，现已随测试迁到
+`tests/consumers/react-native-bleng/android/app/src/androidTest/`，不再随包发布。它的
+`initializePlatform(context)` 一次性完成两个进程级步骤（加载镜像与 `BlengSeam.initialize`），
+companion inventory/presence/association 的 instrumented 测试直接使用它。
 
-Nitro 的 Android 侧没有 Kotlin JSI 绑定钩子，所以 `NitroModules.applicationContext` 是唯一的
-引擎上下文来源，owner 执行确切上下文查找并 fail closed。因此要求每个进程一个 live `ReactHost`；
-并发引擎配置是未验证的限制，不是受支持模式。生产代码里没有测试专用旁路。
-
-已验证：45 条 JVM 测试（含 21 条新的 lifecycle/registry/wiring 测试）、Android App 与
-`androidTest` 编译，以及一个**真机 reload 门禁**
-（`formal-host-android-engine-reload-test`），它在正式宿主 App 的 instrumentation 进程里启动、
-reload 并销毁真实 `ReactHost`。见
-[对等报告](../../docs/testing/reports/2026-11-11-android-engine-retirement-parity.md)。
+旧的 Android 生命周期 registry、它的 host wiring 以及真机 engine-reload 门禁都只测试那一层，
+因此随它一起删除。`AndroidRustCentralOwner` 测试覆盖仍然保留的后端；持有状态机在镜像里有
+宿主机单测，install/hold/retire 路径由 formal host 构建、managed scan 和真机 engine-reload 门禁
+覆盖。
 
 ## 连接投影
 
 一个失败 DTO 服务所有操作视图。`BlengFailureInfo`（`domain`、`code`、`message` 与可选平台细节）
-由 Rust 在 `crates/bleng-supervisor/src/ffi/failure.rs` 产生，由两个平台的 `BlengFailureMapping`
-机械投影；扫描与连接结果永远不会把同一个运行时错误分类成不同东西。`code` 稳定，`message`
-只用于展示。
+由 Rust 在 `crates/bleng/src/failure.rs` 产生（并在 `crates/bleng-ffi/src/failure.rs` 暴露给 UniFFI），两端
+都通过 ubrn 从同一张 Rust 表机械投影；扫描与连接结果永远不会把同一个运行时错误分类成
+不同东西。`code` 稳定，`message` 只用于展示。
 
 连接从一条广告产生的能力开始：`BlengPeripheral.beginConnect()` 返回有界提交，只有成功的 `wait()`
 才产出 `BlengConnection`。`BlengPeripheral` 与 `BlengConnection` 都是 Rust 创建的对象，携带产生
@@ -148,7 +152,7 @@ owner 的能力 fail closed，而不是去寻址一个替换引擎。`BlengConne
 所以 UI 保留该能力，而不是声称链路已关闭。
 
 声明的超时值在任何提交分配命令之前由 Rust 校验；投影出的 `input/invalid_timeout` 失败意味着
-没有命令被发出。提交、等待、期限与取消都留在 BLeng 里 —— Swift/Kotlin 桥只做 DTO 映射。
+没有命令被发出。提交、等待、期限与取消都留在 BLeng 里 —— 两个平台桥只做 DTO 映射。
 
 已验证：Rust `ffi_scan` 集成测试覆盖成功、单消费者语义以及两个能力在 owner 退休时的拒绝；5 条
 Jest Workbench 测试覆盖 JS 路径；正式 App 与 `androidTest` APK 编译通过。未验证：对真实外设的
@@ -168,8 +172,8 @@ Jest Workbench 测试覆盖 JS 路径；正式 App 与 `androidTest` APK 编译�
   discovery 产出*新*会话；上一套拓扑的能力不会被重新指向。提交保持有界且被接受，Rust 在准入处
   拒绝陈旧拓扑（`bleng.not_ready.gatt_not_ready`），不做任何派发 —— 有测试先重新发现、再寻址
   已退休拓扑来验证。
-- **描述符只是数据。** BleHub 契约里没有任何东西读写描述符，所以投影只是 `{ uuid }`，描述符
-  句柄被丢弃，而不是为了对称导出去。
+- **描述符是可寻址能力。** `BlengGattDescriptor` 暴露 `uuid()`、`beginRead()` 与
+  `beginWrite(value)`，作用域绑定到对应的已发现特征与 GATT 会话；描述符写入始终期待 ATT 响应。
 - **服务类型是二态。** 平台对每个被发现的服务都会答主/次（CoreBluetooth 的 `isPrimary`、
   Android 的 `SERVICE_TYPE_PRIMARY`/`SERVICE_TYPE_SECONDARY`），所以 `primary: bool` 直接投影成
   `'primary' | 'secondary'`；没有第三种 `unknown` 让调用方去分支。
@@ -181,7 +185,7 @@ Jest Workbench 测试覆盖 JS 路径；正式 App 与 `androidTest` APK 编译�
   原生状态保持存活。
 
 已验证：5 条 Rust `ffi_scan` GATT 测试（快照投影、单消费者读/写、被替换的拓扑、零/负 RSSI、
-退役 supervisor 的脱离）、6 条 Jest Workbench GATT 测试、`bleng-snapshot-check`，以及正式
+退役 supervisor 的脱离）、6 条 Jest Workbench GATT 测试、`snapshot-check`，以及正式
 App/测试图编译通过。未验证：在真实外设或真实 iPhone 上的任何一项。从未对真实设备读写过特征，
 所以这不是 RF 或"能在真实硬件上工作"的证据。
 
@@ -227,7 +231,7 @@ BlengGattCharacteristic.beginSubscription(mode)
 订阅拒绝、溢出 fail closed、退休 owner 终结、外来订阅过滤）、8 条 Jest Workbench 测试、两个正式
 原生图编译通过，以及 macOS 产物消费者对重新生成的包镜像重跑类型化操作链。未验证：来自真实外设
 或 iPhone 的真实通知，以及受门禁的 RF 通知场景。见
-[订阅报告](../../docs/testing/reports/2026-11-12-rn-notification-subscription.md)。
+[订阅报告](../../docs/testing/reports/2026-11/2026-11-12-rn-notification-subscription.md)。
 
 ## 内部扫描事件交接
 
@@ -280,7 +284,7 @@ owner 装配有库内上界（当前 30 秒）。命中上界时返回 `{ failur
 
 正式消费者拥有映射契约测试与 UI 测试。`pixi run just react-native formal-host-test` 运行它的
 Jest 发现；原生映射断言需要各自的原生运行时门禁。组件测试 mock 的是这个正式包边界，绝不是旧
-探针。工厂测试用隔离的 RN/Nitro 依赖跑真实的包源码工厂。
+探针。工厂测试用隔离的 `react-native` 依赖跑真实的包源码工厂。
 
 ## 类型化扫描投影（未冻结候选）
 
@@ -305,7 +309,7 @@ start/stop 结果等待是单消费者的；取消通过 `cancelStart()` / `stop
 Rust 拥有 64 条广告/256-KiB 的有界观察投递、确切上下文绑定、超时/错误投影与退休。原生
 `dispose()` 只结束观察，不停止 BLE 扫描。溢出显式失败，没有隐式 stop、重试或 owner 关闭。见
 [扫描契约](../../docs/research/react-native/react-native-bleng-scan-contract.md) 与
-[候选证据](../../docs/testing/reports/2026-11-04-formal-rn-scan.md)。
+[候选证据](../../docs/testing/reports/2026-11/2026-11-04-formal-rn-scan.md)。
 
 ## 等待一个操作
 
@@ -335,5 +339,5 @@ const receipt = await pending.cancel() // receipt.outcome 说明 controller 是�
 而不是一次会把"调用方在哪条 lane"藏起来的统一改名。见
 [`pending-operation-layer.md`](../../docs/research/react-native/pending-operation-layer.md)。
 
-本模块刻意把 `blehub-uniffi` 从 `blehub-android` 依赖里排除，因为已发布的 BLeng AAR 已经包含
-组合后的 `blehub + bleng + bleng-supervisor` UniFFI Kotlin/原生镜像。这保持了"单镜像"包不变量。
+已发布的 BLeng AAR（`dev.blengine:bleng`）已将统一后的 `bleng_core + bleng_ffi` UniFFI Kotlin/原生镜像与
+`bleng-backend-android` 打包在一起，保持了"单镜像"包不变量。

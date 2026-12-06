@@ -1,6 +1,0 @@
-{
-  "type": "error",
-  "category": "protocol",
-  "code": null,
-  "message": "unsupported protocol version 1; server speaks 5"
-}

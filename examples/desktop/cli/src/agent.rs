@@ -25,7 +25,7 @@ pub const MAX_SOCKET_PATH_BYTES: usize = 103;
 pub struct AgentPlan {
     /// Where the plist is written (`~/Library/LaunchAgents/<label>.plist`).
     pub plist_path: PathBuf,
-    /// The `blehub` binary the job execs.
+    /// The `bleng-desktop` binary the job execs.
     pub program: PathBuf,
     /// `serve --backend <backend>`: recorded at install time, not read from the job's
     /// environment, so a restart cannot silently switch backends.
@@ -170,7 +170,7 @@ impl AgentPlan {
     }
 }
 
-/// `~/Library/Application Support/blehub/desktop.sock`.
+/// `~/Library/Application Support/bleng-desktop/desktop.sock`.
 ///
 /// Not `$TMPDIR`: launchd and a terminal can compute different temp directories (an ssh
 /// session differs), and a daemon whose socket moves is a daemon CLI clients cannot
@@ -182,7 +182,7 @@ pub fn socket_path(home: &Path) -> PathBuf {
         .join("desktop.sock")
 }
 
-/// `~/Library/Logs/blehub/<stream>.log`, where launchd puts a job's output.
+/// `~/Library/Logs/bleng-desktop/<stream>.log`, where launchd puts a job's output.
 pub fn log_path(home: &Path, stream: &str) -> PathBuf {
     home.join("Library")
         .join("Logs")

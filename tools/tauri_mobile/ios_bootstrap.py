@@ -33,16 +33,18 @@ import sys
 import time
 from pathlib import Path
 
+from tools.scenes import receipts
 from tools.tauri_mobile import product
 
 # The build directory; the `.app` inside it is named by the config's `productName`, never by a
 # literal here (a rename must not leave these tools pointing at the previous bundle).
 APP_ROOT = Path("tests/consumers/tauri-bleng/gen/apple/build/arm64-sim")
 CONF_PATH = Path("tests/consumers/tauri-bleng/tauri.conf.json")
-RECEIPT_NAME = "Documents/bleng-bootstrap.txt"
+RECEIPT_NAME = f"Documents/{receipts.TAURI.bootstrap_name}"
 
-VERDICT_RE = re.compile(r"^bleng: bootstrap=(?P<verdict>\w+(?: .*)?)$", re.MULTILINE)
-ADAPTER_RE = re.compile(r"^bleng: adapter=(?P<state>\S+)$", re.MULTILINE)
+_PREFIX = re.escape(receipts.PREFIX)
+VERDICT_RE = re.compile(rf"^{_PREFIX}bootstrap=(?P<verdict>\w+(?: .*)?)$", re.MULTILINE)
+ADAPTER_RE = re.compile(rf"^{_PREFIX}adapter=(?P<state>\S+)$", re.MULTILINE)
 # How long the launch may take to produce each fact. `setup` runs after the launch returns, and
 # the adapter answer depends on the platform reporting its state.
 BOOTSTRAP_WAIT = 20.0

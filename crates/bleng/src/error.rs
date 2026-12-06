@@ -4,7 +4,7 @@
 //! the Stable UniFFI facade. Runtime-specific errors stay private; only this
 //! typed taxonomy crosses the BLeng API.
 
-use blehub::{BleEventError, BleHubError, CommandDispatchError};
+use bleng_core::{BackendError, BleEventError, CommandDispatchError};
 
 use super::{cleanup, runtime, waiter};
 
@@ -12,7 +12,7 @@ use super::{cleanup, runtime, waiter};
 ///
 /// These are admission errors: the requested BLE command has not been
 /// dispatched to the backend when one of these reasons is returned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlengNotReadyReason {
     /// No backend has been attached to this BLeng instance.
     BackendNotAssembled,
@@ -32,7 +32,7 @@ pub enum BlengNotReadyReason {
 ///
 /// Busy is distinct from not-ready: the required resource exists, but conflicting
 /// ownership must finish or be explicitly released before admission can succeed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlengBusyReason {
     /// A scan session is already active, or its start/stop transition is pending.
     Scan,
@@ -49,7 +49,7 @@ pub enum BlengBusyReason {
 }
 
 /// Identifies a bounded BLeng resource that can no longer be allocated safely.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlengResource {
     /// The bounded waiter registry cannot accept another pending operation.
     PendingWaiters,
@@ -63,15 +63,13 @@ pub enum BlengResource {
 ///
 /// These are not ordinary transient BLE states. Retrying the same invalid
 /// request without changing its identity or ownership is not expected to help.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlengContractFailure {
     /// A command ID was zero or duplicated a live registration.
     InvalidCommandId,
-    /// The same canonical BleHub object was attached more than once.
-    DuplicateHubOwnership,
 }
 
-#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum BlengError {
     #[error("BLeng is closed")]
     Closed,
@@ -96,9 +94,9 @@ pub enum BlengError {
     #[error("BLeng operation failed: {error}")]
     Operation { error: BleEventError },
     #[error("backend assembly failed: {error}")]
-    Assembly { error: BleHubError },
+    Assembly { error: BackendError },
     #[error("BLeng cleanup failed: {error}")]
-    Cleanup { error: BleHubError },
+    Cleanup { error: BackendError },
     #[error("BLeng operation timed out")]
     Timeout,
     #[error("BLeng transport fault")]
@@ -129,30 +127,16 @@ impl From<runtime::TaskFailure> for BlengError {
 impl From<runtime::AssemblyError> for BlengError {
     fn from(error: runtime::AssemblyError) -> Self {
         match error {
-            runtime::AssemblyError::Admission(
-                cleanup::AssemblyAdmissionError::DuplicateOwnedHub,
-            ) => Self::ContractFailure {
-                reason: BlengContractFailure::DuplicateHubOwnership,
-            },
-            runtime::AssemblyError::Admission(
-                cleanup::AssemblyAdmissionError::AdditionalHubRejected,
-            ) => Self::Busy {
-                reason: BlengBusyReason::BackendSlotOccupied,
-            },
+            runtime::AssemblyError::Admission(cleanup::AssemblyAdmissionError::SlotOccupied) => {
+                Self::Busy {
+                    reason: BlengBusyReason::BackendSlotOccupied,
+                }
+            }
             runtime::AssemblyError::Admission(cleanup::AssemblyAdmissionError::Closed) => {
                 Self::Closed
             }
             runtime::AssemblyError::Backend(error) => Self::Assembly { error },
             runtime::AssemblyError::WorkerStopped => Self::WorkerStopped,
-        }
-    }
-}
-
-impl From<runtime::EventReadError> for BlengError {
-    fn from(error: runtime::EventReadError) -> Self {
-        match error {
-            runtime::EventReadError::Timeout => Self::Timeout,
-            runtime::EventReadError::Fault => Self::TransportFault,
         }
     }
 }

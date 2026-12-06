@@ -29,8 +29,9 @@ All four run the **same** `Daemon::serve_stream`; the in-process pipe only repla
   scan is stopped) instead of silently dropping advertisements.
 - **fan-out**: scan advertisements, adapter state and connection-end events reach every interested
   lease through that lease's own queue.
-- **operation waiting and cancellation**: one request in flight per client, `cancel` names the
-  operation it means, and the terminal always follows (cancellation is not rollback).
+- **operation waiting and cancellation**: one request in flight per client across all 20 BLE
+  operations (`OperationSlot` + `CancelHandle`), `cancel` names the operation it means, and the
+  terminal always follows (cancellation is not rollback).
 - **teardown**: on exit the owner is shut down and its `ResourceSnapshot` is reported.
 
 ## Who assembles the owner
@@ -41,13 +42,13 @@ the caller built — a lab backend, a platform stack a foreign host assembled, o
 the samples and tests pass in. The daemon needs only the backend and the label its report names; it
 never asks whether the radio is real.
 
-`bleng-server` therefore **carries no test double of its own**. The fake lives in the separate
-`blehub-testkit` crate, which only samples, consumers and dev-dependencies depend on; a production build of
-this crate cannot reach it.
+`bleng-server` therefore **carries no test double of its own**. The fake lives in
+`backends/in-memory` (and `testkits/bleng-testkit`), which only samples, consumers and
+dev-dependencies depend on; a production build of this crate cannot reach it.
 
 ## What it does not own
 
-BLE semantics (that is `bleng-host` → `bleng` → `blehub`), a dashboard (the front end passes one
+BLE semantics (that is `bleng-host` → `bleng` → `bleng-core`), a dashboard (the front end passes one
 in), and a second assembly path (there is exactly one `Host`). The **Tauri plugin does not
 use this crate**: it calls `bleng-host` directly and exposes typed commands, because a plugin is an
 adapter, not a daemon. This crate is what a *process* boundary needs; a plugin is already inside the

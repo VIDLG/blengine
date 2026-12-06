@@ -21,7 +21,7 @@
 | 层 | 主要验证什么 | 环境与现有 owner | 不能据此宣称什么 |
 |---|---|---|---|
 | L1 契约与调用方逻辑 | dispatch/event 边界、ID/wire 校验、ingress、并发与 close；BLeng 单独验证其调度、取消和 owner 生命周期；RN 纯逻辑验证场景状态和投影 | Rust tests、`testkits/blehub-testkit`、`crates/bleng`、RN TypeScript/Jest | 真实 FFI、Framework callback、无线链路已通过；不能把 BLeng/Probe 的状态职责移入薄 core |
-| L2 原生 backend 确定性测试 | native mapping、GATT 串行 lane、watchdog、callback correlation、退役、rollback 与 teardown | `platforms/apple/Tests`、`platforms/android-rust` 的窄 Java seam/受控 callback 与 host 单测 | 真实系统调度、权限变化、远端交付或设备释放时延已验证 |
+| L2 原生 backend 确定性测试 | native mapping、GATT 串行 lane、watchdog、callback correlation、退役、rollback 与 teardown | `platforms/apple/Tests`、`platforms/android` 的窄 Java seam/受控 callback 与 host 单测 | 真实系统调度、权限变化、远端交付或设备释放时延已验证 |
 | L3 production FFI/runtime | 生成的 Swift/Kotlin API、唯一生产 native image、foreign backend/sink、线程、错误与内存所有权 | `tests/ffi/runtime`；真实 Mac Swift、Android ART；适用的非 RF instrumentation 可用模拟器 | 使用 test backend 的 runtime 通过，不代表 production BLE backend 或 RF 通过 |
 | L4 package 与 clean consumer | 架构/symbol/header/metadata 完整；下游仅凭 staged AAR/XCFramework/npm artifact 构建、加载及小范围 runtime | production packaging tools、`tests/consumers` 的独立构建图 | 静态 build 通过不等于真机运行；能运行不等于全量 GATT/故障/长稳覆盖 |
 | L5 production native HIL | 不经过 RN 的生产 Hub → backend → OS → Peripheral → ingress → sink；按具名场景验证真实扫描、连接、I/O、订阅和恢复 | `tests/hil`、现有 Android artifact consumer 的 opt-in native smoke、真机与 managed nRF52840 v2 provider | RN/Nitro、其他 OS/设备、独立 clean consumer 或 ABI freeze 已通过；非 RF 初始化也不能冒充 RF |
@@ -47,7 +47,7 @@ L4 是发布交付的独立维度；L7 是施加在对应链路上的负载维�
 
 依赖准备使用显式 `formal-host-install`。首次 setup、lock 变化和干净候选任务先执行它，再执行 check/test/build；日常 check/build 不隐式 `npm ci`。组件 Jest discovery 只收 `src/**/*.test.[jt]s?(x)`，未来设备 E2E bootstrap 必须独立 discovery，不能混进组件测试进程。离线样本、emulator、Just dry-run helper 归 `support/`；测试模块不作为其他测试的 fixture API，support 不继承/实例化 `TestCase`，live owner 不导入 synthetic support。
 
-2026-11-22 Maestro 已移除（从未参与门禁，重试不可控）；2026-11-08 用户允许评估 Detox/Maestro，当前 maintained UI driver 未切换。候选评估只比较 UI 层；未验证的 RN/Nitro 兼容性、iPhone 真机支持、helper/权限/收尾不能由“框架自动同步”或 YAML 简洁性代替。采用前提及明确未执行项见[职责整理与工具评估](../../testing/reports/2026-11-08-rn-test-responsibilities-and-ui-tool-evaluation.md)。这不是新增第二套默认框架或取消现有 gate。
+2026-11-22 Maestro 已移除（从未参与门禁，重试不可控）；2026-11-08 用户允许评估 Detox/Maestro，当前 maintained UI driver 未切换。候选评估只比较 UI 层；未验证的 RN/Nitro 兼容性、iPhone 真机支持、helper/权限/收尾不能由“框架自动同步”或 YAML 简洁性代替。采用前提及明确未执行项见[职责整理与工具评估](../../testing/reports/2026-11/2026-11-08-rn-test-responsibilities-and-ui-tool-evaluation.md)。这不是新增第二套默认框架或取消现有 gate。
 
 ### 3. 当前设备怎么分工
 
@@ -96,9 +96,9 @@ L4 是发布交付的独立维度；L7 是施加在对应链路上的负载维�
 - “Android ART 上 production ABI + test backend 的 10,000 lifecycle 通过”不能写成“真实 BLE 10,000 次连接通过”。
 - “RN lifecycle 8 cycles 通过”不能写成“多小时 stress 通过”；长期负载需先定义持续时间、速率/重连节奏、资源 baseline、增长阈值、失败预算与停止/cleanup 判据，具体值按评审确定，不在本文新增固定小时数。
 - “系统进程已死亡”不能证明旧 Probe 执行了 close 或资源计数归零；“逻辑资源归零”也不能替代 OS 内存趋势观察。
-- iOS CCC disable REJECT：历史 RN sniffer 证据确认空口 continued value，而独立 Native HIL 也缺失 continued-value callback；两次运行不能拼成同 session 证据。保留 CoreBluetooth callback gap，不能合成事件、修改固件或放宽 continuity，也不为重确认已知边界反复 RF。见 [Native HIL 报告](../../testing/reports/2026-10-24-ios-native-hil-ccc-disable-reject.md)。
+- iOS CCC disable REJECT：历史 RN sniffer 证据确认空口 continued value，而独立 Native HIL 也缺失 continued-value callback；两次运行不能拼成同 session 证据。保留 CoreBluetooth callback gap，不能合成事件、修改固件或放宽 continuity，也不为重确认已知边界反复 RF。见 [Native HIL 报告](../../testing/reports/2026-10/2026-10-24-ios-native-hil-ccc-disable-reject.md)。
 
-当前证据入口：[native 当前矩阵与 review 前置](../../testing/reports/2026-10-25-native-matrix-validation.md)、[外围收口与 review 准备](../../testing/reports/2026-10-25-perimeter-review-readiness.md)、[host/package checkpoint](../../testing/reports/2026-10-25-candidate-host-gates.md)、[device runtime checkpoint](../../testing/reports/2026-10-25-candidate-device-runtime.md)、[RN RF 架构与缺口](../archive/react-native-rf-lab-test-architecture.md)。具体 candidate、计数与失败只在报告维护，本文不复制逐次执行日志。
+当前历史证据入口：[native 当前矩阵与 review 前置](../../testing/reports/2026-10/2026-10-25-native-matrix-validation.md)、[外围收口与 review 准备](../../testing/reports/2026-10/2026-10-25-perimeter-review-readiness.md)、[host/package checkpoint](../../testing/reports/2026-10/2026-10-25-candidate-host-gates.md)、[device runtime checkpoint](../../testing/reports/2026-10/2026-10-25-candidate-device-runtime.md)。具体 candidate、计数与失败只在报告维护，本文不复制逐次执行日志。
 
 ### 6. 外围可 review，不等于项目可发布
 
@@ -119,29 +119,31 @@ No single test binary should prove contract behavior, foreign-language transport
 
 The normative repository ownership and dependency rules are in [`.plan/PLAN.md`](../../../.plan/PLAN.md). This document explains how the test layers apply those rules.
 
-## Single production artifact
+## BleHub-only image and the shipped image
 
-BleHub has one canonical definition owner and one production UniFFI native-image owner:
+BleHub has one canonical definition owner (`crates/blehub`) and one shipped package image
+(`crates/bleng-ffi`). The BleHub-only `crates/blehub-uniffi` image is the ABI/HIL fixture used by
+these gates; it is not a shipped package.
 
 ```mermaid
 flowchart TB
     Core[crates/blehub canonical public definitions]
-    Production[crates/blehub-uniffi only production image]
+    Fixture[crates/blehub-uniffi BleHub-only ABI/HIL fixture]
     Testkit[testkits/blehub-testkit Rust test support]
     Runtime[tests/ffi/runtime direct production ABI tests]
     Hil[tests/hil production package HIL]
     Consumers[tests/consumers artifact-only consumers]
 
-    Core --> Production
+    Core --> Fixture
     Core --> Testkit
-    Production --> Runtime
-    Production --> Hil
-    Production --> Consumers
+    Fixture --> Runtime
+    Fixture --> Hil
+    Fixture --> Consumers
 ```
 
 `crates/blehub` defines and exports the production `BleHub` object, foreign `BleBackend`, foreign `BleEventSink`, direct ingress, commands, events, and errors. Rust consumers can use those definitions directly.
 
-`crates/blehub-uniffi` remains deliberately thin. It owns only the final `staticlib`/`cdylib`, the locked bindgen entry, and production package staging. It does not define another API or test component. Runtime test behavior lives in Swift/Kotlin implementations or Rust-only test support, never in a second UniFFI native image.
+`crates/blehub-uniffi` remains deliberately thin: it is the BleHub-only ABI/HIL fixture (the engine-only flavor), owning the final `staticlib`/`cdylib` and the locked bindgen entry, and no package staging. It does not define another API or test component. The shipped image is `crates/bleng-ffi`; runtime test behavior lives in Swift/Kotlin implementations or Rust-only test support, never in a second test image.
 
 Maintained Apple Swift runtime, package, backend, and HIL layers execute on the project real Mac mini through local Pixi + Just. The `apple-ci` label is a Pixi environment name only. BleHub does not maintain a Windows Swift lane, Windows-managed Swift root/bootstrap, or GitHub-hosted macOS workflow. Earlier Windows Swift and GitHub Actions runs remain historical, non-maintained evidence and do not define Phase 5 gates; Phase 5 requires macOS/iOS Swift evidence from the Mac mini.
 
@@ -153,7 +155,7 @@ Maintained Apple Swift runtime, package, backend, and HIL layers execute on the 
 | Shared Rust test support | `testkits/blehub-testkit` | Fake backend, scenarios, recording sink and reference projection | Reusable test behavior against the canonical contract | A shipped crate, language binding or platform backend |
 | Shared conformance data | `tests/conformance` | Cross-platform DTO/event semantics and provider profiles | Backends and Peripheral providers use the same normalized scenario meaning | Native callback ordering, device runtime or RF |
 | Foreign-language runtime | `tests/ffi/runtime` | Production generated Swift/Kotlin APIs, exported Hub, foreign backend/sink, JNA/ARC and callbacks | Swift on the real Mac mini and Kotlin test backend/sink objects exercise the production ABI directly; ownership, errors, threads, event wire and lifecycle survive the real image | Clean-consumer isolation, CoreBluetooth/Android BLE or RF |
-| Backend deterministic tests | `platforms/apple/Tests`; `platforms/android-rust` host tests; archived Windows backend tests | Platform mapping and backend-private state machines | Exact correlation, serialization, rollback, stale callback handling and teardown without RF | OS authorization, signing, real callback timing or radio behavior |
+| Backend deterministic tests | `platforms/apple/Tests`; `platforms/android` host tests; archived Windows backend tests | Platform mapping and backend-private state machines | Exact correlation, serialization, rollback, stale callback handling and teardown without RF | OS authorization, signing, real callback timing or radio behavior |
 | Production-package platform HIL | `tests/hil/<platform>` | Staged production package plus real OS backend/device path | End-to-end command/event behavior through production Hub, FFI, backend, sink and OS/device paths | Independent clean-consumer isolation or ABI freeze |
 | Production packaging gate | Owner-specific packaging scripts | Produced release-shaped artifacts | Expected architectures, components, symbols, headers, module maps and metadata | A clean downstream build or RF behavior |
 | Production artifact-only consumer | `tests/consumers/<platform>` | Downstream integration from staged production artifacts only | No source-tree path, project dependency, test export or workspace fallback masks a broken package | Full backend behavior or RF matrix |
@@ -219,7 +221,7 @@ For Apple Phase 3, the iPhone production-package probe establishes signing, inst
 Allowed dependency directions:
 
 - `crates/blehub-uniffi` depends on and re-exports the canonical component from `crates/blehub`;
-- production platform packages consume the production bindings/artifacts assembled by `crates/blehub-uniffi`;
+- the shipped Apple/Android packages consume the bindings/artifacts assembled by `crates/bleng-ffi`; the engine-only ABI/HIL gates consume the `crates/blehub-uniffi` fixture;
 - `blehub-testkit` may depend on `blehub` for Rust-only tests, and lives in `testkits/`;
 - `tests/ffi/runtime` consumes the production image/package and implements test backend/sink objects in Swift/Kotlin;
 - Apple HIL and production consumers consume staged production artifacts;
@@ -236,7 +238,7 @@ Forbidden dependency directions:
 - Apple HIL may not use source replacement or test-only bindings instead of the production package;
 - artifact-only consumers may not reference `crates/`, `platforms/`, runtime-generated test paths, or workspace paths;
 - no long-lived test or production workflow may depend on an active or archived spike;
-- every final graph must have exactly one BleHub UniFFI symbol owner: `crates/blehub-uniffi`.
+- every final graph must have exactly one BleHub UniFFI symbol owner: `crates/blehub-uniffi` for the engine-only fixture graphs, `crates/bleng-ffi` for the shipped graphs.
 
 ## Python and native-device tooling boundary
 
@@ -266,7 +268,7 @@ is only removed when its *last* entry point goes, never for symmetry.
 | `tests/consumers/{android,apple}` | artifact-only package consumers | `binding`/`apple consumer-*` recipes | consumers here test *packages*, not an App |
 | `tests/conformance` | shared Peripheral GATT profiles and fixture contracts | `tools/check_peripheral_profiles.py`, nRF provider, `just/apple` RF recipes | one profile source keeps providers comparable |
 | `tests/ffi/{config,runtime}` | language-side ABI runtime (Swift/Kotlin foreign backend + sink against the production image) | `just/ffi` (`runtime`, `android`, `android-bleng`, `*hil`) | no consumer implements a foreign backend in Swift/Kotlin |
-| `tests/hil/apple` | real-device Apple RF runners | `just/apple native-hil`, `rf-*`, `build-*-hil` | device RF is not a consumer property |
+| `tests/hil/archive` (Apple probe retired 2026-12-04) | historical real-device Apple RF runners | read-only | current Apple device evidence is the managed scene sequence and `tauri::apple-*`/`desktop::apple-*` |
 | `tests/peripherals/nrf52840` | the active managed Peripheral (firmware control, BTP, coordination modes) | `peripheral::*`, `tauri::radio-fixture*` | it is the only physical peer |
 | `testkits/blehub-testkit` | Rust test doubles: fake backend, scenarios, recording sink, reference projection | workspace member, `desktop::test`, `cargo test -p blehub-testkit` | it is neither a product library nor a lane, so it has its own tier; a dev-only edge is the only way anything may use it |
 | `testkits/rf_lab` | Python RF marker helpers shared by host tooling | `tools/tests/react_native`, nRF session receipts | small, and imported where it is used |

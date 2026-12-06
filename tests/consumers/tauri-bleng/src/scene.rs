@@ -1,19 +1,19 @@
 //! In-process scene driver: run a host-owned plan against the window's pinned surface.
 //!
-//! A scene is a JSON plan of `wait` / `tap` / `read` / `sleep` steps — the same vocabulary
-//! the mobile plans use (`tools/react_native/scene_plans.py`) — executed inside the real
-//! Tauri window. The driver evaluates one small, fixed DOM query per poll and reads the
-//! result back through `eval_with_callback`; plan data never becomes script, only
-//! `data-testid` values, button labels and expected text do, and those are JSON-escaped.
+//! A scene is a JSON plan executed inside the real Tauri window. Two surface modes share
+//! one driver:
 //!
-//! The App knows nothing about scenes. Its whole obligation is the pinned `data-testid`
-//! surface (`phase`, `host-platform`, `adapter-name`, `advertisement`, `connection`,
-//! `log-line`), which the browser lane asserts against too, so the two lanes cannot drift.
+//! * `dashboard` (default) — drives the desktop/legacy dashboard (`tests/scenes/*.json`).
+//! * `harness` — switches the page to `<SceneHarness />` (`frontends/dashboard/src/sceneHarness/`)
+//!   and executes the exact 18-scene managed RF vocabulary shared with React Native
+//!   (`wait`, `waitAny`, `still`, `tap`, `tapWhen`, `tapUntil`, `read`, `setText`,
+//!   `activate`, `answerAlert`, `background`, `handoff`).
 //!
-//! One run writes one receipt: the plan, the backend, every step with its observation and
-//! timing, the supervisor's resource snapshot and a single verdict. Exit code is 0 for
-//! `passed`, 1 for `failed`, 2 for a plan that never ran.
+//! One run writes one receipt: the plan, every step with its observation and timing,
+//! the supervisor's resource snapshot and a single verdict. Exit code is 0 for `passed`,
+//! 1 for `failed`, 2 for a plan that never ran.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,31 +29,19 @@ const EVAL_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the driver waits for the webview to exist at all.
 const WEBVIEW_WAIT: Duration = Duration::from_millis(15_000);
 /// One evaluation attempt's own bound.
-///
-/// `wry` drops the callback when the page never runs the script, but a page that is loaded and
-/// then stops responding leaves the callback registered and never called. Without this bound the
-/// whole plan would wait forever on a surface that will not answer, which is a failure a receipt
-/// must report rather than hang on.
 const EVAL_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(2_000);
 const DEFAULT_STEP_TIMEOUT_MS: u64 = 10_000;
+const DEFAULT_MAX_TAPS: usize = 40;
 /// The launch must name the fixture's coordination directory for a `handoff` step to act.
 const HANDOFF_ENV: &str = "BLENG_SCENE_COORDINATION";
 /// Where a launch without that variable hands off instead: a directory beside the scene receipt, so
 /// a host that can only read the app's container can still serve the request.
 const HANDOFF_DIR_NAME: &str = "handoff";
-/// How long an acknowledged handoff may take. The host is a person's machine driving a radio, so
-/// this bounds a lost request rather than a slow one.
-const HANDOFF_ACK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an acknowledged handoff may take.
+const HANDOFF_ACK_TIMEOUT: Duration = Duration::from_secs(60);
 /// The closed action vocabulary, embedded at compile time from the file the plan validator
-/// (`tools/scenes/plan_schema.py`) reads too, so a marker this driver executes cannot be one the
-/// validator rejects — the drift that once failed `peer-withdraw` before a single step ran.
-///
-/// Each name is a marker the fixture's coordination routine waits on, and `acked` says whether the
-/// fixture acknowledges it by writing `<action>-applied`. A gate the fixture only consumes
-/// (`subscription-enabled`) needs no ack. A fact the plan must observe before its next step
-/// (`peer-withdraw` — the peer is really gone) does: without the ack the plan would race the radio
-/// and could "prove" a standing link that had a peer all along.
-const HANDOFF_VOCABULARY: &str = include_str!("../../../../tools/scenes/handoffs.json");
+/// (`tools/scenes/plan_schema.py`) reads too.
+const HANDOFF_VOCABULARY: &str = include_str!("../../../scenes/spec/handoffs.json");
 
 #[derive(Debug, Deserialize)]
 struct Vocabulary {
@@ -71,7 +59,7 @@ fn vocabulary() -> &'static Vocabulary {
     static VOCABULARY: OnceLock<Vocabulary> = OnceLock::new();
     VOCABULARY.get_or_init(|| {
         serde_json::from_str(HANDOFF_VOCABULARY)
-            .expect("tools/scenes/handoffs.json is a handoff vocabulary")
+            .expect("tests/scenes/spec/handoffs.json is a handoff vocabulary")
     })
 }
 
@@ -86,9 +74,22 @@ fn handoff(action: &str) -> Option<bool> {
 
 /// The webview label `tauri.conf.json` declares.
 const WINDOW_LABEL: &str = "main";
+const STATUS_ID: &str = "run-status";
 
 fn default_step_timeout_ms() -> u64 {
     DEFAULT_STEP_TIMEOUT_MS
+}
+
+fn default_max_taps() -> usize {
+    DEFAULT_MAX_TAPS
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceMode {
+    #[default]
+    Dashboard,
+    Harness,
 }
 
 /// One scene plan.
@@ -96,71 +97,200 @@ fn default_step_timeout_ms() -> u64 {
 pub struct Plan {
     /// Scene identity, written into the receipt.
     pub scene: String,
+    /// Which React surface this plan targets (`dashboard` or `harness`).
+    #[serde(default)]
+    pub mode: SurfaceMode,
+    /// Optional run identifier stamped into the receipt (used by iOS/Android managed lanes).
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// Use monotonic `<seq:03>-<action>.req`/`.ack` handoffs and let the app remove both files
+    /// upon consumption (required on physical iOS where `devicectl` has no file-delete command).
+    #[serde(default)]
+    pub sequenced_handoffs: bool,
     /// Default budget for one step.
     #[serde(default = "default_step_timeout_ms")]
     pub step_timeout_ms: u64,
     pub steps: Vec<Step>,
 }
 
-/// One step. The vocabulary is deliberately small: everything a scene needs is
-/// "wait for the surface to say X", "press the control labelled Y" and "record Z".
-#[derive(Debug, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+struct RunState {
+    handoff_seq: u32,
+    in_background: bool,
+    sequenced_handoffs: bool,
+    run_id: Option<String>,
+}
+
+/// A conjunction predicate over one `data-testid` element (or the `run-status` projection).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Condition {
+    pub id: String,
+    #[serde(default)]
+    pub exists: Option<bool>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub equals: Option<String>,
+    #[serde(default)]
+    pub contains: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default, rename = "labelContains")]
+    pub label_contains: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub status: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub count: Option<usize>,
+    #[serde(default)]
+    pub min_count: Option<usize>,
+}
+
+/// One step in either the legacy dashboard vocabulary or the shared 18-scene RN/Tauri vocabulary.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op")]
 pub enum Step {
-    /// Poll the surface until it matches, then continue. Without `timeout_ms` this is an
-    /// immediate assertion (a `wait` that must already hold).
+    #[serde(rename = "wait")]
     Wait {
-        /// `data-testid` to read.
         #[serde(default)]
         id: Option<String>,
-        /// Exact text of the joined surface (trimmed).
+        #[serde(default)]
+        exists: Option<bool>,
+        #[serde(default)]
+        enabled: Option<bool>,
         #[serde(default)]
         equals: Option<String>,
-        /// Substring of the joined surface.
         #[serde(default)]
         contains: Option<String>,
-        /// Exact number of matching nodes.
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default, rename = "labelContains")]
+        label_contains: Option<String>,
+        #[serde(default)]
+        value: Option<String>,
+        #[serde(default)]
+        status: Option<BTreeMap<String, String>>,
         #[serde(default)]
         count: Option<usize>,
-        /// Minimum number of matching nodes — "at least one" against a real radio, where
-        /// the exact count is not a fact the environment can promise.
         #[serde(default)]
         min_count: Option<usize>,
         #[serde(default)]
         timeout_ms: Option<u64>,
+        #[serde(default)]
+        timeout: Option<f64>,
     },
-    /// Click the first enabled control that matches, optionally scoped to a `data-testid`
-    /// (and, with `within_text`, to the first one whose text contains it).
+    #[serde(rename = "waitAny")]
+    WaitAny {
+        any: Vec<Condition>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        timeout: Option<f64>,
+    },
+    #[serde(rename = "still")]
+    Still {
+        id: String,
+        #[serde(default)]
+        exists: Option<bool>,
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        equals: Option<String>,
+        #[serde(default)]
+        contains: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default, rename = "labelContains")]
+        label_contains: Option<String>,
+        #[serde(default)]
+        value: Option<String>,
+        #[serde(default)]
+        status: Option<BTreeMap<String, String>>,
+        #[serde(default)]
+        count: Option<usize>,
+        #[serde(default)]
+        min_count: Option<usize>,
+        #[serde(rename = "for")]
+        for_seconds: f64,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        timeout: Option<f64>,
+    },
+    #[serde(rename = "tap")]
     Tap {
-        /// `data-testid` of the element to click (the first match).
         #[serde(default)]
         id: Option<String>,
-        /// Button label to match (exact first, then substring).
         #[serde(default)]
         text: Option<String>,
-        /// `data-testid` of the container to search inside.
         #[serde(default)]
         within: Option<String>,
-        /// Substring that the scoped container's text must contain.
         #[serde(default)]
         within_text: Option<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        timeout: Option<f64>,
     },
-    /// Set an input's value the way a person would, so React sees the change. `within` /
-    /// `within_text` scope the lookup like `tap`, so a plan can address one row of a repeated
-    /// control (every characteristic's write input shares one `data-testid`).
+    #[serde(rename = "tapWhen")]
+    TapWhen {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        within: Option<String>,
+        #[serde(default)]
+        within_text: Option<String>,
+        when: Condition,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        timeout: Option<f64>,
+    },
+    #[serde(rename = "tapUntil")]
+    TapUntil {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        within: Option<String>,
+        #[serde(default)]
+        within_text: Option<String>,
+        until: Condition,
+        #[serde(default = "default_max_taps", rename = "maxTaps")]
+        max_taps: usize,
+        #[serde(default)]
+        advance: Option<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        timeout: Option<f64>,
+    },
+    #[serde(rename = "type")]
     Type {
         id: String,
         text: String,
-        /// `data-testid` of the container to search inside.
         #[serde(default)]
         within: Option<String>,
-        /// Substring that the scoped container's text must contain.
         #[serde(default)]
         within_text: Option<String>,
     },
-    /// Record the surface's text under `as`. With `contains`, the first matching node's
-    /// text is recorded instead of the joined text. `optional` records null when the
-    /// surface is absent (a platform fact, not a scene failure).
+    #[serde(rename = "setText")]
+    SetText {
+        id: String,
+        text: String,
+        #[serde(default)]
+        within: Option<String>,
+        #[serde(default)]
+        within_text: Option<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        timeout: Option<f64>,
+    },
+    #[serde(rename = "read")]
     Read {
         id: String,
         #[serde(default)]
@@ -169,17 +299,40 @@ pub enum Step {
         optional: bool,
         #[serde(rename = "as")]
         label: String,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        timeout: Option<f64>,
     },
-    Sleep {
-        ms: u64,
-    },
-    /// A host action a device lane owns: the plan states *when*, the launch supplies *where*.
-    ///
-    /// The desktop lane's window is also its host, so a coordinate marker can be written here;
-    /// the action vocabulary is closed (`subscription-enabled` / `subscription-disabled`) and the
-    /// directory comes from `BLENG_SCENE_COORDINATION`, so a plan can never name a file to write.
+    #[serde(rename = "sleep")]
+    Sleep { ms: u64 },
+    #[serde(rename = "handoff")]
     Handoff {
         action: String,
+        #[serde(default)]
+        payload: Option<Value>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        timeout: Option<f64>,
+    },
+    #[serde(rename = "background")]
+    Background {
+        #[serde(rename = "for")]
+        for_seconds: f64,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        timeout: Option<f64>,
+    },
+    #[serde(rename = "activate")]
+    Activate {},
+    #[serde(rename = "answerAlert")]
+    AnswerAlert {
+        #[serde(default)]
+        rules: Vec<Value>,
+        #[serde(default)]
+        required: Option<bool>,
     },
 }
 
@@ -187,11 +340,19 @@ impl Step {
     fn name(&self) -> &'static str {
         match self {
             Self::Wait { .. } => "wait",
+            Self::WaitAny { .. } => "waitAny",
+            Self::Still { .. } => "still",
             Self::Tap { .. } => "tap",
+            Self::TapWhen { .. } => "tapWhen",
+            Self::TapUntil { .. } => "tapUntil",
             Self::Type { .. } => "type",
+            Self::SetText { .. } => "setText",
             Self::Read { .. } => "read",
             Self::Sleep { .. } => "sleep",
             Self::Handoff { .. } => "handoff",
+            Self::Background { .. } => "background",
+            Self::Activate { .. } => "activate",
+            Self::AnswerAlert { .. } => "answerAlert",
         }
     }
 }
@@ -200,12 +361,13 @@ impl Step {
 struct StepRecord {
     index: usize,
     op: &'static str,
+    step: Value,
     ok: bool,
     elapsed_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     observed: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    detail: Option<String>,
+    failure: Option<String>,
 }
 
 /// Reads and validates one plan file.
@@ -215,9 +377,7 @@ pub fn read_plan(path: &Path) -> Result<Plan, String> {
     parse_plan(&text).map_err(|detail| format!("{}: {detail}", path.display()))
 }
 
-/// Parses and validates one plan. Validation is structural: a `wait` without an `id`, or a
-/// `tap` with neither `id` nor `text`, is a plan error rather than a step that silently
-/// matches everything.
+/// Parses and validates one plan.
 pub fn parse_plan(text: &str) -> Result<Plan, String> {
     let plan: Plan =
         serde_json::from_str(text).map_err(|error| format!("cannot parse the plan: {error}"))?;
@@ -226,25 +386,62 @@ pub fn parse_plan(text: &str) -> Result<Plan, String> {
             Step::Wait { id: None, .. } => {
                 return Err(format!("step {index}: `wait` needs an `id`"));
             }
+            Step::WaitAny { any, .. } if any.is_empty() => {
+                return Err(format!("step {index}: `waitAny` needs a non-empty `any`"));
+            }
+            Step::Still { for_seconds, .. } if !for_seconds.is_finite() || *for_seconds <= 0.0 => {
+                return Err(format!("step {index}: `still` needs a positive `for`"));
+            }
             Step::Tap {
                 id: None,
                 text: None,
                 ..
-            } => {
-                return Err(format!("step {index}: `tap` needs an `id` or a `text`"));
             }
-            Step::Handoff { action } if action.trim().is_empty() => {
+            | Step::TapWhen {
+                id: None,
+                text: None,
+                ..
+            }
+            | Step::TapUntil {
+                id: None,
+                text: None,
+                ..
+            } => {
+                return Err(format!(
+                    "step {index}: `{}` needs an `id` or a `text`",
+                    step.name()
+                ));
+            }
+            Step::Handoff { action, .. } if action.trim().is_empty() => {
                 return Err(format!("step {index}: `handoff` needs its `action`"));
             }
-            Step::Handoff { action } if handoff(action).is_none() => {
+            Step::Handoff { action, .. } if handoff(action).is_none() => {
                 return Err(format!(
                     "step {index}: `handoff` action {action:?} is not in the vocabulary"
                 ));
+            }
+            Step::Background { for_seconds, .. }
+                if !for_seconds.is_finite() || *for_seconds <= 0.0 =>
+            {
+                return Err(format!("step {index}: `background` needs a positive `for`"));
             }
             _ => {}
         }
     }
     Ok(plan)
+}
+
+fn resolve_budget(timeout_ms: Option<u64>, timeout_secs: Option<f64>, default_ms: u64) -> Duration {
+    if let Some(ms) = timeout_ms {
+        return Duration::from_millis(ms);
+    }
+    if let Some(secs) = timeout_secs
+        && secs.is_finite()
+        && secs >= 0.0
+    {
+        return Duration::from_millis((secs * 1000.0).round() as u64);
+    }
+    Duration::from_millis(default_ms)
 }
 
 /// Runs one plan and writes its receipt. Returns the process exit code.
@@ -261,38 +458,201 @@ pub async fn run<R: Runtime>(app: &AppHandle<R>, plan: &Plan, receipt_path: &Pat
 
     match wait_for_webview(app).await {
         Ok(webview) => {
-            let handoff_dir = receipt_path
-                .parent()
-                .map(|parent| parent.join(HANDOFF_DIR_NAME));
-            for (index, step) in plan.steps.iter().enumerate() {
-                let began = Instant::now();
-                match run_step(&webview, step, plan.step_timeout_ms, handoff_dir.as_deref()).await {
-                    Ok(outcome) => {
-                        if let Some((label, value)) = outcome.record {
-                            observations.insert(label, value);
+            if plan.mode == SurfaceMode::Harness
+                && let Err(detail) = switch_surface_mode(&webview, "harness").await
+            {
+                failure = Some(detail);
+            }
+            if failure.is_none() {
+                let handoff_dir = receipt_path
+                    .parent()
+                    .map(|parent| parent.join(HANDOFF_DIR_NAME));
+                if let Some(dir) = &handoff_dir {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                let mut state = RunState {
+                    handoff_seq: 0,
+                    in_background: false,
+                    sequenced_handoffs: plan.sequenced_handoffs,
+                    run_id: plan.run_id.clone(),
+                };
+                let mut index = 0usize;
+                while index < plan.steps.len() {
+                    let step = &plan.steps[index];
+                    let began = Instant::now();
+                    // Coalesce `[Background, Handoff(action)*, Activate?]` into one compound
+                    // host-orchestrated background request on both iOS and Android so the host
+                    // performs the dwell, emits any BLE notification while the app is genuinely
+                    // backgrounded (with settle margin), and returns the app to the foreground
+                    // without racing suspended mobile timers.
+                    if let Step::Background {
+                        for_seconds,
+                        timeout_ms,
+                        timeout,
+                    } = step
+                    {
+                        let mut after_dwell: Vec<String> = Vec::new();
+                        let mut consumed_end = index + 1;
+                        let mut max_coalesced_ms: u64 = 0;
+                        while let Some(next_step) = plan.steps.get(consumed_end) {
+                            match next_step {
+                                Step::Handoff {
+                                    action,
+                                    payload: None,
+                                    timeout_ms: h_timeout_ms,
+                                    timeout: h_timeout,
+                                } if action == "publish" => {
+                                    after_dwell.push(action.clone());
+                                    if let Some(ms) = h_timeout_ms {
+                                        max_coalesced_ms = max_coalesced_ms.max(*ms);
+                                    } else if let Some(secs) = h_timeout {
+                                        max_coalesced_ms =
+                                            max_coalesced_ms.max((*secs * 1000.0).round() as u64);
+                                    }
+                                    consumed_end += 1;
+                                }
+                                Step::Activate {} => {
+                                    after_dwell.push("activate".to_owned());
+                                    consumed_end += 1;
+                                    break;
+                                }
+                                _ => break,
+                            }
                         }
-                        records.push(StepRecord {
-                            index,
-                            op: step.name(),
-                            ok: true,
-                            elapsed_ms: elapsed_millis(began),
-                            observed: outcome.observed,
-                            detail: None,
-                        });
+                        if !after_dwell.is_empty() {
+                            let floor_ms = ((*for_seconds + 45.0) * 1000.0).round() as u64;
+                            let budget = resolve_budget(*timeout_ms, *timeout, floor_ms)
+                                .max(Duration::from_millis(floor_ms))
+                                .max(Duration::from_millis(max_coalesced_ms));
+                            let payload = json!({
+                                "seconds": for_seconds,
+                                "after_dwell": after_dwell,
+                            });
+                            match execute_handoff(
+                                "background",
+                                Some(&payload),
+                                handoff_dir.as_deref(),
+                                &mut state,
+                                budget,
+                            )
+                            .await
+                            {
+                                Ok(observed) => {
+                                    let elapsed_secs = began.elapsed().as_secs_f64();
+                                    state.in_background =
+                                        !after_dwell.iter().any(|a| a == "activate");
+                                    records.push(StepRecord {
+                                        index,
+                                        op: step.name(),
+                                        step: serde_json::to_value(step).unwrap_or(Value::Null),
+                                        ok: true,
+                                        elapsed_ms: elapsed_millis(began),
+                                        observed: Some(json!({
+                                            "background": format!("not-foreground for={elapsed_secs:.2}s"),
+                                            "handoff": observed,
+                                        })),
+                                        failure: None,
+                                    });
+                                    for follow_idx in (index + 1)..consumed_end {
+                                        let follow_step = &plan.steps[follow_idx];
+                                        let follow_obs = match follow_step {
+                                            Step::Handoff { action, .. } => json!({
+                                                "action": action,
+                                                "acknowledged": true,
+                                                "compound_background": true,
+                                            }),
+                                            Step::Activate {} => {
+                                                let visibility = eval(
+                                                    &webview,
+                                                    "return document.visibilityState ?? 'unknown';"
+                                                        .to_owned(),
+                                                )
+                                                .await
+                                                .ok()
+                                                .and_then(|v| v.as_str().map(str::to_owned))
+                                                .unwrap_or_else(|| "unknown".to_owned());
+                                                json!({
+                                                    "active": true,
+                                                    "visibility": visibility,
+                                                    "compound_background": true,
+                                                })
+                                            }
+                                            _ => Value::Null,
+                                        };
+                                        records.push(StepRecord {
+                                            index: follow_idx,
+                                            op: follow_step.name(),
+                                            step: serde_json::to_value(follow_step)
+                                                .unwrap_or(Value::Null),
+                                            ok: true,
+                                            elapsed_ms: 0,
+                                            observed: Some(follow_obs),
+                                            failure: None,
+                                        });
+                                    }
+                                    index = consumed_end;
+                                    continue;
+                                }
+                                Err(step_failure) => {
+                                    let detail = truncate(&step_failure.detail, 600);
+                                    records.push(StepRecord {
+                                        index,
+                                        op: step.name(),
+                                        step: serde_json::to_value(step).unwrap_or(Value::Null),
+                                        ok: false,
+                                        elapsed_ms: elapsed_millis(began),
+                                        observed: step_failure.observed,
+                                        failure: Some(detail.clone()),
+                                    });
+                                    failure = Some(detail);
+                                    break;
+                                }
+                            }
+                        }
                     }
-                    Err(step_failure) => {
-                        let detail = truncate(&step_failure.detail, 600);
-                        records.push(StepRecord {
-                            index,
-                            op: step.name(),
-                            ok: false,
-                            elapsed_ms: elapsed_millis(began),
-                            observed: step_failure.observed,
-                            detail: Some(detail.clone()),
-                        });
-                        failure = Some(detail);
-                        break;
+                    match run_step(
+                        &webview,
+                        plan.mode,
+                        &mut state,
+                        step,
+                        plan.step_timeout_ms,
+                        handoff_dir.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok(outcome) => {
+                            if let Some((label, value)) = outcome.record {
+                                observations.insert(label, value);
+                            }
+                            records.push(StepRecord {
+                                index,
+                                op: step.name(),
+                                step: serde_json::to_value(step).unwrap_or(Value::Null),
+                                ok: true,
+                                elapsed_ms: elapsed_millis(began),
+                                observed: outcome.observed,
+                                failure: None,
+                            });
+                        }
+                        Err(step_failure) => {
+                            let detail = truncate(&step_failure.detail, 600);
+                            records.push(StepRecord {
+                                index,
+                                op: step.name(),
+                                step: serde_json::to_value(step).unwrap_or(Value::Null),
+                                ok: false,
+                                elapsed_ms: elapsed_millis(began),
+                                observed: step_failure.observed,
+                                failure: Some(detail.clone()),
+                            });
+                            failure = Some(detail);
+                            break;
+                        }
                     }
+                    index += 1;
+                }
+                if let Some(dir) = &handoff_dir {
+                    let _ = std::fs::remove_dir_all(dir);
                 }
             }
         }
@@ -317,7 +677,14 @@ pub async fn run<R: Runtime>(app: &AppHandle<R>, plan: &Plan, receipt_path: &Pat
         "failed"
     };
     let receipt = json!({
+        "schema_version": 1,
+        "driver": "tauri",
+        "mode": match plan.mode {
+            SurfaceMode::Dashboard => "dashboard",
+            SurfaceMode::Harness => "harness",
+        },
         "scene": plan.scene,
+        "run_id": plan.run_id,
         "verdict": verdict,
         "started_at_ms": started_at,
         "duration_ms": elapsed_millis(started),
@@ -349,6 +716,57 @@ pub async fn run<R: Runtime>(app: &AppHandle<R>, plan: &Plan, receipt_path: &Pat
     0
 }
 
+async fn switch_surface_mode<R: Runtime>(webview: &Webview<R>, mode: &str) -> Result<(), String> {
+    let mode_js = js_string(mode);
+    // Reset the React `<SceneHarness />` instance once at the start of every harness run and
+    // wait for the new epoch to commit so a batched session never races against stale DOM from
+    // the previous scene.
+    let mut target_epoch: Option<u64> = None;
+    if mode == "harness" {
+        if let Ok(answer) = eval(
+            webview,
+            "(() => { window.__BLENG_SCENE_HARNESS__ = true; \
+              if (typeof window.__BLENG_RESET_HARNESS__ === 'function') { \
+                const next = window.__BLENG_RESET_HARNESS__(); \
+                return { reset: true, targetEpoch: typeof next === 'number' ? next : null }; \
+              } return { reset: false, targetEpoch: null }; })()"
+                .to_owned(),
+        )
+        .await
+        {
+            target_epoch = answer.get("targetEpoch").and_then(Value::as_u64);
+        }
+    }
+    let epoch_guard = match target_epoch {
+        Some(epoch) => format!("((window.__BLENG_HARNESS_EPOCH__ ?? 0) >= {epoch})"),
+        None => "true".to_owned(),
+    };
+    let script = format!(
+        "(() => {{ window.__BLENG_SCENE_HARNESS__ = ({mode_js} === 'harness'); \
+         if (typeof window.__BLENG_SET_MODE__ === 'function') {{ \
+           window.__BLENG_SET_MODE__({mode_js}); \
+         }} else {{ \
+           window.dispatchEvent(new CustomEvent('bleng:set-mode', {{ detail: {{ mode: {mode_js} }} }})); \
+         }} \
+         const ready = ({mode_js} !== 'harness') || ({epoch_guard} && Boolean(document.querySelector('[data-testid=\"formal-host-title\"]'))); \
+         return {{ switched: true, ready: ready, mode: {mode_js} }}; }})()"
+    );
+    let deadline = Instant::now() + WEBVIEW_WAIT;
+    loop {
+        let answer = eval(webview, script.clone()).await?;
+        if answer.get("ready").and_then(Value::as_bool) == Some(true) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the webview never mounted the {mode:?} surface within {:?}",
+                WEBVIEW_WAIT
+            ));
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
 fn write_receipt(path: &Path, receipt: &Value) -> Result<(), String> {
     if let Some(parent) = path
         .parent()
@@ -360,14 +778,39 @@ fn write_receipt(path: &Path, receipt: &Value) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(receipt)
         .map_err(|error| format!("cannot serialize the receipt: {error}"))?;
     text.push('\n');
-    std::fs::write(path, text).map_err(|error| format!("cannot write {}: {error}", path.display()))
+    let pending = match path.extension().and_then(|extension| extension.to_str()) {
+        Some(extension) if !extension.is_empty() => path.with_extension(format!("{extension}.tmp")),
+        _ => path.with_extension("tmp"),
+    };
+    std::fs::write(&pending, text)
+        .map_err(|error| format!("cannot write {}: {error}", pending.display()))?;
+    std::fs::rename(&pending, path)
+        .map_err(|error| format!("cannot publish {}: {error}", path.display()))
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn write_plan_error(path: &Path, scene: &str, run_id: Option<&str>, detail: &str) {
+    let mut receipt = json!({
+        "schema_version": 1,
+        "driver": "tauri",
+        "scene": scene,
+        "verdict": "plan-error",
+        "steps": [],
+        "observations": {},
+        "resources": null,
+        "failure": detail,
+    });
+    if let (Some(id), Some(obj)) = (run_id, receipt.as_object_mut()) {
+        obj.insert("run_id".to_owned(), Value::String(id.to_owned()));
+    }
+    if let Err(error) = write_receipt(path, &receipt) {
+        eprintln!("scene {scene}: {error}");
+    }
 }
 
 async fn wait_for_webview<R: Runtime>(app: &AppHandle<R>) -> Result<Webview<R>, String> {
     let deadline = Instant::now() + WEBVIEW_WAIT;
     loop {
-        // `get_webview` is behind Tauri's `unstable` feature; the window handle reaches the
-        // same webview through `AsRef`.
         if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
             return Ok(window.as_ref().clone());
         }
@@ -385,8 +828,6 @@ struct Outcome {
     record: Option<(String, Value)>,
 }
 
-/// A failed step: why, and (when the step read something) the surface it read, so the
-/// receipt carries the machine-readable state instead of a wall of text in a message.
 struct StepFailure {
     detail: String,
     observed: Option<Value>,
@@ -420,8 +861,159 @@ impl From<String> for StepFailure {
     }
 }
 
+async fn wait_condition<R: Runtime>(
+    webview: &Webview<R>,
+    condition: &Condition,
+    budget: Duration,
+) -> Result<Value, StepFailure> {
+    let deadline = Instant::now() + budget;
+    let mut last = eval(webview, query_script(&condition.id)).await?;
+    loop {
+        if condition_matches(&last, condition) {
+            return Ok(last);
+        }
+        if Instant::now() >= deadline {
+            return Err(StepFailure::with_observed(
+                format!(
+                    "`{}` did not match within {} ms: expected {}; last read {}",
+                    condition.id,
+                    budget.as_millis(),
+                    describe_condition(condition),
+                    truncate(&last.to_string(), 400)
+                ),
+                last,
+            ));
+        }
+        tokio::time::sleep(POLL).await;
+        last = eval(webview, query_script(&condition.id)).await?;
+    }
+}
+
+async fn tap_with_retry<R: Runtime>(
+    webview: &Webview<R>,
+    id: Option<&str>,
+    text: Option<&str>,
+    within: Option<&str>,
+    within_text: Option<&str>,
+    budget: Duration,
+) -> Result<Value, StepFailure> {
+    let selector = id.map(|id| format!("[data-testid=\"{id}\"]"));
+    let script = tap_script(selector.as_deref(), text, within, within_text);
+    let deadline = Instant::now() + budget;
+    loop {
+        let value = eval(webview, script.clone()).await?;
+        if value.get("clicked").and_then(Value::as_bool) == Some(true) {
+            return Ok(value);
+        }
+        if Instant::now() >= deadline {
+            return Err(StepFailure::with_observed(
+                format!(
+                    "`tap` {} did not click anything: {}",
+                    describe_tap(id, text, within),
+                    truncate(&value.to_string(), 400)
+                ),
+                value,
+            ));
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+async fn execute_handoff(
+    action: &str,
+    payload: Option<&Value>,
+    handoff_dir: Option<&Path>,
+    state: &mut RunState,
+    budget: Duration,
+) -> Result<Value, StepFailure> {
+    let Some(acked) = handoff(action) else {
+        return Err(StepFailure::new(format!(
+            "unknown `handoff` action {action:?}"
+        )));
+    };
+    let directory = match std::env::var_os(HANDOFF_ENV) {
+        Some(value) => PathBuf::from(value),
+        None => handoff_dir.map(Path::to_path_buf).ok_or_else(|| {
+            StepFailure::new(format!(
+                "`handoff` {action} needs {HANDOFF_ENV} or a scene receipt path: the \
+                 launch names the fixture's coordination directory"
+            ))
+        })?,
+    };
+    std::fs::create_dir_all(&directory).map_err(|error| {
+        StepFailure::new(format!("cannot create {}: {error}", directory.display()))
+    })?;
+    let (path, ack) = if state.sequenced_handoffs {
+        state.handoff_seq += 1;
+        let seq = state.handoff_seq;
+        (
+            directory.join(format!("{seq:03}-{action}.req")),
+            directory.join(format!("{seq:03}-{action}.ack")),
+        )
+    } else {
+        (
+            directory.join(action),
+            directory.join(format!("{action}-applied")),
+        )
+    };
+    if acked {
+        let _ = std::fs::remove_file(&ack);
+    }
+    let content = match (payload, state.run_id.as_deref()) {
+        (Some(Value::Object(map)), Some(run_id)) => {
+            let mut enriched = map.clone();
+            enriched.insert("run_id".to_owned(), Value::String(run_id.to_owned()));
+            format!("{}\n", Value::Object(enriched))
+        }
+        (Some(value), _) => format!("{value}\n"),
+        (None, Some(run_id)) => format!("{}\n", json!({ "run_id": run_id })),
+        (None, None) => "ready\n".to_owned(),
+    };
+    let tmp = path.with_extension("req.tmp");
+    std::fs::write(&tmp, content.as_bytes())
+        .map_err(|error| StepFailure::new(format!("cannot write {}: {error}", tmp.display())))?;
+    std::fs::rename(&tmp, &path)
+        .map_err(|error| StepFailure::new(format!("cannot rename {}: {error}", path.display())))?;
+    if acked {
+        let deadline = Instant::now() + budget;
+        while !ack.is_file() {
+            if Instant::now() >= deadline {
+                return Err(StepFailure::new(format!(
+                    "`handoff` {action} was never acknowledged ({} missing)",
+                    ack.display()
+                )));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        let _ = std::fs::remove_file(&ack);
+        if state.sequenced_handoffs {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(json!({
+        "action": action,
+        "path": path.display().to_string(),
+        "acknowledged": acked,
+    }))
+}
+
+async fn read_status_counter<R: Runtime>(
+    webview: &Webview<R>,
+    key: &str,
+) -> Result<Option<i64>, StepFailure> {
+    let surface = eval(webview, query_script(STATUS_ID)).await?;
+    let text = surface
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let parsed = parse_run_status(text);
+    Ok(parsed.get(key).and_then(|value| value.parse::<i64>().ok()))
+}
+
 async fn run_step<R: Runtime>(
     webview: &Webview<R>,
+    mode: SurfaceMode,
+    state: &mut RunState,
     step: &Step,
     default_timeout_ms: u64,
     handoff_dir: Option<&Path>,
@@ -429,48 +1021,157 @@ async fn run_step<R: Runtime>(
     match step {
         Step::Wait {
             id,
+            exists,
+            enabled,
             equals,
             contains,
+            label,
+            label_contains,
+            value,
+            status,
             count,
             min_count,
             timeout_ms,
+            timeout,
         } => {
             let id = id.as_deref().ok_or("`wait` needs an `id`")?;
-            let budget = Duration::from_millis(timeout_ms.unwrap_or(0));
+            let condition = Condition {
+                id: id.to_owned(),
+                exists: *exists,
+                enabled: *enabled,
+                equals: equals.clone(),
+                contains: contains.clone(),
+                label: label.clone(),
+                label_contains: label_contains.clone(),
+                value: value.clone(),
+                status: status.clone(),
+                count: *count,
+                min_count: *min_count,
+            };
+            let fallback_ms = match mode {
+                SurfaceMode::Dashboard => 0,
+                SurfaceMode::Harness => default_timeout_ms,
+            };
+            let budget = resolve_budget(*timeout_ms, *timeout, fallback_ms);
+            let observed = wait_condition(webview, &condition, budget).await?;
+            Ok(Outcome {
+                observed: Some(observed),
+                record: None,
+            })
+        }
+        Step::WaitAny {
+            any,
+            timeout_ms,
+            timeout,
+        } => {
+            let budget = resolve_budget(*timeout_ms, *timeout, default_timeout_ms);
             let deadline = Instant::now() + budget;
-            let mut last = eval(webview, query_script(id)).await?;
+            let mut last = Vec::new();
             loop {
-                if surface_matches(
-                    &last,
-                    equals.as_deref(),
-                    contains.as_deref(),
-                    *count,
-                    *min_count,
-                ) {
-                    return Ok(Outcome {
-                        observed: Some(last),
-                        record: None,
-                    });
+                last.clear();
+                for (branch_index, condition) in any.iter().enumerate() {
+                    let surface = eval(webview, query_script(&condition.id)).await?;
+                    if condition_matches(&surface, condition) {
+                        return Ok(Outcome {
+                            observed: Some(json!({
+                                "waitAny": branch_index.to_string(),
+                                "matched_branch": branch_index,
+                                "observed": surface,
+                            })),
+                            record: None,
+                        });
+                    }
+                    last.push(surface);
                 }
                 if Instant::now() >= deadline {
                     return Err(StepFailure::with_observed(
                         format!(
-                            "`{}` did not match within {} ms: expected {}; last read {}",
-                            id,
-                            budget.as_millis(),
-                            describe_expectation(
-                                equals.as_deref(),
-                                contains.as_deref(),
-                                *count,
-                                *min_count
-                            ),
+                            "`waitAny` matched none of {} branches within {} ms",
+                            any.len(),
+                            budget.as_millis()
+                        ),
+                        Value::Array(last),
+                    ));
+                }
+                tokio::time::sleep(POLL).await;
+            }
+        }
+        Step::Still {
+            id,
+            exists,
+            enabled,
+            equals,
+            contains,
+            label,
+            label_contains,
+            value,
+            status,
+            count,
+            min_count,
+            for_seconds,
+            timeout_ms,
+            timeout,
+        } => {
+            let condition = Condition {
+                id: id.clone(),
+                exists: *exists,
+                enabled: *enabled,
+                equals: equals.clone(),
+                contains: contains.clone(),
+                label: label.clone(),
+                label_contains: label_contains.clone(),
+                value: value.clone(),
+                status: status.clone(),
+                count: *count,
+                min_count: *min_count,
+            };
+            let entry_budget = resolve_budget(*timeout_ms, *timeout, 0);
+            let entry_deadline = Instant::now() + entry_budget;
+            let mut last = eval(webview, query_script(&condition.id)).await?;
+            while !condition_matches(&last, &condition) {
+                if Instant::now() >= entry_deadline {
+                    return Err(StepFailure::with_observed(
+                        format!(
+                            "`still` on `{}` never matched within {} ms: expected {}; observed {}",
+                            condition.id,
+                            entry_budget.as_millis(),
+                            describe_condition(&condition),
                             truncate(&last.to_string(), 400)
                         ),
                         last,
                     ));
                 }
                 tokio::time::sleep(POLL).await;
-                last = eval(webview, query_script(id)).await?;
+                last = eval(webview, query_script(&condition.id)).await?;
+            }
+            let hold = Duration::from_millis((*for_seconds * 1000.0).round() as u64);
+            let hold_start = Instant::now();
+            let deadline = hold_start + hold;
+            loop {
+                if !condition_matches(&last, &condition) {
+                    return Err(StepFailure::with_observed(
+                        format!(
+                            "`still` on `{}` broke before {} ms: expected {}; observed {}",
+                            condition.id,
+                            hold.as_millis(),
+                            describe_condition(&condition),
+                            truncate(&last.to_string(), 400)
+                        ),
+                        last,
+                    ));
+                }
+                if Instant::now() >= deadline {
+                    let held_secs = hold_start.elapsed().as_secs_f64();
+                    return Ok(Outcome {
+                        observed: Some(json!({
+                            "still": format!("held for={held_secs:.2}s"),
+                            "observed": last,
+                        })),
+                        record: None,
+                    });
+                }
+                tokio::time::sleep(POLL).await;
+                last = eval(webview, query_script(&condition.id)).await?;
             }
         }
         Step::Tap {
@@ -478,29 +1179,160 @@ async fn run_step<R: Runtime>(
             text,
             within,
             within_text,
+            timeout_ms,
+            timeout,
         } => {
+            let fallback_ms = match mode {
+                SurfaceMode::Dashboard => 0,
+                SurfaceMode::Harness => default_timeout_ms,
+            };
+            let budget = resolve_budget(*timeout_ms, *timeout, fallback_ms);
+            let value = tap_with_retry(
+                webview,
+                id.as_deref(),
+                text.as_deref(),
+                within.as_deref(),
+                within_text.as_deref(),
+                budget,
+            )
+            .await?;
+            Ok(Outcome {
+                observed: Some(value),
+                record: None,
+            })
+        }
+        Step::TapWhen {
+            id,
+            text,
+            within,
+            within_text,
+            when,
+            timeout_ms,
+            timeout,
+        } => {
+            let budget = resolve_budget(*timeout_ms, *timeout, default_timeout_ms);
+            let started = Instant::now();
+            wait_condition(webview, when, budget).await?;
+            let remaining = budget.saturating_sub(started.elapsed());
+            let value = tap_with_retry(
+                webview,
+                id.as_deref(),
+                text.as_deref(),
+                within.as_deref(),
+                within_text.as_deref(),
+                remaining,
+            )
+            .await?;
+            Ok(Outcome {
+                observed: Some(value),
+                record: None,
+            })
+        }
+        Step::TapUntil {
+            id,
+            text,
+            within,
+            within_text,
+            until,
+            max_taps,
+            advance,
+            timeout_ms,
+            timeout,
+        } => {
+            let budget = resolve_budget(*timeout_ms, *timeout, default_timeout_ms);
+            let deadline = Instant::now() + budget;
+            let baseline = match advance.as_deref() {
+                Some(key) => read_status_counter(webview, key).await?.unwrap_or(0),
+                None => 0,
+            };
+            let mut taps = 0usize;
+            if advance.is_none() {
+                let initial = eval(webview, query_script(&until.id)).await?;
+                if condition_matches(&initial, until) {
+                    return Ok(Outcome {
+                        observed: Some(format_tap_until_observed(&until.id, 0, &initial)),
+                        record: None,
+                    });
+                }
+            }
             let selector = id.as_deref().map(|id| format!("[data-testid=\"{id}\"]"));
-            let script = tap_script(
+            let tap_js = tap_script(
                 selector.as_deref(),
                 text.as_deref(),
                 within.as_deref(),
                 within_text.as_deref(),
             );
-            let value = eval(webview, script).await?;
-            if value.get("clicked").and_then(Value::as_bool) != Some(true) {
-                return Err(StepFailure::with_observed(
-                    format!(
-                        "`tap` {} did not click anything: {}",
-                        describe_tap(id.as_deref(), text.as_deref(), within.as_deref()),
-                        truncate(&value.to_string(), 400)
-                    ),
-                    value,
-                ));
+            let mut last_until = Value::Null;
+            let mut exhausted_at: Option<Instant> = None;
+            loop {
+                if Instant::now() >= deadline {
+                    return Err(StepFailure::with_observed(
+                        format!(
+                            "`tapUntil` {} did not satisfy `{}` within {} ms ({taps} tap(s))",
+                            describe_tap(id.as_deref(), text.as_deref(), within.as_deref()),
+                            until.id,
+                            budget.as_millis()
+                        ),
+                        last_until,
+                    ));
+                }
+                let mut previous_counter = baseline;
+                if taps < *max_taps {
+                    if let Some(key) = advance.as_deref() {
+                        previous_counter =
+                            read_status_counter(webview, key).await?.unwrap_or(baseline);
+                    }
+                    let tapped = eval(webview, tap_js.clone()).await?;
+                    if tapped.get("clicked").and_then(Value::as_bool) == Some(true) {
+                        taps += 1;
+                        if let Some(key) = advance.as_deref() {
+                            let settle_deadline =
+                                (Instant::now() + Duration::from_secs(15)).min(deadline);
+                            while Instant::now() < settle_deadline {
+                                if read_status_counter(webview, key)
+                                    .await?
+                                    .is_some_and(|current| current > previous_counter)
+                                {
+                                    break;
+                                }
+                                tokio::time::sleep(POLL).await;
+                            }
+                        }
+                    }
+                } else if exhausted_at.is_none() {
+                    exhausted_at = Some(Instant::now());
+                }
+                tokio::time::sleep(POLL).await;
+                last_until = eval(webview, query_script(&until.id)).await?;
+                let advanced = match advance.as_deref() {
+                    Some(key) => {
+                        taps > 0
+                            && read_status_counter(webview, key)
+                                .await?
+                                .is_some_and(|current| current > baseline)
+                    }
+                    None => true,
+                };
+                if advanced && condition_matches(&last_until, until) {
+                    return Ok(Outcome {
+                        observed: Some(format_tap_until_observed(&until.id, taps, &last_until)),
+                        record: None,
+                    });
+                }
+                if let Some(since) = exhausted_at
+                    && since.elapsed() >= Duration::from_millis(1_500)
+                {
+                    return Err(StepFailure::with_observed(
+                        format!(
+                            "`tapUntil` {} exhausted maxTaps={} without matching `{}`",
+                            describe_tap(id.as_deref(), text.as_deref(), within.as_deref()),
+                            max_taps,
+                            until.id,
+                        ),
+                        last_until,
+                    ));
+                }
             }
-            Ok(Outcome {
-                observed: Some(value),
-                record: None,
-            })
         }
         Step::Type {
             id,
@@ -525,102 +1357,253 @@ async fn run_step<R: Runtime>(
                 record: None,
             })
         }
+        Step::SetText {
+            id,
+            text,
+            within,
+            within_text,
+            timeout_ms,
+            timeout,
+        } => {
+            let budget = resolve_budget(*timeout_ms, *timeout, default_timeout_ms);
+            let deadline = Instant::now() + budget;
+            let script = type_script(id, text, within.as_deref(), within_text.as_deref());
+            loop {
+                let value = eval(webview, script.clone()).await?;
+                if value.get("typed").and_then(Value::as_bool) == Some(true) {
+                    return Ok(Outcome {
+                        observed: Some(value),
+                        record: None,
+                    });
+                }
+                if Instant::now() >= deadline {
+                    return Err(StepFailure::with_observed(
+                        format!(
+                            "`setText` into `{id}` did not reach an input within {} ms",
+                            budget.as_millis()
+                        ),
+                        value,
+                    ));
+                }
+                tokio::time::sleep(POLL).await;
+            }
+        }
         Step::Read {
             id,
             contains,
             optional,
             label,
+            timeout_ms,
+            timeout,
         } => {
-            let value = eval(webview, query_script(id)).await?;
-            if value.get("found").and_then(Value::as_bool) != Some(true) {
-                if *optional {
-                    return Ok(Outcome {
-                        observed: Some(value),
-                        record: Some((label.clone(), Value::Null)),
-                    });
-                }
-                return Err(StepFailure::with_observed(
-                    format!("`read` found no `{id}`"),
-                    value,
-                ));
-            }
-            let text = match contains.as_deref() {
-                Some(needle) => first_node_containing(&value, needle).ok_or_else(|| {
-                    StepFailure::with_observed(
-                        format!("`read` found no `{id}` node containing {needle:?}"),
-                        value.clone(),
-                    )
-                })?,
-                None => value
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+            let fallback_ms = match mode {
+                SurfaceMode::Dashboard => 0,
+                SurfaceMode::Harness => 1_500,
             };
-            Ok(Outcome {
-                observed: Some(value),
-                record: Some((label.clone(), Value::String(text))),
-            })
+            let budget = resolve_budget(*timeout_ms, *timeout, fallback_ms);
+            let deadline = Instant::now() + budget;
+            loop {
+                let value = eval(webview, query_script(id)).await?;
+                if value.get("found").and_then(Value::as_bool) == Some(true) {
+                    match contains.as_deref() {
+                        Some(needle) => {
+                            if let Some(text) = first_node_containing(&value, needle) {
+                                return Ok(Outcome {
+                                    observed: Some(value),
+                                    record: Some((label.clone(), Value::String(text))),
+                                });
+                            }
+                            if Instant::now() >= deadline {
+                                return Err(StepFailure::with_observed(
+                                    format!("`read` found no `{id}` node containing {needle:?}"),
+                                    value,
+                                ));
+                            }
+                        }
+                        None => {
+                            let text = value
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned();
+                            return Ok(Outcome {
+                                observed: Some(value),
+                                record: Some((label.clone(), Value::String(text))),
+                            });
+                        }
+                    }
+                } else if *optional || Instant::now() >= deadline {
+                    if *optional {
+                        return Ok(Outcome {
+                            observed: Some(value),
+                            record: Some((label.clone(), Value::Null)),
+                        });
+                    }
+                    return Err(StepFailure::with_observed(
+                        format!("`read` found no `{id}`"),
+                        value,
+                    ));
+                }
+                tokio::time::sleep(POLL).await;
+            }
         }
         Step::Sleep { ms } => {
-            let _ = default_timeout_ms;
             tokio::time::sleep(Duration::from_millis(*ms)).await;
             Ok(Outcome {
                 observed: None,
                 record: None,
             })
         }
-        Step::Handoff { action } => {
-            let _ = default_timeout_ms;
-            let Some(acked) = handoff(action) else {
-                return Err(StepFailure::new(format!(
-                    "unknown `handoff` action {action:?}"
-                )));
-            };
-            // The fixture's own directory when the launch can name one (the desktop lane); otherwise
-            // the sandbox beside the receipt, which a host that can only read the app's container
-            // serves and acknowledges.
-            let directory = match std::env::var_os(HANDOFF_ENV) {
-                Some(value) => PathBuf::from(value),
-                None => handoff_dir.map(Path::to_path_buf).ok_or_else(|| {
-                    StepFailure::new(format!(
-                        "`handoff` {action} needs {HANDOFF_ENV} or a scene receipt path: the \
-                             launch names the fixture's coordination directory"
-                    ))
-                })?,
-            };
-            std::fs::create_dir_all(&directory).map_err(|error| {
-                StepFailure::new(format!("cannot create {}: {error}", directory.display()))
-            })?;
-            let path = directory.join(action);
-            std::fs::write(&path, b"ready\n").map_err(|error| {
-                StepFailure::new(format!("cannot write {}: {error}", path.display()))
-            })?;
-            if acked {
-                // The plan may only continue once the host has actually done the thing, so its
-                // next observation cannot read a state that the radio had not reached yet.
-                let ack = directory.join(format!("{action}-applied"));
-                let deadline = Instant::now() + HANDOFF_ACK_TIMEOUT;
-                while !ack.is_file() {
-                    if Instant::now() >= deadline {
-                        return Err(StepFailure::new(format!(
-                            "`handoff` {action} was never acknowledged ({} missing)",
-                            ack.display()
-                        )));
-                    }
-                    tokio::time::sleep(POLL).await;
-                }
+        Step::Handoff {
+            action,
+            payload,
+            timeout_ms,
+            timeout,
+        } => {
+            let budget = resolve_budget(
+                *timeout_ms,
+                *timeout,
+                HANDOFF_ACK_TIMEOUT.as_millis() as u64,
+            );
+            let observed =
+                execute_handoff(action, payload.as_ref(), handoff_dir, state, budget).await?;
+            Ok(Outcome {
+                observed: Some(observed),
+                record: None,
+            })
+        }
+        Step::Background {
+            for_seconds,
+            timeout_ms,
+            timeout,
+        } => {
+            let started = Instant::now();
+            let default_ms = ((for_seconds + 30.0) * 1000.0).round() as u64;
+            let budget = resolve_budget(*timeout_ms, *timeout, default_ms);
+            let payload = json!({ "seconds": for_seconds });
+            let observed =
+                execute_handoff("background", Some(&payload), handoff_dir, state, budget).await?;
+            state.in_background = true;
+            let elapsed = started.elapsed().as_secs_f64();
+            Ok(Outcome {
+                observed: Some(json!({
+                    "background": format!("not-foreground for={elapsed:.2}s"),
+                    "handoff": observed,
+                })),
+                record: None,
+            })
+        }
+        Step::Activate {} => {
+            if state.in_background {
+                let _ = execute_handoff("activate", None, handoff_dir, state, HANDOFF_ACK_TIMEOUT)
+                    .await?;
+                state.in_background = false;
+            }
+            let observed = eval(
+                webview,
+                "(() => ({ active: true, visibility: document.visibilityState }))()".to_owned(),
+            )
+            .await?;
+            Ok(Outcome {
+                observed: Some(observed),
+                record: None,
+            })
+        }
+        Step::AnswerAlert { rules, required } => {
+            if *required == Some(true) {
+                return Err(StepFailure::new(
+                    "`answerAlert` with `required: true` cannot be answered from inside the WebView",
+                ));
             }
             Ok(Outcome {
                 observed: Some(json!({
-                    "action": action,
-                    "path": path.display().to_string(),
-                    "acknowledged": acked,
+                    "answered": false,
+                    "rules": rules.len(),
+                    "reason": "webview-driver",
                 })),
                 record: None,
             })
         }
     }
+}
+
+/// Formats a `tapUntil` observation in the exact `exists label=...` shape expected by
+/// `tools/rf/driver.py::_advertisement()`.
+fn format_tap_until_observed(until_id: &str, taps: usize, surface: &Value) -> Value {
+    let text = surface
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let mut map = Map::new();
+    map.insert(
+        until_id.to_owned(),
+        Value::String(format!("exists label={text}")),
+    );
+    map.insert("taps".to_owned(), Value::from(taps));
+    map.insert("observed".to_owned(), surface.clone());
+    Value::Object(map)
+}
+
+/// Parses a `run-status` projection (`key=value;key=value;...`) into its scalar map.
+fn parse_run_status(text: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for part in text.split(';') {
+        if let Some((key, value)) = part.split_once('=') {
+            let key = key.trim();
+            if !key.is_empty() {
+                map.insert(key.to_owned(), value.trim().to_owned());
+            }
+        }
+    }
+    map
+}
+
+fn condition_matches(value: &Value, condition: &Condition) -> bool {
+    let found = value.get("found").and_then(Value::as_bool) == Some(true);
+    if let Some(expected_exists) = condition.exists {
+        if found != expected_exists {
+            return false;
+        }
+        if !expected_exists {
+            return true;
+        }
+    }
+    if !surface_matches(
+        value,
+        condition.equals.as_deref().or(condition.label.as_deref()),
+        condition
+            .contains
+            .as_deref()
+            .or(condition.label_contains.as_deref()),
+        condition.count,
+        condition.min_count,
+    ) {
+        return false;
+    }
+    if let Some(expected_enabled) = condition.enabled
+        && value.get("enabled").and_then(Value::as_bool) != Some(expected_enabled)
+    {
+        return false;
+    }
+    if let Some(expected_value) = condition.value.as_deref()
+        && value.get("value").and_then(Value::as_str) != Some(expected_value)
+    {
+        return false;
+    }
+    if let Some(expected_status) = condition.status.as_ref() {
+        let text = value
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let actual = parse_run_status(text);
+        for (key, expected) in expected_status {
+            if actual.get(key).map(String::as_str) != Some(expected.as_str()) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn surface_matches(
@@ -664,23 +1647,35 @@ fn surface_matches(
     true
 }
 
-fn describe_expectation(
-    equals: Option<&str>,
-    contains: Option<&str>,
-    count: Option<usize>,
-    min_count: Option<usize>,
-) -> String {
+fn describe_condition(condition: &Condition) -> String {
     let mut parts = Vec::new();
-    if let Some(expected) = equals {
+    if let Some(exists) = condition.exists {
+        parts.push(format!("exists == {exists}"));
+    }
+    if let Some(enabled) = condition.enabled {
+        parts.push(format!("enabled == {enabled}"));
+    }
+    if let Some(expected) = condition.equals.as_deref().or(condition.label.as_deref()) {
         parts.push(format!("text == {expected:?}"));
     }
-    if let Some(needle) = contains {
+    if let Some(needle) = condition
+        .contains
+        .as_deref()
+        .or(condition.label_contains.as_deref())
+    {
         parts.push(format!("text contains {needle:?}"));
     }
-    if let Some(expected) = count {
+    if let Some(expected) = condition.value.as_deref() {
+        parts.push(format!("value == {expected:?}"));
+    }
+    if let Some(status) = condition.status.as_ref() {
+        let pairs: Vec<String> = status.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        parts.push(format!("status {{{}}}", pairs.join(", ")));
+    }
+    if let Some(expected) = condition.count {
         parts.push(format!("count == {expected}"));
     }
-    if let Some(expected) = min_count {
+    if let Some(expected) = condition.min_count {
         parts.push(format!("count >= {expected}"));
     }
     if parts.is_empty() {
@@ -688,6 +1683,23 @@ fn describe_expectation(
     } else {
         parts.join(" and ")
     }
+}
+
+#[cfg(test)]
+fn describe_expectation(
+    equals: Option<&str>,
+    contains: Option<&str>,
+    count: Option<usize>,
+    min_count: Option<usize>,
+) -> String {
+    describe_condition(&Condition {
+        id: String::new(),
+        equals: equals.map(str::to_owned),
+        contains: contains.map(str::to_owned),
+        count,
+        min_count,
+        ..Condition::default()
+    })
 }
 
 fn describe_tap(id: Option<&str>, text: Option<&str>, within: Option<&str>) -> String {
@@ -703,9 +1715,6 @@ fn describe_tap(id: Option<&str>, text: Option<&str>, within: Option<&str>) -> S
 }
 
 async fn eval<R: Runtime>(webview: &Webview<R>, script: String) -> Result<Value, String> {
-    // The scene starts as soon as the app is built, which can be before the page has loaded:
-    // `wry` drops the callback when the script never runs. That means `not ready yet`, not a
-    // failure, so keep asking until the page answers or the budget runs out.
     let deadline = Instant::now() + EVAL_TIMEOUT;
     loop {
         match eval_once(webview, script.clone()).await? {
@@ -721,14 +1730,10 @@ async fn eval<R: Runtime>(webview: &Webview<R>, script: String) -> Result<Value,
     }
 }
 
-/// One evaluation. `None` means the webview dropped the callback (no page yet, or it was
-/// replaced mid-load).
 async fn eval_once<R: Runtime>(
     webview: &Webview<R>,
     script: String,
 ) -> Result<Option<String>, String> {
-    // `eval_with_callback` takes a `Fn`, so the sender cannot be moved out of it; a bounded
-    // channel with `try_send` answers exactly once and ignores any later call.
     let (sender, mut receiver) = tokio::sync::mpsc::channel::<String>(1);
     webview
         .eval_with_callback(script, move |raw| {
@@ -737,14 +1742,10 @@ async fn eval_once<R: Runtime>(
         .map_err(|error| format!("the webview refused the query: {error}"))?;
     match tokio::time::timeout(EVAL_ATTEMPT_TIMEOUT, receiver.recv()).await {
         Ok(value) => Ok(value),
-        // No answer in this attempt: treat it as "not ready yet" and let the caller retry until
-        // its own budget runs out.
         Err(_) => Ok(None),
     }
 }
 
-/// `wry` hands the callback the JSON-serialized value of the script. A script that returns a
-/// string therefore arrives quoted; unwrap one level so a plan never depends on that detail.
 fn parse_result(raw: &str) -> Result<Value, String> {
     let value: Value =
         serde_json::from_str(raw).map_err(|error| format!("unreadable query result: {error}"))?;
@@ -755,7 +1756,6 @@ fn parse_result(raw: &str) -> Result<Value, String> {
     }
 }
 
-/// A JSON string is a valid JavaScript string literal.
 fn js_string(value: &str) -> String {
     serde_json::to_string(value).expect("a string always serializes")
 }
@@ -766,13 +1766,14 @@ fn query_script(testid: &str) -> String {
     script.push_str(&selector);
     script.push_str(
         ")); const texts = els.map((el) => (el.textContent || '').trim()); \
+         const first = els[0] || null; \
          return { found: els.length > 0, count: els.length, texts: texts, \
-         text: texts.join('\\n') }; })()",
+         text: texts.join('\\n'), enabled: first ? !Boolean(first.disabled) : false, \
+         value: first && 'value' in first ? String(first.value ?? '') : null }; })()",
     );
     script
 }
 
-/// The first node text that contains `needle`, from a `query_script` result.
 fn first_node_containing(value: &Value, needle: &str) -> Option<String> {
     value
         .get("texts")
@@ -803,6 +1804,7 @@ fn type_script(
     script.push_str(&js_string(&format!("[data-testid=\"{testid}\"]")));
     script.push_str(
         "); if (!el) return { typed: false, reason: 'missing' }; \
+         if (el.disabled) return { typed: false, reason: 'disabled' }; \
          const prototype = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype \
            : HTMLInputElement.prototype; \
          const setter = Object.getOwnPropertyDescriptor(prototype, 'value').set; \
@@ -816,9 +1818,6 @@ fn type_script(
     script
 }
 
-/// Emits `const scopes`/`const scope`, shared by `tap` and `type`: the first control with
-/// `[data-testid=<within>]` whose text contains `within_text`, else the document. `missing`
-/// is the JSON the generated script returns when no scope matched.
 fn push_scope(script: &mut String, within: Option<&str>, within_text: Option<&str>, missing: &str) {
     script.push_str("const scopes = ");
     match within {
@@ -871,7 +1870,6 @@ fn elapsed_millis(since: Instant) -> u64 {
     since.elapsed().as_millis() as u64
 }
 
-/// Keeps a failure message readable while the receipt keeps the whole observation.
 fn truncate(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();

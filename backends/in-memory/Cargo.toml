@@ -1,0 +1,11 @@
+[package]
+name = "bleng-backend-in-memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "In-memory BleBackend: one simulated radio, no OS Bluetooth stack"
+
+[dependencies]
+bleng-backend-kit.workspace = true
+bleng-core.workspace = true

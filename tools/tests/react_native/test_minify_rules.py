@@ -6,7 +6,7 @@ invisible until one was actually built. With the flag on and none of them, the f
 in three different ways, in this order:
 
 1. `R8: Missing class java.awt.Component` — JNA's desktop entry point. Build-time failure; the fix
-   is in the `dev.blengine:bleng` AAR's rules (`tests/ffi/runtime/android-bleng/bindings`), which is
+   is in the `dev.blengine:bleng` AAR's rules (`crates/bleng-ffi/android/bindings`), which is
    where JNA is introduced.
 2. `ClassNotFoundException … com.margelo.nitro.blengreactnative.HybridBlengCentral` — Nitro creates
    its hybrid objects from JNI **by class name**, and `react-native-nitro-modules` ships no consumer
@@ -14,9 +14,9 @@ in three different ways, in this order:
 3. `Can't obtain peer field ID for class com.sun.jna.Pointer` — JNA reads its own fields
    reflectively; also an AAR-level rule.
 
-The Rust seam (`BleHubSeam`) is the fourth: it lives in the AAR and is pinned by
-`tools/test_package_bleng_android.py`, while the Tauri plugin's copy of the same rule is pinned by
-`tools/tests/test_plugin_minify.py`. This module covers what belongs to the RN package.
+The Rust seam (`BlengSeam`) is the fourth: it lives in the AAR and is pinned by
+`tools/tests/packaging/test_package_bleng_android.py`, while the Tauri plugin's copy of the same rule is pinned by
+`tools/tests/tauri/test_plugin_minify.py`. This module covers what belongs to the RN package.
 """
 
 from __future__ import annotations
@@ -29,19 +29,23 @@ RULES = ROOT / "integrations" / "react-native-bleng" / "android" / "consumer-rul
 
 
 class RnConsumerRulesTests(unittest.TestCase):
-    def test_nitro_hybrid_objects_survive_minification(self) -> None:
-        # Nitro's runtime looks these classes up by name; R8 sees no Java callers and removes them.
+    def test_the_ubrn_bridge_module_survives_minification(self) -> None:
+        # RN invokes `@ReactMethod` members and the module class by name; R8 sees no Java caller
+        # for the codegen module's surface.
         contents = RULES.read_text(encoding="utf-8")
         self.assertIn(
-            "-keep class com.margelo.nitro.blengreactnative.** { *; }",
+            "-keep class dev.blengine.reactnative.bridge.** { *; }",
             contents,
-            "Nitro creates `com.margelo.nitro.blengreactnative.*` from JNI by name; without this "
-            "rule a minified release fails on the first session",
+            "the ubrn bridge module is addressed by name from RN; without this rule a minified "
+            "release fails on the first JS call",
         )
 
-    def test_the_session_adapter_namespace_is_kept(self) -> None:
+    def test_the_image_keeps_travel_with_its_aar(self) -> None:
+        # `dev.bleng_core.**` / `dev.bleng_ffi.**` are declared by the `dev.blengine:bleng` AAR's
+        # own consumer rules; duplicating them here would suggest this package owns them.
         contents = RULES.read_text(encoding="utf-8")
-        self.assertIn("-keep class dev.blengine.reactnative.bleng.** { *; }", contents)
+        self.assertNotIn("-keep class dev.bleng.**", contents)
+        self.assertNotIn("-keep class dev.bleng_core.**", contents)
 
 
 if __name__ == "__main__":

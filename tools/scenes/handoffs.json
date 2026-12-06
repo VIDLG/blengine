@@ -1,9 +1,0 @@
-{
-  "actions": [
-    { "name": "subscription-enabled", "acked": false },
-    { "name": "subscription-disabled", "acked": false },
-    { "name": "connected", "acked": false },
-    { "name": "peer-withdraw", "acked": true },
-    { "name": "peer-return", "acked": true }
-  ]
-}

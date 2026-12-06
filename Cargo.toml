@@ -1,29 +1,25 @@
 [workspace]
 members = [
-    # contract → runtime → session orchestration (the freeze tier's libraries)
-    "crates/blehub",
+    # L0: canonical contract, shared facts, wire helpers, and BackendGate
+    "crates/bleng-core",
+
+    # L1: shared backend infrastructure + concrete BleBackend implementations
+    "crates/bleng-backend-kit",
+    "backends/apple",
+    "backends/android",
+    "backends/in-memory",
+
+    # L2: platform-neutral Tokio BLE operation engine + optional backend providers
     "crates/bleng",
-    "crates/bleng-supervisor",
 
-    # final Stable UniFFI images, one per package line
-    "crates/blehub-uniffi",
-    "crates/bleng-uniffi",
-
-    # reusable host-side libraries (not part of the frozen ABI)
-    "crates/bleng-protocol",
-    "crates/bleng-host",
+    # L3: delivery boundaries (FFI image, daemon wire, local multi-client server)
+    "crates/bleng-ffi",
+    "crates/bleng-wire",
     "crates/bleng-server",
 
-    # infrastructure every backend implementation shares (no contract, no snapshot)
-    "crates/blehub-backend",
-
-    # platform backends: one crate per platform, all of them implementing `blehub::BleBackend`
-    "platforms/apple-rust",
-    "platforms/android-rust",
-
-    # a runnable sample, and the test-only doubles every tier opts into
+    # Runnable desktop sample and dev-only conformance testkit
     "examples/desktop/cli",
-    "testkits/blehub-testkit",
+    "testkits/bleng-testkit",
 ]
 resolver = "3"
 
@@ -34,46 +30,29 @@ rust-version = "1.95"
 publish = false
 
 [workspace.dependencies]
-# This repository's own crates, by package name: `path` only, because every member is
-# `publish = false` and there is no version to imply. Declared once; a member asks for one with
-# `blehub.workspace = true`. Centralising the paths does not hide the tier graph: the guard in
-# `tools/tests/test_layering.py` expands this same table, so a lateral edge is a diff here instead
-# of a typo in one of twenty manifests.
-#
-# The three standalone workspaces (`integrations/tauri-plugin-bleng`,
-# `examples/tauri-quickstart`, `tests/consumers/tauri-bleng`) are the exception and must keep
-# literal `path = "../../crates/..."`: each declares its own `[workspace]` to keep the Tauri graph
-# out of this lock file, and Cargo can only inherit from the workspace a manifest belongs to.
-blehub = { path = "crates/blehub" }
-blehub-android = { path = "platforms/android-rust" }
-blehub-apple = { path = "platforms/apple-rust" }
-blehub-backend = { path = "crates/blehub-backend" }
-blehub-testkit = { path = "testkits/blehub-testkit" }
+# Internal workspace crates, declared once by package name.
 bleng = { path = "crates/bleng" }
-bleng-host = { path = "crates/bleng-host" }
-bleng-protocol = { path = "crates/bleng-protocol" }
+bleng-backend-android = { path = "backends/android" }
+bleng-backend-apple = { path = "backends/apple" }
+bleng-backend-in-memory = { path = "backends/in-memory" }
+bleng-backend-kit = { path = "crates/bleng-backend-kit" }
+bleng-core = { path = "crates/bleng-core" }
 bleng-server = { path = "crates/bleng-server" }
-bleng-supervisor = { path = "crates/bleng-supervisor" }
+bleng-testkit = { path = "testkits/bleng-testkit" }
+bleng-wire = { path = "crates/bleng-wire" }
 
-# Third party: caret ranges, not `=` pins. `Cargo.lock` is committed and is what pins a build, so
-# the manifest states compatibility (what we would accept) and leaves identity to the lock. An
-# upgrade is then one reviewed `cargo update` diff instead of a manifest edit per crate, and an
-# `=` pin would make a transitive requirement ("needs tokio >= x") a conflict we must fix in our
-# own table. `resolver = "3"` keeps the resolver from proposing a version that needs a newer rustc
-# than `rust-version` above, so loosening does not silently raise the toolchain floor.
+# Third-party dependencies
 async-trait = "0.1.89"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
 base64 = "0.22.1"
 bytes = "1"
 clap = { version = "4.6.6", features = ["derive"] }
 delegate = "0.13.5"
-derive_more = { version = "2.1.1", default-features = false, features = ["display", "from", "into", "try_from"] }
 dispatch2 = "0.3.1"
 futures-util = "0.3.34"
 getrandom = "0.4.3"
 getset = "0.1.7"
 jni = "0.21.1"
-kameo = "0.22.2"
 objc2 = "0.6.5"
 objc2-core-bluetooth = { version = "0.3.2", default-features = false }
 objc2-foundation = { version = "0.3.2", default-features = false }

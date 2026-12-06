@@ -1,21 +1,10 @@
 use super::support::{
-    Arc, AssemblyAdmissionError, BleEvent, BleHub, CommandDispatchError, CommandId, Duration,
-    EventIngressStatus, EventReadError, EventScenario, Notify, RecordedCommand, RuntimeOwner,
-    ScanOptions, ScanSessionId, ScenarioBackend, StartScanCommand, WaiterError, WaiterExpectation,
-    command_completed, event, mpsc, oneshot,
+    Arc, AssemblyAdmissionError, BackendGate, BleEvent, CommandDispatchError, CommandId,
+    CommandRoute, Duration, EventIngressStatus, EventReadError, EventScenario, Notify,
+    RecordedCommand, RuntimeOwner, ScanOptions, ScanSessionId, ScenarioBackend, StartScanCommand,
+    TopLevelKind, WaiterError, command_completed, event,
 };
-use crate::runtime::actor::HoldActor;
-use kameo::prelude::{Context, Message};
-
-struct PanicActor;
-
-impl Message<PanicActor> for crate::runtime::BlengActor {
-    type Reply = ();
-
-    async fn handle(&mut self, _: PanicActor, _: &mut Context<Self, Self::Reply>) {
-        panic!("test actor handler failure");
-    }
-}
+use crate::runtime::actor::{HoldActor, TrySendBeginError};
 
 #[test]
 fn real_hub_scan_waiter_requires_domain_even_after_successful_terminal() {
@@ -34,7 +23,7 @@ fn real_hub_scan_waiter_requires_domain_even_after_successful_terminal() {
     let (backend, handle) =
         ScenarioBackend::scripted([EventScenario::complete(command, events.clone())]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -83,8 +72,8 @@ fn rejection_cancellation_timeout_and_close_settle_distinct_waiters() {
         .unwrap();
     host.block_on(async {
         let id = CommandId { value: 1 };
-        let ticket = owner
-            .register_waiter(id, WaiterExpectation::TerminalOnly)
+        let mut ticket = owner
+            .register_waiter(id, CommandRoute::TopLevel(TopLevelKind::DevicesQuery))
             .await
             .unwrap();
         let rejection = CommandDispatchError::InvalidState {
@@ -99,20 +88,29 @@ fn rejection_cancellation_timeout_and_close_settle_distinct_waiters() {
         );
 
         let cancelled = owner
-            .register_waiter(CommandId { value: 2 }, WaiterExpectation::TerminalOnly)
+            .register_waiter(
+                CommandId { value: 2 },
+                CommandRoute::TopLevel(TopLevelKind::DevicesQuery),
+            )
             .await
             .unwrap();
         drop(cancelled);
-        let timed_out = owner
-            .register_waiter(CommandId { value: 3 }, WaiterExpectation::TerminalOnly)
+        let mut timed_out = owner
+            .register_waiter(
+                CommandId { value: 3 },
+                CommandRoute::TopLevel(TopLevelKind::DevicesQuery),
+            )
             .await
             .unwrap();
         assert_eq!(
             timed_out.wait_until(tokio::time::Instant::now()).await,
             Err(WaiterError::Timeout)
         );
-        let pending = owner
-            .register_waiter(CommandId { value: 4 }, WaiterExpectation::TerminalOnly)
+        let mut pending = owner
+            .register_waiter(
+                CommandId { value: 4 },
+                CommandRoute::TopLevel(TopLevelKind::DevicesQuery),
+            )
             .await
             .unwrap();
         owner.close().await.unwrap();
@@ -124,7 +122,10 @@ fn rejection_cancellation_timeout_and_close_settle_distinct_waiters() {
         );
         assert!(matches!(
             owner
-                .register_waiter(CommandId { value: 5 }, WaiterExpectation::TerminalOnly)
+                .register_waiter(
+                    CommandId { value: 5 },
+                    CommandRoute::TopLevel(TopLevelKind::DevicesQuery)
+                )
                 .await,
             Err(WaiterError::Closed)
         ));
@@ -133,8 +134,6 @@ fn rejection_cancellation_timeout_and_close_settle_distinct_waiters() {
 
 #[test]
 fn waiter_deadline_with_full_mailbox_retires_delivery_without_fault_in_both_paths() {
-    use crate::runtime::messages::DispatchResolved;
-    use kameo::error::SendError;
     use std::{future::Future, task::Poll};
 
     struct ReleaseActorOnDrop(Arc<Notify>);
@@ -153,9 +152,12 @@ fn waiter_deadline_with_full_mailbox_retires_delivery_without_fault_in_both_path
     for pre_expired in [false, true] {
         let owner = RuntimeOwner::new().unwrap();
         host.block_on(async {
-            let ticket = tokio::time::timeout(
+            let mut ticket = tokio::time::timeout(
                 Duration::from_secs(2),
-                owner.register_waiter(CommandId { value: 1 }, WaiterExpectation::TerminalOnly),
+                owner.register_waiter(
+                    CommandId { value: 1 },
+                    CommandRoute::TopLevel(TopLevelKind::DevicesQuery),
+                ),
             )
             .await
             .unwrap()
@@ -163,14 +165,11 @@ fn waiter_deadline_with_full_mailbox_retires_delivery_without_fault_in_both_path
             let entered = Arc::new(Notify::new());
             let release = Arc::new(Notify::new());
             let release_actor = ReleaseActorOnDrop(Arc::clone(&release));
-            owner
-                .actor
-                .tell(HoldActor {
-                    entered: Arc::clone(&entered),
-                    release,
-                })
-                .try_send()
-                .unwrap();
+            HoldActor {
+                entered: Arc::clone(&entered),
+                release,
+            }
+            .send_to(&owner.actor);
             tokio::time::timeout(Duration::from_secs(2), entered.notified())
                 .await
                 .expect("actor must enter the hold before filling its mailbox");
@@ -179,18 +178,19 @@ fn waiter_deadline_with_full_mailbox_retires_delivery_without_fault_in_both_path
             for _ in 0..256 {
                 match owner
                     .actor
-                    .tell(DispatchResolved {
-                        id: CommandId { value: u64::MAX },
-                        result: Ok(()),
-                    })
-                    .try_send()
-                {
+                    .try_send_begin(crate::runtime::messages::BeginItem {
+                        command_id: CommandId { value: 0 },
+                        scope: None,
+                        cancellable: true,
+                        cancel: Box::new(|| false),
+                        run: Box::new(|_| {}),
+                    }) {
                     Ok(()) => {}
-                    Err(SendError::MailboxFull(_)) => {
+                    Err(TrySendBeginError::Full) => {
                         full = true;
                         break;
                     }
-                    Err(error) => panic!("unexpected mailbox error: {error:?}"),
+                    Err(TrySendBeginError::Closed) => panic!("unexpected mailbox closure"),
                 }
             }
             assert!(full, "held actor mailbox must be full");
@@ -241,12 +241,18 @@ fn overflow_wakes_all_pending_waiters_without_success() {
         .build()
         .unwrap();
     host.block_on(async {
-        let first = owner
-            .register_waiter(CommandId { value: 1 }, WaiterExpectation::TerminalOnly)
+        let mut first = owner
+            .register_waiter(
+                CommandId { value: 1 },
+                CommandRoute::TopLevel(TopLevelKind::DevicesQuery),
+            )
             .await
             .unwrap();
-        let second = owner
-            .register_waiter(CommandId { value: 2 }, WaiterExpectation::TerminalOnly)
+        let mut second = owner
+            .register_waiter(
+                CommandId { value: 2 },
+                CommandRoute::TopLevel(TopLevelKind::DevicesQuery),
+            )
             .await
             .unwrap();
         owner.lifecycle.fault();
@@ -270,27 +276,21 @@ fn overflow_wakes_all_pending_waiters_without_success() {
 fn bounded_ingress_faults_instead_of_losing_key_events_silently() {
     let owner = RuntimeOwner::new().unwrap();
     let sink = owner.event_sink();
-    for _ in 0..256 {
-        let _ = sink.on_event(event());
-        if owner.faulted_for_test() {
-            break;
-        }
-    }
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
         .unwrap();
     host.block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !owner.faulted_for_test() {
-                tokio::task::yield_now().await;
+        let release = owner.hold_actor_for_test().await;
+        for _ in 0..600 {
+            let _ = sink.on_event(event());
+            if owner.faulted_for_test() {
+                break;
             }
-        })
-        .await
-        .expect("event transport must fault when no consumer drains it");
-    });
-    assert!(sink.on_event(event()).is_err());
-    host.block_on(async {
+        }
+        assert!(owner.faulted_for_test());
+        release.notify_one();
+        assert!(sink.on_event(event()).is_err());
         assert_eq!(
             owner.next_event(Duration::from_secs(2)).await,
             Err(EventReadError::Fault)
@@ -307,27 +307,23 @@ fn bounded_ingress_faults_instead_of_losing_key_events_silently() {
 fn overflow_disposes_the_owned_hub_without_explicit_close() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([]);
-    let hub = BleHub::new(Arc::new(backend), owner.event_sink()).unwrap();
+    let hub = BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap();
     let late = handle.ingress_for_callback().unwrap();
     owner.attach_hub(hub).unwrap();
-    for _ in 0..256 {
-        let _ = handle.emit(event());
-        if owner.faulted_for_test() {
-            break;
-        }
-    }
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
         .unwrap();
     host.block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !owner.faulted_for_test() {
-                tokio::task::yield_now().await;
+        let release = owner.hold_actor_for_test().await;
+        for _ in 0..600 {
+            let _ = handle.emit(event());
+            if owner.faulted_for_test() {
+                break;
             }
-        })
-        .await
-        .expect("ingress must fault when the receiver stalls");
+        }
+        assert!(owner.faulted_for_test());
+        release.notify_one();
         assert_eq!(
             owner.next_event(Duration::from_secs(2)).await,
             Err(EventReadError::Fault)
@@ -347,12 +343,17 @@ fn overflow_disposes_the_owned_hub_without_explicit_close() {
 }
 
 #[test]
-fn attachment_after_fault_is_rejected_and_retired_before_close_returns() {
+fn attachment_racing_fault_is_rejected_and_retired_before_close_returns() {
     let owner = RuntimeOwner::new().unwrap();
-    owner.lifecycle.fault();
-    let (backend, handle) = ScenarioBackend::scripted([]);
-    let hub = BleHub::new(Arc::new(backend), owner.event_sink()).unwrap();
-    assert_eq!(owner.attach_hub(hub), Err(AssemblyAdmissionError::Closed));
+    let result = owner.lifecycle.with_admission(|admission| {
+        let (backend, handle) = ScenarioBackend::scripted([]);
+        let hub = BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap();
+        owner.lifecycle.fault();
+        let outcome = admission.commit(hub, || owner.lifecycle.is_open());
+        Ok::<_, AssemblyAdmissionError>((outcome, handle))
+    });
+    let (outcome, handle) = result.expect("admission opened before fault");
+    assert_eq!(outcome, Err(AssemblyAdmissionError::Closed));
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
@@ -373,18 +374,21 @@ fn unexpected_actor_stop_fails_pending_waiter_and_disposes_hub() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
         .unwrap();
     host.block_on(async {
-        let ticket = owner
-            .register_waiter(CommandId { value: 1 }, WaiterExpectation::TerminalOnly)
+        let mut ticket = owner
+            .register_waiter(
+                CommandId { value: 1 },
+                CommandRoute::TopLevel(TopLevelKind::DevicesQuery),
+            )
             .await
             .unwrap();
-        owner.actor.kill();
+        owner.actor.shutdown_token.cancel();
         assert_eq!(
             tokio::time::timeout(
                 Duration::from_secs(2),
@@ -409,7 +413,7 @@ fn actor_panic_after_close_request_is_not_reported_as_success() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -417,7 +421,10 @@ fn actor_panic_after_close_request_is_not_reported_as_success() {
         .unwrap();
     host.block_on(async {
         let release = owner.hold_actor_for_test().await;
-        owner.actor.tell(PanicActor).try_send().unwrap();
+        owner
+            .actor
+            .try_send_test_fn(|_| panic!("test actor handler failure"))
+            .unwrap();
         owner.request_close();
         release.notify_one();
         assert_eq!(
@@ -435,7 +442,7 @@ fn coordinator_abort_fails_close_callers_and_retires_owned_hub() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -489,85 +496,6 @@ fn drop_inside_an_async_host_does_not_block_on_runtime_drop() {
         let owner = RuntimeOwner::new().unwrap();
         owner.close().await.unwrap();
         drop(owner);
-    });
-}
-
-#[test]
-fn close_waits_for_actor_teardown_after_mailbox_closes() {
-    struct ReleaseRegistryOnDrop {
-        release: mpsc::Sender<()>,
-        thread: Option<std::thread::JoinHandle<()>>,
-    }
-
-    impl Drop for ReleaseRegistryOnDrop {
-        fn drop(&mut self) {
-            let _ = self.release.send(());
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-        }
-    }
-
-    let owner = Arc::new(RuntimeOwner::new().unwrap());
-    let host = tokio::runtime::Builder::new_multi_thread()
-        .enable_time()
-        .build()
-        .unwrap();
-    host.block_on(async {
-        let _ticket = tokio::time::timeout(
-            Duration::from_secs(2),
-            owner.register_waiter(CommandId { value: 1 }, WaiterExpectation::TerminalOnly),
-        )
-        .await
-        .expect("actor must start before the registry is locked")
-        .unwrap();
-        let (acquired_tx, acquired_rx) = oneshot::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let registry_thread = std::thread::spawn(move || {
-            let registry = kameo::registry::ACTOR_REGISTRY
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ = acquired_tx.send(());
-            // Sender drop and a bounded fallback both release this process-global lock.
-            let _ = release_rx.recv_timeout(Duration::from_secs(10));
-            drop(registry);
-        });
-        let release_registry = ReleaseRegistryOnDrop {
-            release: release_tx,
-            thread: Some(registry_thread),
-        };
-        tokio::time::timeout(Duration::from_secs(2), acquired_rx)
-            .await
-            .expect("registry thread must acquire the lock")
-            .unwrap();
-
-        tokio::time::timeout(Duration::from_secs(2), owner.actor.stop_gracefully())
-            .await
-            .expect("normal actor stop must be accepted")
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), owner.actor.wait_for_shutdown())
-            .await
-            .expect("mailbox must close even while actor unregister is blocked");
-        // Start close with the mailbox already closed: an old coordinator must not
-        // look pending merely because its wake-up is on the blocked actor worker.
-        let close_owner = Arc::clone(&owner);
-        let mut close = tokio::spawn(async move { close_owner.close().await });
-        tokio::time::timeout(Duration::from_secs(2), owner.lifecycle.wait_for_cleanup())
-            .await
-            .expect("cleanup without a Hub must already finish")
-            .unwrap();
-        let before_release = tokio::time::timeout(Duration::from_millis(50), &mut close).await;
-        drop(release_registry);
-
-        assert!(
-            before_release.is_err(),
-            "close completed before actor teardown, with registry still locked: {before_release:?}"
-        );
-        tokio::time::timeout(Duration::from_secs(2), close)
-            .await
-            .expect("close must finish after actor unregister is released")
-            .unwrap()
-            .unwrap();
     });
 }
 

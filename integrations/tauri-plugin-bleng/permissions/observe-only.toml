@@ -1,0 +1,22 @@
+[[set]]
+identifier = "observe-only"
+description = "Least-privilege preset: inspect adapter state, permissions, system device inventories, companion presence, and scan advertisements without connecting or writing."
+permissions = [
+  "allow-initialize",
+  "allow-status",
+  "allow-check-permissions",
+  "allow-request-permissions",
+  "allow-adapter-next",
+  "allow-begin-scan",
+  "allow-wait-scan-started",
+  "allow-scan-next",
+  "allow-scan-next-batch",
+  "allow-detach-scan",
+  "allow-begin-scan-stop",
+  "allow-begin-device-query",
+  "allow-begin-companion-presence",
+  "allow-companion-presence-next",
+  "allow-detach-companion-presence",
+  "allow-wait-operation",
+  "allow-cancel-operation",
+]

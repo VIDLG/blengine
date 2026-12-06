@@ -19,7 +19,7 @@ import { runPlan, type Plan } from "./plan";
  * - `fake` — plans with no `radio-`/`mobile-radio-` prefix (the same rule `just tauri::scenes`
  *   and `tauri::ios-scenes` use). They run against `--backend fake` in CI.
  * - `radio` — the `radio-` plans, which need a real controller and, for `radio-gatt`, the nRF52840
- *   fixture. The daemon backend comes from `BLENG_DESKTOP_BACKEND` (e.g. `apple-rust` or `apple`),
+ *   fixture. The daemon backend comes from `BLENG_DESKTOP_BACKEND` (e.g. `apple`),
  *   and `handoff` steps write into `BLENG_RADIO_COORDINATION`.
  */
 
@@ -36,10 +36,11 @@ function plans(): Plan[] {
     .filter((file) => file.endsWith(".json"))
     .map((file) => file.slice(0, -".json".length))
     .filter((name) => {
-      const radio = name.startsWith("radio-") || name.startsWith("mobile-radio-");
+      const desktopRadio = name.startsWith("radio-");
+      const anyRadio = desktopRadio || name.startsWith("mobile-radio-");
       if (scope === "all") return true;
-      if (scope === "radio") return radio;
-      return !radio;
+      if (scope === "radio") return desktopRadio;
+      return !anyRadio;
     })
     .sort()
     .map((name) => JSON.parse(readFileSync(join(SCENES, `${name}.json`), "utf8")) as Plan);

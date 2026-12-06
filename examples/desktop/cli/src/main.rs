@@ -1,36 +1,39 @@
-//! First-party `blehub` desktop CLI/server.
+//! First-party `bleng-desktop` CLI/server.
 //!
 //! One binary, two shapes: a one-shot CLI (`scan`, `doctor`, `status`) and a
 //! `serve` daemon (Unix socket, stdio, and/or loopback HTTP + WebSocket) that
 //! reuses the same host core.
 //!
-//! The app-facing surface is BLeng-through-Supervisor; this binary never touches
-//! `BleHub` or the UniFFI layer directly. `status` is a pure front end: it talks to
+//! The app-facing surface is `bleng::Bleng`; this binary never touches
+//! `BackendGate` or the UniFFI layer directly. `status` is a pure front end: it talks to
 //! a running daemon over its socket instead of assembling a second host.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::Duration;
 
-use blehub::{AdvertisementObservation, BluetoothUuid, ScanOptions};
-use blehub_testkit::environment::FakeBackend;
-use bleng_host::{BackendChoice, Host, HostError, ScanEvent};
-#[cfg(unix)]
-use bleng_protocol::{
-    ClientRequest, ConnectionPriorityDto, DeviceQueryKindDto, GattCharacteristicDto,
-    GattServiceDto, NotificationModeDto, ScanFilters, ServerFrame, WriteTypeDto,
+use bleng::lanes::{LaneSubmissionError, ScanEvent};
+use bleng::{BackendChoice, Bleng, BlengError, ProviderError};
+use bleng_core::{
+    AdvertisementObservation, BackendCapabilities, BackendError, BluetoothUuid, ScanOptions,
 };
-#[cfg(unix)]
-use bleng_server::client::{self, ClientError, PeerSelector, Session, SubscriptionEvent};
 #[cfg(unix)]
 use bleng_server::serve;
 use bleng_server::serve::OwnerSource;
+#[cfg(unix)]
+use bleng_wire::{
+    ClientRequest, ConnectionPriority, DeviceQueryKind, GattCharacteristic, GattService,
+    NotificationModeRequest, ScanFilters, ServerFrame, WriteType,
+};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 #[cfg(unix)]
 mod agent;
+#[cfg(unix)]
+mod client;
+#[cfg(unix)]
+use client::{ClientError, PeerSelector, Session, SubscriptionEvent};
 
 /// The dashboard this front end embeds: `build.rs` generates the table from
 /// `frontends/dashboard/dist`. The library keeps no UI of its own.
@@ -40,9 +43,11 @@ mod assets {
 }
 
 const OPERATION_TIMEOUT_MS: u64 = 10_000;
+const BOND_TIMEOUT_MS: u64 = 60_000;
 /// The client must outwait the daemon's own operation terminal: a wait of exactly the same
 /// length races it and reports a client-side timeout instead of the daemon's real answer.
 const CLIENT_OPERATION_TIMEOUT_MS: u64 = OPERATION_TIMEOUT_MS + 5_000;
+const CLIENT_BOND_TIMEOUT_MS: u64 = BOND_TIMEOUT_MS + 5_000;
 const DEFAULT_SCAN_SECS: u64 = 5;
 const DEFAULT_GRACE_MS: u64 = 15_000;
 
@@ -91,10 +96,7 @@ enum Command {
     /// Query the daemon's device inventory
     #[cfg(unix)]
     Devices(DevicesArgs),
-    /// Ask the platform to associate a companion device (daemon client)
-    #[cfg(unix)]
-    Companion(CompanionArgs),
-    /// Read the adapter snapshot, or enable/disable the radio
+    /// Read the adapter snapshot (daemon client)
     #[cfg(unix)]
     Adapter(AdapterArgs),
     /// Connect and read or write one descriptor (daemon client)
@@ -127,48 +129,10 @@ enum Command {
     Help,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum BackendKind {
-    /// In-memory development backend; never touches a radio and is not RF evidence.
-    /// Not the default: a real run uses the platform radio.
-    Fake,
-    /// Rust CoreBluetooth backend (macOS; requires `--features apple-rust-backend`).
-    /// The default, because a CLI run is meant to drive the real radio. No Swift toolchain,
-    /// no UniFFI staging and no backend handoff.
-    AppleRust,
-}
-
-impl BackendKind {
-    /// The daemon-side owner source: the production choice, or the in-memory backend this sample
-    /// links itself.
-    fn source(self) -> OwnerSource {
-        match self {
-            Self::Fake => OwnerSource::backend(Arc::new(FakeBackend::new()), "fake"),
-            Self::AppleRust => OwnerSource::Production(BackendChoice::AppleRust),
-        }
-    }
-
-    /// One owner, assembled directly by the one-shot commands (they drive the host, not a daemon).
-    async fn assemble(self) -> Result<Host, HostError> {
-        match self {
-            Self::Fake => Host::assemble_with(Arc::new(FakeBackend::new()), "fake").await,
-            Self::AppleRust => Host::assemble(BackendChoice::AppleRust).await,
-        }
-    }
-
-    /// The value the CLI accepts, which is also what the launchd plist records.
-    fn cli_name(self) -> &'static str {
-        match self {
-            Self::Fake => "fake",
-            Self::AppleRust => "apple-rust",
-        }
-    }
-}
-
 #[derive(Args)]
 struct ScanArgs {
-    #[arg(long, value_enum, default_value_t = BackendKind::AppleRust)]
-    backend: BackendKind,
+    #[arg(long, value_parser = BackendChoice::parse, default_value = "apple")]
+    backend: BackendChoice,
     /// Scan duration in seconds
     #[arg(long, default_value_t = DEFAULT_SCAN_SECS)]
     timeout: u64,
@@ -201,8 +165,8 @@ impl ScanArgs {
 
 #[derive(Args)]
 struct DoctorArgs {
-    #[arg(long, value_enum, default_value_t = BackendKind::AppleRust)]
-    backend: BackendKind,
+    #[arg(long, value_parser = BackendChoice::parse, default_value = "apple")]
+    backend: BackendChoice,
 }
 
 #[derive(Args)]
@@ -271,7 +235,7 @@ pub struct ClientArgs {
 #[cfg(unix)]
 #[derive(Args)]
 struct PeerArgs {
-    /// Peripheral id from `blehub scan --json`
+    /// Peripheral id from `bleng-desktop scan --json`
     #[arg(long, conflicts_with = "name")]
     peripheral: Option<String>,
     /// Local-name substring; scans until one peer matches
@@ -328,7 +292,7 @@ enum WriteKind {
 }
 
 #[cfg(unix)]
-impl From<WriteKind> for WriteTypeDto {
+impl From<WriteKind> for WriteType {
     fn from(value: WriteKind) -> Self {
         match value {
             WriteKind::WithResponse => Self::WithResponse,
@@ -368,12 +332,12 @@ enum SubscriptionMode {
 }
 
 #[cfg(unix)]
-impl From<SubscriptionMode> for NotificationModeDto {
+impl From<SubscriptionMode> for NotificationModeRequest {
     fn from(value: SubscriptionMode) -> Self {
         match value {
             SubscriptionMode::Default => Self::PlatformDefault,
-            SubscriptionMode::Notification => Self::Notification,
-            SubscriptionMode::Indication => Self::Indication,
+            SubscriptionMode::Notification => Self::RequireNotification,
+            SubscriptionMode::Indication => Self::RequireIndication,
         }
     }
 }
@@ -410,7 +374,7 @@ enum InventoryKind {
 }
 
 #[cfg(unix)]
-impl From<InventoryKind> for DeviceQueryKindDto {
+impl From<InventoryKind> for DeviceQueryKind {
     fn from(value: InventoryKind) -> Self {
         match value {
             InventoryKind::Connected => Self::Connected,
@@ -433,37 +397,11 @@ struct DevicesArgs {
     services: Vec<String>,
 }
 
-/// A companion association is a platform receipt, not a device and not a link. The
-/// companion inventory (`blehub devices companion`) is the list.
-#[cfg(unix)]
-#[derive(Args)]
-struct CompanionArgs {
-    #[command(flatten)]
-    client: ClientArgs,
-    /// Service UUID the platform's chooser filters candidates on (repeatable)
-    #[arg(long = "service", required = true)]
-    services: Vec<String>,
-    /// Label the chooser shows for this request
-    #[arg(long)]
-    display_name: Option<String>,
-}
-
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum AdapterAction {
-    Status,
-    On,
-    Off,
-}
-
 #[cfg(unix)]
 #[derive(Args)]
 struct AdapterArgs {
     #[command(flatten)]
     client: ClientArgs,
-    /// Read the current snapshot, or accept an on/off request
-    #[arg(value_enum, default_value_t = AdapterAction::Status)]
-    action: AdapterAction,
 }
 
 #[cfg(unix)]
@@ -549,7 +487,7 @@ enum PriorityKind {
 }
 
 #[cfg(unix)]
-impl From<PriorityKind> for ConnectionPriorityDto {
+impl From<PriorityKind> for ConnectionPriority {
     fn from(value: PriorityKind) -> Self {
         match value {
             PriorityKind::Low => Self::LowPower,
@@ -603,8 +541,8 @@ struct UnbondArgs {
 
 #[derive(Args)]
 struct ServeArgs {
-    #[arg(long, value_enum, default_value_t = BackendKind::AppleRust)]
-    backend: BackendKind,
+    #[arg(long, value_parser = BackendChoice::parse, default_value = "apple")]
+    backend: BackendChoice,
     /// Unix domain socket path
     #[arg(long)]
     socket: Option<PathBuf>,
@@ -638,19 +576,19 @@ async fn main() -> ExitCode {
     match run(cli.command).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Usage(message)) => {
-            eprintln!("blehub: {message}");
+            eprintln!("bleng-desktop: {message}");
             ExitCode::from(2)
         }
-        Err(CliError::Host(error)) => {
-            eprintln!("blehub: {error}");
+        Err(CliError::Engine(message)) => {
+            eprintln!("bleng-desktop: {message}");
             ExitCode::FAILURE
         }
         Err(CliError::Serve(message)) => {
-            eprintln!("blehub: {message}");
+            eprintln!("bleng-desktop: {message}");
             ExitCode::FAILURE
         }
         Err(CliError::Client(error)) => {
-            eprintln!("blehub: {error}");
+            eprintln!("bleng-desktop: {error}");
             ExitCode::FAILURE
         }
     }
@@ -659,7 +597,7 @@ async fn main() -> ExitCode {
 #[derive(Debug)]
 enum CliError {
     Usage(String),
-    Host(HostError),
+    Engine(String),
     Serve(String),
     Client(ClientError),
 }
@@ -668,7 +606,7 @@ impl std::fmt::Display for CliError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Usage(message) => write!(formatter, "{message}"),
-            Self::Host(error) => write!(formatter, "{error}"),
+            Self::Engine(message) => write!(formatter, "{message}"),
             Self::Serve(message) => write!(formatter, "{message}"),
             Self::Client(error) => write!(formatter, "{error}"),
         }
@@ -677,9 +615,21 @@ impl std::fmt::Display for CliError {
 
 impl std::error::Error for CliError {}
 
-impl From<HostError> for CliError {
-    fn from(error: HostError) -> Self {
-        Self::Host(error)
+impl From<ProviderError> for CliError {
+    fn from(error: ProviderError) -> Self {
+        Self::Engine(error.to_string())
+    }
+}
+
+impl From<BlengError> for CliError {
+    fn from(error: BlengError) -> Self {
+        Self::Engine(format!("BLeng: {error}"))
+    }
+}
+
+impl From<LaneSubmissionError> for CliError {
+    fn from(error: LaneSubmissionError) -> Self {
+        Self::Engine(format!("lane submission: {error}"))
     }
 }
 
@@ -707,8 +657,6 @@ async fn run(command: Command) -> Result<(), CliError> {
         #[cfg(unix)]
         Command::Devices(args) => cmd_devices(args).await,
         #[cfg(unix)]
-        Command::Companion(args) => cmd_companion(args).await,
-        #[cfg(unix)]
         Command::Adapter(args) => cmd_adapter(args).await,
         #[cfg(unix)]
         Command::Descriptor(args) => cmd_descriptor(args).await,
@@ -735,16 +683,33 @@ async fn run(command: Command) -> Result<(), CliError> {
     }
 }
 
+async fn assemble_bleng(
+    choice: BackendChoice,
+) -> Result<(std::sync::Arc<Bleng>, BackendCapabilities), CliError> {
+    let backend = bleng::provider::backend(choice)?;
+    let (bleng, _) = Bleng::open(backend, Duration::from_secs(10)).await?;
+    let Some(capabilities) = bleng.capabilities() else {
+        let _ = bleng.shutdown().await;
+        return Err(CliError::Engine(
+            BackendError::BackendAssembly {
+                detail: "an opened owner reported no backend capabilities".to_owned(),
+            }
+            .to_string(),
+        ));
+    };
+    Ok((bleng, capabilities))
+}
+
 async fn cmd_scan(args: ScanArgs) -> Result<(), CliError> {
-    let mut host = args.backend.assemble().await?;
-    print_host_banner(&host, args.json);
+    let (bleng, capabilities) = assemble_bleng(args.backend).await?;
+    print_host_banner(&bleng, &capabilities, args.json);
 
     let options = args.scan_options()?;
-    let scan = host.begin_scan(options)?;
-    let session = match scan.wait_started(OPERATION_TIMEOUT_MS).await {
+    let scan = bleng.begin_scan_lane(options)?;
+    let session = match scan.operation.wait(OPERATION_TIMEOUT_MS).await {
         Ok(session) => session,
         Err(error) => {
-            let _ = host.shutdown().await;
+            let _ = bleng.shutdown().await;
             return Err(error.into());
         }
     };
@@ -759,24 +724,25 @@ async fn cmd_scan(args: ScanArgs) -> Result<(), CliError> {
             break;
         }
         let remaining = deadline - now;
-        match tokio::time::timeout(remaining, scan.next_event()).await {
+        match tokio::time::timeout(remaining, scan.delivery.next_event()).await {
             Ok(Ok(ScanEvent::Advertisement { advertisement })) => {
                 print_advertisement(&advertisement, args.json);
             }
-            // The confirmed start comes from `wait_started`; the lane only
-            // delivers advertisements and its terminal.
             Ok(Ok(ScanEvent::Started { .. })) => {}
             Ok(Ok(ScanEvent::Stopped { .. })) => break,
             Ok(Err(error)) => {
-                eprintln!("blehub: scan delivery: {error}");
+                eprintln!("bleng-desktop: scan delivery: {error}");
                 break;
             }
             Err(_) => break,
         }
     }
 
-    host.stop_scan(session, OPERATION_TIMEOUT_MS).await?;
-    let resources = host.shutdown().await?;
+    bleng
+        .begin_stop_scan(session)?
+        .wait(OPERATION_TIMEOUT_MS)
+        .await?;
+    let resources = bleng.shutdown().await?;
     if !args.json {
         println!("cleanup: {resources:?}");
     }
@@ -784,35 +750,13 @@ async fn cmd_scan(args: ScanArgs) -> Result<(), CliError> {
 }
 
 async fn cmd_doctor(args: DoctorArgs) -> Result<(), CliError> {
-    let mut host = args.backend.assemble().await?;
+    let (bleng, capabilities) = assemble_bleng(args.backend).await?;
 
-    let capabilities = host.capabilities();
-    println!("backend: {}", args.backend.source().label());
+    println!("backend: {}", args.backend.label());
     println!("platform: {:?}", capabilities.platform);
     println!("contract version: {}", capabilities.contract_version);
-    println!(
-        "duplicate scan results: {}",
-        capabilities.supports_duplicate_scan_results
-    );
-    println!(
-        "connectable flag: {}",
-        capabilities.supports_connectable_flag
-    );
-    println!("read rssi: {}", capabilities.supports_read_rssi);
-    println!(
-        "required notification: {}",
-        capabilities.supports_required_notification
-    );
-    println!(
-        "required indication: {}",
-        capabilities.supports_required_indication
-    );
-    println!(
-        "reports actual notification mode: {}",
-        capabilities.reports_actual_notification_mode
-    );
 
-    let snapshot = host.adapter_snapshot();
+    let snapshot = bleng.adapter_snapshot();
     println!("adapter state: {:?}", snapshot.state);
     println!("scan authorization: {:?}", snapshot.scan_authorization);
     println!(
@@ -820,9 +764,9 @@ async fn cmd_doctor(args: DoctorArgs) -> Result<(), CliError> {
         snapshot.connection_authorization
     );
     println!("adapter name: {:?}", snapshot.name);
-    println!("owner context: {:?}", host.context());
+    println!("backend label: {}", args.backend.label());
 
-    let resources = host.shutdown().await?;
+    let resources = bleng.shutdown().await?;
     println!("cleanup: {resources:?}");
     Ok(())
 }
@@ -897,6 +841,7 @@ async fn cmd_discover(args: DiscoverArgs) -> Result<(), CliError> {
                 rssi,
                 name,
                 services,
+                ..
             }) => {
                 seen += 1;
                 if args.client.json {
@@ -966,13 +911,13 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), CliError> {
 
         if args.stdio {
             // Frames go to stdout; diagnostics stay on stderr.
-            serve::serve_stdio(args.backend.source(), options)
+            serve::serve_stdio(OwnerSource::Production(args.backend), options)
                 .await
                 .map_err(|error| CliError::Serve(error.to_string()))?;
             return Ok(());
         }
         if args.once {
-            serve::serve_once(args.backend.source(), &socket_path)
+            serve::serve_once(OwnerSource::Production(args.backend), &socket_path)
                 .await
                 .map_err(|error| CliError::Serve(error.to_string()))?;
             return Ok(());
@@ -994,8 +939,8 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), CliError> {
         } else {
             Some(socket_path.as_path())
         };
-        serve::serve_config_with_dashboard(
-            args.backend.source(),
+        serve::serve_config_with_ready_and_shutdown(
+            OwnerSource::Production(args.backend),
             socket,
             http,
             options,
@@ -1003,6 +948,21 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), CliError> {
                 index: assets::index,
                 lookup: assets::lookup,
             }),
+            |announcement| {
+                if let Some(uds) = announcement.uds {
+                    println!("serve: uds on {}", uds.display());
+                }
+                if let Some(file) = announcement.token_file {
+                    println!("serve: token file {} (0600)", file.display());
+                }
+                if let Some(origin) = announcement.http_origin {
+                    println!("serve: http on {origin}");
+                }
+                if let Some(open_url) = announcement.http_open_url {
+                    println!("serve: open {open_url}");
+                }
+            },
+            shutdown_signal(),
         )
         .await
         .map_err(|error| CliError::Serve(error.to_string()))?;
@@ -1014,6 +974,131 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), CliError> {
         Err(CliError::Serve(
             "`serve` requires a Unix domain socket (Unix only)".to_owned(),
         ))
+    }
+}
+
+#[cfg(unix)]
+async fn shutdown_signal() {
+    use std::ffi::c_int;
+    use std::io::Read as _;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::net::UnixStream;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use tokio::io::Interest;
+    use tokio::io::unix::AsyncFd;
+
+    const SIGINT: c_int = 2;
+    const SIGTERM: c_int = 15;
+    const SIG_DFL: usize = 0;
+    const SIG_ERR: usize = usize::MAX;
+
+    static SIGNAL_PIPE: OnceLock<Result<(UnixStream, UnixStream), ()>> = OnceLock::new();
+    static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+
+    unsafe extern "C" {
+        fn signal(sig: c_int, handler: usize) -> usize;
+        fn write(fd: c_int, buf: *const u8, count: usize) -> isize;
+    }
+
+    extern "C" fn on_signal(sig: c_int) {
+        // Restore default disposition immediately so a second SIGINT/SIGTERM
+        // force-terminates if graceful shutdown hangs.
+        // SAFETY: `signal` and `write` are POSIX async-signal-safe; the socket fd is
+        // non-blocking and lives for the process lifetime.
+        unsafe {
+            signal(SIGINT, SIG_DFL);
+            signal(SIGTERM, SIG_DFL);
+        }
+        let fd = SIGNAL_WRITE_FD.load(Ordering::Acquire);
+        if fd >= 0 {
+            let byte = sig as u8;
+            unsafe {
+                let _ = write(fd, &byte, 1);
+            }
+        }
+    }
+
+    struct SignalGuard {
+        prev_int: usize,
+        prev_term: usize,
+        received_signal: bool,
+    }
+
+    impl Drop for SignalGuard {
+        fn drop(&mut self) {
+            if self.received_signal {
+                // Keep default disposition active while graceful shutdown unwinds so a second
+                // signal terminates immediately.
+                unsafe {
+                    signal(SIGINT, SIG_DFL);
+                    signal(SIGTERM, SIG_DFL);
+                }
+            } else {
+                // `serve` exited before any signal arrived: restore previous dispositions.
+                unsafe {
+                    if self.prev_int != SIG_ERR {
+                        signal(SIGINT, self.prev_int);
+                    }
+                    if self.prev_term != SIG_ERR {
+                        signal(SIGTERM, self.prev_term);
+                    }
+                }
+            }
+        }
+    }
+
+    let Ok((reader, writer)) = SIGNAL_PIPE.get_or_init(|| {
+        let (read_end, write_end) = UnixStream::pair().map_err(|_| ())?;
+        read_end.set_nonblocking(true).map_err(|_| ())?;
+        write_end.set_nonblocking(true).map_err(|_| ())?;
+        Ok((read_end, write_end))
+    }) else {
+        std::future::pending::<()>().await;
+        return;
+    };
+
+    // Drain any bytes left over from an earlier invocation before arming handlers.
+    let mut drain = [0u8; 16];
+    while (&*reader).read(&mut drain).is_ok_and(|n| n > 0) {}
+
+    SIGNAL_WRITE_FD.store(writer.as_raw_fd(), Ordering::Release);
+    // SAFETY: `reader` is stored in a process-lifetime `OnceLock`, so its file descriptor stays
+    // open and valid for at least the lifetime of `async_fd`.
+    let Ok(async_fd) =
+        (unsafe { AsyncFd::register_with_interest(reader.as_fd(), Interest::READABLE) })
+    else {
+        std::future::pending::<()>().await;
+        return;
+    };
+
+    // SAFETY: `on_signal` is async-signal-safe and restores default dispositions on delivery.
+    let mut guard = unsafe {
+        let prev_int = signal(SIGINT, on_signal as *const () as usize);
+        let prev_term = signal(SIGTERM, on_signal as *const () as usize);
+        SignalGuard {
+            prev_int,
+            prev_term,
+            received_signal: false,
+        }
+    };
+
+    loop {
+        let Ok(mut ready) = async_fd.readable().await else {
+            return;
+        };
+        let mut buf = [0u8; 16];
+        match (&*reader).read(&mut buf) {
+            Ok(n) if n > 0 => {
+                guard.received_signal = true;
+                return;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                ready.clear_ready();
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            _ => return,
+        }
     }
 }
 
@@ -1051,8 +1136,8 @@ enum AgentAction {
 #[derive(Args)]
 struct AgentInstallArgs {
     /// Backend the agent's daemon serves; recorded in the plist, not read at run time
-    #[arg(long, value_enum, default_value_t = BackendKind::AppleRust)]
-    backend: BackendKind,
+    #[arg(long, value_parser = BackendChoice::parse, default_value = "apple")]
+    backend: BackendChoice,
     /// Socket the agent's daemon owns
     #[arg(long)]
     socket: Option<PathBuf>,
@@ -1090,14 +1175,14 @@ struct AgentUninstallArgs {
 #[cfg(unix)]
 fn agent_plan(
     program: PathBuf,
-    backend: BackendKind,
+    backend: BackendChoice,
     socket: Option<PathBuf>,
     directory: Option<PathBuf>,
 ) -> Result<agent::AgentPlan, CliError> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| CliError::Serve("HOME is not set; cannot locate ~/Library".to_owned()))?;
-    let mut plan = agent::AgentPlan::for_home(&home, program, backend.cli_name().to_owned());
+    let mut plan = agent::AgentPlan::for_home(&home, program, backend.label().to_owned());
     if let Some(directory) = directory {
         plan.plist_path = directory.join(format!("{}.plist", agent::LABEL));
     }
@@ -1172,8 +1257,9 @@ async fn cmd_agent(args: AgentArgs) -> Result<(), CliError> {
             }
             println!(
                 "agent: the first start asks macOS for Bluetooth permission — the terminal's \
-                 grant does not carry over to a launchd job. Answer the prompt (or add `blehub` \
-                 in System Settings → Privacy & Security → Bluetooth); until then the job fails \
+                 grant does not carry over to a launchd job. Answer the prompt (or add \
+                 `bleng-desktop` in System Settings → Privacy & Security → Bluetooth); until \
+                 then the job fails \
                  closed and launchd retries it."
             );
             Ok(())
@@ -1182,7 +1268,12 @@ async fn cmd_agent(args: AgentArgs) -> Result<(), CliError> {
             let program =
                 std::env::current_exe().unwrap_or_else(|_| PathBuf::from("bleng-desktop"));
             let program = std::fs::canonicalize(&program).unwrap_or(program);
-            let plan = agent_plan(program, BackendKind::Fake, args.socket, args.directory)?;
+            let plan = agent_plan(
+                program,
+                BackendChoice::InMemory,
+                args.socket,
+                args.directory,
+            )?;
             let installed = agent::installed_plist(&plan.plist_path).is_some();
             let owner = serve::probe_owner(&plan.socket).await;
             if args.json {
@@ -1232,7 +1323,7 @@ async fn cmd_agent(args: AgentArgs) -> Result<(), CliError> {
         AgentAction::Uninstall(args) => {
             let program =
                 std::env::current_exe().unwrap_or_else(|_| PathBuf::from("bleng-desktop"));
-            let plan = agent_plan(program, BackendKind::Fake, None, args.directory)?;
+            let plan = agent_plan(program, BackendChoice::InMemory, None, args.directory)?;
             let removed = agent::remove(&plan.plist_path).map_err(CliError::Serve)?;
             if args.json {
                 println!(
@@ -1269,12 +1360,11 @@ fn runtime_dir() -> Option<PathBuf> {
     None
 }
 
-fn print_host_banner(host: &Host, json: bool) {
+fn print_host_banner(bleng: &Bleng, capabilities: &BackendCapabilities, json: bool) {
     if json {
         return;
     }
-    let capabilities = host.capabilities();
-    let snapshot = host.adapter_snapshot();
+    let snapshot = bleng.adapter_snapshot();
     println!(
         "backend: {:?} (contract {})",
         capabilities.platform, capabilities.contract_version
@@ -1290,20 +1380,19 @@ fn print_host_banner(host: &Host, json: bool) {
 
 fn print_advertisement(advertisement: &AdvertisementObservation, json: bool) {
     if json {
-        let name = escape_json(advertisement.local_name.as_deref().unwrap_or_default());
-        let rssi = advertisement
-            .rssi
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "null".to_owned());
-        let services = advertisement
+        let services: Vec<&str> = advertisement
             .advertised_services
             .iter()
-            .map(|uuid| format!("\"{}\"", escape_json(&uuid.value)))
-            .collect::<Vec<_>>()
-            .join(",");
+            .map(|uuid| uuid.value.as_str())
+            .collect();
         println!(
-            "{{\"peripheral\":{},\"name\":\"{}\",\"rssi\":{},\"services\":[{}]}}",
-            advertisement.peripheral_id.value, name, rssi, services
+            "{}",
+            serde_json::json!({
+                "peripheral": advertisement.peripheral_id.value.to_string(),
+                "name": advertisement.local_name,
+                "rssi": advertisement.rssi,
+                "services": services,
+            })
         );
         return;
     }
@@ -1325,22 +1414,6 @@ fn print_advertisement(advertisement: &AdvertisementObservation, json: bool) {
     );
 }
 
-fn escape_json(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        match character {
-            '"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            control if (control as u32) < 0x20 => escaped.push(' '),
-            other => escaped.push(other),
-        }
-    }
-    escaped
-}
-
 // ---------------------------------------------------------------------------
 // Daemon-client commands: one lease, one bounded flow, clean disconnect.
 //
@@ -1355,6 +1428,11 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(20);
 #[cfg(unix)]
 fn operation_timeout() -> Duration {
     Duration::from_millis(CLIENT_OPERATION_TIMEOUT_MS)
+}
+
+#[cfg(unix)]
+fn bond_timeout() -> Duration {
+    Duration::from_millis(CLIENT_BOND_TIMEOUT_MS)
 }
 
 /// Open one lease, resolve the peer and connect.
@@ -1420,7 +1498,7 @@ fn print_bytes(bytes: &[u8]) {
 }
 
 #[cfg(unix)]
-fn properties_text(properties: &bleng_protocol::PropertiesDto) -> String {
+fn properties_text(properties: &bleng_wire::CharacteristicProperties) -> String {
     let mut parts = Vec::new();
     if properties.readable {
         parts.push("read");
@@ -1466,10 +1544,10 @@ fn print_gatt(view: &client::GattView) {
 
 #[cfg(unix)]
 fn resolve<'a>(
-    services: &'a [GattServiceDto],
+    services: &'a [GattService],
     uuid: &str,
     service: Option<&str>,
-) -> Result<(String, &'a GattCharacteristicDto), CliError> {
+) -> Result<(String, &'a GattCharacteristic), CliError> {
     client::find_characteristic(services, uuid, service)
         .map_err(|message| CliError::Usage(message.to_owned()))
 }
@@ -1518,7 +1596,7 @@ async fn cmd_read(args: ReadArgs) -> Result<(), CliError> {
                     "connection": connection,
                     "session": view.session,
                     "characteristic": characteristic,
-                    "value": bleng_protocol::base64_encode(&value),
+                    "value": bleng_wire::base64_encode(&value),
                     "hex": hex_bytes(&value),
                     "text": text_of(&value),
                 })
@@ -1647,7 +1725,7 @@ async fn cmd_subscribe(args: SubscribeArgs) -> Result<(), CliError> {
                             serde_json::json!({
                                 "type": "notification",
                                 "characteristic": characteristic,
-                                "value": bleng_protocol::base64_encode(&value),
+                                "value": bleng_wire::base64_encode(&value),
                                 "hex": hex_bytes(&value),
                                 "text": text_of(&value),
                             })
@@ -1688,47 +1766,7 @@ async fn cmd_subscribe(args: SubscribeArgs) -> Result<(), CliError> {
 }
 
 #[cfg(unix)]
-/// Asks the platform for a companion association. Success is the platform's receipt; the
-/// companion inventory is the list, and a platform without a companion model refuses.
-async fn cmd_companion(args: CompanionArgs) -> Result<(), CliError> {
-    // Validate locally: an unusable UUID is a usage error, not a daemon round trip.
-    for service in &args.services {
-        if BluetoothUuid::canonicalize(service).is_none() {
-            return Err(CliError::Usage(format!(
-                "`{service}` is not a valid Bluetooth UUID"
-            )));
-        }
-    }
-    let socket = args
-        .client
-        .socket
-        .clone()
-        .unwrap_or_else(default_socket_path);
-    let mut session = Session::open(&socket)
-        .await
-        .map_err(|error| CliError::Serve(format!("{error} (is `bleng-desktop serve` running?)")))?;
-    session
-        .send(ClientRequest::AssociateCompanion {
-            service_uuids: args.services.clone(),
-            display_name: args.display_name.clone(),
-        })
-        .await?;
-    let outcome = session
-        .expect(
-            Duration::from_millis(CLIENT_OPERATION_TIMEOUT_MS),
-            |frame| matches!(frame, ServerFrame::CompanionAssociated),
-        )
-        .await;
-    // Release the lease on both paths: a refused association leaves nothing behind, and a
-    // lease kept only until grace expiry would be created by every failure.
-    session.close().await;
-    outcome?;
-    println!(
-        "companion: association accepted (the inventory is the list: `blehub devices companion`)"
-    );
-    Ok(())
-}
-
+#[cfg(unix)]
 async fn cmd_devices(args: DevicesArgs) -> Result<(), CliError> {
     let socket = args
         .client
@@ -1777,45 +1815,29 @@ async fn cmd_adapter(args: AdapterArgs) -> Result<(), CliError> {
         .socket
         .clone()
         .unwrap_or_else(default_socket_path);
-    let mut session = Session::open(&socket)
+    let session = Session::open(&socket)
         .await
         .map_err(|error| CliError::Serve(format!("{error} (is `bleng-desktop serve` running?)")))?;
-    match args.action {
-        AdapterAction::Status => {
-            let hello = session.hello();
-            if args.client.json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "platform": hello.platform,
-                        "adapter": hello.adapter,
-                    })
-                );
-            } else {
-                println!("adapter: {}", hello.adapter.state);
-                println!("platform: {}", hello.platform);
-                if let Some(name) = &hello.adapter.name {
-                    println!("name: {name}");
-                }
-                println!("scan authorization: {}", hello.adapter.scan_authorization);
-                println!(
-                    "connection authorization: {}",
-                    hello.adapter.connection_authorization
-                );
-            }
+    let hello = session.hello();
+    if args.client.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "platform": hello.platform,
+                "adapter": hello.adapter,
+            })
+        );
+    } else {
+        println!("adapter: {}", hello.adapter.state);
+        println!("platform: {}", hello.platform);
+        if let Some(name) = &hello.adapter.name {
+            println!("name: {name}");
         }
-        AdapterAction::On | AdapterAction::Off => {
-            let enabled = matches!(args.action, AdapterAction::On);
-            client::set_adapter_enabled(&mut session, enabled, operation_timeout()).await?;
-            if args.client.json {
-                println!("{}", serde_json::json!({"enabled": enabled}));
-            } else {
-                println!(
-                    "requested radio {} (acceptance, not state)",
-                    if enabled { "on" } else { "off" }
-                );
-            }
-        }
+        println!("scan authorization: {}", hello.adapter.scan_authorization);
+        println!(
+            "connection authorization: {}",
+            hello.adapter.connection_authorization
+        );
     }
     session.close().await;
     Ok(())
@@ -1856,7 +1878,7 @@ async fn descriptor_read(args: DescriptorReadArgs) -> Result<(), CliError> {
                     "session": view.session,
                     "characteristic": characteristic,
                     "descriptor": descriptor,
-                    "value": bleng_protocol::base64_encode(&value),
+                    "value": bleng_wire::base64_encode(&value),
                     "hex": hex_bytes(&value),
                     "text": text_of(&value),
                 })
@@ -1950,16 +1972,16 @@ async fn cmd_mtu(args: MtuArgs) -> Result<(), CliError> {
                 serde_json::json!({
                     "connection": connection,
                     "mtu": report.mtu,
-                    "max_write_with_response": report.max_write_with_response,
-                    "max_write_without_response": report.max_write_without_response,
+                    "maximum_write_with_response": report.maximum_write_with_response,
+                    "maximum_write_without_response": report.maximum_write_without_response,
                 })
             );
         } else {
             println!(
                 "mtu: {} (write {}/{})",
                 mtu_text(report.mtu),
-                mtu_text(report.max_write_with_response),
-                mtu_text(report.max_write_without_response),
+                mtu_text(report.maximum_write_with_response),
+                mtu_text(report.maximum_write_without_response),
             );
         }
         Ok(())
@@ -2011,7 +2033,7 @@ async fn cmd_bond(args: BondArgs) -> Result<(), CliError> {
             &mut session,
             &connection,
             args.pin.as_deref(),
-            operation_timeout(),
+            bond_timeout(),
         )
         .await?;
         if args.client.json {

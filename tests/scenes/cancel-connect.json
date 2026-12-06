@@ -13,7 +13,7 @@
     { "op": "wait", "id": "pending-operation", "contains": "connecting", "timeout_ms": 10000 },
 
     { "op": "tap", "text": "Cancel" },
-    { "op": "wait", "id": "log-line", "contains": "cancel connect: accepted", "timeout_ms": 10000 },
+    { "op": "wait", "id": "log-line", "contains": "cancel connect: requested", "timeout_ms": 10000 },
     { "op": "wait", "id": "log-line", "contains": "BLeng operation was cancelled", "timeout_ms": 10000 },
     { "op": "wait", "id": "pending-operation", "count": 0, "timeout_ms": 10000 },
     { "op": "read", "id": "scan-note", "as": "note" }

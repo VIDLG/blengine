@@ -1,0 +1,202 @@
+#import "NativeBlengBridge.h"
+
+#import <ReactCommon/CallInvoker.h>
+#import <ReactCommon/TurboModule.h>
+#import <jsi/jsi.h>
+
+#include <cstdint>
+#include <dispatch/dispatch.h>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+// The generated wrapper declares the `react`/`jsi` aliases the runtime headers expect, so it is
+// included first; both namespaces then register into the runtime.
+#include "bleng_ffi.hpp"
+#include "bleng_core.hpp"
+
+extern "C" {
+// Exported by the packaged libbleng_ffi.a.
+uint32_t ffi_bleng_ffi_uniffi_contract_version();
+// The image's owner retention surface (`crates/bleng-ffi/src/retention/apple.rs`): a positive
+// token from retain, and 0/1/2/3/4 from retire (retired, nothing held, timed out, failed, stale).
+int64_t bleng_central_retain(uint64_t handle);
+int32_t bleng_central_retire(int64_t token);
+}
+
+namespace {
+
+using namespace facebook;
+using namespace facebook::react;
+
+/**
+ * The JSI-facing module. One instance per React runtime.
+ *
+ * `install` writes the two generated host objects; `hold`/`retire` forward to the image so the
+ * Rust owner outlives the JS handle and is closed when this runtime is torn down. The destructor is
+ * the iOS analogue of Android's `invalidate()`: TurboModuleManager releases the module when the
+ * engine goes away, and that is the only reliable teardown signal here.
+ */
+class BlengBridgeJSI : public ObjCTurboModule {
+public:
+  explicit BlengBridgeJSI(const ObjCTurboModule::InitParams& params)
+      : ObjCTurboModule(params), callInvoker_(params.jsInvoker) {
+    methodMap_["install"] = MethodMetadata{0, &installHost};
+    methodMap_["hold"] = MethodMetadata{1, &holdHost};
+    methodMap_["retire"] = MethodMetadata{1, &retireHost};
+  }
+
+  ~BlengBridgeJSI() override {
+    retireOwned();
+  }
+
+  BlengBridgeJSI(const BlengBridgeJSI&) = delete;
+  BlengBridgeJSI& operator=(const BlengBridgeJSI&) = delete;
+
+private:
+  static jsi::Value installHost(jsi::Runtime& rt, TurboModule& module, const jsi::Value*, size_t) {
+    auto& self = static_cast<BlengBridgeJSI&>(module);
+    if (self.installed_) {
+      return jsi::Value(static_cast<double>(self.contractVersion_));
+    }
+    if (!self.callInvoker_) {
+      return jsi::Value(-1);
+    }
+    // The generated host objects register JSI functions only Hermes can serve. Refuse instead of
+    // writing a runtime this bridge was not verified against.
+    if (!rt.global().hasProperty(rt, "HermesInternal")) {
+      return jsi::Value(-1);
+    }
+    NativeBlengCore::registerModule(rt, self.callInvoker_);
+    NativeBlengFfi::registerModule(rt, self.callInvoker_);
+    self.contractVersion_ = static_cast<int64_t>(ffi_bleng_ffi_uniffi_contract_version());
+    self.installed_ = true;
+    return jsi::Value(static_cast<double>(self.contractVersion_));
+  }
+
+  static bool parseOwnerId(const std::string& text, uint64_t& out) {
+    if (text.empty() || text[0] < '0' || text[0] > '9') {
+      return false;
+    }
+    try {
+      size_t consumed = 0;
+      const uint64_t parsed = std::stoull(text, &consumed, 10);
+      if (consumed != text.size() || parsed == 0) {
+        return false;
+      }
+      out = parsed;
+      return true;
+    } catch (...) {
+      return false;
+    }
+  }
+
+  static jsi::Value holdHost(jsi::Runtime& rt, TurboModule& module, const jsi::Value* args, size_t count) {
+    auto& self = static_cast<BlengBridgeJSI&>(module);
+    if (count < 1 || !args[0].isString()) {
+      return jsi::Value(false);
+    }
+    uint64_t ownerId = 0;
+    if (!parseOwnerId(args[0].asString(rt).utf8(rt), ownerId)) {
+      return jsi::Value(false);
+    }
+    const int64_t token = bleng_central_retain(ownerId);
+    if (token <= 0) {
+      return jsi::Value(false);
+    }
+    bool retireImmediately = false;
+    {
+      std::lock_guard<std::mutex> lock(self.tokensMutex_);
+      if (self.tornDown_) {
+        retireImmediately = true;
+      } else {
+        self.tokens_[ownerId] = token;
+      }
+    }
+    if (retireImmediately) {
+      bleng_central_retire(token);
+      return jsi::Value(false);
+    }
+    return jsi::Value(true);
+  }
+
+  static jsi::Value retireHost(jsi::Runtime& rt, TurboModule& module, const jsi::Value* args, size_t count) {
+    auto& self = static_cast<BlengBridgeJSI&>(module);
+    std::vector<int64_t> tokens;
+    if (count >= 1 && args[0].isString()) {
+      const std::string text = args[0].asString(rt).utf8(rt);
+      if (!text.empty()) {
+        uint64_t ownerId = 0;
+        if (!parseOwnerId(text, ownerId)) {
+          return jsi::Value::undefined();
+        }
+        std::lock_guard<std::mutex> lock(self.tokensMutex_);
+        auto it = self.tokens_.find(ownerId);
+        if (it != self.tokens_.end()) {
+          tokens.push_back(it->second);
+          self.tokens_.erase(it);
+        }
+      } else {
+        std::lock_guard<std::mutex> lock(self.tokensMutex_);
+        for (const auto& entry : self.tokens_) {
+          tokens.push_back(entry.second);
+        }
+        self.tokens_.clear();
+      }
+    } else {
+      std::lock_guard<std::mutex> lock(self.tokensMutex_);
+      for (const auto& entry : self.tokens_) {
+        tokens.push_back(entry.second);
+      }
+      self.tokens_.clear();
+    }
+    for (int64_t token : tokens) {
+      if (token > 0) {
+        // Explicit JS retire runs off the Hermes JS thread so a slow drain never freezes JS.
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+          bleng_central_retire(token);
+        });
+      }
+    }
+    return jsi::Value::undefined();
+  }
+
+  void retireOwned() {
+    std::vector<int64_t> tokens;
+    {
+      std::lock_guard<std::mutex> lock(tokensMutex_);
+      tornDown_ = true;
+      for (const auto& entry : tokens_) {
+        tokens.push_back(entry.second);
+      }
+      tokens_.clear();
+    }
+    for (int64_t token : tokens) {
+      if (token > 0) {
+        bleng_central_retire(token);
+      }
+    }
+  }
+
+  std::shared_ptr<CallInvoker> callInvoker_;
+  std::mutex tokensMutex_;
+  std::unordered_map<uint64_t, int64_t> tokens_;
+  bool tornDown_ = false;
+  int64_t contractVersion_ = -1;
+  bool installed_ = false;
+};
+
+} // namespace
+
+@implementation NativeBlengBridge
+
+RCT_EXPORT_MODULE(NativeBlengBridge)
+
+- (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
+    (const facebook::react::ObjCTurboModule::InitParams&)params {
+  return std::make_shared<BlengBridgeJSI>(params);
+}
+
+@end

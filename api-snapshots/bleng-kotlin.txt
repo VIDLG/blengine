@@ -1,277 +1,348 @@
-# Reviewed BLeng Kotlin API shape; ABI remains unfrozen.
+# Reviewed BLeng UniFFI Kotlin API shape; ABI remains unfrozen.
 
-class AdoptPlatformOperation : AdoptPlatformOperationInterface
+sealed class BlengFfiException {
+    Operation(failure: OperationFailure),
+}
 
-interface AdoptPlatformOperationInterface {
+class Central : CentralInterface
+
+class CentralAdapterObservation : CentralAdapterObservationInterface
+
+interface CentralAdapterObservationInterface {
+    fun detach()
+    suspend fun nextObservation(timeoutMs: UInt): ForeignAdapterObservation
+}
+
+class CentralBond : CentralBondInterface
+
+interface CentralBondInterface {
     suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): PeripheralId
+    suspend fun nextState(timeoutMs: UInt): ForeignBondProgress
+    suspend fun wait(timeoutMs: UInt): BondState
 }
 
-class AssociateCompanionDeviceOperation : AssociateCompanionDeviceOperationInterface
+class CentralCompanionPresenceObservation : CentralCompanionPresenceObservationInterface
 
-interface AssociateCompanionDeviceOperationInterface {
+interface CentralCompanionPresenceObservationInterface {
+    fun detach()
+    suspend fun nextObservation(timeoutMs: UInt): ForeignCompanionPresenceObservation
+}
+
+class CentralConnect : CentralConnectInterface
+
+interface CentralConnectInterface {
     suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong)
+    suspend fun wait(timeoutMs: UInt): CentralConnection
 }
 
-class Bleng : BlengInterface
+class CentralConnection : CentralConnectionInterface
 
-enum class BlengBusyReason {
-    SCAN,
-    PERIPHERAL,
-    GATT,
-    OPERATION,
-    BACKEND_SLOT_OCCUPIED,
+interface CentralConnectionInterface {
+    suspend fun awaitEnd(timeoutMs: UInt): ForeignConnectionEnd
+    fun beginDisconnect(): CentralDisconnect
+    fun isConnected(): Boolean
+    fun localName(): String?
+    fun sameConnection(other: CentralConnection): Boolean
+    fun beginDiscoverGatt(): CentralGattDiscovery
+    fun beginCreateBond(pin: String?): CentralBond
+    fun beginQueryMtu(): CentralMtu
+    fun beginReadRssi(): CentralRssi
+    fun beginRefreshGattCache(): CentralRefreshGattCache
+    fun beginRemoveBond(): CentralBond
+    fun beginRequestMtu(mtu: UShort): CentralMtu
+    fun beginSetConnectionPriority(priority: ConnectionPriority): CentralConnectionPriority
 }
 
-enum class BlengContractFailure {
-    INVALID_COMMAND_ID,
-    DUPLICATE_HUB_OWNERSHIP,
+class CentralConnectionPriority : CentralConnectionPriorityInterface
+
+interface CentralConnectionPriorityInterface {
+    suspend fun cancel(): CancelOutcome
+    suspend fun wait(timeoutMs: UInt)
 }
 
-sealed class BlengException {
+class CentralDescriptorRead : CentralDescriptorReadInterface
+
+interface CentralDescriptorReadInterface {
+    suspend fun cancel(): CancelOutcome
+    suspend fun wait(timeoutMs: UInt): ByteArray
+}
+
+class CentralDescriptorWrite : CentralDescriptorWriteInterface
+
+interface CentralDescriptorWriteInterface {
+    suspend fun cancel(): CancelOutcome
+    suspend fun wait(timeoutMs: UInt)
+}
+
+class CentralDeviceQuery : CentralDeviceQueryInterface
+
+interface CentralDeviceQueryInterface {
+    suspend fun cancel(): CancelOutcome
+    suspend fun wait(timeoutMs: UInt): List<DeviceRecord>
+}
+
+class CentralDisconnect : CentralDisconnectInterface
+
+interface CentralDisconnectInterface {
+    suspend fun cancel(): CancelOutcome
+    suspend fun wait(timeoutMs: UInt)
+}
+
+sealed class CentralFfiException {
+    AlreadyStarted,
     Closed,
-    Cancelled,
-    OperationResultConsumed,
-    Disconnected,
-    InvalidTimeout,
-    NotReady(reason: BlengNotReadyReason),
-    Busy(reason: BlengBusyReason),
-    ResourceExhausted(resource: BlengResource),
-    ContractFailure(reason: BlengContractFailure),
-    DispatchRejected(error: CommandDispatchException),
-    Operation(error: BleEventError),
-    Assembly(error: BleHubException),
-    Cleanup(error: BleHubException),
-    Timeout,
-    TransportFault,
-    WorkerStopped,
+    Busy,
+    Timeout(detail: String),
+    ResourcesNotZero(resources: List<ForeignResourceCount>),
+    StartupCleanup(primary: String, cleanup: String),
+    RetirementCleanup(primary: String, additional: String),
+    Platform(detail: String),
 }
 
-interface BlengInterface {
-    suspend fun adoptPlatform(platformId: String, timeoutMs: ULong): PeripheralId
-    suspend fun assembleBackend(backend: BleBackend)
-    fun beginAdoptPlatform(platformId: String): AdoptPlatformOperation
-    fun beginAssociateCompanion(serviceUuids: List<BluetoothUuid>, displayName: String?, deviceProfile: String?, notifyOnDeviceNearby: Boolean): AssociateCompanionDeviceOperation
-    fun beginConnect(peripheral: PeripheralId): ConnectOperation
-    fun beginConnectWithOptions(peripheral: PeripheralId, autoConnect: Boolean): ConnectOperation
-    fun beginCreateBond(connection: ConnectionId, pin: String?): BondOperation
-    fun beginDisableNotifications(connection: ConnectionId, session: GattSessionId, subscription: SubscriptionId): DisableNotificationsOperation
-    fun beginDisconnect(connection: ConnectionId): DisconnectOperation
-    fun beginDiscoverGatt(connection: ConnectionId): DiscoverGattOperation
-    fun beginEnableNotifications(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, mode: NotificationModeRequest): EnableNotificationsOperation
-    fun beginInitialize(): InitializeOperation
-    fun beginQueryDevices(kind: DeviceQueryKind, serviceUuids: List<BluetoothUuid>): QueryDevicesOperation
-    fun beginQueryMtu(connection: ConnectionId): MtuOperation
-    fun beginReadCharacteristic(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId): ReadOperation
-    fun beginReadDescriptor(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId): ReadDescriptorOperation
-    fun beginReadRssi(connection: ConnectionId): ReadRssiOperation
-    fun beginRefreshGattCache(connection: ConnectionId): RefreshGattCacheOperation
-    fun beginRemoveBond(connection: ConnectionId): BondOperation
-    fun beginRequestMtu(connection: ConnectionId, mtu: UShort): MtuOperation
-    fun beginSetAdapterEnabled(enabled: Boolean): SetAdapterEnabledOperation
-    fun beginSetConnectionPriority(connection: ConnectionId, priority: ConnectionPriority): SetConnectionPriorityOperation
-    fun beginStartScan(options: ScanOptions): StartScanOperation
-    fun beginStopScan(session: ScanSessionId): StopScanOperation
-    fun beginWriteCharacteristic(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, value: ByteArray, writeType: WriteType): WriteOperation
-    fun beginWriteDescriptor(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId, value: ByteArray): WriteDescriptorOperation
-    suspend fun cancelOperation(commandId: CommandId): CancelOutcome
-    suspend fun connect(peripheral: PeripheralId, timeoutMs: ULong): ConnectionId
-    suspend fun connectWithOptions(peripheral: PeripheralId, autoConnect: Boolean, timeoutMs: ULong): ConnectionId
-    suspend fun createBond(connection: ConnectionId, timeoutMs: ULong): BondState
-    suspend fun disableNotifications(connection: ConnectionId, session: GattSessionId, subscription: SubscriptionId, timeoutMs: ULong)
-    suspend fun disconnect(connection: ConnectionId, timeoutMs: ULong)
-    suspend fun discoverGatt(connection: ConnectionId, timeoutMs: ULong): GattDatabase
-    suspend fun enableNotifications(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, mode: NotificationModeRequest, timeoutMs: ULong): NotificationSubscription
-    suspend fun initialize(timeoutMs: ULong): AdapterSnapshot
-    suspend fun nextEvent(timeoutMs: ULong): BleEvent?
-    suspend fun queryDevices(kind: DeviceQueryKind, serviceUuids: List<BluetoothUuid>, timeoutMs: ULong): List<DeviceRecord>
-    suspend fun queryMtu(connection: ConnectionId, timeoutMs: ULong): MtuInfo
-    suspend fun readCharacteristic(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, timeoutMs: ULong): ByteArray
-    suspend fun readDescriptor(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId, timeoutMs: ULong): ByteArray
-    suspend fun readRssi(connection: ConnectionId, timeoutMs: ULong): Short
-    suspend fun refreshGattCache(connection: ConnectionId, timeoutMs: ULong)
-    suspend fun removeBond(connection: ConnectionId, timeoutMs: ULong): BondState
-    suspend fun requestMtu(connection: ConnectionId, mtu: UShort, timeoutMs: ULong): MtuInfo
-    suspend fun setAdapterEnabled(enabled: Boolean, timeoutMs: ULong)
-    suspend fun setConnectionPriority(connection: ConnectionId, priority: ConnectionPriority, timeoutMs: ULong)
-    suspend fun shutdown()
-    suspend fun startScan(options: ScanOptions, timeoutMs: ULong): ScanSessionId
-    suspend fun stopScan(session: ScanSessionId, timeoutMs: ULong)
-    suspend fun writeCharacteristic(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, value: ByteArray, writeType: WriteType, timeoutMs: ULong)
-    suspend fun writeDescriptor(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId, value: ByteArray, timeoutMs: ULong)
-}
+class CentralGattDiscovery : CentralGattDiscoveryInterface
 
-enum class BlengNotReadyReason {
-    BACKEND_NOT_ASSEMBLED,
-    NOT_INITIALIZED,
-    SCAN_NOT_ACTIVE,
-    CONNECTION_NOT_ACTIVE,
-    GATT_NOT_READY,
-    SUBSCRIPTION_NOT_ACTIVE,
-}
-
-enum class BlengResource {
-    PENDING_WAITERS,
-    SUBMISSION_QUEUE,
-    IDENTIFIERS,
-}
-
-class BondOperation : BondOperationInterface
-
-interface BondOperationInterface {
+interface CentralGattDiscoveryInterface {
     suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): BondState
+    suspend fun wait(timeoutMs: UInt): CentralGattSession
 }
 
-class ConnectOperation : ConnectOperationInterface
+class CentralGattSession : CentralGattSessionInterface
 
-interface ConnectOperationInterface {
+interface CentralGattSessionInterface {
+    fun beginReadCharacteristic(characteristicId: ULong): CentralRead
+    fun beginReadDescriptor(characteristicId: ULong, descriptorId: ULong): CentralDescriptorRead
+    fun beginWriteCharacteristic(characteristicId: ULong, value: ByteArray, writeType: WriteType): CentralWrite
+    fun beginWriteDescriptor(characteristicId: ULong, descriptorId: ULong, value: ByteArray): CentralDescriptorWrite
+    fun sameSession(other: CentralGattSession): Boolean
+    fun services(): List<ForeignGattService>
+    fun beginEnableNotifications(characteristicId: ULong, mode: NotificationModeRequest): CentralNotifications
+}
+
+interface CentralInterface {
+    fun activeOwnerStart(): ForeignOwnerStart?
+    fun isActive(): Boolean
+    fun lastClose(): ForeignOwnerClose?
+    fun ownerId(): ULong
+    suspend fun shutdown(): List<ForeignResourceCount>
+    suspend fun shutdownReceipt(): ForeignOwnerClose
+    suspend fun start(): ForeignOwnerStart
+    fun adoptPeripheral(key: String): CentralPeripheral
+    fun beginAdoptPlatform(platformId: String): CentralPlatformAdoption
+    fun beginObserveAdapter(): CentralAdapterObservation
+    fun beginQueryDevices(kind: DeviceQueryKind, serviceUuids: List<BluetoothUuid>): CentralDeviceQuery
+    fun beginObserveCompanionPresence(): CentralCompanionPresenceObservation
+    fun beginScan(options: ScanOptions): CentralScan
+}
+
+class CentralMtu : CentralMtuInterface
+
+interface CentralMtuInterface {
     suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): ConnectionId
+    suspend fun wait(timeoutMs: UInt): MtuInfo
 }
 
-class DisableNotificationsOperation : DisableNotificationsOperationInterface
+class CentralNotificationDisable : CentralNotificationDisableInterface
 
-interface DisableNotificationsOperationInterface {
+interface CentralNotificationDisableInterface {
     suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong)
+    suspend fun wait(timeoutMs: UInt)
 }
 
-class DisconnectOperation : DisconnectOperationInterface
+class CentralNotifications : CentralNotificationsInterface
 
-interface DisconnectOperationInterface {
+interface CentralNotificationsInterface {
+    fun beginDisable(): CentralNotificationDisable
     suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong)
+    fun deliverySnapshot(): ForeignNotificationDeliverySnapshot
+    fun detach()
+    suspend fun nextObservation(timeoutMs: UInt): ForeignNotificationObservation
+    suspend fun nextObservations(maxValues: UInt, timeoutMs: UInt): ForeignNotificationBatch
+    suspend fun wait(timeoutMs: UInt): NotificationMode?
 }
 
-class DiscoverGattOperation : DiscoverGattOperationInterface
+class CentralPeripheral : CentralPeripheralInterface
 
-interface DiscoverGattOperationInterface {
+interface CentralPeripheralInterface {
+    fun beginConnect(autoConnect: Boolean): CentralConnect
+    fun key(): String
+    fun localName(): String?
+    fun samePeripheral(other: CentralPeripheral): Boolean
+}
+
+class CentralPlatformAdoption : CentralPlatformAdoptionInterface
+
+interface CentralPlatformAdoptionInterface {
     suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): GattDatabase
+    suspend fun wait(timeoutMs: UInt): CentralPeripheral
 }
 
-class EnableNotificationsOperation : EnableNotificationsOperationInterface
+class CentralRead : CentralReadInterface
 
-interface EnableNotificationsOperationInterface {
+interface CentralReadInterface {
     suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): NotificationSubscription
+    suspend fun wait(timeoutMs: UInt): ByteArray
 }
 
-class InitializeOperation : InitializeOperationInterface
+class CentralRefreshGattCache : CentralRefreshGattCacheInterface
 
-interface InitializeOperationInterface {
+interface CentralRefreshGattCacheInterface {
     suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): AdapterSnapshot
+    suspend fun wait(timeoutMs: UInt)
 }
 
-class MtuOperation : MtuOperationInterface
+class CentralRssi : CentralRssiInterface
 
-interface MtuOperationInterface {
+interface CentralRssiInterface {
     suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): MtuInfo
+    suspend fun wait(timeoutMs: UInt): Short
 }
 
-data class NotificationSubscription(
-    var subscription: SubscriptionId,
-    var actualMode: NotificationMode?,
+class CentralScan : CentralScanInterface
+
+interface CentralScanInterface {
+    fun beginStop(): CentralScanStop
+    suspend fun cancelStart(): CancelOutcome
+    fun detach()
+    fun isScanning(): Boolean
+    suspend fun nextObservation(timeoutMs: UInt): ForeignScanObservation
+    suspend fun nextObservations(maxItems: UInt, timeoutMs: UInt): ForeignScanBatch
+    fun observationSnapshot(): ForeignScanDeliverySnapshot
+    suspend fun waitStarted(timeoutMs: UInt)
+}
+
+class CentralScanStop : CentralScanStopInterface
+
+interface CentralScanStopInterface {
+    suspend fun cancel(): CancelOutcome
+    suspend fun wait(timeoutMs: UInt)
+}
+
+class CentralWrite : CentralWriteInterface
+
+interface CentralWriteInterface {
+    suspend fun cancel(): CancelOutcome
+    suspend fun wait(timeoutMs: UInt)
+}
+
+sealed class ForeignAdapterObservation {
+    Snapshot(snapshot: AdapterSnapshot),
+    Ended(reason: uniffi.bleng_ffi.ForeignStreamEndReason),
+}
+
+sealed class ForeignBondProgress {
+    State(state: BondState, ended: Boolean),
+    Ended,
+}
+
+sealed class ForeignCompanionPresenceObservation {
+    Presence(presence: CompanionPresence),
+    Ended(reason: uniffi.bleng_ffi.ForeignStreamEndReason),
+}
+
+data class ForeignConnectionEnd(
+    var reason: ConnectionEndReason,
+    var failure: OperationFailure?,
 )
 
-class QueryDevicesOperation : QueryDevicesOperationInterface
+data class ForeignGattCharacteristic(
+    var id: ULong,
+    var uuid: BluetoothUuid,
+    var properties: CharacteristicProperties,
+    var descriptors: List<ForeignGattDescriptor>,
+)
 
-interface QueryDevicesOperationInterface {
-    suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): List<DeviceRecord>
+data class ForeignGattDescriptor(
+    var id: ULong,
+    var uuid: BluetoothUuid,
+)
+
+data class ForeignGattService(
+    var id: ULong,
+    var uuid: BluetoothUuid,
+    var primary: Boolean,
+    var characteristics: List<ForeignGattCharacteristic>,
+)
+
+data class ForeignNotificationBatch(
+    var values: List<ByteArray>,
+    var ended: ForeignNotificationEndReason?,
+)
+
+data class ForeignNotificationDeliverySnapshot(
+    var queuedValues: ULong,
+    var queuedBytes: ULong,
+    var bound: Boolean,
+    var pullPending: Boolean,
+)
+
+enum class ForeignNotificationEndReason {
+    DISABLED,
+    CONNECTION_CLOSED,
+    OWNER_CLOSED,
+    OVERFLOW,
+    GATT_INVALIDATED,
 }
 
-class ReadDescriptorOperation : ReadDescriptorOperationInterface
-
-interface ReadDescriptorOperationInterface {
-    suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): ByteArray
+sealed class ForeignNotificationObservation {
+    Value(value: ByteArray),
+    Ended(reason: uniffi.bleng_ffi.ForeignNotificationEndReason),
 }
 
-class ReadOperation : ReadOperationInterface
+data class ForeignOwnerClose(
+    var ownerClosed: Boolean,
+    var failure: OperationFailure?,
+)
 
-interface ReadOperationInterface {
-    suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): ByteArray
+data class ForeignOwnerStart(
+    var adapterSnapshot: AdapterSnapshot,
+)
+
+data class ForeignResourceCount(
+    var name: String,
+    var count: ULong,
+)
+
+data class ForeignScanAdvertisement(
+    var peripheral: CentralPeripheral,
+    var localName: String?,
+    var advertisedServices: List<BluetoothUuid>,
+    var manufacturerData: List<ManufacturerData>,
+    var serviceData: List<ServiceData>,
+    var rssi: Short?,
+    var connectable: Boolean?,
+)
+
+data class ForeignScanBatch(
+    var advertisements: List<ForeignScanAdvertisement>,
+    var ended: ForeignScanEnd?,
+)
+
+data class ForeignScanDeliverySnapshot(
+    var queuedAdvertisements: ULong,
+    var queuedBytes: ULong,
+    var queuedStopBytes: ULong,
+    var pullPending: Boolean,
+)
+
+data class ForeignScanEnd(
+    var reason: ForeignScanEndReason,
+    var failure: OperationFailure?,
+)
+
+enum class ForeignScanEndReason {
+    REQUESTED,
+    SYSTEM_SUSPENDED,
+    FAILED,
+    OWNER_CLOSED,
+    OVERFLOW,
 }
 
-class ReadRssiOperation : ReadRssiOperationInterface
-
-interface ReadRssiOperationInterface {
-    suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): Short
+sealed class ForeignScanObservation {
+    Advertisement(advertisement: uniffi.bleng_ffi.ForeignScanAdvertisement),
+    Ended(end: uniffi.bleng_ffi.ForeignScanEnd),
 }
 
-class RefreshGattCacheOperation : RefreshGattCacheOperationInterface
-
-interface RefreshGattCacheOperationInterface {
-    suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong)
-}
-
-class SetAdapterEnabledOperation : SetAdapterEnabledOperationInterface
-
-interface SetAdapterEnabledOperationInterface {
-    suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong)
-}
-
-class SetConnectionPriorityOperation : SetConnectionPriorityOperationInterface
-
-interface SetConnectionPriorityOperationInterface {
-    suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong)
-}
-
-class StartScanOperation : StartScanOperationInterface
-
-interface StartScanOperationInterface {
-    suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong): ScanSessionId
-}
-
-class StopScanOperation : StopScanOperationInterface
-
-interface StopScanOperationInterface {
-    suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong)
-}
-
-class WriteDescriptorOperation : WriteDescriptorOperationInterface
-
-interface WriteDescriptorOperationInterface {
-    suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong)
-}
-
-class WriteOperation : WriteOperationInterface
-
-interface WriteOperationInterface {
-    suspend fun cancel(): CancelOutcome
-    fun commandId(): CommandId
-    suspend fun wait(timeoutMs: ULong)
+enum class ForeignStreamEndReason {
+    OWNER_CLOSED,
+    DETACHED,
 }

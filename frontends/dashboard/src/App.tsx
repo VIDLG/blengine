@@ -10,7 +10,7 @@ import {
   TextInput,
   VStack,
 } from "@astryxdesign/core";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   bytesToBase64,
   buildScanFilters,
@@ -22,6 +22,7 @@ import {
 } from "@/protocol";
 import { useDaemon, type ConnectionView, type Daemon, type DaemonState } from "@/useDaemon";
 import { isTauri } from "@/transport";
+import { SceneHarness } from "@/sceneHarness/SceneHarness";
 import { PRODUCT_NAME } from "./brand";
 
 const PHASE_LABEL: Record<
@@ -45,9 +46,77 @@ function Value(props: { children: React.ReactNode }) {
   );
 }
 
-export default function App() {
+function isSceneHarnessRequested(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  const flagged = (window as { __BLENG_SCENE_HARNESS__?: unknown }).__BLENG_SCENE_HARNESS__;
+  if (flagged === true) {
+    return true;
+  }
+  const search = new URLSearchParams(window.location.search);
+  if (search.get("harness") === "scene") {
+    return true;
+  }
+  return window.location.hash.includes("harness=scene");
+}
+
+function DaemonApp() {
   const { token, state, send, select } = useDaemon();
   return <Workbench token={token} state={state} send={send} select={select} />;
+}
+
+export default function App() {
+  const [harnessMode, setHarnessMode] = useState<boolean>(isSceneHarnessRequested);
+  const [harnessEpoch, setHarnessEpoch] = useState<number>(0);
+
+  useEffect(() => {
+    const win = window as {
+      __BLENG_HARNESS_EPOCH__?: number;
+    };
+    win.__BLENG_HARNESS_EPOCH__ = harnessEpoch;
+  }, [harnessEpoch]);
+
+  useEffect(() => {
+    const win = window as {
+      __BLENG_SCENE_HARNESS__?: unknown;
+      __BLENG_SET_MODE__?: (mode: string) => void;
+      __BLENG_RESET_HARNESS__?: () => number;
+      __BLENG_HARNESS_EPOCH__?: number;
+    };
+    const apply = (mode: string | undefined) => {
+      if (mode === "harness") {
+        setHarnessMode(true);
+      } else if (mode === "dashboard") {
+        setHarnessMode(false);
+      }
+    };
+    win.__BLENG_SET_MODE__ = apply;
+    win.__BLENG_RESET_HARNESS__ = () => {
+      const next = (win.__BLENG_HARNESS_EPOCH__ ?? 0) + 1;
+      setHarnessMode(true);
+      setHarnessEpoch((epoch) => Math.max(epoch + 1, next));
+      return next;
+    };
+    if (win.__BLENG_SCENE_HARNESS__ === true) {
+      setHarnessMode(true);
+    }
+    const onMode = (event: Event) => {
+      const detail = (event as CustomEvent<{ mode?: string }>).detail;
+      apply(detail?.mode);
+    };
+    window.addEventListener("bleng:set-mode", onMode);
+    return () => {
+      window.removeEventListener("bleng:set-mode", onMode);
+      delete win.__BLENG_SET_MODE__;
+      delete win.__BLENG_RESET_HARNESS__;
+    };
+  }, []);
+
+  if (harnessMode) {
+    return <SceneHarness key={harnessEpoch} />;
+  }
+  return <DaemonApp />;
 }
 
 /**
@@ -82,7 +151,7 @@ export function Workbench(props: Pick<Daemon, "token" | "state" | "send" | "sele
       )}
 
       <main className="sections">
-        <HostSection state={state} send={send} />
+        <HostSection state={state} />
         <ScanSection state={state} send={send} />
         <ConnectionSection state={state} send={send} select={select} />
         <InventorySection state={state} send={send} />
@@ -103,8 +172,8 @@ function Section(props: { title: string; children: React.ReactNode }) {
   );
 }
 
-function HostSection(props: { state: DaemonState; send: (request: ClientRequest) => void }) {
-  const { state, send } = props;
+function HostSection(props: { state: DaemonState }) {
+  const { state } = props;
   return (
     <Section title="Host">
       <dl className="kv">
@@ -181,20 +250,6 @@ function HostSection(props: { state: DaemonState; send: (request: ClientRequest)
           </Text>
         </dd>
       </dl>
-      <HStack gap={2} wrap="wrap">
-        <Button
-          size="sm"
-          variant="secondary"
-          label="Radio off"
-          onClick={() => send({ type: "set_adapter_enabled", enabled: false })}
-        />
-        <Button
-          size="sm"
-          variant="secondary"
-          label="Radio on"
-          onClick={() => send({ type: "set_adapter_enabled", enabled: true })}
-        />
-      </HStack>
     </Section>
   );
 }
@@ -226,7 +281,7 @@ function ScanSection(props: { state: DaemonState; send: (request: ClientRequest)
           isDisabled={state.scanning || filterError !== null}
           onClick={() => {
             if ("filters" in build) {
-              send({ type: "scan_start", millis: 5000, filters: build.filters });
+              send({ type: "scanStart", millis: 5000, filters: build.filters });
             }
           }}
         />
@@ -235,14 +290,14 @@ function ScanSection(props: { state: DaemonState; send: (request: ClientRequest)
           variant="secondary"
           label="Stop"
           isDisabled={!state.scanning || state.scanSession === null}
-          onClick={() => send({ type: "scan_stop" })}
+          onClick={() => send({ type: "scanStop" })}
         />
         <Button
           size="sm"
           variant="secondary"
           label="Watch active scan"
           isDisabled={state.scanning}
-          onClick={() => send({ type: "scan_watch" })}
+          onClick={() => send({ type: "scanWatch" })}
         />
       </HStack>
       <HStack gap={2} wrap="wrap" align="center" data-testid="scan-filters">
@@ -334,7 +389,7 @@ function ScanSection(props: { state: DaemonState; send: (request: ClientRequest)
                 send({
                   type: "connect",
                   peripheral: advertisement.peripheral,
-                  auto_connect: autoConnect,
+                  autoConnect: autoConnect,
                 })
               }
             />
@@ -355,32 +410,34 @@ function ConnectionSection(props: {
   const active = state.activeConnection;
   const view = active === null ? undefined : state.connections[active];
 
+  const pendingBanner =
+    state.pending === null ? null : (
+      <HStack gap={2} wrap="wrap" align="center" data-testid="pending-operation">
+        <Text color="secondary">connecting…</Text>
+        <Button
+          size="sm"
+          variant="secondary"
+          label="Cancel"
+          onClick={() => {
+            if (state.pending !== null) {
+              send({ type: "cancel", operation: state.pending });
+            }
+          }}
+        />
+      </HStack>
+    );
+
   if (ids.length === 0 || view === undefined) {
     return (
       <Section title="Connection">
-        {state.pending === null ? (
-          <Text color="secondary">No connection.</Text>
-        ) : (
-          <HStack gap={2} wrap="wrap" align="center" data-testid="pending-operation">
-            <Text color="secondary">connecting…</Text>
-            <Button
-              size="sm"
-              variant="secondary"
-              label="Cancel"
-              onClick={() => {
-                if (state.pending !== null) {
-                  send({ type: "cancel", operation: state.pending });
-                }
-              }}
-            />
-          </HStack>
-        )}
+        {pendingBanner ?? <Text color="secondary">No connection.</Text>}
       </Section>
     );
   }
   const connection = view.connection;
   return (
     <Section title="Connection">
+      {pendingBanner}
       {ids.length > 1 && (
         <HStack gap={2} wrap="wrap" align="center" data-testid="connection-tabs">
           {ids.map((id) => (
@@ -406,49 +463,49 @@ function ConnectionSection(props: {
           size="sm"
           variant="secondary"
           label="Discover GATT"
-          onClick={() => send({ type: "discover_gatt", connection })}
+          onClick={() => send({ type: "discoverGatt", connection })}
         />
         <Button
           size="sm"
           variant="secondary"
           label="Refresh GATT"
-          onClick={() => send({ type: "refresh_gatt_cache", connection })}
+          onClick={() => send({ type: "refreshGattCache", connection })}
         />
         <Button
           size="sm"
           variant="secondary"
           label="Read RSSI"
-          onClick={() => send({ type: "read_rssi", connection })}
+          onClick={() => send({ type: "readRssi", connection })}
         />
         <Button
           size="sm"
           variant="secondary"
           label="Query MTU"
-          onClick={() => send({ type: "query_mtu", connection })}
+          onClick={() => send({ type: "queryMtu", connection })}
         />
         <Button
           size="sm"
           variant="secondary"
           label="Request MTU 185"
-          onClick={() => send({ type: "request_mtu", connection, mtu: 185 })}
+          onClick={() => send({ type: "requestMtu", connection, mtu: 185 })}
         />
         <Button
           size="sm"
           variant="secondary"
           label="High priority"
-          onClick={() => send({ type: "set_connection_priority", connection, priority: "high" })}
+          onClick={() => send({ type: "setConnectionPriority", connection, priority: "high" })}
         />
         <Button
           size="sm"
           variant="secondary"
           label="Bond"
-          onClick={() => send({ type: "create_bond", connection, pin: null })}
+          onClick={() => send({ type: "createBond", connection, pin: null })}
         />
         <Button
           size="sm"
           variant="secondary"
           label="Remove bond"
-          onClick={() => send({ type: "remove_bond", connection })}
+          onClick={() => send({ type: "removeBond", connection })}
         />
         <Button
           size="sm"
@@ -526,8 +583,8 @@ function CharacteristicView(props: {
 
   const propertiesText = [
     properties.readable ? "read" : null,
-    properties.writable_with_response ? "write" : null,
-    properties.writable_without_response ? "write-no-response" : null,
+    properties.writableWithResponse ? "write" : null,
+    properties.writableWithoutResponse ? "write-no-response" : null,
     properties.notifiable ? "notify" : null,
     properties.indicatable ? "indicate" : null,
   ]
@@ -551,7 +608,7 @@ function CharacteristicView(props: {
             label="Read"
             onClick={() =>
               send({
-                type: "read_characteristic",
+                type: "readCharacteristic",
                 connection,
                 session,
                 characteristic: characteristic.id,
@@ -559,7 +616,7 @@ function CharacteristicView(props: {
             }
           />
         )}
-        {(properties.writable_with_response || properties.writable_without_response) && (
+        {(properties.writableWithResponse || properties.writableWithoutResponse) && (
           <>
             <TextInput
               size="sm"
@@ -588,14 +645,14 @@ function CharacteristicView(props: {
                   return;
                 }
                 send({
-                  type: "write_characteristic",
+                  type: "writeCharacteristic",
                   connection,
                   session,
                   characteristic: characteristic.id,
                   value: writeValue,
-                  write_type: properties.writable_with_response
-                    ? "with_response"
-                    : "without_response",
+                  writeType: properties.writableWithResponse
+                    ? "withResponse"
+                    : "withoutResponse",
                 });
               }}
             />
@@ -683,7 +740,7 @@ function DescriptorView(props: {
         label="Read"
         onClick={() =>
           send({
-            type: "read_descriptor",
+            type: "readDescriptor",
             connection,
             session,
             characteristic: characteristicId,
@@ -707,7 +764,7 @@ function DescriptorView(props: {
         label="Write"
         onClick={() =>
           send({
-            type: "write_descriptor",
+            type: "writeDescriptor",
             connection,
             session,
             characteristic: characteristicId,
@@ -723,8 +780,6 @@ function DescriptorView(props: {
 
 function InventorySection(props: { state: DaemonState; send: (request: ClientRequest) => void }) {
   const { state, send } = props;
-  const [companionService, setCompanionService] = useState("");
-  const companion = companionService.trim();
   const platformAdoption = describePlatformAdoption(state);
   return (
     <Section title="Inventory">
@@ -733,40 +788,19 @@ function InventorySection(props: { state: DaemonState; send: (request: ClientReq
           size="sm"
           variant="secondary"
           label="Connected"
-          onClick={() => send({ type: "query_devices", kind: "connected", services: [] })}
+          onClick={() => send({ type: "queryDevices", kind: "connected", services: [] })}
         />
         <Button
           size="sm"
           variant="secondary"
           label="Bonded"
-          onClick={() => send({ type: "query_devices", kind: "bonded", services: [] })}
+          onClick={() => send({ type: "queryDevices", kind: "bonded", services: [] })}
         />
         <Button
           size="sm"
           variant="secondary"
           label="Companion"
-          onClick={() => send({ type: "query_devices", kind: "companion", services: [] })}
-        />
-      </HStack>
-      <HStack gap={2} wrap="wrap" align="center">
-        <TextInput
-          size="sm"
-          width={208}
-          label="Companion service UUID"
-          isLabelHidden
-          data-testid="companion-service"
-          placeholder="companion service uuid"
-          value={companionService}
-          onChange={setCompanionService}
-        />
-        <Button
-          size="sm"
-          variant="secondary"
-          label="Associate companion"
-          isDisabled={companion === ""}
-          onClick={() =>
-            send({ type: "associate_companion", service_uuids: [companion], display_name: null })
-          }
+          onClick={() => send({ type: "queryDevices", kind: "companion", services: [] })}
         />
       </HStack>
       <VStack as="ul" gap={0} className="plain-list">
@@ -780,12 +814,12 @@ function InventorySection(props: { state: DaemonState; send: (request: ClientReq
           state.devices.map((device) => {
             // A platform identity is the only way back to a peer that is not in this session's
             // inventory yet, so it is offered only when the record actually reports one.
-            const platformId = device.platform_id;
+            const platformId = device.platformId;
             return (
               <li key={device.key} className="list-row" data-testid="device">
                 <HStack gap={2} align="center" wrap="wrap">
                   <Text type="code">
-                    {device.local_name ?? "(unnamed)"} key={device.key}{" "}
+                    {device.localName ?? "(unnamed)"} key={device.key}{" "}
                     {[device.connected ? "connected" : null, device.bonded ? "bonded" : null]
                       .filter(Boolean)
                       .join(" ")}
@@ -794,7 +828,7 @@ function InventorySection(props: { state: DaemonState; send: (request: ClientReq
                     size="sm"
                     variant="secondary"
                     label="Adopt"
-                    onClick={() => send({ type: "adopt_peripheral", key: device.key })}
+                    onClick={() => send({ type: "adoptPeripheral", key: device.key })}
                   />
                   {platformId ? (
                     <Button
@@ -802,7 +836,7 @@ function InventorySection(props: { state: DaemonState; send: (request: ClientReq
                       variant="secondary"
                       label="Adopt platform"
                       onClick={() =>
-                        send({ type: "adopt_platform", platform_id: platformId })
+                        send({ type: "adoptPlatform", platformId: platformId })
                       }
                     />
                   ) : null}
@@ -840,7 +874,7 @@ function describePlatformAdoption(state: DaemonState): string | null {
     return `platform adoption failed: ${adoption.detail ?? "no detail"}`;
   }
   const expected = state.devices.find(
-    (device) => adoption.platformId !== null && device.platform_id === adoption.platformId,
+    (device) => adoption.platformId !== null && device.platformId === adoption.platformId,
   )?.key;
   const matches =
     expected === undefined ? "unknown" : adoption.key === expected ? "yes" : "no";

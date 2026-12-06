@@ -1,0 +1,11 @@
+[package]
+name = "bleng-testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Conformance probes and scripted scenario doubles for bleng_core::BleBackend"
+
+[dependencies]
+bleng-backend-in-memory.workspace = true
+bleng-core.workspace = true

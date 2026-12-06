@@ -154,7 +154,9 @@ def wait_for_peer(
     limit = time.monotonic() + CONNECT_SECONDS if deadline is None else deadline
     while True:
         if fixture._stop_requested:
-            raise RuntimeError(f"{label}: fixture stop requested before a peer connected")
+            raise RuntimeError(
+                f"{label}: fixture stop requested before a peer connected"
+            )
         if time.monotonic() >= limit:
             raise TimeoutError(f"{label}: timed out waiting for a connected peer")
         # `get_limits` is the read-only view. The engine's busy/quarantine flags belong to
@@ -341,12 +343,12 @@ def run(
         write_document(receipt_path, evidence)
         try:
             status = resolve_when_held(fixture, hold, DECISIONS[control.decision])
-        except BaseException as error:
+        except BaseException:
             # The shared resolver is strict about what a "normal completion" is. Keep the
             # peer's own receipt even when it refuses the result, so the failure on disk
             # names the field instead of only the verdict.
             _record_reluctant_status(fixture, hold, evidence)
-            raise error
+            raise
         refused = injected_reject(status)
         committed = mutation_committed(status, control.request)
         if control.decision == "reject" and not refused:

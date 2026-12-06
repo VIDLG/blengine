@@ -3,22 +3,40 @@
   "version": "0.0.1",
   "license": "MIT",
   "private": true,
-  "description": "Private Apple and Android Nitro bridge for the formal BleHub BLeng package line",
+  "description": "React Native ubrn (uniffi-bindgen-react-native) BLE bridge for BLEngine",
+  "homepage": "https://github.com/VIDLG/blengine",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/VIDLG/blengine.git",
+    "directory": "integrations/react-native-bleng"
+  },
+  "sideEffects": false,
   "main": "src/index.ts",
+  "types": "src/index.ts",
   "react-native": "src/index.ts",
-  "//files": "An allowlist, not a blocklist: this directory is a working tree (a 2.2 GB CMake cache, a Gradle cache and a generated TypeDoc site all live here), and a package must ship only what an integrator compiles. Generated Nitro glue is included because consumers never run nitrogen themselves.",
+  "codegenConfig": {
+    "name": "BlengBridge",
+    "type": "modules",
+    "jsSrcsDir": "specs",
+    "android": {
+      "javaPackageName": "dev.blengine.reactnative.bridge"
+    }
+  },
+  "swiftpmConfig": {
+    "name": "BlengReactNative"
+  },
+  "//files": "An allowlist, not a blocklist: this directory is a working tree (a Gradle cache and a generated TypeDoc site live here), and a package must ship only what an integrator compiles. The ubrn bindings are checked in because consumers never run the generator.",
   "files": [
     "src/",
     "specs/",
-    "nitrogen/",
+    "cpp/",
     "ios/",
     "android/src/",
     "android/CMakeLists.txt",
     "android/build.gradle",
     "android/consumer-rules.pro",
-    "android/gradle.properties",
     "react-native.config.js",
-    "nitro.json",
+    "Package.swift",
     "BlengReactNative.podspec",
     "API.md",
     "API.zh.md",
@@ -27,28 +45,23 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "generate": "nitrogen",
-    "check": "npm run typecheck && npm run generate"
+    "generate": "sh scripts/regenerate-ubrn.sh",
+    "generate:ubrn": "sh scripts/regenerate-ubrn.sh",
+    "check:ubrn": "sh scripts/check-ubrn-generated.sh",
+    "check": "npm run typecheck && npm run check:ubrn"
   },
   "peerDependencies": {
     "react": "*",
-    "react-native": "*",
-    "react-native-nitro-modules": "*"
-  },
-  "peerDependenciesMeta": {
-    "react-native-nitro-modules": {
-      "optional": true
-    }
+    "react-native": "*"
   },
   "devDependencies": {
     "@types/react": "19.3.0",
-    "nitrogen": "0.37.1",
     "react": "19.3.0",
-    "react-native": "0.87.1",
-    "react-native-nitro-modules": "0.37.1",
+    "react-native": "0.88.1",
     "typescript": "6.0.3"
   },
   "dependencies": {
-    "@babel/runtime": "^7.29.10"
+    "@babel/runtime": "^7.29.10",
+    "@ubjs/core": "0.31.0-8"
   }
 }

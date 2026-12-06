@@ -1,90 +1,67 @@
-//! The deferred-owner contract, driven through the function a platform bootstrap calls.
+//! The two things this sample itself owns: the receipt its mobile lanes read, and — where the
+//! feature is on — a **real** radio linked through the same provider seam the macOS host uses.
 //!
-//! `tauri::test::MockRuntime` runs the real plugin setup hook and the real [`install_owner`]; what
-//! it cannot run is the platform (a `CBCentralManager`, a `BluetoothManager`) and therefore any
-//! radio. The backend here is the dev fake: it proves the assembly path, not RF.
+//! The plugin pins the command surface, the owner names and the install path; this crate adds no
+//! adapter logic, so what is left to prove here is the app-side receipt vocabulary and the build.
 
-use std::sync::Arc;
+/// A fact repeated by two observers is one line, and every line lands whole (one `write_all` per
+/// line with `O_APPEND`): the mobile lanes parse this file, so an interleaved line is lost evidence.
+#[test]
+fn the_receipt_records_each_distinct_fact_once() {
+    let path = std::env::temp_dir().join(format!("bleng-receipt-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    super::receipt::set_path(path.clone());
 
-use blehub_testkit::environment::FakeBackend;
-use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+    super::receipt::record("test=first");
+    super::receipt::record("test=first");
+    super::receipt::record("test=second");
 
-type TestApp = tauri::App<MockRuntime>;
-
-/// A host that has not been given an owner yet, exactly as an app starts on a phone.
-fn deferred() -> TestApp {
-    mock_builder()
-        .plugin(tauri_plugin_bleng::init_deferred())
-        .build(mock_context(noop_assets()))
-        .expect("the deferred plugin installs an empty state")
-}
-
-fn install(app: &TestApp) -> Result<(), String> {
-    super::install_owner(&app.handle().clone(), Arc::new(FakeBackend::new()), "fake")
-        .map_err(|error| error.to_string())
-}
-
-fn shutdown(app: &TestApp) -> std::collections::BTreeMap<String, u64> {
-    tauri::async_runtime::block_on(tauri_plugin_bleng::shutdown(&app.handle().clone()))
-        .expect("the owner retires")
+    let text = std::fs::read_to_string(&path).expect("the receipt was written");
+    assert_eq!(text, "bleng: test=first\nbleng: test=second\n");
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
-fn the_deferred_owner_accepts_the_backend_the_platform_built() {
-    let app = deferred();
-    install(&app).expect("the first delivery is accepted");
-    // `shutdown` is the observable proof that an owner exists: with none, it reports nothing.
-    let retired = shutdown(&app);
+fn formal_identity_argument_parser_and_uuid_generator_match_contract() {
+    let valid = "12345678-1234-4abc-8def-1234567890ab";
     assert_eq!(
-        retired.get("callbacks"),
-        Some(&0),
-        "the owner retires through the same resource-zero contract as the macOS host: {retired:?}"
+        super::formal_identity_run_id(["app", "--blehub-formal-identity-run-id", valid]),
+        Some(valid.to_owned())
     );
-}
-
-#[test]
-fn a_second_delivery_is_refused_instead_of_replacing_the_owner() {
-    let app = deferred();
-    install(&app).expect("the first delivery is accepted");
-    let refusal = install(&app).expect_err("one owner per app");
-    assert!(
-        refusal.starts_with("lifecycle/owner_active:"),
-        "the refusal names the reason a platform callback can log: {refusal}"
+    assert_eq!(
+        super::formal_identity_run_id(["app", &format!("--blehub-formal-identity-run-id={valid}")]),
+        None
     );
-    // The first owner is still the live one, so it still retires.
-    assert_eq!(shutdown(&app).get("callbacks"), Some(&0));
-}
-
-#[test]
-fn a_delivery_after_shutdown_is_refused_instead_of_resurrecting_the_owner() {
-    let app = deferred();
-    // No owner was ever delivered: shutdown has nothing to release, but it does close the state.
-    let nothing = shutdown(&app);
-    assert!(nothing.is_empty(), "nothing to retire: {nothing:?}");
-    let refusal = install(&app).expect_err("a closed app cannot gain an owner");
+    assert_eq!(
+        super::formal_identity_run_id(["app", "--blehub-formal-identity-run-id", "not-a-uuid"]),
+        None
+    );
+    let generated = super::random_uuid_v4();
     assert!(
-        refusal.starts_with("lifecycle/bleng.closed:"),
-        "the refusal names the reason a platform callback can log: {refusal}"
+        super::is_canonical_uuid(&generated),
+        "generated boot_id {generated} must be a canonical lowercase UUID"
     );
 }
 
 /// The reuse claim, measured: this mobile sample builds a **real** radio through the same
-/// `provider::backend(AppleRust)` the macOS host builds it with — not a second construction path.
+/// `provider::backend(Apple)` the macOS host builds it with — not a second construction path.
 /// macOS only, because that is where the host's own radio is; the real CoreBluetooth adapter is
 /// the evidence (no peer is needed to observe it).
-#[cfg(all(target_os = "macos", feature = "apple-rust-backend"))]
+#[cfg(all(target_os = "macos", feature = "apple-backend"))]
 #[test]
 fn the_real_apple_backend_is_built_through_the_macos_provider_seam() {
-    let backend = bleng_host::provider::backend(bleng_host::provider::BackendChoice::AppleRust)
+    let backend = bleng::provider::backend(bleng::BackendChoice::Apple)
         .expect("the Apple backend is linked into this build");
-    let mut host =
-        tauri::async_runtime::block_on(bleng_host::Host::assemble_with(backend, "apple"))
-            .expect("assemble the real owner");
+    let (bleng, snapshot) = tauri::async_runtime::block_on(bleng::Bleng::open(
+        backend,
+        std::time::Duration::from_secs(10),
+    ))
+    .expect("assemble the real owner");
     assert_eq!(
-        host.adapter_snapshot().state,
-        blehub::AdapterState::PoweredOn,
+        snapshot.state,
+        bleng_core::AdapterState::PoweredOn,
         "the produced backend is a real adapter, not a test double"
     );
-    let resources = tauri::async_runtime::block_on(host.shutdown()).expect("shutdown");
+    let resources = tauri::async_runtime::block_on(bleng.shutdown()).expect("shutdown");
     assert_eq!(resources.get("callbacks"), Some(&0));
 }

@@ -23,49 +23,96 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bleng_host::{
-    BluetoothUuid, BondProgressStep, ConnectionPriority, DeviceQueryKind, Host, NotificationEvent,
-    NotificationModeRequest, OperationTerminal, PendingCommand, PendingOperation, ScanOptions,
-    ScanSessionId,
+use bleng::failure::{
+    bond_progress_failure, companion_presence_delivery_failure,
+    companion_presence_submission_failure, notification_delivery_failure,
 };
-use bleng_protocol::{
-    AdapterDto, ConnectionPriorityDto, DeviceQueryKindDto, NotificationModeDto, OperationKindDto,
-    ScanFilters, WriteTypeDto, base64_decode, base64_encode,
+use bleng::lanes::{BondHandoff, BondProgressStep, NotificationEvent};
+use bleng::{Bleng, Operation};
+use bleng_core::{
+    AuthorizationState, BluetoothUuid, CompanionPresence, ConnectionId, ConnectionPriority,
+    DeviceQueryKind, GattCharacteristicId, GattDescriptorId, GattSessionId,
+    NotificationModeRequest, OperationFailure, OperationKind, PeripheralId, ScanFilters,
+    ScanOptions, ScanSessionId, ScanState, SubscriptionId, WriteType, base64_decode, base64_encode,
+    canonical_uuids, parse_id,
 };
 use tauri::State;
 
-use crate::error::{CommandResult, Failure};
-use crate::host::{HostState, ScanLane, SubscriptionEntry, require_owner};
-use crate::models::{
-    AdapterNextView, BondStateView, CancelView, CompanionPresenceView, ConnectionEndedView,
-    ConnectionView, NotificationView, OperationView, PeripheralView, Project, ScanEventView,
-    ScanStartedView, ShutdownView, StartView, SubscribedView,
+use crate::error::{CommandResult, Failure, FailureExt};
+use crate::host::{HostState, SubmissionReservation, SubscriptionEntry};
+use crate::pending::{ScanStartSubmission, Submitted, SubscriptionEnable, SubscriptionTarget};
+use crate::views::{
+    AdapterNextView, BondStateView, CancelView, ConnectionEndedView, ConnectionView,
+    NotificationView, OperationView, PeripheralView, PermissionsView, Project, ScanEventView,
+    ScanStartedView, ShutdownView, StartView, SubscriptionView,
 };
-use crate::pending::{OperationEntry, Submitted};
+
+/// The command names, one per line — the same file `build.rs` turns into the ACL.
+///
+/// This is the command module's own vocabulary, so it lives with the command bodies: `build.rs`
+/// reads the file, `lib.rs` registers the handlers, and `guest-js` pins the same names. Adding a
+/// command is one line here plus its `#[tauri::command]` in this file.
+pub const COMMAND_LIST: &str = include_str!("../commands.txt");
+
+/// Every command the webview may invoke (unprefixed; `plugin:bleng|` is the IPC prefix).
+pub fn commands() -> impl Iterator<Item = &'static str> {
+    COMMAND_LIST
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
 
 /// Default deadline for one BLE operation. A caller that needs a different one passes
 /// `timeoutMs`; the host applies it on its own runtime, so a dropped caller never cancels work.
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
-/// Longest a scan start may take. Shorter than a generic operation: a platform that has not
-/// confirmed a scan by now is not going to.
-pub const SCAN_START_TIMEOUT_MS: u64 = 10_000;
+/// Maximum caller-supplied timeout (24 hours), matching `bleng::facade::validate_timeout` and
+/// preventing `Instant::now() + Duration` overflow.
+const MAX_TIMEOUT_MS: u64 = 86_400_000;
+const DEFAULT_BATCH_LIMIT: u32 = 64;
+const MAX_BATCH_LIMIT: u32 = 256;
+const MIN_MTU: u16 = 23;
+const MAX_MTU: u16 = 517;
 
 // Adapter snapshots are pulled with `adapter_next`; there is no event topic.
 
-fn timeout_of(timeout_ms: Option<u64>) -> u64 {
-    timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).max(1)
+fn timeout_of(timeout_ms: Option<u64>) -> CommandResult<u64> {
+    let budget = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
+    if !(1..=MAX_TIMEOUT_MS).contains(&budget) {
+        return Err(Failure::input(
+            "invalid_timeout",
+            "timeout must be an integer between 1 ms and 24 hours",
+        ));
+    }
+    Ok(budget)
+}
+
+fn batch_limit_of(max_items: Option<u32>, field: &'static str) -> CommandResult<usize> {
+    let limit = max_items.unwrap_or(DEFAULT_BATCH_LIMIT);
+    if !(1..=MAX_BATCH_LIMIT).contains(&limit) {
+        return Err(Failure::input(
+            "invalid_batch_limit",
+            format!("{field} must be an integer between 1 and {MAX_BATCH_LIMIT}"),
+        ));
+    }
+    Ok(limit as usize)
+}
+
+fn optional_scan_session(session: Option<String>) -> CommandResult<Option<ScanSessionId>> {
+    session
+        .map(|value| id_arg(&value, "session").map(|value| ScanSessionId { value }))
+        .transpose()
 }
 
 /// One decimal wire id, parsed by the protocol's own rule (the daemon uses the same one).
 fn id_arg(value: &str, field: &'static str) -> CommandResult<u64> {
-    bleng_protocol::parse_id(field, value).map_err(|detail| Failure::input("invalid_id", detail))
+    parse_id(field, value).map_err(|detail| Failure::input("invalid_id", detail))
 }
 
-/// Canonicalize a UUID list with the protocol's own rule (scan filters, device queries and
+/// Canonicalize a UUID list with the shared contract rule (scan filters, device queries and
 /// companion associations all answer the same sentence).
 fn uuids(values: &[String]) -> CommandResult<Vec<BluetoothUuid>> {
-    bleng_protocol::canonical_uuids(values).map_err(|detail| Failure::input("invalid_id", detail))
+    canonical_uuids(values).map_err(|detail| Failure::input("invalid_id", detail))
 }
 
 fn bytes_arg(value: &str) -> CommandResult<Vec<u8>> {
@@ -73,43 +120,62 @@ fn bytes_arg(value: &str) -> CommandResult<Vec<u8>> {
         .ok_or_else(|| Failure::input("invalid_value", "value is not canonical base64"))
 }
 
-/// Registers one plain submission and hands the window its id.
-///
-/// The only creator of a `{ operation }` that `wait_operation` answers: one submission path, and the
-/// projection the answer needs is fixed here by the concrete operation type.
-fn plain<O>(state: &HostState, command: PendingCommand<O>) -> OperationView
+async fn submit<T, E>(
+    state: &HostState,
+    begin: impl FnOnce(&Bleng) -> Result<Arc<Operation<T>>, E>,
+) -> CommandResult<OperationView>
 where
-    O: OperationTerminal + PendingOperation + 'static,
-    O::Output: Project,
+    T: Project + Send + 'static,
+    E: Into<OperationFailure>,
 {
-    let operation = state.next_operation();
-    let entry = OperationEntry::new(Arc::new(command));
-    state.put_submission(operation, Submitted::Plain(entry));
-    OperationView { operation }
+    state.ask_permission();
+    let bleng = state.owner()?;
+    let reservation = state.reserve_submission()?;
+    let command = begin(&bleng).map_err(Failure::host)?;
+    let operation = reservation.commit(Submitted::plain(command))?;
+    Ok(OperationView { operation })
+}
+
+fn bond(
+    state: &HostState,
+    reservation: SubmissionReservation<'_>,
+    handoff: BondHandoff,
+) -> CommandResult<OperationView> {
+    let operation = reservation.commit(Submitted::plain(handoff.operation))?;
+    state.put_bond_lane(operation, handoff.lane);
+    Ok(OperationView { operation })
 }
 
 /// The live owner described the way this window sees it.
-fn start_view(state: &HostState, host: &Host) -> StartView {
-    let capabilities = host.capabilities();
+fn start_view(state: &HostState, bleng: &Bleng) -> StartView {
+    let capabilities = state.capabilities();
+    let (adapter, adapter_version) = state
+        .adapter
+        .snapshot()
+        .unwrap_or_else(|| (bleng.adapter_snapshot(), 0));
     StartView {
-        platform: capabilities.platform.into(),
+        platform: capabilities.platform,
         contract_version: capabilities.contract_version,
-        // The tracked value, not `host.adapter_snapshot()`: that one is the state at assembly
-        // and would report a stale radio after a power toggle.
-        adapter: state
-            .adapter
-            .latest()
-            .unwrap_or_else(|| AdapterDto::from(host.adapter_snapshot())),
-        adapter_version: state.adapter.version(),
-        scanning: state.is_scanning(),
-        scan_session: state.scan_session(),
+        adapter,
+        adapter_version,
+        // One lock, one fact: a separate `is_scanning` + `scan_session` pair could observe a scan
+        // that started or ended between the two reads.
+        scan: match state
+            .scan_lane()
+            .filter(|lane| !(lane.is_detached() && lane.is_natively_ended()))
+            .map(|lane| lane.session)
+            .or_else(|| state.pending_scan_session())
+        {
+            Some(session) => ScanState::Active {
+                session: session.value.to_string(),
+            },
+            None => ScanState::Idle,
+        },
         connections: state
             .links
             .live()
             .into_iter()
-            .map(|connection| ConnectionView {
-                connection: connection.to_string(),
-            })
+            .map(|connection| ConnectionId::from(connection).into_view())
             .collect(),
         subscriptions: state.subscription_views(),
     }
@@ -117,35 +183,116 @@ fn start_view(state: &HostState, host: &Host) -> StartView {
 
 // Session and adapter.
 
-/// Resolves once an owner exists. When the plugin assembled the owner itself it exists before
-/// setup finishes; on a mobile host this waits for the platform to deliver its backend.
+/// Answers with the live owner's snapshot.
 ///
-/// The Android platform permissions are asked for on the first radio entry — this command or
-/// `begin_scan` / `begin_connect` / `begin_auto_connect` / `begin_adapter_control` — so an app that
-/// never asks for a BLE capability never sees a Bluetooth dialog.
+/// Reading the snapshot is asking for a BLE capability, so this is a radio entry too; every other
+/// entry is a submission, and [`submit`] asks for it. Merely installing the plugin never raises a
+/// dialog.
 #[tauri::command]
-pub async fn initialize<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, Arc<HostState>>,
-) -> CommandResult<StartView> {
-    crate::request_platform_permissions(&app);
+pub async fn initialize(state: State<'_, Arc<HostState>>) -> CommandResult<StartView> {
+    state.ask_permission();
     initialize_owner(&state).await
 }
 
-/// The body of `initialize`, for a caller that already holds the shared state (a mobile host or a
-/// test), so the same code path runs outside a command.
+/// The body of `initialize`, for a caller that already holds the shared state (a test), so the same
+/// code path runs outside a command.
 pub(crate) async fn initialize_owner(state: &HostState) -> CommandResult<StartView> {
-    let guard = state.wait_owner().await;
-    let host = require_owner(&guard)?;
-    Ok(start_view(state, host))
+    let host = state.owner()?;
+    Ok(start_view(state, &host))
 }
 
 /// The same snapshot `initialize` returns, taken now.
 #[tauri::command]
 pub async fn status(state: State<'_, Arc<HostState>>) -> CommandResult<StartView> {
-    let guard = state.wait_owner().await;
-    let host = require_owner(&guard)?;
-    Ok(start_view(&state, host))
+    let host = state.owner()?;
+    Ok(start_view(&state, &host))
+}
+
+/// The runtime permission a radio operation needs, as the adapter's own vocabulary.
+///
+/// Both commands answer after the platform has spoken, so a caller decides on one word —
+/// `authorized`, `denied` or `notDetermined` — and can compare it with the `scanAuthorization`
+/// `initialize` reports, because it is that same enum.
+///
+/// This is not Tauri's ACL (which commands a webview may invoke): it is the OS runtime permission a
+/// BLE stack needs, and a webview has no `PermissionsAndroid` equivalent, which is why a plugin has
+/// to expose one.
+#[tauri::command]
+pub async fn check_permissions<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, Arc<HostState>>,
+) -> CommandResult<PermissionsView> {
+    permissions(&app, &state, false).await
+}
+
+/// Requests the permission, resolving once the platform has answered.
+///
+/// Android raises its dialog here (and answers a definitive denial instead of asking again, because
+/// the system would show nothing). Apple has no explicit request: CoreBluetooth prompts the first
+/// time a central is used, so this reports the authorization the adapter already observed.
+#[tauri::command]
+pub async fn request_permissions<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, Arc<HostState>>,
+) -> CommandResult<PermissionsView> {
+    permissions(&app, &state, true).await
+}
+
+/// The Kotlin half's `PermissionState` word as the adapter's authorization vocabulary.
+///
+/// `granted` and `denied` are final; both prompt states mean asking raises a dialog, which is the
+/// only other thing a caller can act on.
+#[cfg(target_os = "android")]
+fn authorization(state: &str) -> AuthorizationState {
+    match state {
+        "granted" => AuthorizationState::Authorized,
+        "denied" => AuthorizationState::Denied,
+        "prompt" | "prompt-with-rationale" => AuthorizationState::NotDetermined,
+        // Tauri's four words are its own `PermissionState`; anything else means this mapping and
+        // the Kotlin half drifted, which has to be visible rather than read as "ask again".
+        other => {
+            tracing::warn!(
+                target: "tauri_plugin_bleng::permissions",
+                state = other,
+                "unrecognised permission state"
+            );
+            AuthorizationState::NotDetermined
+        }
+    }
+}
+
+/// One answer for both commands.
+///
+/// Android asks its Kotlin half every time, so a grant made in the system settings is seen without
+/// a scan. Everywhere else the answer is the authorization the adapter lane carries.
+async fn permissions<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &HostState,
+    ask: bool,
+) -> CommandResult<PermissionsView> {
+    // The two commands map onto the platform's two operations here: asking and observing are what
+    // this layer knows, the Android half only knows how to do each.
+    #[cfg(target_os = "android")]
+    let answer = if ask {
+        crate::android::request_permission(app).await
+    } else {
+        crate::android::permission_state(app).await
+    };
+    #[cfg(target_os = "android")]
+    if let Some(answer) = answer {
+        return Ok(PermissionsView {
+            state: authorization(&answer),
+        });
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, ask);
+    Ok(PermissionsView {
+        state: state
+            .adapter
+            .snapshot()
+            .map(|(adapter, _)| adapter.scan_authorization)
+            .unwrap_or(AuthorizationState::NotDetermined),
+    })
 }
 
 /// Retires the owner and reports the native resources it released.
@@ -173,13 +320,15 @@ pub async fn adapter_next(
     adapter_next_impl(&state, after, timeout_ms).await
 }
 
-/// The body of [`adapter_next`], for a Rust host that is not a webview.
+/// The pull itself: both entries call it — the command above and `crate::adapter_next`, the
+/// `AppHandle`-shaped one a Rust host uses (a webview gets a `State` from the invoke, a Rust
+/// caller cannot construct one).
 pub(crate) async fn adapter_next_impl(
     state: &HostState,
     after: u64,
     timeout_ms: Option<u64>,
 ) -> CommandResult<AdapterNextView> {
-    let budget = timeout_of(timeout_ms);
+    let budget = timeout_of(timeout_ms)?;
     let deadline = Instant::now() + Duration::from_millis(budget);
     loop {
         // Register before reading, so a change recorded right now is not missed:
@@ -187,11 +336,10 @@ pub(crate) async fn adapter_next_impl(
         let notice = state.adapter.notice();
         tokio::pin!(notice);
         notice.as_mut().enable();
-        if let Some(adapter) = state.adapter.latest() {
-            let version = state.adapter.version();
-            if version > after {
-                return Ok(AdapterNextView { adapter, version });
-            }
+        if let Some((adapter, version)) = state.adapter.snapshot()
+            && version > after
+        {
+            return Ok(AdapterNextView { adapter, version });
         }
         if state.is_retired() {
             return Err(Failure::shutting_down());
@@ -209,61 +357,49 @@ pub(crate) async fn adapter_next_impl(
     }
 }
 
-/// Submits a radio power change. The receipt means the platform accepted the request; the adapter
-/// pull reports the state it actually reached.
-#[tauri::command]
-pub async fn begin_adapter_control<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, Arc<HostState>>,
-    enabled: bool,
-) -> CommandResult<OperationView> {
-    crate::request_platform_permissions(&app);
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_set_adapter_enabled(enabled)
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
-}
-
 // Scan.
 
 /// Submits one scan. The confirmed session is [`wait_scan_started`]; advertisements and the lane's
 /// end are pulled with [`scan_next`].
-///
-/// The filters reach the platform's scan predicate, never a post-filter here: a peer the radio
-/// excludes is never delivered, and an unusable filter is a request error instead of an unfiltered
-/// scan. `millis` is a bounded scan the plugin stops itself; `begin_scan_stop` is the open-ended
-/// one.
 #[tauri::command]
-pub async fn begin_scan<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub async fn begin_scan(
     state: State<'_, Arc<HostState>>,
     millis: Option<u64>,
     filters: Option<ScanFilters>,
 ) -> CommandResult<OperationView> {
-    crate::request_platform_permissions(&app);
+    state.ask_permission();
+    if let Some(ms) = millis
+        && !(1..=MAX_TIMEOUT_MS).contains(&ms)
+    {
+        return Err(Failure::input(
+            "invalid_timeout",
+            "scan duration must be an integer between 1 ms and 24 hours",
+        ));
+    }
     let options: ScanOptions = filters
         .unwrap_or_default()
         .scan_options()
         .map_err(|detail| Failure::input("invalid_filter", detail.to_string()))?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    if state.is_scanning() {
+    let bleng = state.owner()?;
+    if let Some(lane) = state.scan_lane() {
+        if lane.is_natively_ended() {
+            // The previous scan already settled via stop, auto-stop, or native end (even if
+            // locally detached); retire its lane slot so a subsequent scan can start cleanly.
+            state.take_scan_if(lane.session);
+        } else {
+            return Err(Failure::scan_active());
+        }
+    }
+    if state.pending_scan_session().is_some() {
         return Err(Failure::scan_active());
     }
-    let handle = Arc::new(host.begin_scan(options).map_err(Failure::host)?);
-    let entry = OperationEntry::new(Arc::new(handle.command()));
-    let operation = state.next_operation();
-    state.put_submission(
-        operation,
-        Submitted::ScanStart {
-            entry,
-            handle,
-            bounded: millis,
-        },
-    );
-    drop(guard);
+    let reservation = state.reserve_submission()?;
+    let handoff = bleng.begin_scan_lane(options).map_err(Failure::host)?;
+    let operation = reservation.commit(Submitted::ScanStart {
+        command: handoff.operation,
+        delivery: handoff.delivery,
+        stop_after_ms: millis,
+    })?;
     Ok(OperationView { operation })
 }
 
@@ -275,121 +411,166 @@ pub async fn wait_scan_started(
     operation: u64,
     timeout_ms: Option<u64>,
 ) -> CommandResult<ScanStartedView> {
-    let submitted = state
-        .submission(operation)
-        .ok_or_else(|| Failure::unknown_operation(operation))?;
-    let (handle, bounded) = match submitted {
-        Submitted::ScanStart {
-            handle, bounded, ..
-        } => (handle, bounded),
-        other => {
-            return Err(Failure::wrong_operation(
-                operation,
-                other.kind(),
-                "wait_scan_started",
-            ));
-        }
-    };
-    let result = handle
-        .wait_started(timeout_of(timeout_ms))
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
+    let wait_guard = state.begin_wait(operation)?;
+    let ScanStartSubmission {
+        command,
+        delivery,
+        stop_after_ms,
+    } = wait_guard
+        .clone_submitted()
+        .into_scan_start()
+        .map_err(|kind| Failure::wrong_operation(operation, kind, "wait_scan_started"))?;
+    let budget = timeout_of(timeout_ms)?;
+    let result = command
+        .wait(budget)
         .await
-        .map_err(|error| Failure::terminal(OperationKindDto::ScanStart, error));
-    let session = finish_wait(&state, operation, result)?;
-    state.set_scan(Arc::new(ScanLane {
-        session,
-        handle: Arc::clone(&handle),
-    }));
-    if let Some(millis) = bounded {
-        spawn_bounded_stop(Arc::clone(&state), session, millis);
-    }
-    Ok(ScanStartedView {
-        session: session.value.to_string(),
-    })
-}
-
-/// Spends a submission's id once its wait is over for good.
-///
-/// A caller's deadline is **not** that: the operation is still in flight, so the id survives —
-/// `cancel_operation` can still withdraw it, and the retry that learns the result is gone
-/// (`bleng.operation_result_consumed`) is what spends it. Every other answer is a terminal, or the
-/// result was already consumed, and either way the id is done.
-fn finish_wait<T>(
-    state: &HostState,
-    operation: u64,
-    result: Result<T, Failure>,
-) -> Result<T, Failure> {
-    match &result {
-        Err(failure) if is_caller_deadline(failure) => {}
-        _ => {
-            state.take_submission(operation);
-        }
-    }
-    result
-}
-
-fn is_caller_deadline(failure: &Failure) -> bool {
-    failure.code == "bleng.timeout" || failure.code == "bleng.invalid_timeout"
+        .map_err(|error| Failure::terminal(OperationKind::ScanStart, error));
+    let session = state.finish_submission(wait_guard, result)?;
+    state.install_scan(session, delivery, stop_after_ms);
+    Ok(session.into_view())
 }
 
 /// The next scan lane item: an advertisement, the stop receipt, or the lane's own failure.
-///
-/// The timeout is the caller's: dropping this future never stops the scan, and a second pull
-/// while one is outstanding is a typed `delivery.pull_busy` rather than two consumers on one lane.
 #[tauri::command]
 pub async fn scan_next(
     state: State<'_, Arc<HostState>>,
+    session: Option<String>,
     timeout_ms: Option<u64>,
 ) -> CommandResult<ScanEventView> {
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
+    let expected = optional_scan_session(session)?;
     let lane = state.scan_lane().ok_or_else(Failure::no_scan)?;
-    let budget = timeout_of(timeout_ms);
+    if expected.is_some_and(|session| lane.session != session) {
+        return Err(Failure::no_scan());
+    }
+    let budget = timeout_of(timeout_ms)?;
     let deadline = Instant::now() + Duration::from_millis(budget);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        match tokio::time::timeout(remaining, lane.handle.next_event()).await {
+        match tokio::time::timeout(remaining, lane.delivery.next_event()).await {
             Err(_) => return Err(Failure::lane_timeout("scan", budget)),
-            Ok(Ok(event)) => {
-                if let Some(view) = ScanEventView::from_event(event) {
-                    // A terminal is the end of this lane: retire it so `status` stops claiming a
-                    // scan the window can no longer pull.
+            Ok(Ok(event)) => match ScanEventView::try_from(event) {
+                Ok(view) => {
                     if matches!(view, ScanEventView::Ended { .. }) {
                         state.take_scan_if(lane.session);
                     }
                     return Ok(view);
                 }
+                Err(_) => continue,
+            },
+            Ok(Err(error)) => {
+                if !matches!(
+                    error,
+                    bleng::lanes::ScanDeliveryError::PullBusy
+                        | bleng::lanes::ScanDeliveryError::Detached
+                ) {
+                    state.take_scan_if(lane.session);
+                }
+                return Err(Failure::host(error));
             }
-            Ok(Err(error)) => return Err(Failure::host(error)),
         }
     }
 }
 
-/// Stops the scan `millis` asked for, but only if it is still the window's live lane.
-/// The lane entry stays: a bounded stop is an end the window has to be able to *pull*, since
-/// nobody called `begin_scan_stop`. `scan_next` retires the entry when it returns that terminal.
-fn spawn_bounded_stop(state: Arc<HostState>, session: ScanSessionId, millis: u64) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(millis)).await;
-        let Some(lane) = state.scan_lane() else {
-            return;
-        };
-        if lane.session != session {
-            return;
+/// Drains up to `max_items` scan lane items in one IPC crossing (waiting for at least one).
+#[tauri::command]
+pub async fn scan_next_batch(
+    state: State<'_, Arc<HostState>>,
+    session: Option<String>,
+    max_items: Option<u32>,
+    timeout_ms: Option<u64>,
+) -> CommandResult<Vec<ScanEventView>> {
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
+    let expected = optional_scan_session(session)?;
+    let limit = batch_limit_of(max_items, "maxItems")?;
+    let lane = state.scan_lane().ok_or_else(Failure::no_scan)?;
+    if expected.is_some_and(|session| lane.session != session) {
+        return Err(Failure::no_scan());
+    }
+    let budget = timeout_of(timeout_ms)?;
+    let deadline = Instant::now() + Duration::from_millis(budget);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, lane.delivery.next_events(limit)).await {
+            Err(_) => return Err(Failure::lane_timeout("scan", budget)),
+            Ok(Ok(events)) => {
+                let mut views = Vec::with_capacity(events.len());
+                let mut ended = false;
+                for event in events {
+                    if let Ok(view) = ScanEventView::try_from(event) {
+                        if matches!(view, ScanEventView::Ended { .. }) {
+                            ended = true;
+                        }
+                        views.push(view);
+                    }
+                }
+                if ended {
+                    state.take_scan_if(lane.session);
+                }
+                if views.is_empty() {
+                    continue;
+                }
+                return Ok(views);
+            }
+            Ok(Err(error)) => {
+                if !matches!(
+                    error,
+                    bleng::lanes::ScanDeliveryError::PullBusy
+                        | bleng::lanes::ScanDeliveryError::Detached
+                ) {
+                    state.take_scan_if(lane.session);
+                }
+                return Err(Failure::host(error));
+            }
         }
-        let guard = state.owner().await;
-        if let Some(host) = guard.as_ref() {
-            let _ = host.stop_scan(lane.session, SCAN_START_TIMEOUT_MS).await;
-        }
-    });
+    }
 }
 
-/// Submits a stop for the window's live scan. The scan's own end is still the lane's terminal:
-/// `isScanning` stays true until `scan_next` observes it, exactly as on the React Native surface.
+/// Submits a stop for the window's live scan.
 #[tauri::command]
-pub async fn begin_scan_stop(state: State<'_, Arc<HostState>>) -> CommandResult<OperationView> {
-    let lane = state.scan_lane().ok_or_else(Failure::no_scan)?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host.begin_stop_scan(lane.session).map_err(Failure::host)?;
-    Ok(plain(&state, command))
+pub async fn begin_scan_stop(
+    state: State<'_, Arc<HostState>>,
+    session: Option<String>,
+) -> CommandResult<OperationView> {
+    let bleng = state.owner()?;
+    let expected = optional_scan_session(session)?;
+    let active = match state.scan_lane() {
+        Some(lane) if lane.is_natively_ended() => {
+            state.take_scan_if(lane.session);
+            state.pending_scan_session()
+        }
+        Some(lane) => Some(lane.session),
+        None => state.pending_scan_session(),
+    }
+    .ok_or_else(Failure::no_scan)?;
+    if expected.is_some_and(|session| active != session) {
+        return Err(Failure::no_scan());
+    }
+    let reservation = state.reserve_submission()?;
+    let command = bleng.begin_stop_scan(active).map_err(Failure::host)?;
+    let operation = reservation.commit(Submitted::StopScan {
+        command,
+        session: active,
+    })?;
+    Ok(OperationView { operation })
+}
+
+/// Detaches the window's local scan observation lane without stopping native scanning.
+#[tauri::command]
+pub async fn detach_scan(
+    state: State<'_, Arc<HostState>>,
+    session: Option<String>,
+) -> CommandResult<()> {
+    let expected = optional_scan_session(session)?;
+    state.detach_scan_if(expected);
+    Ok(())
 }
 
 // Connections.
@@ -397,12 +578,10 @@ pub async fn begin_scan_stop(state: State<'_, Arc<HostState>>) -> CommandResult<
 /// Submits a connect. The link is not up yet: [`wait_connect`] is the answer, and
 /// [`cancel_operation`] may interrupt it in between.
 #[tauri::command]
-pub async fn begin_connect<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub async fn begin_connect(
     state: State<'_, Arc<HostState>>,
     peripheral: String,
 ) -> CommandResult<OperationView> {
-    crate::request_platform_permissions(&app);
     submit_connect(state, peripheral, false).await
 }
 
@@ -411,12 +590,10 @@ pub async fn begin_connect<R: tauri::Runtime>(
 /// A separate verb rather than an option: the contract differs, and a platform without a native
 /// equivalent refuses instead of silently connecting once.
 #[tauri::command]
-pub async fn begin_auto_connect<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub async fn begin_auto_connect(
     state: State<'_, Arc<HostState>>,
     peripheral: String,
 ) -> CommandResult<OperationView> {
-    crate::request_platform_permissions(&app);
     submit_connect(state, peripheral, true).await
 }
 
@@ -425,26 +602,17 @@ async fn submit_connect(
     peripheral: String,
     auto_connect: bool,
 ) -> CommandResult<OperationView> {
+    state.ask_permission();
     let peripheral = id_arg(&peripheral, "peripheral")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let handoff = if auto_connect {
-        host.begin_auto_connect(peripheral)
-    } else {
-        host.begin_connect(peripheral)
-    }
-    .map_err(Failure::host)?;
-    let command = Arc::new(host.bind_command(OperationKindDto::Connect, handoff.operation));
-    let entry = OperationEntry::new(Arc::clone(&command));
-    let operation = state.next_operation();
-    state.put_submission(
-        operation,
-        Submitted::Connect {
-            entry,
-            command,
-            lane: handoff.lane,
-        },
-    );
+    let bleng = state.owner()?;
+    let reservation = state.reserve_submission()?;
+    let handoff = bleng
+        .begin_connect_lane(PeripheralId { value: peripheral }, auto_connect)
+        .map_err(Failure::host)?;
+    let operation = reservation.commit(Submitted::Connect {
+        command: handoff.operation,
+        lane: handoff.lane,
+    })?;
     Ok(OperationView { operation })
 }
 
@@ -459,40 +627,22 @@ pub async fn wait_connect(
     operation: u64,
     timeout_ms: Option<u64>,
 ) -> CommandResult<ConnectionView> {
-    let submitted = state
-        .submission(operation)
-        .ok_or_else(|| Failure::unknown_operation(operation))?;
-    let (command, lane) = match submitted {
-        Submitted::Connect { command, lane, .. } => (command, lane),
-        other => {
-            return Err(Failure::wrong_operation(
-                operation,
-                other.kind(),
-                "wait_connect",
-            ));
-        }
-    };
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
+    let wait_guard = state.begin_wait(operation)?;
+    let (command, lane) = wait_guard
+        .clone_submitted()
+        .into_connect()
+        .map_err(|kind| Failure::wrong_operation(operation, kind, "wait_connect"))?;
+    let budget = timeout_of(timeout_ms)?;
     let result = command
-        .wait(timeout_of(timeout_ms))
+        .wait(budget)
         .await
         .map_err(|error| Failure::terminal(command.kind(), error));
-    let connection = finish_wait(&state, operation, result)?;
-    let id = connection.value;
-    state.links.track(id);
-
-    let state = Arc::clone(&state);
-    tauri::async_runtime::spawn(async move {
-        if let Ok(end) = lane.next_end().await {
-            // One transition under one lock: the link stops being live and starts being answerable
-            // as ended at the same instant, so no pull can observe neither state.
-            state
-                .links
-                .record_end(id, ConnectionEndedView::new(id, end));
-        }
-    });
-    Ok(ConnectionView {
-        connection: id.to_string(),
-    })
+    let connection = state.finish_submission(wait_guard, result)?;
+    state.install_link(connection, lane);
+    Ok(connection.into_view())
 }
 
 /// The retained end of one link.
@@ -507,7 +657,7 @@ pub async fn connection_end(
     timeout_ms: Option<u64>,
 ) -> CommandResult<ConnectionEndedView> {
     let connection = id_arg(&connection, "connection")?;
-    let budget = timeout_of(timeout_ms);
+    let budget = timeout_of(timeout_ms)?;
     let deadline = Instant::now() + Duration::from_millis(budget);
     loop {
         // Register the waiter before reading, so an end recorded right now is not missed:
@@ -518,6 +668,9 @@ pub async fn connection_end(
         notice.as_mut().enable();
         if let Some(end) = state.links.retained(connection) {
             return Ok(end);
+        }
+        if state.is_retired() {
+            return Err(Failure::shutting_down());
         }
         if !state.links.knows(connection) {
             return Err(Failure::unknown_connection(connection));
@@ -543,10 +696,10 @@ pub async fn begin_disconnect(
     connection: String,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host.begin_disconnect(connection).map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    submit(&state, |bleng| {
+        bleng.begin_disconnect(ConnectionId { value: connection })
+    })
+    .await
 }
 
 // GATT.
@@ -558,12 +711,10 @@ pub async fn begin_discover_gatt(
     connection: String,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_discover_gatt(connection)
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    submit(&state, |bleng| {
+        bleng.begin_discover_gatt(ConnectionId { value: connection })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -576,12 +727,16 @@ pub async fn begin_read_characteristic(
     let connection = id_arg(&connection, "connection")?;
     let session = id_arg(&session, "session")?;
     let characteristic = id_arg(&characteristic, "characteristic")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_read_characteristic(connection, session, characteristic)
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    submit(&state, |bleng| {
+        bleng.begin_read_characteristic(
+            ConnectionId { value: connection },
+            GattSessionId { value: session },
+            GattCharacteristicId {
+                value: characteristic,
+            },
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -591,24 +746,24 @@ pub async fn begin_write_characteristic(
     session: String,
     characteristic: String,
     value: String,
-    write_type: WriteTypeDto,
+    write_type: WriteType,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
     let session = id_arg(&session, "session")?;
     let characteristic = id_arg(&characteristic, "characteristic")?;
     let bytes = bytes_arg(&value)?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_write_characteristic(
-            connection,
-            session,
-            characteristic,
+    submit(&state, move |bleng| {
+        bleng.begin_write_characteristic(
+            ConnectionId { value: connection },
+            GattSessionId { value: session },
+            GattCharacteristicId {
+                value: characteristic,
+            },
             bytes,
-            write_type.into(),
+            write_type,
         )
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -623,16 +778,20 @@ pub async fn begin_read_descriptor(
     let session = id_arg(&session, "session")?;
     let characteristic = id_arg(&characteristic, "characteristic")?;
     let descriptor = id_arg(&descriptor, "descriptor")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_read_descriptor(connection, session, characteristic, descriptor)
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    submit(&state, |bleng| {
+        bleng.begin_read_descriptor(
+            ConnectionId { value: connection },
+            GattSessionId { value: session },
+            GattCharacteristicId {
+                value: characteristic,
+            },
+            GattDescriptorId { value: descriptor },
+        )
+    })
+    .await
 }
 
-/// Submits a descriptor write. A receipt is not a read-back; read the descriptor to see what the
-/// peer holds.
+/// Submits a descriptor write.
 #[tauri::command]
 pub async fn begin_write_descriptor(
     state: State<'_, Arc<HostState>>,
@@ -647,12 +806,18 @@ pub async fn begin_write_descriptor(
     let characteristic = id_arg(&characteristic, "characteristic")?;
     let descriptor = id_arg(&descriptor, "descriptor")?;
     let bytes = bytes_arg(&value)?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_write_descriptor(connection, session, characteristic, descriptor, bytes)
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    submit(&state, move |bleng| {
+        bleng.begin_write_descriptor(
+            ConnectionId { value: connection },
+            GattSessionId { value: session },
+            GattCharacteristicId {
+                value: characteristic,
+            },
+            GattDescriptorId { value: descriptor },
+            bytes,
+        )
+    })
+    .await
 }
 
 /// Connected RSSI is a bounded request/response, not a subscription.
@@ -662,10 +827,10 @@ pub async fn begin_read_rssi(
     connection: String,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host.begin_read_rssi(connection).map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    submit(&state, |bleng| {
+        bleng.begin_read_rssi(ConnectionId { value: connection })
+    })
+    .await
 }
 
 /// Queries the link's MTU and payload limits without asking the platform to negotiate.
@@ -675,10 +840,10 @@ pub async fn begin_query_mtu(
     connection: String,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host.begin_query_mtu(connection).map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    submit(&state, |bleng| {
+        bleng.begin_query_mtu(ConnectionId { value: connection })
+    })
+    .await
 }
 
 /// The result is the platform's snapshot after the request, never an echo of `mtu`.
@@ -689,52 +854,45 @@ pub async fn begin_request_mtu(
     mtu: u16,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_request_mtu(connection, mtu)
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    if !(MIN_MTU..=MAX_MTU).contains(&mtu) {
+        return Err(Failure::input(
+            "invalid_mtu",
+            "mtu must be an integer between 23 and 517",
+        ));
+    }
+    submit(&state, |bleng| {
+        bleng.begin_request_mtu(ConnectionId { value: connection }, mtu)
+    })
+    .await
 }
 
-/// A successful terminal only means the platform accepted the request; no platform reports the
-/// effective scheduling back.
 #[tauri::command]
 pub async fn begin_set_connection_priority(
     state: State<'_, Arc<HostState>>,
     connection: String,
-    priority: ConnectionPriorityDto,
+    priority: ConnectionPriority,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    let priority: ConnectionPriority = priority.into();
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_set_connection_priority(connection, priority)
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    submit(&state, |bleng| {
+        bleng.begin_set_connection_priority(ConnectionId { value: connection }, priority)
+    })
+    .await
 }
 
-/// Asks the platform to drop its cached topology; the engine drops its own too, so the next
-/// discovery yields a new session.
 #[tauri::command]
 pub async fn begin_gatt_cache_refresh(
     state: State<'_, Arc<HostState>>,
     connection: String,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_refresh_gatt_cache(connection)
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    submit(&state, |bleng| {
+        bleng.begin_refresh_gatt_cache(ConnectionId { value: connection })
+    })
+    .await
 }
 
 // Bonding.
 
-/// Submits a bond. Interim platform states are pulled with [`bond_next`]; the receipt is
-/// [`wait_operation`].
 #[tauri::command]
 pub async fn begin_bond(
     state: State<'_, Arc<HostState>>,
@@ -742,76 +900,81 @@ pub async fn begin_bond(
     pin: Option<String>,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let pending = host.begin_bond(connection, pin).map_err(Failure::host)?;
-    let operation = state.next_operation();
-    state.put_bond_lane(operation, pending.progress);
-    state.put_submission(
-        operation,
-        Submitted::Plain(OperationEntry::new(Arc::new(pending.command))),
-    );
-    Ok(OperationView { operation })
+    state.ask_permission();
+    let bleng = state.owner()?;
+    let reservation = state.reserve_submission()?;
+    let handoff = bleng
+        .begin_create_bond_lane(ConnectionId { value: connection }, pin)
+        .map_err(Failure::host)?;
+    bond(&state, reservation, handoff)
 }
 
-/// Submits the reverse bond direction. Success is the platform-reported `none` state.
 #[tauri::command]
 pub async fn begin_remove_bond(
     state: State<'_, Arc<HostState>>,
     connection: String,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let pending = host.begin_remove_bond(connection).map_err(Failure::host)?;
-    let operation = state.next_operation();
-    state.put_bond_lane(operation, pending.progress);
-    state.put_submission(
-        operation,
-        Submitted::Plain(OperationEntry::new(Arc::new(pending.command))),
-    );
-    Ok(OperationView { operation })
+    state.ask_permission();
+    let bleng = state.owner()?;
+    let reservation = state.reserve_submission()?;
+    let handoff = bleng
+        .begin_remove_bond_lane(ConnectionId { value: connection })
+        .map_err(Failure::host)?;
+    bond(&state, reservation, handoff)
 }
 
 /// The next bond progress step.
 ///
 /// Progress is observation only: the terminal receipt stays on [`wait_operation`], so `ended` here
-/// never replaces it. A terminal step retires the lane; a lane that ended or failed is a typed
-/// `Failure` (`bond.ended` / `bond.failed`) and the caller should stop pulling.
+/// never replaces it. A terminal step retires the lane; a lane that ended or failed projects
+/// through `bleng::failure` so error category and platform details stay consistent with RN.
 #[tauri::command]
 pub async fn bond_next(
     state: State<'_, Arc<HostState>>,
     operation: u64,
     timeout_ms: Option<u64>,
 ) -> CommandResult<BondStateView> {
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
     let lane = state.bond_lane(operation).ok_or_else(|| {
         Failure::operation(
             "wrong_operation",
             format!("operation {operation} has no bond progress lane"),
         )
     })?;
-    let budget = timeout_of(timeout_ms);
-    let step = tokio::time::timeout(Duration::from_millis(budget), lane.next_state())
-        .await
-        .map_err(|_| Failure::lane_timeout("bond", budget))?
-        .map_err(Failure::bond_delivery)?;
+    let budget = timeout_of(timeout_ms)?;
+    let step = match tokio::time::timeout(Duration::from_millis(budget), lane.next_state()).await {
+        Err(_) => return Err(Failure::lane_timeout("bond", budget)),
+        Ok(Ok(step)) => step,
+        Ok(Err(error)) => {
+            if !matches!(error, bleng::lanes::RetainedLaneError::Pending) {
+                state.retire_bond_lane(operation);
+            }
+            return Err(bond_progress_failure(error));
+        }
+    };
     match step {
         BondProgressStep::State { state: bond, ended } => {
             if ended {
                 state.retire_bond_lane(operation);
             }
-            Ok(BondStateView {
-                state: bond.into(),
-                ended,
-            })
+            Ok(BondStateView { state: bond, ended })
         }
         BondProgressStep::End(end) => {
             state.retire_bond_lane(operation);
-            Err(Failure::operation("bond.ended", format!("{end:?}")))
+            let failure = bleng::failure::bond_progress_end_failure(end)
+                .unwrap_or_else(|| Failure::operation("bond.ended", format!("{end:?}")));
+            Err(failure)
         }
         BondProgressStep::Failed(error) => {
             state.retire_bond_lane(operation);
-            Err(Failure::operation("bond.failed", error.message))
+            Err(bleng::failure::ble_failure(
+                bleng_core::FailureDomain::Operation,
+                "ble",
+                error,
+            ))
         }
     }
 }
@@ -823,17 +986,11 @@ pub async fn bond_next(
 #[tauri::command]
 pub async fn begin_device_query(
     state: State<'_, Arc<HostState>>,
-    kind: DeviceQueryKindDto,
+    kind: DeviceQueryKind,
     services: Option<Vec<String>>,
 ) -> CommandResult<OperationView> {
-    let kind: DeviceQueryKind = kind.into();
     let services = uuids(&services.unwrap_or_default())?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_query_devices(kind, services)
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    submit(&state, |bleng| bleng.begin_query_devices(kind, services)).await
 }
 
 /// Adopts one inventory key as an addressable peripheral.
@@ -841,7 +998,13 @@ pub async fn begin_device_query(
 /// Nothing is connected here — the returned id submits a normal `begin_connect`. The key is an
 /// owner-scoped identity, so a backend that never allocated it refuses the connect.
 #[tauri::command]
-pub async fn adopt_peripheral(key: String) -> CommandResult<PeripheralView> {
+pub async fn adopt_peripheral(
+    state: State<'_, Arc<HostState>>,
+    key: String,
+) -> CommandResult<PeripheralView> {
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
     id_arg(&key, "key").map_err(|_| {
         Failure::input(
             "invalid_peripheral_key",
@@ -867,39 +1030,18 @@ pub async fn adopt_platform(
             "the platform identity is empty",
         ));
     }
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_adopt_platform(platform_id)
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
+    submit(&state, move |bleng| bleng.begin_adopt_platform(platform_id)).await
 }
 
-/// Submits one companion-device association. A platform without a companion model refuses with a
-/// typed failure, never a silent no-op.
-#[tauri::command]
-pub async fn begin_companion_association(
-    state: State<'_, Arc<HostState>>,
-    service_uuids: Option<Vec<String>>,
-    display_name: Option<String>,
-) -> CommandResult<OperationView> {
-    let service_uuids = uuids(&service_uuids.unwrap_or_default())?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_associate_companion(service_uuids, display_name)
-        .map_err(Failure::host)?;
-    Ok(plain(&state, command))
-}
-
-/// Opens the window's companion-presence lane. Presence is an association fact, not a link, and the
-/// lane reports transitions observed after it was installed.
+/// Opens the window's companion-presence lane.
 #[tauri::command]
 pub async fn begin_companion_presence(state: State<'_, Arc<HostState>>) -> CommandResult<()> {
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let handoff = host.begin_companion_presence().map_err(Failure::host)?;
-    state.set_companion_presence(handoff.delivery);
+    state.ask_permission();
+    let bleng = state.owner()?;
+    let lane = bleng
+        .observe_companion_presence()
+        .map_err(companion_presence_submission_failure)?;
+    state.set_companion_presence(lane);
     Ok(())
 }
 
@@ -908,16 +1050,31 @@ pub async fn begin_companion_presence(state: State<'_, Arc<HostState>>) -> Comma
 pub async fn companion_presence_next(
     state: State<'_, Arc<HostState>>,
     timeout_ms: Option<u64>,
-) -> CommandResult<CompanionPresenceView> {
+) -> CommandResult<CompanionPresence> {
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
     let lane = state
-        .companion_presence()
+        .companion_presence_lane()
         .ok_or_else(Failure::no_companion_presence)?;
-    let budget = timeout_of(timeout_ms);
-    tokio::time::timeout(Duration::from_millis(budget), lane.next_event())
-        .await
-        .map_err(|_| Failure::lane_timeout("companion_presence", budget))?
-        .map(CompanionPresenceView::from)
-        .map_err(Failure::companion_presence_delivery)
+    let budget = timeout_of(timeout_ms)?;
+    match tokio::time::timeout(Duration::from_millis(budget), lane.next_event()).await {
+        Err(_) => Err(Failure::lane_timeout("companion_presence", budget)),
+        Ok(Ok(presence)) => Ok(presence),
+        Ok(Err(error)) => {
+            if !matches!(error, bleng::lanes::StreamDeliveryError::PullBusy) {
+                state.retire_companion_presence_if(&lane);
+            }
+            Err(companion_presence_delivery_failure(error))
+        }
+    }
+}
+
+/// Detaches the window's companion-presence observation lane.
+#[tauri::command]
+pub async fn detach_companion_presence(state: State<'_, Arc<HostState>>) -> CommandResult<()> {
+    state.detach_companion_presence();
+    Ok(())
 }
 
 // Subscriptions.
@@ -930,28 +1087,35 @@ pub async fn begin_subscription(
     connection: String,
     session: String,
     characteristic: String,
-    mode: NotificationModeDto,
+    mode: NotificationModeRequest,
 ) -> CommandResult<OperationView> {
+    state.ask_permission();
     let connection_id = id_arg(&connection, "connection")?;
     let session_id = id_arg(&session, "session")?;
     let characteristic_id = id_arg(&characteristic, "characteristic")?;
-    let mode: NotificationModeRequest = mode.into();
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let handoff = host
-        .begin_notifications(connection_id, session_id, characteristic_id, mode)
+    let bleng = state.owner()?;
+    let reservation = state.reserve_submission()?;
+    let handoff = bleng
+        .begin_enable_notifications_lane(
+            ConnectionId {
+                value: connection_id,
+            },
+            GattSessionId { value: session_id },
+            GattCharacteristicId {
+                value: characteristic_id,
+            },
+            mode,
+        )
         .map_err(Failure::host)?;
-    let command = Arc::new(host.bind_command(OperationKindDto::Subscribe, handoff.operation));
-    let entry = OperationEntry::new(Arc::clone(&command));
-    let operation = state.next_operation();
-    state.put_submission(
-        operation,
-        Submitted::Subscription {
-            entry,
-            command,
-            delivery: handoff.delivery,
+    let operation = reservation.commit(Submitted::EnableSubscription {
+        command: handoff.operation,
+        delivery: handoff.delivery,
+        target: SubscriptionTarget {
+            connection: connection_id,
+            session: session_id,
+            characteristic: characteristic_id,
         },
-    );
+    })?;
     Ok(OperationView { operation })
 }
 
@@ -962,59 +1126,57 @@ pub async fn wait_subscription_enabled(
     state: State<'_, Arc<HostState>>,
     operation: u64,
     timeout_ms: Option<u64>,
-) -> CommandResult<SubscribedView> {
-    let submitted = state
-        .submission(operation)
-        .ok_or_else(|| Failure::unknown_operation(operation))?;
-    let (command, delivery) = match submitted {
-        Submitted::Subscription {
-            command, delivery, ..
-        } => (command, delivery),
-        other => {
-            return Err(Failure::wrong_operation(
-                operation,
-                other.kind(),
-                "wait_subscription_enabled",
-            ));
-        }
-    };
+) -> CommandResult<SubscriptionView> {
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
+    let wait_guard = state.begin_wait(operation)?;
+    let SubscriptionEnable {
+        command,
+        delivery,
+        target,
+    } = wait_guard
+        .clone_submitted()
+        .into_enable_subscription()
+        .map_err(|kind| Failure::wrong_operation(operation, kind, "wait_subscription_enabled"))?;
+    let budget = timeout_of(timeout_ms)?;
     let result = command
-        .wait(timeout_of(timeout_ms))
+        .wait(budget)
         .await
         .map_err(|error| Failure::terminal(command.kind(), error));
-    let subscription = finish_wait(&state, operation, result)?;
+    let subscription = state.finish_submission(wait_guard, result)?;
     let id = subscription.subscription.value;
-    state.track_subscription(
+    let view = subscription.into_view();
+    state.install_subscription(
         id,
         SubscriptionEntry {
-            actual_mode: subscription.actual_mode.map(crate::models::resolve_mode),
+            actual_mode: view.actual_mode,
             delivery,
+            target,
+            detached: false,
+            disconnected: false,
+            disconnected_seq: None,
         },
     );
-    Ok(SubscribedView::from(subscription))
+    Ok(view)
 }
 
 /// The next item on one subscription's lane: a value or the subscription's end.
-///
-/// A terminal is retained: the same end comes back until the caller retires the subscription
-/// with `begin_disable_subscription`, so a reader that missed it does not lose it.
 #[tauri::command]
 pub async fn subscription_next(
     state: State<'_, Arc<HostState>>,
-    connection: String,
-    session: String,
     subscription: String,
-    characteristic: String,
     timeout_ms: Option<u64>,
 ) -> CommandResult<NotificationView> {
-    let connection = id_arg(&connection, "connection")?;
-    let session = id_arg(&session, "subscription session")?;
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
     let subscription = id_arg(&subscription, "subscription")?;
-    let characteristic = id_arg(&characteristic, "characteristic")?;
     let entry = state
         .subscription(subscription)
         .ok_or_else(|| Failure::no_subscription(subscription))?;
-    let budget = timeout_of(timeout_ms);
+    let target = entry.target;
+    let budget = timeout_of(timeout_ms)?;
     let event = match tokio::time::timeout(
         Duration::from_millis(budget),
         entry.delivery.next_event(),
@@ -1023,44 +1185,150 @@ pub async fn subscription_next(
     {
         Err(_) => return Err(Failure::lane_timeout("subscription", budget)),
         Ok(Ok(event)) => event,
-        Ok(Err(error)) => return Err(Failure::notification_delivery(error)),
+        Ok(Err(error)) => {
+            if !matches!(
+                error,
+                bleng::lanes::NotificationDeliveryError::PullBusy
+                    | bleng::lanes::NotificationDeliveryError::Detached
+            ) {
+                state.retire_subscription(subscription);
+            }
+            return Err(notification_delivery_failure(error));
+        }
     };
     Ok(match event {
         NotificationEvent::Value { value } => NotificationView::Value {
-            connection: connection.to_string(),
-            session: session.to_string(),
+            connection: target.connection.to_string(),
+            session: target.session.to_string(),
             subscription: subscription.to_string(),
-            characteristic: characteristic.to_string(),
+            characteristic: target.characteristic.to_string(),
             value: base64_encode(&value),
         },
-        NotificationEvent::Ended(end) => NotificationView::Ended {
-            connection: connection.to_string(),
-            session: session.to_string(),
-            subscription: subscription.to_string(),
-            reason: bleng_host::notification_end_reason(end.reason),
-        },
+        NotificationEvent::Ended(end) => {
+            state.retire_subscription(subscription);
+            NotificationView::Ended {
+                connection: target.connection.to_string(),
+                session: target.session.to_string(),
+                subscription: subscription.to_string(),
+                reason: end.reason,
+            }
+        }
     })
 }
 
-/// Submits a disable for a subscription this window opened. The subscription lane reports its own
-/// end; a receipt is not proof the peer stopped sending.
+/// Drains up to `max_values` items on one subscription's lane in a single IPC crossing.
+#[tauri::command]
+pub async fn subscription_next_batch(
+    state: State<'_, Arc<HostState>>,
+    subscription: String,
+    max_values: Option<u32>,
+    timeout_ms: Option<u64>,
+) -> CommandResult<Vec<NotificationView>> {
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
+    let subscription = id_arg(&subscription, "subscription")?;
+    let limit = batch_limit_of(max_values, "maxValues")?;
+    let entry = state
+        .subscription(subscription)
+        .ok_or_else(|| Failure::no_subscription(subscription))?;
+    let target = entry.target;
+    let budget = timeout_of(timeout_ms)?;
+    let events = match tokio::time::timeout(
+        Duration::from_millis(budget),
+        entry.delivery.next_events(limit),
+    )
+    .await
+    {
+        Err(_) => return Err(Failure::lane_timeout("subscription", budget)),
+        Ok(Ok(events)) => events,
+        Ok(Err(error)) => {
+            if !matches!(
+                error,
+                bleng::lanes::NotificationDeliveryError::PullBusy
+                    | bleng::lanes::NotificationDeliveryError::Detached
+            ) {
+                state.retire_subscription(subscription);
+            }
+            return Err(notification_delivery_failure(error));
+        }
+    };
+    let mut views = Vec::with_capacity(events.len());
+    let mut ended = false;
+    for event in events {
+        match event {
+            NotificationEvent::Value { value } => views.push(NotificationView::Value {
+                connection: target.connection.to_string(),
+                session: target.session.to_string(),
+                subscription: subscription.to_string(),
+                characteristic: target.characteristic.to_string(),
+                value: base64_encode(&value),
+            }),
+            NotificationEvent::Ended(end) => {
+                ended = true;
+                views.push(NotificationView::Ended {
+                    connection: target.connection.to_string(),
+                    session: target.session.to_string(),
+                    subscription: subscription.to_string(),
+                    reason: end.reason,
+                });
+            }
+        }
+    }
+    if ended {
+        state.retire_subscription(subscription);
+    }
+    Ok(views)
+}
+
+/// Detaches the window's local subscription observation lane without disabling remote CCCD.
+#[tauri::command]
+pub async fn detach_subscription(
+    state: State<'_, Arc<HostState>>,
+    subscription: String,
+) -> CommandResult<()> {
+    let subscription = id_arg(&subscription, "subscription")?;
+    state.detach_subscription(subscription);
+    Ok(())
+}
+
+/// Submits a disable for a subscription this window opened.
 #[tauri::command]
 pub async fn begin_disable_subscription(
     state: State<'_, Arc<HostState>>,
-    connection: String,
-    session: String,
     subscription: String,
 ) -> CommandResult<OperationView> {
-    let connection = id_arg(&connection, "connection")?;
-    let session = id_arg(&session, "session")?;
+    let bleng = state.owner()?;
     let subscription = id_arg(&subscription, "subscription")?;
-    let guard = state.owner().await;
-    let host = require_owner(&guard)?;
-    let command = host
-        .begin_disable_notifications(connection, session, subscription)
-        .map_err(Failure::host)?;
-    state.take_subscription(subscription);
-    Ok(plain(&state, command))
+    let entry = state
+        .subscription(subscription)
+        .ok_or_else(|| Failure::no_subscription(subscription))?;
+    let target = entry.target;
+    let reservation = state.reserve_submission()?;
+    let command = match bleng.begin_disable_notifications(
+        ConnectionId {
+            value: target.connection,
+        },
+        GattSessionId {
+            value: target.session,
+        },
+        SubscriptionId {
+            value: subscription,
+        },
+    ) {
+        Ok(command) => command,
+        Err(error) => {
+            if entry.disconnected {
+                state.retire_subscription_and_detach(subscription);
+            }
+            return Err(Failure::host(error));
+        }
+    };
+    let operation = reservation.commit(Submitted::DisableSubscription {
+        command,
+        subscription,
+    })?;
+    Ok(OperationView { operation })
 }
 
 // The two generic exits every submission shares.
@@ -1068,30 +1336,29 @@ pub async fn begin_disable_subscription(
 /// Consumes the terminal of any plain submission: a read's bytes, a discovery's topology, an MTU
 /// snapshot, a bond receipt, an empty acknowledgement.
 ///
-/// A submission bound to a lane (connect, scan start, subscription enable) is answered by its own
-/// `wait_*`, which is also where that lane is installed; asking here is a typed
-/// `wrong_operation`, never a half-installed lane.
+/// A subscription disable is answered here too, and its completion is what retires that lane — a
+/// failed disable leaves the subscription open and still pullable. A submission bound to a lane
+/// (connect, scan start, subscription enable) is answered by its own `wait_*`, which is also where
+/// that lane is installed; asking here is a typed `wrong_operation`, never a half-installed lane.
 #[tauri::command]
 pub async fn wait_operation(
     state: State<'_, Arc<HostState>>,
     operation: u64,
     timeout_ms: Option<u64>,
 ) -> CommandResult<serde_json::Value> {
-    let submitted = state
-        .submission(operation)
-        .ok_or_else(|| Failure::unknown_operation(operation))?;
-    let entry = match submitted {
-        Submitted::Plain(entry) => entry,
-        other => {
-            return Err(Failure::wrong_operation(
-                operation,
-                other.kind(),
-                "waitable by wait_operation",
-            ));
-        }
-    };
-    let result = entry.pending.wait(timeout_of(timeout_ms)).await;
-    finish_wait(&state, operation, result)
+    // The owner is gone, so no terminal can arrive: the lifecycle fact is the honest answer, and
+    // retirement already released the submissions no pull consumed.
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
+    let wait_guard = state.begin_wait(operation)?;
+    let submitted = wait_guard.clone_submitted();
+    let (pending, completion) = submitted
+        .waitable()
+        .map_err(|kind| Failure::wrong_operation(operation, kind, "wait_operation"))?;
+    let budget = timeout_of(timeout_ms)?;
+    let result = pending.wait(budget).await;
+    state.finish_generic_wait(wait_guard, completion, result)
 }
 
 /// Requests cancellation of a submitted operation. The receipt's `outcome` is the platform's typed
@@ -1102,9 +1369,11 @@ pub async fn cancel_operation(
     state: State<'_, Arc<HostState>>,
     operation: u64,
 ) -> CommandResult<CancelView> {
-    let pending = state
-        .pending(operation)
-        .ok_or_else(|| Failure::unknown_operation(operation))?;
-    let outcome = pending.cancel().await?;
-    Ok(CancelView::new(outcome))
+    // No platform is left to accept or refuse a cancel once the owner retired.
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
+    let submitted = state.submission_or_unknown(operation)?;
+    let outcome = submitted.cancel().await?;
+    Ok(CancelView { outcome })
 }

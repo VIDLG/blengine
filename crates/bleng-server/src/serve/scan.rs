@@ -6,16 +6,30 @@
 use super::*;
 
 impl Daemon {
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn scan_start(
         self: &Arc<Self>,
+        slot: &OperationSlot,
         current: &str,
+        lease_id: u64,
+        session_token: u64,
         tx: &mpsc::Sender<ServerFrame>,
         millis: Option<u64>,
         options: ScanOptions,
     ) -> Control {
+        if let Some(ms) = millis
+            && (ms == 0 || ms > MAX_SCAN_MILLIS)
+        {
+            send_request_error(
+                tx,
+                format!("scan millis must be between 1 and {MAX_SCAN_MILLIS}"),
+            )
+            .await;
+            return Control::Continue;
+        }
         let busy = {
-            let state = self.state.lock().unwrap();
-            state.scan.as_ref().map(|active| active.owner.clone())
+            let state = self.lock_state();
+            state.scan.as_ref().map(|active| active.owner_label.clone())
         };
         if let Some(owner) = busy {
             self.log("scan.busy", &format!("id={current} owner={owner}"));
@@ -24,55 +38,98 @@ impl Daemon {
         }
 
         let filter_count = filter_predicate_count(&options);
-        let scan = self.host.lock().await.begin_scan(options);
-        let scan = match scan {
-            Ok(scan) => scan,
+        let handoff = match self.bleng.begin_scan_lane(options) {
+            Ok(handoff) => handoff,
             Err(error) => {
-                send_host_error(tx, &error).await;
+                send_host_error(tx, error).await;
                 return Control::Continue;
             }
         };
-        let recorded = self
-            .slot
-            .record(OperationKindDto::ScanStart, scan.operation());
-        let started = scan.wait_started(OPERATION_TIMEOUT_MS).await;
-        drop(recorded);
+        let started = self
+            .wait_operation_with_reaper(
+                slot,
+                Arc::clone(&handoff.operation),
+                OPERATION_TIMEOUT_MS,
+                |daemon, session| async move {
+                    daemon.stop_scan_best_effort(session).await;
+                },
+            )
+            .await;
         let session = match started {
             Ok(session) => session,
             Err(error) => {
-                send_host_error(tx, &error).await;
+                send_host_error(tx, error).await;
                 return Control::Continue;
             }
         };
 
         enum StartOutcome {
             Won,
+            WonOverflowed,
+            WonClosed,
             Lost(String),
+            LeaseGone,
         }
-        let outcome = {
-            let mut state = self.state.lock().unwrap();
-            if let Some(active) = &state.scan {
-                StartOutcome::Lost(active.owner.clone())
-            } else {
-                state.scan = Some(ActiveScan {
-                    session,
-                    owner: current.to_owned(),
-                });
-                if let Some(lease) = state.leases.get_mut(current) {
-                    lease.observing = true;
-                    lease.owner = true;
+        let outcome =
+            {
+                let mut state = self.lock_state();
+                if let Some(active) = &state.scan {
+                    StartOutcome::Lost(active.owner_label.clone())
+                } else if let Some(lease) = state.leases.get_mut(current).filter(|lease| {
+                    lease.lease_id == lease_id && lease.session_token == session_token
+                }) {
+                    let frame = ServerFrame::ScanStarted {
+                        session: session.value.to_string(),
+                    };
+                    match lease.sender.try_send(frame) {
+                        Ok(()) => {
+                            let owner_label = lease.public_label();
+                            lease.observing = true;
+                            lease.owner = true;
+                            state.scan = Some(ActiveScan {
+                                session,
+                                owner: current.to_owned(),
+                                owner_lease_id: lease_id,
+                                owner_label,
+                            });
+                            StartOutcome::Won
+                        }
+                        Err(mpsc::error::TrySendError::Full(_)) => StartOutcome::WonOverflowed,
+                        Err(mpsc::error::TrySendError::Closed(_)) => StartOutcome::WonClosed,
+                    }
+                } else {
+                    StartOutcome::LeaseGone
                 }
-                StartOutcome::Won
-            }
-        };
+            };
 
         match outcome {
+            StartOutcome::LeaseGone | StartOutcome::WonClosed => {
+                // This lease was evicted, replaced, or its writer closed while `begin_scan_lane`
+                // waited; stop the physical scan in a tracked task so dropping `dispatch` cannot
+                // abandon cleanup.
+                let daemon = Arc::clone(self);
+                self.spawn_tracked(async move {
+                    daemon.stop_scan_best_effort(session).await;
+                });
+                return Control::Close;
+            }
+            StartOutcome::WonOverflowed => {
+                let daemon = Arc::clone(self);
+                let owner = current.to_owned();
+                self.spawn_tracked(async move {
+                    daemon.stop_scan_best_effort(session).await;
+                    daemon.handle_overflow(vec![(owner, lease_id)]).await;
+                });
+                return Control::Close;
+            }
             StartOutcome::Lost(owner) => {
-                // Another client won the race; stop the scan we just started.
+                // Another client won the race; stop the scan we just started before awaiting
+                // `Busy` delivery so dropping `dispatch` cannot orphan the physical scan.
+                let daemon = Arc::clone(self);
+                self.spawn_tracked(async move {
+                    daemon.stop_scan_best_effort(session).await;
+                });
                 send_frame(tx, &ServerFrame::Busy { owner }).await;
-                self.stop_scan_best_effort(session).await;
-                let overflowed = self.finish_scan(session);
-                self.evict(overflowed);
             }
             StartOutcome::Won => {
                 self.log(
@@ -82,16 +139,9 @@ impl Daemon {
                         session.value
                     ),
                 );
-                send_frame(
-                    tx,
-                    &ServerFrame::ScanStarted {
-                        session: session.value.to_string(),
-                    },
-                )
-                .await;
                 let daemon = Arc::clone(self);
-                tokio::spawn(async move {
-                    daemon.run_scan(scan, session, millis).await;
+                self.spawn_tracked(async move {
+                    daemon.run_scan(handoff, session, millis).await;
                 });
             }
         }
@@ -101,14 +151,19 @@ impl Daemon {
     pub(super) async fn scan_watch(
         self: &Arc<Self>,
         current: &str,
+        lease_id: u64,
         tx: &mpsc::Sender<ServerFrame>,
     ) -> Control {
         let session = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.lock_state();
             match &state.scan {
                 Some(active) => {
                     let session = active.session;
-                    if let Some(lease) = state.leases.get_mut(current) {
+                    if let Some(lease) = state
+                        .leases
+                        .get_mut(current)
+                        .filter(|lease| lease.lease_id == lease_id)
+                    {
                         lease.observing = true;
                     }
                     Some(session)
@@ -127,15 +182,7 @@ impl Daemon {
                 .await
             }
             None => {
-                send_frame(
-                    tx,
-                    &ServerFrame::Error {
-                        category: ErrorCategoryDto::Scan,
-                        code: None,
-                        message: "no active scan".to_owned(),
-                    },
-                )
-                .await
+                send_request_error(tx, "no active scan").await;
             }
         }
         Control::Continue
@@ -143,7 +190,9 @@ impl Daemon {
 
     pub(super) async fn scan_stop(
         self: &Arc<Self>,
+        slot: &OperationSlot,
         current: &str,
+        lease_id: u64,
         tx: &mpsc::Sender<ServerFrame>,
     ) -> Control {
         enum Outcome {
@@ -152,17 +201,21 @@ impl Daemon {
             Idle,
         }
         let outcome = {
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             match &state.scan {
-                Some(active) if active.owner == current => Outcome::Stop(active.session),
+                Some(active) if active.owner == current && active.owner_lease_id == lease_id => {
+                    Outcome::Stop(active.session)
+                }
                 Some(_) => Outcome::NotOwner,
                 None => Outcome::Idle,
             }
         };
         match outcome {
             Outcome::Stop(session) => {
-                let host = self.host.lock().await;
-                match host.stop_scan(session, OPERATION_TIMEOUT_MS).await {
+                match slot
+                    .wait(self.bleng.begin_stop_scan(session), OPERATION_TIMEOUT_MS)
+                    .await
+                {
                     Ok(()) => {
                         self.log(
                             "scan.stop",
@@ -176,31 +229,15 @@ impl Daemon {
                         )
                         .await
                     }
-                    Err(error) => send_host_error(tx, &error).await,
+                    Err(error) => send_host_error(tx, error).await,
                 }
             }
             Outcome::NotOwner => {
                 self.log("scan.stop.rejected", &format!("id={current} not-owner"));
-                send_frame(
-                    tx,
-                    &ServerFrame::Error {
-                        category: ErrorCategoryDto::Scan,
-                        code: None,
-                        message: "not the scan owner".to_owned(),
-                    },
-                )
-                .await
+                send_request_error(tx, "not the scan owner").await;
             }
             Outcome::Idle => {
-                send_frame(
-                    tx,
-                    &ServerFrame::Error {
-                        category: ErrorCategoryDto::Scan,
-                        code: None,
-                        message: "no active scan".to_owned(),
-                    },
-                )
-                .await
+                send_request_error(tx, "no active scan").await;
             }
         }
         Control::Continue
@@ -208,12 +245,13 @@ impl Daemon {
 
     pub(super) async fn run_scan(
         self: Arc<Self>,
-        scan: ScanHandle,
+        handoff: ScanHandoff,
         session: ScanSessionId,
         millis: Option<u64>,
     ) {
-        let deadline =
-            millis.map(|value| tokio::time::Instant::now() + Duration::from_millis(value));
+        let deadline = millis.and_then(|value| {
+            tokio::time::Instant::now().checked_add(Duration::from_millis(value))
+        });
         let mut stopped = false;
         loop {
             let event = if let Some(deadline) = deadline {
@@ -221,12 +259,12 @@ impl Daemon {
                 if now >= deadline {
                     break;
                 }
-                match tokio::time::timeout(deadline - now, scan.next_event()).await {
+                match tokio::time::timeout(deadline - now, handoff.delivery.next_event()).await {
                     Ok(result) => result,
                     Err(_) => break,
                 }
             } else {
-                scan.next_event().await
+                handoff.delivery.next_event().await
             };
             match event {
                 Ok(ScanEvent::Advertisement { advertisement }) => {
@@ -245,18 +283,19 @@ impl Daemon {
             self.stop_scan_best_effort(session).await;
         }
         let overflowed = self.finish_scan(session);
-        self.evict(overflowed);
+        self.handle_overflow(overflowed).await;
     }
 
     pub(super) async fn stop_scan_best_effort(self: &Arc<Self>, session: ScanSessionId) {
-        let host = self.host.lock().await;
-        let _ = host.stop_scan(session, OPERATION_TIMEOUT_MS).await;
+        if let Ok(op) = self.bleng.begin_stop_scan(session) {
+            let _ = op.wait(OPERATION_TIMEOUT_MS).await;
+        }
     }
 
     pub(super) fn broadcast_event(
         self: &Arc<Self>,
         advertisement: &AdvertisementObservation,
-    ) -> Vec<String> {
+    ) -> Vec<(String, u64)> {
         let frame = ServerFrame::Event {
             peripheral: advertisement.peripheral_id.value.to_string(),
             rssi: advertisement.rssi,
@@ -266,14 +305,33 @@ impl Daemon {
                 .iter()
                 .map(|uuid| uuid.value.clone())
                 .collect(),
+            manufacturer_data: advertisement
+                .manufacturer_data
+                .iter()
+                .map(|entry| WireManufacturerData {
+                    company_id: entry.company_id,
+                    payload: base64_encode(&entry.payload),
+                })
+                .collect(),
+            service_data: advertisement
+                .service_data
+                .iter()
+                .map(|entry| WireServiceData {
+                    service_uuid: entry.service_uuid.clone(),
+                    payload: base64_encode(&entry.payload),
+                })
+                .collect(),
+            connectable: advertisement.connectable,
         };
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         let mut overflowed = Vec::new();
         for (id, lease) in &state.leases {
-            if lease.observing {
+            if lease.connected && lease.hello_completed && lease.observing {
                 match lease.sender.try_send(frame.clone()) {
                     Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => overflowed.push(id.clone()),
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        overflowed.push((id.clone(), lease.lease_id))
+                    }
                     Err(mpsc::error::TrySendError::Closed(_)) => {}
                 }
             }
@@ -281,52 +339,75 @@ impl Daemon {
         overflowed
     }
 
-    pub(super) fn finish_scan(self: &Arc<Self>, session: ScanSessionId) -> Vec<String> {
-        let mut state = self.state.lock().unwrap();
-        if state
+    pub(super) fn complete_scan_locked(
+        state: &mut super::DaemonState,
+        session: ScanSessionId,
+    ) -> Vec<(String, u64)> {
+        let is_current = state
             .scan
             .as_ref()
-            .map(|active| active.session == session)
-            .unwrap_or(false)
-        {
-            state.scan = None;
+            .is_some_and(|active| active.session == session);
+        if !is_current {
+            return Vec::new();
         }
-        for lease in state.leases.values_mut() {
-            lease.owner = false;
-        }
+        state.scan = None;
         let frame = ServerFrame::ScanDone {
             session: session.value.to_string(),
         };
         let mut overflowed = Vec::new();
-        for (id, lease) in &state.leases {
+        for (id, lease) in &mut state.leases {
+            lease.owner = false;
             if lease.observing {
-                match lease.sender.try_send(frame.clone()) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => overflowed.push(id.clone()),
-                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                lease.observing = false;
+                if lease.connected && lease.hello_completed {
+                    match lease.sender.try_send(frame.clone()) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            overflowed.push((id.clone(), lease.lease_id))
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => {}
+                    }
                 }
             }
         }
         overflowed
     }
 
+    pub(super) fn finish_scan(self: &Arc<Self>, session: ScanSessionId) -> Vec<(String, u64)> {
+        let mut state = self.lock_state();
+        Self::complete_scan_locked(&mut state, session)
+    }
+
     /// Removes overflowed leases fail-closed: their connection is signalled to
-    /// end and, if a removed lease owned the scan, that scan is returned to stop.
-    pub(super) fn evict(self: &Arc<Self>, ids: Vec<String>) -> Vec<ScanSessionId> {
+    /// end and, if a removed lease owned the scan, that scan is completed atomically
+    /// and returned to stop on the native host.
+    pub(super) fn evict(
+        self: &Arc<Self>,
+        ids: Vec<(String, u64)>,
+    ) -> (Vec<ScanSessionId>, Vec<(String, u64)>) {
         let mut sessions = Vec::new();
+        let mut more_overflowed = Vec::new();
         let mut teardowns = Vec::new();
         {
-            let mut state = self.state.lock().unwrap();
-            for id in ids {
+            let mut state = self.lock_state();
+            for (id, lease_id) in ids {
+                let matches_lease = state
+                    .leases
+                    .get(&id)
+                    .is_some_and(|lease| lease.lease_id == lease_id);
+                if !matches_lease {
+                    continue;
+                }
                 if let Some(lease) = state.leases.remove(&id) {
-                    lease.close.notify_one();
-                    let owned = state
+                    lease.close.signal();
+                    let owned_session = state
                         .scan
                         .as_ref()
-                        .map(|active| active.owner == id)
-                        .unwrap_or(false);
-                    if owned && let Some(active) = state.scan.take() {
-                        sessions.push(active.session);
+                        .filter(|active| active.owner_lease_id == lease.lease_id)
+                        .map(|active| active.session);
+                    if let Some(session) = owned_session {
+                        more_overflowed.extend(Self::complete_scan_locked(&mut state, session));
+                        sessions.push(session);
                     }
                     teardowns.push(Teardown {
                         connections: lease.connections.into_iter().collect(),
@@ -337,6 +418,7 @@ impl Daemon {
                                 (subscription, record.connection, record.session)
                             })
                             .collect(),
+                        auto_connects: lease.auto_connects.into_values().collect(),
                     });
                 }
             }
@@ -344,18 +426,17 @@ impl Daemon {
         for teardown in teardowns {
             self.spawn_teardown(teardown);
         }
-        sessions
+        (sessions, more_overflowed)
     }
 
-    pub(super) async fn handle_overflow(self: &Arc<Self>, overflowed: Vec<String>) {
-        if overflowed.is_empty() {
-            return;
-        }
-        let sessions = self.evict(overflowed);
-        for session in sessions {
-            self.stop_scan_best_effort(session).await;
-            let more = self.finish_scan(session);
-            self.evict(more);
+    pub(super) async fn handle_overflow(self: &Arc<Self>, overflowed: Vec<(String, u64)>) {
+        let mut pending = overflowed;
+        while !pending.is_empty() {
+            let (sessions, more) = self.evict(std::mem::take(&mut pending));
+            pending.extend(more);
+            for session in sessions {
+                self.stop_scan_best_effort(session).await;
+            }
         }
     }
 }

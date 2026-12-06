@@ -1,6 +1,6 @@
 # nRF52840 Multifunction Fault v2：统一非阻塞 ATT 故障控制
 
-状态：**前向实现；通知 TX 观测 B 候选已显式安装到 DK-B。Android CCC disable 与 full-suite 通过；iPhone CCC continuity 仍缺 delegate/App delivery，另有 RecoveryTen stop-advertising 失败。** 详见[观测候选与实际 RF](../../testing/reports/2026-10-19-nrf-notification-observation.md)。[旧 getter-candidate](../../testing/reports/2026-10-19-rn-ccc-disable-reject.md)的双端 full-suite、write/CCC enable REJECT 只适用于其记录的候选，不转移到新 image；A 仅构建未安装，Linux/BabbleSim 未证明。用户授权修改实际 Zephyr clone 并本地提交，不维护 v1 运行兼容。唯一排期归 [Plan](../../../.plan/PLAN.md)；[首轮实现](../../testing/reports/2026-10-18-nrf-fault-firmware-v2.md)与[机制/策略分离](../../testing/reports/2026-10-18-nrf-fault-mechanism-policy.md)保留其各自候选范围。`IOS-RADIO-GATE` 已重新开放，排在当前 firmware/CCC 工作之后，不并行执行。
+状态：**前向实现；通知 TX 观测 B 候选已显式安装到 DK-B。Android CCC disable 与 full-suite 通过；iPhone CCC continuity 仍缺 delegate/App delivery，另有 RecoveryTen stop-advertising 失败。** 详见[观测候选与实际 RF](../../testing/reports/2026-10/2026-10-19-nrf-notification-observation.md)。[旧 getter-candidate](../../testing/reports/2026-10/2026-10-19-rn-ccc-disable-reject.md)的双端 full-suite、write/CCC enable REJECT 只适用于其记录的候选，不转移到新 image；A 仅构建未安装，Linux/BabbleSim 未证明。用户授权修改实际 Zephyr clone 并本地提交，不维护 v1 运行兼容。唯一排期归 [Plan](../../../.plan/PLAN.md)；[首轮实现](../../testing/reports/2026-10/2026-10-18-nrf-fault-firmware-v2.md)与[机制/策略分离](../../testing/reports/2026-10/2026-10-18-nrf-fault-mechanism-policy.md)保留其各自候选范围。`IOS-RADIO-GATE` 已重新开放，排在当前 firmware/CCC 工作之后，不并行执行。
 
 ## 1. 一个固件家族、一个故障引擎
 
@@ -193,13 +193,13 @@ Host继续拥有physical lease、installed-image proof、peer/ticket、动作、
 | HELD passive disconnect | 不先COMMIT/REJECT/ABORT，RX仍可推进detach，旧ticket未提交退役 |
 | Stale route/token | 旧control无权作用新route，latecallback/expiry隔离，资源排空 |
 
-Response-write 与 CCC enable REJECT 已有 Android/iPhone 独立 RF，CCC disable REJECT 仍为 Android pass / iPhone gap，见[write](../../testing/reports/2026-10-19-rn-response-write-reject.md)、[CCC enable](../../testing/reports/2026-10-19-rn-ccc-enable-reject.md)、[CCC disable](../../testing/reports/2026-10-19-rn-ccc-disable-reject.md)各自精确候选。新 observer 候选的独立 RF、Android pass 与 iPhone CCC/RecoveryTen 缺口见[新报告](../../testing/reports/2026-10-19-nrf-notification-observation.md)，不继承旧 pass。Android/iOS 独立 artifact/session 取证，继续使用同一 workbench；REJECT 专项保持独立 opt-in，不为减少命令而并入 full-suite。
+Response-write 与 CCC enable REJECT 已有 Android/iPhone 独立 RF，CCC disable REJECT 仍为 Android pass / iPhone gap，见[write](../../testing/reports/2026-10/2026-10-19-rn-response-write-reject.md)、[CCC enable](../../testing/reports/2026-10/2026-10-19-rn-ccc-enable-reject.md)、[CCC disable](../../testing/reports/2026-10/2026-10-19-rn-ccc-disable-reject.md)各自精确候选。新 observer 候选的独立 RF、Android pass 与 iPhone CCC/RecoveryTen 缺口见[新报告](../../testing/reports/2026-10/2026-10-19-nrf-notification-observation.md)，不继承旧 pass。Android/iOS 独立 artifact/session 取证，继续使用同一 workbench；REJECT 专项保持独立 opt-in，不为减少命令而并入 full-suite。
 
 ### 可选普通通知观测
 
 固件只提供有界 receipt 与关联机制：分开记录 SET_VALUE storage、CCC gate、subscriber selection、GATT admission、ATT queue、L2CAP submission、buffer release 和独立 TX callback。后两者不是 Central delegate/JS delivery；wire 由 Zephyr typed header 唯一定义，Python 使用单一严格 codec。编译/runtime 默认 OFF，不改变原 batching 策略；owner 只能 OFF 轮转，旧 numeric cookies 只能更新原 retained receipt 或记 unmatched，不能串到新 owner。
 
-Host 通过现有 physical lease/BTP session 显式启用并采集，只包围原有 stimulus；poll 避开 HELD fault，FINAL 在 physical cleanup 前尝试。原错误与诊断/cleanup 错误分别保留，无 sidecar 的历史 bundle 不变。RN 仍使用原 App、subscription 与严格 App-delivery 条件；不以重新 enable 或本地 TX completion 绕过 continuity gap。精确 wire、源码、构建与测试限制见[观测候选报告](../../testing/reports/2026-10-19-nrf-notification-observation.md)。
+Host 通过现有 physical lease/BTP session 显式启用并采集，只包围原有 stimulus；poll 避开 HELD fault，FINAL 在 physical cleanup 前尝试。原错误与诊断/cleanup 错误分别保留，无 sidecar 的历史 bundle 不变。RN 仍使用原 App、subscription 与严格 App-delivery 条件；不以重新 enable 或本地 TX completion 绕过 continuity gap。精确 wire、源码、构建与测试限制见[观测候选报告](../../testing/reports/2026-10/2026-10-19-nrf-notification-observation.md)。
 
 ### 真实 Central 主线与分层验证
 
@@ -215,4 +215,4 @@ Linux/BabbleSim不再是真机RF启动前置条件，不默认安装Linux环境�
 | Mac CoreBluetooth行为 | 独立native Mac HIL会话，待v2host桥接完成后执行，不借用手机session或结果 |
 | 第二outstanding ATT Request、精确observer延迟、pool耗尽、缺失/晚到TX/HCI completion、UART饱和、deadline equality | 保留真实ATT/BabbleSim或目标上受控fault-injection回归需求；手机/Mac的CoreBluetooth/Framework API不能保证制造这些内部交错，当前未获等价运行证据 |
 
-Mac ARM编译只证明源码可编译链接，不执行peer role。标准 Ztest 的真实 host runtime 仍有平台限制；Mac standalone source-inclusion 回归不证明真实 kernel/controller 调度，历史限制见[当时的Linux runtime前置检查](../../testing/reports/2026-10-18-nrf-linux-runtime-preflight.md)；该历史记录不再要求先配置Linux才能推进真机。改用目标上回归补覆盖时必须逐项审查其真实执行断言，不能改名即视为等价。设备预检与native桥接缺口见[真实 Central 预检](../../testing/reports/2026-10-18-real-central-rf-preflight.md)；早期target-init失败见[原始执行报告](../../testing/reports/2026-10-18-dk-b-v2-provision-attempt.md)，后续保护诊断、恢复、修复后的installed proof及双手机RF见[当前候选报告](../../testing/reports/2026-10-18-v2-dk-b-mobile-full-suite.md)。
+Mac ARM编译只证明源码可编译链接，不执行peer role。标准 Ztest 的真实 host runtime 仍有平台限制；Mac standalone source-inclusion 回归不证明真实 kernel/controller 调度，历史限制见[当时的Linux runtime前置检查](../../testing/reports/2026-10/2026-10-18-nrf-linux-runtime-preflight.md)；该历史记录不再要求先配置Linux才能推进真机。改用目标上回归补覆盖时必须逐项审查其真实执行断言，不能改名即视为等价。设备预检与native桥接缺口见[真实 Central 预检](../../testing/reports/2026-10/2026-10-18-real-central-rf-preflight.md)；早期target-init失败见[原始执行报告](../../testing/reports/2026-10/2026-10-18-dk-b-v2-provision-attempt.md)，后续保护诊断、恢复、修复后的installed proof及双手机RF见[当前候选报告](../../testing/reports/2026-10/2026-10-18-v2-dk-b-mobile-full-suite.md)。

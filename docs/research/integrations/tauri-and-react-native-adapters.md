@@ -5,9 +5,7 @@ deliberately do differently, where the local `session` belongs, and why UniFFI a
 of the boundary and not the other. It exists so the Tauri plugin can be judged against the right
 yardstick instead of against the daemon next to it.
 
-Related: [`tauri-plugin-spike.md`](tauri-plugin-spike.md),
-[`tauri-apple-assembly-ecosystem.md`](tauri-apple-assembly-ecosystem.md),
-[`../../react-native/pending-operation-layer.md`](../../react-native/pending-operation-layer.md).
+Related: [`../react-native/pending-operation-layer.md`](../react-native/pending-operation-layer.md) (earlier Tauri/Swift spike notes were retired with the Swift backend).
 
 ## Scope
 
@@ -23,9 +21,9 @@ graph TD
     sup["bleng-supervisor: runtime, recovery, delivery, resource-zero (frozen)"]
     host["bleng-host: assemble one owner + typed operations"]
     ipc["bleng-protocol: serde + TypeScript schema (ts-rs)"]
-    uniffi["bleng-uniffi: Stable image (frozen)"]
+    uniffi["bleng-ffi: Stable image (frozen)"]
 
-    rn["react-native-bleng: Nitro begin/wait/cancel + nextEvent"]
+    rn["react-native-bleng: ubrn JSI begin/wait/cancel + nextEvent"]
     plugin["tauri-plugin-bleng: commands + Channel + guest-js"]
     cli["examples/desktop/cli: daemon carriers, leases, CLI"]
     sess["bleng-server: local single-client session (application layer)"]
@@ -37,7 +35,7 @@ graph TD
     host --> sess --> cli
 ```
 
-`bleng-host` is the Rust-native sibling of `bleng-uniffi`: both compose the supervisor for a kind
+`bleng-host` is the Rust-native sibling of `bleng-ffi`: both compose the supervisor for a kind
 of host (Rust front end vs foreign-language front end). Everything above them is a binding.
 
 ## Same, because it is not the framework's property
@@ -54,10 +52,10 @@ of host (Rust front end vs foreign-language front end). Everything above them is
 
 ## Different, because the binding differs
 
-| Axis | React Native (Nitro) | Tauri |
+| Axis | React Native (ubrn) | Tauri |
 |---|---|---|
-| Crossing | Rust ↔ **Swift/Kotlin** through `bleng-uniffi` | Rust is already in-process; JS ↔ Rust is Tauri IPC (JSON commands, `Channel`) |
-| Handles | Native objects (`HybridObject`) with methods | Serializable id + follow-up commands (`{operation}` → `wait`/`cancel`) |
+| Crossing | Rust ↔ **generated JSI host objects** through `bleng-ffi` | Rust is already in-process; JS ↔ Rust is Tauri IPC (JSON commands, `Channel`) |
+| Handles | Native capability objects (UniFFI handles wrapped by JS) with methods | Serializable id + follow-up commands (`{operation}` → `wait`/`cancel`) |
 | `begin*` | Synchronous, returns the submission | `invoke` is async; returns a promise (rule: **always `await begin*`**) |
 | Streams | Native pull (`nextEvent(ms)`) | Push: each item is delivered to the callback the caller passed to `beginScan`/`subscribe` |
 | Lifetime | JS-runtime scoped: a full reload invalidates the native engine | Owner lives in the app process: a webview reload does not recreate it |
@@ -100,7 +98,7 @@ layers. In the plugin it would:
 
 Its legitimate places are:
 
-1. React Native (today): `bleng-uniffi` produces the Swift/Kotlin surface;
+1. React Native (today): `bleng-ffi` produces the Swift/Kotlin surface;
 2. a Tauri **mobile** app's platform side (below), where Swift/Kotlin must hand a backend to Rust;
 3. never between the Tauri plugin and the core on desktop.
 
@@ -122,14 +120,14 @@ that class of risk for nothing.
 `u64` is exported as `number`, not `bigint`: the wire carries a JSON number and `JSON.stringify` on
 a `bigint` throws at the call site.
 
-React Native keeps its own Nitro-generated types; the two type sets are aligned by **convention**
+React Native keeps its own TypeScript spec types; the two type sets are aligned by **convention**
 (the vocabulary section below), not by a shared package. Extracting a shared package is revisited
 only when a second real Tauri consumer exists or a Tauri mobile app genuinely wants one codebase
 across both adapters.
 
 ## Decision: JS vocabulary alignment, not a shared package
 
-The adapter-facing JS API uses the same verbs and the same failure shape as Nitro:
+The adapter-facing JS API uses the same verbs and the same failure shape as the ubrn capability layer:
 
 ```ts
 await initialize();                       // idempotent on Tauri: returns the live state
@@ -158,27 +156,26 @@ Rules and their reasons:
 
 Tauri mobile apps also run the Rust core in-process; `run_mobile_plugin` exists to delegate to
 platform code, not to replace Rust. That makes the plugin the same crate on desktop and mobile, with
-one genuinely platform-specific input: **who creates the backend**.
+one platform-specific prerequisite on Android, the app's `Context`.
 
 | Platform | Backend | How the plugin gets it |
 |---|---|---|
-| macOS | `platforms/apple-rust` (Rust CoreBluetooth), or the dev fake | Chosen by the plugin (`init(Backend)`) and constructed directly by `bleng-host` |
-| iOS | `platforms/apple-rust` — the same crate, compiled for the iOS targets | Chosen by the plugin; it creates the central in the app's own process |
-| Android | `platforms/android-rust` — Rust backend behind one Java seam | The app's bootstrap hands a confirmed `Context` to `BleHubSeam`; Rust then builds the backend and installs the owner |
+| macOS | `platforms/apple` (Rust CoreBluetooth), or the dev fake | The app resolves `BackendChoice::AppleRust` (`init(choice)`); the plugin assembles it through `bleng-host` |
+| iOS | `platforms/apple` — the same crate, compiled for the iOS targets | The same name: the plugin creates the central in the app's own process |
+| Android | `platforms/android` — Rust backend behind one Java seam | `init(BackendChoice::AndroidRust)`; setup registers the Kotlin class to initialize `BleHubSeam` with the app's `Context` before `bleng-host` constructs the backend |
 | Windows/Linux | none yet | — |
 
 The platform code owns only what the platform forces it to own: on Android, the runtime
 permission result and the `BluetoothManager` context; on iOS nothing, because CoreBluetooth is
 usable from the app's own Rust process. There is no ticket, no UniFFI handoff and no foreign
-`BleBackend` object crossing into Rust — a host that has its own stack uses
-`Host::assemble_with(backend, label)` and delivers a **ready Host**.
+`BleBackend` object crossing into Rust — a host that has its own stack names it as a
+`BackendChoice` variant in `bleng-host::provider`, which is the one place a backend is named and
+constructed; the plugin receives only the choice.
 
 Consequences for the plugin:
 
-- `desktop.rs` / `mobile.rs` split, following the official plugin layout: desktop and iOS assemble
-  from a `Backend`; Android waits for the app's bootstrap because only the app can ask for the
-  permission and hand over a `Context`. `init` therefore has an eager form and a deferred form
-  instead of one constructor that guesses.
+- `init(choice)` is the only entry. On Android setup registers the shipped Kotlin half first, then
+  assembles the chosen backend and installs the owner before webview commands can run.
 - No `bleng-server` on mobile (it was the daemon's carriers and lease policy).
 - No platform session object crosses into Rust on either mobile target.
 - Permissions/capabilities stay per platform; the JS surface does not change.

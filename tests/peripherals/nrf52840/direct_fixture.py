@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Any, Self
 
 COORDINATION_POLL_INTERVAL = 0.05
 #: How long one coordinated fixture step may wait for the host before it gives up. Generous on
@@ -465,9 +465,9 @@ class DirectFixture:
         ):
             from .btp_commands import VendorCommands
 
-            self._advertising_state = VendorCommands(self._session).set_advertising_policy(
-                self._fixture_session.advertising_policy
-            )
+            self._advertising_state = VendorCommands(
+                self._session
+            ).set_advertising_policy(self._fixture_session.advertising_policy)
         self._start_advertising()
         handles = result.role_handles
         self._role_handles = handles
@@ -490,7 +490,9 @@ class DirectFixture:
         # profile declares one. A legacy advertisement has 31 bytes per PDU, and the controller
         # refuses an oversized one — so the sum is checked here where the profile is still the
         # thing that can be corrected.
-        scan_response = {AD_COMPLETE_LOCAL_NAME: self._profile.local_name.encode("utf-8")}
+        scan_response = {
+            AD_COMPLETE_LOCAL_NAME: self._profile.local_name.encode("utf-8")
+        }
         if self._profile.service_data is not None:
             service_uuid, payload = self._profile.service_data
             wire, ad_type = _service_data_ad(service_uuid)
@@ -521,9 +523,7 @@ class DirectFixture:
         resumed advertising, instead of inferring it from a scan.
         """
         if self._fixture_session is None:
-            raise RuntimeError(
-                "advertising state requires an attested fixture session"
-            )
+            raise RuntimeError("advertising state requires an attested fixture session")
         from .btp_commands import VendorCommands
 
         self._advertising_state = VendorCommands(self._session).set_advertising_policy(
@@ -713,6 +713,33 @@ class DirectFixture:
         self.settle_no_peer(deadline=deadline)
         self.resume_advertising(deadline=deadline)
 
+    def _require_idle_drained(self, fault: Any, *, timeout: float) -> Any:
+        """Wait for transient BTP event TX (`EngineFlags.BUSY`) to drain; fail closed on quarantine.
+
+        When a peer immediately adopts a resumed advertisement (as in `auto-connect`), Zephyr's
+        BTP tester increments `fault_tx_frames_pending` while `GAP_EV_DEVICE_CONNECTED` is still
+        being transmitted over UART, causing `bt_att_fault_busy()` to report `EngineFlags.BUSY`
+        for ~1-5 ms. `EngineFlags.QUARANTINED` is permanent and always fails closed immediately.
+        """
+        from .fault_control import EngineFlags, FaultWireError
+
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = max(0.05, min(timeout, deadline - time.monotonic()))
+            limits = fault.get_limits(timeout=remaining)
+            if not limits.engine_flags:
+                return limits
+            if (
+                limits.engine_flags & EngineFlags.QUARANTINED
+                or limits.engine_flags != EngineFlags.BUSY
+                or time.monotonic() >= deadline
+            ):
+                raise FaultWireError(
+                    "fault engine busy/quarantined; foreign resources remain"
+                )
+            self.drain_events()
+            time.sleep(0.01)
+
     def resume_advertising(
         self, *, expect_adoption: bool = False, deadline: float | None = None
     ) -> None:
@@ -745,7 +772,7 @@ class DirectFixture:
             else min(1.0, _deadline_remaining(deadline, "advertising resume"))
         )
         fault = FaultController(self._session, self._fixture_session.session_id)
-        if fault.require_idle(timeout=timeout).peer_present:
+        if self._require_idle_drained(fault, timeout=timeout).peer_present:
             raise RuntimeError("advertising resume refuses a connected peer")
         self.drain_events()
         self._restart_advertising()
@@ -753,7 +780,7 @@ class DirectFixture:
         if len(info) != CONTROLLER_INFO.size:
             raise BtpCommandError("GAP controller-info response has the wrong length")
         _, supported, current, _, _, _ = CONTROLLER_INFO.unpack(info)
-        adopted = fault.require_idle(timeout=timeout).peer_present
+        adopted = self._require_idle_drained(fault, timeout=timeout).peer_present
         require_resume_adoption_allowed(adopted, expect_adoption=expect_adoption)
         if adopted:
             # A link *is* the proof: the controller stops connectable advertising when one is
@@ -796,7 +823,7 @@ class DirectFixture:
             else min(1.0, _deadline_remaining(deadline, "advertising withdrawal"))
         )
         fault = FaultController(self._session, self._fixture_session.session_id)
-        if fault.require_idle(timeout=timeout).peer_present:
+        if self._require_idle_drained(fault, timeout=timeout).peer_present:
             raise RuntimeError("advertising withdrawal refuses a connected peer")
         self.drain_events()
         self._gap.stop_advertising()
@@ -804,7 +831,7 @@ class DirectFixture:
         if len(info) != CONTROLLER_INFO.size:
             raise BtpCommandError("GAP controller-info response has the wrong length")
         _, supported, current, _, _, _ = CONTROLLER_INFO.unpack(info)
-        if fault.require_idle(timeout=timeout).peer_present:
+        if self._require_idle_drained(fault, timeout=timeout).peer_present:
             raise RuntimeError("advertising withdrawal adopted a peer")
         if not supported & _GAP_SETTING_ADVERTISING:
             raise AdvertisingStateUnverified(
@@ -1439,7 +1466,9 @@ class DirectFixture:
         deadline = time.monotonic() + COORDINATION_BUDGET_SECONDS
         while not (coordination_path / handoffs.Marker.PEER_WITHDRAW).is_file():
             if self._stop_requested or time.monotonic() >= deadline:
-                raise TimeoutError("timed out waiting for the host to withdraw the peer")
+                raise TimeoutError(
+                    "timed out waiting for the host to withdraw the peer"
+                )
             time.sleep(COORDINATION_POLL_INTERVAL)
         self._gap.stop_advertising()
         (
@@ -2089,29 +2118,10 @@ def serve(
     fixture_session: FixtureSession | None = None,
 ) -> None:
     require_v2_coordination(coordination_mode)
-    reject_mode = coordination_mode == "ccc-disable-reject-attested"
-    reject_gate = None
-    if reject_mode:
-        from . import ccc_disable_reject as reject_gate
-
-        if coordination_path is None:
-            raise ValueError(f"{coordination_mode} requires --coordination-path")
-        reject_gate.validate_control(coordination_path, fixture_session)
-
-    def record_start_failure(error: BaseException) -> None:
-        if reject_mode:
-            assert coordination_path is not None and fixture_session is not None
-            reject_gate.record_start_failure(coordination_path, fixture_session, error)
-
-    try:
-        fixture = DirectFixture(port, profile_path, fixture_session=fixture_session)
-    except BaseException as error:
-        record_start_failure(error)
-        raise
+    _ = coordination_cycles
+    fixture = DirectFixture(port, profile_path, fixture_session=fixture_session)
     fixture._preserve_gatt = fixture_session is not None
-    fixture._strict_recovery_cleanup = reject_mode
     primary: BaseException | None = None
-    reject_dispatched = False
     try:
         handles = fixture.start()
         fixture._transport.require()
@@ -2132,12 +2142,6 @@ def serve(
         signal.signal(
             signal.SIGINT, lambda *_: setattr(fixture, "_stop_requested", True)
         )
-        if coordination_mode == "system-loss-attested":
-            from .system_loss_attested import run
-
-            assert coordination_path is not None
-            run(fixture, coordination_path, handles, on_ready=ready)
-            return
         ready()
         if coordination_path is not None:
             coordination_path.mkdir(parents=True, exist_ok=True)
@@ -2147,29 +2151,14 @@ def serve(
                 fixture.run_subscription_coordination(
                     coordination_path, handles, value_role="indications"
                 )
-            elif coordination_mode == "soak-notification":
-                fixture.run_subscription_soak_coordination(
-                    coordination_path, handles, "updates", coordination_cycles
-                )
-            elif coordination_mode == "soak-indication":
-                fixture.run_subscription_soak_coordination(
-                    coordination_path, handles, "indications", coordination_cycles
-                )
             elif coordination_mode == "passive-disconnect":
                 fixture.run_passive_disconnect_coordination(coordination_path, handles)
             elif coordination_mode == "auto-connect":
                 fixture.run_auto_connect_coordination(coordination_path, handles)
-            elif reject_mode:
-                reject_dispatched = True
-                reject_gate.run(fixture, coordination_path, handles)
             elif coordination_mode == "desktop-write-reject":
                 from . import desktop_fault
 
                 desktop_fault.run(fixture, coordination_path, handles)
-            elif coordination_mode == "desktop-read-hold":
-                from . import read_hold
-
-                read_hold.run(fixture, coordination_path, handles)
             elif coordination_mode in (
                 "desktop-ccc-enable-reject",
                 "desktop-ccc-disable-reject",
@@ -2181,13 +2170,6 @@ def serve(
                 fixture.run_host_close_coordination(coordination_path, handles)
             elif coordination_mode == "recovery":
                 fixture.run_recovery_coordination(coordination_path, handles)
-            elif coordination_mode == "recovery-ios":
-                fixture.run_recovery_coordination(
-                    coordination_path,
-                    handles,
-                    first_cycle=1,
-                    wait_for_next_disconnect=False,
-                )
             elif coordination_mode == "recovery-ten":
                 fixture.run_recovery_coordination(coordination_path, handles, cycles=10)
             else:
@@ -2199,13 +2181,6 @@ def serve(
             fixture._transport.require()
             event = fixture._session.pop_event() or fixture._session.poll_event(0.2)
             if event is not None:
-                if reject_mode and (
-                    event.service == GAP
-                    and event.opcode in (GAP_DEVICE_CONNECTED, GAP_DEVICE_DISCONNECTED)
-                ):
-                    raise RuntimeError(
-                        "unexpected GAP lifecycle after physical recovery close"
-                    )
                 fixture._observe_gap_event(event)
         if fixture._fixture_session is not None:
             # Best-effort diagnostics, never evidence: report what the image itself says about
@@ -2224,31 +2199,11 @@ def serve(
                 )
     except BaseException as error:
         primary = error
-        if reject_dispatched:
-            assert coordination_path is not None
-            try:
-                reject_gate.record_failure(coordination_path, error)
-            except BaseException as publication_error:  # noqa: BLE001 - keep the original scenario failure
-                error.add_note(
-                    f"{coordination_mode} failure publication: {publication_error}"
-                )
-        if not reject_dispatched:
-            record_start_failure(error)
         raise
     finally:
         try:
             fixture.stop()
         except BaseException as cleanup_error:
-            if reject_mode:
-                assert coordination_path is not None
-                try:
-                    reject_gate.record_failure(
-                        coordination_path, cleanup_error, cleanup=True
-                    )
-                except BaseException as publication_error:  # noqa: BLE001 - retain cleanup failure if publication also fails
-                    cleanup_error.add_note(
-                        f"{coordination_mode} cleanup publication: {publication_error}"
-                    )
             if primary is None:
                 raise
             primary.add_note(f"direct fixture cleanup failed: {cleanup_error}")

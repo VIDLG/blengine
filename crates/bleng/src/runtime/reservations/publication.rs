@@ -1,4 +1,4 @@
-use blehub::{BleEvent, CommandId};
+use bleng_core::{BleEvent, CommandId};
 
 use super::command_progress::ReconciliationFault;
 

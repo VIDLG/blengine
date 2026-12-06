@@ -35,7 +35,7 @@ company `0x0059` with a two-byte payload.
 **A and B have completed real two-pass builds and contract export/check; building is
 not installed-image proof.** The independently authorized DK-B recovery, installed-image
 assertion and Android/iPhone full-suite results are recorded in the
-[current candidate report](../../../docs/testing/reports/2026-10-18-v2-dk-b-mobile-full-suite.md).
+[current candidate report](../../../docs/testing/reports/2026-10/2026-10-18-v2-dk-b-mobile-full-suite.md).
 They do not establish installation of A, write/CCC fault coverage, native HIL or
 Linux/BabbleSim runtime results. Machine identities, hashes and failed attempts belong
 in named evidence, not a maintained table of what a DK is presumed to run.
@@ -47,7 +47,7 @@ Native Mac CoreBluetooth is a separate backend/HIL lane, not a replacement for p
 RN evidence. Native Mac RF shortcuts currently fail closed until v2 session,
 live proof and owner-bound cleanup are connected. Old native iOS RF shortcuts still
 have the same ownership gap and must not be used; their fix is a separate review candidate.
-See the [real-Central preflight](../../../docs/testing/reports/2026-10-18-real-central-rf-preflight.md).
+See the [real-Central preflight](../../../docs/testing/reports/2026-10/2026-10-18-real-central-rf-preflight.md).
 
 ## Build, export, check, then explicit provision
 
@@ -128,24 +128,25 @@ entries), with `BLEHUB_NRFTEST_ROOT` / `BLEHUB_NRF52840_PORT` overrides where ap
 Resolve the actual debugger/BTP serial pair; no A/B device installation is assumed here.
 A/B multi-DK runs need explicit matching per-device mappings and independent live proof.
 
-From the BleHub root, the maintained full-suite recipes default to the canonical v2 A
+From the BLEngine root, the maintained 2×2 managed RF sequence recipes default to the canonical v2 A
 contract/profile above; pass both paths explicitly to select B:
 
-```text
-pixi run just react-native host-android-rf-lab-suite <android-serial>
-pixi run just react-native host-ios-device-rf-lab-suite <ios-udid> <team>
+```sh
+pixi run just react-native::formal-host-android-managed-sequence --help
+pixi run just react-native::formal-host-ios-managed-sequence --help
+pixi run just tauri::android-managed-sequence --help
+pixi run just tauri::ios-managed-sequence --help
 ```
 
 These are execution instructions, not claims that this candidate passed those gates.
 See [host tooling ownership](../../../docs/research/react-native/react-native-host-tooling-architecture.md)
-for the named runners and [RN RF Lab architecture](../../../docs/research/archive/react-native-rf-lab-test-architecture.md)
-for workbench behavior.
+for the maintained runners and workbench behavior.
 
 | Gate | Boundary retained despite sharing the image and App |
 |---|---|
 | `full-suite` | Ten flows including cancellation/watchdog, then RecoveryTen in one runtime/session; host cleanup and bundle verdict remain mandatory. |
 | Standalone RF / watchdog / RecoveryTen / multi-DK | Explicit diagnostics and isolation boundaries; overlap does not make them dead code or substitute for another gate. Watchdog uses v2's 20 s hold, not a separate legacy 30 s image. |
-| Response-write / CCC enable/disable REJECT | Independent opt-in gates, not full-suite flows; exact native ATT14 and original uncommitted receipt. Enable recovery uses a fresh subscription; disable continuity must retain the original subscription and receive another value without re-enable. Both CCC gates require native-fenced post-disable silence. See [write](../../../docs/testing/reports/2026-10-19-rn-response-write-reject.md), [enable](../../../docs/testing/reports/2026-10-19-rn-ccc-enable-reject.md), and [disable results/gaps](../../../docs/testing/reports/2026-10-19-rn-ccc-disable-reject.md). |
+| Response-write / CCC enable/disable REJECT | Independent opt-in gates, not full-suite flows; exact native ATT14 and original uncommitted receipt. Enable recovery uses a fresh subscription; disable continuity must retain the original subscription and receive another value without re-enable. Both CCC gates require native-fenced post-disable silence. See [write](../../../docs/testing/reports/2026-10/2026-10-19-rn-response-write-reject.md), [enable](../../../docs/testing/reports/2026-10/2026-10-19-rn-ccc-enable-reject.md), and [disable results/gaps](../../../docs/testing/reports/2026-10/2026-10-19-rn-ccc-disable-reject.md). |
 | Pending read engine reload | Same App/PID, distinct RN engines; held request, module invalidation, retained receipt and old native resource-zero barrier. Not an ordinary relaunch or same-runtime suite. |
 | Adapter / permission transitions | Separate opt-in gates with physical mutation, OS evidence and restoration policy; never implicitly part of full-suite. iOS authorization-only XCTest is not Android permission-death or RF evidence. |
 | `IOS-RADIO-GATE` | **Reopened and queued after the current firmware/CCC work**, by explicit user instruction. Follow the Plan for execution order; preserve prior failed evidence, no-password controls and independent RF/cleanup requirements. Reopening is neither passed nor waived. |
@@ -174,23 +175,15 @@ accepts only coordination modes that a maintained lane actually passes:
 `rf-lab-suite`, `rf-lab-full-attested`) and their BTP simulators were deleted on
 2026-11-22 — no recipe passed them, and the formal managed lanes drive the App instead.
 
-Tests follow the boundary they protect:
+Tests live under `tests/` and follow the boundary they protect:
 
-- `test_direct_fixture.py`: startup ordering, identity/lease checks and rollback.
-- `test_ccc_disable_reject.py`: the surviving CCC reject gate — real provider/relay
-  boundaries, exact descriptor topology, disabled peer-specific readbacks and
-  notification submission versus App receipt. Host-side runtime replay belongs to
-  `tools/react_native/ccc_disable_reject_ledger`, not a second firmware codec.
-- `test_desktop_fault.py`: the desktop write-refusal executor (`desktop_fault.py`) —
-  control validation, one ARM/HELD/REJECT against the emulator, and receipt checks that
-  refuse a receipt hiding a commit.
-- `test_desktop_read_hold.py`: the desktop read-hold executor (`read_hold.py`) — the same
-  boundary for a read the Central never gets an answer to, plus receipts that refuse a
-  hold it never actually parked or a link it never saw go away.
-- `test_system_loss*`: the shared fault codec behind the Apple system-loss lanes.
-- `test_btp_*`, `test_gatt_commands.py`, `test_gap_commands.py`,
-  `test_fixture_session.py`, `test_resource_lease.py`, `test_provider.py`: protocol,
-  lease and CLI boundaries.
+- `tests/test_direct_fixture.py`: startup ordering, identity/lease checks and rollback.
+- `tests/test_desktop_fault.py` / `tests/test_desktop_ccc_fault.py`: desktop write-refusal and CCC
+  reject executors (`desktop_fault.py`, `desktop_ccc_fault.py`) against the emulator.
+- `tests/test_btp_*`, `tests/test_gatt_commands.py`, `tests/test_gap_commands.py`,
+  `tests/test_fixture_session.py`, `tests/test_fixture_contract.py`, `tests/test_resource_lease.py`,
+  `tests/test_provider.py`, `tests/test_multi_fixture.py`, `tests/test_desktop_session.py`:
+  protocol, lease, contract, and CLI boundaries.
 
 Synthetic setup and emulators stay in `support/`; live modules never import them.
 Scenario-specific safety assertions stay in their owning tests, rather than being
@@ -200,11 +193,11 @@ Hardware-free regression entry points (not RF or installation proof):
 
 ```text
 pixi run just peripheral nrf52840-test
-pixi run just react-native tools-test
-pixi run just react-native tools-fixture-test
+pixi run just test::tools
+pixi run just test::tools-fixture
 ```
 
-Use the focused entry for a local change and `tools-fixture-test` for the combined
+Use the focused entry for a local change and `just test::tools-fixture` for the combined
 host/provider/controller regression. These entries intentionally overlap; running
 all three is not required to establish additional coverage.
 
@@ -212,9 +205,9 @@ all three is not required to establish additional coverage.
 
 The following reports retain their original candidate/device scope, not current v2 authority:
 
-- [Maintained iPhone pending-ATT rerun](../../../docs/testing/reports/2026-09-27-react-native-ios-dk-pending-att-maintained.md).
-- [Normal-attested RN RF Lab](../../../docs/testing/reports/2026-10-13-normal-attested-rn-rf-lab.md).
-- [Native watchdog RF](../../../docs/testing/reports/2026-10-13-rn-native-watchdog-rf.md).
-- [Multifunction A/B firmware and RN RF](../../../docs/testing/reports/2026-10-14-multifunction-nrf-rn-rf.md).
+- [Maintained iPhone pending-ATT rerun](../../../docs/testing/reports/2026-09/2026-09-27-react-native-ios-dk-pending-att-maintained.md).
+- [Normal-attested RN RF Lab](../../../docs/testing/reports/2026-10/2026-10-13-normal-attested-rn-rf-lab.md).
+- [Native watchdog RF](../../../docs/testing/reports/2026-10/2026-10-13-rn-native-watchdog-rf.md).
+- [Multifunction A/B firmware and RN RF](../../../docs/testing/reports/2026-10/2026-10-14-multifunction-nrf-rn-rf.md).
 
 Archived implementations and v1 evidence do not enter current recipes or authorize v2 runs.

@@ -1,8 +1,24 @@
 use crate::waiter::{
-    WaiterCloseReason, WaiterError, WaiterExpectation, WaiterRegistry, WaiterSuccess,
+    WaiterCloseReason, WaiterError, WaiterOutcome, WaiterRegistry, WaiterSender, WaiterSuccess,
 };
-use blehub::{AdapterSnapshot, AdapterState, AuthorizationState, CommandId, ConnectionId};
-use tokio::sync::oneshot::error::TryRecvError;
+use bleng_core::{AdapterSnapshot, AdapterState, AuthorizationState, CommandId, ConnectionId};
+use tokio::sync::oneshot::{self, error::TryRecvError};
+
+impl WaiterRegistry {
+    pub(crate) fn register(
+        &mut self,
+        command_id: CommandId,
+        fails_on_disconnect: bool,
+    ) -> Result<oneshot::Receiver<WaiterOutcome>, WaiterError> {
+        let (result_tx, result_rx) = WaiterSender::new();
+        self.register_sender(command_id, fails_on_disconnect, result_tx)?;
+        Ok(result_rx)
+    }
+
+    pub(crate) fn timeout(&mut self, command_id: CommandId) {
+        self.finish(command_id, Err(WaiterError::Timeout));
+    }
+}
 
 fn id(value: u64) -> CommandId {
     CommandId { value }
@@ -15,9 +31,7 @@ fn connection(value: u64) -> ConnectionId {
 #[test]
 fn registry_delivers_one_explicit_result_and_ignores_late_results() {
     let mut registry = WaiterRegistry::new();
-    let mut result_rx = registry
-        .register(id(1), WaiterExpectation::Initialized)
-        .unwrap();
+    let mut result_rx = registry.register(id(1), false).unwrap();
     let success = Ok(WaiterSuccess::Initialized(AdapterSnapshot {
         state: AdapterState::PoweredOn,
         scan_authorization: AuthorizationState::Authorized,
@@ -35,14 +49,10 @@ fn registry_delivers_one_explicit_result_and_ignores_late_results() {
 #[test]
 fn registry_accepts_out_of_order_unique_ids_but_rejects_live_duplicates() {
     let mut registry = WaiterRegistry::new();
-    let mut second = registry
-        .register(id(2), WaiterExpectation::Initialized)
-        .unwrap();
-    let mut first = registry
-        .register(id(1), WaiterExpectation::Initialized)
-        .unwrap();
+    let mut second = registry.register(id(2), false).unwrap();
+    let mut first = registry.register(id(1), false).unwrap();
     assert!(matches!(
-        registry.register(id(2), WaiterExpectation::Initialized),
+        registry.register(id(2), false),
         Err(WaiterError::InvalidCommandId)
     ));
     registry.cancel(id(1));
@@ -55,28 +65,18 @@ fn registry_accepts_out_of_order_unique_ids_but_rejects_live_duplicates() {
 #[test]
 fn registry_retirement_at_maximum_keeps_independent_outcomes_and_rejects_zero() {
     let mut registry = WaiterRegistry::new();
-    let mut penultimate = registry
-        .register(
-            id(u64::MAX - 1),
-            WaiterExpectation::Connected(connection(1)),
-        )
-        .unwrap();
-    let mut last = registry
-        .register(id(u64::MAX), WaiterExpectation::Connected(connection(2)))
-        .unwrap();
+    let mut penultimate = registry.register(id(u64::MAX - 1), true).unwrap();
+    let mut last = registry.register(id(u64::MAX), true).unwrap();
     registry.cancel(id(u64::MAX - 1));
     registry.timeout(id(u64::MAX));
     assert_eq!(penultimate.try_recv(), Ok(Err(WaiterError::Cancelled)));
     assert_eq!(last.try_recv(), Ok(Err(WaiterError::Timeout)));
 
     assert!(matches!(
-        registry.register(id(0), WaiterExpectation::Initialized),
+        registry.register(id(0), false),
         Err(WaiterError::InvalidCommandId)
     ));
-    // Non-reuse/wrap belongs to the shared allocator, not registry tombstones.
-    let mut earlier_submission = registry
-        .register(id(1), WaiterExpectation::Initialized)
-        .unwrap();
+    let mut earlier_submission = registry.register(id(1), false).unwrap();
     registry.cancel(id(u64::MAX));
     assert_eq!(earlier_submission.try_recv(), Err(TryRecvError::Empty));
 }
@@ -84,15 +84,9 @@ fn registry_retirement_at_maximum_keeps_independent_outcomes_and_rejects_zero() 
 #[test]
 fn registry_retires_only_connection_bound_waiters_after_passive_loss() {
     let mut registry = WaiterRegistry::new();
-    let mut connected_rx = registry
-        .register(id(1), WaiterExpectation::Connected(connection(10)))
-        .unwrap();
-    let mut explicit_disconnect_rx = registry
-        .register(id(2), WaiterExpectation::Disconnected(connection(10)))
-        .unwrap();
-    let mut unrelated_rx = registry
-        .register(id(3), WaiterExpectation::Initialized)
-        .unwrap();
+    let mut connected_rx = registry.register(id(1), true).unwrap();
+    let mut explicit_disconnect_rx = registry.register(id(2), false).unwrap();
+    let mut unrelated_rx = registry.register(id(3), false).unwrap();
 
     registry.disconnect_commands([id(1), id(2), id(3)]);
 
@@ -110,21 +104,15 @@ fn registry_retires_only_connection_bound_waiters_after_passive_loss() {
 #[test]
 fn cancellation_and_timeout_only_retire_the_waiter() {
     let mut registry = WaiterRegistry::new();
-    let mut cancelled_rx = registry
-        .register(id(1), WaiterExpectation::Initialized)
-        .unwrap();
-    let mut timed_out_rx = registry
-        .register(id(2), WaiterExpectation::Initialized)
-        .unwrap();
+    let mut cancelled_rx = registry.register(id(1), false).unwrap();
+    let mut timed_out_rx = registry.register(id(2), false).unwrap();
 
     registry.cancel(id(1));
     registry.timeout(id(2));
 
     assert_eq!(cancelled_rx.try_recv(), Ok(Err(WaiterError::Cancelled)));
     assert_eq!(timed_out_rx.try_recv(), Ok(Err(WaiterError::Timeout)));
-    let mut next_rx = registry
-        .register(id(3), WaiterExpectation::Initialized)
-        .unwrap();
+    let mut next_rx = registry.register(id(3), false).unwrap();
     registry.finish(id(1), Err(WaiterError::TransportFault));
     registry.finish(id(2), Err(WaiterError::TransportFault));
     assert_eq!(next_rx.try_recv(), Err(TryRecvError::Empty));
@@ -133,12 +121,8 @@ fn cancellation_and_timeout_only_retire_the_waiter() {
 #[test]
 fn close_fails_all_waiters_and_rejects_future_registration() {
     let mut registry = WaiterRegistry::new();
-    let mut first_rx = registry
-        .register(id(1), WaiterExpectation::Initialized)
-        .unwrap();
-    let mut second_rx = registry
-        .register(id(2), WaiterExpectation::Initialized)
-        .unwrap();
+    let mut first_rx = registry.register(id(1), false).unwrap();
+    let mut second_rx = registry.register(id(2), false).unwrap();
 
     registry.close(WaiterCloseReason::TransportFault);
     registry.close(WaiterCloseReason::Closed);
@@ -146,7 +130,7 @@ fn close_fails_all_waiters_and_rejects_future_registration() {
     assert_eq!(first_rx.try_recv(), Ok(Err(WaiterError::TransportFault)));
     assert_eq!(second_rx.try_recv(), Ok(Err(WaiterError::TransportFault)));
     assert!(matches!(
-        registry.register(id(3), WaiterExpectation::Initialized),
+        registry.register(id(3), false),
         Err(WaiterError::TransportFault)
     ));
 }
@@ -155,16 +139,12 @@ fn close_fails_all_waiters_and_rejects_future_registration() {
 fn completed_loss_deferred_results_release_on_caller_retirement_or_transport_fault() {
     for mode in 0..4 {
         let mut registry = WaiterRegistry::new();
-        let mut result_rx = registry
-            .register(id(1), WaiterExpectation::Connected(connection(10)))
-            .unwrap();
+        let mut result_rx = registry.register(id(1), true).unwrap();
         registry.defer_result(id(1), Ok(WaiterSuccess::Connected(connection(10))));
         assert_eq!(result_rx.try_recv(), Err(TryRecvError::Empty));
         if mode == 3 {
             drop(result_rx);
-            let mut next = registry
-                .register(id(2), WaiterExpectation::Initialized)
-                .unwrap();
+            let mut next = registry.register(id(2), false).unwrap();
             assert!(!registry.try_finish_deferred(id(1)));
             assert_eq!(next.try_recv(), Err(TryRecvError::Empty));
         } else {
@@ -196,17 +176,15 @@ fn completed_loss_deferred_results_release_on_caller_retirement_or_transport_fau
 #[test]
 fn dropped_receivers_are_reclaimed_without_reusing_ids() {
     let mut registry = WaiterRegistry::new();
-    let result_rx = registry
-        .register(id(1), WaiterExpectation::Initialized)
-        .unwrap();
+    let result_rx = registry.register(id(1), false).unwrap();
     drop(result_rx);
 
     let _result_rxs: Vec<_> = (2..=65)
-        .map(|value| registry.register(id(value), WaiterExpectation::Initialized))
+        .map(|value| registry.register(id(value), false))
         .collect::<Result<_, _>>()
         .unwrap();
     assert!(matches!(
-        registry.register(id(66), WaiterExpectation::Initialized),
+        registry.register(id(66), false),
         Err(WaiterError::CapacityExceeded)
     ));
 }

@@ -1,0 +1,7 @@
+[tool.pytest.ini_options]
+# Keep pytest discovery strictly inside `tools/tests`: `tests/peripherals/nrf52840` uses `unittest`
+# with `test_`-named helper functions that pytest would otherwise mis-collect.
+testpaths = ["tools/tests"]
+
+[tool.ruff]
+extend-exclude = [".work", ".pixi", "dist", "node_modules", "target"]

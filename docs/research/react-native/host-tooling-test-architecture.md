@@ -18,13 +18,13 @@
 
 | 层 | 生产模块 | 测试落点 | 测试证明什么 |
 |---|---|---|---|
-| 命令边界 | `tools/host_command.py`、`tools/android/adb.py`、`tools/react_native/ios_sdk.py` | `tools/tests/test_host_command.py`、`test_adb.py`、`react_native/test_android_sdk.py`、`test_ios_device.py` | 有界预算、argv 形状、stderr 合并、超时上报、错误词汇 |
-| 设备协议 owner | `tools/react_native/run_android_scene_driver.py`、`run_ios_scene_driver.py` | `react_native/test_android_scene_driver.py`、`test_ios_scene_driver.py` | receipt 形状、attachment 导出、失败时保留什么 |
-| 平台中立场景语义（scene semantics） | `tools/react_native/scene_native.py` | `react_native/test_scene_semantics.py`（构造校验 + 阶段/切片/发布 + 全部场景的派生） | 阶段顺序、host action、12 个 observation 派生、切片 |
-| 平台 executor | `scene_android_native.py`、`scene_ios_native.py` | `react_native/test_scene_android_native.py`、`test_scene_ios_native.py` | 只钉平台专有事实：pinned artifact、平台拒绝、单进程合并运行、诊断文件、plan 命名与 attach 模式 |
-| 信封 | `bleng_scan_evidence`、lease、authority | 各 executor 测试 + observed | identity/lease/deadline/rollback/cleanup 不被弱化 |
-| producer / sequence | `run_bleng_android_scenes.py`、`run_bleng_ios_scenes.py`、`scene_sequence.py` | `react_native/test_scene_sequence.py`、`test_bleng_ios_scenes.py` | 场景顺序、journal 行、中断也写 `finished` |
-| 证据 | `capture_io`、`evidence_io`、`file_digest` | 对应模块测试 | 只写一次、sealed 目录边界、摘要 |
+| 命令边界 | `tools/io/host_command.py`、`tools/platform/android/adb.py`、`tools/platform/ios/sdk.py` | `tools/tests/io/test_host_command.py`、`platform/android/test_adb.py`、`platform/android/test_android_sdk.py`、`platform/ios/test_ios_device.py` | 有界预算、argv 形状、stderr 合并、超时上报、错误词汇 |
+| 设备协议 owner | `tools/rf/android_runner.py`、`tools/rf/ios_runner.py` | `rf/test_bleng_android_scan.py`、`rf/test_bleng_ios_scan.py`、`rf/test_ios_scene_session.py` | receipt 形状、attachment 导出、失败时保留什么 |
+| 平台中立场景语义（scene semantics） | `tools/rf/driver.py`、`tools/rf/plans.py` | `rf/test_scene_semantics_{core,faults,gatt,inventory}.py`（构造校验 + 阶段/切片/发布 + 全部场景的派生） | 阶段顺序、host action、12 个 observation 派生、切片 |
+| 平台 executor | `tools/rf/android_runner.py`、`tools/rf/ios_runner.py`、`tools/rf/inproc_driver.py` | `rf/test_bleng_android_scan.py`、`rf/test_bleng_ios_scan.py`、`rf/test_rf_cli.py` | 只钉平台专有事实：pinned artifact、平台拒绝、单进程合并运行、诊断文件、plan 命名与 attach 模式 |
+| 信封 | `tools/rf/evidence.py`、lease、authority | 各 executor 测试 + observed | identity/lease/deadline/rollback/cleanup 不被弱化 |
+| producer / sequence | `tools/rf/runner.py`、`tools/rf/sequence.py` | `rf/test_scene_sequence.py`、`rf/test_rf_runner_progress.py` | 场景顺序、journal 行、中断也写 `finished` |
+| 证据 | `tools/io/capture.py`、`tools/io/evidence_io.py`、`tools/io/digest.py` | `io/test_capture_io.py` 等对应模块测试 | 只写一次、sealed 目录边界、摘要 |
 
 ## 约定
 
@@ -98,9 +98,9 @@ review。
 | 守卫 | 位置 | 抓到什么 |
 |---|---|---|
 | 人群形状 | `tools/tests/observed/test_population.py` | 命名、注释事实、越界回归、模块自述；含模块级函数（不只看类内方法） |
-| 目录与依赖 | `tools/tests/react_native/test_layout.py` | live 不导入 synthetic、support 不依赖其他测试、observed 同规 |
+| 目录与依赖 | `tools/tests/test_layout.py` | live 不导入 synthetic、support 不依赖其他测试、observed 同规 |
 | 可达性与切片 | `tools/tests/react_native/test_recipe_wiring.py` | 未可达的测试文件、切片命令行漂移 |
-| 切片配方 | `just/react-native/mod.just` | `tools-test`、`tools-test-android-safety`、`tools-test-lifecycle`、`tools-test-observed` 都是 `-k` |
+| 切片配方 | `just/test/mod.just` | `tools`、`tools-android-safety`、`tools-lifecycle`、`tools-observed` 都是 `-k` |
 
 ## 刻意未做（staged）
 
@@ -130,12 +130,12 @@ review。
 - **iOS 失败时的截图**：managed scene 的 UI test 只附着文本 hierarchy 与 receipt，没有截图；
   若将来加入截图，`_export_attachments` 已经按清单发布，不需要新的通道。
 - **真机复跑**：Android 已于 2026-11-24 重挣（11 个 managed 场景 + 4 条 native lane，见
-  [`2026-11-24-android-lane-re-earned.md`](../../testing/reports/2026-11-24-android-lane-re-earned.md)）；
+  [`2026-11-24-android-lane-re-earned.md`](../../testing/reports/2026-11/2026-11-24-android-lane-re-earned.md)）；
   该报告同时记录了 tap→ledger 竞态的根因、`_await_recorded` 修法与守卫。iOS 已于同日重挣 11 个场景，
   并完成两端的场景耗时收敛（`answerAlert` 的 `grace`、Android 的条件 `activate`），见
-  [`2026-11-24-ios-lane-and-scene-speed.md`](../../testing/reports/2026-11-24-ios-lane-and-scene-speed.md)。
+  [`2026-11-24-ios-lane-and-scene-speed.md`](../../testing/reports/2026-11/2026-11-24-ios-lane-and-scene-speed.md)。
   同日晚些时候 `background` 的窗口被改为声明的 30 s 停留，两端 12 个场景在同一候选上重跑并通过，见
-  [`2026-11-24-background-dwell-window.md`](../../testing/reports/2026-11-24-background-dwell-window.md)。
+  [`2026-11-24-background-dwell-window.md`](../../testing/reports/2026-11/2026-11-24-background-dwell-window.md)。
 - **`setText` 再往下优化**：真机数据显示 2.5 s/次里 `type` 占 1.0–1.4 s、聚焦约 0.8 s。若要把「场景
   参数」提成 App 自己的机器面（plan 声明 + `read` 证明，而不是键盘输入），收益约 iOS 57 s / 763 s，
   但会改产品表面，属于独立决定。

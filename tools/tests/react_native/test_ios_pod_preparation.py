@@ -766,81 +766,51 @@ class RubyGraphTests(unittest.TestCase):
         with self.assertRaisesRegex(preparation.PodPreparationError, "stale"):
             preparation.verify_preparation(self.receipt, **self.kwargs)
 
-    def add_formal_nitrogen_package(self) -> Path:
-        # Mirror bleng-check's npm --prefix package run check -> generate.
-        # The host has a decoy Nitrogen; the integration owns the effective one.
+    def add_formal_package(self) -> Path:
+        # Mirror bleng-check's npm --prefix package run check -> ubrn regeneration.
         root = self.root / "formal package"
         (root / "specs").mkdir(parents=True)
+        (root / "scripts").mkdir(parents=True)
         (root / "package.json").write_text(
             json.dumps(
                 {
                     "name": "@blengine/react-native-bleng",
                     "scripts": {
                         "check": "npm run typecheck && npm run generate",
-                        "generate": "nitrogen",
+                        "generate": "sh scripts/regenerate-ubrn.sh",
                     },
                 }
             )
         )
-        (root / "nitro.json").write_text('{"ignorePaths":["**/node_modules"]}')
+        (root / "scripts/regenerate-ubrn.sh").write_text("#!/bin/sh\n")
+        (root / "scripts/check-ubrn-generated.sh").write_text("#!/bin/sh\n")
         (root / "package-lock.json").write_text('{"lockfileVersion":3}')
-        (root / "specs/Demo.nitro.ts").write_text(
+        (root / "specs/Demo.ts").write_text(
             'import type { Value } from "./Types"; export interface Demo { value: Value }'
         )
         (root / "specs/Types.ts").write_text("export type Value = string")
         (root / "Native.swift").write_text("native source")
-        installed = {}
-        for name in ("nitrogen", "type-helper"):
-            package = root / "node_modules" / name
-            package.mkdir(parents=True)
-            (package / "package.json").write_text(
-                json.dumps({"name": name, "bin": "index.js"})
-            )
-            (package / "index.js").write_text('throw Error("MUST NOT EXECUTE");')
-            (package / "index.d.ts").write_text("export type Value = string")
-            (package / "index.d.cts").write_text("export type Value = string")
-            (package / "Native.cpp").write_text("native source")
-            installed[f"node_modules/{name}"] = {}
-        (root / "node_modules/.package-lock.json").write_text(
-            json.dumps({"packages": installed})
-        )
-        bin_dir = root / "node_modules/.bin"
-        bin_dir.mkdir()
-        (bin_dir / "nitrogen").symlink_to("../nitrogen/index.js")
         logical = self.host / "node_modules/@blengine/react-native-bleng"
         logical.parent.mkdir()
         logical.symlink_to(root, target_is_directory=True)
-        decoy = self.host / "node_modules/nitrogen"
-        decoy.mkdir()
-        (decoy / "package.json").write_text('{"name":"nitrogen"}')
-        (decoy / "index.js").write_text('throw Error("HOST DECOY MUST NOT RUN");')
         lock = self.host / "node_modules/.package-lock.json"
         data = json.loads(lock.read_text())
         data["packages"]["node_modules/@blengine/react-native-bleng"] = {}
-        data["packages"]["node_modules/nitrogen"] = {}
         lock.write_text(json.dumps(data))
         return root
 
-    def test_formal_nitrogen_config_schema_and_effective_generator_drift(self) -> None:
-        root = self.add_formal_nitrogen_package()
+    def test_formal_package_source_drift_is_stale(self) -> None:
+        root = self.add_formal_package()
         self.prepare()
         saved = preparation.verify_preparation(self.receipt, **self.kwargs)
         metadata = saved["inputs"]["declared"]["metadata"]
-        executable = root / "node_modules/.bin/nitrogen"
-        self.assertEqual(
-            metadata[str(executable)]["realpath"],
-            str(root / "node_modules/nitrogen/index.js"),
-        )
         for name in (
-            "nitro.json",
-            "specs/Demo.nitro.ts",
-            "specs/Types.ts",
+            "package.json",
             "package-lock.json",
-            "node_modules/.package-lock.json",
-            "node_modules/nitrogen/index.js",
-            "node_modules/type-helper/index.js",
-            "node_modules/type-helper/index.d.ts",
-            "node_modules/type-helper/index.d.cts",
+            "scripts/regenerate-ubrn.sh",
+            "scripts/check-ubrn-generated.sh",
+            "specs/Demo.ts",
+            "specs/Types.ts",
         ):
             with self.subTest(name=name):
                 path = root / name
@@ -850,44 +820,34 @@ class RubyGraphTests(unittest.TestCase):
                 with self.assertRaisesRegex(preparation.PodPreparationError, "stale"):
                     preparation.verify_preparation(self.receipt, **self.kwargs)
                 path.write_bytes(original)
-        for name in ("Native.swift", "node_modules/type-helper/Native.cpp"):
+        for name in ("Native.swift",):
             (root / name).write_text("ordinary native byte edit")
         self.source.write_text("ordinary selected native byte edit")
         preparation.verify_preparation(self.receipt, **self.kwargs)
 
-    def test_formal_nitrogen_schema_membership_and_executable_identity(self) -> None:
-        root = self.add_formal_nitrogen_package()
+    def test_formal_package_spec_membership_is_stale(self) -> None:
+        root = self.add_formal_package()
         self.prepare()
-        added = root / "specs/Added.nitro.ts"
+        added = root / "specs/Added.ts"
         added.write_text("export interface Added {}")
         with self.assertRaisesRegex(preparation.PodPreparationError, "stale"):
             preparation.verify_preparation(self.receipt, **self.kwargs)
         added.unlink()
-        source = root / "specs/Demo.nitro.ts"
+        source = root / "specs/Demo.ts"
         original = source.read_bytes()
         source.unlink()
         with self.assertRaisesRegex(preparation.PodPreparationError, "stale"):
             preparation.verify_preparation(self.receipt, **self.kwargs)
         source.write_bytes(original)
-        executable = root / "node_modules/.bin/nitrogen"
-        executable.unlink()
-        executable.symlink_to(self.host / "node_modules/nitrogen/index.js")
-        with self.assertRaisesRegex(preparation.PodPreparationError, "snapshot failed"):
-            preparation.verify_preparation(self.receipt, **self.kwargs)
+        preparation.verify_preparation(self.receipt, **self.kwargs)
 
-    def test_formal_nitrogen_missing_local_tool_or_custom_invocation_fails_closed(
-        self,
-    ) -> None:
-        root = self.add_formal_nitrogen_package()
+    def test_formal_package_unsupported_generate_script_fails_closed(self) -> None:
+        root = self.add_formal_package()
         package = root / "package.json"
         original = package.read_bytes()
         data = json.loads(original)
-        data["scripts"]["generate"] = "nitrogen --config custom.json"
+        data["scripts"]["generate"] = "sh scripts/other.sh"
         package.write_text(json.dumps(data))
-        with self.assertRaisesRegex(preparation.PodPreparationError, "snapshot failed"):
-            preparation.preparation_inputs(**self.kwargs)
-        package.write_bytes(original)
-        (root / "node_modules/.bin/nitrogen").unlink()
         with self.assertRaisesRegex(preparation.PodPreparationError, "snapshot failed"):
             preparation.preparation_inputs(**self.kwargs)
         self.assertFalse(self.receipt.exists())

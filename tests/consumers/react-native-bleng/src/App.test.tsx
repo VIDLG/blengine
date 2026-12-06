@@ -89,6 +89,26 @@ it.each([
   }
 })
 
+it('a new session starts from the declared input defaults, not the previous run', async () => {
+  // A batched sequence reuses one App process, so the App must not let the next scene in
+  // inherit the previous run's declared request (filter, target, budget, write payload).
+  render(<App />)
+  await press('start-session')
+  await press('workbench-current')
+  fireEvent.changeText(screen.getByTestId('scan-service-filter'), 'fd600000-0000-4000-8000-000000000000')
+  fireEvent.changeText(screen.getByTestId('scan-observation-timeout'), '9000')
+  fireEvent.changeText(screen.getByTestId('gatt-target'), 'fff10000-0000-4000-8000-000000000000')
+  fireEvent.changeText(screen.getByTestId('gatt-write-value'), '7')
+  expect(screen.getByTestId('scan-observation-timeout').props.value).toBe('9000')
+  await press('close-session')
+  await press('start-session')
+  await press('workbench-current')
+  expect(screen.getByTestId('scan-service-filter').props.value).toBe('')
+  expect(screen.getByTestId('scan-observation-timeout').props.value).toBe('5000')
+  expect(screen.getByTestId('gatt-target').props.value).toBe('')
+  expect(screen.getByTestId('gatt-write-value').props.value).toBe('01')
+})
+
 it('distinguishes navigation handler entry from page commit without creating a run', async () => {
   const beginScan = jest.fn()
   createCentral.mockReturnValue({ initialize, close, beginScan } as unknown as BlengCentral)
@@ -330,12 +350,12 @@ it('preserves errors and retains the owner for explicit cleanup instead of manuf
 })
 
 it('keeps the same owner after a nonterminal close receipt and permits explicit retry', async () => {
-  close.mockResolvedValueOnce({ closed: false, failure: { domain: 'lifecycle', code: 'supervisor_busy', message: 'Close has not run.' } })
+  close.mockResolvedValueOnce({ closed: false, failure: { domain: 'lifecycle', code: 'central_busy', message: 'Close has not run.' } })
   render(<App />)
   await press('start-session')
   await press('close-session')
   expect(screen.getByTestId('session-state')).toHaveTextContent('failed')
-  expect(screen.getByTestId('session-error')).toHaveTextContent('supervisor_busy: Close has not run.')
+  expect(screen.getByTestId('session-error')).toHaveTextContent('central_busy: Close has not run.')
   expect(screen.getByTestId('adapter-state')).toHaveTextContent('poweredOff')
   expect(createCentral).toHaveBeenCalledTimes(1)
   await press('close-session')
@@ -518,16 +538,16 @@ it('bounds repeated failure observations and discloses omitted entries without l
   close.mockRejectedValue(new Error('cleanup remains blocked'))
   render(<App />)
   await press('start-session')
-  for (let attempt = 0; attempt < 33; ++attempt) {
+  for (let attempt = 0; attempt < 49; ++attempt) {
     await press('close-session')
   }
   await press('workbench-evidence')
   expect(screen.getByTestId('evidence-omitted')).toHaveTextContent('2 earlier observations omitted from this bounded summary.')
   expect(screen.getByTestId('lifecycle-evidence')).not.toHaveTextContent(/1\. start:/)
-  expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/34\. close: failed — cleanup remains blocked/)
+  expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/50\. close: failed — cleanup remains blocked/)
   expect(screen.getByTestId('evidence-adapter-state')).toHaveTextContent('poweredOff')
   expect(createCentral).toHaveBeenCalledTimes(1)
-  expect(close).toHaveBeenCalledTimes(33)
+  expect(close).toHaveBeenCalledTimes(49)
 })
 
 it('records construction failure without inventing initialization or cleanup evidence', async () => {

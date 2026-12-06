@@ -5,14 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tools.local_config import LOCAL_CONFIG_PATH
+import tomllib
 
-from tools.ble_sniffer import enumerate_ports
+from tools.local_config import LOCAL_CONFIG_PATH
+from tools.rf.sniffer import enumerate_ports
 
 from .jlink_probe import EnumeratedProbe, ProbeDetectionError, enumerate_probes
 
@@ -43,7 +43,7 @@ def load_configured_devices(
         document = tomllib.load(stream)
     peripheral = document.get("peripheral_nrf52840", {})
     if not isinstance(peripheral, dict):
-        raise ValueError("peripheral_nrf52840 must be a TOML table")
+        raise TypeError("peripheral_nrf52840 must be a TOML table")
     devices = peripheral.get("devices", {})
     if not isinstance(devices, dict) or not devices:
         raise ValueError("peripheral_nrf52840.devices must contain at least one device")
@@ -54,12 +54,12 @@ def load_configured_devices(
         if not isinstance(name, str) or not name.strip():
             raise ValueError("configured device names must be non-empty strings")
         if not isinstance(raw, dict):
-            raise ValueError(f"peripheral_nrf52840.devices.{name} must be a TOML table")
+            raise TypeError(f"peripheral_nrf52840.devices.{name} must be a TOML table")
         serial = raw.get("probe_serial")
         port = raw.get("port")
         profile = raw.get("profile")
         if not isinstance(serial, str):
-            raise ValueError(
+            raise TypeError(
                 f"peripheral_nrf52840.devices.{name}.probe_serial must be a string"
             )
         canonical_serial = _canonical_serial(serial)
@@ -83,7 +83,7 @@ def _configured_sniffer_port(path: Path) -> str | None:
         document = tomllib.load(stream)
     peripheral = document.get("peripheral_nrf52840", {})
     if not isinstance(peripheral, dict):
-        raise ValueError("peripheral_nrf52840 must be a TOML table")
+        raise TypeError("peripheral_nrf52840 must be a TOML table")
     value = peripheral.get("sniffer_port")
     if value is not None and (not isinstance(value, str) or not value.strip()):
         raise ValueError("peripheral_nrf52840.sniffer_port must be a non-empty string")
@@ -177,7 +177,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         document = inspect(args.config)
-    except (OSError, ProbeDetectionError, ValueError, tomllib.TOMLDecodeError) as error:
+    except (
+        OSError,
+        ProbeDetectionError,
+        TypeError,
+        ValueError,
+        tomllib.TOMLDecodeError,
+    ) as error:
         print(f"nrf52840_inventory=failed error={error}", file=sys.stderr)
         return 2
     print(json.dumps(document, indent=2, sort_keys=True))

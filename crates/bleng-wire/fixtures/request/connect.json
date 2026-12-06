@@ -1,0 +1,5 @@
+{
+  "type": "connect",
+  "peripheral": "1",
+  "autoConnect": true
+}

@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use bleng_host::{AdapterSnapshot, AdapterState, AuthorizationState, Host};
+use bleng_core::{
+    AdapterSnapshot, AdapterState, AuthorizationState, Platform, PlatformErrorDetails, ScanState,
+};
 use serde_json::Value as Json;
 use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 use tauri::{AppHandle, Manager, State};
@@ -25,7 +27,7 @@ const WAIT: Duration = Duration::from_secs(10);
 type TestApp = tauri::App<MockRuntime>;
 
 /// The fake backend's one peer, its service, characteristic and descriptor. These are the ids
-/// `testkits/blehub-testkit`'s `environment` half publishes; a change there must change this test.
+/// `testkits/bleng-testkit`'s `environment` half publishes; a change there must change this test.
 const PEER: &str = "1";
 const CHARACTERISTIC: &str = "2";
 const BLOCKED_PEER: &str = "98";
@@ -36,16 +38,9 @@ const DESCRIPTOR: &str = "3";
 
 fn assembled() -> TestApp {
     mock_builder()
-        .plugin(init(Backend::Fake))
+        .plugin(init(BackendChoice::InMemory))
         .build(mock_context(noop_assets()))
-        .expect("the plugin assembles a BLE owner")
-}
-
-fn deferred() -> TestApp {
-    mock_builder()
-        .plugin(init_deferred())
-        .build(mock_context(noop_assets()))
-        .expect("the deferred plugin installs an empty state")
+        .expect("the plugin installs a BLE owner")
 }
 
 fn state(app: &TestApp) -> State<'_, Arc<HostState>> {
@@ -65,39 +60,11 @@ fn block<T>(future: impl std::future::Future<Output = T>) -> T {
     tauri::async_runtime::block_on(future)
 }
 
-/// Polls `probe` until it reports `expected`.
-///
-/// Adapter observations are pushed by the fake backend and fan out on a spawned pump, so the
-/// command that asked for the change returns before the plugin's bookkeeping has recorded it.
-fn eventually<T: PartialEq + std::fmt::Debug>(
-    mut probe: impl FnMut() -> Option<T>,
-    expected: T,
-    what: &str,
-) -> T {
-    let deadline = std::time::Instant::now() + WAIT;
-    loop {
-        match probe() {
-            Some(actual) if actual == expected => return actual,
-            Some(actual) if std::time::Instant::now() >= deadline => {
-                panic!("{what}: still {actual:?} after {WAIT:?}, expected {expected:?}")
-            }
-            None if std::time::Instant::now() >= deadline => {
-                panic!("{what}: never answered within {WAIT:?}")
-            }
-            _ => std::thread::sleep(Duration::from_millis(20)),
-        }
-    }
-}
-
 /// Connects to the fake's only peer and returns its connection id.
 fn link(app: &TestApp) -> String {
-    let operation = block(commands::begin_connect(
-        handle(app),
-        state(app),
-        PEER.to_owned(),
-    ))
-    .expect("the fake accepts a connect")
-    .operation;
+    let operation = block(commands::begin_connect(state(app), PEER.to_owned()))
+        .expect("the fake accepts a connect")
+        .operation;
     block(commands::wait_connect(state(app), operation, Some(5_000)))
         .expect("the fake confirms the link")
         .connection
@@ -117,8 +84,8 @@ fn terminal(app: &TestApp, submitted: OperationView) -> Json {
 
 /// Submits a scan and consumes its start, returning the confirmed session.
 fn scan(app: &TestApp, millis: Option<u64>) -> String {
-    let submitted = block(commands::begin_scan(handle(app), state(app), millis, None))
-        .expect("the fake accepts a scan");
+    let submitted =
+        block(commands::begin_scan(state(app), millis, None)).expect("the fake accepts a scan");
     block(commands::wait_scan_started(
         state(app),
         submitted.operation,
@@ -130,8 +97,8 @@ fn scan(app: &TestApp, millis: Option<u64>) -> String {
 
 /// Submits a stop for the window's live scan and waits for the receipt.
 fn stop_scan(app: &TestApp) {
-    let submitted =
-        block(commands::begin_scan_stop(state(app))).expect("a scan lane is open in this window");
+    let submitted = block(commands::begin_scan_stop(state(app), None))
+        .expect("a scan lane is open in this window");
     terminal(app, submitted);
 }
 
@@ -148,7 +115,8 @@ fn disconnect(app: &TestApp, connection: &str) {
 /// Pulls the lane until its terminal, which is also what retires it.
 fn drain_scan(app: &TestApp) -> Json {
     for _ in 0..20 {
-        let item = json(&block(commands::scan_next(state(app), Some(1_000))).expect("a lane item"));
+        let item =
+            json(&block(commands::scan_next(state(app), None, Some(1_000))).expect("a lane item"));
         if item["kind"] == "ended" {
             return item;
         }
@@ -159,17 +127,17 @@ fn drain_scan(app: &TestApp) -> Json {
 #[test]
 fn initialize_reports_the_live_owner() {
     let app = assembled();
-    let start = block(commands::initialize(handle(&app), state(&app))).expect("the owner is live");
+    let start = block(commands::initialize(state(&app))).expect("the owner is live");
     assert_eq!(
         start.platform.to_string(),
         "test",
         "the fake reports the test platform"
     );
-    assert!(!start.scanning);
+    assert!(matches!(start.scan, ScanState::Idle));
     assert!(start.connections.is_empty());
     assert!(start.subscriptions.is_empty());
     assert!(
-        ["powered_on", "powered_off", "unavailable", "unknown"]
+        ["poweredOn", "poweredOff", "unavailable", "unknown"]
             .contains(&start.adapter.state.to_string().as_str()),
         "the adapter state is one of the contract's labels: {}",
         start.adapter.state
@@ -179,33 +147,35 @@ fn initialize_reports_the_live_owner() {
 #[test]
 fn status_reports_the_adapter_the_owner_last_observed() {
     let app = assembled();
-    // `initialize` powers the fake radio on, so assembly's seed is `powered_on`.
+    // `initialize` powers the fake radio on, so assembly's seed is `poweredOn`.
     let start = block(commands::status(state(&app))).expect("status is available");
     assert_eq!(
         start.adapter.state.to_string(),
-        "powered_on",
+        "poweredOn",
         "the fake starts powered on"
     );
 
-    block(commands::begin_adapter_control(
-        handle(&app),
-        state(&app),
-        false,
-    ))
-    .expect("the fake accepts a power change");
+    let mut updated = start.adapter.clone();
+    updated.state = bleng_core::AdapterState::PoweredOff;
+    state(&app).adapter.track(&updated);
 
-    // `Host::adapter_snapshot` is the state at assembly and would still say `powered_on`;
-    // the plugin's adapter lane is what keeps the reported radio current.
-    let state_label = eventually(
-        || {
-            block(commands::status(state(&app)))
-                .ok()
-                .map(|view| view.adapter.state.to_string())
-        },
-        "powered_off".to_owned(),
-        "status after a power toggle",
-    );
-    assert_eq!(state_label, "powered_off");
+    let after = block(commands::status(state(&app))).expect("status after adapter update");
+    assert_eq!(after.adapter.state.to_string(), "poweredOff");
+    assert!(after.adapter_version > start.adapter_version);
+}
+
+#[test]
+fn permissions_answer_in_the_adapters_own_vocabulary() {
+    let app = assembled();
+    // The in-memory owner authorizes its radio, so both commands answer the same word here; what
+    // this pins is the shape (one field) and that neither needs a submission or a wait.
+    for view in [
+        block(commands::check_permissions(handle(&app), state(&app))).expect("check is available"),
+        block(commands::request_permissions(handle(&app), state(&app))).expect("request resolves"),
+    ] {
+        let label = serde_json::to_value(view).expect("the answer serializes");
+        assert_eq!(label["state"], "authorized");
+    }
 }
 
 #[test]
@@ -214,44 +184,43 @@ fn a_scan_pulls_advertisements_from_its_lane() {
     let session = scan(&app, None);
 
     let advertisement = json(
-        &block(commands::scan_next(state(&app), Some(5_000)))
-            .expect("the lane delivers the peer's advertisement"),
+        &block(commands::scan_next(
+            state(&app),
+            Some(session.clone()),
+            Some(5_000),
+        ))
+        .expect("the lane delivers the peer's advertisement"),
     );
     assert_eq!(advertisement["kind"], "advertisement");
     assert_eq!(advertisement["peripheral"], PEER);
     assert_eq!(advertisement["name"], "FakePeripheral");
+    let status = block(commands::status(state(&app))).expect("status is available while scanning");
     assert!(
-        block(commands::status(state(&app)))
-            .expect("status is available while scanning")
-            .scanning
+        matches!(status.scan, ScanState::Active { .. }),
+        "the live scan and its session are one value"
     );
     assert!(!session.is_empty());
 
     stop_scan(&app);
 
-    // The stop receipt is not the lane's terminal: `isScanning` stays true until the window
+    // The stop receipt is not the lane's terminal: the scan stays `active` until the window
     // observes the end, exactly as the React Native surface reports it.
-    assert!(
-        block(commands::status(state(&app)))
-            .expect("status is available after the stop receipt")
-            .scanning
-    );
+    let status =
+        block(commands::status(state(&app))).expect("status is available after the stop receipt");
+    assert!(matches!(status.scan, ScanState::Active { .. }));
     let ended = drain_scan(&app);
     assert_eq!(ended["kind"], "ended");
     assert_eq!(ended["reason"], "requested");
 
     // The observed terminal retires the lane, so nothing can pull it twice.
     assert_eq!(
-        block(commands::scan_next(state(&app), Some(1_000)))
+        block(commands::scan_next(state(&app), None, Some(1_000)))
             .expect_err("a stopped scan has no lane")
             .code,
         "no_scan"
     );
-    assert!(
-        !block(commands::status(state(&app)))
-            .expect("status is available after a scan")
-            .scanning
-    );
+    let status = block(commands::status(state(&app))).expect("status is available after a scan");
+    assert!(matches!(status.scan, ScanState::Idle));
 }
 
 /// A bounded scan ends without anybody calling `begin_scan_stop`, so its terminal has to be
@@ -263,7 +232,7 @@ fn a_bounded_scan_reports_its_end_through_the_lane() {
 
     let mut ended = false;
     for _ in 0..20 {
-        match block(commands::scan_next(state(&app), Some(1_000))) {
+        match block(commands::scan_next(state(&app), None, Some(1_000))) {
             Ok(view) if json(&view)["kind"] == "ended" => {
                 ended = true;
                 break;
@@ -273,10 +242,9 @@ fn a_bounded_scan_reports_its_end_through_the_lane() {
         }
     }
     assert!(ended, "a bounded scan must report its own end");
+    let status = block(commands::status(state(&app))).expect("status is available");
     assert!(
-        !block(commands::status(state(&app)))
-            .expect("status is available")
-            .scanning,
+        matches!(status.scan, ScanState::Idle),
         "an observed terminal retires the lane"
     );
 }
@@ -285,15 +253,15 @@ fn a_bounded_scan_reports_its_end_through_the_lane() {
 fn a_second_scan_is_refused_while_one_is_open() {
     let app = assembled();
     scan(&app, None);
-    let refusal = block(commands::begin_scan(handle(&app), state(&app), None, None))
-        .expect_err("one scan lane per window");
+    let refusal =
+        block(commands::begin_scan(state(&app), None, None)).expect_err("one scan lane per window");
     assert_eq!(refusal.code, "scan_active");
     assert_eq!(refusal.domain, FailureDomain::Submission);
     stop_scan(&app);
     // Drain the lane's terminal so the entry retires, then the window owns no scan at all.
     drain_scan(&app);
-    let no_lane =
-        block(commands::begin_scan_stop(state(&app))).expect_err("already stopped and observed");
+    let no_lane = block(commands::begin_scan_stop(state(&app), None))
+        .expect_err("already stopped and observed");
     assert_eq!(no_lane.code, "no_scan");
 }
 
@@ -356,7 +324,7 @@ fn gatt_io_and_a_subscription_round_trip() {
         ))
         .expect("the fake submits a read"),
     );
-    assert_eq!(read["value"], bleng_protocol::base64_encode(b"hello"));
+    assert_eq!(read["value"], bleng_core::base64_encode(b"hello"));
 
     terminal(
         &app,
@@ -365,8 +333,8 @@ fn gatt_io_and_a_subscription_round_trip() {
             connection.clone(),
             session.clone(),
             CHARACTERISTIC.to_owned(),
-            bleng_protocol::base64_encode(b"world"),
-            bleng_protocol::WriteTypeDto::WithResponse,
+            bleng_core::base64_encode(b"world"),
+            bleng_core::WriteType::WithResponse,
         ))
         .expect("the fake submits a write"),
     );
@@ -380,14 +348,14 @@ fn gatt_io_and_a_subscription_round_trip() {
         ))
         .expect("the fake submits the second read"),
     );
-    assert_eq!(reread["value"], bleng_protocol::base64_encode(b"world"));
+    assert_eq!(reread["value"], bleng_core::base64_encode(b"world"));
 
     let enabled = block(commands::begin_subscription(
         state(&app),
         connection.clone(),
         session.clone(),
         CHARACTERISTIC.to_owned(),
-        bleng_protocol::NotificationModeDto::PlatformDefault,
+        bleng_core::NotificationModeRequest::PlatformDefault,
     ))
     .expect("the fake submits the subscription")
     .operation;
@@ -408,24 +376,22 @@ fn gatt_io_and_a_subscription_round_trip() {
     let value = json(
         &block(commands::subscription_next(
             state(&app),
-            connection.clone(),
-            session.clone(),
             subscribed.subscription.clone(),
-            CHARACTERISTIC.to_owned(),
             Some(5_000),
         ))
         .expect("the lane delivers the peer's value"),
     );
     assert_eq!(value["kind"], "value");
     assert_eq!(value["subscription"], subscribed.subscription.as_str());
-    assert_eq!(value["value"], bleng_protocol::base64_encode(b"notify"));
+    assert_eq!(value["value"], bleng_core::base64_encode(b"notify"));
+    // The answer's ids come from the lane's own record, so a window never has to repeat them.
+    assert_eq!(value["connection"], connection.as_str());
+    assert_eq!(value["session"], session.as_str());
 
     terminal(
         &app,
         block(commands::begin_disable_subscription(
             state(&app),
-            connection.clone(),
-            session.clone(),
             subscribed.subscription.clone(),
         ))
         .expect("the fake submits a disable"),
@@ -434,10 +400,7 @@ fn gatt_io_and_a_subscription_round_trip() {
     assert_eq!(
         block(commands::subscription_next(
             state(&app),
-            connection.clone(),
-            session.clone(),
             subscribed.subscription.clone(),
-            CHARACTERISTIC.to_owned(),
             Some(1_000),
         ))
         .expect_err("a disabled subscription has no lane")
@@ -456,7 +419,7 @@ fn gatt_io_and_a_subscription_round_trip() {
         &app,
         block(commands::begin_device_query(
             state(&app),
-            bleng_protocol::DeviceQueryKindDto::Connected,
+            bleng_core::DeviceQueryKind::Connected,
             None,
         ))
         .expect("the fake submits an inventory query"),
@@ -471,13 +434,9 @@ fn gatt_io_and_a_subscription_round_trip() {
 /// observed without the id it belongs to; that id is then readable as its retained end.
 fn a_link_that_dies_immediately_still_yields_its_id_before_its_end() {
     let app = assembled();
-    let operation = block(commands::begin_connect(
-        handle(&app),
-        state(&app),
-        FLAKY_PEER.to_owned(),
-    ))
-    .expect("the fake accepts a connect")
-    .operation;
+    let operation = block(commands::begin_connect(state(&app), FLAKY_PEER.to_owned()))
+        .expect("the fake accepts a connect")
+        .operation;
     let connection = block(commands::wait_connect(state(&app), operation, Some(5_000)))
         .expect("the fake confirms the link before dropping it")
         .connection;
@@ -507,9 +466,9 @@ fn the_end_is_retained_for_a_window_that_missed_it() {
         Some(5_000),
     ))
     .expect("the retained end answers immediately")
-    .by
+    .reason
     .to_string();
-    assert_eq!(first, "operator");
+    assert_eq!(first, "requested");
     // Retained: the same answer again, not a timeout.
     let second = json(
         &block(commands::connection_end(
@@ -519,7 +478,7 @@ fn the_end_is_retained_for_a_window_that_missed_it() {
         ))
         .expect("a second pull reads the same retained end"),
     );
-    assert_eq!(second["by"], "operator");
+    assert_eq!(second["reason"], "requested");
     assert_eq!(second["connection"], connection.as_str());
 }
 
@@ -539,7 +498,7 @@ fn a_pull_right_after_disconnect_never_reads_the_link_as_unknown() {
             Some(5_000),
         ))
         .expect("the confirmed disconnect is already answerable");
-        assert_eq!(end.by.to_string(), "operator");
+        assert_eq!(end.reason.to_string(), "requested");
         assert_eq!(end.connection, connection);
     }
 }
@@ -554,7 +513,7 @@ fn connection_end_waits_for_a_live_link() {
     let (sender, receiver) = channel();
     tauri::async_runtime::spawn(async move {
         let answer = commands::connection_end(handle.state(), pulled, Some(10_000)).await;
-        let _ = sender.send(answer.map(|end| end.by.to_string()));
+        let _ = sender.send(answer.map(|end| end.reason.to_string()));
     });
 
     // The link is still up and nothing has ended: the pull is waiting, not refusing.
@@ -566,7 +525,7 @@ fn connection_end_waits_for_a_live_link() {
     disconnect(&app, &connection);
 
     let answered = receiver.recv_timeout(WAIT).expect("the pull settles");
-    assert_eq!(answered.expect("the pull returns the end"), "operator");
+    assert_eq!(answered.expect("the pull returns the end"), "requested");
 }
 
 #[test]
@@ -596,7 +555,6 @@ fn an_unknown_operation_is_a_typed_failure() {
 fn cancel_reaches_a_pending_connect() {
     let app = assembled();
     let operation = block(commands::begin_connect(
-        handle(&app),
         state(&app),
         BLOCKED_PEER.to_owned(),
     ))
@@ -604,7 +562,7 @@ fn cancel_reaches_a_pending_connect() {
     .operation;
     let cancelled =
         block(commands::cancel_operation(state(&app), operation)).expect("the fake accepts cancel");
-    assert_eq!(cancelled.outcome, "requested");
+    assert_eq!(cancelled.outcome, bleng_core::CancelOutcome::Requested);
     // The terminal still follows, and it is a failure: cancelling promises no rollback.
     let terminal = block(commands::wait_connect(state(&app), operation, Some(5_000)))
         .expect_err("a cancelled connect never reports a link");
@@ -661,42 +619,39 @@ fn shutdown_retires_the_owner_once() {
     assert_eq!(refusal.code, "bleng.closed");
 }
 
+/// A retired window answers the lifecycle fact, not a bookkeeping one: the submission is gone, but
+/// `unknown_operation` would blame the id instead of the shutdown.
 #[test]
-fn a_deferred_host_waits_for_its_backend() {
-    let app = deferred();
-    let shared = state(&app).inner().clone();
-    let (sender, receiver) = channel();
-    std::thread::spawn(move || {
-        let start = block(commands::initialize_owner(&shared));
-        let _ = sender.send(start.map(|view| view.platform.to_string()));
-    });
-
-    // Nothing has answered yet: the command is waiting, not refusing.
-    assert!(matches!(
-        receiver.recv_timeout(Duration::from_millis(200)),
-        Err(RecvTimeoutError::Timeout)
-    ));
-
-    let owner = block(Host::assemble_with(
-        Arc::new(blehub_testkit::environment::FakeBackend::new()),
-        "fake",
+fn waiting_on_a_submission_after_retirement_is_bleng_closed() {
+    let app = assembled();
+    let submitted = block(commands::begin_device_query(
+        state(&app),
+        bleng_core::DeviceQueryKind::Connected,
+        None,
     ))
-    .expect("the fake owner assembles");
-    crate::deliver_backend(&handle(&app), owner).expect("the first delivery is accepted");
-    let answered = receiver.recv_timeout(WAIT).expect("initialize resolves");
-    assert_eq!(
-        answered.map_err(|failure| failure.code),
-        Ok("test".to_owned())
-    );
+    .expect("the fake accepts a device query");
+    block(commands::shutdown(state(&app))).expect("the owner retires");
+
+    let waited = block(commands::wait_operation(
+        state(&app),
+        submitted.operation,
+        Some(50),
+    ))
+    .expect_err("no terminal can arrive after retirement");
+    assert_eq!(waited.code, "bleng.closed");
+
+    let cancelled = block(commands::cancel_operation(state(&app), submitted.operation))
+        .expect_err("no platform is left to accept a cancel");
+    assert_eq!(cancelled.code, "bleng.closed");
 }
 
+/// Guest-js pins the same names. A rename on either side fails here instead of in a window, and a
+/// window that fails looks exactly like a radio that failed.
 #[test]
 fn the_command_surface_is_pinned() {
-    // Guest-js pins the same names. A rename on either side fails here instead of in a window,
-    // and a window that fails looks exactly like a radio that failed.
     assert_eq!(PLUGIN_NAME, "bleng");
     let names: Vec<&str> = commands().collect();
-    assert_eq!(names.len(), 39);
+    assert_eq!(names.len(), 44);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
@@ -706,7 +661,12 @@ fn the_command_surface_is_pinned() {
         "adapter_next",
         "connection_end",
         "scan_next",
+        "scan_next_batch",
+        "detach_scan",
         "subscription_next",
+        "subscription_next_batch",
+        "detach_subscription",
+        "detach_companion_presence",
     ] {
         assert!(names.contains(&required), "`{required}` must stay exported");
     }
@@ -722,10 +682,16 @@ fn the_command_surface_is_pinned() {
 
 /// The adapter is a state, so the pull answers with the latest snapshot and its version. A caller
 /// that passes the last version back never misses a change and never needs a private queue.
+///
+/// A bare state, not an installed plugin: the plugin also runs a pump that feeds this same watch
+/// from the owner's adapter lane, and a test that writes to it would race that pump.
 #[test]
 fn adapter_next_reports_the_latest_snapshot_with_its_version() {
-    let app = assembled();
-    let first = block(commands::adapter_next(state(&app), 0, Some(5_000)))
+    let (bleng, capabilities) =
+        block(assemble_owner(BackendChoice::InMemory)).expect("the in-memory owner assembles");
+    let state = HostState::new(bleng, capabilities);
+
+    let first = block(commands::adapter_next_impl(&state, 0, Some(5_000)))
         .expect("the seeded snapshot is readable");
     assert!(first.version >= 1);
 
@@ -735,18 +701,18 @@ fn adapter_next_reports_the_latest_snapshot_with_its_version() {
         connection_authorization: AuthorizationState::Authorized,
         name: None,
     };
-    state(&app).adapter.track(&changed);
+    state.adapter.track(&changed);
 
-    let second = block(commands::adapter_next(
-        state(&app),
+    let second = block(commands::adapter_next_impl(
+        &state,
         first.version,
         Some(5_000),
     ))
     .expect("the recorded change is readable");
     assert!(second.version > first.version);
-    assert_eq!(json(&second.adapter)["state"], "powered_off");
+    assert_eq!(json(&second.adapter)["state"], "poweredOff");
 
-    let idle = block(commands::adapter_next(state(&app), u64::MAX, Some(50)))
+    let idle = block(commands::adapter_next_impl(&state, u64::MAX, Some(50)))
         .expect_err("no version can exceed u64::MAX");
     assert_eq!(idle.code, "bleng.timeout");
 }
@@ -762,7 +728,7 @@ fn adapter_next_ends_when_the_owner_retires() {
 }
 
 // The fake publishes one descriptor (the characteristic's own CCCD) and a 517-byte MTU ceiling;
-// `testkits/blehub-testkit`'s `environment` half is the source of both ids.
+// `testkits/bleng-testkit`'s `environment` half is the source of both ids.
 
 /// A fresh GATT session for one link, which is what every attribute command needs.
 fn session_of(app: &TestApp, connection: &str) -> String {
@@ -800,7 +766,7 @@ fn descriptors_link_facts_and_a_cache_refresh_round_trip() {
     };
     assert_eq!(
         read_descriptor()["value"],
-        bleng_protocol::base64_encode(&[0, 0])
+        bleng_core::base64_encode(&[0, 0])
     );
 
     terminal(
@@ -811,13 +777,13 @@ fn descriptors_link_facts_and_a_cache_refresh_round_trip() {
             session.clone(),
             CHARACTERISTIC.to_owned(),
             DESCRIPTOR.to_owned(),
-            bleng_protocol::base64_encode(&[1, 0]),
+            bleng_core::base64_encode(&[1, 0]),
         ))
         .expect("the fake submits a descriptor write"),
     );
     assert_eq!(
         read_descriptor()["value"],
-        bleng_protocol::base64_encode(&[1, 0])
+        bleng_core::base64_encode(&[1, 0])
     );
 
     let queried = terminal(
@@ -842,7 +808,7 @@ fn descriptors_link_facts_and_a_cache_refresh_round_trip() {
         block(commands::begin_set_connection_priority(
             state(&app),
             connection.clone(),
-            bleng_protocol::ConnectionPriorityDto::High,
+            bleng_core::ConnectionPriority::High,
         ))
         .expect("the fake submits a priority change"),
     );
@@ -855,8 +821,23 @@ fn descriptors_link_facts_and_a_cache_refresh_round_trip() {
         .expect("the fake submits a cache refresh"),
     );
 
-    // A refresh drops the discovered topology on both sides, so the next discovery is a new
-    // session and the old one is no longer addressable.
+    // A refresh drops the discovered topology immediately, even before a new discovery runs.
+    let stale_before_rediscover = block(commands::begin_read_characteristic(
+        state(&app),
+        connection.clone(),
+        session.clone(),
+        CHARACTERISTIC.to_owned(),
+    ))
+    .expect("the submission itself is accepted");
+    let refusal = block(commands::wait_operation(
+        state(&app),
+        stale_before_rediscover.operation,
+        Some(5_000),
+    ))
+    .expect_err("a refreshed session cannot read before rediscovery");
+    assert_eq!(refusal.domain, FailureDomain::Operation);
+    assert_eq!(refusal.code, "bleng.not_ready.gatt_not_ready");
+
     let rediscovered = session_of(&app, &connection);
     assert_ne!(rediscovered, session);
     let stale = block(commands::begin_read_characteristic(
@@ -933,31 +914,11 @@ fn a_bond_reports_progress_and_its_receipt() {
 fn unsupported_operations_are_typed_refusals() {
     let app = assembled();
 
-    let auto = block(commands::begin_auto_connect(
-        handle(&app),
-        state(&app),
-        PEER.to_owned(),
-    ))
-    .expect("the submission is accepted")
-    .operation;
+    let auto = block(commands::begin_auto_connect(state(&app), PEER.to_owned()))
+        .expect("the submission is accepted")
+        .operation;
     let refusal = block(commands::wait_connect(state(&app), auto, Some(5_000)))
         .expect_err("the fake cannot model a standing link");
-    assert_eq!(refusal.domain, FailureDomain::Operation);
-    assert_eq!(refusal.code, "bleng.dispatch_rejected.not_supported");
-
-    let companion = block(commands::begin_companion_association(
-        state(&app),
-        Some(vec!["fff0".to_owned()]),
-        None,
-    ))
-    .expect("the submission is accepted")
-    .operation;
-    let refusal = block(commands::wait_operation(
-        state(&app),
-        companion,
-        Some(5_000),
-    ))
-    .expect_err("the fake has no companion model");
     assert_eq!(refusal.domain, FailureDomain::Operation);
     assert_eq!(refusal.code, "bleng.dispatch_rejected.not_supported");
 }
@@ -966,13 +927,12 @@ fn unsupported_operations_are_typed_refusals() {
 #[test]
 fn an_adopted_inventory_key_is_addressable() {
     let app = assembled();
-    let adopted =
-        block(commands::adopt_peripheral(PEER.to_owned())).expect("a decimal owner-scoped key");
+    let adopted = block(commands::adopt_peripheral(state(&app), PEER.to_owned()))
+        .expect("a decimal owner-scoped key");
     assert_eq!(adopted.peripheral, PEER);
 
     // Adoption connects nothing: the key still submits a normal connect.
     let operation = block(commands::begin_connect(
-        handle(&app),
         state(&app),
         adopted.peripheral.clone(),
     ))
@@ -983,7 +943,11 @@ fn an_adopted_inventory_key_is_addressable() {
         .connection;
     assert_eq!(connection, PEER);
 
-    let refusal = block(commands::adopt_peripheral("not-a-key".to_owned())).expect_err("not a key");
+    let refusal = block(commands::adopt_peripheral(
+        state(&app),
+        "not-a-key".to_owned(),
+    ))
+    .expect_err("not a key");
     assert_eq!(refusal.domain, FailureDomain::Input);
     assert_eq!(refusal.code, "invalid_peripheral_key");
 }
@@ -993,13 +957,9 @@ fn an_adopted_inventory_key_is_addressable() {
 #[test]
 fn a_wait_of_the_wrong_kind_does_not_consume_the_submission() {
     let app = assembled();
-    let operation = block(commands::begin_connect(
-        handle(&app),
-        state(&app),
-        PEER.to_owned(),
-    ))
-    .expect("the fake accepts a connect")
-    .operation;
+    let operation = block(commands::begin_connect(state(&app), PEER.to_owned()))
+        .expect("the fake accepts a connect")
+        .operation;
 
     let refusal = block(commands::wait_operation(
         state(&app),
@@ -1034,7 +994,7 @@ fn a_companion_presence_lane_is_opened_once() {
     block(commands::begin_companion_presence(state(&app))).expect("the fake installs a lane");
     let idle = block(commands::companion_presence_next(state(&app), Some(50)))
         .expect_err("the fake reports no associations");
-    assert_eq!(idle.domain, FailureDomain::Operation);
+    assert_eq!(idle.domain, FailureDomain::Observation);
     assert_eq!(idle.code, "bleng.timeout");
 }
 
@@ -1044,7 +1004,6 @@ fn a_companion_presence_lane_is_opened_once() {
 fn a_cancel_during_a_wait_reaches_the_same_operation() {
     let app = assembled();
     let operation = block(commands::begin_connect(
-        handle(&app),
         state(&app),
         BLOCKED_PEER.to_owned(),
     ))
@@ -1062,7 +1021,7 @@ fn a_cancel_during_a_wait_reaches_the_same_operation() {
     // The wait is parked inside its own await; the cancel still finds the operation.
     let cancelled =
         block(commands::cancel_operation(state(&app), operation)).expect("the fake accepts cancel");
-    assert_eq!(cancelled.outcome, "requested");
+    assert_eq!(cancelled.outcome, bleng_core::CancelOutcome::Requested);
 
     let terminal = receiver
         .recv_timeout(WAIT)
@@ -1072,12 +1031,11 @@ fn a_cancel_during_a_wait_reaches_the_same_operation() {
 }
 
 /// A caller's deadline is not a terminal: the id survives so the operation can still be withdrawn,
-/// and the retry that learns the result is gone is what spends it.
+/// the timed-out wait hands its claim back, and the retry that reads the real outcome spends it.
 #[test]
 fn a_deadline_does_not_spend_the_submission() {
     let app = assembled();
     let operation = block(commands::begin_connect(
-        handle(&app),
         state(&app),
         BLOCKED_PEER.to_owned(),
     ))
@@ -1092,20 +1050,828 @@ fn a_deadline_does_not_spend_the_submission() {
     // The operation is still in flight, so it is still withdrawable.
     let cancelled =
         block(commands::cancel_operation(state(&app), operation)).expect("the id is still live");
-    assert_eq!(cancelled.outcome, "requested");
+    assert_eq!(cancelled.outcome, bleng_core::CancelOutcome::Requested);
 
-    // The wait itself is one-shot: a retry learns the result is gone, and *that* spends the id.
+    // A timeout never consumed the result: the retry reads the real outcome (the cancellation),
+    // and *that* spends the id.
     let retried = block(commands::wait_connect(
         state(&app),
         operation,
         Some(WAIT.as_millis() as u64),
     ))
-    .expect_err("the single wait was already consumed");
-    assert_eq!(retried.code, "bleng.operation_result_consumed");
+    .expect_err("the withdrawn connect reports no link");
+    assert_eq!(retried.code, "bleng.cancelled");
     assert_eq!(
         block(commands::cancel_operation(state(&app), operation))
             .expect_err("the retry spent the id")
             .code,
         "unknown_operation"
     );
+}
+
+/// The rejection payload *is* the guest `Failure` interface, so its JSON vocabulary is an API:
+/// six domain words, and `platform` omitted (not null) when the platform said nothing.
+#[test]
+fn the_failure_wire_vocabulary_is_stable() {
+    for (domain, label) in [
+        (FailureDomain::Input, "input"),
+        (FailureDomain::Submission, "submission"),
+        (FailureDomain::Operation, "operation"),
+        (FailureDomain::Observation, "observation"),
+        (FailureDomain::Delivery, "delivery"),
+        (FailureDomain::Lifecycle, "lifecycle"),
+    ] {
+        let failure = Failure {
+            domain,
+            code: "code".to_owned(),
+            message: "message".to_owned(),
+            platform_details: None,
+        };
+        let payload = json(&failure);
+        assert_eq!(payload["domain"], label);
+        assert_eq!(payload["code"], "code");
+        assert_eq!(payload["message"], "message");
+        let mut keys: Vec<String> = payload
+            .as_object()
+            .expect("a failure is an object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["code", "domain", "message"],
+            "the guest interface has exactly these fields"
+        );
+        assert!(
+            payload.get("platform").is_none(),
+            "an absent platform is omitted, not null: the guest type says `platform?`"
+        );
+    }
+
+    // The shared field is named `platform_details` in Rust and `platform` on the wire.
+    let failure = Failure {
+        domain: FailureDomain::Operation,
+        code: "code".to_owned(),
+        message: "message".to_owned(),
+        platform_details: Some(PlatformErrorDetails {
+            platform: Platform::Test,
+            code: Some("4".to_owned()),
+            name: None,
+            message: None,
+            status: Some(4),
+            att_code: None,
+        }),
+    };
+    let payload = json(&failure);
+    assert_eq!(payload["platform"]["platform"], "test");
+    assert_eq!(payload["platform"]["status"], 4);
+}
+
+#[test]
+fn reopen_after_shutdown_installs_fresh_owner_and_retires_cleanly() {
+    let app = assembled();
+    let app_handle = handle(&app);
+    assert!(!super::is_retired(&app_handle));
+
+    let first = block(super::shutdown(&app_handle)).expect("first owner retires");
+    assert_eq!(first.get("callbacks").copied().unwrap_or(0), 0);
+    assert!(super::is_retired(&app_handle));
+
+    block(super::reopen(&app_handle)).expect("retired owner can be reopened");
+    assert!(!super::is_retired(&app_handle));
+
+    let start = block(commands::initialize(state(&app))).expect("reopened owner is live");
+    assert_eq!(start.adapter.state, bleng_core::AdapterState::PoweredOn);
+
+    let second = block(super::shutdown(&app_handle)).expect("reopened owner retires");
+    assert_eq!(second.get("callbacks").copied().unwrap_or(0), 0);
+    assert!(super::is_retired(&app_handle));
+}
+
+#[test]
+fn scan_next_batch_and_session_scoping_work() {
+    let app = assembled();
+    let session = scan(&app, None);
+
+    // A mismatched session id must not read or stop the active scan.
+    let stale_session = Some("999999".to_owned());
+    assert_eq!(
+        block(commands::scan_next(
+            state(&app),
+            stale_session.clone(),
+            Some(500)
+        ))
+        .expect_err("mismatched session id is refused")
+        .code,
+        "no_scan"
+    );
+    assert_eq!(
+        block(commands::begin_scan_stop(state(&app), stale_session))
+            .expect_err("mismatched session id cannot stop another scan")
+            .code,
+        "no_scan"
+    );
+
+    let batch = block(commands::scan_next_batch(
+        state(&app),
+        Some(session.clone()),
+        Some(8),
+        Some(5_000),
+    ))
+    .expect("batch pull delivers advertisement");
+    assert!(!batch.is_empty());
+    assert_eq!(json(&batch[0])["kind"], "advertisement");
+
+    block(commands::detach_scan(state(&app), Some(session.clone()))).expect("detach_scan succeeds");
+    // Detaching local observation keeps control metadata intact until the radio scan is stopped.
+    assert_eq!(
+        block(commands::scan_next(
+            state(&app),
+            Some(session.clone()),
+            Some(100)
+        ))
+        .expect_err("detached scan reports delivery.detached")
+        .code,
+        "delivery.detached"
+    );
+    assert!(matches!(
+        block(commands::status(state(&app)))
+            .expect("status is available")
+            .scan,
+        ScanState::Active { session: ref active } if active == &session
+    ));
+    let stop = block(commands::begin_scan_stop(state(&app), Some(session)))
+        .expect("begin_scan_stop still works after detach_scan");
+    terminal(&app, stop);
+    assert!(matches!(
+        block(commands::status(state(&app)))
+            .expect("status is available after stopping detached scan")
+            .scan,
+        ScanState::Idle
+    ));
+}
+
+#[test]
+fn buffered_notifications_drain_after_disconnect_and_batch_pull_works() {
+    let app = assembled();
+    let connection = link(&app);
+    let discover = block(commands::begin_discover_gatt(
+        state(&app),
+        connection.clone(),
+    ))
+    .expect("discovery accepted");
+    let gatt = terminal(&app, discover);
+    let session = gatt["session"].as_str().expect("session").to_owned();
+
+    let enable = block(commands::begin_subscription(
+        state(&app),
+        connection.clone(),
+        session,
+        CHARACTERISTIC.to_owned(),
+        bleng_core::NotificationModeRequest::PlatformDefault,
+    ))
+    .expect("subscription submitted");
+    let enabled = block(commands::wait_subscription_enabled(
+        state(&app),
+        enable.operation,
+        Some(5_000),
+    ))
+    .expect("subscription enabled");
+
+    // Disconnect BEFORE pulling the buffered notification: `install_link` must NOT drop the
+    // subscription entry prematurely, so the buffered value and `Ended(ConnectionClosed)` both
+    // drain in order via `subscription_next_batch`.
+    disconnect(&app, &connection);
+    let _ = block(commands::connection_end(
+        state(&app),
+        connection.clone(),
+        Some(5_000),
+    ))
+    .expect("connection end observed");
+
+    let mut saw_value = false;
+    let mut saw_ended = false;
+    for _ in 0..4 {
+        let batch = block(commands::subscription_next_batch(
+            state(&app),
+            enabled.subscription.clone(),
+            Some(16),
+            Some(2_000),
+        ))
+        .expect("buffered items and terminal must drain after disconnect");
+        for item in batch {
+            let v = json(&item);
+            if v["kind"] == "value" {
+                saw_value = true;
+            } else if v["kind"] == "ended" {
+                assert_eq!(v["reason"], "connectionClosed");
+                saw_ended = true;
+            }
+        }
+        if saw_ended {
+            break;
+        }
+    }
+    assert!(
+        saw_value,
+        "buffered notification must not be lost on disconnect"
+    );
+    assert!(
+        saw_ended,
+        "ended(connectionClosed) must follow buffered values"
+    );
+}
+
+#[test]
+fn detach_companion_presence_retires_local_lane() {
+    let app = assembled();
+    block(commands::begin_companion_presence(state(&app))).expect("opens lane");
+    block(commands::detach_companion_presence(state(&app))).expect("detaches lane");
+    assert_eq!(
+        block(commands::companion_presence_next(state(&app), Some(50)))
+            .expect_err("detached companion presence lane is gone")
+            .code,
+        "no_companion_presence"
+    );
+}
+
+/// C4: `install_scan`, `take_scan_if`, and `detach_scan_if` must never deadlock under contention
+/// because `HostState.scan` and `ScanLane.stop_timer` are never nested.
+#[test]
+fn install_scan_and_take_scan_if_never_deadlock_under_contention() {
+    let app = assembled();
+    let host = Arc::clone(state(&app).inner());
+    let bleng = host.owner().expect("owner is live");
+    let handoff = bleng
+        .begin_scan_lane(bleng_core::ScanOptions::default())
+        .expect("scan lane opens");
+    let delivery = handoff.delivery;
+    let session = bleng_core::ScanSessionId { value: 42 };
+
+    let (done_tx, done_rx) = channel();
+    let host_a = Arc::clone(&host);
+    let delivery_a = Arc::clone(&delivery);
+    let thread_a = std::thread::spawn(move || {
+        for i in 0..200u64 {
+            let sid = bleng_core::ScanSessionId {
+                value: 42 + (i % 4),
+            };
+            host_a.install_scan(sid, Arc::clone(&delivery_a), Some(50));
+        }
+    });
+    let host_b = Arc::clone(&host);
+    let thread_b = std::thread::spawn(move || {
+        for i in 0..200u64 {
+            let sid = bleng_core::ScanSessionId {
+                value: 42 + (i % 4),
+            };
+            let _ = host_b.take_scan_if(sid);
+            host_b.detach_scan_if(Some(session));
+        }
+    });
+    std::thread::spawn(move || {
+        thread_a.join().expect("installer thread did not panic");
+        thread_b.join().expect("remover thread did not panic");
+        let _ = done_tx.send(());
+    });
+
+    done_rx
+        .recv_timeout(WAIT)
+        .expect("concurrent install_scan and take_scan_if must never deadlock");
+    delivery.detach();
+}
+
+/// H11: Submission capacity is reserved BEFORE submitting native operations, abandoned slots can
+/// be pruned, and `bleng.operation_result_consumed` retires slots once no primary wait is active.
+#[test]
+fn submission_cap_rejects_before_native_submit_and_prunes_abandoned() {
+    let app = assembled();
+    let mut ops = Vec::new();
+    for _ in 0..256 {
+        let view = block(commands::begin_device_query(
+            state(&app),
+            bleng_core::DeviceQueryKind::Connected,
+            None,
+        ))
+        .expect("within submission capacity");
+        ops.push(view.operation);
+    }
+
+    // 257th submission must be rejected BEFORE submitting native work (so `begin_scan` never
+    // starts a native scan when the submission table is full).
+    let refusal = block(commands::begin_scan(state(&app), None, None))
+        .expect_err("257th submission must fail with too_many_pending_operations");
+    assert_eq!(refusal.domain, FailureDomain::Submission);
+    assert_eq!(refusal.code, "too_many_pending_operations");
+    assert!(
+        matches!(
+            block(commands::status(state(&app)))
+                .expect("status is available")
+                .scan,
+            ScanState::Idle
+        ),
+        "failed scan reservation must not leave a native scan active"
+    );
+
+    // Pruning expired unwaited submissions frees capacity.
+    let pruned = state(&app).prune_submissions_older_than(Duration::ZERO);
+    assert_eq!(pruned, 256);
+
+    // Verify `bleng.operation_result_consumed` behavior with and without an active wait.
+    let op = block(commands::begin_device_query(
+        state(&app),
+        bleng_core::DeviceQueryKind::Connected,
+        None,
+    ))
+    .expect("fresh submission after prune")
+    .operation;
+
+    // With an active primary wait guard held, a concurrent secondary wait that observes
+    // `bleng.operation_result_consumed` must NOT delete the slot — even if the primary wait
+    // times out and restores the ticket before the secondary wait calls `finish_submission`.
+    {
+        let app_state = state(&app);
+        let primary = app_state.begin_wait(op).expect("primary wait claims guard");
+        let secondary_guard = app_state
+            .begin_wait(op)
+            .expect("secondary wait claims concurrent guard");
+        // Primary times out first (restoring the ticket in `bleng`).
+        let timeout: Result<(), Failure> = Err(Failure::terminal(
+            bleng_core::OperationKind::QueryDevices,
+            bleng::BlengError::Timeout,
+        ));
+        let _ = app_state.finish_submission(primary, timeout);
+        // Stale secondary wait now finishes with `operation_result_consumed`: must NOT delete `op`.
+        let secondary: Result<(), Failure> = Err(Failure::operation(
+            "bleng.operation_result_consumed",
+            "already consumed",
+        ));
+        let _ = app_state.finish_submission(secondary_guard, secondary);
+        assert!(
+            app_state.submission_or_unknown(op).is_ok(),
+            "slot must survive stale concurrent operation_result_consumed after primary timeout"
+        );
+    }
+
+    // Once a solo wait observes `bleng.operation_result_consumed` with no overlapping wait,
+    // `finish_submission` MUST retire the slot so it never leaks forever.
+    let app_state = state(&app);
+    let solo = app_state.begin_wait(op).expect("solo wait claims guard");
+    let consumed: Result<(), Failure> = Err(Failure::operation(
+        "bleng.operation_result_consumed",
+        "already consumed",
+    ));
+    let _ = app_state.finish_submission(solo, consumed);
+    assert_eq!(
+        state(&app)
+            .submission_or_unknown(op)
+            .err()
+            .expect("slot must be retired once solo wait sees operation_result_consumed")
+            .code,
+        "unknown_operation"
+    );
+}
+
+/// H12: `detach_scan` ends observation only; `status().scan` remains active, a second `begin_scan`
+/// is refused while the radio is still scanning, and `begin_scan_stop` stops and retires it.
+#[test]
+fn detach_scan_preserves_control_state_until_stopped() {
+    let app = assembled();
+    let session = scan(&app, None);
+
+    block(commands::detach_scan(state(&app), Some(session.clone()))).expect("detach_scan succeeds");
+
+    // Control state stays accurate: scan is still active on the radio.
+    let status = block(commands::status(state(&app))).expect("status is available");
+    assert!(
+        matches!(status.scan, ScanState::Active { session: ref active } if active == &session),
+        "status().scan must stay active after detach_scan: {:?}",
+        status.scan
+    );
+
+    // Local observation is detached, without erasing control metadata.
+    assert_eq!(
+        block(commands::scan_next(
+            state(&app),
+            Some(session.clone()),
+            Some(100)
+        ))
+        .expect_err("detached scan cannot pull events")
+        .code,
+        "delivery.detached"
+    );
+
+    // Radio is still scanning, so starting a second scan is refused.
+    assert_eq!(
+        block(commands::begin_scan(state(&app), None, None))
+            .expect_err("cannot start second scan while detached scan is still running")
+            .code,
+        "scan_active"
+    );
+
+    // Stopping the detached scan succeeds and transitions status().scan to Idle.
+    let stop = block(commands::begin_scan_stop(state(&app), Some(session)))
+        .expect("begin_scan_stop succeeds on detached scan");
+    terminal(&app, stop);
+    assert!(matches!(
+        block(commands::status(state(&app)))
+            .expect("status after stopping detached scan")
+            .scan,
+        ScanState::Idle
+    ));
+
+    // A fresh scan can now start cleanly.
+    let next_session = scan(&app, None);
+    assert!(!next_session.is_empty());
+    stop_scan(&app);
+    drain_scan(&app);
+}
+
+/// H12: `detach_subscription` ends observation only; `begin_disable_subscription` still disables
+/// the remote CCCD and retires the entry.
+#[test]
+fn detach_subscription_preserves_control_state_for_disable() {
+    let app = assembled();
+    let connection = link(&app);
+    let session = session_of(&app, &connection);
+
+    let enable = block(commands::begin_subscription(
+        state(&app),
+        connection.clone(),
+        session,
+        CHARACTERISTIC.to_owned(),
+        bleng_core::NotificationModeRequest::PlatformDefault,
+    ))
+    .expect("subscription submitted");
+    let subscribed = block(commands::wait_subscription_enabled(
+        state(&app),
+        enable.operation,
+        Some(5_000),
+    ))
+    .expect("subscription enabled");
+
+    block(commands::detach_subscription(
+        state(&app),
+        subscribed.subscription.clone(),
+    ))
+    .expect("detach_subscription succeeds");
+
+    // Local observation is detached, without erasing control metadata.
+    assert_eq!(
+        block(commands::subscription_next(
+            state(&app),
+            subscribed.subscription.clone(),
+            Some(100),
+        ))
+        .expect_err("detached subscription cannot pull values")
+        .code,
+        "delivery.detached"
+    );
+
+    // Live subscription is still enabled remotely, so `status()` still reports it and
+    // `begin_disable_subscription` still succeeds!
+    assert_eq!(
+        block(commands::status(state(&app)))
+            .expect("status is available")
+            .subscriptions
+            .len(),
+        1
+    );
+    let disable = block(commands::begin_disable_subscription(
+        state(&app),
+        subscribed.subscription.clone(),
+    ))
+    .expect("begin_disable_subscription must succeed after detach_subscription");
+    terminal(&app, disable);
+
+    assert!(
+        block(commands::status(state(&app)))
+            .expect("status after disable")
+            .subscriptions
+            .is_empty()
+    );
+    assert_eq!(
+        block(commands::subscription_next(
+            state(&app),
+            subscribed.subscription,
+            Some(100),
+        ))
+        .expect_err("disabled subscription is retired")
+        .code,
+        "no_subscription"
+    );
+}
+
+/// H13: Disconnected subscriptions are excluded from `status()`/`initialize()` while still
+/// drainable up to `MAX_DRAINING_SUBSCRIPTIONS`, and oldest draining entries are evicted past cap.
+#[test]
+fn disconnected_subscriptions_are_excluded_from_status_and_bounded() {
+    let app = assembled();
+    let connection = link(&app);
+    let session = session_of(&app, &connection);
+
+    let enable = block(commands::begin_subscription(
+        state(&app),
+        connection.clone(),
+        session.clone(),
+        CHARACTERISTIC.to_owned(),
+        bleng_core::NotificationModeRequest::PlatformDefault,
+    ))
+    .expect("subscription submitted");
+    let subscribed = block(commands::wait_subscription_enabled(
+        state(&app),
+        enable.operation,
+        Some(5_000),
+    ))
+    .expect("subscription enabled");
+
+    assert_eq!(
+        block(commands::status(state(&app)))
+            .expect("status while connected")
+            .subscriptions
+            .len(),
+        1
+    );
+
+    // Disconnect and wait for the link end watcher to mark subscriptions disconnected.
+    disconnect(&app, &connection);
+    let _ = block(commands::connection_end(
+        state(&app),
+        connection.clone(),
+        Some(5_000),
+    ))
+    .expect("connection end observed");
+
+    // `status()` and `initialize()` must NOT report dead disconnected draining subscriptions.
+    assert!(
+        block(commands::status(state(&app)))
+            .expect("status after disconnect")
+            .subscriptions
+            .is_empty(),
+        "status() must exclude disconnected draining subscriptions"
+    );
+    assert!(
+        block(commands::initialize(state(&app)))
+            .expect("initialize after disconnect")
+            .subscriptions
+            .is_empty(),
+        "initialize() must exclude disconnected draining subscriptions"
+    );
+
+    // Attempting `begin_disable_subscription` on a disconnected entry cleans it up cleanly after
+    // failing rather than leaving a zombie entry behind.
+    let sub_id: u64 = subscribed.subscription.parse().expect("numeric sub id");
+    if let Ok(disable) = block(commands::begin_disable_subscription(
+        state(&app),
+        subscribed.subscription.clone(),
+    )) {
+        let _ = block(commands::wait_operation(
+            state(&app),
+            disable.operation,
+            Some(5_000),
+        ));
+    }
+    assert!(
+        state(&app).subscription(sub_id).is_none(),
+        "disconnected subscription entry must be cleaned up after disable attempt"
+    );
+
+    // Verify draining cap (64): install 80 subscriptions on dead links and assert oldest 16 are evicted.
+    let bleng = state(&app).owner().expect("owner is live");
+    let conn2 = link(&app);
+    let sess2 = session_of(&app, &conn2);
+    let enable2 = block(commands::begin_subscription(
+        state(&app),
+        conn2.clone(),
+        sess2,
+        CHARACTERISTIC.to_owned(),
+        bleng_core::NotificationModeRequest::PlatformDefault,
+    ))
+    .expect("subscription submitted");
+    let sub2 = block(commands::wait_subscription_enabled(
+        state(&app),
+        enable2.operation,
+        Some(5_000),
+    ))
+    .expect("subscription enabled");
+    let template_delivery = state(&app)
+        .subscription(sub2.subscription.parse().expect("numeric id"))
+        .expect("entry exists")
+        .delivery;
+    drop(bleng);
+
+    for i in 1..=80u64 {
+        let synthetic_conn = 10_000 + i;
+        let synthetic_sub = 20_000 + i;
+        state(&app).install_subscription(
+            synthetic_sub,
+            crate::host::SubscriptionEntry {
+                actual_mode: None,
+                delivery: Arc::clone(&template_delivery),
+                target: crate::pending::SubscriptionTarget {
+                    connection: synthetic_conn,
+                    session: 1,
+                    characteristic: 2,
+                },
+                detached: false,
+                disconnected: false,
+                disconnected_seq: None,
+            },
+        );
+    }
+
+    // Oldest 16 (20_001..=20_016) must have been evicted; newest 64 (20_017..=20_080) retained.
+    for i in 1..=16u64 {
+        assert!(
+            state(&app).subscription(20_000 + i).is_none(),
+            "oldest draining subscription {} should be evicted",
+            20_000 + i
+        );
+    }
+    for i in 17..=80u64 {
+        assert!(
+            state(&app).subscription(20_000 + i).is_some(),
+            "newest draining subscription {} should be retained within cap",
+            20_000 + i
+        );
+    }
+    // `status()` still reports ONLY the 1 live subscription (`sub2`).
+    let views = block(commands::status(state(&app)))
+        .expect("status with draining entries")
+        .subscriptions;
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].subscription, sub2.subscription);
+}
+
+/// M13: `retire_on_exit` never panics when plugin state is absent or when invoked inside an active
+/// Tokio runtime, and `reopen` waits for any in-flight `retire()` before assembling a new owner.
+#[test]
+fn retire_on_exit_is_safe_without_state_and_inside_runtime() {
+    // App without the plugin installed: must not panic on exit hook.
+    let bare = mock_builder()
+        .build(mock_context(noop_assets()))
+        .expect("bare mock app builds");
+    super::retire_on_exit(bare.handle());
+    assert!(super::is_retired(bare.handle()));
+
+    // Assembled app: invoking `retire_on_exit` from inside an active Tokio runtime must not panic
+    // on nested `block_on` and must retire the owner cleanly.
+    let app = assembled();
+    let app_handle = handle(&app);
+    block(async {
+        super::retire_on_exit(&app_handle);
+    });
+    assert!(super::is_retired(&app_handle));
+
+    // Concurrent `shutdown` + `reopen`: `reopen` must wait for the in-flight retirement to finish
+    // before installing the fresh owner.
+    let app2 = assembled();
+    let h2 = handle(&app2);
+    let h2_shutdown = h2.clone();
+    let h2_reopen = h2.clone();
+    let (shutdown_res, reopen_res) = block(async move {
+        let shutdown_task =
+            tauri::async_runtime::spawn(async move { super::shutdown(&h2_shutdown).await });
+        let reopen_task =
+            tauri::async_runtime::spawn(async move { super::reopen(&h2_reopen).await });
+        (
+            shutdown_task.await.expect("shutdown task joins"),
+            reopen_task.await.expect("reopen task joins"),
+        )
+    });
+    shutdown_res.expect("shutdown succeeds");
+    reopen_res.expect("reopen succeeds after waiting for in-flight retire");
+    assert!(!super::is_retired(&h2));
+    block(commands::initialize(state(&app2))).expect("reopened owner is live");
+    block(super::shutdown(&h2)).expect("reopened owner retires cleanly");
+}
+
+/// M16: `companion_presence_next` retires the failed lane on non-`PullBusy` terminal delivery errors.
+#[test]
+fn companion_presence_next_retires_lane_on_terminal_delivery_error() {
+    let app = assembled();
+    block(commands::begin_companion_presence(state(&app))).expect("opens lane");
+    let lane = state(&app)
+        .companion_presence_lane()
+        .expect("lane is installed");
+    // Simulate a terminal delivery failure without removing the HostState slot directly.
+    lane.detach();
+
+    let first = block(commands::companion_presence_next(state(&app), Some(500)))
+        .expect_err("detached lane fails with delivery.detached");
+    assert_eq!(first.code, "delivery.detached");
+
+    // The failed lane must now be retired so subsequent pulls report `no_companion_presence`.
+    let second = block(commands::companion_presence_next(state(&app), Some(500)))
+        .expect_err("failed lane was retired");
+    assert_eq!(second.code, "no_companion_presence");
+}
+
+/// P2-1: Detached `install_link` and `watch_adapter` tasks from a retired owner generation must
+/// never clobber a reopened owner's link registry, subscriptions, or adapter snapshot.
+#[test]
+fn stale_generation_tasks_cannot_clobber_reopened_owner() {
+    let (old_bleng, capabilities) =
+        block(assemble_owner(BackendChoice::InMemory)).expect("old owner assembles");
+    let state = Arc::new(HostState::new(Arc::clone(&old_bleng), capabilities));
+    let old_gen = state.owner_generation();
+
+    // Start a real connection lane on `old_bleng` (connection id 1) and install its link watcher
+    // under `old_gen`. Keep `old_bleng` alive separately so its lane end fires *after* reopen.
+    let old_handoff = old_bleng
+        .begin_connect_lane(bleng_core::PeripheralId { value: 1 }, false)
+        .expect("old connect starts");
+    let old_conn = block(old_handoff.operation.wait(5_000)).expect("old connect confirms");
+    assert_eq!(old_conn.value, 1);
+    state.install_link(old_conn, Arc::clone(&old_handoff.lane));
+
+    // Also attach a stale adapter watcher bound to `old_gen`.
+    let (stale_tx, stale_rx) = tokio::sync::watch::channel(old_bleng.adapter_snapshot());
+    spawn_adapter_watcher(&state, stale_rx, old_gen);
+
+    // Retire the host's owner slot (leaving `old_bleng` still connected via our extra Arc) and
+    // reopen with a fresh owner whose connection id also starts at 1.
+    let _taken = state.take_owner().expect("takes old owner");
+    let (new_bleng, _) =
+        block(assemble_owner(BackendChoice::InMemory)).expect("new owner assembles");
+    let new_gen = state
+        .install_reopened(Arc::clone(&new_bleng))
+        .expect("reopen installs fresh owner");
+    assert!(new_gen > old_gen);
+
+    let new_handoff = new_bleng
+        .begin_connect_lane(bleng_core::PeripheralId { value: 1 }, false)
+        .expect("new connect starts");
+    let new_conn = block(new_handoff.operation.wait(5_000)).expect("new connect confirms");
+    assert_eq!(new_conn.value, 1);
+    state.install_link(new_conn, Arc::clone(&new_handoff.lane));
+
+    let gatt_op = new_bleng
+        .begin_discover_gatt(new_conn)
+        .expect("new gatt discovery starts");
+    let gatt = block(gatt_op.wait(5_000)).expect("new gatt discovery completes");
+    let sub_handoff = new_bleng
+        .begin_enable_notifications_lane(
+            new_conn,
+            gatt.gatt_session_id,
+            bleng_core::GattCharacteristicId { value: 2 },
+            bleng_core::NotificationModeRequest::PlatformDefault,
+        )
+        .expect("new subscription starts");
+    let sub_enabled = block(sub_handoff.operation.wait(5_000)).expect("new subscription confirms");
+    state.install_subscription(
+        1,
+        crate::host::SubscriptionEntry {
+            actual_mode: sub_enabled.actual_mode,
+            delivery: Arc::clone(&sub_handoff.delivery),
+            target: crate::pending::SubscriptionTarget {
+                connection: new_conn.value,
+                session: gatt.gatt_session_id.value,
+                characteristic: 2,
+            },
+            detached: false,
+            disconnected: false,
+            disconnected_seq: None,
+        },
+    );
+
+    // Trigger both stale gen-1 tasks *after* reopen:
+    // 1. Shut down `old_bleng` so `old_handoff.lane.next_end()` resolves with ConnectionId(1).
+    // 2. Push a `PoweredOff` snapshot through `stale_tx`.
+    block(old_bleng.shutdown()).expect("old owner retires");
+    let stale_off = AdapterSnapshot {
+        state: AdapterState::PoweredOff,
+        scan_authorization: AuthorizationState::Authorized,
+        connection_authorization: AuthorizationState::Authorized,
+        name: Some("Stale".to_owned()),
+    };
+    let _ = stale_tx.send(stale_off);
+    block(async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    });
+
+    // Reopened owner's state must be untouched.
+    assert!(
+        state.links.is_live(new_conn.value),
+        "stale install_link must not end reopened owner's connection 1"
+    );
+    assert!(
+        state.links.retained(new_conn.value).is_none(),
+        "stale install_link must not record retained end on reopened owner's connection 1"
+    );
+    assert_eq!(
+        state.subscription_views().len(),
+        1,
+        "stale install_link must not mark reopened owner's subscription disconnected"
+    );
+    let (latest_adapter, _) = state.adapter.snapshot().expect("adapter snapshot present");
+    assert_eq!(
+        latest_adapter.state,
+        AdapterState::PoweredOn,
+        "stale watch_adapter must not overwrite reopened owner's adapter state"
+    );
+
+    // Clean up reopened owner.
+    block(state.retire()).expect("reopened owner retires cleanly");
 }

@@ -102,7 +102,7 @@ fn gatt_and_read_resolve_a_peer_by_name() {
         "{tree}"
     );
     assert!(
-        tree.contains("[read write write-without-response notify]"),
+        tree.contains("[read write write-without-response notify indicate]"),
         "{tree}"
     );
 
@@ -206,12 +206,8 @@ fn inventory_and_adapter_need_no_peer() {
 
     let adapter = daemon.run(&["adapter"]);
     let snapshot = String::from_utf8_lossy(&adapter.stdout);
-    assert!(snapshot.contains("adapter: powered_on"), "{snapshot}");
+    assert!(snapshot.contains("adapter: poweredOn"), "{snapshot}");
     assert!(snapshot.contains("platform: test"), "{snapshot}");
-
-    let accepted = daemon.run(&["adapter", "on"]);
-    let text = String::from_utf8_lossy(&accepted.stdout);
-    assert!(text.contains("acceptance, not state"), "{text}");
 }
 
 /// `serve --verbose` is the diagnostic surface for a real desktop problem: one compact line
@@ -330,44 +326,66 @@ fn discover_refuses_an_unusable_filter_before_scanning() {
 }
 
 #[test]
-fn companion_reports_the_platforms_refusal_and_validates_locally() {
-    let daemon = Daemon::start("companion");
-
-    // The fake models a platform with no companion-device manager, like macOS: the answer
-    // is a typed refusal, reported as a failure rather than a made-up association.
-    let refused = Command::new(BLENG_DESKTOP)
-        .args([
-            "companion",
-            "--service",
-            "fd600000-0000-4000-8000-000000000000",
-        ])
-        .arg("--socket")
-        .arg(&daemon.socket)
+fn scan_json_matches_discover_json_wire_shape() {
+    let output = Command::new(BLENG_DESKTOP)
+        .args(["scan", "--backend", "fake", "--timeout", "1", "--json"])
         .output()
-        .expect("run blehub");
+        .expect("run bleng-desktop scan --json");
+    assert!(
+        output.status.success(),
+        "scan --json failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first_line = stdout.lines().next().expect("at least one advertisement");
+    let value: serde_json::Value = serde_json::from_str(first_line).expect("valid json line");
+    assert!(
+        value.get("peripheral").is_some_and(|v| v.is_string()),
+        "peripheral must be a decimal string: {first_line}"
+    );
     assert_eq!(
-        refused.status.code(),
-        Some(1),
-        "a refused association is a failure: {}",
-        String::from_utf8_lossy(&refused.stderr)
+        value.get("name").and_then(|v| v.as_str()),
+        Some("FakePeripheral"),
+        "{first_line}"
     );
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains("not implement") || stderr.contains("does not support"),
-        "{stderr}"
-    );
+}
 
-    // An unusable UUID is a usage error and never reaches the daemon.
-    let usage = Command::new(BLENG_DESKTOP)
-        .args(["companion", "--service", "not-a-uuid"])
-        .arg("--socket")
-        .arg(&daemon.socket)
-        .output()
-        .expect("run blehub");
-    assert_eq!(usage.status.code(), Some(2));
+#[test]
+fn serve_handles_sigterm_and_removes_uds_socket() {
+    let socket = socket_path("sigterm");
+    let _ = std::fs::remove_file(&socket);
+    let mut child = Command::new(BLENG_DESKTOP)
+        .args(["serve", "--backend", "fake", "--socket"])
+        .arg(&socket)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn bleng-desktop serve");
+    assert!(wait_for_socket(&socket), "socket never appeared");
+
+    let kill_status = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("send SIGTERM");
+    assert!(kill_status.success(), "kill -TERM failed");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let exit_status = loop {
+        if let Some(status) = child.try_wait().expect("wait child") {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "bleng-desktop serve did not exit promptly on SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
     assert!(
-        String::from_utf8_lossy(&usage.stderr).contains("not a valid Bluetooth UUID"),
-        "{}",
-        String::from_utf8_lossy(&usage.stderr)
+        exit_status.success(),
+        "serve should exit cleanly on SIGTERM, got {exit_status:?}"
+    );
+    assert!(
+        !socket.exists(),
+        "serve must unlink its UDS socket on graceful SIGTERM shutdown"
     );
 }

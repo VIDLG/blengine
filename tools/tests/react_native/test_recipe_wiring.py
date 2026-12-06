@@ -4,41 +4,12 @@ from __future__ import annotations
 
 import re
 import subprocess
-import sys
 import unittest
 
-from tools.tests.react_native.support.recipes import ROOT, dry_run
+from tools.tests.support.recipes import ROOT, dry_run
 
 
 class RecipeWiringTests(unittest.TestCase):
-    def test_bleng_android_unit_test_is_offline_and_has_no_device_or_setup_step(self):
-        self.assertEqual(
-            dry_run("bleng-android-unit-test", include_dependencies=True),
-            [
-                [
-                    "pixi",
-                    "run",
-                    "python",
-                    "tools/react_native/run_quiet.py",
-                    "--no-tty",
-                    "--progress-seconds",
-                    "20",
-                    ".work/logs/bleng-android-unit-test.log",
-                    "--",
-                    "pixi",
-                    "run",
-                    "-e",
-                    "android",
-                    "gradle",
-                    "-p",
-                    "integrations/react-native-bleng/android",
-                    "testDebugUnitTest",
-                    "--offline",
-                    "--no-daemon",
-                ]
-            ],
-        )
-
     def test_tools_discovery_reports_progress_and_filters_without_changing_roots(
         self,
     ) -> None:
@@ -59,10 +30,12 @@ class RecipeWiringTests(unittest.TestCase):
                 arguments = () if not pattern else (pattern,)
                 expected = discovery if not pattern else [*discovery, "-k", pattern]
                 self.assertEqual(
-                    dry_run("tools-test", *arguments, include_dependencies=True),
+                    dry_run(
+                        "tools", *arguments, module="test", include_dependencies=True
+                    ),
                     [expected],
                 )
-        (command,) = dry_run("tools-fixture-test", include_dependencies=True)
+        (command,) = dry_run("tools-fixture", module="test", include_dependencies=True)
         self.assertEqual(command[:2], ["python", "-c"])
         self.assertIn('loader.discover("tools/tests"', command[2])
         self.assertIn('loader.discover("tests/peripherals/nrf52840"', command[2])
@@ -148,13 +121,13 @@ class RecipeWiringTests(unittest.TestCase):
             "-k",
         ]
         for recipe, pattern in (
-            ("tools-test-android-safety", "android_"),
-            ("tools-test-lifecycle", "lifecycle"),
-            ("tools-test-observed", "regression_"),
+            ("tools-android-safety", "android_"),
+            ("tools-lifecycle", "lifecycle"),
+            ("tools-observed", "regression_"),
         ):
             with self.subTest(recipe=recipe):
                 self.assertEqual(
-                    dry_run(recipe, include_dependencies=True),
+                    dry_run(recipe, module="test", include_dependencies=True),
                     [[*discovery, pattern]],
                 )
 
@@ -184,17 +157,17 @@ class RecipeWiringTests(unittest.TestCase):
             [["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]],
         )
 
-    def test_formal_native_contract_gates_target_only_formal_consumer(self) -> None:
-        android = dry_run("formal-host-android-native-test", "dry-run-only")
+    def test_formal_native_gates_target_only_formal_consumer(self) -> None:
+        android = dry_run("formal-host-android-companion-presence", "dry-run-only")
         run = next(
             command
             for command in android
-            if "tools.android.run_instrumentation" in command
+            if "tools.platform.android.run_instrumentation" in command
         )
         self.assertEqual(run[run.index("--serial") + 1], "dry-run-only")
         self.assertEqual(
             run[run.index("--test-class") + 1],
-            "dev.blengine.reactnative.host.HybridBlengCentralInstrumentedTest",
+            "dev.blengine.reactnative.host.BlengCompanionPresenceInstrumentedTest",
         )
         self.assertEqual(
             run[run.index("--test-component") + 1],
@@ -204,7 +177,7 @@ class RecipeWiringTests(unittest.TestCase):
         build = next(
             command
             for command in ios_build
-            if "tools.react_native.bleng_ios_consumer" in command
+            if "tools.react_native.ios_consumer" in command
         )
         self.assertIn("--no-tty", build)
         self.assertIn("apple-ci", build)
@@ -242,7 +215,7 @@ class RecipeWiringTests(unittest.TestCase):
                             "apple-ci",
                             "python",
                             "-m",
-                            "tools.apple.ios_preflight",
+                            "tools.platform.ios.preflight",
                             "--mode",
                             mode,
                             "--app",
@@ -255,30 +228,6 @@ class RecipeWiringTests(unittest.TestCase):
                     ],
                 )
 
-    @unittest.skipUnless(sys.platform == "darwin", "Apple recipes run on the real Mac")
-    def test_native_success_app_policy_is_explicit_and_defaults_to_keep(self) -> None:
-        arguments = (
-            "ios",
-            "synthetic-device",
-            "synthetic-port",
-            "contract.json",
-            "profile.json",
-            "Probe.app",
-            "io",
-        )
-        for policy in (None, "close-owned"):
-            with self.subTest(policy=policy):
-                commands = dry_run(
-                    "rf-native-smoke",
-                    *arguments,
-                    *(() if policy is None else (policy,)),
-                    module="apple",
-                    include_dependencies=True,
-                )
-                self.assertEqual(len(commands), 1)
-                self.assertIn("tools.apple.native_hil", commands[0])
-                self.assertEqual(commands[0][-2:], ["--success-app", policy or "keep"])
-
     def test_formal_ios_build_has_one_owner_and_generates_locked_glue_first(
         self,
     ) -> None:
@@ -286,7 +235,7 @@ class RecipeWiringTests(unittest.TestCase):
         owners = [
             index
             for index, command in enumerate(commands)
-            if "tools.react_native.bleng_ios_consumer" in command
+            if "tools.react_native.ios_consumer" in command
         ]
         self.assertEqual(len(owners), 1)
         glue = [
@@ -315,7 +264,7 @@ class RecipeWiringTests(unittest.TestCase):
         owners = 0
         for before, after in zip(ordinary, refreshed, strict=True):
             self.assertNotIn("--refresh-pods", before)
-            if "tools.react_native.bleng_ios_consumer" in before:
+            if "tools.react_native.ios_consumer" in before:
                 owners += 1
                 self.assertEqual(after, [*before, "--refresh-pods"])
             else:

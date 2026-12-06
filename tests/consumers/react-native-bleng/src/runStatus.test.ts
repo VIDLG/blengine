@@ -11,7 +11,7 @@ const input = (overrides: Partial<RunStatusInput> = {}): RunStatusInput => ({
     descriptorPhase: 'none', descriptorWritePhase: 'none', deviceQueryPhase: 'none',
     platformAdoptPhase: 'none',
     adoptPhase: 'none',
-    autoPhase: 'none', radioPhase: 'none',
+    autoPhase: 'none',
   },
   timeoutText: '5000',
   filterText: '',
@@ -20,6 +20,7 @@ const input = (overrides: Partial<RunStatusInput> = {}): RunStatusInput => ({
   gattProps: 'none',
   gattReads: 0,
   gattReadTotal: 0,
+  mtuQueryTotal: 0,
   descriptorReadTotal: 0,
   ...overrides,
 })
@@ -36,11 +37,10 @@ it('encodes every declared field exactly once, in the declared order', () => {
     'state', 'page', 'scan', 'link', 'linkEnd', 'gatt', 'notify',
     'scanTotal', 'notifyTotal', 'notifyMode', 'gattRead', 'gattReads',
     'scanTimeout', 'scanFilter', 'gattTarget', 'gattMatch', 'gattProps', 'gattReadTotal',
-    'mtu', 'mtuWrites', 'mtuRequest', 'priority', 'refresh',
+    'mtu', 'mtuWrites', 'mtuQueryTotal', 'mtuRequest', 'priority', 'refresh',
     'descriptor', 'descriptorValue', 'descriptorWrite', 'descriptorReadTotal',
     'devices', 'devicesCount', 'devicesPeer', 'devicesKind',
-    'platformAdopt', 'platformAdoptMatches', 'adopt', 'auto',
-    'radio', 'radioTarget',
+    'platformAdopt', 'platformAdoptMatches', 'adopt', 'auto', 'bond',
     'failure',
   ])
   const text = encodeRunStatus(runStatusFacts(input()))

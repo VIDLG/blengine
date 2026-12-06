@@ -1,6 +1,6 @@
 use super::support::{
-    AdapterSnapshot, AdapterState, Arc, AuthorizationState, BleErrorCategory, BleEvent,
-    BleEventError, BleHub, CommandDispatchError, CommandId, Duration, EventIngressStatus,
+    AdapterSnapshot, AdapterState, Arc, AuthorizationState, BackendGate, BleErrorCategory,
+    BleEvent, BleEventError, CommandDispatchError, CommandId, Duration, EventIngressStatus,
     EventReadError, EventScenario, PeripheralId, RecordedCommand, RuntimeOwner, ScanOptions,
     ScanSessionId, ScenarioBackend, StartScanCommand, WaiterError, command_completed,
     connect_scenario, init_command, init_snapshot, init_snapshot_event,
@@ -14,7 +14,7 @@ fn late_initialize_success_enables_operations_and_ignores_duplicate_evidence() {
         connect_scenario(3, 1, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -87,7 +87,7 @@ fn initialize_requires_correlated_snapshot_and_terminal_in_either_order() {
         let (backend, handle) =
             ScenarioBackend::scripted([EventScenario::complete(init_command(1), events.clone())]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -151,7 +151,7 @@ fn initialization_keeps_first_snapshot_while_publishing_changed_duplicates_and_p
             };
             let (backend, handle) = ScenarioBackend::scripted([scenario]);
             owner
-                .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+                .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
                 .unwrap();
             let host = tokio::runtime::Builder::new_multi_thread()
                 .enable_time()
@@ -243,7 +243,7 @@ fn accepted_init_publication(denied_states: &[bool]) {
                 events.clone(),
             )]);
             owner
-                .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+                .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
                 .unwrap();
             let host = tokio::runtime::Builder::new_multi_thread()
                 .enable_time()
@@ -302,7 +302,7 @@ fn rejected_init_publication(denied_states: &[bool]) {
                 },
             )]);
             owner
-                .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+                .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
                 .unwrap();
             let host = tokio::runtime::Builder::new_multi_thread()
                 .enable_time()
@@ -359,7 +359,7 @@ fn initialize_accepts_synchronous_callbacks_but_not_uncorrelated_snapshots() {
             events.clone(),
         )]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -396,7 +396,7 @@ fn initialize_ignores_uncorrelated_snapshots_even_after_own_terminal() {
         events.clone(),
     )]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -444,7 +444,7 @@ fn initialize_failure_cannot_be_retried() {
         ],
     )]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -482,7 +482,7 @@ fn initialize_terminal_error_after_timeout_faults_and_disposes_hub() {
         vec![command_completed(1, Some(error))],
     )]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -517,7 +517,7 @@ fn cancelled_initialize_does_not_allow_a_second_attempt() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(init_command(1))]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -565,7 +565,7 @@ fn initialize_callbacks_before_dispatch_rejection_fail_closed() {
         rejection,
     )]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -596,7 +596,7 @@ fn initialize_clean_dispatch_rejection_retires_hub_without_faulting() {
     let (backend, handle) =
         ScenarioBackend::scripted([EventScenario::reject(init_command(1), rejection.clone())]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -642,7 +642,7 @@ fn initialize_late_callbacks_after_clean_rejection_fault_without_reopening_or_re
             ScenarioBackend::scripted([EventScenario::reject(init_command(1), rejection.clone())]);
         let sink = owner.event_sink();
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), Arc::clone(&sink)).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), Arc::clone(&sink)).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -709,7 +709,7 @@ fn operations_require_completed_initialization_and_preserve_next_ids() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -786,7 +786,7 @@ fn powered_off_and_denied_snapshot_still_completes_initialization() {
         ],
     )]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()

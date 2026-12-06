@@ -1,12 +1,12 @@
 use super::support::{
-    Arc, BleErrorCategory, BleEvent, BleEventError, BleHub, BlockedDispatch,
+    Arc, BackendGate, BleErrorCategory, BleEvent, BleEventError, BlockedDispatch,
     BlockingDispatchBackend, CommandDispatchError, CommandId, ConnectCommand, ConnectionId,
     ConnectionState, ConnectionStateResult, DiscoverGattCommand, Duration, EventIngressStatus,
     EventScenario, GattCharacteristicId, GattSessionId, HoldActor, Mutex, Notify, PeripheralId,
     RecordedCommand, RuntimeOwner, ScenarioBackend, WaiterError, WaiterSuccess, WriteType,
     command_completed, connect_scenario, connected_event, disconnect_command, disconnected_event,
-    mpsc, passive_disconnect_error_event, read_command, read_discovery, rssi_command,
-    write_command,
+    mpsc, passive_disconnect_error_event, read_command, read_discovery, read_terminal, read_value,
+    rssi_command, rssi_terminal, rssi_value, write_command,
 };
 
 #[test]
@@ -45,7 +45,10 @@ fn connection_container_preserves_owned_roots_and_isolates_late_terminals_after_
         connections.record_event(&connected_event(id, id)).unwrap();
         assert_eq!(connections.validate_rssi(id.into()), Ok((id * 10).into()));
     }
-    connections.record_terminal_for_conn(1.into(), 1.into(), &Ok(()));
+    connections
+        .progress_for_conn_mut(1.into(), 1.into())
+        .unwrap()
+        .record_terminal(&Ok(()));
     assert_eq!(
         connections.waiter_result_for_conn(1.into(), 1.into()),
         Some(Ok(WaiterSuccess::Connected(1.into())))
@@ -69,10 +72,17 @@ fn connection_container_preserves_owned_roots_and_isolates_late_terminals_after_
     assert_eq!(connections.validate_rssi(3.into()), Ok(10.into()));
 
     // Reusing a peripheral never reuses its old connection or command identity.
-    connections.record_terminal_for_conn(1.into(), 1.into(), &Ok(()));
+    assert!(
+        connections
+            .progress_for_conn_mut(1.into(), 1.into())
+            .is_none()
+    );
     assert_eq!(connections.waiter_result_for_conn(3.into(), 3.into()), None);
     assert_eq!(connections.waiter_result_for_conn(2.into(), 2.into()), None);
-    connections.record_terminal_for_conn(3.into(), 3.into(), &Ok(()));
+    connections
+        .progress_for_conn_mut(3.into(), 3.into())
+        .unwrap()
+        .record_terminal(&Ok(()));
     assert_eq!(
         connections.waiter_result_for_conn(3.into(), 3.into()),
         Some(Ok(WaiterSuccess::Connected(3.into())))
@@ -102,7 +112,7 @@ fn disconnect_requires_exact_domain_and_terminal_then_allows_reconnect() {
             connect_scenario(3, 2, 10),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -152,7 +162,7 @@ fn disconnect_terminal_failure_preserves_active_connection_for_retry() {
         connect_scenario(4, 2, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -202,7 +212,7 @@ fn disconnect_pre_dispatch_callbacks_and_rejection_fail_closed() {
             EventScenario::emit_before_reject(disconnect_command(2, 1), events, rejection.clone()),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -241,7 +251,7 @@ fn disconnect_rejection_without_callbacks_preserves_active_connection_for_retry(
         connect_scenario(4, 2, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -288,7 +298,7 @@ fn passive_disconnect_before_rejected_disconnect_retires_connection_for_reconnec
         connect_scenario(3, 2, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -329,7 +339,7 @@ fn disconnecting_pending_connect_retires_connect_waiter_and_allows_reconnect() {
         connect_scenario(3, 2, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -449,7 +459,7 @@ fn passive_disconnect_before_rejected_read_gatt_rssi_or_write_preserves_rejectio
         let owner = RuntimeOwner::new_assuming_initialized().unwrap();
         let (backend, handle) = ScenarioBackend::scripted(scenarios);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         host.block_on(async {
             let connection = owner
@@ -517,11 +527,15 @@ fn passive_disconnect_before_rejected_read_gatt_rssi_or_write_preserves_rejectio
 }
 
 #[test]
-fn disconnect_rejects_while_sibling_rssi_dispatch_is_awaiting_dispatch_result() {
+fn disconnect_parks_behind_sibling_rssi_dispatch_then_dispatches_in_order() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         EventScenario::accept(rssi_command(2, 1)),
+        EventScenario::emit_before_return(
+            disconnect_command(3, 1),
+            vec![disconnected_event(Some(3), 1), command_completed(3, None)],
+        ),
     ]);
     let entered = Arc::new(Notify::new());
     let finished = Arc::new(Notify::new());
@@ -534,7 +548,7 @@ fn disconnect_rejects_while_sibling_rssi_dispatch_is_awaiting_dispatch_result() 
         finished: Arc::clone(&finished),
     };
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -545,41 +559,51 @@ fn disconnect_rejects_while_sibling_rssi_dispatch_is_awaiting_dispatch_result() 
             .connect(PeripheralId { value: 10 }, Duration::from_secs(2))
             .await
             .unwrap();
-        {
-            let pending = owner.read_rssi(connection, Duration::from_secs(2));
-            tokio::pin!(pending);
-            tokio::select! {
-                result = &mut pending => panic!("RSSI unexpectedly completed: {result:?}"),
-                _ = entered.notified() => {}
-            }
-            assert_eq!(
-                owner.disconnect(connection, Duration::from_secs(2)).await,
-                Err(WaiterError::OperationBusy)
-            );
-            assert!(
-                !handle
-                    .commands()
-                    .iter()
-                    .any(|command| matches!(command, RecordedCommand::Disconnect(_)))
-            );
-            release_tx.send(()).unwrap();
-            tokio::time::timeout(Duration::from_secs(2), finished.notified())
-                .await
-                .unwrap();
-            assert_eq!(handle.commands().len(), 2);
+        let pending = owner.read_rssi(connection, Duration::from_secs(2));
+        tokio::pin!(pending);
+        tokio::select! {
+            result = &mut pending => panic!("RSSI unexpectedly completed: {result:?}"),
+            _ = entered.notified() => {}
         }
+        // The disconnect is not refused: it waits for the RSSI dispatch to answer.
+        let disconnect = owner.disconnect(connection, Duration::from_secs(2));
+        tokio::pin!(disconnect);
+        tokio::select! {
+            result = &mut disconnect => panic!("disconnect settled while parked: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(30)) => {}
+        }
+        assert!(
+            !handle
+                .commands()
+                .iter()
+                .any(|command| matches!(command, RecordedCommand::Disconnect(_))),
+            "a parked submission must not reach the backend before its sibling's dispatch answers"
+        );
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), finished.notified())
+            .await
+            .unwrap();
+        assert_eq!(disconnect.await, Ok(()));
+        // The link ended, so the accepted RSSI fails with the disconnect.
+        assert_eq!(pending.await, Err(WaiterError::Disconnected));
+        let commands = handle.commands();
+        assert!(matches!(commands[1], RecordedCommand::ReadRssi(_)));
+        assert!(matches!(commands[2], RecordedCommand::Disconnect(_)));
         owner.close().await.unwrap();
     });
     assert_eq!(handle.dispose_count(), 1);
 }
 
 #[test]
-fn read_characteristic_rejects_while_sibling_rssi_dispatch_is_awaiting_dispatch_result() {
+fn discover_gatt_parks_behind_sibling_rssi_dispatch_then_dispatches_in_order() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
-        read_discovery(2),
-        EventScenario::accept(rssi_command(3, 1)),
+        EventScenario::emit_before_return(
+            rssi_command(2, 1),
+            vec![rssi_value(2, 1, -40), rssi_terminal(2)],
+        ),
+        read_discovery(3),
     ]);
     let entered = Arc::new(Notify::new());
     let finished = Arc::new(Notify::new());
@@ -592,7 +616,78 @@ fn read_characteristic_rejects_while_sibling_rssi_dispatch_is_awaiting_dispatch_
         finished: Arc::clone(&finished),
     };
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .unwrap();
+    let host = tokio::runtime::Builder::new_multi_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    host.block_on(async {
+        let connection = owner
+            .connect(PeripheralId { value: 10 }, Duration::from_secs(2))
+            .await
+            .unwrap();
+        let pending = owner.read_rssi(connection, Duration::from_secs(2));
+        tokio::pin!(pending);
+        tokio::select! {
+            result = &mut pending => panic!("RSSI unexpectedly completed: {result:?}"),
+            _ = entered.notified() => {}
+        }
+        // GATT discovery must park behind the unanswered RSSI dispatch rather than jumping ahead.
+        let discovery = owner.discover_gatt_session(connection, Duration::from_secs(2));
+        tokio::pin!(discovery);
+        tokio::select! {
+            result = &mut discovery => panic!("discover_gatt settled while parked: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(30)) => {}
+        }
+        assert!(
+            !handle
+                .commands()
+                .iter()
+                .any(|command| matches!(command, RecordedCommand::DiscoverGatt(_))),
+            "a parked GATT discovery must not reach the backend before its sibling's dispatch answers"
+        );
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), finished.notified())
+            .await
+            .unwrap();
+        assert_eq!(pending.await, Ok(-40));
+        assert_eq!(discovery.await, Ok(GattSessionId { value: 2 }));
+        let commands = handle.commands();
+        assert!(matches!(commands[1], RecordedCommand::ReadRssi(_)));
+        assert!(matches!(commands[2], RecordedCommand::DiscoverGatt(_)));
+        owner.close().await.unwrap();
+    });
+    assert_eq!(handle.dispose_count(), 1);
+}
+
+#[test]
+fn read_characteristic_parks_behind_sibling_rssi_dispatch_then_dispatches_in_order() {
+    let owner = RuntimeOwner::new_assuming_initialized().unwrap();
+    let (backend, handle) = ScenarioBackend::scripted([
+        connect_scenario(1, 1, 10),
+        read_discovery(2),
+        EventScenario::emit_before_return(
+            rssi_command(3, 1),
+            vec![rssi_value(3, 1, -40), rssi_terminal(3)],
+        ),
+        EventScenario::emit_before_return(
+            read_command(4),
+            vec![read_value(4, &[0x01]), read_terminal(4, None)],
+        ),
+    ]);
+    let entered = Arc::new(Notify::new());
+    let finished = Arc::new(Notify::new());
+    let (release_tx, release_rx) = mpsc::channel();
+    let backend = BlockingDispatchBackend {
+        inner: backend,
+        blocked: BlockedDispatch::Rssi,
+        entered: Arc::clone(&entered),
+        release_rx: Arc::new(Mutex::new(release_rx)),
+        finished: Arc::clone(&finished),
+    };
+    owner
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -607,41 +702,41 @@ fn read_characteristic_rejects_while_sibling_rssi_dispatch_is_awaiting_dispatch_
             .discover_gatt_session(connection, Duration::from_secs(2))
             .await
             .unwrap();
-        {
-            let pending = owner.read_rssi(connection, Duration::from_secs(2));
-            tokio::pin!(pending);
-            tokio::select! {
-                result = &mut pending => panic!("RSSI unexpectedly completed: {result:?}"),
-                _ = entered.notified() => {}
-            }
-            assert_eq!(
-                owner
-                    .read_characteristic(
-                        connection,
-                        session,
-                        GattCharacteristicId { value: 30 },
-                        Duration::from_secs(2),
-                    )
-                    .await,
-                Err(WaiterError::OperationBusy)
-            );
-            assert!(
-                !handle
-                    .commands()
-                    .iter()
-                    .any(|command| matches!(command, RecordedCommand::ReadCharacteristic(_)))
-            );
-            release_tx.send(()).unwrap();
-            tokio::time::timeout(Duration::from_secs(2), finished.notified())
-                .await
-                .unwrap();
-            assert_eq!(handle.commands().len(), 3);
+        let pending = owner.read_rssi(connection, Duration::from_secs(2));
+        tokio::pin!(pending);
+        tokio::select! {
+            result = &mut pending => panic!("RSSI unexpectedly completed: {result:?}"),
+            _ = entered.notified() => {}
         }
+        // A pipelined read is ordered behind the RSSI dispatch instead of being refused.
+        let read = owner.read_characteristic(
+            connection,
+            session,
+            GattCharacteristicId { value: 30 },
+            Duration::from_secs(2),
+        );
+        tokio::pin!(read);
+        tokio::select! {
+            result = &mut read => panic!("read settled while parked: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(30)) => {}
+        }
+        assert!(
+            !handle
+                .commands()
+                .iter()
+                .any(|command| matches!(command, RecordedCommand::ReadCharacteristic(_)))
+        );
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), finished.notified())
+            .await
+            .unwrap();
+        assert_eq!(pending.await, Ok(-40));
+        assert_eq!(read.await, Ok(vec![0x01]));
+        assert_eq!(handle.commands().len(), 4);
         owner.close().await.unwrap();
     });
     assert_eq!(handle.dispose_count(), 1);
 }
-
 #[test]
 fn wrong_command_passive_disconnect_before_rejected_read_keeps_connection_active() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
@@ -658,7 +753,7 @@ fn wrong_command_passive_disconnect_before_rejected_read_keeps_connection_active
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -706,7 +801,7 @@ fn disconnect_timeout_holds_connection_until_late_domain_and_terminal() {
         connect_scenario(5, 2, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -768,7 +863,7 @@ fn passive_disconnect_racing_accepted_disconnect_waits_for_terminal_and_retires_
         connect_scenario(4, 2, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -823,7 +918,7 @@ fn disconnect_wrong_command_or_connection_cannot_finish_waiter() {
         EventScenario::accept(disconnect_command(2, 1)),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -882,7 +977,7 @@ fn connect_keeps_peripheral_lifecycles_independent_and_retires_passive_disconnec
         connect_scenario(4, 3, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -973,7 +1068,7 @@ fn connect_failure_releases_peripheral_and_timeout_keeps_native_reservation() {
         connect_scenario(5, 4, 20),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1047,7 +1142,7 @@ fn connect_dispatch_rejection_with_callback_fails_closed() {
         connect_scenario(2, 2, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1072,7 +1167,7 @@ fn cancelling_begin_connect_before_actor_handles_it_never_dispatches() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1081,22 +1176,27 @@ fn cancelling_begin_connect_before_actor_handles_it_never_dispatches() {
     host.block_on(async {
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        owner
-            .actor
-            .tell(HoldActor {
-                entered: Arc::clone(&entered),
-                release: Arc::clone(&release),
-            })
-            .try_send()
-            .unwrap();
+        HoldActor {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }
+        .send_to(&owner.actor);
         entered.notified().await;
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(20),
-                owner.connect(PeripheralId { value: 10 }, Duration::from_secs(1))
-            )
-            .await
-            .is_err()
+        let pending = owner
+            .begin_operation(|submission| crate::runtime::BeginConnect {
+                submission,
+                peripheral_id: PeripheralId { value: 10 },
+                auto_connect: false,
+            })
+            .unwrap();
+        let (id, control, slot) = pending.into_parts();
+        assert_eq!(
+            control.cancel(id).await,
+            Ok(bleng_core::CancelOutcome::Requested)
+        );
+        assert_eq!(
+            slot.wait(Duration::from_secs(1)).await,
+            Err(WaiterError::Cancelled)
         );
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(2), owner.close())
@@ -1130,7 +1230,7 @@ fn explicit_disconnect_completes_after_passive_error_and_allows_reconnect() {
             connect_scenario(3, 2, 10),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -1156,4 +1256,79 @@ fn explicit_disconnect_completes_after_passive_error_and_allows_reconnect() {
         assert_eq!(handle.commands().len(), 3);
         assert_eq!(handle.dispose_count(), 1);
     }
+}
+
+#[test]
+fn remove_bond_survives_disconnect_and_retires_connection_on_bond_none() {
+    use crate::runtime::{BeginBond, BondAction};
+    use bleng_core::{BondState, RemoveBondCommand};
+
+    let owner = RuntimeOwner::new_assuming_initialized().unwrap();
+    let (backend, handle) = ScenarioBackend::scripted([
+        connect_scenario(1, 1, 10),
+        EventScenario::accept(RecordedCommand::RemoveBond(RemoveBondCommand {
+            command_id: CommandId { value: 2 },
+            connection_id: ConnectionId { value: 1 },
+        })),
+        connect_scenario(3, 2, 10),
+    ]);
+    owner
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .unwrap();
+    let host = tokio::runtime::Builder::new_multi_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    host.block_on(async {
+        let connection = owner
+            .connect(PeripheralId { value: 10 }, Duration::from_secs(2))
+            .await
+            .unwrap();
+        {
+            let remove = owner.run_operation(Duration::from_secs(2), |submission| BeginBond {
+                submission,
+                connection,
+                action: BondAction::Remove,
+            });
+            tokio::pin!(remove);
+            tokio::select! {
+                result = &mut remove => panic!("remove_bond unexpectedly completed: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+            // Android's removeBond() disconnects the ACL link (HCI status 22) *before*
+            // broadcasting BOND_NONE; the bond-removal waiter must stay pending.
+            assert_eq!(
+                handle.emit(disconnected_event(None, 1)),
+                EventIngressStatus::Delivered
+            );
+            tokio::select! {
+                result = &mut remove => panic!("remove_bond failed on expected ACL disconnect: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+            assert_eq!(
+                handle.emit(BleEvent::BondStateChanged {
+                    command_id: Some(CommandId { value: 2 }),
+                    connection_id: connection,
+                    state: BondState::None,
+                }),
+                EventIngressStatus::Delivered
+            );
+            assert_eq!(
+                handle.emit(command_completed(2, None)),
+                EventIngressStatus::Delivered
+            );
+            assert_eq!(remove.as_mut().await, Ok(BondState::None));
+        }
+        // After RemoveBond settles, the disconnected reservation must be retired cleanly
+        // so the same peripheral can connect again immediately.
+        assert_eq!(
+            owner
+                .connect(PeripheralId { value: 10 }, Duration::from_secs(2))
+                .await,
+            Ok(ConnectionId { value: 2 })
+        );
+        owner.close().await.unwrap();
+    });
+    assert_eq!(handle.commands().len(), 3);
+    assert_eq!(handle.dispose_count(), 1);
 }

@@ -2,19 +2,18 @@
 
 ## Scope and evidence boundary
 
-Android has exactly one BLE implementation, `platforms/android-rust` (crate `blehub-android`), a
-Rust core behind one mechanical Java seam. The Kotlin backend, its artifact consumer
-(`tests/consumers/android/blehub`) and the `android-native-hil` host were retired with it on
+Android has exactly one BLE implementation, `backends/android` (crate `bleng-backend-android`), a
+Rust core behind one mechanical Java seam (`BlengSeam.java` + `CompanionDeviceService.java`). The Kotlin backend, its artifact consumer
+and the `android-native-hil` host were retired on
 2026-11-30; there is no second implementation to compare against and no ticket/UniFFI handoff lane.
 
 What exists now:
 
 | Lane | Entry | Proves |
 |---|---|---|
-| UniFFI runtime contract | `pixi run just ffi android <serial>` | the canonical `blehub-uniffi` image exports and runs its production ABI on ART |
-| Artifact-only BLeng package | `pixi run just ffi android-bleng-build`, then `pixi run just ffi android-bleng <serial>` | the `dev.blengine:bleng` AAR carries one native image (audited), and a consumer builds and runs against the AAR alone |
-| Managed scenes (RN App) | `pixi run python -m tools.react_native.run_bleng_android_scan --scene <name> …`, or `…run_bleng_android_scenes` for the whole set | real RF through the app's own process, one bundle per scene |
-| Managed scenes (Tauri workbench) | `pixi run just tauri android-rust-radio` and the `android-…` scene recipes | the same plan files through the plugin adapter |
+| Precompiled BLeng AAR | `pixi run just ffi android-bleng-build` (re-audit: `pixi run just ffi android-bleng-audit`) | the `dev.blengine:bleng` AAR carries one audited native image (`bleng_core` + `bleng_ffi`) + `BlengSeam.java` for React Native (the standalone ART consumer `ffi android-bleng` was retired with standalone native SDKs on 2026-12-06) |
+| Managed scenes (RN App) | `pixi run just react-native formal-host-android-managed-scene <scene> …` / `formal-host-android-managed-sequence …` (`python -m tools.rf {scene,sequence} --surface rn --platform android`) | real RF through the app's own process, one sealed bundle per scene |
+| Managed scenes (Tauri workbench) | `pixi run just tauri android-managed-scene …` / `android-managed-sequence …` (`python -m tools.rf {scene,sequence} --surface tauri --platform android`; fake software gate: `just tauri android-scenes`) | the same unified scene catalog through the plugin adapter |
 
 Scene admission, leases, fixtures, cleanup and evidence bundles are described once in
 [mobile scene lanes](mobile-scene-lanes.md). Build and run stay separate: compiling an APK or
@@ -52,9 +51,9 @@ the phone observation).
 ## Hardware-free validation
 
 ```sh
-pixi run cargo test -p blehub-android              # lane, cancellation and mapper tests
+pixi run cargo test -p bleng-backend-android      # lane, cancellation and mapper tests
 pixi run just ffi android-bleng-build             # static build, ELF single-image audit, consumer compile
-pixi run just react-native tools-test             # scene plans, fixture protocol and runner guards
+pixi run just test tools                          # scene plans, fixture protocol and runner guards
 pixi run just peripheral nrf52840-test            # fixture hosts: the peer the scenes drive
 ```
 

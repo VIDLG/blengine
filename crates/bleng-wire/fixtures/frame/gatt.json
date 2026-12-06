@@ -1,0 +1,31 @@
+{
+  "type": "gatt",
+  "connection": "1",
+  "session": "2",
+  "services": [
+    {
+      "id": "1",
+      "uuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "primary": true,
+      "characteristics": [
+        {
+          "id": "2",
+          "uuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+          "properties": {
+            "readable": true,
+            "writableWithResponse": true,
+            "writableWithoutResponse": false,
+            "notifiable": true,
+            "indicatable": false
+          },
+          "descriptors": [
+            {
+              "id": "3",
+              "uuid": "00002902-0000-1000-8000-00805f9b34fb"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

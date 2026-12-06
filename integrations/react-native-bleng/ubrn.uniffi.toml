@@ -1,0 +1,8 @@
+# uniffi bindgen options for the JSI bindings.
+#
+# This is the same option file the verified port was generated with
+# (`.work/ubrn-port-0322/strict.toml`). It is checked in so regeneration does not depend on a
+# scratch file: changing it changes the generated TypeScript, and the generated diff is the review
+# surface for that change.
+[defaults.bindings.typescript]
+strictTypeChecking = true

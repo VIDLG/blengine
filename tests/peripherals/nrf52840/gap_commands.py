@@ -11,14 +11,17 @@ GAP_READ_CONTROLLER_INFO = 0x03
 GAP_SET_POWERED = 0x05
 GAP_SET_CONNECTABLE = 0x06
 GAP_SET_DISCOVERABLE = 0x08
+GAP_SET_BONDABLE = 0x09
 GAP_START_ADVERTISING = 0x0A
 GAP_STOP_ADVERTISING = 0x0B
 GAP_DISCONNECT = 0x0F
+GAP_SET_IO_CAP = 0x10
 GAP_DEVICE_CONNECTED = 0x82
 GAP_DEVICE_DISCONNECTED = 0x83
 
 GAP_GENERAL_DISCOVERABLE = 0x01
 GAP_NON_DISCOVERABLE = 0x00
+GAP_IO_CAP_NO_INPUT_NO_OUTPUT = 0x03
 
 # Bluetooth Assigned Numbers AD types used by the fixture advertiser.
 AD_FLAGS = 0x01
@@ -61,6 +64,12 @@ class GapCommands:
     def set_discoverable(self, discoverable: bool) -> None:
         value = GAP_GENERAL_DISCOVERABLE if discoverable else GAP_NON_DISCOVERABLE
         self._set_one_byte(GAP_SET_DISCOVERABLE, value, "GAP set discoverable")
+
+    def set_bondable(self, bondable: bool) -> None:
+        self._set_one_byte(GAP_SET_BONDABLE, int(bondable), "GAP set bondable")
+
+    def set_io_cap(self, io_cap: int = GAP_IO_CAP_NO_INPUT_NO_OUTPUT) -> None:
+        self._set_one_byte(GAP_SET_IO_CAP, io_cap, "GAP set IO capability")
 
     def start_advertising(
         self,

@@ -44,7 +44,11 @@ export function shareLane<TEvent>(
 
   const emit = (event: TEvent) => {
     for (const listener of [...listeners]) {
-      listener(event)
+      try {
+        listener(event)
+      } catch {
+        // Isolate subscriber errors so other listeners and the drain loop continue cleanly.
+      }
     }
   }
 
@@ -55,6 +59,7 @@ export function shareLane<TEvent>(
         event = await lane.nextEvent(timeoutMs)
       } catch {
         // A rejected pull is not a BLE fact. Stop instead of manufacturing an event.
+        stopped = true
         return
       }
       if (stopped) {
@@ -64,9 +69,13 @@ export function shareLane<TEvent>(
       if (shaped.failure?.code === 'bleng.timeout') {
         continue
       }
-      emit(event)
-      if (shaped.ended !== undefined || shaped.failure !== undefined) {
+      const isTerminal = shaped.ended !== undefined || shaped.failure !== undefined
+      if (isTerminal) {
         terminal = event
+        stopped = true
+      }
+      emit(event)
+      if (isTerminal) {
         return
       }
     }
@@ -75,7 +84,14 @@ export function shareLane<TEvent>(
   return {
     subscribe(listener) {
       if (terminal !== null) {
-        listener(terminal)
+        try {
+          listener(terminal)
+        } catch {
+          // Isolate late-subscriber exceptions.
+        }
+        return () => {}
+      }
+      if (stopped) {
         return () => {}
       }
       listeners.add(listener)

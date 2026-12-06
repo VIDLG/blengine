@@ -1,27 +1,17 @@
-import { Platform, TurboModuleRegistry } from 'react-native'
-import type { TurboModule } from 'react-native'
-import { NitroModules } from 'react-native-nitro-modules'
-import type { BlengCloseResult, BlengCentral } from '../specs/BlengCentral.nitro'
+import type { BlengCentral, BlengCloseResult } from '../specs/BlengCentral'
+import { createBlengCentral } from './create-central'
+
+/**
+ * The owner constructor for this platform.
+ *
+ * There is one implementation on every platform (`create-central.ts`): the ubrn facade over the
+ * Rust image. The platform difference lives in `facade/central.ts`, which picks
+ * `Central.nativeApple` or `Central.nativeAndroid`.
+ */
+export { createBlengCentral }
 
 type BlengRuntime = typeof globalThis & {
-  __blehubBindBlengCentral?: (central: BlengCentral) => void
-  __blehubBlengCentral?: BlengCentral
-}
-
-/** Typed Apple/Android bridge; construction does not initialize BLE. */
-export function createBlengCentral(): BlengCentral {
-  if (Platform.OS === 'ios') {
-    // Materializing the module installs bindings for this runtime, not a process-global central.
-    TurboModuleRegistry.getEnforcing<TurboModule>('BleHubBlengEngineLifecycle')
-    const bindCentral = (globalThis as BlengRuntime).__blehubBindBlengCentral
-    if (typeof bindCentral !== 'function') {
-      throw new Error('BLeng iOS engine lifecycle binding is unavailable')
-    }
-    const central = NitroModules.createHybridObject<BlengCentral>('BlengCentral')
-    bindCentral(central)
-    return central
-  }
-  return NitroModules.createHybridObject<BlengCentral>('BlengCentral')
+  __blengCentral?: BlengCentral
 }
 
 /**
@@ -33,12 +23,12 @@ export function createBlengCentral(): BlengCentral {
  */
 export function getBlengCentral(): BlengCentral {
   const runtime = globalThis as BlengRuntime
-  const existing = runtime.__blehubBlengCentral
+  const existing = runtime.__blengCentral
   if (existing !== undefined) {
     return existing
   }
   const central = createBlengCentral()
-  runtime.__blehubBlengCentral = central
+  runtime.__blengCentral = central
   return central
 }
 
@@ -52,13 +42,13 @@ export function getBlengCentral(): BlengCentral {
  */
 export async function closeBlengCentral(): Promise<BlengCloseResult> {
   const runtime = globalThis as BlengRuntime
-  const central = runtime.__blehubBlengCentral
+  const central = runtime.__blengCentral
   if (central === undefined) {
     return { closed: true }
   }
   const result = await central.close()
-  if (result.closed) {
-    delete runtime.__blehubBlengCentral
+  if (result.closed && runtime.__blengCentral === central) {
+    delete runtime.__blengCentral
   }
   return result
 }

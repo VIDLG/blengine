@@ -2,11 +2,9 @@
 
 日期：2026-10-09
 
-[English version](bleng-scan-reservations-design-2026-10-09.md)
-
 ## 范围与证据
 
-本文解释当前内部实现，不提出新的公共契约，也不把 BLeng 策略当作原生平台保证。依据为 [scan reservations](../../../crates/bleng/src/runtime/reservations/scan.rs)、[command progress](../../../crates/bleng/src/runtime/reservations/dispatch.rs) 和 [scan 回归测试](../../../crates/bleng/src/runtime/tests/scan.rs)。运行时协调另见 [actor/reservation 设计](bleng-actor-reservations-design-2026-10-07.zh-CN.md) 与 [waiter 设计](bleng-waiter-design-2026-10-06.md)。
+本文解释当前内部实现，不提出新的公共契约，也不把 BLeng 策略当作原生平台保证。依据为 [scan reservations](../../../crates/bleng/src/runtime/reservations/scan.rs)、[command progress](../../../crates/bleng/src/runtime/reservations/command_progress.rs) 和 [scan 回归测试](../../../crates/bleng/src/runtime/tests/scan.rs)。运行时协调另见 [actor/reservation 设计](bleng-actor-reservations-design-2026-10-07.zh-CN.md) 与 [waiter 设计](bleng-waiter-design-2026-10-06.md)。
 
 最重要的区别是：
 

@@ -1,89 +1,145 @@
 //! The daemon's one request loop.
-//!
-//! Every carrier (a Unix socket, stdio, a WebSocket, the in-process pipe) reaches this same
-//! `match`: the frame vocabulary, the request/lease rules and the "kill the session on overflow"
-//! decisions live here exactly once. The module exists so `serve/mod.rs` stays a readable map of
-//! the session (`Daemon`, its lease state, hello/reattach) instead of a 2 500-line file.
 
 use super::*;
 
+pub(super) struct SessionContext<'a> {
+    pub(super) slot: &'a OperationSlot,
+    pub(super) current: &'a mut String,
+    pub(super) lease_id: &'a mut u64,
+    pub(super) session_token: u64,
+    pub(super) close: &'a Arc<CloseFlag>,
+    pub(super) tx: &'a mpsc::Sender<ServerFrame>,
+    pub(super) hello: &'a mut bool,
+}
+
 impl Daemon {
+    fn require_lease_ownership(
+        self: &Arc<Self>,
+        owner: &str,
+        lease_id: u64,
+        request: &ClientRequest,
+    ) -> Result<(), String> {
+        let connection_str = match request {
+            ClientRequest::Disconnect { connection }
+            | ClientRequest::DiscoverGatt { connection }
+            | ClientRequest::ReadCharacteristic { connection, .. }
+            | ClientRequest::WriteCharacteristic { connection, .. }
+            | ClientRequest::ReadDescriptor { connection, .. }
+            | ClientRequest::WriteDescriptor { connection, .. }
+            | ClientRequest::ReadRssi { connection }
+            | ClientRequest::QueryMtu { connection }
+            | ClientRequest::RequestMtu { connection, .. }
+            | ClientRequest::SetConnectionPriority { connection, .. }
+            | ClientRequest::RefreshGattCache { connection }
+            | ClientRequest::CreateBond { connection, .. }
+            | ClientRequest::RemoveBond { connection }
+            | ClientRequest::Subscribe { connection, .. } => Some(connection.as_str()),
+            ClientRequest::Unsubscribe {
+                connection,
+                subscription,
+                ..
+            } => {
+                if let Ok(sub_id) = parse_id("subscription", subscription)
+                    && !self.owns_subscription(owner, lease_id, sub_id)
+                {
+                    return Err(format!("subscription {sub_id} is not owned by this lease"));
+                }
+                Some(connection.as_str())
+            }
+            _ => None,
+        };
+        if let Some(connection) = connection_str
+            && let Ok(conn_id) = parse_id("connection", connection)
+            && !self.owns_connection(owner, lease_id, conn_id)
+        {
+            return Err(format!("connection {conn_id} is not owned by this lease"));
+        }
+        Ok(())
+    }
+
     pub(super) async fn dispatch(
         self: &Arc<Self>,
-        current: &mut String,
-        tx: &mpsc::Sender<ServerFrame>,
-        hello: &mut bool,
+        session: &mut SessionContext<'_>,
         request: ClientRequest,
     ) -> Control {
+        let slot = session.slot;
+        let current = &mut *session.current;
+        let lease_id = &mut *session.lease_id;
+        let session_token = session.session_token;
+        let close = session.close;
+        let tx = session.tx;
+        let hello = &mut *session.hello;
+        let bleng = &self.bleng;
         match request {
             ClientRequest::Hello {
                 protocol_version,
                 client_id,
             } => {
+                if *hello {
+                    send_frame(
+                        tx,
+                        &ServerFrame::protocol_error("hello handshake already completed"),
+                    )
+                    .await;
+                    return Control::Close;
+                }
                 if protocol_version != PROTOCOL_VERSION {
                     send_frame(
                         tx,
-                        &ServerFrame::Error {
-                            category: ErrorCategoryDto::Protocol,
-                            code: None,
-                            message: format!(
-                                "unsupported protocol version {protocol_version}; server speaks {PROTOCOL_VERSION}"
-                            ),
-                        },
+                        &ServerFrame::protocol_error(format!(
+                            "unsupported protocol version {protocol_version}; server speaks {PROTOCOL_VERSION}"
+                        )),
                     )
                     .await;
                     return Control::Close;
                 }
                 let reattach = client_id.is_some();
-                if let Some(requested) = client_id
-                    && let Err(detail) = self.reattach(current, tx, &requested)
-                {
-                    send_frame(
-                        tx,
-                        &ServerFrame::Error {
-                            category: ErrorCategoryDto::Identity,
-                            code: None,
-                            message: detail,
-                        },
-                    )
-                    .await;
-                    return Control::Close;
+                if let Some(requested) = client_id {
+                    match self.reattach(current, *lease_id, session_token, close, tx, &requested) {
+                        Ok(active_lease_id) => *lease_id = active_lease_id,
+                        Err(detail) => {
+                            send_frame(tx, &ServerFrame::identity_error(detail)).await;
+                            return Control::Close;
+                        }
+                    }
                 }
                 *hello = true;
                 self.log(
                     "client.hello",
                     &format!("id={current} version={protocol_version} reattach={reattach}"),
                 );
-                self.send_hello(tx, current.as_str()).await;
+                self.send_hello(tx, current.as_str(), *lease_id, true).await;
                 Control::Continue
             }
             rest => {
                 if !*hello {
                     send_frame(
                         tx,
-                        &ServerFrame::Error {
-                            category: ErrorCategoryDto::Protocol,
-                            code: None,
-                            message: "send hello before other requests".to_owned(),
-                        },
+                        &ServerFrame::protocol_error("send hello before other requests"),
                     )
                     .await;
                     return Control::Close;
                 }
+                let active_lease_id = *lease_id;
+                if let Err(detail) =
+                    self.require_lease_ownership(current.as_str(), active_lease_id, &rest)
+                {
+                    send_request_error(tx, detail).await;
+                    return Control::Continue;
+                }
                 match rest {
                     ClientRequest::Status => {
-                        self.send_hello(tx, current.as_str()).await;
+                        self.send_hello(tx, current.as_str(), active_lease_id, false)
+                            .await;
                         Control::Continue
                     }
-                    ClientRequest::Cancel { .. } => {
-                        // Reaching dispatch means nothing was in flight: the session loop
-                        // answers a cancel that arrives while an operation is still waiting.
-                        send_frame(
+                    ClientRequest::Cancel { operation } => {
+                        self.cancel_operation(
+                            slot,
+                            current.as_str(),
+                            active_lease_id,
                             tx,
-                            &ServerFrame::CancelResult {
-                                operation: None,
-                                cancelled: false,
-                            },
+                            operation,
                         )
                         .await;
                         Control::Continue
@@ -96,13 +152,28 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        self.scan_start(current.as_str(), tx, millis, options).await
+                        self.scan_start(
+                            slot,
+                            current.as_str(),
+                            active_lease_id,
+                            session_token,
+                            tx,
+                            millis,
+                            options,
+                        )
+                        .await
                     }
-                    ClientRequest::ScanWatch => self.scan_watch(current.as_str(), tx).await,
-                    ClientRequest::ScanStop => self.scan_stop(current.as_str(), tx).await,
+                    ClientRequest::ScanWatch => {
+                        self.scan_watch(current.as_str(), active_lease_id, tx).await
+                    }
+                    ClientRequest::ScanStop => {
+                        self.scan_stop(slot, current.as_str(), active_lease_id, tx)
+                            .await
+                    }
                     ClientRequest::Connect {
                         peripheral,
                         auto_connect,
+                        timeout_ms,
                     } => {
                         let peripheral = match parse_id("peripheral", &peripheral) {
                             Ok(value) => value,
@@ -111,65 +182,225 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let handoff = {
-                            let host = self.host.lock().await;
-                            if auto_connect {
-                                host.begin_auto_connect(peripheral)
-                            } else {
-                                host.begin_connect(peripheral)
+                        let default_timeout = if auto_connect {
+                            AUTO_CONNECT_TIMEOUT_MS
+                        } else {
+                            OPERATION_TIMEOUT_MS
+                        };
+                        let timeout_ms = match resolve_timeout(timeout_ms, default_timeout) {
+                            Ok(ms) => ms,
+                            Err(detail) => {
+                                send_request_error(tx, detail).await;
+                                return Control::Continue;
                             }
                         };
-                        let handoff = match handoff {
+                        let handoff = match bleng
+                            .begin_connect_lane(PeripheralId { value: peripheral }, auto_connect)
+                        {
                             Ok(handoff) => handoff,
                             Err(error) => {
-                                send_host_error(tx, &error).await;
+                                send_host_error(tx, error).await;
                                 return Control::Continue;
                             }
                         };
                         let operation = handoff.operation;
                         let lane = handoff.lane;
-                        let recorded = self
-                            .slot
-                            .record(OperationKindDto::Connect, Arc::clone(&operation));
-                        let waited = operation.wait(OPERATION_TIMEOUT_MS).await;
-                        drop(recorded);
+                        if auto_connect {
+                            let auto_id = match self.register_auto_connect(
+                                current.as_str(),
+                                active_lease_id,
+                                operation.cancel_handle(),
+                            ) {
+                                Ok(auto_id) => auto_id,
+                                Err(leases::AutoConnectRegisterError::LeaseGone) => {
+                                    let daemon = Arc::clone(self);
+                                    let cancel = operation.cancel_handle();
+                                    self.spawn_tracked(async move {
+                                        let _ = cancel.cancel().await;
+                                        if let Ok(connection) =
+                                            operation.wait(OPERATION_TIMEOUT_MS).await
+                                        {
+                                            daemon.spawn_teardown(Teardown {
+                                                connections: vec![connection.value],
+                                                subscriptions: Vec::new(),
+                                                auto_connects: Vec::new(),
+                                            });
+                                        }
+                                    });
+                                    return Control::Close;
+                                }
+                                Err(leases::AutoConnectRegisterError::LimitReached) => {
+                                    let daemon = Arc::clone(self);
+                                    let cancel = operation.cancel_handle();
+                                    self.spawn_tracked(async move {
+                                        let _ = cancel.cancel().await;
+                                        if let Ok(connection) =
+                                            operation.wait(OPERATION_TIMEOUT_MS).await
+                                        {
+                                            daemon.spawn_teardown(Teardown {
+                                                connections: vec![connection.value],
+                                                subscriptions: Vec::new(),
+                                                auto_connects: Vec::new(),
+                                            });
+                                        }
+                                    });
+                                    send_request_error(
+                                        tx,
+                                        format!(
+                                            "at most {MAX_AUTO_CONNECTS_PER_LEASE} concurrent auto-connects per lease"
+                                        ),
+                                    )
+                                    .await;
+                                    return Control::Continue;
+                                }
+                            };
+                            let daemon = Arc::clone(self);
+                            let owner = current.clone();
+                            self.spawn_tracked(async move {
+                                let waited = operation.wait(timeout_ms).await;
+                                daemon.remove_auto_connect(&owner, active_lease_id, auto_id);
+                                match waited {
+                                    Ok(connection) => {
+                                        let frame = ServerFrame::Connected {
+                                            connection: connection.value.to_string(),
+                                        };
+                                        match daemon.record_connection_and_send(
+                                            &owner,
+                                            active_lease_id,
+                                            connection.value,
+                                            frame,
+                                        ) {
+                                            LeaseSend::Sent | LeaseSend::Unavailable => {
+                                                daemon.log(
+                                                    "connect",
+                                                    &format!(
+                                                        "id={owner} connection={} auto_connect=true",
+                                                        connection.value
+                                                    ),
+                                                );
+                                                daemon.spawn_connection_watcher(
+                                                    owner,
+                                                    active_lease_id,
+                                                    connection.value,
+                                                    lane,
+                                                );
+                                            }
+                                            LeaseSend::Overflowed => {
+                                                daemon
+                                                    .handle_overflow(vec![(
+                                                        owner,
+                                                        active_lease_id,
+                                                    )])
+                                                    .await;
+                                            }
+                                            LeaseSend::Gone => {
+                                                daemon.spawn_teardown(Teardown {
+                                                    connections: vec![connection.value],
+                                                    subscriptions: Vec::new(),
+                                                    auto_connects: Vec::new(),
+                                                });
+                                            }
+                                        }
+                                    }
+                                    Err(error) => {
+                                        if matches!(error, BlengError::Timeout) {
+                                            let cleanup_daemon = Arc::clone(&daemon);
+                                            let cancel = operation.cancel_handle();
+                                            daemon.spawn_tracked(async move {
+                                                let _ = cancel.cancel().await;
+                                                if let Ok(connection) =
+                                                    operation.wait(OPERATION_TIMEOUT_MS).await
+                                                {
+                                                    cleanup_daemon.spawn_teardown(Teardown {
+                                                        connections: vec![connection.value],
+                                                        subscriptions: Vec::new(),
+                                                        auto_connects: Vec::new(),
+                                                    });
+                                                }
+                                            });
+                                        }
+                                        daemon.log(
+                                            "connect.failed",
+                                            &format!("id={owner} auto_connect=true error={error}"),
+                                        );
+                                        let frame =
+                                            ServerFrame::error(ErrorCategory::Host, error.into());
+                                        if matches!(
+                                            daemon.send_to_lease(&owner, active_lease_id, frame),
+                                            LeaseSend::Overflowed
+                                        ) {
+                                            daemon
+                                                .handle_overflow(vec![(owner, active_lease_id)])
+                                                .await;
+                                        }
+                                    }
+                                }
+                            });
+                            return Control::Continue;
+                        }
+                        let waited = self
+                            .wait_operation_with_reaper(
+                                slot,
+                                Arc::clone(&operation),
+                                timeout_ms,
+                                |daemon, connection| async move {
+                                    daemon.spawn_teardown(Teardown {
+                                        connections: vec![connection.value],
+                                        subscriptions: Vec::new(),
+                                        auto_connects: Vec::new(),
+                                    });
+                                },
+                            )
+                            .await;
                         match waited {
                             Ok(connection) => {
-                                // `auto_connect` is in the line on purpose: it is the one part of the
-                                // request a caller cannot observe afterwards (the link looks the same),
-                                // so a radio run needs it to prove the standing flag was carried.
-                                self.log(
-                                    "connect",
-                                    &format!(
-                                        "id={current} connection={} auto_connect={auto_connect}",
-                                        connection.value
-                                    ),
-                                );
-                                self.record_connection(current.as_str(), connection.value);
-                                send_frame(
-                                    tx,
-                                    &ServerFrame::Connected {
-                                        connection: connection.value.to_string(),
-                                    },
-                                )
-                                .await;
-                                self.spawn_connection_watcher(
-                                    current.to_owned(),
+                                let frame = ServerFrame::Connected {
+                                    connection: connection.value.to_string(),
+                                };
+                                match self.record_connection_and_send(
+                                    current.as_str(),
+                                    active_lease_id,
                                     connection.value,
-                                    lane,
-                                );
+                                    frame,
+                                ) {
+                                    LeaseSend::Sent | LeaseSend::Unavailable => {
+                                        self.log(
+                                            "connect",
+                                            &format!(
+                                                "id={current} connection={} auto_connect=false",
+                                                connection.value
+                                            ),
+                                        );
+                                        self.spawn_connection_watcher(
+                                            current.to_owned(),
+                                            active_lease_id,
+                                            connection.value,
+                                            lane,
+                                        );
+                                    }
+                                    LeaseSend::Overflowed => {
+                                        let daemon = Arc::clone(self);
+                                        let owner = current.clone();
+                                        self.spawn_tracked(async move {
+                                            daemon
+                                                .handle_overflow(vec![(owner, active_lease_id)])
+                                                .await;
+                                        });
+                                        return Control::Close;
+                                    }
+                                    LeaseSend::Gone => {
+                                        self.spawn_teardown(Teardown {
+                                            connections: vec![connection.value],
+                                            subscriptions: Vec::new(),
+                                            auto_connects: Vec::new(),
+                                        });
+                                        return Control::Close;
+                                    }
+                                }
                             }
                             Err(error) => {
                                 self.log("connect.failed", &format!("id={current} error={error}"));
-                                send_frame(
-                                    tx,
-                                    &ServerFrame::Error {
-                                        category: ErrorCategoryDto::Connect,
-                                        code: None,
-                                        message: error.to_string(),
-                                    },
-                                )
-                                .await;
+                                send_host_error(tx, error).await;
                             }
                         }
                         Control::Continue
@@ -182,15 +413,21 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        // Remove it from bookkeeping before submitting, so the end
-                        // watcher does not report our own disconnect as passive.
-                        self.drop_connection(current.as_str(), connection_id);
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.disconnect(connection_id, OPERATION_TIMEOUT_MS).await
-                        };
-                        match result {
+                        match slot
+                            .wait(
+                                bleng.begin_disconnect(ConnectionId {
+                                    value: connection_id,
+                                }),
+                                OPERATION_TIMEOUT_MS,
+                            )
+                            .await
+                        {
                             Ok(()) => {
+                                self.drop_connection(
+                                    current.as_str(),
+                                    active_lease_id,
+                                    connection_id,
+                                );
                                 self.log(
                                     "disconnect",
                                     &format!("id={current} connection={connection_id}"),
@@ -210,7 +447,7 @@ impl Daemon {
                                         "id={current} connection={connection_id} error={error}"
                                     ),
                                 );
-                                send_host_error(tx, &error).await;
+                                send_host_error(tx, error).await;
                             }
                         }
                         Control::Continue
@@ -223,24 +460,27 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.discover_gatt(connection_id, OPERATION_TIMEOUT_MS)
-                                .await
-                        };
-                        match result {
+                        match slot
+                            .wait(
+                                bleng.begin_discover_gatt(ConnectionId {
+                                    value: connection_id,
+                                }),
+                                OPERATION_TIMEOUT_MS,
+                            )
+                            .await
+                        {
                             Ok(database) => {
                                 send_frame(
                                     tx,
                                     &ServerFrame::Gatt {
                                         connection: connection_id.to_string(),
                                         session: database.gatt_session_id.value.to_string(),
-                                        services: project_gatt(&database),
+                                        services: database.services,
                                     },
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -260,17 +500,21 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.read_characteristic(
-                                connection_id,
-                                session_id,
-                                characteristic_id,
+                        match slot
+                            .wait(
+                                bleng.begin_read_characteristic(
+                                    ConnectionId {
+                                        value: connection_id,
+                                    },
+                                    GattSessionId { value: session_id },
+                                    GattCharacteristicId {
+                                        value: characteristic_id,
+                                    },
+                                ),
                                 OPERATION_TIMEOUT_MS,
                             )
                             .await
-                        };
-                        match result {
+                        {
                             Ok(value) => {
                                 send_frame(
                                     tx,
@@ -283,7 +527,7 @@ impl Daemon {
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -309,19 +553,23 @@ impl Daemon {
                             send_request_error(tx, "value must be base64").await;
                             return Control::Continue;
                         };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.write_characteristic(
-                                connection_id,
-                                session_id,
-                                characteristic_id,
-                                bytes,
-                                write_type.into(),
+                        match slot
+                            .wait(
+                                bleng.begin_write_characteristic(
+                                    ConnectionId {
+                                        value: connection_id,
+                                    },
+                                    GattSessionId { value: session_id },
+                                    GattCharacteristicId {
+                                        value: characteristic_id,
+                                    },
+                                    bytes,
+                                    write_type,
+                                ),
                                 OPERATION_TIMEOUT_MS,
                             )
                             .await
-                        };
-                        match result {
+                        {
                             Ok(()) => {
                                 send_frame(
                                     tx,
@@ -333,7 +581,7 @@ impl Daemon {
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -356,18 +604,24 @@ impl Daemon {
                                     return Control::Continue;
                                 }
                             };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.read_descriptor(
-                                connection_id,
-                                session_id,
-                                characteristic_id,
-                                descriptor_id,
+                        match slot
+                            .wait(
+                                bleng.begin_read_descriptor(
+                                    ConnectionId {
+                                        value: connection_id,
+                                    },
+                                    GattSessionId { value: session_id },
+                                    GattCharacteristicId {
+                                        value: characteristic_id,
+                                    },
+                                    GattDescriptorId {
+                                        value: descriptor_id,
+                                    },
+                                ),
                                 OPERATION_TIMEOUT_MS,
                             )
                             .await
-                        };
-                        match result {
+                        {
                             Ok(value) => {
                                 send_frame(
                                     tx,
@@ -381,7 +635,7 @@ impl Daemon {
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -409,19 +663,25 @@ impl Daemon {
                             send_request_error(tx, "value must be base64").await;
                             return Control::Continue;
                         };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.write_descriptor(
-                                connection_id,
-                                session_id,
-                                characteristic_id,
-                                descriptor_id,
-                                bytes,
+                        match slot
+                            .wait(
+                                bleng.begin_write_descriptor(
+                                    ConnectionId {
+                                        value: connection_id,
+                                    },
+                                    GattSessionId { value: session_id },
+                                    GattCharacteristicId {
+                                        value: characteristic_id,
+                                    },
+                                    GattDescriptorId {
+                                        value: descriptor_id,
+                                    },
+                                    bytes,
+                                ),
                                 OPERATION_TIMEOUT_MS,
                             )
                             .await
-                        };
-                        match result {
+                        {
                             Ok(()) => {
                                 send_frame(
                                     tx,
@@ -434,7 +694,7 @@ impl Daemon {
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -446,11 +706,15 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.read_rssi(connection_id, OPERATION_TIMEOUT_MS).await
-                        };
-                        match result {
+                        match slot
+                            .wait(
+                                bleng.begin_read_rssi(ConnectionId {
+                                    value: connection_id,
+                                }),
+                                OPERATION_TIMEOUT_MS,
+                            )
+                            .await
+                        {
                             Ok(rssi) => {
                                 send_frame(
                                     tx,
@@ -461,7 +725,7 @@ impl Daemon {
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -473,15 +737,19 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.query_mtu(connection_id, OPERATION_TIMEOUT_MS).await
-                        };
-                        match result {
+                        match slot
+                            .wait(
+                                bleng.begin_query_mtu(ConnectionId {
+                                    value: connection_id,
+                                }),
+                                OPERATION_TIMEOUT_MS,
+                            )
+                            .await
+                        {
                             Ok(info) => {
                                 send_frame(tx, &mtu_frame(connection_id, info)).await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -493,16 +761,22 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.request_mtu(connection_id, mtu, OPERATION_TIMEOUT_MS)
-                                .await
-                        };
-                        match result {
+                        match slot
+                            .wait(
+                                bleng.begin_request_mtu(
+                                    ConnectionId {
+                                        value: connection_id,
+                                    },
+                                    mtu,
+                                ),
+                                OPERATION_TIMEOUT_MS,
+                            )
+                            .await
+                        {
                             Ok(info) => {
                                 send_frame(tx, &mtu_frame(connection_id, info)).await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -517,28 +791,29 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let priority = priority.into();
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.set_connection_priority(
-                                connection_id,
-                                priority,
+                        match slot
+                            .wait(
+                                bleng.begin_set_connection_priority(
+                                    ConnectionId {
+                                        value: connection_id,
+                                    },
+                                    priority,
+                                ),
                                 OPERATION_TIMEOUT_MS,
                             )
                             .await
-                        };
-                        match result {
+                        {
                             Ok(()) => {
                                 send_frame(
                                     tx,
                                     &ServerFrame::PrioritySet {
                                         connection: connection_id.to_string(),
-                                        priority: priority.into(),
+                                        priority,
                                     },
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -550,12 +825,15 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.refresh_gatt_cache(connection_id, OPERATION_TIMEOUT_MS)
-                                .await
-                        };
-                        match result {
+                        match slot
+                            .wait(
+                                bleng.begin_refresh_gatt_cache(ConnectionId {
+                                    value: connection_id,
+                                }),
+                                OPERATION_TIMEOUT_MS,
+                            )
+                            .await
+                        {
                             Ok(()) => {
                                 send_frame(
                                     tx,
@@ -565,11 +843,15 @@ impl Daemon {
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
-                    ClientRequest::CreateBond { connection, pin } => {
+                    ClientRequest::CreateBond {
+                        connection,
+                        pin,
+                        timeout_ms,
+                    } => {
                         let connection_id = match parse_id("connection", &connection) {
                             Ok(value) => value,
                             Err(detail) => {
@@ -577,23 +859,36 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.create_bond(connection_id, pin, OPERATION_TIMEOUT_MS)
-                                .await
+                        let timeout_ms = match resolve_timeout(timeout_ms, BOND_TIMEOUT_MS) {
+                            Ok(ms) => ms,
+                            Err(detail) => {
+                                send_request_error(tx, detail).await;
+                                return Control::Continue;
+                            }
                         };
-                        match result {
+                        match slot
+                            .wait(
+                                bleng.begin_create_bond(
+                                    ConnectionId {
+                                        value: connection_id,
+                                    },
+                                    pin,
+                                ),
+                                timeout_ms,
+                            )
+                            .await
+                        {
                             Ok(state) => {
                                 send_frame(
                                     tx,
                                     &ServerFrame::BondState {
                                         connection: connection_id.to_string(),
-                                        state: state.into(),
+                                        state,
                                     },
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -605,46 +900,26 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.remove_bond(connection_id, OPERATION_TIMEOUT_MS).await
-                        };
-                        match result {
+                        match slot
+                            .wait(
+                                bleng.begin_remove_bond(ConnectionId {
+                                    value: connection_id,
+                                }),
+                                OPERATION_TIMEOUT_MS,
+                            )
+                            .await
+                        {
                             Ok(state) => {
                                 send_frame(
                                     tx,
                                     &ServerFrame::BondState {
                                         connection: connection_id.to_string(),
-                                        state: state.into(),
+                                        state,
                                     },
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
-                        }
-                        Control::Continue
-                    }
-                    ClientRequest::AssociateCompanion {
-                        service_uuids,
-                        display_name,
-                    } => {
-                        let uuids = match canonical_uuids(&service_uuids) {
-                            Ok(uuids) => uuids,
-                            Err(detail) => {
-                                send_request_error(tx, detail).await;
-                                return Control::Continue;
-                            }
-                        };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.associate_companion(uuids, display_name, OPERATION_TIMEOUT_MS)
-                                .await
-                        };
-                        match result {
-                            Ok(()) => {
-                                send_frame(tx, &ServerFrame::CompanionAssociated).await;
-                            }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -656,37 +931,32 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let kind: DeviceQueryKind = kind.into();
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.query_devices(kind, uuids, OPERATION_TIMEOUT_MS).await
-                        };
-                        match result {
+                        match slot
+                            .wait(bleng.begin_query_devices(kind, uuids), OPERATION_TIMEOUT_MS)
+                            .await
+                        {
                             Ok(devices) => {
                                 send_frame(
                                     tx,
                                     &ServerFrame::Devices {
-                                        kind: kind.into(),
-                                        devices: devices.iter().map(DeviceDto::from).collect(),
+                                        kind,
+                                        devices: devices.clone(),
                                     },
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
                     ClientRequest::AdoptPeripheral { key } => {
-                        // The receipt is the platform's answer at the *request* boundary: a key is
-                        // an owner-scoped decimal id, and a malformed one is refused before any
-                        // command reaches the engine. Nothing is connected here.
                         match parse_id("key", &key) {
                             Ok(_) => {
                                 send_frame(
                                     tx,
                                     &ServerFrame::PeripheralAdopted {
                                         peripheral: key,
-                                        source: AdoptSourceDto::Key,
+                                        source: AdoptSource::Key,
                                     },
                                 )
                                 .await;
@@ -700,36 +970,24 @@ impl Daemon {
                             send_request_error(tx, "the platform identity is empty").await;
                             return Control::Continue;
                         }
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.adopt_platform(platform_id, OPERATION_TIMEOUT_MS).await
-                        };
-                        match result {
+                        match slot
+                            .wait(
+                                bleng.begin_adopt_platform(platform_id),
+                                OPERATION_TIMEOUT_MS,
+                            )
+                            .await
+                        {
                             Ok(id) => {
                                 send_frame(
                                     tx,
                                     &ServerFrame::PeripheralAdopted {
                                         peripheral: id.value.to_string(),
-                                        source: AdoptSourceDto::Platform,
+                                        source: AdoptSource::Platform,
                                     },
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
-                        }
-                        Control::Continue
-                    }
-                    ClientRequest::SetAdapterEnabled { enabled } => {
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.set_adapter_enabled(enabled, OPERATION_TIMEOUT_MS)
-                                .await
-                        };
-                        match result {
-                            Ok(()) => {
-                                send_frame(tx, &ServerFrame::AdapterSet { enabled }).await;
-                            }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -750,68 +1008,97 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let handoff = {
-                            let host = self.host.lock().await;
-                            host.begin_notifications(
-                                connection_id,
-                                session_id,
-                                characteristic_id,
-                                mode.into(),
-                            )
-                        };
-                        let handoff = match handoff {
+                        let handoff = match bleng.begin_enable_notifications_lane(
+                            ConnectionId {
+                                value: connection_id,
+                            },
+                            GattSessionId { value: session_id },
+                            GattCharacteristicId {
+                                value: characteristic_id,
+                            },
+                            mode,
+                        ) {
                             Ok(handoff) => handoff,
                             Err(error) => {
-                                send_host_error(tx, &error).await;
+                                send_host_error(tx, error).await;
                                 return Control::Continue;
                             }
                         };
                         let operation = handoff.operation;
                         let delivery = handoff.delivery;
-                        let recorded = self
-                            .slot
-                            .record(OperationKindDto::Subscribe, Arc::clone(&operation));
-                        let waiting = operation.wait(OPERATION_TIMEOUT_MS).await;
-                        drop(recorded);
+                        let waiting = self
+                            .wait_operation_with_reaper(
+                                slot,
+                                Arc::clone(&operation),
+                                OPERATION_TIMEOUT_MS,
+                                move |daemon, subscription| async move {
+                                    daemon.spawn_teardown(Teardown {
+                                        connections: Vec::new(),
+                                        subscriptions: vec![(
+                                            subscription.subscription.value,
+                                            connection_id,
+                                            session_id,
+                                        )],
+                                        auto_connects: Vec::new(),
+                                    });
+                                },
+                            )
+                            .await;
                         match waiting {
                             Ok(subscription) => {
-                                send_frame(
-                                    tx,
-                                    &ServerFrame::Subscribed {
-                                        connection: connection_id.to_string(),
-                                        session: session_id.to_string(),
-                                        characteristic: characteristic_id.to_string(),
-                                        subscription: subscription.subscription.value.to_string(),
-                                        actual_mode: subscription.actual_mode.map(Into::into),
-                                    },
-                                )
-                                .await;
-                                self.record_subscription(
+                                let frame = ServerFrame::Subscribed {
+                                    connection: connection_id.to_string(),
+                                    session: session_id.to_string(),
+                                    characteristic: characteristic_id.to_string(),
+                                    subscription: subscription.subscription.value.to_string(),
+                                    actual_mode: subscription.actual_mode,
+                                };
+                                match self.record_subscription_and_send(
                                     current.as_str(),
+                                    active_lease_id,
                                     subscription.subscription.value,
                                     connection_id,
                                     session_id,
                                     characteristic_id,
-                                );
-                                self.spawn_notification_pump(
-                                    current.to_owned(),
-                                    connection_id,
-                                    session_id,
-                                    characteristic_id,
-                                    subscription.subscription.value,
-                                    delivery,
-                                );
+                                    frame,
+                                ) {
+                                    LeaseSend::Sent | LeaseSend::Unavailable => {
+                                        self.spawn_notification_pump(
+                                            current.to_owned(),
+                                            active_lease_id,
+                                            connection_id,
+                                            session_id,
+                                            characteristic_id,
+                                            subscription.subscription.value,
+                                            delivery,
+                                        );
+                                    }
+                                    LeaseSend::Overflowed => {
+                                        let daemon = Arc::clone(self);
+                                        let owner = current.clone();
+                                        self.spawn_tracked(async move {
+                                            daemon
+                                                .handle_overflow(vec![(owner, active_lease_id)])
+                                                .await;
+                                        });
+                                        return Control::Close;
+                                    }
+                                    LeaseSend::Gone => {
+                                        self.spawn_teardown(Teardown {
+                                            connections: Vec::new(),
+                                            subscriptions: vec![(
+                                                subscription.subscription.value,
+                                                connection_id,
+                                                session_id,
+                                            )],
+                                            auto_connects: Vec::new(),
+                                        });
+                                        return Control::Close;
+                                    }
+                                }
                             }
                             Err(error) => {
-                                send_frame(
-                                    tx,
-                                    &ServerFrame::Error {
-                                        category: ErrorCategoryDto::Notify,
-                                        code: None,
-                                        message: error.to_string(),
-                                    },
-                                )
-                                .await;
+                                send_host_error(tx, error).await;
                             }
                         }
                         Control::Continue
@@ -832,19 +1119,27 @@ impl Daemon {
                                 return Control::Continue;
                             }
                         };
-                        let result = {
-                            let host = self.host.lock().await;
-                            host.disable_notifications(
-                                connection_id,
-                                session_id,
-                                subscription_id,
+                        match slot
+                            .wait(
+                                bleng.begin_disable_notifications(
+                                    ConnectionId {
+                                        value: connection_id,
+                                    },
+                                    GattSessionId { value: session_id },
+                                    SubscriptionId {
+                                        value: subscription_id,
+                                    },
+                                ),
                                 OPERATION_TIMEOUT_MS,
                             )
                             .await
-                        };
-                        match result {
+                        {
                             Ok(()) => {
-                                self.drop_subscription(current.as_str(), subscription_id);
+                                self.drop_subscription(
+                                    current.as_str(),
+                                    active_lease_id,
+                                    subscription_id,
+                                );
                                 send_frame(
                                     tx,
                                     &ServerFrame::Unsubscribed {
@@ -853,7 +1148,7 @@ impl Daemon {
                                 )
                                 .await;
                             }
-                            Err(error) => send_host_error(tx, &error).await,
+                            Err(error) => send_host_error(tx, error).await,
                         }
                         Control::Continue
                     }
@@ -863,4 +1158,17 @@ impl Daemon {
             }
         }
     }
+}
+
+fn resolve_timeout(requested: Option<u32>, default_ms: u64) -> Result<u64, String> {
+    let Some(ms) = requested else {
+        return Ok(default_ms);
+    };
+    let ms = u64::from(ms);
+    if !(1..=MAX_OPERATION_TIMEOUT_MS).contains(&ms) {
+        return Err(format!(
+            "timeoutMs must be between 1 and {MAX_OPERATION_TIMEOUT_MS}"
+        ));
+    }
+    Ok(ms)
 }

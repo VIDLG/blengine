@@ -1,0 +1,28 @@
+{
+  "type": "hello",
+  "protocolVersion": 10,
+  "contractVersion": 1,
+  "platform": "apple",
+  "adapter": {
+    "state": "poweredOn",
+    "scanAuthorization": "authorized",
+    "connectionAuthorization": "authorized",
+    "name": "Mac mini"
+  },
+  "clientId": "cli-1",
+  "scan": {
+    "state": "active",
+    "session": "7"
+  },
+  "connections": [
+    "1"
+  ],
+  "subscriptions": [
+    {
+      "connection": "1",
+      "session": "2",
+      "characteristic": "3",
+      "subscription": "4"
+    }
+  ]
+}

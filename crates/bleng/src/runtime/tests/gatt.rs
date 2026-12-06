@@ -1,18 +1,18 @@
 use super::support::{
-    Arc, BleErrorCategory, BleEvent, BleEventError, BleHub, CancelOutcome, CommandDispatchError,
-    CommandId, ConnectionId, ConnectionState, ConnectionStateResult, DiscoverGattCommand, Duration,
-    EventIngressStatus, EventScenario, GattDatabase, GattSessionId, NotificationAction,
-    NotificationMode, NotificationModeRequest, NotificationState, Notify, PeripheralId,
-    RecordedCommand, RuntimeOwner, ScenarioBackend, SetNotificationsCommand, WaiterError,
-    WaiterExpectation, command_completed, connect_scenario, gatt_scenario, init_command, mpsc,
+    Arc, BackendGate, BleErrorCategory, BleEvent, BleEventError, CancelOutcome,
+    CommandDispatchError, CommandId, ConnectionId, ConnectionState, ConnectionStateResult,
+    DiscoverGattCommand, Duration, EventIngressStatus, EventScenario, GattDatabase, GattSessionId,
+    NotificationAction, NotificationMode, NotificationModeRequest, NotificationState, Notify,
+    PeripheralId, RecordedCommand, RuntimeOwner, ScenarioBackend, SetNotificationsCommand,
+    WaiterError, command_completed, connect_scenario, gatt_scenario, init_command, mpsc,
     notification_command, notification_discovery, notification_enabled_scenario,
     notification_state, oneshot, read_command, read_database, read_discovery, read_value,
 };
 use crate::runtime::{
     RuntimePhase,
     actor::{
-        BeginInitializeWithBlockedReservation, CancelledConnectionLeaf, CancelledRediscovery,
-        HoldActor,
+        BeginInitializeWithBlockedReservation, CancelledConnectionLeaf, CancelledLeafKind,
+        CancelledRediscovery, HoldActor,
     },
 };
 
@@ -21,7 +21,7 @@ fn dropping_wait_after_dispatch_claim_retires_delivery_without_faulting() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(init_command(1))]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -107,7 +107,7 @@ fn rejected_or_failed_rediscovery_preserves_committed_database_for_reads() {
             ),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -161,7 +161,7 @@ fn rediscovery_keeps_first_success_terminal_until_database_arrives() {
         })),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -273,7 +273,7 @@ fn pending_rediscovery_blocks_enable_until_commit_after_subscription_retirement(
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -422,7 +422,7 @@ fn prelaunch_rediscovery_cancellation_preserves_committed_database_for_reads() {
         gatt_scenario(6, 1, 4),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -437,15 +437,18 @@ fn prelaunch_rediscovery_cancellation_preserves_committed_database_for_reads() {
         let release = Arc::new(Notify::new());
         let (checked_tx, checked_rx) = oneshot::channel();
         let pending = owner
-            .begin_operation(|submission| CancelledRediscovery {
-                submission,
-                gate: HoldActor {
-                    entered: Arc::clone(&entered),
-                    release: Arc::clone(&release),
+            .begin_async_operation(
+                |submission| CancelledRediscovery {
+                    submission,
+                    gate: HoldActor {
+                        entered: Arc::clone(&entered),
+                        release: Arc::clone(&release),
+                    },
+                    database: database.clone(),
+                    checked_tx,
                 },
-                database: database.clone(),
-                checked_tx,
-            })
+                |msg, actor| Box::pin(msg.handle_async(actor)),
+            )
             .unwrap();
         tokio::time::timeout(deadline, entered.notified())
             .await
@@ -495,7 +498,7 @@ fn connection_leaf_prelaunch_cancellations_preserve_siblings_database_and_active
             notification_enabled_scenario(3, 3),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -517,40 +520,33 @@ fn connection_leaf_prelaunch_cancellations_preserve_siblings_database_and_active
                 )
                 .await
                 .unwrap();
-            let expectation = [
-                WaiterExpectation::RssiRead(connection),
-                WaiterExpectation::CharacteristicRead(connection, session, characteristic),
-                WaiterExpectation::CharacteristicWritten(connection, session, characteristic),
-                WaiterExpectation::Disconnected(connection),
-                WaiterExpectation::NotificationsEnabled(
-                    connection,
-                    session,
-                    100.into(),
-                    characteristic,
-                ),
-                WaiterExpectation::NotificationsDisabled(
-                    connection,
-                    session,
-                    active_subscription,
-                    characteristic,
-                ),
+            let leaf = [
+                CancelledLeafKind::Rssi,
+                CancelledLeafKind::Read,
+                CancelledLeafKind::Write,
+                CancelledLeafKind::Disconnect,
+                CancelledLeafKind::EnableNotifications,
+                CancelledLeafKind::DisableNotifications,
             ][leaf];
             let entered = Arc::new(Notify::new());
             let release = Arc::new(Notify::new());
             let (checked_tx, checked_rx) = oneshot::channel();
             let pending = owner
-                .begin_operation(|submission| CancelledConnectionLeaf {
-                    submission,
-                    gate: HoldActor {
-                        entered: Arc::clone(&entered),
-                        release: Arc::clone(&release),
+                .begin_async_operation(
+                    |submission| CancelledConnectionLeaf {
+                        submission,
+                        gate: HoldActor {
+                            entered: Arc::clone(&entered),
+                            release: Arc::clone(&release),
+                        },
+                        peripheral_id: 10.into(),
+                        database,
+                        active_subscription,
+                        leaf,
+                        checked_tx,
                     },
-                    peripheral_id: 10.into(),
-                    database,
-                    active_subscription,
-                    expectation,
-                    checked_tx,
-                })
+                    |msg, actor| Box::pin(msg.handle_async(actor)),
+                )
                 .unwrap();
             tokio::time::timeout(deadline, entered.notified())
                 .await
@@ -563,11 +559,7 @@ fn connection_leaf_prelaunch_cancellations_preserve_siblings_database_and_active
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(
-                handle.commands().len(),
-                3,
-                "{expectation:?} must not dispatch"
-            );
+            assert_eq!(handle.commands().len(), 3, "{leaf:?} must not dispatch");
             assert!(!owner.faulted_for_test());
             owner.close().await.unwrap();
         });
@@ -590,7 +582,7 @@ fn discover_gatt_binds_session_to_connection_and_disconnect_retires_it() {
         })),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -691,7 +683,7 @@ fn disconnect_before_gatt_dispatch_return_completes_discovery_as_disconnected() 
         connect_scenario(3, 3, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -744,7 +736,7 @@ fn failed_gatt_discovery_releases_only_the_pending_session() {
         gatt_scenario(3, 1, 3),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()

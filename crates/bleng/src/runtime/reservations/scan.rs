@@ -31,12 +31,11 @@
 //! must remain representable when no stop command exists. Nesting expresses ownership;
 //! a reservation need not exist independently to reserve a slot and retain evidence.
 
-use blehub::{
+use bleng_core::{
     BleEvent, BleEventError, CommandDispatchError, CommandId, ScanSessionId, ScanStopReason,
     ScanStopResult,
 };
 
-use super::super::shared::CompletionObserver;
 use crate::waiter::{WaiterError, WaiterOutcome, WaiterSuccess};
 
 use super::{
@@ -120,7 +119,10 @@ impl ScanState {
     delegate::delegate! {
         to self.reserved()? {
             pub(in crate::runtime) fn stop_command(&self) -> Option<CommandId>;
-            pub(super) fn completion_observer(&self, command_id: CommandId) -> Option<CompletionObserver>;
+            pub(in crate::runtime) fn progress_for_cmd(&self, command_id: CommandId) -> Option<&CommandProgress>;
+        }
+        to self.reserved_mut()? {
+            pub(in crate::runtime) fn progress_for_cmd_mut(&mut self, command_id: CommandId) -> Option<&mut CommandProgress>;
         }
     }
 
@@ -161,18 +163,6 @@ impl ScanState {
         }
     }
 
-    /// Returns command ownership, including duplicates, not operation success.
-    pub(in crate::runtime) fn try_record_terminal(
-        &mut self,
-        command_id: CommandId,
-        result: &Result<(), BleEventError>,
-    ) -> bool {
-        let Some(scan) = self.reserved_mut() else {
-            return false;
-        };
-        scan.try_record_terminal(command_id, result)
-    }
-
     // Cancellation.
 
     delegate::delegate! {
@@ -182,33 +172,6 @@ impl ScanState {
                 command_id: CommandId,
             ) -> Option<CancellationDecision>;
         }
-    }
-
-    pub(in crate::runtime) fn try_claim_cancellation_dispatch(
-        &mut self,
-        command_id: CommandId,
-    ) -> bool {
-        self.reserved_mut()
-            .is_some_and(|scan| scan.try_claim_cancellation_dispatch(command_id))
-    }
-
-    pub(super) fn try_resolve_cancellation(
-        &mut self,
-        command_id: CommandId,
-        result: Result<blehub::CancelOutcome, WaiterError>,
-    ) -> bool {
-        self.reserved_mut()
-            .is_some_and(|scan| scan.try_resolve_cancellation(command_id, result))
-    }
-
-    pub(super) fn try_clear_cancellation(&mut self, command_id: CommandId) -> bool {
-        self.reserved_mut()
-            .is_some_and(|scan| scan.try_clear_cancellation(command_id))
-    }
-
-    pub(super) fn is_cancellation_requested(&self, command_id: CommandId) -> bool {
-        self.reserved()
-            .is_some_and(|scan| scan.is_cancellation_requested(command_id))
     }
 
     // Public event ordering.
@@ -251,6 +214,7 @@ impl ScanState {
             return Vec::new();
         };
         if scan.is_retirable() {
+            scan.confirm_retired();
             let retired = scan.command_ids().collect();
             self.phase = ScanPhase::Idle;
             return retired;
@@ -343,11 +307,6 @@ impl ScanReservation {
         self.stop.as_ref().map(StopReservation::command_id)
     }
 
-    fn completion_observer(&self, command_id: CommandId) -> Option<CompletionObserver> {
-        self.progress_for_cmd(command_id)
-            .map(CommandProgress::completion_observer)
-    }
-
     /// Enumerates retained command identities, not pending waiters: a completed start
     /// remains correlated until the session itself retires.
     fn command_ids(&self) -> impl Iterator<Item = CommandId> + '_ {
@@ -433,20 +392,6 @@ impl ScanReservation {
         }
     }
 
-    /// Returns whether scan start or stop owns the command, not whether it succeeded.
-    /// A matching duplicate still returns true; the first terminal is preserved.
-    fn try_record_terminal(
-        &mut self,
-        command_id: CommandId,
-        result: &Result<(), BleEventError>,
-    ) -> bool {
-        let Some(progress) = self.progress_for_cmd_mut(command_id) else {
-            return false;
-        };
-        progress.record_terminal(result);
-        true
-    }
-
     // Cancellation.
 
     /// Admits or reuses a local cancellation request; does not call the backend.
@@ -458,44 +403,6 @@ impl ScanReservation {
         }
         self.stop_for_cmd(command_id)
             .map(StopReservation::request_cancellation)
-    }
-
-    /// Claims at most one native cancellation dispatch for the matching local request.
-    /// False also covers unowned or not-yet-ready requests; no backend call happens here.
-    fn try_claim_cancellation_dispatch(&mut self, command_id: CommandId) -> bool {
-        self.progress_for_cmd_mut(command_id)
-            .is_some_and(CommandProgress::try_claim_cancellation_dispatch)
-    }
-
-    /// Applies a control result to the matching command's cancellation state.
-    /// True reports command ownership, not accepted cancellation or an active request.
-    /// The actor still owns publication release, waiter delivery, and retirement ordering.
-    fn try_resolve_cancellation(
-        &mut self,
-        command_id: CommandId,
-        result: Result<blehub::CancelOutcome, WaiterError>,
-    ) -> bool {
-        let Some(progress) = self.progress_for_cmd_mut(command_id) else {
-            return false;
-        };
-        progress.resolve_cancellation(result);
-        true
-    }
-
-    /// Clears the request latch so normal settlement can resume after cancellation rejection.
-    /// This neither erases terminal/domain evidence nor rolls back native work.
-    /// True means the command was found, not that an active latch existed.
-    fn try_clear_cancellation(&mut self, command_id: CommandId) -> bool {
-        let Some(progress) = self.progress_for_cmd_mut(command_id) else {
-            return false;
-        };
-        progress.clear_cancellation();
-        true
-    }
-
-    fn is_cancellation_requested(&self, command_id: CommandId) -> bool {
-        self.progress_for_cmd(command_id)
-            .is_some_and(CommandProgress::is_cancellation_requested)
     }
 
     fn has_pending_cancellation(&self) -> bool {
@@ -605,8 +512,16 @@ impl ScanReservation {
             return None;
         }
         let command_id = stop.command_id();
+        stop.progress.confirm_completed();
         self.stop = None;
         Some(command_id)
+    }
+
+    fn confirm_retired(&self) {
+        self.start_progress.confirm_completed();
+        if let Some(stop) = &self.stop {
+            stop.progress.confirm_completed();
+        }
     }
 
     // Private command lookup and event predicates.

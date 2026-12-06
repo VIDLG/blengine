@@ -1,184 +1,96 @@
 package dev.blengine.reactnative.host
 
-import android.app.Application
+import android.content.ComponentName
+import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.blengine.reactnative.bleng.BlengEngineLifetime
-import com.facebook.react.PackageList
-import com.facebook.react.bridge.ReactApplicationContext
-import com.facebook.react.defaults.DefaultReactHost
-import com.facebook.react.interfaces.TaskInterface
-import java.io.File
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertNotSame
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.StaleObjectException
+import androidx.test.uiautomator.Until
+import com.facebook.react.ReactApplication
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * Real-device delivery gate for the Android engine lifetime.
+ * Engine reload is a lifecycle fact, not a UI gesture: the ubrn bridge must retire the Rust owner
+ * when React Native tears the JS runtime down, or the successor session is refused by the Android
+ * backend's "one owner per process" guard.
  *
- * Apple's equivalent proof is its native target creating a real `RCTHost`. This test does the same
- * on Android: it builds a real `ReactHost` in the instrumentation process, starts it, and reloads
- * it. It never uses a production reload trigger and never adds a test-only bypass.
- *
- * The specific unknown closed here is *delivery*: React Native's own teardown must reach
- * `BleHubBlengEngineLifecycleModule.invalidate()` for the engine being destroyed.
+ * The test starts a session through the App's own UI, reloads the React host, waits for the fresh
+ * JS runtime to reach its idle state, and starts a second session. A missing retirement shows up
+ * as `state=failed` on the second start (the backend reports the seam as busy); a passing run shows
+ * `state=started` twice. It deliberately does not scan: no fixture, no radio claim, no permission
+ * grant.
  */
 class BlengEngineReloadInstrumentedTest {
-    private companion object {
-        const val HOST_TIMEOUT_SECONDS = 120L
-        const val RETIREMENT_TIMEOUT_MS = 15_000L
+    @Test
+    fun reloadRetiresTheOldOwnerAndAFreshSessionStarts() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val device = UiDevice.getInstance(instrumentation)
+        val activity = ComponentName(context, MainActivity::class.java).flattenToString()
 
-        /**
-         * Native-only lookup of the engine lifetime registered for an exact context.
-         *
-         * The accessor is `internal` by design, so this test reflects on it rather than widening a
-         * production API. This mirrors how the existing instrumentation reaches other non-JS
-         * internals.
-         */
-        private fun moduleClass(): Class<*> = Class.forName(
-            "com.margelo.nitro.blengreactnative.BleHubBlengEngineLifecycleModule",
-        )
+        device.executeShellCommand("am start -W -n $activity")
+        awaitStatus(device, "state=idle", IDLE_TIMEOUT_MS)
+        tapStartSession(device)
+        awaitStatus(device, "state=started", START_TIMEOUT_MS)
 
-        private fun moduleClassLoader(): ClassLoader? = moduleClass().classLoader
+        val host = (context.applicationContext as ReactApplication).reactHost
+        assertNotNull("the App must expose a ReactHost for the reload gate", host)
+        host!!.reload("bleng-ubrn-engine-reload")
 
-        private fun searchClasses(): List<Class<*>> = buildList {
-            add(moduleClass())
-            runCatching {
-                add(
-                    Class.forName(
-                        "com.margelo.nitro.blengreactnative" +
-                            ".BleHubBlengEngineLifecycleModule\$Companion",
-                    ),
-                )
-            }
-        }
+        // The old runtime's teardown is what retires the owner; the new runtime is a fresh JS
+        // global scope and must reach idle before a session can be assembled again.
+        awaitStatus(device, "state=idle", RELOAD_TIMEOUT_MS)
+        tapStartSession(device)
+        awaitStatus(device, "state=started", START_TIMEOUT_MS)
+    }
 
-        /** Kotlin internal members are name-mangled, so matching is by infix. */
-        fun lifetimeFor(context: ReactApplicationContext?): BlengEngineLifetime? {
-            for (type in searchClasses()) {
-                for (method in type.declaredMethods) {
-                    if (!method.name.contains("lifetimeFor") || method.parameterCount != 1) continue
-                    method.isAccessible = true
-                    val target = if (java.lang.reflect.Modifier.isStatic(method.modifiers)) null else
-                        moduleClass().getDeclaredField("Companion")
-                            .apply { isAccessible = true }
-                            .get(null)
-                    @Suppress("UNCHECKED_CAST")
-                    return method.invoke(target, context) as BlengEngineLifetime?
+    private fun tapStartSession(device: UiDevice) {
+        val deadline = SystemClock.uptimeMillis() + CONTROL_TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < deadline) {
+            val button = device.findObject(By.desc("START SESSION"))
+            if (button != null) {
+                try {
+                    button.click()
+                    return
+                } catch (_: StaleObjectException) {
+                    // The App re-rendered between lookup and click; look again.
                 }
             }
-            val seen = searchClasses().joinToString(";") { type ->
-                type.simpleName + ":" + type.declaredMethods.joinToString(",") { it.name }
+            SystemClock.sleep(POLL_MS)
+        }
+        error("START SESSION was not clickable")
+    }
+
+    /** Returns the status text once it contains [needle]; fails with the last text otherwise. */
+    private fun awaitStatus(device: UiDevice, needle: String, timeoutMs: Long): String {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var last: String? = null
+        while (SystemClock.uptimeMillis() < deadline) {
+            val text = try {
+                device.findObject(By.res("run-status"))?.text
+            } catch (_: StaleObjectException) {
+                null
             }
-            error("engine lifetime accessor is missing ($seen)")
+            if (text != null) {
+                if (text.contains(needle)) {
+                    return text
+                }
+                last = text
+            }
+            SystemClock.sleep(POLL_MS)
         }
-
-        /** Diagnostic only: how many engine lifetimes are registered right now. */
-        fun registeredCount(): Int {
-            return runCatching {
-                val field = searchClasses().asSequence()
-                    .flatMap { it.declaredFields.asSequence() }
-                    .first { it.name.contains("lifetimes") }
-                field.isAccessible = true
-                val registry = field.get(null) ?: return 0
-                val mapField = registry.javaClass.declaredFields
-                    .first { java.util.Map::class.java.isAssignableFrom(it.type) }
-                mapField.isAccessible = true
-                val mapObj = mapField.get(registry) ?: return 0
-                mapObj.javaClass.getMethod("size").invoke(mapObj) as Int
-            }.getOrDefault(-1)
-        }
+        fail("run-status never showed `$needle`; last: ${last ?: "<absent>"}")
+        error("unreachable")
     }
 
-    @Test
-    fun realHostReloadRetiresTheOldEngineBeforeRegisteringTheReplacement() {
-        val application = InstrumentationRegistry.getInstrumentation()
-            .targetContext.applicationContext as Application
-        // A host needs a JS bundle; this probe needs no JavaScript behaviour, because the engine
-        // module is created eagerly before JS runs.
-        val bundle = File(application.filesDir, "blehub-engine-reload-probe.bundle").apply {
-            writeText("// BleHub engine reload probe: intentionally empty.\n")
-        }
-        val host = DefaultReactHost.getDefaultReactHost(
-            context = application,
-            packageList = PackageList(application).packages,
-            jsMainModulePath = "index",
-            jsBundleFilePath = bundle.absolutePath,
-            useDevSupport = false,
-        )
-        try {
-            await("host start") { host.start() }
-            val firstContext = host.currentReactContext as? ReactApplicationContext
-            assertNotNull("A started host must expose its ReactApplicationContext", firstContext)
-            // Do not call getNativeModule here: that would itself create the module and hide
-            // whether eager initialisation delivered it. Poll the registry only.
-            val first = waitForLifetime(firstContext)
-            assertNotNull(
-                "RN must create the engine module eagerly for a live engine; " +
-                    "registered=${registeredCount()}, " +
-                    "sameLoader=${moduleClassLoader() === application.javaClass.classLoader}",
-                first,
-            )
-            assertTrue("A fresh engine must not be invalidated", first!!.isInvalidated.not())
-
-            // The only production-visible signal: a reload must retire this engine.
-            await("host reload") { host.reload("blehub-engine-parity") }
-            assertTrue(
-                "RN teardown did not reach the engine module",
-                waitUntil { first.isInvalidated },
-            )
-            val receipt = runBlocking { first.waitForRetirement(RETIREMENT_TIMEOUT_MS) }
-            assertTrue(
-                "A retired engine with no bound owner must report no owner results",
-                receipt.isEmpty(),
-            )
-            assertNull(
-                "A retired engine must not stay discoverable for its old context",
-                lifetimeFor(firstContext),
-            )
-
-            val secondContext = host.currentReactContext as? ReactApplicationContext
-            assertNotNull("The replacement host must expose a new context", secondContext)
-            val second = lifetimeFor(secondContext)
-            assertNotNull("The replacement engine needs its own lifetime", second)
-            assertNotSame("A reload must not reuse the retired lifetime", first, second)
-            assertTrue("The replacement engine must be fresh", second!!.isInvalidated.not())
-        } finally {
-            runCatching { host.destroy("blehub-engine-parity-teardown", null) }
-                .getOrNull()
-                ?.let { task -> runCatching { task.waitForCompletion(HOST_TIMEOUT_SECONDS, TimeUnit.SECONDS) } }
-            bundle.delete()
-        }
-    }
-
-    private fun waitForLifetime(
-        context: ReactApplicationContext?,
-    ): dev.blengine.reactnative.bleng.BlengEngineLifetime? {
-        val deadline = System.currentTimeMillis() + RETIREMENT_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            lifetimeFor(context)?.let { return it }
-            Thread.sleep(50)
-        }
-        return null
-    }
-
-    private fun await(label: String, block: () -> com.facebook.react.interfaces.TaskInterface<*>?) {
-        val task = requireNotNull(block()) { "$label returned no task" }
-        check(task.waitForCompletion(HOST_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-            "$label did not settle within ${HOST_TIMEOUT_SECONDS}s"
-        }
-        check(!task.isFaulted()) { "$label failed: ${task.getError()?.message}" }
-    }
-
-    private fun waitUntil(predicate: () -> Boolean): Boolean {
-        val deadline = System.currentTimeMillis() + RETIREMENT_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            if (predicate()) return true
-            Thread.sleep(50)
-        }
-        return false
+    private companion object {
+        const val POLL_MS = 200L
+        const val CONTROL_TIMEOUT_MS = 20_000L
+        const val IDLE_TIMEOUT_MS = 30_000L
+        const val START_TIMEOUT_MS = 30_000L
+        const val RELOAD_TIMEOUT_MS = 60_000L
     }
 }

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import re
 import time
@@ -11,8 +10,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from tools.io.document import read_document, write_document
+
 from .fixture_contract import MULTIFUNCTION_CAPABILITY_VARIANTS
-from .fixture_session import FixtureSession, _json, _read_bytes, verify_receipt
+from .fixture_session import FixtureSession, verify_receipt
 
 CONTROL_NAME = "cancellation-control.json"
 PHASES = ("armed", "held", "released")
@@ -130,19 +131,6 @@ class Control:
 
     def marker(self, kind: str, phase: str) -> str:
         return f"rf-control:{kind}:session={self.session}:flow={self.flow}:mode={self.mode}:token={self.token}:phase={phase}"
-
-
-def read_document(path: Path) -> dict[str, Any]:
-    return _json(_read_bytes(path))
-
-
-def write_document(path: Path, value: dict[str, Any]) -> None:
-    """Publish complete JSON atomically; attempt directories are privately owned."""
-    temporary = path.with_name(path.name + ".tmp")
-    with temporary.open("x", encoding="utf-8") as stream:
-        json.dump(value, stream, sort_keys=True)
-        stream.write("\n")
-    temporary.replace(path)
 
 
 def load_control(path: Path) -> Control:
@@ -313,10 +301,6 @@ class ControlRelay:
             if index > len(self.sent):
                 raise ValueError("RF control request preceded provider signal")
             phase = self.control.requests[index]
-            if phase == "release" and self.control.flow == 9:
-                from tools.react_native.watchdog_ledger import release_gate
-
-                release_gate(text)
             if phase == "release" and self.control.flow == 8:
                 terminal = "BLEHUB_NITRO_RUNTIME rf:step:cancellation-terminal:passed:commandId=9028:error=cancelled"
                 if text.count(terminal) != 1 or text.index(terminal) >= text.index(

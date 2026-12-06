@@ -1,20 +1,20 @@
 use crate::{
     runtime::{
-        BlengActor, EventReadError, RuntimeOwner, RuntimePhase,
+        BlengActor, CommandRoute, RuntimeOwner, RuntimePhase,
         actor::BeginInitializeAfterCleanup,
         messages::{BeginConnect, OperationSpec},
+        owner::EventReadError,
         shared::OperationSubmission,
     },
     waiter::{WaiterError, WaiterSuccess},
 };
-use blehub::{
+use bleng_core::{
     AdapterSnapshot, AdapterState, AuthorizationState, BleEvent, CancelOutcome, CommandId,
     ConnectionId, EventIngressStatus, InitializeCommand, ScanOptions, ScanSessionId,
     StartScanCommand,
 };
-use blehub_testkit::{EventScenario, RecordedCommand, ScenarioBackend};
+use bleng_testkit::{EventScenario, RecordedCommand, ScenarioBackend};
 
-use kameo::prelude::{Context, Message};
 use std::{sync::Arc, time::Duration};
 
 // Bypass reservation reconciliation to exercise the owner's last result boundary.
@@ -28,6 +28,10 @@ impl OperationSpec for BeginWithUnexpectedSuccess {
     type Output = ConnectionId;
     type Correlation = ();
 
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        None
+    }
+
     fn correlation(&self) -> Self::Correlation {}
 
     fn decode_success(
@@ -37,25 +41,13 @@ impl OperationSpec for BeginWithUnexpectedSuccess {
     ) -> Option<ConnectionId> {
         BeginConnect::decode_success(correlation, resource, success)
     }
-}
 
-impl Message<BeginWithUnexpectedSuccess> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginWithUnexpectedSuccess,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = async {
-            assert!(message.submission.try_claim());
-            message.submission.resource.set(1.into()).unwrap();
-            message.submission.state.result_tx.send(Ok(message.success));
-            Ok(1.into())
-        }
-        .await;
-        submission.resolve(result);
+    fn handle_begin(self, _actor: &mut BlengActor) {
+        let submission = self.submission.clone();
+        assert!(self.submission.try_claim());
+        self.submission.resource.set(1.into()).unwrap();
+        self.submission.state.result_tx.send(Ok(self.success));
+        submission.resolve(Ok(1.into()));
     }
 }
 
@@ -104,6 +96,10 @@ impl OperationSpec for BeginDelayedResult {
     type Output = ConnectionId;
     type Correlation = ();
 
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        None
+    }
+
     fn correlation(&self) {}
 
     fn decode_success(
@@ -113,27 +109,25 @@ impl OperationSpec for BeginDelayedResult {
     ) -> Option<ConnectionId> {
         BeginConnect::decode_success(correlation, resource, success)
     }
+
+    fn handle_begin(self, _actor: &mut BlengActor) {
+        panic!("BeginDelayedResult uses run_async_operation")
+    }
 }
 
-impl Message<BeginDelayedResult> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginDelayedResult,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
+impl BeginDelayedResult {
+    async fn handle_async(self, _actor: &mut BlengActor) {
+        let submission = self.submission.clone();
         let result = async {
-            assert!(message.submission.try_claim());
-            let result_state = Arc::clone(&message.submission.state);
+            assert!(self.submission.try_claim());
+            let result_state = Arc::clone(&self.submission.state);
             tokio::spawn(async move {
-                tokio::time::sleep_until(message.started + Duration::from_millis(450)).await;
+                tokio::time::sleep_until(self.started + Duration::from_millis(450)).await;
                 result_state
                     .result_tx
                     .send(Ok(WaiterSuccess::Connected(1.into())));
             });
-            tokio::time::sleep_until(message.started + Duration::from_millis(200)).await;
+            tokio::time::sleep_until(self.started + Duration::from_millis(200)).await;
             Ok(1.into())
         }
         .await;
@@ -153,12 +147,14 @@ fn convenience_operation_spends_one_absolute_deadline_across_handoff_and_wait() 
         owner.assemble_backend(Arc::new(backend)).await.unwrap();
         let started = tokio::time::Instant::now();
         let result = owner
-            .run_operation(Duration::from_millis(350), |submission| {
-                BeginDelayedResult {
+            .run_async_operation(
+                Duration::from_millis(350),
+                |submission| BeginDelayedResult {
                     submission,
                     started,
-                }
-            })
+                },
+                |msg, actor| Box::pin(msg.handle_async(actor)),
+            )
             .await;
         assert_eq!(
             result,
@@ -180,31 +176,34 @@ impl OperationSpec for InitializeBeforeClaim {
     type Resource = ();
     type Output = AdapterSnapshot;
     type Correlation = ();
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        None
+    }
     fn correlation(&self) {}
     fn decode_success(_: (), _: (), success: WaiterSuccess) -> Option<AdapterSnapshot> {
         crate::runtime::messages::BeginInitialize::decode_success((), (), success)
     }
+
+    fn handle_begin(self, _actor: &mut BlengActor) {
+        panic!("InitializeBeforeClaim uses begin_async_operation")
+    }
 }
 
-impl Message<InitializeBeforeClaim> for BlengActor {
-    type Reply = ();
-    async fn handle(&mut self, message: InitializeBeforeClaim, ctx: &mut Context<Self, ()>) {
-        let submission = message.submission.clone();
+impl InitializeBeforeClaim {
+    async fn handle_async(self, actor: &mut BlengActor) {
+        let submission = self.submission.clone();
         let result = async {
-            self.require_open()?;
-            self.require_not_started()?;
-            let id = self.register_operation_waiter(
-                &submission,
-                crate::waiter::WaiterExpectation::Initialized,
-            )?;
-            message.entered.send(()).unwrap();
-            message.release.await.unwrap();
-            self.launch_dispatch(
-                ctx,
-                &submission,
+            actor.require_open()?;
+            actor.require_not_started()?;
+            let id =
+                actor.register_operation_waiter(&self.submission, CommandRoute::Initialization)?;
+            self.entered.send(()).unwrap();
+            self.release.await.unwrap();
+            actor.launch_dispatch(
+                &self.submission,
                 id,
                 |reservations| reservations.reserve_initialize(id),
-                move |hub| hub.initialize(InitializeCommand { command_id: id }),
+                move |hub| hub.dispatch(InitializeCommand { command_id: id }),
             )?;
             Ok(())
         }
@@ -227,11 +226,14 @@ fn cancellation_after_registration_before_claim_delivers_immediately_and_prevent
             let (entered, entered_rx) = tokio::sync::oneshot::channel();
             let (release_tx, release) = tokio::sync::oneshot::channel();
             let pending = owner
-                .begin_operation(|submission| InitializeBeforeClaim {
-                    submission,
-                    entered,
-                    release,
-                })
+                .begin_async_operation(
+                    |submission| InitializeBeforeClaim {
+                        submission,
+                        entered,
+                        release,
+                    },
+                    |msg, actor| Box::pin(msg.handle_async(actor)),
+                )
                 .unwrap();
             tokio::time::timeout(Duration::from_secs(2), entered_rx)
                 .await
@@ -623,4 +625,129 @@ fn concurrent_close_retires_pending_operation_and_blocked_event_reader() {
         );
     });
     assert_eq!(handle.dispose_count(), 1);
+}
+
+#[test]
+fn begin_disconnect_cancel_before_actor_claim_returns_not_cancellable_and_still_dispatches() {
+    let host = tokio::runtime::Builder::new_multi_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let owner = RuntimeOwner::new_assuming_initialized().unwrap();
+    let (backend, handle) = ScenarioBackend::scripted([
+        EventScenario::emit_before_return(
+            RecordedCommand::Connect(bleng_core::ConnectCommand {
+                command_id: 1.into(),
+                connection_id: 1.into(),
+                peripheral_id: 10.into(),
+                auto_connect: false,
+            }),
+            vec![
+                bleng_core::BleEvent::ConnectionStateChanged {
+                    command_id: Some(1.into()),
+                    connection_id: 1.into(),
+                    result: bleng_core::ConnectionStateResult::Ok {
+                        state: bleng_core::ConnectionState::Connected,
+                    },
+                },
+                bleng_core::BleEvent::CommandCompleted {
+                    command_id: 1.into(),
+                    error: None,
+                },
+            ],
+        ),
+        EventScenario::emit_before_return(
+            RecordedCommand::Disconnect(bleng_core::DisconnectCommand {
+                command_id: 2.into(),
+                connection_id: 1.into(),
+            }),
+            vec![
+                bleng_core::BleEvent::ConnectionStateChanged {
+                    command_id: Some(2.into()),
+                    connection_id: 1.into(),
+                    result: bleng_core::ConnectionStateResult::Ok {
+                        state: bleng_core::ConnectionState::Disconnected,
+                    },
+                },
+                bleng_core::BleEvent::CommandCompleted {
+                    command_id: 2.into(),
+                    error: None,
+                },
+            ],
+        ),
+    ]);
+    host.block_on(async {
+        owner
+            .attach_hub(
+                bleng_core::BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap(),
+            )
+            .unwrap();
+        let connection = owner
+            .connect(10.into(), Duration::from_secs(2))
+            .await
+            .unwrap();
+        let release = owner.hold_actor_for_test().await;
+        let pending = owner
+            .begin_operation(|submission| crate::runtime::messages::BeginDisconnect {
+                submission,
+                connection,
+            })
+            .unwrap();
+        let (id, control, slot) = pending.into_parts();
+        // Actor is still held: Disconnect has NOT been claimed yet.
+        assert_eq!(handle.commands().len(), 1);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), control.cancel(id))
+                .await
+                .unwrap(),
+            Ok(CancelOutcome::NotCancellable)
+        );
+        // Releasing the actor must still claim and dispatch Disconnect cleanly.
+        release.notify_one();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), slot.wait(Duration::from_secs(2)))
+                .await
+                .unwrap(),
+            Ok(())
+        );
+        assert_eq!(handle.commands().len(), 2);
+        assert_eq!(control.cancel(id).await, Ok(CancelOutcome::AlreadyTerminal));
+        owner.close().await.unwrap();
+    });
+}
+
+#[test]
+fn unsettled_operation_expired_deadline_after_close_returns_closed_not_timeout() {
+    let host = tokio::runtime::Builder::new_multi_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(
+        RecordedCommand::Initialize(InitializeCommand {
+            command_id: 1.into(),
+        }),
+    )]);
+    host.block_on(async {
+        owner.assemble_backend(Arc::new(backend)).await.unwrap();
+        let pending = owner
+            .begin_operation(|submission| crate::runtime::messages::BeginInitialize { submission })
+            .unwrap();
+        let (_, _, slot) = pending.into_parts();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while handle.commands().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // Close while Initialize is still unsettled on the actor.
+        owner.close().await.unwrap();
+        // Even with an already-expired deadline, an unsettled op must see Closed, not Timeout.
+        assert_eq!(
+            slot.wait_until(tokio::time::Instant::now() - Duration::from_millis(1))
+                .await,
+            Err(WaiterError::Closed)
+        );
+    });
 }

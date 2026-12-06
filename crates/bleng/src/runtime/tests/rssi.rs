@@ -1,5 +1,5 @@
 use super::support::{
-    Arc, BleEvent, BleHub, CommandDispatchError, ConnectionId, ConnectionState,
+    Arc, BackendGate, BleEvent, CommandDispatchError, ConnectionId, ConnectionState,
     ConnectionStateResult, Duration, EventIngressStatus, EventScenario, PeripheralId, RuntimeOwner,
     ScenarioBackend, WaiterError, connect_scenario, rssi_command, rssi_terminal, rssi_value,
 };
@@ -27,7 +27,7 @@ fn read_rssi_requires_exact_domain_and_terminal_in_any_order() {
             EventScenario::emit_before_return(rssi_command(command, connection), events),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -68,7 +68,7 @@ fn read_rssi_synchronous_callbacks_before_rejected_dispatch_fail_closed() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -115,7 +115,7 @@ fn read_rssi_timeout_does_not_block_a_sibling_rssi_operation() {
         EventScenario::accept(rssi_command(3, 1)),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -169,7 +169,7 @@ fn read_rssi_is_completed_as_disconnected_and_connection_can_be_reused() {
         connect_scenario(3, 2, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()

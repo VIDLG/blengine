@@ -8,9 +8,9 @@ Status: 设计记录，不是 ABI 冻结、不是平台能力已实现。本文�
 
 | 变化 | 设计理由 | 证据 |
 |---|---|---|
-| `BlengPeripheral.key()` | 同一次 owner 内跨广告稳定，只作为去重 map key；不是平台 device id，不能寻址原生状态 | Rust FFI `SupervisedPeripheral::key` + Nitro spec + 双端映射；`ffi_scan` 断言同一广告的 `key` 相等 |
+| `BlengPeripheral.key()` | 同一次 owner 内跨广告稳定，只作为去重 map key；不是平台 device id，不能寻址原生状态 | Rust FFI `SupervisedPeripheral::key` + TS spec + 双端映射；`ffi_scan` 断言同一广告的 `key` 相等 |
 | `overflow` lane 终态 | 慢消费者只结束自己的观察 lane，不再把整个 runtime 当作故障，也不静默丢事件 | `ForeignScanEndReason::Overflow` / `ForeignNotificationEndReason::Overflow`；`ffi_scan` 覆盖 scan/notification |
-| `platform.status` / `platform.attCode` | `code` 仍是唯一控制流字段；数值字段补 Android GATT status 与 Apple `CBError` / ATT code | `PlatformErrorDetails` + Apple/Android 映射 + Nitro spec |
+| `platform.status` / `platform.attCode` | `code` 仍是唯一控制流字段；数值字段补 Android GATT status 与 Apple `CBError` / ATT code | `PlatformErrorDetails` + Apple/Android 映射 + TS spec |
 | `BlengProvider` / `getBlengCentral()` / `closeBlengCentral()` | 一个 JS runtime 一个 central；Fast Refresh 保留 central 和 capability；完整 reload 必须重连 | `src/central.ts`、`src/provider.ts`；consumer Jest 覆盖 provider |
 | `shareLane()` | 原生 lane 保持单 pull、单背压预算；多消费者在 JS 层显式 fan-out，不复制原生队列 | `src/share.ts`；consumer Jest 覆盖 fan-out、timeout 过滤、终态重放、stop |
 | `connection.beginQueryMtu()` / `beginRequestMtu(mtu)` | 查询和请求共用一条有界命令与一个 `BlengMtu` 句柄；结果永远是平台快照，不是请求值回显 | `MtuCommand` / `MtuInfo` / `BleEvent::MtuRead`；Android `requestMtu`+`onMtuChanged`；Apple 只查询、请求返回 `not_supported` |

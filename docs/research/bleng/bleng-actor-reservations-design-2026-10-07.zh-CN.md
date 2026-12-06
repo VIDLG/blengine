@@ -2,9 +2,9 @@
 
 ## 状态与范围
 
-本文维护 BLeng runtime actor/reservation 所有权边界、predispatch 顺序与 typed operation 的共享提交/控制/结果模型，已按 2026-10-26 当前 Rust 源码同步。底层 `BleHub` 的薄契约不变；当前 11 类 `begin_*` 是同步、非阻塞、有界提交入口，不带 timeout，不保留旧 async begin 兼容入口。typed handle surface 与同步签名属于当前未冻结 BLeng ABI，不能宣称旧二进制兼容。功能范围与 public surface 以 [Plan §1.4/§16.1.9](../../../.plan/PLAN.md#1619-已确认的补充决策) 为准；同步提交的候选验证由[同步 operation 报告（待补）](../../testing/reports/2026-10-26-bleng-synchronous-operations.md)记录，本文不预先声明该报告的验证结论。完整 waiter、事件流和初始化历史说明见英文 [BLeng waiter design and operation completion](bleng-waiter-design-2026-10-06.md)；cleanup 的独立完成语义见 [cleanup 设计](bleng-cleanup-design-2026-10-07.zh-CN.md)。
+本文维护 BLeng runtime actor/reservation 所有权边界、predispatch 顺序与 typed operation 的共享提交/控制/结果模型，已按 2026-10-26 当前 Rust 源码同步。底层 `BleHub` 的薄契约不变；当前 11 类 `begin_*` 是同步、非阻塞、有界提交入口，不带 timeout，不保留旧 async begin 兼容入口。typed handle surface 与同步签名属于当前未冻结 BLeng ABI，不能宣称旧二进制兼容。功能范围与 public surface 以 [Plan §1.4/§16.1.9](../../../.plan/PLAN.md#1619-已确认的补充决策) 为准；同步提交的候选验证由[同步 operation 报告（待补）](../../testing/reports/2026-10/2026-10-26-bleng-synchronous-operations.md)记录，本文不预先声明该报告的验证结论。完整 waiter、事件流和初始化历史说明见英文 [BLeng waiter design and operation completion](bleng-waiter-design-2026-10-06.md)；cleanup 的独立完成语义见 [cleanup 设计](bleng-cleanup-design-2026-10-07.zh-CN.md)。
 
-对外门面按职责组织在 `facade/`：[`mod.rs`](../../../crates/bleng/src/facade/mod.rs) 保留 `Bleng`、`begin_*`/convenience 入口和 runtime 边界；[`operations.rs`](../../../crates/bleng/src/facade/operations.rs) 保留 11 类具体 typed handle 及私有 `OperationAdapter<M>`。错误类型仍由 `error.rs` 定义。这里不存 BLE 证据或建立第二套结果机制，底层 `runtime/operation.rs` 的 ticket/control/slot 职责不变。内部 Rust module 路径也可能影响 UniFFI checksum；本次移动的签名、导出和生成物比较见 [facade 整理验证](../../testing/reports/2026-10-26-bleng-facade-layout.md)。
+对外门面按职责组织在 `facade/`：[`mod.rs`](../../../crates/bleng/src/facade/mod.rs) 保留 `Bleng`、`begin_*`/convenience 入口和 runtime 边界；[`operations.rs`](../../../crates/bleng/src/facade/operations.rs) 保留 11 类具体 typed handle 及私有 `OperationAdapter<M>`。错误类型仍由 `error.rs` 定义。这里不存 BLE 证据或建立第二套结果机制，底层 `runtime/operation.rs` 的 ticket/control/slot 职责不变。内部 Rust module 路径也可能影响 UniFFI checksum；本次移动的签名、导出和生成物比较见 [facade 整理验证](../../testing/reports/2026-10/2026-10-26-bleng-facade-layout.md)。
 
 mailbox 协议只保留 `runtime/messages.rs`，不按命令/事件分设协议模块；actor 保留 BLE 证据状态与协调，owner 管执行器、同步有界提交、事件出口与 shutdown。facade 统一参数映射并为 convenience 计算绝对 deadline，`runtime/operation.rs` 管共享的 caller ticket、结果领取与取消 control。
 
@@ -70,7 +70,7 @@ async convenience(操作参数, timeout_ms)
 
 Hub 未组装、Closed、TransportFault、submission queue full 和 command ID 耗尽可同步拒绝。公开错误映射分别包括 `NotReady { reason: BackendNotAssembled }`、`Closed`、`TransportFault`、`ResourceExhausted { resource: SubmissionQueue }` 和 `ResourceExhausted { resource: Identifiers }`。正常 queue full 仅为本次 backpressure；同时发生 close/fault 时保留 lifecycle 错误优先级。Busy、NotInitialized、失效 connection/GATT/subscription、actor waiter 容量和资源 ID 耗尽等 stateful admission 错误，以及 backend/BLE outcome，经原结果通道在 `wait()` 交付，不回写同步 begin 返回值。
 
-[`messages.rs`](../../../crates/bleng/src/runtime/messages.rs) 的 crate 内部 `OperationResult` 由全部 11 个 `Begin*` 请求实现，定义 `Resource`、`Output`、`Correlation` 三个关联类型及 `correlation(&self)`、`decode_success(correlation, resource, success) -> Option<Output>`。`Resource` 是 actor 分配并写入提交记录的 typed ID，无新资源时为 `()`；`Correlation` 只保留原请求中验证成功所需的 ID，无需时为 `()`；`Output` 是操作的内部类型化返回值。
+[`messages.rs`](../../../crates/bleng/src/runtime/messages/mod.rs) 的 crate 内部 `OperationResult` 由全部 11 个 `Begin*` 请求实现，定义 `Resource`、`Output`、`Correlation` 三个关联类型及 `correlation(&self)`、`decode_success(correlation, resource, success) -> Option<Output>`。`Resource` 是 actor 分配并写入提交记录的 typed ID，无新资源时为 `()`；`Correlation` 只保留原请求中验证成功所需的 ID，无需时为 `()`；`Output` 是操作的内部类型化返回值。
 
 [`OperationTicket::wait_until()`](../../../crates/bleng/src/runtime/operation.rs) 在取得成功后读取共享 `OnceLock<Resource>`，再调用 `M::decode_success(correlation, resource, success)`，保留全部 variant 与 ID 检查。`Some(output)` 移出结果；缺失 resource 或 `None` 表示内部不变量不匹配，由 ticket 触发 lifecycle fault 并返回 `TransportFault`，不是普通 BLE 失败。解码本身不依赖 lifecycle；admission/dispatch/BLE 错误不进入成功解码。
 
@@ -98,21 +98,21 @@ convenience 的提交、排队、admission 与结果等待共用入口的一个 
 
 结果领取与目标完成必须分开：wait timeout、已领取 ticket 的等待 future 被丢弃或最后一个未等待 handle 被丢弃只关闭 caller receiver，不撤回尚未 claim 的 eager submission；已经 claim 的 native command 仍由 reservation 持有。由 `CommandProgress` 的证据/退役路径确认 handle-local 单调 `CompletionObserver`；它只帮助区分 completed/unknown，不驱动 BLE 状态、不替代结果，也不建立 tombstone registry。这样 caller receiver 退休后，迟到 native 完成仍可使后续 cancel 正确返回 `OperationAlreadyCompleted`。wait 仍只能领取一次，重复领取返回 `OperationResultConsumed`；非法 timeout 不消费结果。未 poll 的 wait future 尚未领取 slot，单纯构造再丢弃它不等于结果已消费；取消请求也不占有 receiver。
 
-原操作完成、结果交付和当前连接可用性是不同事实。control 回执未决时，actor 把首次完整结果放入现有有界 `WaiterEntry`，仍使用原 oneshot；后续 loss 立即退役连接、失败未完成 sibling，但不能改写已完成结果。取消拒绝后直接交付保存的结果，不从 loss 后的 reservation 重算。正常 close 同样保留已确认完成的 typed result；completion observer 只识别 actor 交付前的关闭窗口，fault 仍覆盖为 TransportFault，timeout/drop 不改变原有 retirement policy。pending disconnect 保持 NotCancellable，完整完成后为 AlreadyCompleted，即使其他 control 仍保留所属 root。具体红绿与证明范围见 [结果保持收敛](../../testing/reports/2026-10-26-connection-cancel-functional-convergence.md)。
+原操作完成、结果交付和当前连接可用性是不同事实。control 回执未决时，actor 把首次完整结果放入现有有界 `WaiterEntry`，仍使用原 oneshot；后续 loss 立即退役连接、失败未完成 sibling，但不能改写已完成结果。取消拒绝后直接交付保存的结果，不从 loss 后的 reservation 重算。正常 close 同样保留已确认完成的 typed result；completion observer 只识别 actor 交付前的关闭窗口，fault 仍覆盖为 TransportFault，timeout/drop 不改变原有 retirement policy。pending disconnect 保持 NotCancellable，完整完成后为 AlreadyCompleted，即使其他 control 仍保留所属 root。具体红绿与证明范围见 [结果保持收敛](../../testing/reports/2026-10/2026-10-26-connection-cancel-functional-convergence.md)。
 
-`CommandProgress` 的取消控制使用私有 `CancellationState` / `CancellationPhase`：Idle 不持有 receipt，Active 同时持有 phase 和唯一 sender；请求、dispatch claim 和接受/拒绝的判断来自 actor-owned enum，watch 只发布回执，不承担第二份协议状态。原 dispatch acknowledgement、terminal/domain 完整性、结果交付仍是独立事实，不为减少字段强行合成一个 completed 标志。Active request 的分配与既定重复回执语义、有界转换序列测试及生态取舍见 [取消状态设计收敛](../../testing/reports/2026-10-26-bleng-cancel-state-design.md)。
+`CommandProgress` 的取消控制使用私有 `CancellationState` / `CancellationPhase`：Idle 不持有 receipt，Active 同时持有 phase 和唯一 sender；请求、dispatch claim 和接受/拒绝的判断来自 actor-owned enum，watch 只发布回执，不承担第二份协议状态。原 dispatch acknowledgement、terminal/domain 完整性、结果交付仍是独立事实，不为减少字段强行合成一个 completed 标志。Active request 的分配与既定重复回执语义、有界转换序列测试及生态取舍见 [取消状态设计收敛](../../testing/reports/2026-10/2026-10-26-bleng-cancel-state-design.md)。
 
-取消协议测试用一个请求周期 oracle 同时驱动短序列穷举与有界 Proptest 长序列生成；Proptest 仅为 std-only dev-dependency，提供失败缩减/seed 重放，不进入生产图。保留独有的资源恢复、public typed policy 和 publication 阶段回归，不把 wrapper 数量或生成案例数当作覆盖。当前取消能力、native 精确拒绝及证明边界见 [取消覆盖审计](../../testing/reports/2026-10-26-bleng-cancellation-coverage.md)。
+取消协议测试用一个请求周期 oracle 同时驱动短序列穷举与有界 Proptest 长序列生成；Proptest 仅为 std-only dev-dependency，提供失败缩减/seed 重放，不进入生产图。保留独有的资源恢复、public typed policy 和 publication 阶段回归，不把 wrapper 数量或生成案例数当作覆盖。当前取消能力、native 精确拒绝及证明边界见 [取消覆盖审计](../../testing/reports/2026-10/2026-10-26-bleng-cancellation-coverage.md)。
 
 取消已请求不等于已接受。control 回执待决期间，同一 connection/scan 的 domain、terminal、通知/广告与被动 teardown 由现有 owner 的 `ScopedPublication` 延期，聚合最多 64 项；其他 connection/scan 独立发布。最后一个待决 control 返回后按原 scope 次序释放：拒绝保留原证据，接受仅抑制该 target 的非-terminal 事件。释放只调用 publication，不重录 evidence 或重复结算；缓冲/FIFO 满均 fail closed，不静默丢失。不能按每 command 分别缓冲后让同 scope teardown 越过先前成功。
 
-初始化的 predispatch 缓冲同样保留已接纳的 adapter snapshot 顺序：首个关联 snapshot/terminal 被暂存后，后续被动 snapshot 共用原单个 64 项缓冲，不能越过较早证据；之前的被动 snapshot 仍立即公开。initialize 结果只取 correlated snapshot，不把被动状态当成功证据；接受后原序回放，拒绝与关联回调冲突仍 fail closed。这里只排序已接纳输入，不猜测平台因果，也不保存最新 canonical adapter 状态。证明范围见 [初始化发布审计](../../testing/reports/2026-10-26-bleng-initialization-publication.md)。
+初始化的 predispatch 缓冲同样保留已接纳的 adapter snapshot 顺序：首个关联 snapshot/terminal 被暂存后，后续被动 snapshot 共用原单个 64 项缓冲，不能越过较早证据；之前的被动 snapshot 仍立即公开。initialize 结果只取 correlated snapshot，不把被动状态当成功证据；接受后原序回放，拒绝与关联回调冲突仍 fail closed。这里只排序已接纳输入，不猜测平台因果，也不保存最新 canonical adapter 状态。证明范围见 [初始化发布审计](../../testing/reports/2026-10/2026-10-26-bleng-initialization-publication.md)。
 
 订阅 transition 的 predispatch 关联包含精确 connection/session/subscription/characteristic 的 value，复用原有单个 64 项缓冲。合法同步输入 `state → terminal → value` 不能被 BLeng 改成 value-first；若 backend 实际 value-first，也按其原序回放，不凭空制造 state-first 平台保证。value 不完成 enable waiter，拒绝前已有 matching callback 仍按原 ownership 歧义规则 fail closed。
 
 最后一个 `Bleng` facade drop 非阻塞请求现有 close/cleanup。handle 的强引用可保活 executor，使已完成未领取结果仍可消费，但不保活逻辑 Hub；pending wait/cancel 返回 Closed。只 drop handle 不关闭仍存活的 Bleng，也不隐式 native cancel。Drop 不代表 cleanup 成功，显式 shutdown 仍是唯一完成/错误屏障。初始化/disconnect 在 dispatch claim 之后保持当前 NotCancellable 策略；claim 之前仍可由显式本地取消获胜。不借 typed surface 扩展 native driver 能力。
 
-这些职责的 Rust/foreign 验证与当前缺口见 [功能收敛报告](../../testing/reports/2026-10-25-core-functional-convergence.md)，不从接口完整或 macOS fixture runtime 推导手机 RF 通过。
+这些职责的 Rust/foreign 验证与当前缺口见 [功能收敛报告](../../testing/reports/2026-10/2026-10-25-core-functional-convergence.md)，不从接口完整或 macOS fixture runtime 推导手机 RF 通过。
 
 ### 单一 shutdown coordinator
 
@@ -129,7 +129,7 @@ close：订阅共享结果 -> 关闭 gate + start_cleanup
 
 `close()` 用 `shutdown_result_rx.wait_for(Option::is_some)` 替代手写 watch loop；predicate 只检查通道内的 `Option`，随后克隆结果，通道关闭错误映射为 `CleanupError::WorkerStopped`。它不读取外部 cleanup ledger，不能把这一替换照搬到 cleanup 的完成等待。
 
-mailbox 关闭和 `ActorRef::wait_for_shutdown()` 仅证明 mailbox closure，不证明 actor 的 `on_stop`、unregister 或状态析构完成；join 之后仍须 drop 返回的 actor。actor 在 Open 时意外完成也会被 coordinator 消费并丢弃，由 actor 的 Drop fault lifecycle 并退休 waiter。actor task join/Kameo lifecycle 错误先等待 cleanup，再映射为 `CleanupError::WorkerStopped`；task 正常完成并释放 actor 后返回 cleanup 自身结果，runtime `Faulted` 不自动表示 disposal 失败。取消某次 close 等待不会取消 coordinator；`Drop` 仍是不能 await 的 kill 与 `shutdown_background()` fallback，独立 cleanup 线程不依赖 runtime 存活。英文细节及本地 Kameo 0.22.2 证据见 [cleanup 设计](bleng-cleanup-design-2026-10-07.md#logical-shutdown-and-cleanup-integration)。
+mailbox 关闭和 `ActorRef::wait_for_shutdown()` 仅证明 mailbox closure，不证明 actor 的 `on_stop`、unregister 或状态析构完成；join 之后仍须 drop 返回的 actor。actor 在 Open 时意外完成也会被 coordinator 消费并丢弃，由 actor 的 Drop fault lifecycle 并退休 waiter。actor task join/Kameo lifecycle 错误先等待 cleanup，再映射为 `CleanupError::WorkerStopped`；task 正常完成并释放 actor 后返回 cleanup 自身结果，runtime `Faulted` 不自动表示 disposal 失败。取消某次 close 等待不会取消 coordinator；`Drop` 仍是不能 await 的 kill 与 `shutdown_background()` fallback，独立 cleanup 线程不依赖 runtime 存活。细节见 [cleanup 设计](bleng-cleanup-design-2026-10-07.zh-CN.md#逻辑关闭与-cleanup-集成)。
 
 ## 目录与职责
 
@@ -160,20 +160,20 @@ runtime/
 
 | 源码 | 职责 |
 |---|---|
-| [`messages.rs`](../../../crates/bleng/src/runtime/messages.rs) | 统一 mailbox 协议：11 个携带 `OperationSubmission` 的 `Begin*` 请求、`OperationResult` 成功解码及 unit-reply admission handler；ingress/dispatch-result 输入与取消 control 消息。只引用提交记录，不拥有 BLE 状态或调用方 deadline。 |
+| [`messages.rs`](../../../crates/bleng/src/runtime/messages/mod.rs) | 统一 mailbox 协议：11 个携带 `OperationSubmission` 的 `Begin*` 请求、`OperationResult` 成功解码及 unit-reply admission handler；ingress/dispatch-result 输入与取消 control 消息。只引用提交记录，不拥有 BLE 状态或调用方 deadline。 |
 | [`owner.rs`](../../../crates/bleng/src/runtime/owner.rs) | 执行器、共享 command allocator、`OperationSubmission`/`SubmissionState`、同步有界 `submit_operation()`、事件出口和单一 shutdown coordinator；无生产逐操作等待包装。 |
 | [`operation.rs`](../../../crates/bleng/src/runtime/operation.rs) | 泛型 caller ticket、唯一 receiver 的一次性结果槽、wait deadline/receiver 关闭、独立取消 control 和 typed success 解码；无 BLE 状态权威。 |
 | [`actor.rs`](../../../crates/bleng/src/runtime/actor.rs) | 定义 `BlengActor`、`Drop`、register/reserve 方法和全部状态协调方法；负责 ingress/dispatch-result 处理、跨 reservation 的动作和 waiter 结算，不持有 prelaunch rollback guard。 |
 | [`backend_port.rs`](../../../crates/bleng/src/runtime/backend_port.rs) | backend assembly 与非阻塞 ingress；直接从 messages 导入 `IngressEvent`，不持有 owner 或解释 reservation 证据。 |
 | [`reservations/mod.rs`](../../../crates/bleng/src/runtime/reservations/mod.rs) | 记录状态层边界，只重导出 runtime 实际使用的状态入口和协调结果。 |
-| [`dispatch.rs`](../../../crates/bleng/src/runtime/reservations/dispatch.rs) | `CommandProgress` 共享 dispatch/首个 terminal 证据、单调 completion observer、pre-ack 缓冲；`ScopedPublication` 提供 connection/scan owner 内的有界发布延期，不建路由 registry。 |
+| [`dispatch.rs`](../../../crates/bleng/src/runtime/reservations/command_progress.rs) | `CommandProgress` 共享 dispatch/首个 terminal 证据、单调 completion observer、pre-ack 缓冲；`ScopedPublication` 提供 connection/scan owner 内的有界发布延期，不建路由 registry。 |
 | [`initialization.rs`](../../../crates/bleng/src/runtime/reservations/initialization.rs) | 初始化证据、readiness 和初始化状态转换。 |
 | [`scan.rs`](../../../crates/bleng/src/runtime/reservations/scan.rs) | 唯一扫描槽位、start/stop 证据和 session 退休。 |
 | [`connections.rs`](../../../crates/bleng/src/runtime/reservations/connections.rs) | 连接根集合、peripheral 槽位 admission、connection/command 查找与 peripheral key 解析、操作登记、全局回调路由优先级和批量退休。 |
 | [`connection.rs`](../../../crates/bleng/src/runtime/reservations/connection.rs) | 单连接根记录、各操作 admission、I/O 与订阅转换的共享容量上限、disconnect、子命令进度遍历、局部事件关联、dispatch reconciliation 和退休。 |
 | [`gatt.rs`](../../../crates/bleng/src/runtime/reservations/gatt.rs) | 已提交数据库与 pending discovery 的不同生命周期。 |
-| [`io/mod.rs`](../../../crates/bleng/src/runtime/reservations/io/mod.rs) | `IoReservations`、一次性 RSSI/read/write 命令的三张 map、聚合路由与回收；不持有长期数据库或订阅 route。 |
-| [`io/rssi.rs`](../../../crates/bleng/src/runtime/reservations/io/rssi.rs)、[`io/read.rs`](../../../crates/bleng/src/runtime/reservations/io/read.rs)、[`io/write.rs`](../../../crates/bleng/src/runtime/reservations/io/write.rs) | 各操作的事件匹配、证据记录、结果与完成判断。 |
+| [`io/mod.rs`](../../../crates/bleng/src/runtime/reservations/io.rs) | `IoReservations`、一次性 RSSI/read/write 命令的三张 map、聚合路由与回收；不持有长期数据库或订阅 route。 |
+| [`io/rssi.rs`](../../../crates/bleng/src/runtime/reservations/io.rs)、[`io/read.rs`](../../../crates/bleng/src/runtime/reservations/io.rs)、[`io/write.rs`](../../../crates/bleng/src/runtime/reservations/io.rs) | 各操作的事件匹配、证据记录、结果与完成判断。 |
 | [`subscriptions.rs`](../../../crates/bleng/src/runtime/reservations/subscriptions.rs) | `SubscriptionReservations`、私有订阅 map、查找/占用查询、登记、进度 inventory、缓冲目标、事件与派发结果分派、结果查询和退休；状态/数据通知按 subscription ID 点查后校验完整身份，连接 loss 保留 scope 查找。 |
 | [`subscription.rs`](../../../crates/bleng/src/runtime/reservations/subscription.rs) | 单条订阅的 enable/disable phase、模式验证、`validate_disable()`、`resolve_dispatch()` 与 route 处置。 |
 
@@ -187,7 +187,7 @@ runtime/
 
 `InitializationState` 是不透明 struct：其 `InitializationPhase` enum、phase 字段和 `InitReservation` 全部私有，外部不能直接构造 `Ready` 或覆盖 pending 证据。扫描 enum 的 payload 类型仍与 enum 的声明可见性匹配，但不单独重导出，字段与局部方法也不开放。`pending()`、`reserved()`、`reserved_mut()`、`find()`、`find_mut()` 等原始记录查询均为内部实现。actor 断连结算通过 `ConnectionReservations::accepted_command_ids(connection_id)` 取得所需 command ID，不再取得整个连接记录。测试通过 dispatch resolution、相关事件、结果与 admission 判断验证行为，不为了检查内部字段放宽可见性。
 
-reservation 是命令与事件处理共用的 actor-confined 状态模型，不只是被动字段容器：它拥有局部 admission、回调关联、证据记录、dispatch reconciliation、结果判断与退休规则。reservation 是 actor 内的普通值，不单独调度。[`messages.rs`](../../../crates/bleng/src/runtime/messages.rs) 统一命令准入与派发结果/ingress 消息入口；状态协调集中在 [`actor.rs`](../../../crates/bleng/src/runtime/actor.rs)，局部状态判断靠近其 reservation 所有者。这是既有 runtime 内按角色划分源码，不是新增运行时或架构边界。
+reservation 是命令与事件处理共用的 actor-confined 状态模型，不只是被动字段容器：它拥有局部 admission、回调关联、证据记录、dispatch reconciliation、结果判断与退休规则。reservation 是 actor 内的普通值，不单独调度。[`messages.rs`](../../../crates/bleng/src/runtime/messages/mod.rs) 统一命令准入与派发结果/ingress 消息入口；状态协调集中在 [`actor.rs`](../../../crates/bleng/src/runtime/actor.rs)，局部状态判断靠近其 reservation 所有者。这是既有 runtime 内按角色划分源码，不是新增运行时或架构边界。
 
 建议按职责阅读：先看 `reservations/mod.rs` 的边界和 `dispatch.rs` 的共享进度，再看 `connections.rs` 的根查找与全局路由、`connection.rs` 的局部 admission/结算/退休，随后阅读 `gatt.rs`、`io/mod.rs` 及其三个叶子模块、`subscriptions.rs` 的集合边界与 `subscription.rs` 的领域证据；初始化与扫描分别看 `initialization.rs`、`scan.rs`。最后对照 `messages.rs` 的准入交接和 `actor.rs` 的事件协调，避免把进度遍历误认为路由优先级。测试统一物理存放在 [`reservations/tests/`](../../../crates/bleng/src/runtime/reservations/tests/)：`connections.rs` 通过容器行为接口覆盖跨 reservation 不变量；`subscription.rs` 由生产订阅模块通过 `#[path]` 挂载为自己的测试子模块，保持原有隐私边界。生产文件不内联测试函数，也不为测试放宽可见性；完整流程测试仍在 `runtime/tests/`。
 
@@ -277,7 +277,7 @@ runtime 的生产代码使用显式导入，`mod.rs` 不为子模块集中导入
 
 `RuntimeLifecycle::is_open()` 读取既有原子 phase，只用于查询当前是否 Open；它不保留 admission、不阻止并发 close/fault，也不新增状态。需要区分 `Faulted` 与 `Closed` 并映射错误的路径仍使用 phase；`require_open()` 保留相应错误映射。
 
-[`CommandProgress`](../../../crates/bleng/src/runtime/reservations/dispatch.rs) 替代原 `DispatchReservation` 加各记录独立 terminal 字段的组合。每个命令的 `progress` 保存 `command_id`、私有 `buffered_events`、私有 `dispatch_accepted` 和私有 `terminal_result: Option<Result<(), BleEventError>>`；scan start/stop、connect/disconnect、discovery、RSSI、读写与订阅 transition 都复用它，不再另存 `start_terminal` 或 `terminal`。
+[`CommandProgress`](../../../crates/bleng/src/runtime/reservations/command_progress.rs) 替代原 `DispatchReservation` 加各记录独立 terminal 字段的组合。每个命令的 `progress` 保存 `command_id`、私有 `buffered_events`、私有 `dispatch_accepted` 和私有 `terminal_result: Option<Result<(), BleEventError>>`；scan start/stop、connect/disconnect、discovery、RSSI、读写与订阅 transition 都复用它，不再另存 `start_terminal` 或 `terminal`。
 
 `record_terminal()` 仅记录首个结果，冲突的重复 terminal 不能覆盖它；读取通过 `has_terminal()`、`terminal_succeeded()`、`terminal_failed()`。`is_awaiting_dispatch_result()` 只表示仍在等待原生同步派发的结果被 actor 处理，不表示 waiter 或原生操作仍 pending；dispatch 被接受不等于 BLE 操作完成。这里的 result 是 `DispatchResolved` 携带的同步派发结果，不是 submission enqueue 结果或 BLE 原生应答。
 
@@ -385,7 +385,7 @@ reservation 局部 dispatch 变化
 
 ## ScanState 与扫描回收
 
-会话事实、显式停止命令证据与 waiter 生命周期的区别，详见 [扫描 reservation 专题（中文）](bleng-scan-reservations-design-2026-10-09.zh-CN.md) / [English](bleng-scan-reservations-design-2026-10-09.md)。
+会话事实、显式停止命令证据与 waiter 生命周期的区别，详见 [扫描 reservation 专题](bleng-scan-reservations-design-2026-10-09.zh-CN.md)。
 
 ```text
 Idle
@@ -410,7 +410,7 @@ scan retirement 不再接收原始 event 参数，只根据已关联的 reservat
 
 scan 已停止也不代表 start 已完整记账：若 start 的 domain/terminal 证据不完整，必须保留 reservation，等证据足以结算 start waiter 后再回收。两种事件顺序、dispatch ack 前缓冲与晚到回调均遵循先结算、后回收。
 
-stop dispatch 被拒绝时，不能把缓冲的全部 `ScanStopped` 都判为矛盾。[契约的 `command_id()`](../../../crates/blehub/src/contract/events.rs) 明确区分：`SystemSuspended` 与 `ScanStopResult::Err` 没有 command ID，是独立的原生结束证据；`Requested` 则携带 command ID。`StopReservation::resolve_dispatch()` 负责拒绝事件分类，`ScanState::resolve_dispatch()` 负责路由并移除被拒绝的 stop reservation，允许的被动结束按原顺序回放；actor 先交付 `DispatchRejected`，再发布并记录回放事件，随后退休旧会话。被动结束不能把拒绝变成 stop 成功；被拒绝命令的 terminal 不参与回放。只有 command ID 属于本次被拒绝 stop 的 buffered `Requested` 才触发矛盾 fault，即使同批还有被动结束事件。其他命令的 `Requested` 保留公开回放，但不作为当前 stop 的结束证据；同会话的宽缓冲不能代替精确的命令归属检查。
+stop dispatch 被拒绝时，不能把缓冲的全部 `ScanStopped` 都判为矛盾。[契约的 `command_id()`](../../../crates/bleng-core/src/contract/events.rs) 明确区分：`SystemSuspended` 与 `ScanStopResult::Err` 没有 command ID，是独立的原生结束证据；`Requested` 则携带 command ID。`StopReservation::resolve_dispatch()` 负责拒绝事件分类，`ScanState::resolve_dispatch()` 负责路由并移除被拒绝的 stop reservation，允许的被动结束按原顺序回放；actor 先交付 `DispatchRejected`，再发布并记录回放事件，随后退休旧会话。被动结束不能把拒绝变成 stop 成功；被拒绝命令的 terminal 不参与回放。只有 command ID 属于本次被拒绝 stop 的 buffered `Requested` 才触发矛盾 fault，即使同批还有被动结束事件。其他命令的 `Requested` 保留公开回放，但不作为当前 stop 的结束证据；同会话的宽缓冲不能代替精确的命令归属检查。
 
 `passive_scan_end_before_rejected_stop_preserves_rejection_and_allows_restart` 覆盖被动暂停和原生扫描错误两种情况，验证拒绝优先、事件可见、槽位释放、重新扫描，以及旧 session/command 的晚到事件不影响新扫描。已有 rejected-stop 回归扩展为两种混合回调顺序，保证 fail-closed 策略不因允许被动回放而放宽。`stop_rejection_after_failed_stop_ignores_foreign_requested_evidence` 另覆盖旧 stop 迟到通知与陌生命令 ID，验证它们不会把新的 dispatch 拒绝误升级为 runtime fault，且会话仍允许后续 stop。
 
@@ -571,13 +571,13 @@ Disabling -- 已接受 + terminal 成功 + 匹配 Disabled --> Remove
 
 目标 connection 存在任何 active subscription 或 pending enable/disable transition 时，actor 对 `BeginDiscoverGatt` 的派发前 admission 以内部 `GattBusy` 拒绝，经原结果通道由 `wait()` 交付公开 `Busy { reason: Gatt }`；同步 begin 入队成功不表示该检查已通过。调用方必须显式 disable 全部订阅并等待 disable 完整完成，才能 rediscovery；timeout/Drop 或取消请求回执不等于 disable 完成。这仍是原有 BLeng admission 决策，不因同步提交而放宽；它本身不增加新的 ABI 形状。
 
-已评审计划区分 [§8.5 discovery 失败时不替换 cache](../../../.plan/PLAN.md#85-gatt-discovery) 与 [§8.8 subscription lifecycle](../../../.plan/PLAN.md#88-开启-notification)。Apple 会在 discovery 前[排队执行原生 unsubscribe](../../../platforms/apple/Sources/BleHubApple/AppleBleBackend.swift#L287-L301)，并[回收订阅路由](../../../platforms/apple/Sources/BleHubApple/GattIoController.swift#L340-L390)，不发 subscription-invalidation event；随后 discovery 仍可能失败。因此保留旧 GATT database 并不保证原生订阅仍然存活，BLeng 不能据此保留虚假的 active route。Android discovery admission（当时在 Kotlin 后端，现为 `platforms/android-rust`）已要求先 disable 再 rediscovery。此门禁避免依赖 backend 的隐式 unsubscribe，也不修改薄契约。
+已评审计划区分 [§8.5 discovery 失败时不替换 cache](../../../.plan/PLAN.md#85-gatt-discovery) 与 [§8.8 subscription lifecycle](../../../.plan/PLAN.md#88-开启-notification)。Apple 会在 discovery 前排队执行原生 unsubscribe，并回收订阅路由（早期 Swift 后端与现行 `backends/apple` 均遵循相同原生 CoreBluetooth 语义），不发 subscription-invalidation event；随后 discovery 仍可能失败。因此保留旧 GATT database 并不保证原生订阅仍然存活，BLeng 不能据此保留虚假的 active route。Android discovery admission（当时在 Kotlin 后端，现为 `platforms/android`）已要求先 disable 再 rediscovery。此门禁避免依赖 backend 的隐式 unsubscribe，也不修改薄契约。
 
 ## 回归证据与验证范围
 
 ### 当前同步提交测试导航
 
-当前同步模型的批准依据为 [Plan §16.1.9](../../../.plan/PLAN.md#1619-已确认的补充决策)，候选红绿/包验证范围由[同步 operation 报告（待补）](../../testing/reports/2026-10-26-bleng-synchronous-operations.md)记录。以下只核对当前 Rust 测试源码中的断言，不把源码存在或历史 pass 当作本次运行通过：
+当前同步模型的批准依据为 [Plan §16.1.9](../../../.plan/PLAN.md#1619-已确认的补充决策)，候选红绿/包验证范围由[同步 operation 报告（待补）](../../testing/reports/2026-10/2026-10-26-bleng-synchronous-operations.md)记录。以下只核对当前 Rust 测试源码中的断言，不把源码存在或历史 pass 当作本次运行通过：
 
 - [`facade_tests.rs`](../../../crates/bleng/src/tests/facade_tests.rs)：`synchronous_submission_is_eager_bounded_and_cancel_wins_before_claim`、`queued_delivery_drop_does_not_retract_eager_submission`、`facade_convenience_keeps_one_deadline_while_typed_wait_gets_its_own_budget`，分别保护容量/backpressure、本地取消与 once-only wait、drop 不撤回和两类 deadline。
 - [`runtime/tests/owner.rs`](../../../crates/bleng/src/runtime/tests/owner.rs)：共享 allocator/64 项 mailbox、登记后 claim 前取消、拒绝先赢不虚报取消接受，以及 `dispatch_claim_winner_uses_native_not_cancellable_policy_even_before_native_entry`。后者明确 claim 不等于 native entry，claim 后初始化仍使用 NotCancellable，而不是旧 handoff abandonment fault。

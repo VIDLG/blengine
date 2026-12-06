@@ -1,47 +1,111 @@
 use crate::{
     runtime::{
-        BlengActor, CommandRoute, RuntimePhase, messages::OperationSpec, reservations::GattAccess,
+        BlengActor, CommandRoute, IngressPermits, RuntimePhase, TopLevelKind,
+        actor::ActorHandle,
+        messages::{InboxItem, OperationSpec},
+        reservations::GattAccess,
         shared::OperationSubmission,
     },
-    waiter::{WaiterError, WaiterExpectation, WaiterOutcome, WaiterSuccess},
+    waiter::{WaiterError, WaiterOutcome, WaiterSuccess},
 };
-use blehub::{
-    AdapterSnapshot, AdapterState, AuthorizationState, BleEvent, CommandId, DiscoverGattCommand,
-    GattDatabase, GattSessionId, InitializeCommand, NotificationModeRequest, PeripheralId,
-    SubscriptionId,
+use bleng_core::{
+    AdapterSnapshot, AdapterState, AuthorizationState, BleEvent, CommandId, ConnectionId,
+    DiscoverGattCommand, GattDatabase, GattSessionId, InitializeCommand, NotificationModeRequest,
+    PeripheralId, SubscriptionId,
 };
-use kameo::prelude::{Context, Message};
 use std::{
     sync::{Arc, mpsc},
     time::Duration,
 };
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, Semaphore, mpsc as tokio_mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+pub(crate) type TestActorFn = Box<
+    dyn for<'a> FnOnce(
+            &'a mut BlengActor,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>
+        + Send,
+>;
+
+impl ActorHandle {
+    pub(crate) async fn ask_test<R: Send + 'static>(
+        &self,
+        f: impl for<'a> FnOnce(
+            &'a mut BlengActor,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = R> + Send + 'a>>
+        + Send
+        + 'static,
+    ) -> Result<R, WaiterError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let wrapper: TestActorFn = Box::new(move |actor| {
+            Box::pin(async move {
+                let res = f(actor).await;
+                let _ = reply_tx.send(res);
+            })
+        });
+        if self.inbox_tx.send(InboxItem::Test(wrapper)).is_err() {
+            return Err(WaiterError::TransportFault);
+        }
+        reply_rx.await.map_err(|_| WaiterError::TransportFault)
+    }
+
+    pub(crate) fn try_send_test_fn(
+        &self,
+        f: impl for<'a> FnOnce(
+            &'a mut BlengActor,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>
+        + Send
+        + 'static,
+    ) -> Result<(), Box<tokio_mpsc::error::SendError<InboxItem>>> {
+        self.inbox_tx
+            .send(InboxItem::Test(Box::new(f)))
+            .map_err(Box::new)
+    }
+
+    pub(crate) fn test_dummy() -> Self {
+        let (inbox_tx, _) = tokio_mpsc::unbounded_channel();
+        Self {
+            inbox_tx,
+            cmd_permits: Arc::new(Semaphore::new(1)),
+            ingress_permits: IngressPermits::new(1, 1),
+            shutdown_token: CancellationToken::new(),
+        }
+    }
+}
 
 type WaiterReceiver = oneshot::Receiver<WaiterOutcome>;
 
 impl BlengActor {
-    /// Registers a direct actor-test waiter using the test-only allocator.
-    /// Production submissions allocate IDs in RuntimeOwner instead.
     pub(super) fn register_waiter(
         &mut self,
-        expectation: WaiterExpectation,
+        route: CommandRoute,
+    ) -> Result<(CommandId, WaiterReceiver), WaiterError> {
+        let fails_on_disconnect = matches!(route, CommandRoute::Connection { .. });
+        self.register_waiter_with_disconnect(route, fails_on_disconnect)
+    }
+
+    pub(super) fn register_disconnect_waiter_for_test(
+        &mut self,
+        connection_id: ConnectionId,
+    ) -> Result<(CommandId, WaiterReceiver), WaiterError> {
+        self.register_waiter_with_disconnect(CommandRoute::Connection { connection_id }, false)
+    }
+
+    fn register_waiter_with_disconnect(
+        &mut self,
+        route: CommandRoute,
+        fails_on_disconnect: bool,
     ) -> Result<(CommandId, WaiterReceiver), WaiterError> {
         let id = self.test_command_id_gen.allocate()?.into();
-        let result_rx = self.waiters.register(id, expectation)?;
-        self.reservations
-            .register_command(id, CommandRoute::from(expectation));
+        let result_rx = self.waiters.register(id, fails_on_disconnect)?;
+        self.reservations.register_command(id, route);
         Ok((id, result_rx))
     }
-}
 
-pub struct AssumeInitialized;
-
-impl Message<AssumeInitialized> for BlengActor {
-    type Reply = ();
-
-    async fn handle(&mut self, _: AssumeInitialized, _: &mut Context<Self, Self::Reply>) {
-        // Establish fixture readiness through the production state transitions,
-        // without consuming caller command IDs or publishing synthetic events.
+    pub(crate) fn assume_initialized_for_test(&mut self) {
         let command_id = CommandId::from(0);
         self.reservations
             .test_initialization()
@@ -61,11 +125,11 @@ impl Message<AssumeInitialized> for BlengActor {
                     name: None,
                 },
             });
-        assert!(
-            self.reservations
-                .test_initialization()
-                .try_record_terminal(command_id, &Ok(()))
-        );
+        self.reservations
+            .test_initialization()
+            .progress_mut(command_id)
+            .expect("reserved initialization")
+            .record_terminal(&Ok(()));
         self.reservations
             .test_initialization()
             .advance_after_settlement()
@@ -75,32 +139,62 @@ impl Message<AssumeInitialized> for BlengActor {
             .require_initialized()
             .unwrap();
     }
-}
 
-pub struct RegisterWaiter {
-    pub id: CommandId,
-    pub expectation: WaiterExpectation,
-}
-
-impl Message<RegisterWaiter> for BlengActor {
-    type Reply = Result<oneshot::Receiver<WaiterOutcome>, WaiterError>;
-
-    async fn handle(
+    pub(crate) fn register_waiter_for_test(
         &mut self,
-        message: RegisterWaiter,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+        id: CommandId,
+        route: CommandRoute,
+    ) -> Result<oneshot::Receiver<WaiterOutcome>, WaiterError> {
         match self.lifecycle.phase() {
             RuntimePhase::Closed => return Err(WaiterError::Closed),
             RuntimePhase::Faulted => return Err(WaiterError::TransportFault),
             _ => {}
         }
-        let (allocated, result_rx) = self.register_waiter(message.expectation)?;
-        assert_eq!(
-            allocated, message.id,
-            "fixture command IDs must be sequential"
-        );
+        let (allocated, result_rx) = self.register_waiter(route)?;
+        assert_eq!(allocated, id, "fixture command IDs must be sequential");
         Ok(result_rx)
+    }
+
+    pub(crate) fn check_consumed_ids_for_test(&mut self) -> Result<(), WaiterError> {
+        let adapter_route = CommandRoute::TopLevel(TopLevelKind::DevicesQuery);
+        let mut receivers = Vec::new();
+        for expected in 1..=64 {
+            assert_eq!(self.allocate_resource_id()?, expected);
+            let (command, receiver) = self.register_waiter(adapter_route)?;
+            assert_eq!(command, CommandId { value: expected });
+            receivers.push(receiver);
+        }
+
+        assert_eq!(self.allocate_resource_id()?, 65);
+        assert!(matches!(
+            self.register_waiter(adapter_route),
+            Err(WaiterError::CapacityExceeded)
+        ));
+        self.waiters.cancel(1.into());
+        assert_eq!(receivers[0].try_recv(), Ok(Err(WaiterError::Cancelled)));
+
+        assert_eq!(self.allocate_resource_id()?, 66);
+        let (command, mut receiver) = self.register_waiter(adapter_route)?;
+        assert_eq!(
+            command,
+            66.into(),
+            "failed registration must consume its command ID"
+        );
+        self.waiters.cancel(command);
+        assert_eq!(receiver.try_recv(), Ok(Err(WaiterError::Cancelled)));
+
+        let (next_command, _receiver) = self.register_waiter(adapter_route)?;
+        assert_eq!(next_command, 67.into(), "cancellation must not reuse an ID");
+        assert_eq!(self.allocate_resource_id()?, 67);
+        assert_eq!(self.allocate_resource_id()?, 68);
+        self.waiters.cancel(next_command);
+        let (next_command, _receiver) = self.register_waiter(adapter_route)?;
+        assert_eq!(
+            next_command,
+            68.into(),
+            "resource allocation must not advance commands"
+        );
+        Ok(())
     }
 }
 
@@ -109,24 +203,16 @@ pub struct HoldActor {
     pub release: Arc<Notify>,
 }
 
-impl Message<HoldActor> for BlengActor {
-    type Reply = ();
-
-    async fn handle(&mut self, message: HoldActor, _: &mut Context<Self, Self::Reply>) {
-        message.entered.notify_one();
-        message.release.notified().await;
-    }
-}
-
-impl OperationSpec for BeginInitializeWithBlockedReservation {
-    type Resource = ();
-    type Output = ();
-    type Correlation = ();
-
-    fn correlation(&self) -> Self::Correlation {}
-
-    fn decode_success(_: (), _: (), _: WaiterSuccess) -> Option<()> {
-        panic!("cancelled initialization must not reach success decoding")
+impl HoldActor {
+    pub(crate) fn send_to(self, actor: &super::ActorHandle) {
+        actor
+            .try_send_test_fn(move |_| {
+                Box::pin(async move {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                })
+            })
+            .unwrap();
     }
 }
 
@@ -136,18 +222,28 @@ pub struct BeginInitializeWithBlockedReservation {
     pub release_rx: mpsc::Receiver<()>,
 }
 
-impl Message<BeginInitializeWithBlockedReservation> for BlengActor {
-    type Reply = ();
+impl OperationSpec for BeginInitializeWithBlockedReservation {
+    type Resource = ();
+    type Output = ();
+    type Correlation = ();
 
-    async fn handle(
-        &mut self,
-        message: BeginInitializeWithBlockedReservation,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = async {
-            self.require_open()?;
-            if self
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        None
+    }
+
+    fn correlation(&self) -> Self::Correlation {}
+
+    fn decode_success(_: (), _: (), _: WaiterSuccess) -> Option<()> {
+        panic!("cancelled initialization must not reach success decoding")
+    }
+
+    fn handle_begin(self, actor: &mut BlengActor) {
+        let submission = self.submission.clone();
+        let entered_tx = self.entered_tx;
+        let release_rx = self.release_rx;
+        let result = (|| {
+            actor.require_open()?;
+            if actor
                 .reservations
                 .test_initialization()
                 .require_not_started()
@@ -155,44 +251,27 @@ impl Message<BeginInitializeWithBlockedReservation> for BlengActor {
             {
                 return Err(WaiterError::OperationBusy);
             }
-            let command_id = self
-                .register_operation_waiter(&message.submission, WaiterExpectation::Initialized)?;
-            self.launch_dispatch(
-                ctx,
-                &message.submission,
+            let command_id =
+                actor.register_operation_waiter(&self.submission, CommandRoute::Initialization)?;
+            actor.launch_dispatch(
+                &self.submission,
                 command_id,
                 move |reservations| {
                     reservations
                         .test_initialization()
                         .reserve_initialize(command_id);
-                    message
-                        .entered_tx
+                    entered_tx
                         .send(())
                         .expect("begin caller dropped before reservation");
-                    // Hold the synchronous submission open after try_claim wins, before the begin reply.
-                    message
-                        .release_rx
+                    release_rx
                         .recv_timeout(Duration::from_secs(5))
                         .expect("reservation gate was not released");
                 },
-                move |hub| hub.initialize(InitializeCommand { command_id }),
+                move |hub| hub.dispatch(InitializeCommand { command_id }),
             )?;
             Ok(())
-        }
-        .await;
+        })();
         submission.resolve(result);
-    }
-}
-
-impl OperationSpec for CancelledRediscovery {
-    type Resource = ();
-    type Output = ();
-    type Correlation = ();
-
-    fn correlation(&self) -> Self::Correlation {}
-
-    fn decode_success(_: (), _: (), _: WaiterSuccess) -> Option<()> {
-        panic!("cancelled rediscovery must not reach success decoding")
     }
 }
 
@@ -203,33 +282,46 @@ pub struct CancelledRediscovery {
     pub checked_tx: oneshot::Sender<(CommandId, GattSessionId)>,
 }
 
-impl Message<CancelledRediscovery> for BlengActor {
-    type Reply = ();
+impl OperationSpec for CancelledRediscovery {
+    type Resource = ();
+    type Output = ();
+    type Correlation = ();
 
-    async fn handle(
-        &mut self,
-        message: CancelledRediscovery,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        Some(self.database.connection_id)
+    }
+
+    fn correlation(&self) -> Self::Correlation {}
+
+    fn decode_success(_: (), _: (), _: WaiterSuccess) -> Option<()> {
+        panic!("cancelled rediscovery must not reach success decoding")
+    }
+
+    fn handle_begin(self, _actor: &mut BlengActor) {
+        panic!("CancelledRediscovery must be run via async test hook")
+    }
+}
+
+impl CancelledRediscovery {
+    pub(crate) async fn handle_async(self, actor: &mut BlengActor) {
+        let submission = self.submission.clone();
         let result = async {
-            message.gate.entered.notify_one();
-            message.gate.release.notified().await;
-            let connection_id = message.database.connection_id;
-            let key = self
+            self.gate.entered.notify_one();
+            self.gate.release.notified().await;
+            let connection_id = self.database.connection_id;
+            let key = actor
                 .reservations
                 .test_connections()
                 .validate_gatt_discovery(connection_id)?;
-            let session_id = self.allocate_resource_id()?.into();
-            let command_id = self.register_operation_waiter(
-                &message.submission,
-                WaiterExpectation::GattDiscovered(connection_id, session_id),
+            let session_id = actor.allocate_resource_id()?.into();
+            let command_id = actor.register_operation_waiter(
+                &self.submission,
+                CommandRoute::Connection { connection_id },
             )?;
             let mut reserved = false;
             assert_eq!(
-                self.launch_dispatch(
-                    ctx,
-                    &message.submission,
+                actor.launch_dispatch(
+                    &self.submission,
                     command_id,
                     |reservations| {
                         reserved = true;
@@ -238,7 +330,7 @@ impl Message<CancelledRediscovery> for BlengActor {
                             .reserve_gatt_discovery(key, command_id, session_id);
                     },
                     move |hub| {
-                        hub.discover_gatt(DiscoverGattCommand {
+                        hub.dispatch(DiscoverGattCommand {
                             command_id,
                             connection_id,
                             gatt_session_id: session_id,
@@ -251,18 +343,19 @@ impl Message<CancelledRediscovery> for BlengActor {
                 !reserved,
                 "cancelled rediscovery must never install a draft"
             );
-            assert!(!self.waiters.contains(command_id));
+            assert!(!actor.waiters.contains(command_id));
             assert_eq!(
-                self.reservations
+                actor
+                    .reservations
                     .test_connections()
                     .validate_gatt_discovery(connection_id),
                 Ok(key)
             );
-            let characteristic_id = message.database.services[0].characteristics[0].id;
+            let characteristic_id = self.database.services[0].characteristics[0].id;
             assert_eq!(
-                self.reservations.test_connections().validate_gatt_access(
+                actor.reservations.test_connections().validate_gatt_access(
                     connection_id,
-                    message.database.gatt_session_id,
+                    self.database.gatt_session_id,
                     characteristic_id,
                     GattAccess::Read,
                 ),
@@ -270,7 +363,7 @@ impl Message<CancelledRediscovery> for BlengActor {
                 "the committed session remains readable without a pending discovery"
             );
             assert_eq!(
-                self.reservations.test_connections().validate_gatt_access(
+                actor.reservations.test_connections().validate_gatt_access(
                     connection_id,
                     session_id,
                     characteristic_id,
@@ -279,13 +372,13 @@ impl Message<CancelledRediscovery> for BlengActor {
                 Err(WaiterError::GattNotReady),
                 "the cancelled draft session must not become usable"
             );
-            let resolution = self.reservations.resolve_dispatch(command_id, &Ok(()));
+            let resolution = actor.reservations.resolve_dispatch(command_id, &Ok(()));
             assert!(resolution.events_to_replay.is_empty());
             assert!(matches!(
                 resolution.action,
                 crate::runtime::reservations::DispatchAction::NoAction
             ));
-            message.checked_tx.send((command_id, session_id)).unwrap();
+            self.checked_tx.send((command_id, session_id)).unwrap();
             Err(WaiterError::Cancelled)
         }
         .await;
@@ -293,16 +386,14 @@ impl Message<CancelledRediscovery> for BlengActor {
     }
 }
 
-impl OperationSpec for CancelledConnectionLeaf {
-    type Resource = ();
-    type Output = ();
-    type Correlation = ();
-
-    fn correlation(&self) -> Self::Correlation {}
-
-    fn decode_success(_: (), _: (), _: WaiterSuccess) -> Option<()> {
-        panic!("cancelled connection leaf must not reach success decoding")
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelledLeafKind {
+    Rssi,
+    Read,
+    Write,
+    Disconnect,
+    EnableNotifications,
+    DisableNotifications,
 }
 
 pub struct CancelledConnectionLeaf {
@@ -311,71 +402,87 @@ pub struct CancelledConnectionLeaf {
     pub peripheral_id: PeripheralId,
     pub database: GattDatabase,
     pub active_subscription: SubscriptionId,
-    pub expectation: WaiterExpectation,
+    pub leaf: CancelledLeafKind,
     pub checked_tx: oneshot::Sender<()>,
 }
 
-impl Message<CancelledConnectionLeaf> for BlengActor {
-    type Reply = ();
+impl OperationSpec for CancelledConnectionLeaf {
+    type Resource = ();
+    type Output = ();
+    type Correlation = ();
 
-    async fn handle(
-        &mut self,
-        message: CancelledConnectionLeaf,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        Some(self.database.connection_id)
+    }
+
+    fn correlation(&self) -> Self::Correlation {}
+
+    fn decode_success(_: (), _: (), _: WaiterSuccess) -> Option<()> {
+        panic!("cancelled connection leaf must not reach success decoding")
+    }
+
+    fn handle_begin(self, _actor: &mut BlengActor) {
+        panic!("CancelledConnectionLeaf must be run via async test hook")
+    }
+}
+
+impl CancelledConnectionLeaf {
+    pub(crate) async fn handle_async(self, actor: &mut BlengActor) {
+        let submission = self.submission.clone();
         let result = async {
-            let key = message.peripheral_id;
-            let connection_id = message.database.connection_id;
-            let session_id = message.database.gatt_session_id;
-            let characteristic_id = message.database.services[0].characteristics[0].id;
+            let key = self.peripheral_id;
+            let connection_id = self.database.connection_id;
+            let session_id = self.database.gatt_session_id;
+            let characteristic_id = self.database.services[0].characteristics[0].id;
             let provisional_subscription = 100.into();
-            let expectation = message.expectation;
-            let cancelling_rssi = matches!(expectation, WaiterExpectation::RssiRead(_));
-            let sibling_expectation = if cancelling_rssi {
-                WaiterExpectation::CharacteristicRead(connection_id, session_id, characteristic_id)
-            } else {
-                WaiterExpectation::RssiRead(connection_id)
-            };
-            let (sibling_id, mut sibling_rx) = self.register_waiter(sibling_expectation)?;
-            // Retain an unrelated pending sibling without dispatching native work.
+            let leaf = self.leaf;
+            let cancelling_rssi = leaf == CancelledLeafKind::Rssi;
+            let (sibling_id, mut sibling_rx) =
+                actor.register_waiter(CommandRoute::Connection { connection_id })?;
             if cancelling_rssi {
-                self.reservations.test_connections().reserve_read(
+                actor.reservations.test_connections().reserve_read(
                     key,
                     sibling_id,
                     session_id,
                     characteristic_id,
                 );
             } else {
-                self.reservations
+                actor
+                    .reservations
                     .test_connections()
                     .reserve_rssi(key, sibling_id);
             }
-            message.gate.entered.notify_one();
-            message.gate.release.notified().await;
-            let command_id = self.register_operation_waiter(&message.submission, expectation)?;
+            self.gate.entered.notify_one();
+            self.gate.release.notified().await;
+            let command_id = if leaf == CancelledLeafKind::Disconnect {
+                actor.register_disconnect_waiter(&self.submission, connection_id)?
+            } else {
+                actor.register_operation_waiter(
+                    &self.submission,
+                    CommandRoute::Connection { connection_id },
+                )?
+            };
             let mut reserved = false;
             assert_eq!(
-                self.launch_dispatch(
-                    ctx,
-                    &message.submission,
+                actor.launch_dispatch(
+                    &self.submission,
                     command_id,
                     |reservations| {
                         reserved = true;
-                        match expectation {
-                            WaiterExpectation::RssiRead(_) => reservations
+                        match leaf {
+                            CancelledLeafKind::Rssi => reservations
                                 .test_connections()
                                 .reserve_rssi(key, command_id),
-                            WaiterExpectation::CharacteristicRead(..) => reservations
+                            CancelledLeafKind::Read => reservations
                                 .test_connections()
                                 .reserve_read(key, command_id, session_id, characteristic_id),
-                            WaiterExpectation::CharacteristicWritten(..) => reservations
+                            CancelledLeafKind::Write => reservations
                                 .test_connections()
                                 .reserve_write(key, command_id, session_id, characteristic_id),
-                            WaiterExpectation::Disconnected(_) => reservations
+                            CancelledLeafKind::Disconnect => reservations
                                 .test_connections()
                                 .reserve_disconnect(key, command_id),
-                            WaiterExpectation::NotificationsEnabled(..) => {
+                            CancelledLeafKind::EnableNotifications => {
                                 reservations.test_connections().reserve_notification_enable(
                                     key,
                                     command_id,
@@ -385,23 +492,22 @@ impl Message<CancelledConnectionLeaf> for BlengActor {
                                     NotificationModeRequest::PlatformDefault,
                                 )
                             }
-                            WaiterExpectation::NotificationsDisabled(..) => reservations
+                            CancelledLeafKind::DisableNotifications => reservations
                                 .test_connections()
                                 .reserve_notification_disable(
                                     key,
                                     command_id,
-                                    message.active_subscription,
+                                    self.active_subscription,
                                 ),
-                            _ => unreachable!(),
                         }
                     },
-                    move |_| panic!("cancelled {expectation:?} must never dispatch"),
+                    move |_| panic!("cancelled {leaf:?} must never dispatch"),
                 ),
                 Err(WaiterError::Cancelled)
             );
-            assert!(!reserved, "{expectation:?} must skip its reserve closure");
+            assert!(!reserved, "{leaf:?} must skip its reserve closure");
             assert!(
-                !self.waiters.contains(command_id),
+                !actor.waiters.contains(command_id),
                 "cancelled waiter must be retired"
             );
             assert!(matches!(
@@ -409,16 +515,15 @@ impl Message<CancelledConnectionLeaf> for BlengActor {
                 Err(oneshot::error::TryRecvError::Empty)
             ));
             assert_eq!(
-                self.reservations.waiter_result(1.into()),
+                actor.reservations.waiter_result(1.into()),
                 Some(Ok(WaiterSuccess::Connected(connection_id)))
             );
-            let unresolved = self.reservations.resolve_dispatch(command_id, &Ok(()));
+            let unresolved = actor.reservations.resolve_dispatch(command_id, &Ok(()));
             assert!(unresolved.events_to_replay.is_empty());
             assert!(matches!(
                 unresolved.action,
                 crate::runtime::reservations::DispatchAction::NoAction
             ));
-            // A real correlated callback must still belong to the sibling's unresolved submission.
             let (callback, expected) = if cancelling_rssi {
                 let value = vec![0x56, 0x78];
                 (
@@ -447,40 +552,42 @@ impl Message<CancelledConnectionLeaf> for BlengActor {
                 )
             };
             assert_eq!(
-                self.reservations
+                actor
+                    .reservations
                     .test_connections()
                     .gate_event(callback.clone())
                     .unwrap(),
                 None
             );
-            assert_eq!(self.reservations.waiter_result(sibling_id), None);
-            let resolution = self.reservations.resolve_dispatch(sibling_id, &Ok(()));
+            assert_eq!(actor.reservations.waiter_result(sibling_id), None);
+            let resolution = actor.reservations.resolve_dispatch(sibling_id, &Ok(()));
             assert!(matches!(
                 resolution.action,
                 crate::runtime::reservations::DispatchAction::NoAction
             ));
             assert_eq!(resolution.events_to_replay, vec![callback]);
             for event in &resolution.events_to_replay {
-                self.reservations.record_event_evidence(event).unwrap();
+                actor.reservations.record_event_evidence(event).unwrap();
             }
-            assert_eq!(self.reservations.waiter_result(sibling_id), None);
-            self.reservations.record_terminal(sibling_id, None);
+            assert_eq!(actor.reservations.waiter_result(sibling_id), None);
+            actor.reservations.record_terminal(sibling_id, None);
             assert_eq!(
-                self.reservations.waiter_result(sibling_id),
+                actor.reservations.waiter_result(sibling_id),
                 Some(Ok(expected.clone()))
             );
-            self.settle_waiter_if_ready(sibling_id);
+            actor.settle_waiter_if_ready(sibling_id);
             assert_eq!(sibling_rx.try_recv(), Ok(Ok(expected)));
-            self.reservations.test_connections().retire_completed();
-            assert_eq!(self.reservations.waiter_result(sibling_id), None);
+            actor.reservations.test_connections().retire_completed();
+            assert_eq!(actor.reservations.waiter_result(sibling_id), None);
             assert_eq!(
-                self.reservations
+                actor
+                    .reservations
                     .test_connections()
                     .validate_rssi(connection_id),
                 Ok(key)
             );
             assert_eq!(
-                self.reservations.test_connections().validate_gatt_access(
+                actor.reservations.test_connections().validate_gatt_access(
                     connection_id,
                     session_id,
                     characteristic_id,
@@ -490,7 +597,8 @@ impl Message<CancelledConnectionLeaf> for BlengActor {
                 "the committed database remains usable without a draft or cancelled I/O slot"
             );
             assert_eq!(
-                self.reservations
+                actor
+                    .reservations
                     .test_connections()
                     .validate_notification_disable(
                         connection_id,
@@ -500,25 +608,27 @@ impl Message<CancelledConnectionLeaf> for BlengActor {
                 Err(WaiterError::SubscriptionNotActive)
             );
             assert_eq!(
-                self.reservations
+                actor
+                    .reservations
                     .test_connections()
                     .validate_notification_disable(
                         connection_id,
                         session_id,
-                        message.active_subscription
+                        self.active_subscription
                     ),
                 Ok((key, characteristic_id)),
                 "the active route keeps its exact session/characteristic and no disable transition"
             );
             assert_eq!(
-                self.reservations
+                actor
+                    .reservations
                     .test_connections()
                     .validate_notification_enable(connection_id, session_id, characteristic_id),
                 Err(WaiterError::OperationBusy),
                 "the existing route still excludes a duplicate enable"
             );
             assert_eq!(
-                self.reservations.test_connections().validate_gatt_access(
+                actor.reservations.test_connections().validate_gatt_access(
                     connection_id,
                     session_id,
                     characteristic_id,
@@ -528,28 +638,17 @@ impl Message<CancelledConnectionLeaf> for BlengActor {
                 "the active route still excludes reads of its characteristic"
             );
             assert_eq!(
-                self.reservations
+                actor
+                    .reservations
                     .test_connections()
                     .validate_gatt_discovery(connection_id),
                 Err(WaiterError::GattBusy)
             );
-            message.checked_tx.send(()).unwrap();
+            self.checked_tx.send(()).unwrap();
             Err(WaiterError::Cancelled)
         }
         .await;
         submission.resolve(result);
-    }
-}
-
-impl OperationSpec for BeginInitializeAfterCleanup {
-    type Resource = ();
-    type Output = ();
-    type Correlation = ();
-
-    fn correlation(&self) -> Self::Correlation {}
-
-    fn decode_success(_: (), _: (), _: WaiterSuccess) -> Option<()> {
-        panic!("cleanup before launch must not reach success decoding")
     }
 }
 
@@ -559,104 +658,59 @@ pub struct BeginInitializeAfterCleanup {
     pub expected_error: WaiterError,
 }
 
-impl Message<BeginInitializeAfterCleanup> for BlengActor {
-    type Reply = ();
+impl OperationSpec for BeginInitializeAfterCleanup {
+    type Resource = ();
+    type Output = ();
+    type Correlation = ();
 
-    async fn handle(
-        &mut self,
-        message: BeginInitializeAfterCleanup,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = async {
-            self.require_open()?;
-            self.reservations
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        None
+    }
+
+    fn correlation(&self) -> Self::Correlation {}
+
+    fn decode_success(_: (), _: (), _: WaiterSuccess) -> Option<()> {
+        panic!("cleanup before launch must not reach success decoding")
+    }
+
+    fn handle_begin(self, actor: &mut BlengActor) {
+        let submission = self.submission.clone();
+        let result = (|| {
+            actor.require_open()?;
+            actor
+                .reservations
                 .test_initialization()
                 .require_not_started()?;
-            let command_id = self
-                .register_operation_waiter(&message.submission, WaiterExpectation::Initialized)?;
-            match message.phase {
-                RuntimePhase::Open => self.lifecycle.start_cleanup(),
+            let command_id =
+                actor.register_operation_waiter(&self.submission, CommandRoute::Initialization)?;
+            match self.phase {
+                RuntimePhase::Open => actor.lifecycle.start_cleanup(),
                 RuntimePhase::Closed => {
-                    self.lifecycle.mark_closed();
-                    self.lifecycle.start_cleanup();
+                    actor.lifecycle.mark_closed();
+                    actor.lifecycle.start_cleanup();
                 }
-                RuntimePhase::Faulted => self.lifecycle.fault(),
+                RuntimePhase::Faulted => actor.lifecycle.fault(),
             }
-            let error = self
+            let error = actor
                 .launch_dispatch(
-                    ctx,
-                    &message.submission,
+                    &self.submission,
                     command_id,
                     |_| panic!("cleanup before launch must not reserve initialization"),
                     |_| panic!("cleanup before launch must not dispatch a backend command"),
                 )
                 .expect_err("cleanup before launch must reject dispatch");
-            assert_eq!(error, message.expected_error);
-            assert!(!self.waiters.contains(command_id));
+            assert_eq!(error, self.expected_error);
+            assert!(!actor.waiters.contains(command_id));
             assert_eq!(
-                self.reservations
+                actor
+                    .reservations
                     .test_initialization()
                     .require_not_started(),
                 Ok(())
             );
-            assert_eq!(self.lifecycle.phase(), message.phase);
-            // A handler error leaves guard retirement to run_operation, without acknowledging launch.
+            assert_eq!(actor.lifecycle.phase(), self.phase);
             Err(error)
-        }
-        .await;
+        })();
         submission.resolve(result);
-    }
-}
-
-pub struct CheckConsumedIds;
-
-impl Message<CheckConsumedIds> for BlengActor {
-    type Reply = Result<(), WaiterError>;
-
-    async fn handle(
-        &mut self,
-        _: CheckConsumedIds,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let mut receivers = Vec::new();
-        for expected in 1..=64 {
-            assert_eq!(self.allocate_resource_id()?, expected);
-            let (command, receiver) = self.register_waiter(WaiterExpectation::TerminalOnly)?;
-            assert_eq!(command, CommandId { value: expected });
-            receivers.push(receiver);
-        }
-
-        // Resource-creating commands allocate their resource before registering a waiter.
-        assert_eq!(self.allocate_resource_id()?, 65);
-        assert!(matches!(
-            self.register_waiter(WaiterExpectation::TerminalOnly),
-            Err(WaiterError::CapacityExceeded)
-        ));
-        self.waiters.cancel(1.into());
-        assert_eq!(receivers[0].try_recv(), Ok(Err(WaiterError::Cancelled)));
-
-        assert_eq!(self.allocate_resource_id()?, 66);
-        let (command, mut receiver) = self.register_waiter(WaiterExpectation::TerminalOnly)?;
-        assert_eq!(
-            command,
-            66.into(),
-            "failed registration must consume its command ID"
-        );
-        self.waiters.cancel(command);
-        assert_eq!(receiver.try_recv(), Ok(Err(WaiterError::Cancelled)));
-
-        let (next_command, _receiver) = self.register_waiter(WaiterExpectation::TerminalOnly)?;
-        assert_eq!(next_command, 67.into(), "cancellation must not reuse an ID");
-        assert_eq!(self.allocate_resource_id()?, 67);
-        assert_eq!(self.allocate_resource_id()?, 68);
-        self.waiters.cancel(next_command);
-        let (next_command, _receiver) = self.register_waiter(WaiterExpectation::TerminalOnly)?;
-        assert_eq!(
-            next_command,
-            68.into(),
-            "resource allocation must not advance commands"
-        );
-        Ok(())
     }
 }

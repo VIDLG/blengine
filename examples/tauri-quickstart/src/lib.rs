@@ -3,23 +3,24 @@
 //! One crate, three targets — the platform decides which entry runs.
 //!
 //! * **Desktop** (`src/main.rs`, binary `bleng-tauri-quickstart`): the binary parses the window's
-//!   options and calls [`run`]; the plugin assembles the backend during its own setup.
-//! * **Android** ([`run_mobile`], the `mobile_entry_point`): the platform owns the BLE stack, so
-//!   the plugin is installed deferred and assembles the Rust Android backend itself during setup.
+//!   options into a `BackendChoice` and calls [`run`]; the plugin assembles that owner during
+//!   setup, so this sample builds nothing itself.
+//! * **Android** ([`run_mobile`], the `mobile_entry_point`): `init(BackendChoice::Android)`;
+//!   the plugin registers its shipped Kotlin class before assembling that owner.
 //! * **iOS** ([`run_mobile`]): the Rust Apple backend creates its central in this process, so the
-//!   same assembly the desktop window uses applies. A build without `apple-rust-backend` falls
-//!   back to the in-memory backend, which never touches a radio.
+//!   same owner the desktop window selects applies. A build without `apple-backend` falls back
+//!   to the in-memory owner, which never touches a radio.
 //!
 //! The automated mobile lanes (scene plans, receipts) belong to `tests/consumers/tauri-bleng`;
 //! this sample only opens its own window (`ui/`), never the workbench's dashboard.
 
-use tauri_plugin_bleng::Backend;
+use tauri_plugin_bleng::BackendChoice;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
-/// The app. The desktop binary hands its parsed backend choice here; the mobile entry passes
-/// `None`, because the platform decides (see [`run_mobile`]).
-pub fn run(backend: Option<Backend>) {
+/// The app. The desktop binary hands its `--backend`/`BLENG_DESKTOP_BACKEND` choice here; the
+/// mobile entry passes `None`, because the platform decides (see [`run_mobile`]).
+pub fn run(backend: Option<BackendChoice>) {
     // Diagnostics go where the platform can show them: stderr on desktop (and in the iOS console,
     // which Tauri's `log_stdout` wires up for both streams), logcat on Android, where a native
     // process has no usable stderr. The library tiers only emit records; the process installs the
@@ -53,38 +54,25 @@ pub fn run(backend: Option<Backend>) {
         }
     }));
 
-    // Android's platform half is the plugin's: it is registered from Rust and assembles the Rust
-    // Android backend during its own setup, so there is no backend for this app to choose.
+    // On Android the plugin ships that platform half, so the owner is the Android backend.
     #[cfg(target_os = "android")]
     let builder = {
         let _ = backend;
-        builder.plugin(tauri_plugin_bleng::init_deferred())
+        builder.plugin(tauri_plugin_bleng::init(BackendChoice::Android))
     };
-    // The build decides the default; an explicit choice (flag, or the same option through
-    // `BLENG_DESKTOP_BACKEND`) always wins.
+    // Elsewhere the plugin assembles the owner this app chose during setup, after the platform's
+    // app object exists. The demo's default is the real radio when this build links it, otherwise
+    // the in-memory owner — which is what lets the sample start on a machine with no Bluetooth and
+    // no permission prompt. A build with neither answers the in-memory choice, so the plugin fails
+    // in setup with `NotLinked` and names the feature to rebuild with.
     #[cfg(not(target_os = "android"))]
-    let builder = {
-        let backend = match backend {
-            Some(backend) => backend,
-            None if cfg!(feature = "apple-rust-backend") => Backend::AppleRust,
-            #[cfg(feature = "dev-fake-backend")]
-            None => {
-                tracing::warn!(
-                    "no apple-rust-backend linked; using the in-memory fake (not RF evidence)"
-                );
-                Backend::Fake
-            }
-            #[cfg(not(feature = "dev-fake-backend"))]
-            None => {
-                eprintln!(
-                    "bleng-tauri-quickstart: no backend: build with \
-                     `--features apple-rust-backend`, or pass `--backend`"
-                );
-                std::process::exit(2);
-            }
-        };
-        builder.plugin(tauri_plugin_bleng::init(backend))
-    };
+    let builder = builder.plugin(tauri_plugin_bleng::init(backend.unwrap_or(
+        if cfg!(feature = "apple-backend") {
+            BackendChoice::Apple
+        } else {
+            BackendChoice::InMemory
+        },
+    )));
 
     let app = builder
         .build(tauri::generate_context!())
@@ -105,7 +93,7 @@ pub fn run(backend: Option<Backend>) {
 
 /// The mobile entry point. The attribute — not the body — is what matters: it exports the
 /// `start_app` symbol the platform calls, and that symbol takes no arguments, so the body only
-/// hands the call to [`run`] with no backend choice.
+/// hands the call to [`run`] with no owner choice.
 #[cfg(mobile)]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run_mobile() {

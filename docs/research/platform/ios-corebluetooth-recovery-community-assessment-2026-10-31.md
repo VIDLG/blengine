@@ -42,9 +42,9 @@ best-effort automatic recovery
 
 本地官方快照：
 
-- [`CBCentralManager`](../../../platform-api-reference/apple/cbcentralmanager.md)
-- [`CBCentralManagerDelegate`](../../../platform-api-reference/apple/cbcentralmanagerdelegate.md)
-- [`CBPeer.identifier`](../../../platform-api-reference/apple/cbpeer-identifier.md)
+- [`CBCentralManager`](../../platform-api-reference/apple/cbcentralmanager.md)
+- [`CBCentralManagerDelegate`](../../platform-api-reference/apple/cbcentralmanagerdelegate.md)
+- [`CBPeer.identifier`](../../platform-api-reference/apple/cbpeer-identifier.md)
 
 ## 社区实现观察
 
@@ -85,13 +85,13 @@ best-effort automatic recovery
 - 这些库不能改变 CoreBluetooth 的系统 callback 交付边界；
 - 引入它们还会增加第二套 operation、identity、queue 和 retry semantics，不会移除 BleHub 必须保留的 correlation/retirement 代码。
 
-参考：[`swift-ble-ecosystem-assessment.md`](swift-ble-ecosystem-assessment.md)。
+参考：历史 Swift BLE 生态评估（已随 Swift 后端于 2026-12-04 退役，见 Git 历史）。
 
 ## 与本项目真实证据的对照
 
 ### 健康进程中的 Central recreation
 
-[`2026-10-30-ios-central-recovery-spike.md`](../../testing/reports/2026-10-30-ios-central-recovery-spike.md) 记录：
+[`2026-10-30-ios-central-recovery-spike.md`](../../testing/reports/2026-10/2026-10-30-ios-central-recovery-spike.md) 记录：
 
 - 健康进程中替换 `CBCentralManager` 后可以再次收到 advertisement；
 - 该结果只是 diagnostic，不证明 radio system-loss recovery；
@@ -99,7 +99,7 @@ best-effort automatic recovery
 
 ### 真实 radio OFF/ON
 
-[`2026-10-31-ios-system-loss-fresh-owner-platform-timeout.md`](../../testing/reports/2026-10-31-ios-system-loss-fresh-owner-platform-timeout.md) 记录：
+[`2026-10-31-ios-system-loss-fresh-owner-platform-timeout.md`](../../testing/reports/2026-10/2026-10-31-ios-system-loss-fresh-owner-platform-timeout.md) 记录：
 
 - Bluetooth OFF/ON、old operation terminals、old resource-zero 和 fresh owner/backend 创建均成立；
 - 独立 sniffer 能看到 Peripheral advertisement；

@@ -1,9 +1,5 @@
 # BLeng cleanup：所有权、锁与完成语义
 
-[English](bleng-cleanup-design-2026-10-07.md) | 简体中文
-
-中英文版本描述同一份实现。后续调整所有权、锁、完成条件或异常策略时，应同步更新两个版本。
-
 ## 状态与范围
 
 本文记录 [`crates/bleng/src/cleanup.rs`](../../../crates/bleng/src/cleanup.rs) 当前实现的设计，不提出新的架构方案，也不赋予原生 BLE 关闭操作比平台实际能力更强的保证。
@@ -88,7 +84,7 @@ runtime 的 `RuntimePhase::Open` 表示 runtime 仍接受工作，不表示蓝�
 
 直到 commit 完成所有权登记，并尝试调度必要的 rejected 清理之后，admission guard 才释放名额。
 
-`BackendPort` 合并了原来的 assembly port 和 event bridge，因为它们都只需要 actor handle 与共享 lifecycle。assembly 将同一个 `Arc<BackendPort>` 的克隆作为 `Arc<dyn BleEventSink>` 交给 Hub，不再构造第二个 bridge 对象。backend 回调只获得 sink 接口。端口不持有 `RuntimeOwner`。[`runtime/messages.rs`](../../../crates/bleng/src/runtime/messages.rs) 统一 mailbox 协议，BackendPort 直接从中导入 `IngressEvent`；其中两个 ingress/派发结果 handler 只转交 actor 的受限处理入口，Begin handler 仍通过 actor 方法显式编排准入；状态协调封装在 [`runtime/actor.rs`](../../../crates/bleng/src/runtime/actor.rs) 中，字段与 helper 保持私有。admission 与 disposal 记账仍归 cleanup；这种源码职责划分不改变公共 ABI 或处理顺序。
+`BackendPort` 合并了原来的 assembly port 和 event bridge，因为它们都只需要 actor handle 与共享 lifecycle。assembly 将同一个 `Arc<BackendPort>` 的克隆作为 `Arc<dyn BleEventSink>` 交给 Hub，不再构造第二个 bridge 对象。backend 回调只获得 sink 接口。端口不持有 `RuntimeOwner`。[`runtime/messages.rs`](../../../crates/bleng/src/runtime/messages/mod.rs) 统一 mailbox 协议，BackendPort 直接从中导入 `IngressEvent`；其中两个 ingress/派发结果 handler 只转交 actor 的受限处理入口，Begin handler 仍通过 actor 方法显式编排准入；状态协调封装在 [`runtime/actor.rs`](../../../crates/bleng/src/runtime/actor.rs) 中，字段与 helper 保持私有。admission 与 disposal 记账仍归 cleanup；这种源码职责划分不改变公共 ABI 或处理顺序。
 
 ```mermaid
 sequenceDiagram
@@ -202,7 +198,7 @@ worker 只需要持有 Hub 和共享 coordinator，执行同步 dispose，再通
 5. Admission guard 析构，释放名额。
 6. 直到这个晚到 Hub 的结果 slot 有结果，cleanup 才能完成。
 
-如果 foreign assembly 失败，没有产生可供 commit 的 Hub，相关原生回滚由 canonical 构造/回滚路径负责；admission guard 仍会释放名额。cleanup 不会给一个从未登记的 Hub 凭空创建 slot。相关源码见 [`BleHub` 构造与 disposal](../../../crates/blehub/src/hub.rs) 和 [canonical assembly](../../../crates/blehub/src/assembly.rs)。
+如果 foreign assembly 失败，没有产生可供 commit 的 Hub，相关原生回滚由 canonical 构造/回滚路径负责；admission guard 仍会释放名额。cleanup 不会给一个从未登记的 Hub 凭空创建 slot。相关源码见 [`BleHub` 构造与 disposal](../../../crates/bleng-core/src/gate.rs) 和 [canonical assembly](../../../crates/bleng-core/src/gate.rs)。
 
 reservation 防止 close 在第 2 步和第 4 步之间过早返回。没有必要在整个 foreign assembly 期间持有 cleanup mutex；那反而会引入阻塞和重入风险。
 
@@ -341,7 +337,7 @@ runtime 调用方通过 lifecycle 的方法执行 admission、取得可派发 Hu
 
 操作状态仍由 actor 串行持有。`WaiterRegistry` 留在 actor 中，使登记和结果交付无需额外锁即可串行完成，不放进共享的 `RuntimeLifecycle`。actor 的 `event_tx` 向 owner 的 FIFO 发布 BLE 事件，供 `next_event()` 读取；它与 lifecycle phase 通知、单命令 oneshot 结果是三条不同的通道。初始化统一由 `InitializationState` 表示 `NotStarted`、`Pending`、`Ready`、`Rejected`：超时/取消保留 Pending 来处理晚到回调；成功时先结算 waiter，再释放完成证据。派发拒绝释放 pending 证据，只在 Rejected 中保留一个关联命令 ID；干净拒绝启动 cleanup 而不 fault，后续关联回调则在公开发布前触发 fault，不再误入派发前缓冲。详细说明见 [waiter 设计](bleng-waiter-design-2026-10-06.md)。
 
-owner 中的 `Duration` 参数称为 `timeout`；私有 `run_operation(timeout, make_message)` 执行 Hub 预检查并计算一次绝对 deadline。`make_message: FnOnce(BeginHandoff) -> M` 是同步消息工厂，不是 ask future：owner 调用它构造消息，在 Kameo 消费消息前通过 `message.correlation()` 保存轻量的 `M::Correlation` ID，再统一执行 `timeout_at(deadline, actor.ask(message))`。ticket 的 `wait_until(deadline)` 使用同一个 deadline；等待成功后调用 `M::decode_success(correlation, reply.resource, success)`，错误路径不进入成功解码。全部 11 个 `Begin*` 类型实现 [`messages.rs`](../../../crates/bleng/src/runtime/messages.rs) 的私有 `OperationResult` 接口，定义 `Resource`、`Output`、`Correlation`、`correlation(&self)` 与 `decode_success`。原有 variant 与 ID 检查全部保留；不匹配返回 `None`，由 owner 触发 lifecycle fault 并返回 `TransportFault`，解码本身不依赖 lifecycle。
+owner 中的 `Duration` 参数称为 `timeout`；私有 `run_operation(timeout, make_message)` 执行 Hub 预检查并计算一次绝对 deadline。`make_message: FnOnce(BeginHandoff) -> M` 是同步消息工厂，不是 ask future：owner 调用它构造消息，在 Kameo 消费消息前通过 `message.correlation()` 保存轻量的 `M::Correlation` ID，再统一执行 `timeout_at(deadline, actor.ask(message))`。ticket 的 `wait_until(deadline)` 使用同一个 deadline；等待成功后调用 `M::decode_success(correlation, reply.resource, success)`，错误路径不进入成功解码。全部 11 个 `Begin*` 类型实现 [`messages.rs`](../../../crates/bleng/src/runtime/messages/mod.rs) 的私有 `OperationResult` 接口，定义 `Resource`、`Output`、`Correlation`、`correlation(&self)` 与 `decode_success`。原有 variant 与 ID 检查全部保留；不匹配返回 `None`，由 owner 触发 lifecycle fault 并返回 `TransportFault`，解码本身不依赖 lifecycle。
 
 测试 fixture 也实现相同接口，不再传入结果映射闭包；不克隆消息或 payload，不增加 boxing 或执行层，`WaiterSuccess` 仍是数据 enum。`From` 无法表达这种可能失败、且需要请求与 reply 中预期 ID 的解码。逐操作检查见[中文操作流程](bleng-actor-reservations-design-2026-10-07.zh-CN.md#owner-操作与绝对-deadline)。Begin 保护改用 `scopeguard::guard`，不再保留自定义 guard/armed bool；闭包只捕获 lifecycle，放弃原子 token 时仅在已 claimed 的情况下 fault。超时先显式 drop guard 再分类 phase/错误；收到 `BeginReply` 则用 `drop(ScopeGuard::into_inner(handoff))`，在证据等待前释放 lifecycle/token。`WaiterTicket` 仍负责领域退休，不改为通用 guard。调用方 deadline 不限制原生 disposal 时长，也不替代 shutdown coordinator。cleanup 不会把 runtime fault 变成成功的 BLE 命令，也不保证取消已经 dispatch 的操作。
 

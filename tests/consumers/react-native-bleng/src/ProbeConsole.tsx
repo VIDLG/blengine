@@ -21,6 +21,10 @@ export function ProbeConsole({ scan }: { scan: Controller }): React.JSX.Element 
       <View testID={Ids.probe.autoStrip} style={styles.row}>
         <CommandButton identifier={Ids.controls.autoConnect} title="Auto-connect"
           onPress={() => { void scan.autoConnect() }} disabled={!scan.canAutoConnect} />
+        <CommandButton identifier={Ids.controls.createBond} title="Create bond"
+          onPress={() => { void scan.createBond() }} disabled={!scan.canCreateBond} />
+        <CommandButton identifier={Ids.controls.removeBond} title="Remove bond"
+          onPress={() => { void scan.removeBond() }} disabled={!scan.canRemoveBond} />
       </View>
       <View testID={Ids.probe.inventoryStrip} style={styles.row}>
         <CommandButton identifier={Ids.controls.devicesBonded} title="Bonded inventory"
@@ -37,16 +41,6 @@ export function ProbeConsole({ scan }: { scan: Controller }): React.JSX.Element 
             not know the identity, so the scene can assert the platform's own answer. */}
         <CommandButton identifier={Ids.controls.adoptPlatform} title="Adopt platform"
           onPress={() => { void scan.adoptPlatform() }} disabled={!scan.canAdoptPlatform} />
-      </View>
-      {/* Radio power. Both platforms refuse this on the devices we test (Android: any app
-          targeting API 33+ that is not DO/PO/system; Apple: CoreBluetooth exposes no radio
-          control), so the scene proves the App reports the platform's own refusal as itself
-          instead of pretending the radio changed. */}
-      <View testID={Ids.probe.radioStrip} style={styles.row}>
-        <CommandButton identifier={Ids.controls.radioOff} title="Radio off"
-          onPress={() => { void scan.setRadio(false) }} disabled={!scan.canSetRadio} />
-        <CommandButton identifier={Ids.controls.radioOn} title="Radio on"
-          onPress={() => { void scan.setRadio(true) }} disabled={!scan.canSetRadio} />
       </View>
       <Text style={styles.note}>
         Auto-connect is a standing request: the scene asks while the peer is absent, then proves

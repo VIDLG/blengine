@@ -3,7 +3,7 @@ use super::super::{
     PublicationDecision, PublicationGate, PublicationRelease, ScopedPublication,
 };
 use crate::waiter::WaiterError;
-use blehub::{BleErrorCategory, BleEventError, CancelOutcome};
+use bleng_core::{BleErrorCategory, BleEventError, CancelOutcome};
 
 #[test]
 fn initialization_failure_does_not_skip_other_roots_retirement() {
@@ -57,7 +57,7 @@ fn initialization_failure_does_not_skip_other_roots_retirement() {
 fn scan_start_dispatch_rejection_removes_only_the_released_command_entry() {
     use super::super::{ReconciliationFault, ReservationCoordinator};
     use crate::runtime::command::CommandRoute;
-    use blehub::{BleEvent, CommandDispatchError, CommandId};
+    use bleng_core::{BleEvent, CommandDispatchError, CommandId};
 
     for with_callback in [false, true] {
         let mut reservations = ReservationCoordinator::default();
@@ -126,7 +126,7 @@ fn scan_start_dispatch_rejection_removes_only_the_released_command_entry() {
 fn scan_stop_dispatch_rejection_releases_command_but_preserves_session_and_replay() {
     use super::super::ReservationCoordinator;
     use crate::runtime::command::CommandRoute;
-    use blehub::{BleEvent, CommandDispatchError, CommandId, ScanStopReason, ScanStopResult};
+    use bleng_core::{BleEvent, CommandDispatchError, CommandId, ScanStopReason, ScanStopResult};
 
     for passive_end in [false, true] {
         let mut reservations = ReservationCoordinator::default();
@@ -451,13 +451,14 @@ fn cancel_state_local_resolution_before_rejection_does_not_dispatch_native_contr
         CancellationDecision::AlreadyRequested(receipt) => receipt,
         _ => panic!("local resolution retains the shared receipt until retirement"),
     };
+    assert!(!completion.is_completed());
     let resolution = progress.resolve_rejected_dispatch(DispatchAction::NoAction, |_| {
         panic!("no callbacks were buffered")
     });
     assert!(resolution.events_to_replay.is_empty());
     assert!(!progress.try_claim_cancellation_dispatch());
     assert!(!progress.is_complete(true));
-    assert!(!completion.is_completed());
+    assert!(completion.is_completed());
     drop(progress);
     assert!(completion.is_completed());
     assert_eq!(*receipt.borrow(), Some(Ok(CancelOutcome::Requested)));
@@ -466,8 +467,17 @@ fn cancel_state_local_resolution_before_rejection_does_not_dispatch_native_contr
 }
 
 #[test]
+fn dropping_unsettled_command_progress_does_not_confirm_completed() {
+    let progress = CommandProgress::new(1.into());
+    let completion = progress.completion_observer();
+    assert!(!completion.is_completed());
+    drop(progress);
+    assert!(!completion.is_completed());
+}
+
+#[test]
 fn cancellation_receipt_gates_retirement_without_erasing_terminal_evidence() {
-    use blehub::{BleErrorCategory, BleEventError};
+    use bleng_core::{BleErrorCategory, BleEventError};
 
     for terminal in [
         Ok(()),
@@ -528,7 +538,7 @@ fn typed_boundary_duplicate_dispatch_ack_does_not_drain_pending_public_evidence(
         CancellationDecision::Accepted(_)
     ));
     assert!(progress.try_claim_cancellation_dispatch());
-    let event = blehub::BleEvent::CommandCompleted {
+    let event = bleng_core::BleEvent::CommandCompleted {
         command_id: 1.into(),
         error: None,
     };
@@ -576,7 +586,7 @@ fn typed_boundary_duplicate_dispatch_ack_does_not_drain_pending_public_evidence(
 
 #[test]
 fn accepted_cancelled_terminal_publishes_when_scope_has_no_other_pending_control() {
-    let event = blehub::BleEvent::CommandCompleted {
+    let event = bleng_core::BleEvent::CommandCompleted {
         command_id: 1.into(),
         error: None,
     };

@@ -48,20 +48,7 @@
                ReferencedContainer = "container:BleHubBlengHost.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
-         <BuildActionEntry
-            buildForTesting = "YES"
-            buildForRunning = "NO"
-            buildForProfiling = "NO"
-            buildForArchiving = "NO"
-            buildForAnalyzing = "NO">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "F604F15CD116DC4CCA69820B"
-               BuildableName = "BleHubBlengHostDeviceTests.xctest"
-               BlueprintName = "BleHubBlengHostDeviceTests"
-               ReferencedContainer = "container:BleHubBlengHost.xcodeproj">
-            </BuildableReference>
-         </BuildActionEntry>
+
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -90,16 +77,7 @@
                ReferencedContainer = "container:BleHubBlengHost.xcodeproj">
             </BuildableReference>
          </TestableReference>
-         <TestableReference
-            skipped = "NO">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "F604F15CD116DC4CCA69820B"
-               BuildableName = "BleHubBlengHostDeviceTests.xctest"
-               BlueprintName = "BleHubBlengHostDeviceTests"
-               ReferencedContainer = "container:BleHubBlengHost.xcodeproj">
-            </BuildableReference>
-         </TestableReference>
+
       </Testables>
    </TestAction>
    <LaunchAction

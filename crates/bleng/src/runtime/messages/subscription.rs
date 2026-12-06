@@ -1,4 +1,12 @@
-use super::*;
+use bleng_core::{
+    ConnectionId, GattCharacteristicId, GattSessionId, NotificationAction, NotificationModeRequest,
+    SetNotificationsCommand, SubscriptionId,
+};
+
+use super::{BlengActor, CommandRoute, OperationSpec};
+use crate::{
+    NotificationSubscription, runtime::shared::OperationSubmission, waiter::WaiterSuccess,
+};
 
 pub(crate) struct BeginEnableNotifications {
     pub(crate) submission: OperationSubmission<SubscriptionId>,
@@ -17,8 +25,12 @@ pub(crate) struct BeginDisableNotifications {
 
 impl OperationSpec for BeginEnableNotifications {
     type Resource = SubscriptionId;
-    type Output = (SubscriptionId, Option<NotificationMode>);
+    type Output = NotificationSubscription;
     type Correlation = (ConnectionId, GattSessionId, GattCharacteristicId);
+
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        Some(self.connection)
+    }
 
     fn correlation(&self) -> Self::Correlation {
         (self.connection, self.session, self.characteristic)
@@ -26,7 +38,7 @@ impl OperationSpec for BeginEnableNotifications {
 
     fn decode_success(
         (connection, session, characteristic): Self::Correlation,
-        resource: Self::Resource,
+        subscription: SubscriptionId,
         success: WaiterSuccess,
     ) -> Option<Self::Output> {
         match success {
@@ -38,13 +50,57 @@ impl OperationSpec for BeginEnableNotifications {
                 actual_mode,
             } if connection_id == connection
                 && gatt_session_id == session
-                && subscription_id == resource
+                && subscription_id == subscription
                 && characteristic_id == characteristic =>
             {
-                Some((resource, actual_mode))
+                Some(NotificationSubscription {
+                    subscription: subscription_id,
+                    actual_mode,
+                })
             }
             _ => None,
         }
+    }
+
+    fn handle_begin(self, actor: &mut BlengActor) {
+        actor.admit_operation(self.submission.clone(), |actor| {
+            actor.require_initialized()?;
+            let peripheral_id = actor.validate_notification_enable(
+                self.connection,
+                self.session,
+                self.characteristic,
+            )?;
+            let subscription: SubscriptionId = actor.allocate_resource_id()?.into();
+            let command_id = actor.register_operation_waiter(
+                &self.submission,
+                CommandRoute::Connection {
+                    connection_id: self.connection,
+                },
+            )?;
+            actor.dispatch_command(
+                &self.submission,
+                command_id,
+                |reservations| {
+                    reservations.reserve_notification_enable(
+                        peripheral_id,
+                        command_id,
+                        subscription,
+                        self.session,
+                        self.characteristic,
+                        self.mode,
+                    );
+                },
+                SetNotificationsCommand {
+                    command_id,
+                    connection_id: self.connection,
+                    gatt_session_id: self.session,
+                    subscription_id: subscription,
+                    characteristic_id: self.characteristic,
+                    action: NotificationAction::Enable { mode: self.mode },
+                },
+            )?;
+            Ok(subscription)
+        });
     }
 }
 
@@ -53,140 +109,68 @@ impl OperationSpec for BeginDisableNotifications {
     type Output = ();
     type Correlation = (ConnectionId, GattSessionId, SubscriptionId);
 
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        Some(self.connection)
+    }
+
     fn correlation(&self) -> Self::Correlation {
         (self.connection, self.session, self.subscription)
     }
 
     fn decode_success(
         (connection, session, subscription): Self::Correlation,
-        (): Self::Resource,
+        _resource: (),
         success: WaiterSuccess,
-    ) -> Option<Self::Output> {
+    ) -> Option<()> {
         match success {
             WaiterSuccess::NotificationsDisabled(
-                found_connection,
-                found_session,
-                found_subscription,
+                connection_id,
+                gatt_session_id,
+                subscription_id,
                 _,
-            ) if found_connection == connection
-                && found_session == session
-                && found_subscription == subscription =>
+            ) if connection_id == connection
+                && gatt_session_id == session
+                && subscription_id == subscription =>
             {
                 Some(())
             }
             _ => None,
         }
     }
-}
 
-impl Message<BeginEnableNotifications> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginEnableNotifications,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = (|| {
-            self.require_open()?;
-            self.require_initialized()?;
-            let peripheral_id = self.validate_notification_enable(
-                message.connection,
-                message.session,
-                message.characteristic,
+    fn handle_begin(self, actor: &mut BlengActor) {
+        actor.admit_operation(self.submission.clone(), |actor| {
+            actor.require_initialized()?;
+            let (peripheral_id, characteristic) = actor.validate_notification_disable(
+                self.connection,
+                self.session,
+                self.subscription,
             )?;
-            let subscription: SubscriptionId = self.allocate_resource_id()?.into();
-            let command_id = self.register_operation_waiter(
-                &message.submission,
-                WaiterExpectation::NotificationsEnabled(
-                    message.connection,
-                    message.session,
-                    subscription,
-                    message.characteristic,
-                ),
-            )?;
-            self.launch_dispatch(
-                ctx,
-                &message.submission,
-                command_id,
-                |reservations| {
-                    reservations.reserve_notification_enable(
-                        peripheral_id,
-                        command_id,
-                        subscription,
-                        message.session,
-                        message.characteristic,
-                        message.mode,
-                    );
-                },
-                move |hub| {
-                    hub.set_notifications(SetNotificationsCommand {
-                        command_id,
-                        connection_id: message.connection,
-                        gatt_session_id: message.session,
-                        subscription_id: subscription,
-                        characteristic_id: message.characteristic,
-                        action: NotificationAction::Enable { mode: message.mode },
-                    })
+            let command_id = actor.register_operation_waiter(
+                &self.submission,
+                CommandRoute::Connection {
+                    connection_id: self.connection,
                 },
             )?;
-            Ok(subscription)
-        })();
-        submission.resolve(result);
-    }
-}
-
-impl Message<BeginDisableNotifications> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginDisableNotifications,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = (|| {
-            self.require_open()?;
-            self.require_initialized()?;
-            let (peripheral_id, characteristic) = self.validate_notification_disable(
-                message.connection,
-                message.session,
-                message.subscription,
-            )?;
-            let command_id = self.register_operation_waiter(
-                &message.submission,
-                WaiterExpectation::NotificationsDisabled(
-                    message.connection,
-                    message.session,
-                    message.subscription,
-                    characteristic,
-                ),
-            )?;
-            self.launch_dispatch(
-                ctx,
-                &message.submission,
+            actor.dispatch_command(
+                &self.submission,
                 command_id,
                 |reservations| {
                     reservations.reserve_notification_disable(
                         peripheral_id,
                         command_id,
-                        message.subscription,
+                        self.subscription,
                     );
                 },
-                move |hub| {
-                    hub.set_notifications(SetNotificationsCommand {
-                        command_id,
-                        connection_id: message.connection,
-                        gatt_session_id: message.session,
-                        subscription_id: message.subscription,
-                        characteristic_id: characteristic,
-                        action: NotificationAction::Disable,
-                    })
+                SetNotificationsCommand {
+                    command_id,
+                    connection_id: self.connection,
+                    gatt_session_id: self.session,
+                    subscription_id: self.subscription,
+                    characteristic_id: characteristic,
+                    action: NotificationAction::Disable,
                 },
-            )?;
-            Ok(())
-        })();
-        submission.resolve(result);
+            )
+        });
     }
 }

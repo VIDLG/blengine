@@ -10,7 +10,7 @@ import { PROTOCOL_VERSION, buildScanFilters, parseCompanyId, parseHexBytes } fro
  * one by this test rather than by memory.
  */
 const RUST_PROTOCOL = fileURLToPath(
-  new URL("../../../crates/bleng-protocol/src/lib.rs", import.meta.url),
+  new URL("../../../crates/bleng-wire/src/lib.rs", import.meta.url),
 );
 
 describe("the wire revision", () => {
@@ -24,13 +24,14 @@ describe("the wire revision", () => {
 
 /** The fully populated shape: every wire field is written out, none of them is a predicate. */
 const NO_PREDICATES = {
-  service_uuids: [],
-  name_prefix: null,
-  exact_name: null,
-  min_rssi: null,
-  company_id: null,
-  manufacturer_data: null,
-  allow_duplicates: false,
+  serviceUuids: [],
+  namePrefix: null,
+  exactName: null,
+  minRssi: null,
+  companyId: null,
+  manufacturerData: null,
+  android: null,
+  allowDuplicates: false,
 };
 
 describe("buildScanFilters", () => {
@@ -68,27 +69,47 @@ describe("buildScanFilters", () => {
     ).toEqual({
       filters: {
         ...NO_PREDICATES,
-        service_uuids: ["1815"],
-        name_prefix: "BleHub",
-        min_rssi: -70,
-        company_id: 0x004c,
-        allow_duplicates: true,
+        serviceUuids: ["1815"],
+        namePrefix: "BleHub",
+        minRssi: -70,
+        companyId: 0x004c,
+        allowDuplicates: true,
       },
     });
   });
 
   it("refuses an unusable RSSI instead of dropping it", () => {
-    const result = buildScanFilters({
-      service: "",
-      namePrefix: "",
-      minRssi: "-7x",
-      companyId: "",
-      duplicates: false,
-    });
-    expect("error" in result).toBe(true);
-    if ("error" in result) {
-      expect(result.error).toContain("whole number");
+    for (const invalid of ["-7x", "-32769", "32768", "999999"]) {
+      const result = buildScanFilters({
+        service: "",
+        namePrefix: "",
+        minRssi: invalid,
+        companyId: "",
+        duplicates: false,
+      });
+      expect("error" in result, `${invalid} should be rejected`).toBe(true);
+      if ("error" in result) {
+        expect(result.error).toContain("whole number");
+      }
     }
+    expect(
+      buildScanFilters({
+        service: "",
+        namePrefix: "",
+        minRssi: "-32768",
+        companyId: "",
+        duplicates: false,
+      }),
+    ).toEqual({ filters: { ...NO_PREDICATES, minRssi: -32768 } });
+    expect(
+      buildScanFilters({
+        service: "",
+        namePrefix: "",
+        minRssi: "32767",
+        companyId: "",
+        duplicates: false,
+      }),
+    ).toEqual({ filters: { ...NO_PREDICATES, minRssi: 32767 } });
   });
 
   it("refuses a company id it cannot mean instead of truncating it", () => {

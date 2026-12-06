@@ -2,6 +2,7 @@ import React from 'react'
 import { Ids } from './ids'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { useManualScan } from './useManualScan'
+import { useHarnessNodes } from './sceneHarnessRegistry'
 
 type Controller = ReturnType<typeof useManualScan>
 
@@ -20,6 +21,15 @@ export function CommandButton({ identifier, title, onPress, disabled }: {
   onPress: () => void
   disabled?: boolean
 }): React.JSX.Element {
+  useHarnessNodes({
+    [identifier]: {
+      text: () => title,
+      disabled: () => disabled === true,
+      press: () => {
+        if (disabled !== true) onPress()
+      },
+    },
+  })
   return (
     <Pressable
       testID={identifier}
@@ -43,6 +53,13 @@ function CommandInput({ identifier, label, value, onChangeText, keyboardType }: 
   onChangeText: (value: string) => void
   keyboardType?: 'number-pad'
 }): React.JSX.Element {
+  useHarnessNodes({
+    [identifier]: {
+      text: () => value,
+      disabled: () => false,
+      setText: onChangeText,
+    },
+  })
   return (
     <View style={styles.inputRow}>
       <Text style={styles.inputLabel}>{label}</Text>
@@ -77,6 +94,14 @@ export function CommandConsole({ scan, writeText, setWriteText }: {
   writeText: string
   setWriteText: (value: string) => void
 }): React.JSX.Element {
+  const rssiText = scan.view.rssi === undefined ? 'RSSI not read' : `${scan.view.rssi} dBm`
+  useHarnessNodes({
+    [Ids.rssi.value]: { text: () => rssiText },
+    [Ids.rssi.error]: scan.view.rssiError ? { text: () => scan.view.rssiError ?? '' } : undefined,
+    [Ids.gatt.error]: scan.view.gattError ? { text: () => scan.view.gattError ?? '' } : undefined,
+    [Ids.gatt.result]: scan.view.gattResult ? { text: () => scan.view.gattResult ?? '' } : undefined,
+    [Ids.gatt.cancel]: scan.view.gattCancel ? { text: () => scan.view.gattCancel ?? '' } : undefined,
+  })
   return (
     <View testID={Ids.command.console} accessible={false} style={styles.console}>
       <View testID={Ids.scan.primaryControls} style={styles.row}>
@@ -95,6 +120,8 @@ export function CommandConsole({ scan, writeText, setWriteText }: {
       <View testID={Ids.link.controls} style={styles.row}>
         <CommandButton identifier={Ids.controls.connectPeripheral} title="Connect" onPress={scan.connect}
           disabled={!scan.canConnect} />
+        <CommandButton identifier={Ids.controls.cancelConnect} title="Cancel connect"
+          onPress={scan.cancelConnect} disabled={!scan.canCancelConnect} />
         <CommandButton identifier={Ids.controls.disconnectPeripheral} title="Disconnect"
           onPress={scan.disconnect} disabled={!scan.canDisconnect} />
         <CommandButton identifier={Ids.controls.discoverGatt} title="Discover" onPress={scan.discover}
@@ -123,6 +150,9 @@ export function CommandConsole({ scan, writeText, setWriteText }: {
         <CommandButton identifier={Ids.controls.gattWrite} title="Write"
           onPress={() => scan.write(scan.gattTarget, writeText)}
           disabled={!scan.canWriteGatt} />
+        <CommandButton identifier={Ids.controls.gattWriteNoResponse} title="Write NR"
+          onPress={() => scan.writeNoResponse(scan.gattTarget, writeText)}
+          disabled={!scan.canWriteNoResponse} />
         <CommandButton identifier={Ids.controls.gattSubscribe} title="Subscribe"
           onPress={() => { void scan.enableNotifications(scan.gattTarget) }}
           disabled={!scan.canEnableNotifications} />
@@ -152,18 +182,19 @@ export function CommandConsole({ scan, writeText, setWriteText }: {
       </View>
       <CommandInput identifier={Ids.controls.gattWriteValue} label="write payload"
         value={writeText} onChangeText={setWriteText} />
+      <CommandInput identifier={Ids.controls.descriptorTarget} label="descriptor UUID"
+        value={scan.descriptorTarget} onChangeText={scan.setDescriptorTarget} />
       <View testID={Ids.notify.actionStrip} style={styles.row}>
         <CommandButton identifier={Ids.controls.pullNotification} title="Pull value"
           onPress={scan.pullNotification} disabled={!scan.canPullNotification} />
         <CommandButton identifier={Ids.controls.disableNotifications} title="Disable"
           onPress={scan.disableNotifications} disabled={!scan.canDisableNotifications} />
-        {/* The CCCD rides in this row: it is the peer's own answer about this subscription, and
-            the row has width left. A new row would cost the *last* control its visibility, not
-            this one — the console is a fixed budget. */}
-        <CommandButton identifier={Ids.controls.descriptorRead} title="Read CCCD"
+        {/* The descriptor actions ride in this row: CCCD by default, or any declared descriptor
+            UUID such as 0x2901 CUD. */}
+        <CommandButton identifier={Ids.controls.descriptorRead} title="Read desc"
           onPress={() => { void scan.readDescriptor() }} disabled={!scan.canReadDescriptor} />
-        <CommandButton identifier={Ids.controls.descriptorWrite} title="Write CCCD"
-          onPress={() => { void scan.writeDescriptor() }} disabled={!scan.canWriteDescriptor} />
+        <CommandButton identifier={Ids.controls.descriptorWrite} title="Write desc"
+          onPress={() => { void scan.writeDescriptor(writeText) }} disabled={!scan.canWriteDescriptor} />
       </View>
       <CommandInput identifier={Ids.controls.scanObservationTimeout} label="timeout ms"
         keyboardType="number-pad" value={scan.timeoutText}

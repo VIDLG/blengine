@@ -5,6 +5,7 @@ import {
 } from '@blengine/react-native-bleng'
 import type { PendingOperation } from '@blengine/react-native-bleng'
 import type {
+  BlengBondOutcome,
   BlengReceipt, BlengConnectOutcome, BlengConnection, BlengEndReason,
   BlengConnectionNext,
   BlengMtuInfo,
@@ -19,22 +20,10 @@ import {
   projectGatt, gattCharacteristicText, gattPropertyFlags, resolveGattTarget,
 } from './gattProjection'
 import type { GattProjection } from './gattProjection'
-
-export type ScanAction = 'begin-scan' | 'scan-start-wait' | 'scan-pull' | 'scan-stop'
-  | 'scan-cancel-start' | 'scan-cancel-stop'
-  | 'connect' | 'connect-wait' | 'disconnect' | 'disconnect-wait'
-  | 'gatt-discover' | 'gatt-discover-wait' | 'gatt-read' | 'gatt-read-wait'
-  | 'gatt-read-cancel' | 'gatt-write' | 'gatt-write-wait' | 'rssi'
-  | 'notify-enable' | 'notify-enable-wait' | 'notify-pull' | 'notify-disable'
-  | 'notify-disable-wait'
-  | 'mtu-query' | 'mtu-query-wait' | 'mtu-request' | 'mtu-request-wait'
-  | 'priority' | 'priority-wait' | 'refresh' | 'refresh-wait'
-  | 'descriptor-read' | 'descriptor-read-wait'
-  | 'descriptor-write' | 'descriptor-write-wait'
-  | 'devices-query' | 'devices-query-wait' | 'adopt'
-  | 'adopt-platform' | 'adopt-platform-wait'
-  | 'auto-connect' | 'auto-connect-wait'
-  | 'adapter-control' | 'adapter-control-wait'
+import { CCCD_UUID, parseScanFilter } from '@blengine/scene-contract'
+import type { ScanAction } from '@blengine/scene-contract'
+export { parseScanFilter }
+export type { ScanAction }
 
 type Phase = 'idle' | 'accepted' | 'starting' | 'running' | 'stopPending' | 'stopped'
   | 'failed' | 'ended' | 'ownerClosed'
@@ -85,8 +74,6 @@ type LinkFact = 'none' | 'pending' | 'done' | 'unsupported' | 'failed'
 type DescriptorPhase = 'none' | 'done' | 'absent' | 'failed'
 /** The system inventories the platform can answer for; `connected` is the main line's. */
 type DeviceKind = 'connected' | 'bonded' | 'companion'
-/** Which direction a radio request asked the platform to go. */
-type RadioTarget = 'off' | 'on'
 interface ScanView {
   phase: Phase
   link: Link
@@ -181,17 +168,7 @@ interface ScanView {
    * failure; `done` means the link exists and `link` carries it.
    */
   autoPhase: LinkFact
-  /**
-   * The radio-control lane: `done` only when the platform actually accepted the change.
-   *
-   * `unsupported` is a platform answer, not a failure. It is the *expected* answer on this
-   * project's devices: Android's own `BluetoothAdapter` note says an app targeting API 33+
-   * cannot enable or disable the adapter (the call always returns false) unless it is a
-   * device/profile owner or a system app, and CoreBluetooth never exposes radio control.
-   */
-  radioPhase: LinkFact
-  /** Which direction the last radio request asked for: `off`, `on`, or nothing yet. */
-  radioTarget?: RadioTarget
+  bondPhase: 'none' | 'creating' | 'bonded' | 'removing' | 'removed' | 'unsupported' | 'failed'
   accepted: boolean
   retained: boolean
   total: number
@@ -226,6 +203,13 @@ interface ScanRun {
    */
   readTotal: number
   /**
+   * How many MTU queries this run has settled, any terminal.
+   *
+   * Same reason as `readTotal`: a scene that re-queries MTU after `mtu-request` needs a
+   * monotonic counter so `wait(mtu=done)` never matches the pre-request query's stale status.
+   */
+  mtuQueryTotal: number
+  /**
    * How many descriptor reads this run has settled, any terminal.
    *
    * Same reason as `readTotal`: the App keeps the previous CCCD value on screen, so a scene
@@ -240,6 +224,8 @@ interface ScanRun {
   /** A refused disable: the phase says `unverified` until a value proves otherwise. */
   unverifiedNotification: boolean
   connectPending: boolean
+  connectHandle?: PendingOperation<BlengConnectOutcome>
+  cancelConnectPending: boolean
   disconnectPending: boolean
   gattPending: boolean
   /** One link-fact operation at a time: the backend serializes link I/O anyway. */
@@ -249,6 +235,8 @@ interface ScanRun {
   deviceQueryPending: boolean
   /** One standing auto-connect request at a time. */
   autoPending: boolean
+  /** One bonding operation at a time. */
+  bondPending: boolean
   /** One platform-identity adopt at a time (it is an owner operation, not a link command). */
   platformAdoptPending: boolean
   /**
@@ -292,7 +280,7 @@ const emptyView = (): ScanView => ({
   adoptPhase: 'none',
   platformAdoptPhase: 'none',
   autoPhase: 'none',
-  radioPhase: 'none',
+  bondPhase: 'none',
 })
 const message = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause)
 /**
@@ -304,9 +292,9 @@ const message = (cause: unknown): string => cause instanceof Error ? cause.messa
 const operationFailureText = (cause: unknown): string =>
   cause instanceof BlengOperationError ? scanFailureText(cause.failure) : message(cause)
 /**
- * BLeng's own cancellation code, as the supervisor projects it.
+ * BLeng's own cancellation code, as the FFI layer projects it.
  *
- * `crates/bleng-supervisor/src/ffi/failure.rs` composes `bleng.<code>`, so the code for
+ * `crates/bleng/src/failure.rs` composes `bleng.<code>`, so the code for
  * `BlengError::Cancelled` is `bleng.cancelled` — not `cancelled`. Comparing the bare word
  * meant a cancellation this run had requested was reported as a peer fault.
  */
@@ -320,7 +308,7 @@ const CANCELLED_CODE = 'bleng.cancelled'
 /**
  * The one code a platform uses for "this capability does not exist on this OS".
  *
- * `crates/bleng-supervisor/src/ffi/failure.rs` composes the code as `<path>.not_supported`:
+ * `crates/bleng/src/failure.rs` composes the code as `<path>.not_supported`:
  * `bleng.dispatch_rejected.not_supported` when the engine refuses a submission, and
  * `bleng.operation.not_supported` when the backend reports the refusal as the operation's own
  * terminal (Android's adapter power request takes that path). One answer, two shapes — so the
@@ -346,21 +334,13 @@ const isNotSupported = (failure: BlengFailureInfo | undefined): boolean =>
  */
 const EXPECTED_MTU = 247
 const OBSERVATION_TIMEOUT_CODE = 'bleng.timeout'
-const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /**
- * Parse the manual scan filter: comma-separated 128-bit UUIDs, or nothing.
+ * The observation budget the App declares when a run starts without one.
  *
- * The scan lane keeps a bounded advertisement budget, so an unfiltered scan in a dense
- * environment fails closed. Filtering is the API's own answer and the request must
- * therefore state exactly which UUIDs it wants, never a half-parsed list.
+ * Scenes read this value back from the run-status projection, so it is stated once here
+ * and restored by `reset()` rather than left to whatever a prior run typed in.
  */
-export function parseScanFilter(text: string): { uuids: string[]; error?: string } {
-  const items = text.split(',').map(item => item.trim().toLowerCase()).filter(Boolean)
-  for (const item of items) {
-    if (!CANONICAL_UUID.test(item)) return { uuids: [], error: `Not a full 128-bit UUID: ${item.slice(0, 40)}` }
-  }
-  return { uuids: [...new Set(items)] }
-}
+const DEFAULT_OBSERVATION_TIMEOUT_TEXT = '5000'
 export function scanFailureText(failure: BlengFailureInfo): string {
   const platform = failure.platform
   return `${failure.domain}/${failure.code}: ${failure.message}${platform
@@ -401,26 +381,11 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     return central !== undefined && probe !== undefined && probe.central === central && probe.pending
   }
   /**
-   * The owner-scoped radio-control record.
-   *
-   * The radio is an adapter fact, not a step of a link: it must be answerable before any scan
-   * exists and it must survive a run that ended, so it is fenced on the owner exactly like the
-   * inventory probe (see `workbench-page-architecture.md` R6). The answer is published only
-   * while this exact request is still the live one, and `ownerClosing` retires it.
-   */
-  const radioRef = useRef<
-    { central: BlengCentral; observation: object; pending: boolean } | undefined
-  >(undefined)
-  const radioPendingFor = (central: BlengCentral | undefined): boolean => {
-    const held = radioRef.current
-    return central !== undefined && held !== undefined && held.central === central && held.pending
-  }
-  /**
    * The owner-scoped adopt record.
    *
    * Adopting re-addresses a key the platform reported, so it is neither a link step nor a scan
    * step: it must stay answerable beside a live inventory and must be fenced on the owner alone
-   * (see `workbench-page-architecture.md` R6), exactly like the inventory and radio probes. The
+   * (see `workbench-page-architecture.md` R6), exactly like the inventory probe. The
    * answer is published only while this exact request is still the live one.
    */
   const adoptRef = useRef<
@@ -431,8 +396,10 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     return central !== undefined && held !== undefined && held.central === central && held.pending
   }
   const [view, setView] = useState<ScanView>(emptyView)
-  const [timeoutText, setTimeoutText] = useState('5000')
+  const [timeoutText, setTimeoutText] = useState(DEFAULT_OBSERVATION_TIMEOUT_TEXT)
   const timeout = /^\d+$/.test(timeoutText) ? Number(timeoutText) : NaN
+  const timeoutRef = useRef(timeout)
+  timeoutRef.current = timeout
   const validTimeout = Number.isSafeInteger(timeout) && timeout > 0
   const [filterText, setFilterText] = useState('')
   const filter = parseScanFilter(filterText)
@@ -453,11 +420,18 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     return controlsEnabled && run && current(run) && !run.terminal ? run : undefined
   }
   const reset = (): void => {
+    // A session is a new run, so the inputs that *declare* what it does start from their
+    // defaults again. A batched sequence runs several scenes in one App process: carrying a
+    // previous scene's service filter, characteristic target or observation budget into the
+    // next would leave the two runs disagreeing about what was requested.
     runRef.current = undefined
     inventoryRef.current = undefined
-    radioRef.current = undefined
     adoptRef.current = undefined
     setView(emptyView())
+    setFilterText('')
+    setTimeoutText(DEFAULT_OBSERVATION_TIMEOUT_TEXT)
+    setGattTarget('')
+    setDescriptorTarget(CCCD_UUID)
   }
   /**
    * Records the link's one end, whichever fact reported it first.
@@ -500,7 +474,6 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     // The inventory probe is the other capability this owner lent out; retiring the record is
     // what stops an in-flight answer from being published by a session that is already closing.
     inventoryRef.current = undefined
-    radioRef.current = undefined
     adoptRef.current = undefined
   }
   const ownerClosed = (): void => {
@@ -538,12 +511,14 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     const run: ScanRun = { central, scan, observation: {}, phase: 'accepted', terminal: false,
       startPending: true, pullPending: false, stopPending: false, stopWaitConsumed: false,
       cancelStartPending: false, cancelStopPending: false, connectPending: false,
+      cancelConnectPending: false,
       disconnectPending: false, linkEnded: false, gattPending: false, notifyPending: false,
       linkFactPending: false, descriptorPending: false,
       deviceQueryPending: false,
       autoPending: false,
+      bondPending: false,
       platformAdoptPending: false,
-      reads: [], readTotal: 0, descriptorReadTotal: 0, cancelReadPending: false,
+      reads: [], readTotal: 0, mtuQueryTotal: 0, descriptorReadTotal: 0, cancelReadPending: false,
       notifyTerminal: false, unverifiedNotification: false }
     runRef.current = run
     setView({ ...emptyView(), phase: 'accepted', accepted: true, retained: true })
@@ -700,7 +675,10 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     for (;;) {
       let next: BlengConnectionNext
       try {
-        next = await connection.awaitEnd(timeout)
+        const liveTimeout = Number.isSafeInteger(timeoutRef.current) && timeoutRef.current > 0
+          ? timeoutRef.current
+          : Number(DEFAULT_OBSERVATION_TIMEOUT_TEXT)
+        next = await connection.awaitEnd(liveTimeout)
       } catch {
         return
       }
@@ -712,50 +690,105 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       if (next.failure.code !== OBSERVATION_TIMEOUT_CODE) return
     }
   }
+  const freshLinkReset = (): Partial<ScanView> => ({
+    gattPhase: 'none',
+    gatt: undefined,
+    gattError: undefined,
+    gattResult: undefined,
+    gattRead: 'none',
+    gattCancel: undefined,
+    rssi: undefined,
+    rssiError: undefined,
+    notifyPhase: 'none',
+    notifyMode: undefined,
+    notifyError: undefined,
+    notifySamples: [],
+    notifyTotal: 0,
+    mtuPhase: 'none',
+    mtuValue: undefined,
+    mtuRequestPhase: 'none',
+    priorityPhase: 'none',
+    refreshPhase: 'none',
+    descriptorPhase: 'none',
+    descriptorValue: undefined,
+    descriptorWritePhase: 'none',
+    bondPhase: 'none',
+  })
   const connect = async (): Promise<void> => {
     const run = linkable()
     const peripheral = run?.peripheral
     if (!run || !peripheral || run.connectPending || !validTimeout) return
     run.connectPending = true
+    run.linkEnded = false
     const observation = run.observation
     const submission = record('connect')
-    publish(run, { link: 'connecting', error: undefined })
+    publish(run, { link: 'connecting', linkEnd: 'none', error: undefined })
     // One accepted operation, awaited through the shared layer: a refused submission throws
     // here (before any wait is submitted) and a settled failure arrives through the same
     // handle, so the App cannot forget the second check.
-    let pending: PendingOperation<BlengConnectOutcome>
+    let pending: PendingOperation<BlengConnectOutcome> | undefined
     try {
-      pending = pendingOperation(peripheral.beginConnect(), timeout)
-      settle(submission, 'succeeded')
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { link: 'none', error: detail })
-      return
-    } finally {
-      run.connectPending = false
-    }
-    const sequence = record('connect-wait')
-    try {
-      const result = await pending.result
-      settle(sequence, 'succeeded')
-      if (!current(run, observation)) return
-      if (!result.connection) {
-        // The type says a connection is always here. A native answer that is not one must not
-        // become a claimed link merely because the layer typed it as accepted.
-        publish(run, { link: 'none', error: 'native bridge returned no connection' })
+      try {
+        pending = pendingOperation(peripheral.beginConnect(), timeout)
+        run.connectHandle = pending
+        settle(submission, 'succeeded')
+        if (current(run, observation)) publish(run)
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { link: 'none', error: detail })
         return
       }
-      run.connection = result.connection
-      publish(run, { link: 'connected', error: undefined })
-      // The lane exists before this call returns; a link that already ended is still retained.
-      void observeLinkEnd(run, observation, result.connection)
+      const sequence = record('connect-wait')
+      try {
+        const result = await pending.result
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        if (!result.connection) {
+          // The type says a connection is always here. A native answer that is not one must not
+          // become a claimed link merely because the layer typed it as accepted.
+          publish(run, { link: 'none', error: 'native bridge returned no connection' })
+          return
+        }
+        run.linkEnded = false
+        run.connection = result.connection
+        publish(run, { ...freshLinkReset(), link: 'connected', linkEnd: 'none', error: undefined })
+        // The lane exists before this call returns; a link that already ended is still retained.
+        void observeLinkEnd(run, observation, result.connection)
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { link: 'none', error: detail })
+      }
+    } finally {
+      if (pending !== undefined && run.connectHandle === pending) run.connectHandle = undefined
+      run.connectPending = false
+      if (current(run, observation)) publish(run)
+    }
+  }
+  const cancelConnect = async (): Promise<void> => {
+    const run = linkable()
+    const handle = run?.connectHandle
+    if (!run || !handle || run.cancelConnectPending) return
+    run.cancelConnectPending = true
+    const observation = run.observation
+    const sequence = record('cancel-connect')
+    try {
+      const receipt = await handle.cancel()
+      const detail = receipt.failure && scanFailureText(receipt.failure)
+      settle(sequence, detail === undefined ? 'succeeded' : 'failed', detail)
+      if (!current(run, observation)) return
+      if (detail !== undefined) publish(run, { error: detail })
     } catch (cause) {
       const detail = operationFailureText(cause)
       settle(sequence, 'failed', detail)
       if (!current(run, observation)) return
-      publish(run, { link: 'none', error: detail })
+      publish(run, { error: detail })
+    } finally {
+      run.cancelConnectPending = false
+      if (current(run, observation)) publish(run)
     }
   }
   /**
@@ -763,55 +796,63 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
    *
    * This is not `connect` with a longer wait: the scene proves the difference by asking while
    * the peer is *absent*, so a link that only appears after the peer returns cannot be the
-   * plain connect path. Apple has no equivalent capability and refuses with `not_supported`;
-   * that answer is published as `unsupported`, never as a failure or a timeout.
+   * plain connect path. Stores `run.connectHandle` while pending so `cancel-connect` can cancel
+   * an armed standing auto-connect just like a direct connect.
    */
   const autoConnect = async (): Promise<void> => {
     const run = linkable()
     const peripheral = run?.peripheral
     if (!run || !peripheral || run.autoPending || view.link === 'connected' || !validTimeout) return
     run.autoPending = true
+    run.linkEnded = false
     const observation = run.observation
     const submission = record('auto-connect')
-    publish(run, { autoPhase: 'pending', link: 'connecting', error: undefined })
     const terminal = (detail: string, failure?: BlengFailureInfo): Partial<ScanView> => ({
       autoPhase: isNotSupported(failure) ? 'unsupported' : 'failed',
       link: 'none',
       error: detail,
     })
-    let pending: PendingOperation<BlengConnectOutcome>
+    let pending: PendingOperation<BlengConnectOutcome> | undefined
     try {
-      pending = pendingOperation(peripheral.beginAutoConnect(), timeout)
-      settle(submission, 'succeeded')
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      run.autoPending = false
-      if (!current(run, observation)) return
-      const failure = cause instanceof BlengOperationError ? cause.failure : undefined
-      publish(run, terminal(detail, failure))
-      return
-    } finally {
-      run.autoPending = false
-    }
-    const sequence = record('auto-connect-wait')
-    try {
-      const result = await pending.result
-      settle(sequence, 'succeeded')
-      if (!current(run, observation)) return
-      if (!result.connection) {
-        publish(run, { autoPhase: 'failed', link: 'none', error: 'native bridge returned no connection' })
+      try {
+        pending = pendingOperation(peripheral.beginAutoConnect(), timeout)
+        run.connectHandle = pending
+        settle(submission, 'succeeded')
+        if (current(run, observation)) {
+          publish(run, { autoPhase: 'pending', link: 'connecting', linkEnd: 'none', error: undefined })
+        }
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+        publish(run, terminal(detail, failure))
         return
       }
-      run.connection = result.connection
-      publish(run, { autoPhase: 'done', link: 'connected', error: undefined })
-      void observeLinkEnd(run, observation, result.connection)
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(sequence, 'failed', detail)
-      if (!current(run, observation)) return
-      const failure = cause instanceof BlengOperationError ? cause.failure : undefined
-      publish(run, terminal(detail, failure))
+      const sequence = record('auto-connect-wait')
+      try {
+        const result = await pending.result
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        if (!result.connection) {
+          publish(run, { autoPhase: 'failed', link: 'none', error: 'native bridge returned no connection' })
+          return
+        }
+        run.linkEnded = false
+        run.connection = result.connection
+        publish(run, { ...freshLinkReset(), autoPhase: 'done', link: 'connected', linkEnd: 'none', error: undefined })
+        void observeLinkEnd(run, observation, result.connection)
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+        publish(run, terminal(detail, failure))
+      }
+    } finally {
+      if (pending !== undefined && run.connectHandle === pending) run.connectHandle = undefined
+      run.autoPending = false
+      if (current(run, observation)) publish(run)
     }
   }
   const disconnect = async (): Promise<void> => {
@@ -822,33 +863,36 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     const observation = run.observation
     const submission = record('disconnect')
     publish(run, { link: 'disconnecting', error: undefined })
-    let pending: PendingOperation<unknown>
     try {
-      pending = pendingOperation(connection.beginDisconnect(), timeout)
-      settle(submission, 'succeeded')
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { link: 'connected', error: detail })
-      return
+      let pending: PendingOperation<unknown>
+      try {
+        pending = pendingOperation(connection.beginDisconnect(), timeout)
+        settle(submission, 'succeeded')
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { link: 'connected', error: detail })
+        return
+      }
+      const sequence = record('disconnect-wait')
+      try {
+        await pending.result
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        // A successful disconnect is the same fact the connection's own lane retains, so it goes
+        // through the one writer of link ends rather than publishing a second, divergent view.
+        settleEnd(run, observation, 'requested')
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        // A failed disconnect keeps the link: native state is unknown, not disconnected.
+        publish(run, { link: 'connected', error: detail })
+      }
     } finally {
       run.disconnectPending = false
-    }
-    const sequence = record('disconnect-wait')
-    try {
-      await pending.result
-      settle(sequence, 'succeeded')
-      if (!current(run, observation)) return
-      // A successful disconnect is the same fact the connection's own lane retains, so it goes
-      // through the one writer of link ends rather than publishing a second, divergent view.
-      settleEnd(run, observation, 'requested')
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(sequence, 'failed', detail)
-      if (!current(run, observation)) return
-      // A failed disconnect keeps the link: native state is unknown, not disconnected.
-      publish(run, { link: 'connected', error: detail })
+      if (current(run, observation)) publish(run)
     }
   }
   /** Discovery needs a live connection capability, not merely a previous topology on screen. */
@@ -865,38 +909,41 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     const observation = run.observation
     const submission = record('gatt-discover')
     publish(run, { gattPhase: 'discovering', gattError: undefined, gattResult: undefined })
-    let pending: PendingOperation<BlengGattSessionOutcome>
     try {
-      pending = pendingOperation(connection.beginDiscoverGatt(), timeout)
-      settle(submission, 'succeeded')
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { gattPhase: 'failed', gattError: detail })
-      return
-    } finally {
-      run.gattPending = false
-    }
-    const sequence = record('gatt-discover-wait')
-    try {
-      const result = await pending.result
-      settle(sequence, 'succeeded')
-      if (!current(run, observation)) return
-      if (!result.session) {
-        // Same rule as the connect lane: a typed success that is not actually a session must
-        // not become a claimed topology.
-        publish(run, { gattPhase: 'failed', gattError: 'native bridge returned no session' })
+      let pending: PendingOperation<BlengGattSessionOutcome>
+      try {
+        pending = pendingOperation(connection.beginDiscoverGatt(), timeout)
+        settle(submission, 'succeeded')
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { gattPhase: 'failed', gattError: detail })
         return
       }
-      // The session capability is consumed once here; the UI keeps only a bounded projection.
-      run.gatt = projectGatt(result.session)
-      publish(run, { gattPhase: 'ready', gatt: run.gatt, gattError: undefined })
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(sequence, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { gattPhase: 'failed', gattError: detail })
+      const sequence = record('gatt-discover-wait')
+      try {
+        const result = await pending.result
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        if (!result.session) {
+          // Same rule as the connect lane: a typed success that is not actually a session must
+          // not become a claimed topology.
+          publish(run, { gattPhase: 'failed', gattError: 'native bridge returned no session' })
+          return
+        }
+        // The session capability is consumed once here; the UI keeps only a bounded projection.
+        run.gatt = projectGatt(result.session)
+        publish(run, { gattPhase: 'ready', gatt: run.gatt, gattError: undefined })
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { gattPhase: 'failed', gattError: detail })
+      }
+    } finally {
+      run.gattPending = false
+      if (current(run, observation)) publish(run)
     }
   }
   const read = async (target: string): Promise<void> => {
@@ -984,7 +1031,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       const detail = result.failure && scanFailureText(result.failure)
       settle(sequence, detail === undefined ? 'succeeded' : 'failed', detail)
       if (!current(run, observation)) return
-      if (detail !== undefined) publish(run, { gattError: detail, gattRead: 'waiting' })
+      if (detail !== undefined) publish(run, { gattError: detail })
     } catch (cause) {
       const detail = message(cause)
       settle(sequence, 'failed', detail)
@@ -995,52 +1042,67 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       if (current(run, observation)) publish(run)
     }
   }
-  const write = async (target: string, text: string): Promise<void> => {
+  const writeWithMode = async (
+    target: string,
+    text: string,
+    explicitType?: BlengWriteType,
+  ): Promise<void> => {
     const run = linkable()
     const entry = resolveGattTarget(run?.gatt, target).entry
     if (!run || !entry || run.gattPending || !validTimeout) return
+    const writeType: BlengWriteType = explicitType
+      ?? (entry.properties.writableWithResponse ? 'withResponse' : 'withoutResponse')
+    if (writeType === 'withoutResponse' && !entry.properties.writableWithoutResponse) return
     run.gattPending = true
     const observation = run.observation
-    const submission = record('gatt-write')
+    const submitAction: ScanAction =
+      explicitType === 'withoutResponse' ? 'gatt-write-no-response' : 'gatt-write'
+    const waitAction: ScanAction =
+      explicitType === 'withoutResponse' ? 'gatt-write-no-response-wait' : 'gatt-write-wait'
+    const submission = record(submitAction)
     publish(run, { gattError: undefined, gattResult: undefined })
-    const writeType: BlengWriteType =
-      entry.properties.writableWithResponse ? 'withResponse' : 'withoutResponse'
     const payload = new TextEncoder().encode(text)
-    let pending: PendingOperation<unknown>
     try {
-      pending = pendingOperation(
-        entry.capability.beginWrite(payload.buffer, writeType), timeout,
-      )
-      run.gattPending = false
-      // The submission settles here: `beginWrite` returned a capability, and the wait
-      // that follows is a separate receipt. Leaving this pending would hide an accepted
-      // write behind the same `pending` label a never-answered submission would show.
-      settle(submission, 'succeeded')
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { gattError: detail })
-      return
+      let pending: PendingOperation<unknown>
+      try {
+        pending = pendingOperation(
+          entry.capability.beginWrite(payload.buffer, writeType), timeout,
+        )
+        // The submission settles here: `beginWrite` returned a capability, and the wait
+        // that follows is a separate receipt. Leaving this pending would hide an accepted
+        // write behind the same `pending` label a never-answered submission would show.
+        settle(submission, 'succeeded')
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { gattError: detail })
+        return
+      }
+      const sequence = record(waitAction)
+      try {
+        await pending.result
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        // A completion receipt is not a read-back; the UI never claims the peer stored the value.
+        publish(run, {
+          gattResult: `${entry.uuid}: wrote ${payload.byteLength} bytes (${writeType})`,
+        })
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { gattError: detail })
+      }
     } finally {
       run.gattPending = false
-    }
-    const sequence = record('gatt-write-wait')
-    try {
-      await pending.result
-      settle(sequence, 'succeeded')
-      if (!current(run, observation)) return
-      // A completion receipt is not a read-back; the UI never claims the peer stored the value.
-      publish(run, {
-        gattResult: `${entry.uuid}: wrote ${payload.byteLength} bytes (${writeType})`,
-      })
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(sequence, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { gattError: detail })
+      if (current(run, observation)) publish(run)
     }
   }
+  const write = (target: string, text: string): Promise<void> =>
+    writeWithMode(target, text)
+  const writeNoResponse = (target: string, text: string): Promise<void> =>
+    writeWithMode(target, text, 'withoutResponse')
   const readRssi = async (): Promise<void> => {
     const run = discoverable()
     const connection = run?.connection
@@ -1049,33 +1111,35 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     const observation = run.observation
     const submission = record('rssi')
     publish(run, { rssi: undefined, rssiError: undefined })
-    let pending: PendingOperation<{ rssi: number }>
     try {
-      pending = pendingOperation(connection.beginReadRssi(), timeout)
-      run.gattPending = false
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { rssiError: detail })
-      return
-    } finally {
-      run.gattPending = false
-    }
-    try {
-      const reading = await pending.result
-      settle(submission, 'succeeded')
-      if (!current(run, observation)) return
-      if (reading.rssi === undefined) {
-        publish(run, { rssiError: 'native bridge returned no rssi' })
+      let pending: PendingOperation<{ rssi: number }>
+      try {
+        pending = pendingOperation(connection.beginReadRssi(), timeout)
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { rssiError: detail })
         return
       }
-      publish(run, { rssi: reading.rssi, rssiError: undefined })
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { rssiError: detail })
+      try {
+        const reading = await pending.result
+        settle(submission, 'succeeded')
+        if (!current(run, observation)) return
+        if (reading.rssi === undefined) {
+          publish(run, { rssiError: 'native bridge returned no rssi' })
+          return
+        }
+        publish(run, { rssi: reading.rssi, rssiError: undefined })
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { rssiError: detail })
+      }
+    } finally {
+      run.gattPending = false
+      if (current(run, observation)) publish(run)
     }
   }
   /**
@@ -1099,37 +1163,42 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     run.linkFactPending = true
     const observation = run.observation
     const submission = record(action)
-    publish(run, { [field]: 'pending' } as Partial<ScanView>)
+    publish(run, { [field]: 'pending', error: undefined } as Partial<ScanView>)
     const terminal = (detail: string, failure?: BlengFailureInfo): Partial<ScanView> => ({
       [field]: isNotSupported(failure) ? 'unsupported' : 'failed',
       error: detail,
     } as Partial<ScanView>)
-    let pending: PendingOperation<Record<string, unknown>>
     try {
-      pending = pendingOperation(submit(connection), timeout)
-      settle(submission, 'succeeded')
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      if (!current(run, observation)) return
-      const failure = cause instanceof BlengOperationError ? cause.failure : undefined
-      publish(run, terminal(detail, failure))
-      return
+      let pending: PendingOperation<Record<string, unknown>>
+      try {
+        pending = pendingOperation(submit(connection), timeout)
+        settle(submission, 'succeeded')
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+        publish(run, terminal(detail, failure))
+        return
+      }
+      const sequence = record(`${action}-wait` as ScanAction)
+      try {
+        const receipt = await pending.result
+        if (action === 'mtu-query') run.mtuQueryTotal += 1
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        publish(run, { ...applied(receipt), [field]: 'done', error: undefined } as Partial<ScanView>)
+      } catch (cause) {
+        if (action === 'mtu-query') run.mtuQueryTotal += 1
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+        publish(run, terminal(detail, failure))
+      }
     } finally {
       run.linkFactPending = false
-    }
-    const sequence = record(`${action}-wait` as ScanAction)
-    try {
-      const receipt = await pending.result
-      settle(sequence, 'succeeded')
-      if (!current(run, observation)) return
-      publish(run, { ...applied(receipt), [field]: 'done' } as Partial<ScanView>)
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(sequence, 'failed', detail)
-      if (!current(run, observation)) return
-      const failure = cause instanceof BlengOperationError ? cause.failure : undefined
-      publish(run, terminal(detail, failure))
+      if (current(run, observation)) publish(run)
     }
   }
   const queryMtu = (): Promise<void> => linkFact(
@@ -1197,6 +1266,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     // refuses to update a run whose observation retired. Without a run the fence is the owner
     // record itself, which is what a `bonded`/`companion` probe is a fact about.
     const scope = run !== undefined && current(run) ? run : undefined
+    const scopeObservation = scope?.observation
     const probe = { central, observation: {}, pending: true }
     const release = (): void => {
       if (scope === undefined) probe.pending = false
@@ -1204,6 +1274,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     }
     const publishQuery = (patch: Partial<ScanView>): void => {
       if (scope !== undefined) {
+        if (!current(scope, scopeObservation)) return
         publish(scope, patch)
         return
       }
@@ -1323,9 +1394,19 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
         })
         return
       }
+      if (result.peripheral.key() !== key) {
+        const detail = `adoptPeripheral returned key ${result.peripheral.key()} for requested ${key}`
+        settle(submission, 'failed', detail)
+        request.pending = false
+        publishAdopt({ adoptPhase: 'failed', error: detail })
+        return
+      }
+      if (runRef.current && centralRef.current === central) {
+        runRef.current.peripheral = result.peripheral
+      }
       settle(submission, 'succeeded')
       request.pending = false
-      publishAdopt({ adoptPhase: 'done' })
+      publishAdopt({ adoptPhase: 'done', error: undefined })
     } catch (cause) {
       const detail = message(cause)
       settle(submission, 'failed', detail)
@@ -1354,119 +1435,67 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       ?? Object.values(platforms)[0]
     if (platformId === undefined) return
     run.platformAdoptPending = true
+    const observation = run.observation
+    // Drop the previous scan handle before resolving so a subsequent reconnect can only use
+    // the handle returned by `adoptPlatform` (never silently fall back to the scan handle).
+    run.peripheral = undefined
     const submission = record('adopt-platform')
     publish(run, {
       platformAdoptPhase: 'pending',
       platformAdoptMatches: undefined,
       error: undefined,
     })
-    let pending: PendingOperation<BlengPlatformAdoptOutcome>
     try {
-      const accepted = central.adoptPlatform(platformId)
-      if ('failure' in accepted) {
-        const detail = scanFailureText(accepted.failure)
+      let pending: PendingOperation<BlengPlatformAdoptOutcome>
+      try {
+        const accepted = central.adoptPlatform(platformId)
+        if ('failure' in accepted) {
+          const detail = scanFailureText(accepted.failure)
+          settle(submission, 'failed', detail)
+          if (!current(run, observation)) return
+          publish(run, {
+            platformAdoptPhase: isNotSupported(accepted.failure) ? 'unsupported' : 'failed',
+            error: detail,
+          })
+          return
+        }
+        pending = pendingOperation(accepted, timeout)
+        settle(submission, 'succeeded')
+      } catch (cause) {
+        const detail = operationFailureText(cause)
         settle(submission, 'failed', detail)
-        run.platformAdoptPending = false
-        publish(run, {
-          platformAdoptPhase: isNotSupported(accepted.failure) ? 'unsupported' : 'failed',
-          error: detail,
-        })
+        if (!current(run, observation)) return
+        publish(run, { platformAdoptPhase: 'failed', error: detail })
         return
       }
-      pending = pendingOperation(accepted, timeout)
-      settle(submission, 'succeeded')
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
+      const sequence = record('adopt-platform-wait')
+      try {
+        const { peripheral } = await pending.result
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        run.peripheral = peripheral
+        publish(run, {
+          platformAdoptPhase: 'done',
+          platformAdoptMatches: peerKey === undefined
+            ? undefined
+            : peripheral.key() === peerKey,
+          error: undefined,
+        })
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+        publish(run, {
+          platformAdoptPhase: failure !== undefined && isNotSupported(failure)
+            ? 'unsupported'
+            : 'failed',
+          error: detail,
+        })
+      }
+    } finally {
       run.platformAdoptPending = false
-      publish(run, { platformAdoptPhase: 'failed', error: detail })
-      return
-    }
-    const sequence = record('adopt-platform-wait')
-    try {
-      const { peripheral } = await pending.result
-      settle(sequence, 'succeeded')
-      run.platformAdoptPending = false
-      publish(run, {
-        platformAdoptPhase: 'done',
-        platformAdoptMatches: peerKey === undefined
-          ? undefined
-          : peripheral.key() === peerKey,
-      })
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(sequence, 'failed', detail)
-      const failure = cause instanceof BlengOperationError ? cause.failure : undefined
-      run.platformAdoptPending = false
-      publish(run, {
-        platformAdoptPhase: failure !== undefined && isNotSupported(failure)
-          ? 'unsupported'
-          : 'failed',
-        error: detail,
-      })
-    }
-  }
-  /**
-   * Ask the platform to change the radio's power state.
-   *
-   * This is an adapter fact, not a link fact: it needs the owner and nothing else, and it is
-   * fenced on the owner record (R6) so a session that never scanned can still ask.
-   *
-   * `unsupported` is an answer, not a failure — and on the devices this project tests it is the
-   * *expected* answer: Android refuses adapter power changes for any app targeting API 33+ that
-   * is not a device/profile owner or a system app (`BluetoothAdapter.enable/disable` then always
-   * return false, per the platform's own note this repo keeps at
-   * `docs/platform-api-reference/android/BluetoothAdapter.java`), and CoreBluetooth exposes no
-   * radio control at all. `done` therefore means the platform really accepted the request; the
-   * App never reports `done` on its own say-so.
-   */
-  const setRadio = async (enabled: boolean): Promise<void> => {
-    const central = centralRef.current
-    const target: RadioTarget = enabled ? 'on' : 'off'
-    if (!central || !validTimeout || !controlsEnabled) return
-    const held = radioRef.current
-    if (held !== undefined && held.central === central && held.pending) return
-    const request = { central, observation: {}, pending: true }
-    radioRef.current = request
-    const publishRadio = (patch: Partial<ScanView>): void => {
-      // Publishing is legal only for the owner that was asked, and only while its record is
-      // still the live one.
-      if (centralRef.current !== central || radioRef.current !== request) return
-      setView(previous => ({ ...previous, ...patch }))
-    }
-    const terminal = (detail: string, failure?: BlengFailureInfo): Partial<ScanView> => ({
-      radioPhase: isNotSupported(failure) ? 'unsupported' : 'failed',
-      error: detail,
-    })
-    const submission = record('adapter-control')
-    publishRadio({ radioPhase: 'pending', radioTarget: target, error: undefined })
-    let pending: PendingOperation<BlengReceipt>
-    try {
-      pending = pendingOperation(central.beginAdapterControl(enabled), timeout)
-      settle(submission, 'succeeded')
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      request.pending = false
-      const failure = cause instanceof BlengOperationError ? cause.failure : undefined
-      publishRadio(terminal(detail, failure))
-      return
-    }
-    const sequence = record('adapter-control-wait')
-    try {
-      await pending.result
-      settle(sequence, 'succeeded')
-      request.pending = false
-      // The receipt is the platform accepting the request, not the radio's new state: the only
-      // surface that reports a state change is the adapter observation lane (L-tier
-      // `adapter-transition`), and this App never claims one from a receipt.
-      publishRadio({ radioPhase: 'done' })
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(sequence, 'failed', detail)
-      request.pending = false
-      const failure = cause instanceof BlengOperationError ? cause.failure : undefined
-      publishRadio(terminal(detail, failure))
+      if (current(run, observation)) publish(run)
     }
   }
   /**
@@ -1476,18 +1505,30 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
    * it is the one descriptor whose value the App itself is responsible for, and the only one
    * a subscription claim can be checked against.
    */
+  const [descriptorTarget, setDescriptorTarget] = useState(CCCD_UUID)
   const descriptorCapability = () => {
     const entry = resolveGattTarget(runRef.current?.gatt, gattTarget).entry
-    return entry?.descriptorCapabilities.find(
-      descriptor => descriptor.uuid().toLowerCase().startsWith('00002902'),
-    )
+    const target = (descriptorTarget.trim() || CCCD_UUID).toLowerCase()
+    return entry?.descriptorCapabilities.find(descriptor => {
+      const candidate = descriptor.uuid().toLowerCase()
+      return candidate === target || candidate.startsWith(target)
+    })
+  }
+  const isCccdTarget = (): boolean => {
+    const target = (descriptorTarget.trim() || CCCD_UUID).toLowerCase()
+    return target === CCCD_UUID || target === '2902' || target.startsWith('00002902')
+  }
+  const descriptorWriteBytes = (writeText?: string): Uint8Array | undefined => {
+    if (!isCccdTarget() && writeText !== undefined && writeText.length > 0) {
+      return new TextEncoder().encode(writeText)
+    }
+    const value = view.descriptorValue
+    if (value === undefined) return undefined
+    return new Uint8Array(value.match(/.{2}/g)?.map(pair => Number.parseInt(pair, 16)) ?? [])
   }
   /**
-   * Read the peer's own CCCD value.
-   *
-   * This is a second witness for the subscription phase: the App says `subscribed`, and the
-   * descriptor the peer stores says whether its CCC notifications are enabled. Reading it is
-   * a separate command with its own terminal, never an inference from the notification lane.
+   * Read the selected descriptor value (defaults to CCCD `0x2902`, or any target UUID such as
+   * Characteristic User Description `0x2901`).
    */
   const readDescriptor = async (): Promise<void> => {
     const run = linkable()
@@ -1495,65 +1536,64 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     if (!run || !validTimeout || run.descriptorPending) return
     run.descriptorPending = true
     const observation = run.observation
-    const submission = record('descriptor-read')
     if (descriptor === undefined) {
-      // A characteristic without a CCCD cannot be subscribed to. That is a fact about the
-      // peer's topology, so it is published as itself rather than as a failed read.
+      // A characteristic without the requested descriptor cannot be read; report absent honestly.
       run.descriptorPending = false
-      publish(run, { descriptorPhase: 'absent', descriptorValue: undefined })
+      publish(run, { descriptorPhase: 'absent', descriptorValue: undefined, error: undefined })
       return
     }
-    let pending: PendingOperation<{ value?: ArrayBuffer }>
+    const submission = record('descriptor-read')
+    publish(run, { error: undefined })
     try {
-      pending = pendingOperation(descriptor.beginRead(), timeout)
-      settle(submission, 'succeeded')
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      run.descriptorPending = false
-      if (!current(run, observation)) return
-      publish(run, { descriptorPhase: 'failed', error: detail })
-      return
-    } finally {
-      run.descriptorPending = false
-    }
-    const sequence = record('descriptor-read-wait')
-    try {
-      const receipt = await pending.result
-      run.descriptorReadTotal += 1
-      settle(sequence, 'succeeded')
-      if (!current(run, observation)) return
-      const bytes = receipt.value
-      if (bytes === undefined) {
-        publish(run, { descriptorPhase: 'failed', error: 'native bridge returned no descriptor value' })
+      let pending: PendingOperation<{ value?: ArrayBuffer }>
+      try {
+        pending = pendingOperation(descriptor.beginRead(), timeout)
+        settle(submission, 'succeeded')
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { descriptorPhase: 'failed', error: detail })
         return
       }
-      publish(run, {
-        descriptorPhase: 'done',
-        descriptorValue: Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join(''),
-      })
-    } catch (cause) {
-      run.descriptorReadTotal += 1
-      const detail = operationFailureText(cause)
-      settle(sequence, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { descriptorPhase: 'failed', error: detail })
+      const sequence = record('descriptor-read-wait')
+      try {
+        const receipt = await pending.result
+        run.descriptorReadTotal += 1
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        const bytes = receipt.value
+        if (bytes === undefined) {
+          publish(run, { descriptorPhase: 'failed', error: 'native bridge returned no descriptor value' })
+          return
+        }
+        publish(run, {
+          descriptorPhase: 'done',
+          descriptorValue: Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join(''),
+          error: undefined,
+        })
+      } catch (cause) {
+        run.descriptorReadTotal += 1
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { descriptorPhase: 'failed', error: detail })
+      }
+    } finally {
+      run.descriptorPending = false
+      if (current(run, observation)) publish(run)
     }
   }
   /**
-   * Write the bytes the peer already reported back to its CCCD.
-   *
-   * Writing the same value is the one descriptor write a workbench can make without changing
-   * subscription state: a different value would desync the peer from the lane that owns it.
-   * The write is therefore only offered after a read, and it proves the write path without
-   * claiming an effect the App cannot verify.
+   * Write the selected descriptor: echoes the last read bytes for CCCD (`0x2902`), or writes
+   * the declared hex payload for non-CCCD descriptors such as `0x2901`.
    */
-  const writeDescriptor = async (): Promise<void> => {
+  const writeDescriptor = async (writeHex?: string): Promise<void> => {
     const run = linkable()
     const descriptor = descriptorCapability()
-    const value = view.descriptorValue
+    const bytes = descriptorWriteBytes(writeHex)
     if (!run || !validTimeout || run.descriptorPending) return
-    if (descriptor === undefined || value === undefined) return
+    if (descriptor === undefined || bytes === undefined) return
     run.descriptorPending = true
     const observation = run.observation
     const submission = record('descriptor-write')
@@ -1563,34 +1603,122 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       descriptorWritePhase: isNotSupported(failure) ? 'unsupported' : 'failed',
       error: detail,
     })
-    const bytes = new Uint8Array(value.match(/.{2}/g)?.map(pair => Number.parseInt(pair, 16)) ?? [])
-    let pending: PendingOperation<BlengReceipt>
+    publish(run, { error: undefined })
     try {
-      pending = pendingOperation(descriptor.beginWrite(bytes.buffer), timeout)
-      settle(submission, 'succeeded')
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      run.descriptorPending = false
-      if (!current(run, observation)) return
-      const failure = cause instanceof BlengOperationError ? cause.failure : undefined
-      publish(run, terminal(detail, failure))
-      return
+      let pending: PendingOperation<BlengReceipt>
+      try {
+        pending = pendingOperation(descriptor.beginWrite(bytes.buffer as ArrayBuffer), timeout)
+        settle(submission, 'succeeded')
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+        publish(run, terminal(detail, failure))
+        return
+      }
+      const sequence = record('descriptor-write-wait')
+      try {
+        await pending.result
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        publish(run, { descriptorWritePhase: 'done', error: undefined })
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+        publish(run, terminal(detail, failure))
+      }
     } finally {
       run.descriptorPending = false
+      if (current(run, observation)) publish(run)
     }
-    const sequence = record('descriptor-write-wait')
+  }
+  const createBond = async (): Promise<void> => {
+    const run = linkable()
+    const connection = run?.connection
+    if (!run || !linked() || !connection || !validTimeout || run.bondPending) return
+    run.bondPending = true
+    const observation = run.observation
+    const submission = record('create-bond')
+    const terminal = (detail: string, failure?: BlengFailureInfo): Partial<ScanView> => ({
+      bondPhase: isNotSupported(failure) ? 'unsupported' : 'failed',
+      error: detail,
+    })
+    publish(run, { bondPhase: 'creating', error: undefined })
     try {
-      await pending.result
-      settle(sequence, 'succeeded')
-      if (!current(run, observation)) return
-      publish(run, { descriptorWritePhase: 'done' })
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(sequence, 'failed', detail)
-      if (!current(run, observation)) return
-      const failure = cause instanceof BlengOperationError ? cause.failure : undefined
-      publish(run, terminal(detail, failure))
+      let pending: PendingOperation<BlengBondOutcome>
+      try {
+        pending = pendingOperation(connection.beginBond(), timeout)
+        settle(submission, 'succeeded')
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+        publish(run, terminal(detail, failure))
+        return
+      }
+      const sequence = record('create-bond-wait')
+      try {
+        await pending.result
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        publish(run, { bondPhase: 'bonded', error: undefined })
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+        publish(run, terminal(detail, failure))
+      }
+    } finally {
+      run.bondPending = false
+      if (current(run, observation)) publish(run)
+    }
+  }
+  const removeBond = async (): Promise<void> => {
+    const run = linkable()
+    const connection = run?.connection
+    if (!run || !linked() || !connection || !validTimeout || run.bondPending) return
+    run.bondPending = true
+    const observation = run.observation
+    const submission = record('remove-bond')
+    const terminal = (detail: string, failure?: BlengFailureInfo): Partial<ScanView> => ({
+      bondPhase: isNotSupported(failure) ? 'unsupported' : 'failed',
+      error: detail,
+    })
+    publish(run, { bondPhase: 'removing', error: undefined })
+    try {
+      let pending: PendingOperation<BlengBondOutcome>
+      try {
+        pending = pendingOperation(connection.beginRemoveBond(), timeout)
+        settle(submission, 'succeeded')
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+        publish(run, terminal(detail, failure))
+        return
+      }
+      const sequence = record('remove-bond-wait')
+      try {
+        await pending.result
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        publish(run, { bondPhase: 'removed', error: undefined })
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        const failure = cause instanceof BlengOperationError ? cause.failure : undefined
+        publish(run, terminal(detail, failure))
+      }
+    } finally {
+      run.bondPending = false
+      if (current(run, observation)) publish(run)
     }
   }
   /** A subscription is a stream: it stays readable after the run's scan is stopped. */
@@ -1613,66 +1741,71 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     const submission = record('notify-enable')
     publish(run, { notifyPhase: 'enabling', notifyError: undefined })
     try {
-      const result = entry.capability.beginSubscription(mode)
-      if ('failure' in result) {
-        const detail = scanFailureText(result.failure)
+      try {
+        const result = entry.capability.beginSubscription(mode)
+        if ('failure' in result) {
+          const detail = scanFailureText(result.failure)
+          settle(submission, 'failed', detail)
+          if (!current(run, observation)) return
+          publish(run, { notifyPhase: 'failed', notifyError: detail })
+          return
+        }
+        run.notifications = result.notifications
+        run.notifyTerminal = false
+        run.unverifiedNotification = false
+        settle(submission, 'succeeded')
+      } catch (cause) {
+        const detail = message(cause)
         settle(submission, 'failed', detail)
         if (!current(run, observation)) return
         publish(run, { notifyPhase: 'failed', notifyError: detail })
         return
       }
-      run.notifications = result.notifications
-      settle(submission, 'succeeded')
-    } catch (cause) {
-      const detail = message(cause)
-      settle(submission, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { notifyPhase: 'failed', notifyError: detail })
-      return
-    } finally {
-      run.notifyPending = false
-    }
-    const notifications = run.notifications
-    // A lane was admitted but the subscription was never enabled. Observation ends here
-    // explicitly instead of waiting for owner retirement: nothing was enabled, so there is
-    // nothing to disable, and a retry must be judged by the peer's own answer rather than by
-    // this attempt's leftover bookkeeping. `detach` ends observation only and claims no disable.
-    // (The engine admits several subscription lanes side by side, so this is hygiene, not a
-    // requirement for the retry to be accepted.)
-    const abandonLane = (): void => {
-      try {
-        notifications.detach()
-        run.notifications = undefined
-      } catch {
-        // A detach failure cannot turn a refused enable into a subscription, and it must
-        // not overwrite the peer's refusal as this wait's detail: the lane then ends with
-        // the owner, which is where an observation-only lane ends anyway.
+      const notifications = run.notifications
+      // A lane was admitted but the subscription was never enabled. Observation ends here
+      // explicitly instead of waiting for owner retirement: nothing was enabled, so there is
+      // nothing to disable, and a retry must be judged by the peer's own answer rather than by
+      // this attempt's leftover bookkeeping. `detach` ends observation only and claims no disable.
+      // (The engine admits several subscription lanes side by side, so this is hygiene, not a
+      // requirement for the retry to be accepted.)
+      const abandonLane = (): void => {
+        try {
+          notifications.detach()
+          run.notifications = undefined
+        } catch {
+          // A detach failure cannot turn a refused enable into a subscription, and it must
+          // not overwrite the peer's refusal as this wait's detail: the lane then ends with
+          // the owner, which is where an observation-only lane ends anyway.
+        }
       }
-    }
-    const sequence = record('notify-enable-wait')
-    try {
-      const receipt = await notifications.waitUntilEnabled(timeout)
-      const failure = 'failure' in receipt ? receipt.failure : undefined
-      const detail = failure && scanFailureText(failure)
-      settle(sequence, detail === undefined ? 'succeeded' : 'failed', detail)
-      if (!current(run, observation)) return
-      if (detail !== undefined) {
+      const sequence = record('notify-enable-wait')
+      try {
+        const receipt = await notifications.waitUntilEnabled(timeout)
+        const failure = 'failure' in receipt ? receipt.failure : undefined
+        const detail = failure && scanFailureText(failure)
+        settle(sequence, detail === undefined ? 'succeeded' : 'failed', detail)
+        if (!current(run, observation)) return
+        if (detail !== undefined) {
+          publish(run, { notifyPhase: 'failed', notifyError: detail })
+          abandonLane()
+        } else {
+          publish(run, {
+            notifyPhase: 'subscribed',
+            // An unreported mode stays absent rather than being guessed from the request.
+            notifyMode: 'mode' in receipt ? receipt.mode : undefined,
+            notifyError: undefined,
+          })
+        }
+      } catch (cause) {
+        const detail = message(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
         publish(run, { notifyPhase: 'failed', notifyError: detail })
         abandonLane()
-      } else {
-        publish(run, {
-          notifyPhase: 'subscribed',
-          // An unreported mode stays absent rather than being guessed from the request.
-          notifyMode: 'mode' in receipt ? receipt.mode : undefined,
-          notifyError: undefined,
-        })
       }
-    } catch (cause) {
-      const detail = message(cause)
-      settle(sequence, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { notifyPhase: 'failed', notifyError: detail })
-      abandonLane()
+    } finally {
+      run.notifyPending = false
+      if (current(run, observation)) publish(run)
     }
   }
   const pullNotification = async (): Promise<void> => {
@@ -1728,39 +1861,41 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     run.notifyPending = true
     const observation = run.observation
     const submission = record('notify-disable')
-    let pending: PendingOperation<unknown>
     try {
-      pending = pendingOperation(notifications.beginDisable(), timeout)
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(submission, 'failed', detail)
-      if (!current(run, observation)) return
-      publish(run, { notifyError: detail })
-      return
-    }
-    settle(submission, 'succeeded')
-    run.notifyPending = false
-    const sequence = record('notify-disable-wait')
-    try {
-      await pending.result
-      settle(sequence, 'succeeded')
-      if (!current(run, observation)) return
-      // Disable is a receipt *and* the stream's terminal: once the peer acknowledged the
-      // CCCD write there is no further value to wait for, so this publishes `ended` here
-      // instead of leaving the phase `subscribed` until some later pull happens to observe
-      // it. A second pull is then never required — and never offered, because the lane is
-      // closed on both sides.
-      run.notifyTerminal = true
-      run.unverifiedNotification = false
-      publish(run, { notifyPhase: 'ended', notifyError: undefined })
-    } catch (cause) {
-      const detail = operationFailureText(cause)
-      settle(sequence, 'failed', detail)
-      if (!current(run, observation)) return
-      run.unverifiedNotification = true
-      publish(run, { notifyPhase: 'unverified', notifyError: detail })
+      let pending: PendingOperation<unknown>
+      try {
+        pending = pendingOperation(notifications.beginDisable(), timeout)
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(submission, 'failed', detail)
+        if (!current(run, observation)) return
+        publish(run, { notifyError: detail })
+        return
+      }
+      settle(submission, 'succeeded')
+      const sequence = record('notify-disable-wait')
+      try {
+        await pending.result
+        settle(sequence, 'succeeded')
+        if (!current(run, observation)) return
+        // Disable is a receipt *and* the stream's terminal: once the peer acknowledged the
+        // CCCD write there is no further value to wait for, so this publishes `ended` here
+        // instead of leaving the phase `subscribed` until some later pull happens to observe
+        // it. A second pull is then never required — and never offered, because the lane is
+        // closed on both sides.
+        run.notifyTerminal = true
+        run.unverifiedNotification = false
+        publish(run, { notifyPhase: 'ended', notifyError: undefined })
+      } catch (cause) {
+        const detail = operationFailureText(cause)
+        settle(sequence, 'failed', detail)
+        if (!current(run, observation)) return
+        run.unverifiedNotification = true
+        publish(run, { notifyPhase: 'unverified', notifyError: detail })
+      }
     } finally {
       run.notifyPending = false
+      if (current(run, observation)) publish(run)
     }
   }
   // The characteristic the action strip acts on, declared by UUID. The App resolves it
@@ -1774,6 +1909,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       ? 'Filter: none (unfiltered scan)'
       : `Filter: ${filter.uuids.join(', ')}`,
     gattTarget, setGattTarget,
+    descriptorTarget, setDescriptorTarget,
     gattTargetStatus: resolution.status,
     gattTargetMatches: resolution.matches,
     gattTargetProperties: resolved === undefined ? 'none' : gattPropertyFlags(resolved),
@@ -1783,6 +1919,8 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     canCancelStop: active && !!runRef.current?.stop && !runRef.current.cancelStopPending,
     canConnect: !!linkable() && validTimeout && !!runRef.current?.peripheral
       && !runRef.current.connectPending && view.link !== 'connected',
+    canCancelConnect: !!linkable() && view.link === 'connecting'
+      && !!runRef.current?.connectHandle && !runRef.current.cancelConnectPending,
     canDisconnect: !!linkable() && validTimeout && !!runRef.current?.connection
       && !runRef.current.disconnectPending && view.link === 'connected',
     // Everything that needs a live link is gated on the link the App itself reports. A
@@ -1796,11 +1934,15 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     // queue is the fact the cancel control and its projection both describe.
     gattReads: runRef.current?.reads.length ?? 0,
     gattReadTotal: runRef.current?.readTotal ?? 0,
+    mtuQueryTotal: runRef.current?.mtuQueryTotal ?? 0,
     canCancelGattRead: !!linkable() && view.gattRead === 'waiting'
       && !runRef.current?.cancelReadPending,
     canWriteGatt: linked() && validTimeout
       && !!(resolved?.properties.writableWithResponse
         || resolved?.properties.writableWithoutResponse)
+      && !runRef.current?.gattPending,
+    canWriteNoResponse: linked() && validTimeout
+      && !!resolved?.properties.writableWithoutResponse
       && !runRef.current?.gattPending,
     canReadRssi: linked() && validTimeout && !runRef.current?.gattPending,
     // One link fact at a time, and only over a live link: these four answer about the link
@@ -1808,7 +1950,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     canLinkFact: linked() && validTimeout && !runRef.current?.linkFactPending,
     canReadDescriptor: linked() && validTimeout && !!resolved && !runRef.current?.descriptorPending,
     canWriteDescriptor: linked() && validTimeout && !!resolved && !runRef.current?.descriptorPending
-      && view.descriptorValue !== undefined,
+      && (!isCccdTarget() || view.descriptorValue !== undefined),
     descriptorReadTotal: runRef.current?.descriptorReadTotal ?? 0,
     canQueryDevices: linked() && validTimeout && !runRef.current?.deviceQueryPending,
     // Adopting re-addresses a key an inventory already reported, so it needs the owner and a
@@ -1827,8 +1969,8 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     // it appears" on a live link would make the scene unable to tell the two paths apart.
     canAutoConnect: !!linkable() && validTimeout && view.link !== 'connected'
       && !runRef.current?.autoPending,
-    // Radio control is an owner fact: it needs the owner, never a link (R6).
-    canSetRadio: controlsEnabled && validTimeout && !radioPendingFor(centralRef.current),
+    canCreateBond: linked() && validTimeout && !runRef.current?.bondPending,
+    canRemoveBond: linked() && validTimeout && !runRef.current?.bondPending,
     canEnableNotifications: linked() && validTimeout
       && !!(resolved?.properties.notifiable || resolved?.properties.indicatable)
       && !runRef.current?.notifyPending,
@@ -1839,10 +1981,12 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     gattCharacteristicText,
     stopTitle: !runRef.current?.stop ? 'Stop scan'
       : runRef.current.stopWaitConsumed && !runRef.current.stopPending ? 'Submit another stop' : 'Observe original stop',
-    start, pull, stop, cancel, connect, disconnect, discover, read, write, readRssi,
+    start, pull, stop, cancel, connect, cancelConnect, disconnect, discover, read, write,
+    writeNoResponse, readRssi,
     cancelRead,
     queryMtu, requestMtu, requestHighPriority, refreshGattCache,
-    queryDevices, adoptPeripheral, adoptPlatform, autoConnect, setRadio,
+    queryDevices, adoptPeripheral, adoptPlatform, autoConnect,
+    createBond, removeBond,
     readDescriptor, writeDescriptor,
     enableNotifications, pullNotification, disableNotifications,
     reset, ownerClosing, ownerClosed }

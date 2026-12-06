@@ -31,15 +31,15 @@ path = "src/main.rs"
 default = ["custom-protocol", "dev-fake-backend"]
 custom-protocol = ["tauri/custom-protocol"]
 # The sample defaults to the in-memory backend (no radio, no permission prompt), so it requests
-# the plugin's dev feature itself instead of the plugin carrying it for every host.
-dev-fake-backend = ["tauri-plugin-bleng/dev-fake-backend", "dep:blehub-testkit"]
-# Links the Rust CoreBluetooth backend (`platforms/apple-rust`) through the plugin's Apple seam:
+# the plugin's dev feature itself instead of the plugin carrying it for every host. The owner comes
+# from the adapter, so the test double stays off this app's dependency list.
+dev-fake-backend = ["tauri-plugin-bleng/dev-fake-backend"]
+# Links the Rust CoreBluetooth backend (`backends/apple`) into the owner this app builds:
 # one constructor for the macOS window and for iOS. No Swift toolchain, no UniFFI staging, no
 # handoff.
-apple-rust-backend = ["tauri-plugin-bleng/apple-rust-backend"]
+apple-backend = ["tauri-plugin-bleng/apple-backend"]
 
 [dependencies]
-bleng-host = { path = "../../../crates/bleng-host" }
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -50,23 +50,13 @@ tokio = { version = "1", features = ["sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[dev-dependencies]
+bleng = { path = "../../../crates/bleng" }
+bleng-core = { path = "../../../crates/bleng-core" }
+
 # Android needs nothing of its own here: the plugin ships the platform half (`integrations/tauri-plugin-bleng/android`),
 # the Tauri CLI wires it into the generated app, and the owner is assembled during the plugin's
 # setup. This app only records what it observes and runs a host-pushed scene plan.
-
-# The iOS workbench can run a scene plan against the in-memory backend: a simulator has no radio,
-# and the lane wants the pinned surface without a fixture. Feature-gated, so a production-shaped
-# build omits it. Android's fake lane is the plugin's own `dev-fake-backend` path.
-[target.'cfg(target_os = "ios")'.dependencies]
-blehub-testkit = { path = "../../../testkits/blehub-testkit", optional = true }
-
-[dev-dependencies]
-# The deferred-owner tests drive the mobile path with the in-memory backend, from its own crate:
-# the shipped sample links no development backend.
-blehub-testkit = { path = "../../../testkits/blehub-testkit" }
-# Only for reading `AdapterState` in the real-backend test.
-blehub = { path = "../../../crates/blehub" }
-tauri = { version = "2", features = ["test"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

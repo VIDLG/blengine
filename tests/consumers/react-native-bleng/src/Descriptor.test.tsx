@@ -66,6 +66,7 @@ function fixture() {
       } as BlengScanAdvertisement,
     }),
     beginStop: jest.fn().mockReturnValue({ stop: { wait: jest.fn(), cancel: jest.fn() } }),
+    detach: jest.fn(),
   }
   const central = {
     initialize: jest.fn().mockResolvedValue({ snapshot }),

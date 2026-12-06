@@ -1,15 +1,15 @@
 # Research
 
-This directory contains project-authored research, design assessments, and dated implementation decisions. It is supporting evidence for the approved [`.plan/PLAN.md`](../../.plan/PLAN.md), not an independent architecture or release gate.
+This directory contains project-authored design research, ABI freeze inventories, integration boundaries, and dated implementation decisions. It supports the approved [`.plan/PLAN.md`](../../.plan/PLAN.md) and does not create an independent architecture or release gate.
 
 ## Topics
 
-- [`bleng/`](bleng/): BLeng runtime, actor/reservation, waiter, cancellation, cleanup, foreign API, and native queue design.
-- [`react-native/`](react-native/): React Native/Nitro integration, host tooling, RF lab architecture, and iOS feasibility work. The [formal scan contract](react-native/react-native-bleng-scan-contract.md) records the approved design and test boundaries, with an isolated pinned-generator experiment; the scan API implementation and runtime validation are still pending.
-- [`integrations/`](integrations/): UniFFI, FFI lifecycle, direct ingress, BoltFFI, and Tauri integration boundaries; the [Flutter feasibility assessment](integrations/flutter-integration-assessment.md) records the deferred mobile exploration.
-- [`platform/`](platform/): platform abstraction, cross-platform contracts, and Apple/native BLE ecosystem assessments.
-- [`peripheral/`](peripheral/): nRF52840 firmware/provider responsibilities and peripheral ownership.
-- [`cross-cutting/`](cross-cutting/): testing responsibilities and concurrency matrices that span multiple layers.
-- [`archive/`](archive/): historical or superseded research retained for provenance; it is not active implementation guidance by default.
+- [`abi-freeze/`](abi-freeze/): human-readable ABI freeze inventory (generated from `api-snapshots/`), signed review packet, readiness checklist, and closed-loop runbook.
+- [`bleng/`](bleng/): BLeng runtime architecture — actor/reservation model, waiter completion, cleanup ownership, scan reservations, cancellation, native-queue reconciliation, and runtime review tutorial.
+- [`cross-cutting/`](cross-cutting/): multi-layer topics spanning backend/FFI seams, testing responsibilities, concurrency cases, device identity, scene plans, and desktop cancellation.
+- [`integrations/`](integrations/): packaging layout, package naming, native delivery channels, Tauri/React Native adapter boundaries, FFI lifecycle concurrency, and deferred Flutter feasibility.
+- [`peripheral/`](peripheral/): nRF52840 Multifunction Fault v2 firmware contract, provider independence, and peripheral ownership.
+- [`platform/`](platform/): platform abstraction/compatibility notes, cross-platform command/event contract, CoreBluetooth recovery assessment, Rust Android backend options, and SimpleBLE reference analysis.
+- [`react-native/`](react-native/): `ubrn` JSI bridge architecture, iOS scene batching, host tooling and test architecture, scan contract, async `pendingOperation` layer, TypeDoc site, Workbench architecture, and API comparisons.
 
-For current candidate facts, failures, and unverified limits, use [`../testing/reports/`](../testing/reports/) rather than adding a chronological log here. The current maintained entry points are also summarized in [`AGENTS.md`](../../AGENTS.md).
+For dated candidate facts, failures, and unverified limits, use [`../testing/reports/`](../testing/reports/) rather than adding a chronological log here. Current maintained entry points are also summarized in [`AGENTS.md`](../../AGENTS.md).

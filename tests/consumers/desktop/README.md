@@ -29,10 +29,10 @@ The real-radio plans are a separate, explicit run; they need the Mac's Bluetooth
 for the `radio-gatt` family, the nRF52840 fixture advertising:
 
 ```sh
-pixi run just desktop::apple-rust-fixture a indication   # arm one DK slot with a coordination mode
-pixi run just desktop::apple-rust-scenes "scene radio-indication"
-pixi run just desktop::apple-rust-faults                 # the three peer-side fault plans
-pixi run just desktop::apple-rust-two-peers              # radio-two-links + radio-two-peers (both DKs)
+pixi run just desktop::apple-fixture a indication   # arm one DK slot with a coordination mode
+pixi run just desktop::apple-scenes "scene radio-indication"
+pixi run just desktop::apple-faults                 # the three peer-side fault plans
+pixi run just desktop::apple-two-peers              # radio-two-links + radio-two-peers (both DKs)
 ```
 
 ## Why here and not in `frontends/dashboard`

@@ -15,13 +15,13 @@ const PLACEHOLDER: &str = r##"<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>bleng-desktop-window daemon</title>
+    <title>bleng-desktop daemon</title>
   </head>
-  <body style="font-family: ui-sans-serif, system-ui; padding: 2rem; line-height: 1.5">
+  <body>
     <h1>Dashboard not built</h1>
     <p>The daemon is running, but its front end was not compiled into this binary.</p>
     <p>Build it and rebuild the daemon:</p>
-    <pre>cd frontends/dashboard &amp;&amp; npm install &amp;&amp; npm run build</pre>
+    <pre>cd frontends/dashboard &amp;&amp; pnpm install &amp;&amp; pnpm run build</pre>
     <p>or, from the repository root, <code>pixi run just desktop::web</code>.</p>
     <p>
       The protocol endpoint at <code>/ws</code> works regardless: this page is the only
@@ -100,13 +100,6 @@ fn main() {
     writeln!(generated, "        _ => None,\n    }}\n}}").expect("write generated code");
 
     std::fs::write(out_dir.join("assets.rs"), generated).expect("write the asset table");
-
-    // The Swift Apple backend brings `@rpath/libswift_Concurrency.dylib`, and only the
-    // final link can add the rpath that resolves it (a library's build script cannot pass
-    // link args to a downstream binary). See `crates/bleng-host/build.rs`.
-    if std::env::var_os("CARGO_FEATURE_APPLE_BACKEND").is_some() {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
-    }
 }
 
 fn collect(root: &Path, directory: &Path, assets: &mut Vec<(String, PathBuf)>) {
@@ -117,6 +110,7 @@ fn collect(root: &Path, directory: &Path, assets: &mut Vec<(String, PathBuf)>) {
     for entry in entries {
         let path = entry.expect("read a directory entry").path();
         if path.is_dir() {
+            println!("cargo:rerun-if-changed={}", path.display());
             collect(root, &path, assets);
             continue;
         }
@@ -125,6 +119,10 @@ fn collect(root: &Path, directory: &Path, assets: &mut Vec<(String, PathBuf)>) {
             .expect("walked paths stay under dist")
             .to_string_lossy()
             .replace('\\', "/");
+        if relative == "ui-build.json" {
+            continue;
+        }
+        println!("cargo:rerun-if-changed={}", path.display());
         assets.push((relative, path));
     }
 }

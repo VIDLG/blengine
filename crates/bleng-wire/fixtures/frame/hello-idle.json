@@ -1,0 +1,18 @@
+{
+  "type": "hello",
+  "protocolVersion": 10,
+  "contractVersion": 1,
+  "platform": "test",
+  "adapter": {
+    "state": "unknown",
+    "scanAuthorization": "notRequired",
+    "connectionAuthorization": "notRequired",
+    "name": null
+  },
+  "clientId": "cli-2",
+  "scan": {
+    "state": "idle"
+  },
+  "connections": [],
+  "subscriptions": []
+}

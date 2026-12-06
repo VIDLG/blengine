@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Package-level declarations that an integrator's app inherits through the manifest merge.
+
+  `CompanionDeviceManager.getMyAssociations()` requires the companion-device feature declaration.
+  `required="false"` keeps the package installable on devices without companion-device setup; the
+  backend then refuses the companion surface with its own typed `not_supported`.
+
+  The presence service is bound by the system, and only when the host has opted in with
+  `notifyOnDeviceNearby` and declared `REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE`. The library
+  declares that permission nowhere — the host owns the opt-in — and
+  `BIND_COMPANION_DEVICE_SERVICE` means only the system can bind the service. It forwards one
+  platform presence fact to Rust (`dev.blengine.bleng.rust`, the platform crate's Java seam) and
+  decides nothing.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-feature
+        android:name="android.software.companion_device_setup"
+        android:required="false" />
+
+    <application>
+        <service
+            android:name="dev.blengine.bleng.rust.CompanionDeviceService"
+            android:exported="true"
+            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE">
+            <intent-filter>
+                <action android:name="android.companion.CompanionDeviceService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

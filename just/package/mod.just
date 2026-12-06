@@ -1,80 +1,90 @@
 # Distributable packages: one directory per package name and version under `dist/`.
 #
 # `.work/staged/` stays a build cache (machine-local, no manifest, deletable at any time);
-# `dist/` is what an integrator consumes. Two package kinds exist: an npm tarball (`pnpm pack`) and
-# a local Maven repository (merged from the staged Android repositories). Every payload is
-# *re-checked* after it is built: no absolute paths, no tool output (`node_modules`, `.build`,
-# `.cxx`, `.gradle`, `site`, `build`), no checkout-relative reference, and every declared entry
-# actually present. See `docs/research/integrations/packaging.md`.
+# `dist/` is what an integrator consumes. Three package kinds exist: npm tarballs (`pnpm pack`),
+# a local Maven repository (`dev.blengine:bleng`), and an Apple local-pod/SwiftPM tree (`BlengFfi`).
+# `@blengine/bleng-wire` is internal to the desktop daemon/dashboard sample and is not shipped in
+# `dist/`. Every payload is *re-checked* after it is built: no absolute paths, no tool output
+# (`node_modules`, `.build`, `.cxx`, `.gradle`, `site`, `build`), no checkout-relative reference,
+# and every declared entry actually present. See `docs/research/integrations/packaging.md`.
 set working-directory := "../.."
 
 dist_root := env_var_or_default("BLENG_DIST", justfile_directory() + "/dist")
 
 # Pack the React Native package (`@blengine/react-native-bleng`) into dist/ and verify it.
 rn:
-    pixi run python -m tools.package_dist npm integrations/react-native-bleng --dist {{quote(dist_root)}}
+    python -m tools.packaging.dist npm integrations/react-native-bleng --dist {{quote(dist_root)}}
 
-# Pack the generated client-protocol schema (`@blengine/bleng-protocol`). It is the dependency the Tauri
+# Pack the generated shared core schema (`@blengine/bleng-core`). It is the dependency the Tauri
 # guest package imports by name, so it must ship before that package can resolve it.
-protocol:
-    pixi run python -m tools.package_dist npm crates/bleng-protocol/ts --dist {{quote(dist_root)}}
+core:
+    python -m tools.packaging.dist npm crates/bleng-core/ts --dist {{quote(dist_root)}}
 
 # Pack the Tauri guest package (`@blengine/tauri-bleng`) into dist/ and verify it.
-tauri-guest: protocol
-    pixi run python -m tools.package_dist npm integrations/tauri-plugin-bleng/guest-js --dist {{quote(dist_root)}}
+tauri-guest: core
+    python -m tools.packaging.dist npm integrations/tauri-plugin-bleng/guest-js --dist {{quote(dist_root)}}
 
 # Merge the staged Android Maven repositories into one local repository package. Gradle consumers
 # add a single `maven { url }`; the coordinates (`dev.blengine:*`) are the ones the RN module already
 # declares. Requires the Android staging recipes to have run.
 maven:
-    pixi run python -m tools.package_dist maven --repo .work/staged/android-bleng-maven --dist {{quote(dist_root)}}
+    python -m tools.packaging.dist maven --repo .work/staged/android-bleng-maven --dist {{quote(dist_root)}}
 
-# Pack the staged Apple local-pod source tree (two podspecs + the XCFramework + Swift sources) into
-# one package. CocoaPods consumers point `pod 'BleHubApple', :path => '<dist>/pods/BleHubApple'`;
+# Pack the staged Apple local-pod source tree (BlengFfi podspec + XCFramework + Swift sources)
+# into one package. CocoaPods consumers point `pod 'BlengFfi', :path => '<dist>/pods/BlengFfi'`;
 # SwiftPM consumers use the `Package.swift` inside the same pod directory. Requires Apple staging.
 apple:
-    pixi run python -m tools.package_dist podspec --source .work/staged/apple-bleng-react-native --dist {{quote(dist_root)}}
+    python -m tools.packaging.dist podspec --source .work/staged/apple-bleng-react-native --dist {{quote(dist_root)}}
 
 # Every package line that can be built without a native staging prerequisite.
 all: rn tauri-guest
 
 # Re-check every package already under dist/, by kind (manifest, sha256, delivery rules).
 verify:
-    pixi run python -m tools.package_dist verify {{quote(dist_root)}}
+    python -m tools.packaging.dist verify {{quote(dist_root)}}
 
 # Would a rebuild change what is published? Each package's *recorded* input is packed again into a
 # scratch dist and the two payloads are compared file by file (content, not timestamps). Writes
 # nothing under dist/ and never reaches the network. `unverifiable` means a recorded input
 # (`.work/staged/…`) is gone, so freshness cannot be proven — `stale-strict` fails on that too.
 stale:
-    pixi run python -m tools.package_dist stale {{quote(dist_root)}}
+    python -m tools.packaging.dist stale {{quote(dist_root)}}
 
 stale-strict:
-    pixi run python -m tools.package_dist stale --strict {{quote(dist_root)}}
+    python -m tools.packaging.dist stale --strict {{quote(dist_root)}}
 
 # Install the packed tarballs into a throwaway project and typecheck + run against the installed entry.
 # This is the "another machine can consume dist/" proof; it needs pnpm and the registry (or a warm
 # store), so it stays a separate recipe rather than part of `gate`.
+# Drop any untracked `pnpm-lock.yaml` before installing so a same-version repack never fails on a
+# stale tarball integrity hash, then `--force` re-extracts the newly packed bytes.
 smoke: all
-    cd tests/consumers/packaged && pnpm install --ignore-scripts --prefer-offline
+    rm -f tests/consumers/packaged/pnpm-lock.yaml
+    cd tests/consumers/packaged && pnpm install --ignore-scripts --prefer-offline --force
     cd tests/consumers/packaged && pnpm run typecheck
     cd tests/consumers/packaged && pnpm run test
 
 # The release-shape gate: tooling rules for every package already under dist/.
 # Passes on a fresh checkout where nothing was packed yet; `smoke` is the artifact proof.
 gate: test
-    pixi run python -m tools.package_dist verify --allow-empty {{quote(dist_root)}}
+    python -m tools.packaging.dist verify --allow-empty {{quote(dist_root)}}
 
 # Print what dist/ holds, in the form an integrator reads: kind, name@version, payload, size.
 list:
-    pixi run python -m tools.package_dist list {{quote(dist_root)}}
+    python -m tools.packaging.dist list {{quote(dist_root)}}
 
 # Turn dist/ into the exact file set to attach to one GitHub Release: each package as a single
-# asset (the Maven repository and the local-pod tree become deterministic .tar.gz archives), plus
-# SHA256SUMS and RELEASE.md. Uploading is a human step; this recipe never reaches the network.
+# asset (the Maven repository and local-pod tree become deterministic .tar.gz archives, plus a
+# deterministic SwiftPM-ready `<Framework>-<v>.xcframework.zip`), SHA256SUMS, release.json and
+# RELEASE.md. Uploading is a human step; this recipe never reaches the network.
 release:
-    pixi run python -m tools.package_dist release {{quote(dist_root)}}
+    python -m tools.packaging.dist release {{quote(dist_root)}}
+
+# Render the React Native `Package.swift` rewritten from its local checkout symlink to a published
+# SwiftPM `.binaryTarget(url:, checksum:)` pointing at a GitHub Release tag (read-only preview).
+rn-spm-manifest tag="v0.0.1":
+    python -m tools.packaging.dist spm-release --base-url {{quote("https://github.com/VIDLG/blengine/releases/download/" + tag)}} --dist {{quote(dist_root)}}
 
 # Tooling tests (no pnpm, no network).
 test:
-    pixi run python -m unittest tools.test_package_dist tools.test_dist_consumer tools.test_versions -q
+    python -m unittest discover -s tools/tests/packaging -t . -q

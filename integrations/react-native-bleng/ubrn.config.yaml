@@ -1,0 +1,36 @@
+# uniffi-bindgen-react-native ("ubrn") configuration for the JSI bindings path.
+#
+# This is the only native path on both platforms: iOS ships `ios/NativeBlengBridge.mm` plus the
+# generated `cpp/` glue, and Android ships the JNI install beside the same generated glue. The
+# TypeScript specs in `specs/` are the public capability vocabulary, not a generator input.
+rust:
+  # The repository workspace root that contains the image crate (relative to this file).
+  directory: ../..
+  # Workspace-relative manifest of the Stable UniFFI image the bindings are generated from.
+  manifestPath: crates/bleng-ffi/Cargo.toml
+
+bindings:
+  cpp: cpp/generated
+  ts: src/generated
+  # `strictTypeChecking` lives in the uniffi bindgen config, not in this project config. Keeping it
+  # here means `generate all` and the checked-in regeneration script use the same option file.
+  uniffiToml: ./ubrn.uniffi.toml
+
+turboModule:
+  cpp: cpp
+  ts: src/ubrn
+  spec: NativeBlengBridge
+  # Deliberately NOT src/index.ts: that file is the public package entry. The JSI bootstrap that
+  # installs the two generated host objects and exposes hold/retire lives in src/ubrn/index.ts.
+  entrypoint: src/ubrn/index.ts
+
+# The ubrn codegen must never overwrite a hand-written file.
+noOverwrite:
+  - "*.podspec"
+  - CMakeLists.txt
+  - android/CMakeLists.txt
+  - android/build.gradle
+  - android/src/main/AndroidManifest.xml
+  - src/index.ts
+  - src/central.ts
+  - src/ubrn/index.ts

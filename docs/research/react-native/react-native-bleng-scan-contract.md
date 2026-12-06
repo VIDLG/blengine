@@ -2,10 +2,13 @@
 
 日期：2026-11-03；实现边界更新：2026-11-04。
 
-状态：**设计与测试分层已获用户批准；Rust delivery、产品 DTO/error 投影、正式 Nitro Swift/Kotlin bridge 与 App 手动扫描已接通，两端正式 App/native-test 编译通过；移动平台 runtime、Appium 与 RF 尚未验证，ABI 未冻结。** 唯一计划仍是
+状态：**设计与测试分层已获用户批准；Rust delivery、产品 DTO/error 投影、App 手动扫描已接通；2026-12-03 起两端均走 ubrn JSI，正式 App/native-test 编译通过；移动平台 runtime 与 RF 仍按各 lane 另行验证，ABI 未冻结。** 唯一计划仍是
 [`.plan/PLAN.md` §1.5](../../../.plan/PLAN.md)。本文不是第二份实施计划；批准记录本身不改变正式
-[`BlengCentral.nitro.ts`](../../../integrations/react-native-bleng/specs/BlengCentral.nitro.ts)
-或 package exports，不将 codegen 成功当作实现、runtime 或 RF 通过。
+[`BlengCentral.ts`](../../../integrations/react-native-bleng/specs/BlengCentral.ts)
+或 package exports，不将代码生成成功当作实现、runtime 或 RF 通过。
+
+> 2026-12-03 更新：文中提到的 Nitro/Nitrogen 运行时细节是历史实现说明；ubrn 下这些层已不存在，
+> 但本文的扫描契约、单 reader/单 lane 和有界投递约束仍然有效。
 
 ## 要解决的问题
 
@@ -15,9 +18,9 @@ scan API 和手动 App 流程，但尚未迁入 legacy 的 fixture/provider、RF
 
 已有可复用边界：
 
-- [`Supervisor` 的 `begin_start_scan` / `begin_stop_scan`](../../../crates/bleng-supervisor/src/ffi/operations.rs)
+- [`Supervisor` 的 `begin_start_scan` / `begin_stop_scan`](../../../crates/bleng-ffi/src/views/mod.rs)
   在完整 context fence 内同步提交，直接返回原 BLeng typed operation。
-- [`SessionScanProjection`](../../../crates/bleng-supervisor/src/scan.rs) 由每 owner 的唯一 reader
+- [`SessionScanProjection`](../../../crates/bleng/src/lanes/scan.rs) 由每 owner 的唯一 reader
   同步调用，保留 Started / Advertisement / Stopped 与固定完整 source context。
 - 原 operation 的 admission、domain/terminal reconciliation、一次性 wait、deadline 与独立 cancel
   仍由 BLeng 负责。scan delivery 不能再实现一套这些机制。
@@ -154,9 +157,9 @@ manufacturer company ID/payload、service data UUID/payload。
 候选将预期的 submission/operation/delivery/lifecycle failure 显式投影为 record，并保留平台
 `platform/code/name/message` 字段；不暴露原 command identity。
 
-正式 [`BlengScan.nitro.ts`](../../../integrations/react-native-bleng/specs/BlengScan.nitro.ts) 已导出
+正式 [`BlengScan.ts`](../../../integrations/react-native-bleng/specs/BlengScan.ts) 已导出
 keyed result、opaque peripheral 与 `ArrayBuffer`；产品错误由 Rust
-[`scan_view.rs`](../../../crates/bleng-supervisor/src/ffi/scan_view.rs) 集中映射。Swift/Kotlin 仅转换
+[`scan_view.rs`](../../../crates/bleng-ffi/src/views/scan.rs) 集中映射。Swift/Kotlin 仅转换
 DTO、union 和 owned bytes，不重新解释错误或从异常文本提取身份。本地 busy/timeout 不混成
 native BLE operation failure；平台细节中的 `platform` 使用诊断字符串，避免 Nitrogen 的 C++
 `ANDROID` enum member 与 NDK 宏冲突。实验 spec 仍只是历史 codegen 证据。
@@ -171,9 +174,9 @@ native BLE operation failure；平台细节中的 `platform` 使用诊断字符�
 | JS / formal App | 逐次 pull、业务展示、保留当前 handle 的归属检查、显式 stop/close 与 host evidence 导航 |
 | Host | fixture/phone lease、安装/物理控制、RF ledgers、cleanup 与最终 verdict |
 
-Rust delivery 已通过 [`SessionSupervisor::begin_scan`](../../../crates/bleng-supervisor/src/supervisor.rs)
+Rust delivery 已通过 [`SessionSupervisor::begin_scan`](../../../crates/bleng-ffi/src/central.rs)
 接入原 typed start operation 和现有单 reader 的 projection；具体软件证据及剩余缺口见
-[实现报告](../../testing/reports/2026-11-03-rust-scan-delivery.md)。该首段返回 native Rust handoff；
+[实现报告](../../testing/reports/2026-11/2026-11-03-rust-scan-delivery.md)。该首段返回 native Rust handoff；
 后续正式 JS 接线复用它，不增加第二 runtime、reader 或通用路由 registry，也不把 recovery
 advertisement capture 当作普通 scan 流。owner-local weak lifetime bookkeeping 在退休时关闭所有
 仍存活的交付端，包括已被新 scan 替换的旧端，不因保留错误/历史结果就逃过 revoke。
@@ -185,7 +188,7 @@ executor 而不保活 Hub；proxy 弱持有 Supervisor，不持有 `Arc<Bleng>`�
 
 真实启动失败通过 `StartScanOperation::observe_failure` 的 Rust-only 非消费式摘要唤醒
 并释放 observation，不再依赖某次公开 wait 恰好取得错误。内部统一使用
-[`OperationOutcomeObservation`](../../../crates/bleng/src/operation_observation.rs)，公开注册类型为
+[`OperationOutcomeObservation`](../../../crates/bleng/src/lanes/mod.rs)，公开注册类型为
 `OperationFailureObserver` / `OperationFailureRegistration`；当前仅扫描启动在提交进入 actor 前
 启用摘要，不为其余 typed operation 批量增加公开监听 API。BLeng 从准入拒绝、dispatch 拒绝、
 原生结果和取消回执的权威路径锁存一次结果分类；waiter 已超时、drop 或被回收后仍能观察迟到
@@ -199,9 +202,9 @@ executor 而不保活 Hub；proxy 弱持有 Supervisor，不持有 `Arc<Bleng>`�
 timeout/invalid/duplicate wait 本身不 detach；成功 start 或失败 stop terminal 不结束 delivery。
 确认资源可以早于 reader 的 Started receipt，stop 在固定 context fence 内提交。
 失败、取消回执和观察关闭均不代表 native 已停止。具体 Swift artifact 执行、Kotlin 静态构建及
-尚未验证的移动平台边界见 [FFI candidate 报告](../../testing/reports/2026-11-03-supervised-scan-ffi.md)。
+尚未验证的移动平台边界见 [FFI candidate 报告](../../testing/reports/2026-11/2026-11-03-supervised-scan-ffi.md)。
 这些 native FFI 类型不直接进入 JS；正式 Nitro 投影隐藏 raw identities，并保留 Rust 的产品错误。
-新的 [正式 scan/close 集成报告](../../testing/reports/2026-11-04-formal-rn-scan.md) 区分软件回归、
+新的 [正式 scan/close 集成报告](../../testing/reports/2026-11/2026-11-04-formal-rn-scan.md) 区分软件回归、
 两端编译与尚未执行的 runtime/RF。
 
 ## 初始 codegen 实验及其边界
@@ -247,7 +250,7 @@ owner close 返回 typed `BlengCloseResult`，将 `ownerClosed` 与 `failure` �
 
 ## 共享 Appium 场景与 host 准入
 
-[`run_bleng_ui.exercise_scan`](../../../tools/react_native/run_bleng_ui.py) 是接收既有 driver 和必填
+`run_bleng_ui.exercise_scan`（历史路径，现已整合进托管场景驱动）是接收既有 driver 和必填
 `require_authority` 的 host-injected 场景，不是新的公开 scan CLI。既有 `run/main/formal-host-ui`
 仍只执行 lifecycle；不接受 `--scenario scan`、ready JSON 或 receipt 路径来代替真实活动所有权。
 
@@ -261,7 +264,7 @@ WebDriver 调用仍需 host 设置有限 HTTP timeout。
 摘要不能通过，省略的 service 不能靠推测命中。最终 Evidence 同时验证原 run、精确 action trace、
 scan 摘要、`ownerClosed` 与初始化快照，不能只因 action 文本成功就放过结果页丢失。
 
-[`bleng_scan_host.exercise_owned_scan`](../../../tools/react_native/bleng_scan_host.py) 已将 guard
+`bleng_scan_host.exercise_owned_scan`（历史路径，现已整合进托管场景驱动）已将 guard
 收敛到实际 phone owner、同 run 的活动 in-process `DirectFixture` 与 `FixtureSession`：从 phone
 类型推导平台，期望 name/service 仅由 contract 派生；每次检查 broker、冻结 request/receipt
 原始字节、权威 receipt/snapshot 验证，并在 App identity callback 之后复查所有权与 proof。
@@ -282,7 +285,7 @@ challenge。正式 Apple consumer 只在显式 run-id 参数下于 RN 前启动 
 不进入正式 JS API，nonce 不随 RN reload 或 operation owner 改变。规范请求拒绝重复/转义 key，
 Darwin post 的异步响应只对同 boot 的合法 pending 状态做有界只读等待，sentinel 不算 live proof。
 
-两端采样、正式 iOS 编译与 macOS notification 软件证据见[本轮报告](../../testing/reports/2026-11-04-formal-host-app-identity.md)。
+两端采样、正式 iOS 编译与 macOS notification 软件证据见[本轮报告](../../testing/reports/2026-11/2026-11-04-formal-host-app-identity.md)。
 iOS 本地 candidate hash 不等于 installed hash，`require_candidate_provenance` 仍必须由本轮受信
 managed install/launch owner 提供；旧 receipt、inventory 或正确 PID 都不能单独证明候选字节。
 `create_ios_attached_driver` 只复用已运行 WDA，不配置 build/signing/fallback，仍需 host 预备并拥有

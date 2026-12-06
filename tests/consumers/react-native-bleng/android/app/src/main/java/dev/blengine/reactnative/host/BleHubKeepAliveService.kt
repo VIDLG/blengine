@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.IBinder
 
 /**
@@ -42,13 +41,7 @@ class BleHubKeepAliveService : Service() {
             NotificationManager.IMPORTANCE_LOW,
         ).apply { description = "Keeps an active BLE session alive while the App is away" }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        return builder
+        return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Bleng host is keeping the link")
             .setContentText("A BLE session remains active while the App is in the background")
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
@@ -63,11 +56,7 @@ class BleHubKeepAliveService : Service() {
         /** Start from the Activity; the service type is declared in the manifest. */
         fun start(context: Context) {
             val intent = Intent(context, BleHubKeepAliveService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            context.startForegroundService(intent)
         }
 
         /** Called when the App returns to the foreground: the notification must not linger. */

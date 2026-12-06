@@ -15,7 +15,7 @@
  * here instead of bailing out on imperative code.
  */
 import React, { useEffect, useState } from 'react'
-import { Button, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Button, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 
 import { createScreenController, initial } from './screen'
 import type { Screen } from './screen'
@@ -53,7 +53,7 @@ export default function App(): React.JSX.Element {
       <Text style={styles.line}>link: {screen.link}</Text>
       {screen.devices.map((advertisement, sighting) => (
         <Button
-          key={`sighting-${sighting}`}
+          key={`${advertisement.peripheral.key()}-${sighting}`}
           title={`Connect ${advertisement.localName ?? '(unnamed)'} `
             + `rssi=${advertisement.rssi ?? 'not reported'}`}
           onPress={() => void controller.connect(advertisement)}
@@ -84,6 +84,6 @@ const styles = StyleSheet.create({
   title: { fontSize: 20, fontWeight: '600' },
   row: { flexDirection: 'row', gap: 12, marginVertical: 8 },
   line: { fontSize: 14 },
-  mono: { fontFamily: 'Menlo', fontSize: 12 },
+  mono: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 12 },
   error: { fontSize: 14, color: '#b00020' },
 })

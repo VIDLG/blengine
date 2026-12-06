@@ -1,4 +1,16 @@
-use super::*;
+use bleng_core::{
+    ConnectionId, GattCharacteristicId, GattDescriptorId, GattSessionId, ReadCharacteristicCommand,
+    ReadDescriptorCommand, WriteCharacteristicCommand, WriteDescriptorCommand, WriteType,
+};
+
+use super::{BlengActor, OperationSpec};
+use crate::{
+    runtime::{
+        reservations::{GattAccess, IoKind},
+        shared::OperationSubmission,
+    },
+    waiter::WaiterSuccess,
+};
 
 pub(crate) struct BeginRead {
     pub(crate) submission: OperationSubmission,
@@ -38,6 +50,10 @@ impl OperationSpec for BeginRead {
     type Output = Vec<u8>;
     type Correlation = (ConnectionId, GattSessionId, GattCharacteristicId);
 
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        Some(self.connection)
+    }
+
     fn correlation(&self) -> Self::Correlation {
         (self.connection, self.session, self.characteristic)
     }
@@ -62,12 +78,41 @@ impl OperationSpec for BeginRead {
             _ => None,
         }
     }
+
+    fn handle_begin(self, actor: &mut BlengActor) {
+        actor.admit_validated_io(
+            self.submission,
+            self.connection,
+            |actor| {
+                actor.validate_gatt_access(
+                    self.connection,
+                    self.session,
+                    self.characteristic,
+                    GattAccess::Read,
+                )
+            },
+            IoKind::Read {
+                session_id: self.session,
+                characteristic_id: self.characteristic,
+            },
+            |command_id| ReadCharacteristicCommand {
+                command_id,
+                connection_id: self.connection,
+                gatt_session_id: self.session,
+                characteristic_id: self.characteristic,
+            },
+        );
+    }
 }
 
 impl OperationSpec for BeginWrite {
     type Resource = ();
     type Output = ();
     type Correlation = (ConnectionId, GattSessionId, GattCharacteristicId);
+
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        Some(self.connection)
+    }
 
     fn correlation(&self) -> Self::Correlation {
         (self.connection, self.session, self.characteristic)
@@ -92,6 +137,33 @@ impl OperationSpec for BeginWrite {
             _ => None,
         }
     }
+
+    fn handle_begin(self, actor: &mut BlengActor) {
+        actor.admit_validated_io(
+            self.submission,
+            self.connection,
+            |actor| {
+                actor.validate_gatt_access(
+                    self.connection,
+                    self.session,
+                    self.characteristic,
+                    GattAccess::Write,
+                )
+            },
+            IoKind::Write {
+                session_id: self.session,
+                characteristic_id: self.characteristic,
+            },
+            |command_id| WriteCharacteristicCommand {
+                command_id,
+                connection_id: self.connection,
+                gatt_session_id: self.session,
+                characteristic_id: self.characteristic,
+                value: self.value,
+                write_type: self.write_type,
+            },
+        );
+    }
 }
 
 impl OperationSpec for BeginReadDescriptor {
@@ -103,6 +175,10 @@ impl OperationSpec for BeginReadDescriptor {
         GattCharacteristicId,
         GattDescriptorId,
     );
+
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        Some(self.connection)
+    }
 
     fn correlation(&self) -> Self::Correlation {
         (
@@ -135,6 +211,33 @@ impl OperationSpec for BeginReadDescriptor {
             _ => None,
         }
     }
+
+    fn handle_begin(self, actor: &mut BlengActor) {
+        actor.admit_validated_io(
+            self.submission,
+            self.connection,
+            |actor| {
+                actor.validate_descriptor_access(
+                    self.connection,
+                    self.session,
+                    self.characteristic,
+                    self.descriptor,
+                )
+            },
+            IoKind::DescriptorRead {
+                session_id: self.session,
+                characteristic_id: self.characteristic,
+                descriptor_id: self.descriptor,
+            },
+            |command_id| ReadDescriptorCommand {
+                command_id,
+                connection_id: self.connection,
+                gatt_session_id: self.session,
+                characteristic_id: self.characteristic,
+                descriptor_id: self.descriptor,
+            },
+        );
+    }
 }
 
 impl OperationSpec for BeginWriteDescriptor {
@@ -146,6 +249,10 @@ impl OperationSpec for BeginWriteDescriptor {
         GattCharacteristicId,
         GattDescriptorId,
     );
+
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        Some(self.connection)
+    }
 
     fn correlation(&self) -> Self::Correlation {
         (
@@ -177,225 +284,32 @@ impl OperationSpec for BeginWriteDescriptor {
             _ => None,
         }
     }
-}
 
-impl Message<BeginRead> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginRead,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = (|| {
-            self.require_open()?;
-            self.require_initialized()?;
-            let peripheral_id = self.validate_gatt_access(
-                message.connection,
-                message.session,
-                message.characteristic,
-                GattAccess::Read,
-            )?;
-            let command_id = self.register_operation_waiter(
-                &message.submission,
-                WaiterExpectation::CharacteristicRead(
-                    message.connection,
-                    message.session,
-                    message.characteristic,
-                ),
-            )?;
-            self.launch_dispatch(
-                ctx,
-                &message.submission,
+    fn handle_begin(self, actor: &mut BlengActor) {
+        actor.admit_validated_io(
+            self.submission,
+            self.connection,
+            |actor| {
+                actor.validate_descriptor_access(
+                    self.connection,
+                    self.session,
+                    self.characteristic,
+                    self.descriptor,
+                )
+            },
+            IoKind::DescriptorWrite {
+                session_id: self.session,
+                characteristic_id: self.characteristic,
+                descriptor_id: self.descriptor,
+            },
+            |command_id| WriteDescriptorCommand {
                 command_id,
-                |reservations| {
-                    reservations.reserve_read(
-                        peripheral_id,
-                        command_id,
-                        message.session,
-                        message.characteristic,
-                    );
-                },
-                move |hub| {
-                    hub.read_characteristic(ReadCharacteristicCommand {
-                        command_id,
-                        connection_id: message.connection,
-                        gatt_session_id: message.session,
-                        characteristic_id: message.characteristic,
-                    })
-                },
-            )?;
-            Ok(())
-        })();
-        submission.resolve(result);
-    }
-}
-
-impl Message<BeginWrite> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginWrite,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = (|| {
-            self.require_open()?;
-            self.require_initialized()?;
-            let peripheral_id = self.validate_gatt_access(
-                message.connection,
-                message.session,
-                message.characteristic,
-                GattAccess::Write,
-            )?;
-            let command_id = self.register_operation_waiter(
-                &message.submission,
-                WaiterExpectation::CharacteristicWritten(
-                    message.connection,
-                    message.session,
-                    message.characteristic,
-                ),
-            )?;
-            self.launch_dispatch(
-                ctx,
-                &message.submission,
-                command_id,
-                |reservations| {
-                    reservations.reserve_write(
-                        peripheral_id,
-                        command_id,
-                        message.session,
-                        message.characteristic,
-                    );
-                },
-                move |hub| {
-                    hub.write_characteristic(WriteCharacteristicCommand {
-                        command_id,
-                        connection_id: message.connection,
-                        gatt_session_id: message.session,
-                        characteristic_id: message.characteristic,
-                        value: message.value,
-                        write_type: message.write_type,
-                    })
-                },
-            )?;
-            Ok(())
-        })();
-        submission.resolve(result);
-    }
-}
-
-impl Message<BeginReadDescriptor> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginReadDescriptor,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = (|| {
-            self.require_open()?;
-            self.require_initialized()?;
-            let peripheral_id = self.validate_descriptor_access(
-                message.connection,
-                message.session,
-                message.characteristic,
-                message.descriptor,
-            )?;
-            let command_id = self.register_operation_waiter(
-                &message.submission,
-                WaiterExpectation::DescriptorRead(
-                    message.connection,
-                    message.session,
-                    message.characteristic,
-                    message.descriptor,
-                ),
-            )?;
-            self.launch_dispatch(
-                ctx,
-                &message.submission,
-                command_id,
-                |reservations| {
-                    reservations.reserve_descriptor_read(
-                        peripheral_id,
-                        command_id,
-                        message.session,
-                        message.characteristic,
-                        message.descriptor,
-                    );
-                },
-                move |hub| {
-                    hub.read_descriptor(ReadDescriptorCommand {
-                        command_id,
-                        connection_id: message.connection,
-                        gatt_session_id: message.session,
-                        characteristic_id: message.characteristic,
-                        descriptor_id: message.descriptor,
-                    })
-                },
-            )?;
-            Ok(())
-        })();
-        submission.resolve(result);
-    }
-}
-
-impl Message<BeginWriteDescriptor> for BlengActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        message: BeginWriteDescriptor,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let submission = message.submission.clone();
-        let result = (|| {
-            self.require_open()?;
-            self.require_initialized()?;
-            let peripheral_id = self.validate_descriptor_access(
-                message.connection,
-                message.session,
-                message.characteristic,
-                message.descriptor,
-            )?;
-            let command_id = self.register_operation_waiter(
-                &message.submission,
-                WaiterExpectation::DescriptorWritten(
-                    message.connection,
-                    message.session,
-                    message.characteristic,
-                    message.descriptor,
-                ),
-            )?;
-            self.launch_dispatch(
-                ctx,
-                &message.submission,
-                command_id,
-                |reservations| {
-                    reservations.reserve_descriptor_write(
-                        peripheral_id,
-                        command_id,
-                        message.session,
-                        message.characteristic,
-                        message.descriptor,
-                    );
-                },
-                move |hub| {
-                    hub.write_descriptor(WriteDescriptorCommand {
-                        command_id,
-                        connection_id: message.connection,
-                        gatt_session_id: message.session,
-                        characteristic_id: message.characteristic,
-                        descriptor_id: message.descriptor,
-                        value: message.value,
-                    })
-                },
-            )?;
-            Ok(())
-        })();
-        submission.resolve(result);
+                connection_id: self.connection,
+                gatt_session_id: self.session,
+                characteristic_id: self.characteristic,
+                descriptor_id: self.descriptor,
+                value: self.value,
+            },
+        );
     }
 }

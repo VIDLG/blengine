@@ -1,4 +1,4 @@
-use blehub::{
+use bleng_core::{
     BleEvent, CommandDispatchError, CommandId, ConnectionId, GattCharacteristicId, GattSessionId,
     NotificationMode, NotificationModeRequest, NotificationState, SubscriptionId,
 };
@@ -16,6 +16,8 @@ pub(super) struct SubscriptionReservation {
     pub(super) session_id: GattSessionId,
     pub(super) characteristic_id: GattCharacteristicId,
     phase: SubscriptionPhase,
+    /// The route's GATT session was invalidated; it is removed as soon as no transition holds it.
+    invalidated: bool,
 }
 
 enum SubscriptionPhase {
@@ -51,7 +53,16 @@ impl SubscriptionReservation {
             session_id,
             characteristic_id,
             phase: SubscriptionPhase::enabling(command_id, mode),
+            invalidated: false,
         }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.invalidated = true;
+    }
+
+    pub(super) fn is_invalidated(&self) -> bool {
+        self.invalidated
     }
 
     delegate::delegate! {
@@ -85,7 +96,7 @@ impl SubscriptionReservation {
         &self,
         session_id: GattSessionId,
     ) -> Result<GattCharacteristicId, WaiterError> {
-        if self.session_id != session_id || !self.is_active() {
+        if self.session_id != session_id || !self.is_active() || self.invalidated {
             return Err(WaiterError::SubscriptionNotActive);
         }
         if self.is_transitioning() {
@@ -113,8 +124,17 @@ impl SubscriptionReservation {
         }
 
         let resolution = progress.resolve_rejected_dispatch(DispatchAction::NoAction, |event| {
-            // Unlike ordinary I/O, subscription rejection also permits commanded loss.
-            if is_connection_lost(event, connection_id) {
+            // Unlike ordinary I/O, subscription rejection also permits commanded loss and
+            // session invalidation (Service Changed racing the dispatch).
+            if is_connection_lost(event, connection_id)
+                || matches!(
+                    event,
+                    BleEvent::GattInvalidated {
+                        connection_id: event_connection,
+                        ..
+                    } if *event_connection == connection_id
+                )
+            {
                 BufferedEventDisposition::Replay
             } else {
                 BufferedEventDisposition::Conflict
@@ -221,6 +241,10 @@ impl SubscriptionReservation {
                     && subscription_id == *event_subscription
                     && self.characteristic_id == *characteristic_id
             }
+            BleEvent::GattInvalidated {
+                connection_id,
+                gatt_session_id,
+            } => expected == *connection_id && self.session_id == *gatt_session_id,
             BleEvent::CommandCompleted { command_id, .. } => self.phase.owns_command(*command_id),
             _ => is_connection_lost(event, expected),
         }
@@ -311,6 +335,7 @@ impl SubscriptionPhase {
             return None;
         }
         let command_id = transition.command_id();
+        transition.progress.confirm_completed();
         let disposition = if transition.has_failed_terminal() {
             self.reject_transition()
         } else {

@@ -1,0 +1,17 @@
+[package]
+name = "bleng-wire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Typed local daemon wire protocol (ClientRequest, ServerFrame, codec) and checked-in TypeScript schema"
+
+[dependencies]
+bleng-core = { workspace = true, features = ["wire"] }
+serde.workspace = true
+serde_json.workspace = true
+strum.workspace = true
+
+[dev-dependencies]
+bleng-core = { workspace = true, features = ["ts"] }
+ts-rs.workspace = true

@@ -26,6 +26,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
       NSLog("BleHub formal native identity startup rejected.")
       return false
     }
+    application.isIdleTimerDisabled = true
     let delegate = FormalReactNativeDelegate()
     reactNativeDelegate = delegate
     reactNativeFactory = RCTReactNativeFactory(delegate: delegate)

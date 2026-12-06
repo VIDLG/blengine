@@ -1,38 +1,38 @@
-# `bleng` — the async BLeng facade over one owner
+# `bleng` — the unified async BLeng engine
 
-`blehub` is synchronous dispatch; `bleng` is the **owner** a Rust host actually runs: an actor-based
-runtime that admits commands, tracks one operation at a time, applies deadlines and cancellation,
-and projects events into the typed lanes a caller observes.
+`bleng-core` is synchronous dispatch; `bleng` is the **owner** and lane runtime a host runs: a
+Tokio-native command loop that admits commands, tracks operations (up to 2 concurrent operations via
+bounded FIFO + permit semaphores), applies deadlines and cancellation, projects events into bounded
+typed lanes (`lanes/`), and maps all failures through one shared projection (`failure.rs`).
 
-**It owns:** the owner lifecycle (`Bleng::assemble` / `assemble_backend`), the private Kameo runtime,
-`begin_*` submission, the typed operation handles (`wait` / `cancel` / `observe_with_timeout`), the
-waiter and timeout semantics, and the connection/GATT/notification projections. `shutdown()` is the
-resource-zero barrier. The trait that type-erases the handles (`PendingOperation`) is here too, so
-the list of operations exists once — beside the types — and no Rust host re-enumerates it.
+**It owns:** the owner lifecycle (`Bleng::open` / `Bleng::new` + `assemble_backend`), the private
+Tokio actor loop (`runtime/`), `begin_*` submission, typed `Operation<T>` + `CancelHandle` handles (`wait` / `cancel` /
+`observe_with_timeout`), bounded observation lanes (`lanes/scan.rs`,
+`lanes/stream.rs`, `lanes/connection.rs`, `lanes/notification.rs`, `lanes/bond.rs`), the
+canonical failure projection (`failure.rs`), and `shutdown()` as the resource-zero barrier.
 
-**It does not own:** the platform backend (a `BleBackend` is handed in), recovery policy (that is
-`bleng-supervisor`), transport, clients, or UI.
+**It does not own:** the platform backend (a `BleBackend` is handed in), FFI glue (that is
+`bleng-ffi`), transport, clients, or UI.
 
 ## Reading order
 
 | Step | Where | What |
 |---|---|---|
-| 1 | `src/lib.rs` module doc | the split: this crate owns async lifecycle, `blehub` owns the contract |
-| 2 | `src/facade/mod.rs` | the `Bleng` object: `assemble`, `begin_*`, `shutdown` |
-| 3 | `src/facade/operations.rs` | `StartScanOperation`, `ConnectOperation`, `EnableNotificationsOperation`, …: one result, one independent cancel; and `PendingOperation`, the Rust-only trait that lets a host hold any of them as `Arc<dyn PendingOperation>` |
-| 4 | `src/runtime/` | the private actor: one command in flight, event routing, watcher registration |
-| 5 | `src/waiter.rs`, `src/error.rs` | deadlines and the typed failure vocabulary (`BlengError`, busy/not-ready reasons) |
-| 6 | `src/operation_observation.rs` | how a failure reaches a foreign caller without changing the ABI |
-| 7 | `tests/typed_operations.rs`, `tests/write_ccc_loss_model.rs` | the behaviour proof for handles and the CCC-write loss model |
+| 1 | `src/lib.rs` module doc | the split: this crate owns async lifecycle and lanes, `bleng-core` owns the contract |
+| 2 | `src/facade/mod.rs` | the `Bleng` object: `open`, `begin_*`, `shutdown` |
+| 3 | `src/facade/operations.rs` | generic `Operation<T, K>` + value-type `CancelHandle` and named aliases (`StartScanOperation`, `ConnectOperation`, …) |
+| 4 | `src/runtime/` | the Tokio runtime loop: bounded concurrency permits, unified `reservations/io.rs`, FIFO event routing, watcher registration |
+| 5 | `src/lanes/` | bounded pull lanes (`ScanDelivery`, `AdapterDelivery`, `CompanionPresenceDelivery`, `ConnectionLane`, `NotificationDelivery`, `BondProgressDelivery`) |
+| 6 | `src/failure.rs`, `src/error.rs` | unified failure mapping (`OperationFailure`), deadlines, and typed errors |
+| 7 | `tests/typed_operations.rs`, `tests/write_ccc_loss_model.rs` | behaviour proof for handles, lanes, and the CCC-write loss model |
 
 ## The one rule that shapes everything
 
 **Submission is not delivery.** `begin_*` returns a handle as soon as the owner admits the command;
-the BLE answer is the handle's `wait`, and the ongoing stream is a lane from
-`bleng-supervisor`. A caller that treats `Ok` as success will lie to its user.
+the BLE answer is the handle's `wait`, and the ongoing stream is a bounded lane under `src/lanes/`.
+A caller that treats `Ok` as success will lie to its user.
 
 ## Contract status
 
-**Freeze tier.** Snapshotted as `api-snapshots/bleng-{rust,kotlin,swift}.txt`; `binding
-bleng-snapshot-check` compares them. `#![deny(unsafe_code)]` — the runtime's unsafe-free claim is
-enforced by the compiler, not by review.
+`bleng` is an internal Rust engine crate (`#![deny(unsafe_code)]`). Its foreign-facing projection
+is reviewed as part of the `bleng_ffi` snapshots (`api-snapshots/bleng-{rust,kotlin,swift}.txt`).

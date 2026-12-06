@@ -1,32 +1,15 @@
 #import "FormalReactNativeDelegate.h"
 
-#import <BlengReactNative/BlengEngineLifecycle.h>
+#import <React/RCTBridgeModule.h>
 #import <React/RCTBundleURLProvider.h>
-#import <ReactCommon/RCTTurboModule.h>
 #import <ReactAppDependencyProvider/RCTAppDependencyProvider.h>
 
-#include <stdint.h>
-#include <string.h>
-
-// Match the public Swift selector's NSObject reference, BOOL result and UInt64 timeout ABI
-// without importing the package's generated Swift/C++ compatibility header.
-@protocol FormalBlengEnginePredecessor <NSObject>
-- (BOOL)configurePredecessor:(NSObject *)previous timeoutMs:(uint64_t)timeoutMs;
-- (void)rejectHostAdmission;
-@end
-
-@implementation FormalReactNativeDelegate {
-  NSLock *_creationLock;
-  BOOL _creating;
-  NSObject *_latestLifetime;
-  BOOL _creationFailed;
-}
+@implementation FormalReactNativeDelegate
 
 - (instancetype)init
 {
   if ((self = [super init])) {
     self.dependencyProvider = [RCTAppDependencyProvider new];
-    _creationLock = [NSLock new];
   }
   return self;
 }
@@ -45,75 +28,153 @@
 #endif
 }
 
-- (Class)getModuleClassFromName:(const char *)name
+@end
+
+/// Minimal file-based IPC bridge strictly inside the test host's `Documents/` container,
+/// used by `sceneRunner.ts` to read host-pushed scene plans, exchange sequenced handoffs,
+/// and publish run-scoped scene receipts.
+@interface BlengSceneBridge : NSObject <RCTBridgeModule>
+@end
+
+@implementation BlengSceneBridge
+
+RCT_EXPORT_MODULE(BlengSceneBridge)
+
++ (BOOL)requiresMainQueueSetup
 {
-  if (name != NULL && strcmp(name, "BleHubBlengEngineLifecycle") == 0) {
-    return [BlengEngineLifecycle class];
-  }
-  return [super getModuleClassFromName:name];
+  return NO;
 }
 
-- (id<RCTTurboModule>)getModuleInstanceFromClass:(Class)moduleClass
+- (dispatch_queue_t)methodQueue
 {
-  if (moduleClass != [BlengEngineLifecycle class]) {
+  static dispatch_queue_t queue = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    queue = dispatch_queue_create("dev.blengine.scene-bridge", DISPATCH_QUEUE_SERIAL);
+  });
+  return queue;
+}
+
+- (NSURL *_Nullable)resolveSafePath:(NSString *)relativePath error:(NSError **)error
+{
+  if (relativePath.length == 0 || [relativePath hasPrefix:@"/"] || [relativePath containsString:@".."]) {
+    if (error) {
+      *error = [NSError errorWithDomain:@"BlengSceneBridge"
+                                   code:1
+                               userInfo:@{NSLocalizedDescriptionKey : @"unsafe relative path"}];
+    }
     return nil;
   }
-
-  BlengEngineLifecycle *module = [BlengEngineLifecycle new];
-  @try {
-    [_creationLock lock];
-    @try {
-      // Keep admission reserved through the unlocked hook; overlapping creation fails closed.
-      if (_creating || _creationFailed) {
-        _creationFailed = YES;
-        [NSException raise:NSInternalInconsistencyException
-                    format:@"BLeng engine lifecycle creation is already in progress or previously failed."];
-      }
-      _creating = YES;
-      NSObject *lifetime = module.engineLifetime;
-      if (lifetime == nil) {
-        [NSException raise:NSInternalInconsistencyException
-                    format:@"BLeng engine lifecycle has no engine lifetime."];
-      }
-      if (_latestLifetime != nil &&
-          (![lifetime respondsToSelector:@selector(configurePredecessor:timeoutMs:)] ||
-           ![(id<FormalBlengEnginePredecessor>)lifetime configurePredecessor:_latestLifetime timeoutMs:10000])) {
-        [NSException raise:NSInternalInconsistencyException
-                    format:@"BLeng engine lifecycle predecessor linkage is unavailable or rejected."];
-      }
-      _latestLifetime = lifetime;
-    } @finally {
-      [_creationLock unlock];
+  NSURL *docs = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory
+                                                        inDomains:NSUserDomainMask] firstObject];
+  if (!docs) {
+    if (error) {
+      *error = [NSError errorWithDomain:@"BlengSceneBridge"
+                                   code:2
+                               userInfo:@{NSLocalizedDescriptionKey : @"Documents directory unavailable"}];
     }
-
-    [self didCreateBlengEngineLifecycle:module];
-
-    [_creationLock lock];
-    @try {
-      // A hook that catches a nested creation exception must not unseal the delegate.
-      if (_creationFailed) {
-        [NSException raise:NSInternalInconsistencyException
-                    format:@"BLeng engine lifecycle creation failed during the host hook."];
-      }
-      _creating = NO;
-    } @finally {
-      [_creationLock unlock];
-    }
-    return (id<RCTTurboModule>)module;
-  } @catch (NSException *exception) {
-    [_creationLock lock];
-    _creationFailed = YES;
-    _creating = NO;
-    [_creationLock unlock];
-    // RN must finish registering its holder before it can deliver the real invalidation callback.
-    // Throwing here would strand that holder in its creating state, even during teardown.
-    [(id<FormalBlengEnginePredecessor>)module.engineLifetime rejectHostAdmission];
-    return (id<RCTTurboModule>)module;
+    return nil;
   }
+  NSURL *root = [docs URLByStandardizingPath];
+  NSURL *target = [[root URLByAppendingPathComponent:relativePath] URLByStandardizingPath];
+  NSString *rootPath = root.path;
+  NSString *targetPath = target.path;
+  if (![targetPath isEqualToString:rootPath] &&
+      ![targetPath hasPrefix:[rootPath stringByAppendingString:@"/"]]) {
+    if (error) {
+      *error = [NSError errorWithDomain:@"BlengSceneBridge"
+                                   code:3
+                               userInfo:@{NSLocalizedDescriptionKey : @"path escapes Documents"}];
+    }
+    return nil;
+  }
+  return target;
 }
 
-- (void)didCreateBlengEngineLifecycle:(BlengEngineLifecycle *)module
+RCT_EXPORT_METHOD(readText:(NSString *)relativePath
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
 {
+  NSError *error = nil;
+  NSURL *target = [self resolveSafePath:relativePath error:&error];
+  if (!target) {
+    reject(@"E_PATH", error.localizedDescription, error);
+    return;
+  }
+  BOOL isDir = NO;
+  if (![[NSFileManager defaultManager] fileExistsAtPath:target.path isDirectory:&isDir] || isDir) {
+    resolve([NSNull null]);
+    return;
+  }
+  NSString *text = [NSString stringWithContentsOfURL:target encoding:NSUTF8StringEncoding error:&error];
+  if (!text) {
+    reject(@"E_READ", error.localizedDescription, error);
+    return;
+  }
+  resolve(text);
+}
+
+RCT_EXPORT_METHOD(writeText:(NSString *)relativePath
+                  content:(NSString *)content
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+{
+  NSError *error = nil;
+  NSURL *target = [self resolveSafePath:relativePath error:&error];
+  if (!target) {
+    reject(@"E_PATH", error.localizedDescription, error);
+    return;
+  }
+  NSURL *parent = [target URLByDeletingLastPathComponent];
+  if (![[NSFileManager defaultManager] createDirectoryAtURL:parent
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:&error]) {
+    reject(@"E_MKDIR", error.localizedDescription, error);
+    return;
+  }
+  if (![content writeToURL:target atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+    reject(@"E_WRITE", error.localizedDescription, error);
+    return;
+  }
+  resolve([NSNull null]);
+}
+
+RCT_EXPORT_METHOD(deletePath:(NSString *)relativePath
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+{
+  NSError *error = nil;
+  NSURL *target = [self resolveSafePath:relativePath error:&error];
+  if (!target) {
+    reject(@"E_PATH", error.localizedDescription, error);
+    return;
+  }
+  NSFileManager *fm = [NSFileManager defaultManager];
+  if (![fm removeItemAtURL:target error:&error]) {
+    BOOL missing = ([error.domain isEqualToString:NSCocoaErrorDomain] &&
+                    error.code == NSFileNoSuchFileError) ||
+                   ([error.domain isEqualToString:NSPOSIXErrorDomain] &&
+                    error.code == ENOENT);
+    if (!missing) {
+      reject(@"E_DELETE", error.localizedDescription, error);
+      return;
+    }
+  }
+  resolve([NSNull null]);
+}
+
+RCT_EXPORT_METHOD(exists:(NSString *)relativePath
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+{
+  NSError *error = nil;
+  NSURL *target = [self resolveSafePath:relativePath error:&error];
+  if (!target) {
+    reject(@"E_PATH", error.localizedDescription, error);
+    return;
+  }
+  resolve(@([[NSFileManager defaultManager] fileExistsAtPath:target.path]));
 }
 
 @end

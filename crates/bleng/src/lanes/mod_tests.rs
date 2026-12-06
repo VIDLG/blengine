@@ -1,0 +1,144 @@
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::atomic::{AtomicUsize, Ordering},
+    task::{Context, Poll, Waker},
+};
+
+use bleng_core::{AdapterSnapshot, AdapterState, AuthorizationState, BleEvent};
+
+use super::{
+    AdapterDelivery, CompanionPresenceDelivery, LaneSet, LaneSubmissionError, ObservationHub,
+    OwnerLane, StreamDeliveryError,
+};
+
+fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+#[derive(Default)]
+struct CountingLane {
+    offered: AtomicUsize,
+    failed: AtomicUsize,
+    closed: AtomicUsize,
+}
+
+impl OwnerLane for CountingLane {
+    fn offer(&self, _event: &BleEvent) {
+        self.offered.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn fail_unavailable(&self) {
+        self.failed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn close(&self) {
+        self.closed.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn event() -> BleEvent {
+    BleEvent::CommandCompleted {
+        command_id: 1.into(),
+        error: None,
+    }
+}
+
+#[test]
+fn one_event_reaches_every_live_lane_and_never_only_the_newest() {
+    let mut lanes = LaneSet::default();
+    let first = std::sync::Arc::new(CountingLane::default());
+    let second = std::sync::Arc::new(CountingLane::default());
+    lanes.install(&first);
+    lanes.install(&second);
+
+    lanes.fan_out(&event(), false);
+
+    assert_eq!(first.offered.load(Ordering::SeqCst), 1);
+    assert_eq!(second.offered.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_lane_nobody_holds_is_pruned_instead_of_becoming_a_tombstone() {
+    let mut lanes = LaneSet::default();
+    let kept = std::sync::Arc::new(CountingLane::default());
+    {
+        let dropped = std::sync::Arc::new(CountingLane::default());
+        lanes.install(&dropped);
+        lanes.install(&kept);
+    }
+    lanes.fan_out(&event(), false);
+
+    assert_eq!(kept.offered.load(Ordering::SeqCst), 1);
+    assert_eq!(lanes.live.len(), 1);
+}
+
+#[test]
+fn a_poisoned_set_fails_every_lane_and_offers_nothing() {
+    let mut lanes = LaneSet::default();
+    let first = std::sync::Arc::new(CountingLane::default());
+    let second = std::sync::Arc::new(CountingLane::default());
+    lanes.install(&first);
+    lanes.install(&second);
+
+    lanes.fan_out(&event(), true);
+
+    assert_eq!(first.offered.load(Ordering::SeqCst), 0);
+    assert_eq!(second.offered.load(Ordering::SeqCst), 0);
+    assert_eq!(first.failed.load(Ordering::SeqCst), 1);
+    assert_eq!(second.failed.load(Ordering::SeqCst), 1);
+    assert!(lanes.live.is_empty());
+}
+
+#[test]
+fn adapter_watch_and_lanes_observe_snapshot_updates_and_revoke_closes() {
+    let hub = ObservationHub::new();
+    assert_eq!(hub.adapter_snapshot().state, AdapterState::Unknown);
+    let mut watch = hub.watch_adapter();
+    let adapter_lane: std::sync::Arc<AdapterDelivery> = hub.observe_adapter().unwrap();
+    let presence_lane: std::sync::Arc<CompanionPresenceDelivery> =
+        hub.observe_companion_presence().unwrap();
+
+    let snap = AdapterSnapshot {
+        state: AdapterState::PoweredOn,
+        scan_authorization: AuthorizationState::Authorized,
+        connection_authorization: AuthorizationState::Authorized,
+        name: Some("central".to_owned()),
+    };
+    hub.publish_event(&BleEvent::AdapterSnapshotChanged {
+        command_id: None,
+        snapshot: snap.clone(),
+    });
+    hub.publish_event(&BleEvent::CompanionPresenceChanged {
+        present: true,
+        key: "7".to_owned(),
+        local_name: Some("peer".to_owned()),
+    });
+
+    assert!(watch.has_changed().unwrap());
+    assert_eq!(watch.borrow_and_update().clone(), snap);
+
+    let mut next_adapter = std::pin::pin!(adapter_lane.next_event());
+    assert_eq!(poll_once(next_adapter.as_mut()), Poll::Ready(Ok(snap)));
+    let mut next_presence = std::pin::pin!(presence_lane.next_event());
+    assert!(matches!(
+        poll_once(next_presence.as_mut()),
+        Poll::Ready(Ok(p)) if p.present && p.key == "7"
+    ));
+
+    hub.revoke();
+    let mut closed_adapter = std::pin::pin!(adapter_lane.next_event());
+    assert_eq!(
+        poll_once(closed_adapter.as_mut()),
+        Poll::Ready(Err(StreamDeliveryError::OwnerRetired))
+    );
+    let mut closed_presence = std::pin::pin!(presence_lane.next_event());
+    assert_eq!(
+        poll_once(closed_presence.as_mut()),
+        Poll::Ready(Err(StreamDeliveryError::OwnerRetired))
+    );
+    assert!(matches!(
+        hub.observe_adapter(),
+        Err(LaneSubmissionError::OwnerRetired)
+    ));
+}

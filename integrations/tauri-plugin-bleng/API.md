@@ -5,7 +5,7 @@ plugin's JavaScript face, and every command lands on `bleng_host::Host` — the 
 root the desktop sample (`bleng-desktop`, the CLI and its `serve` mode) uses.
 
 > This is the English mirror of [`API.zh.md`](API.zh.md). Both files are pinned by
-> `tools/tests/tauri_mobile/test_api_docs.py`: every command in [`commands.txt`](commands.txt) must
+> `tools/tests/tauri/test_api_docs.py`: every command in [`commands.txt`](commands.txt) must
 > appear in both copies, and the section shape must match, so neither can rot silently.
 
 **TL;DR** — the same three shapes as `@blengine/react-native-bleng`: a **capability**
@@ -82,7 +82,7 @@ await disable.wait(5_000);
 
 | shape | examples | how you wait |
 |---|---|---|
-| **capability** | `beginConnect`, `beginReadCharacteristic`, `beginBond`, `beginAdapterControl` | `wait(ms)` once, `cancel()` any time |
+| **capability** | `beginConnect`, `beginReadCharacteristic`, `beginBond` | `wait(ms)` once, `cancel()` any time |
 | **cursor** (lane) | `beginScan`, `beginSubscription`, `adapterNext`, `connectionEnd` | `nextEvent(ms)` / the pull itself, one pull at a time |
 | **retained** | `connectionEnd`, `bondNext` | re-readable; the fact does not disappear |
 
@@ -113,14 +113,19 @@ silently.
 
 **Session and adapter**
 
-- `initialize`, `status`, `shutdown`
+- `initialize`, `status`, `shutdown` — the JS wrapper names the last one `close()` (`shutdown` is
+  opt-in via `bleng:allow-shutdown` or `bleng:admin`, not included in `bleng:default`)
 - `adapter_next` — the adapter snapshot and its version (`watchAdapter` is JS sugar over it)
-- `begin_adapter_control` — submit a radio power change; `wait_operation` is the receipt
+- `check_permissions`, `request_permissions` — the OS runtime permission a BLE stack needs, one
+  word (`authorized` / `denied` / `notDetermined`); the same enum `initialize` reports as
+  `scanAuthorization`, and `request_permissions` raises Android's dialog
 
 **Scan**
 
-- `begin_scan` → `wait_scan_started` (the confirmed session, and the cursor) → `scan_next`
+- `begin_scan` → `wait_scan_started` (the confirmed session, and the cursor) → `scan_next` /
+  `scan_next_batch`
 - `begin_scan_stop` — stop the live scan; the lane's `ended` is still a pull
+- `detach_scan` — detach the window's local scan observation lane without stopping native scanning
 
 **Connect**
 
@@ -142,14 +147,14 @@ silently.
 
 **Inventory and companion**
 
-- `begin_device_query`, `adopt_peripheral`, `adopt_platform`, `begin_companion_association`
-- `begin_companion_presence`, `companion_presence_next`
+- `begin_device_query`, `adopt_peripheral`, `adopt_platform`
+- `begin_companion_presence`, `companion_presence_next`, `detach_companion_presence`
 
 **Notifications**
 
 - `begin_subscription` → `wait_subscription_enabled` (the confirmed mode, and the cursor) →
-  `subscription_next`
-- `begin_disable_subscription`
+  `subscription_next` / `subscription_next_batch`
+- `begin_disable_subscription`, `detach_subscription`
 
 **The two shared exits**
 
@@ -157,7 +162,7 @@ silently.
 - `cancel_operation` — request cancellation of any submission, by id
 
 `wait_operation` answers with the view that submission implied: a read's `{ value }`, a discovery's
-`{ session, services }`, an MTU `{ mtu, maximum_write_with_response, … }`, a bond `{ state }`, an
+`{ session, services }`, an MTU `{ mtu, maximumWriteWithResponse, … }`, a bond `{ state }`, an
 inventory array, an adopted peripheral `{ peripheral }`, or `null` for an empty acknowledgement. The
 guest wrappers declare the type, so a caller never reads raw JSON.
 
@@ -176,22 +181,22 @@ policy.
 **Continuous notifications.** One pending pull at a time; a timeout is your budget, not an end.
 
 ```ts
-const lane = await bleng.beginSubscription(where, "require_notification");
-const { actual_mode } = await lane.waitUntilEnabled(5_000);
+const lane = await bleng.beginSubscription(where, "notification");
+const { actualMode } = await lane.waitUntilEnabled(5_000);
 for (;;) {
   const item = await lane.nextEvent(10_000);
   if (item.kind === "value") handle(item.value);
-  if (item.kind === "ended") break;          // 'requested' | 'connectionClosed' | 'overflowed' | …
+  if (item.kind === "ended") break;          // 'requested' | 'connectionClosed' | 'ownerClosed'
 }
 ```
 
 **A link that ends by itself.** The end is retained, so a reloaded window still reads it. `reason`
 is `"requested"` (this window asked), `"unrequested"` (peer, stack or adapter reset), or
-`"owner_closed"`.
+`"ownerClosed"`.
 
 ```ts
 const stop = await bleng.watchEnd(connection, (end) => {
-  if (end.by === "unrequested") reconnect();
+  if (end.reason === "unrequested") reconnect();
 });
 ```
 
@@ -214,7 +219,7 @@ const stop = await bleng.watchAdapter(render);      // then every change
 ## Scan
 
 ```ts
-const scan = await bleng.beginScan({ millis: 5_000, filters: { service_uuids: [HEART_RATE] } });
+const scan = await bleng.beginScan({ millis: 5_000, filters: { serviceUuids: [HEART_RATE] } });
 const started = await scan.waitUntilStarted(5_000);  // { session }
 const next = await scan.nextEvent(5_000);            // { kind: "advertisement" } | { kind: "ended" }
 ```
@@ -227,8 +232,10 @@ const next = await scan.nextEvent(5_000);            // { kind: "advertisement" 
 - A second `nextEvent` while one is outstanding rejects with `delivery.pull_busy` in the
   `delivery` domain; it leaves the pending pull and the native scan untouched.
 - A `bleng.timeout` is your own idle bound. It never stops native scanning.
-- Scan lanes are bounded (64 events); a consumer that stops pulling makes the lane end with
-  `overflowed` instead of losing advertisements silently.
+- Scan lanes are bounded (64 events); a consumer that stops pulling makes the next pull reject
+  with `delivery.advertisement_overflow` (or `delivery.byte_overflow`), so the lane fails closed
+  instead of losing advertisements silently. `ended.reason` is `"requested" | "systemSuspended" |
+  "failed"`.
 - `cancelStart()` withdraws a start that has not settled. A stop is the teardown authority, so it
   is not cancellable.
 
@@ -252,21 +259,22 @@ const stop = await bleng.watchEnd(connection, onEnd);
 ## Notifications
 
 ```ts
-const lane = await bleng.beginSubscription(where, "require_indication");
-const { actual_mode } = await lane.waitUntilEnabled(5_000);   // 'notification' | 'indication' | null
+const lane = await bleng.beginSubscription(where, "indication");
+const { actualMode } = await lane.waitUntilEnabled(5_000);   // 'notification' | 'indication' | null
 const item = await lane.nextEvent(5_000);                     // { kind: "value" } | { kind: "ended" }
 const disable = await lane.beginDisable();
 await disable.wait(5_000);                                    // also the lane's terminal
 ```
 
-- The request mode is `platform_default` | `require_notification` | `require_indication`; the
-  answer's `actual_mode` is what the platform chose, and `null` when it did not report one.
+- The request mode is `platformDefault` | `notification` | `indication`; the answer's `actualMode`
+  is what the platform chose, and `null` when it did not report one.
 - The value lane is registered **with** the submission, so a value the peer sent while
   `waitUntilEnabled` was pending is already readable.
 - `nextEvent` needs the confirmed subscription: call `waitUntilEnabled` first. Pulling or
   disabling before that is a caller bug, rejected as `subscription_not_enabled`.
-- An end is retained until `beginDisable` retires the subscription. `overflowed` ends only this
-  lane; the native subscription keeps running.
+- An end is retained until `beginDisable` retires the subscription. A consumer that stops pulling
+  makes the next pull reject with `delivery.value_overflow` (or `delivery.byte_overflow`); the
+  native subscription keeps running.
 
 ## GATT, MTU and bonds
 
@@ -313,10 +321,10 @@ const { peripheral } = await bleng.adoptPeripheral(devices[0].key);
   until `beginConnect`.
 - `kind` is `"connected" | "bonded" | "companion"`. Android supports all three; Apple supports
   `connected` only.
-- `beginCompanionAssociation` never waits for a device, only for the platform's association
-  receipt; `beginCompanionPresence` is the edge-triggered lane over opted-in associations.
-- `beginAdapterControl` is a receipt too. It never reports a state: `adapter_next` (or
-  `watchAdapter`) is the only surface that says what the radio actually reached.
+- `beginCompanionPresence` is the edge-triggered lane over opted-in companion associations; call
+  `detachCompanionPresence` when the window no longer observes it.
+- Adapter power state is read-only (`adapter_next` / `watchAdapter`): neither Apple nor modern
+  Android exposes a public API for apps to toggle system Bluetooth power.
 
 ## Failures, bounds and lifecycle
 
@@ -327,14 +335,14 @@ interface Failure {
   domain: "input" | "submission" | "operation" | "observation" | "delivery" | "lifecycle";
   code: string;      // branch on this
   message: string;    // display only
-  platform?: PlatformDetailsDto;   // the platform's own status / ATT code, when it reported one
+  platform?: PlatformErrorDetails;   // the platform's own status / ATT code, when it reported one
 }
 ```
 
 - The projection is the **same table** the React Native bridge renders (`bleng_host::OperationFailure`,
-  built by the supervisor), so a code cannot mean one thing here and another there:
+  built by `bleng::failure`), so a code cannot mean one thing here and another there:
   `bleng.timeout`, `bleng.cancelled`, `bleng.dispatch_rejected.not_supported`,
-  `delivery.pull_busy`, `supervisor.busy` are shared words.
+  `delivery.pull_busy`, `central.busy` are shared words.
 - `domain` names the boundary; `code` is stable. `platform` carries `{ platform, code?, name?,
   message?, status?, att_code? }` — diagnostics for logs, never for control flow.
 - Window bookkeeping has its own codes, because React Native holds objects where this surface
@@ -347,8 +355,9 @@ interface Failure {
   `bleng.operation_result_consumed`, and a real terminal spends the id
   (`unknown_operation` afterwards). A refusal of the wrong kind (`wrong_operation`) spends nothing.
 - At most one pending pull per lane. A second pull is a contract violation, not a queue.
-- `close`/`shutdown` retires the owner; it is not a substitute for `beginDisconnect` or
-  `beginDisable`, and it proves nothing about native resources beyond the snapshot it returns.
+- `close()` (the `shutdown` command) retires the owner; it is not a substitute for
+  `beginDisconnect` or `beginDisable`, and it proves nothing about native resources beyond the
+  snapshot it returns.
 - Process death is not resource-zero. Nothing here promises recovery across a cold start.
 
 ### Platform notes

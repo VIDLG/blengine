@@ -269,7 +269,7 @@ strict request 无法证明满足时必须 terminal `NotSupported`。value callb
 - [`BluetoothGatt.setCharacteristicNotification`](../../platform-api-reference/android/BluetoothGatt.java) 只建立 local/system routing。
 - descriptor write 的完成由 [`BluetoothGattCallback.onDescriptorWrite`](../../platform-api-reference/android/BluetoothGattCallback.java) 表达。
 
-Enable 必须按“local routing → CCCD write → descriptor completion”处理。Local registration 已成功而 descriptor submission/completion 失败时，只尝试一次 best-effort **本地注册补偿**：失败 enable 尝试 unregister，失败 disable 尝试 re-register，并保留原有 logical subscription；这不是补偿 descriptor write，不保证远端 CCCD rollback。补偿失败独立诊断，不替换原始 command failure；已失效/正在退役的 owner 不因此恢复。生产实现与各层验证边界见 [GATT 生命周期加固](../../testing/reports/2026-10-18-gatt-lifecycle-hardening.md)。remote `GATT_INSUFFICIENT_AUTHORIZATION` 属于 GATT operation error，不更新 app authorization snapshot。
+Enable 必须按“local routing → CCCD write → descriptor completion”处理。Local registration 已成功而 descriptor submission/completion 失败时，只尝试一次 best-effort **本地注册补偿**：失败 enable 尝试 unregister，失败 disable 尝试 re-register，并保留原有 logical subscription；这不是补偿 descriptor write，不保证远端 CCCD rollback。补偿失败独立诊断，不替换原始 command failure；已失效/正在退役的 owner 不因此恢复。生产实现与各层验证边界见 [GATT 生命周期加固](../../testing/reports/2026-10/2026-10-18-gatt-lifecycle-hardening.md)。remote `GATT_INSUFFICIENT_AUTHORIZATION` 属于 GATT operation error，不更新 app authorization snapshot。
 
 #### Apple
 

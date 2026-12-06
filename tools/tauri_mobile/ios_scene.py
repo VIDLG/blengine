@@ -24,12 +24,13 @@ import sys
 import time
 from pathlib import Path
 
+from tools.scenes import receipts
 from tools.tauri_mobile import ios_bootstrap
 
 DIST_PATH = Path("frontends/dashboard/dist")
-PLAN_NAME = "Documents/bleng-scene.json"
-RECEIPT_NAME = "Documents/bleng-scene-receipt.json"
-BOOTSTRAP_RECEIPT = "Documents/bleng-bootstrap.txt"
+PLAN_NAME = f"Documents/{receipts.TAURI.plan_name}"
+RECEIPT_NAME = f"Documents/{receipts.TAURI.scene_receipt}"
+BOOTSTRAP_RECEIPT = f"Documents/{receipts.TAURI.bootstrap_name}"
 POLL = 0.25
 
 
@@ -72,7 +73,7 @@ def stale_reason(app: Path | None = None, dist: Path = DIST_PATH) -> str | None:
     if app.stat().st_mtime < index.stat().st_mtime:
         return (
             f"{app} is older than {index}; rebuild the app "
-            "(cargo tauri ios build … --features apple-rust-backend)"
+            "(cargo tauri ios build … --features apple-backend)"
         )
     return None
 

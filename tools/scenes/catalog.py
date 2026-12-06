@@ -55,28 +55,23 @@ _TAURI_ALIASES = {
     "radio-gatt": "gatt",
     "radio-io": "io",
     "radio-scan": "scan",
+    # The same filter capability against a real radio: the service predicate is what selects the
+    # fixture instead of the room's ambient advertisements.
+    "radio-scan-filter": "scan-filter",
     "radio-write-commit": "write-commit",
     "radio-write-reject": "write-fault",
     "radio-two-links": "multi-link",
     "radio-two-peers": "multi-link",
-    "mobile-radio-scan": "scan",
-    # The same capability with a manufacturer predicate applied: the fixture advertises company
-    # 0x0059, so the scene proves the filter is the reason the peer is (or is not) reported.
-    "mobile-radio-scan-company": "scan",
-    "mobile-radio-auto-connect": "auto-connect",
-    "mobile-radio-notify": "notify",
-    "mobile-radio-descriptor": "descriptor",
-    "mobile-radio-adopt-platform": "adopt-platform",
-    "mobile-radio-background": "background",
-    "mobile-radio-write-reject": "write-fault",
     "radio-indication": "indication",
     "radio-recovery": "recovery",
     "radio-ccc-enable-reject": "ccc-enable-reject",
     "radio-ccc-disable-reject": "ccc-disable-reject",
-    "mobile-radio-indication": "indication",
     "io-hex": "io",
-    "adapter": "adapter-control",
-    "cancel-connect": "cancellation",
+    "devices-query": "inventory-adopt",
+    "devices-kinds": "inventory-adopt",
+    "adopt": "inventory-adopt",
+    "adopt-platform": "inventory-adopt",
+    "passive-disconnect": "recovery",
 }
 
 # RN plan key → logical scene. A scene is several phases (`notification.scan:0`), so the phase
@@ -169,7 +164,7 @@ SCENES: tuple[Scene, ...] = (
     ),
     Scene(
         "link-facts",
-        "RSSI, MTU query/request, priority, GATT cache refresh",
+        "MTU query/request, priority, GATT cache refresh, and post-refresh GATT read recovery",
         react_native=("link-facts",),
         tauri=("link-facts",),
     ),
@@ -180,47 +175,28 @@ SCENES: tuple[Scene, ...] = (
         reason="Tauri has a bond plan; RN's workbench does not claim one",
     ),
     Scene(
-        "devices-query",
-        "the connected inventory contains the linked peer",
-        react_native=("devices-query",),
-        tauri=("devices-query",),
-    ),
-    Scene(
-        "devices-kinds",
-        "bonded/companion inventories, answered with no peer and no link",
-        react_native=("devices-kinds",),
-        tauri=("devices-kinds",),
-    ),
-    Scene(
-        "adopt",
-        "turn an inventory key into a peripheral capability",
-        react_native=("adopt",),
-        tauri=("adopt",),
-    ),
-    Scene(
-        "adopt-platform",
-        "re-address the linked peer by its platform identity, without scanning",
-        react_native=("adopt-platform",),
-        tauri=("adopt-platform",),
+        "inventory-adopt",
+        "query connected/bonded/companion inventories, adopt key and platform identity, reconnect without scanning",
+        react_native=("inventory-adopt",),
+        tauri=("inventory-adopt",),
     ),
     Scene(
         "auto-connect",
         "a standing connect-when-seen request",
         react_native=("auto-connect",),
         # One logical scene, two Tauri artifacts: the in-memory plan pins the refusal, and
-        # `mobile-radio-auto-connect` proves the standing link by withdrawing the peer, requesting
-        # the link, and letting the peer come back.
+        # the mobile RF lane proves the standing link on both Android and iOS.
         tauri=("auto-connect",),
     ),
     Scene(
-        "adapter-control",
-        "radio power in both directions",
-        react_native=("adapter-control",),
-        tauri=("adapter-control",),
+        "cancel-connect",
+        "cancel a pending connect against an absent peer and prove no ghost link",
+        react_native=("cancel-connect",),
+        tauri=("cancel-connect",),
     ),
     Scene(
         "cancellation",
-        "cancel a pending connect; the terminal still follows",
+        "cancel a queued GATT read behind an active read; the active read and lane recover",
         react_native=("cancellation",),
         tauri=("cancellation",),
     ),
@@ -247,12 +223,6 @@ SCENES: tuple[Scene, ...] = (
         "the peer refuses a disable",
         react_native=("ccc-disable-reject",),
         tauri=("ccc-disable-reject",),
-    ),
-    Scene(
-        "passive-disconnect",
-        "the peer drops the link without this host asking",
-        react_native=("passive-disconnect",),
-        tauri=("passive-disconnect",),
     ),
     Scene(
         "disconnect",
@@ -294,7 +264,7 @@ SCENES: tuple[Scene, ...] = (
         "link-ready",
         "the adapter is powered on and authorized",
         tauri=("link-ready",),
-        reason="RN covers readiness in `probe` and `adapter-control`",
+        reason="RN covers readiness in `probe`",
     ),
 )
 
@@ -389,6 +359,26 @@ def alignment_problems(implemented: dict[str, set[str]]) -> list[str]:
         for lane, artifacts in implemented.items():
             if name not in artifacts:
                 issues.append(f"shared scene {name!r} has no artifact in {lane}")
+    return issues
+
+
+def managed_rf_quadrant_problems(
+    quadrants: dict[str, set[str]], expected: Iterable[str]
+) -> list[str]:
+    """Verify all four mobile RF quadrants (RN + Tauri x iOS + Android) cover the same managed scenes."""
+    target = set(expected)
+    issues: list[str] = []
+    for quadrant, scenes in sorted(quadrants.items()):
+        missing = sorted(target - scenes)
+        extra = sorted(scenes - target)
+        if missing:
+            issues.append(
+                f"quadrant {quadrant!r} is missing managed RF scenes: {missing}"
+            )
+        if extra:
+            issues.append(
+                f"quadrant {quadrant!r} declares unknown managed RF scenes: {extra}"
+            )
     return issues
 
 

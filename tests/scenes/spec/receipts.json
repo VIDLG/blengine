@@ -1,0 +1,46 @@
+{
+  "prefix": "bleng: ",
+  "facts": ["bootstrap", "backend", "adapter"],
+  "verdicts": ["passed", "failed", "plan-error"],
+  "receipt": {
+    "schema_version": 1,
+    "keys": {
+      "schema_version": "schema_version",
+      "driver": "driver",
+      "scene": "scene",
+      "verdict": "verdict",
+      "steps": "steps",
+      "failure": "failure",
+      "observations": "observations",
+      "resources": "resources",
+      "started_at_ms": "started_at_ms",
+      "duration_ms": "duration_ms"
+    },
+    "step_keys": {
+      "index": "index",
+      "op": "op",
+      "step": "step",
+      "ok": "ok",
+      "elapsed_ms": "elapsed_ms",
+      "observed": "observed",
+      "failure": "failure"
+    }
+  },
+  "lanes": {
+    "tauri": {
+      "driver": "tauri",
+      "plan": "bleng-scene.json",
+      "scene_receipt": "bleng-scene-receipt.json",
+      "bootstrap_receipt": "bleng-bootstrap.txt",
+      "owner_marker": "bleng-scene-backend"
+    },
+    "react-native": {
+      "drivers": {
+        "android": "android-scene-driver",
+        "ios": "ios-scene-driver"
+      },
+      "scene_receipt": "scene-receipt.json",
+      "done": "scene-done"
+    }
+  }
+}

@@ -199,3 +199,124 @@ fn descriptions_name_the_expectation() {
         "a control labelled \"Scan\" inside `host`"
     );
 }
+
+#[test]
+fn harness_mode_parses_full_22_scene_step_vocabulary() {
+    let plan = parse_plan(
+        r#"{
+            "scene": "notification",
+            "mode": "harness",
+            "steps": [
+                {"op": "activate"},
+                {"op": "answerAlert", "rules": [{"match": ["Bluetooth"], "buttons": ["Allow"]}], "grace": 0.5},
+                {"op": "wait", "id": "formal-host-title", "exists": true},
+                {"op": "tap", "id": "start-session"},
+                {"op": "wait", "id": "run-status", "status": {"state": "started"}, "timeout": 90},
+                {"op": "setText", "id": "scan-service-filter", "text": "12345678-1234-5678-1234-56789abcdef0", "timeout": 30},
+                {"op": "tapUntil", "id": "next-scan-event", "until": {"id": "scan-latest", "labelContains": "name="}, "maxTaps": 40, "advance": "gattReadTotal", "timeout": 180},
+                {"op": "tapWhen", "id": "gatt-subscribe", "when": {"id": "gatt-subscribe", "enabled": true}, "timeout": 20},
+                {"op": "waitAny", "any": [{"id": "run-status", "status": {"notify": "subscribed"}}, {"id": "run-status", "status": {"notify": "failed"}}], "timeout": 30},
+                {"op": "still", "id": "run-status", "status": {"link": "connected"}, "for": 2.0},
+                {"op": "handoff", "action": "publish"},
+                {"op": "background", "for": 3.0},
+                {"op": "read", "id": "action-ledger", "as": "ledger"}
+            ]
+        }"#,
+    )
+    .expect("full RN-aligned 18-scene plan must parse cleanly");
+    assert_eq!(plan.mode, SurfaceMode::Harness);
+    assert_eq!(plan.steps.len(), 13);
+    assert_eq!(plan.steps[6].name(), "tapUntil");
+    assert_eq!(plan.steps[10].name(), "handoff");
+    assert_eq!(plan.steps[11].name(), "background");
+}
+
+#[test]
+fn condition_matches_status_enabled_exists_and_value() {
+    let status_surface = json!({
+        "found": true,
+        "count": 1,
+        "text": "state=started;page=Current run;link=connected;gattReadTotal=2",
+        "enabled": true,
+        "value": null
+    });
+    let mut expected = BTreeMap::new();
+    expected.insert("state".to_owned(), "started".to_owned());
+    expected.insert("link".to_owned(), "connected".to_owned());
+    expected.insert("gattReadTotal".to_owned(), "2".to_owned());
+    assert!(condition_matches(
+        &status_surface,
+        &Condition {
+            id: "run-status".to_owned(),
+            status: Some(expected.clone()),
+            ..Condition::default()
+        }
+    ));
+    expected.insert("link".to_owned(), "disconnected".to_owned());
+    assert!(!condition_matches(
+        &status_surface,
+        &Condition {
+            id: "run-status".to_owned(),
+            status: Some(expected),
+            ..Condition::default()
+        }
+    ));
+
+    let missing = json!({"found": false, "count": 0, "text": "", "enabled": false, "value": null});
+    assert!(condition_matches(
+        &missing,
+        &Condition {
+            id: "gone".to_owned(),
+            exists: Some(false),
+            ..Condition::default()
+        }
+    ));
+    assert!(!condition_matches(
+        &missing,
+        &Condition {
+            id: "gone".to_owned(),
+            enabled: Some(true),
+            ..Condition::default()
+        }
+    ));
+
+    let input_surface = json!({
+        "found": true,
+        "count": 1,
+        "text": "",
+        "enabled": true,
+        "value": "01"
+    });
+    assert!(condition_matches(
+        &input_surface,
+        &Condition {
+            id: "gatt-write-value".to_owned(),
+            value: Some("01".to_owned()),
+            enabled: Some(true),
+            ..Condition::default()
+        }
+    ));
+}
+
+#[test]
+fn tap_until_observation_matches_scene_native_advertisement_contract() {
+    let surface = json!({
+        "found": true,
+        "count": 1,
+        "text": "name=\"BlengFixture\"; rssi=-48; connectable=true\nservice data=service=1234: 2 bytes [aa bb]"
+    });
+    let observed = format_tap_until_observed("scan-latest", 2, &surface);
+    assert_eq!(observed["taps"], json!(2));
+    assert!(
+        observed["scan-latest"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("exists label=name=\"BlengFixture\"")
+    );
+}
+
+#[test]
+fn type_script_refuses_disabled_input() {
+    let script = type_script("scan-service-filter", "uuid", None, None);
+    assert!(script.contains("if (el.disabled) return { typed: false, reason: 'disabled' }"));
+}

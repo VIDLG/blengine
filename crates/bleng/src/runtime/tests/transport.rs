@@ -1,11 +1,9 @@
 use super::support::{
-    Arc, BackendCapabilities, BackendEventIngressHandle, BleBackend, BleHub, BleHubError,
-    CancelOperationRequest, CancelOutcome, CommandDispatchError, ConnectCommand, DisconnectCommand,
-    DiscoverGattCommand, Duration, EventIngressStatus, EventReadError, EventScenario,
-    InitializeCommand, Mutex, Notify, ReadCharacteristicCommand, ReadRssiCommand, RecordedCommand,
-    RuntimeOwner, ScanOptions, ScenarioBackend, SetNotificationsCommand, StartScanCommand,
-    StopScanCommand, WaiterError, WriteCharacteristicCommand, connect_scenario, connected_event,
-    event, event_with_message, mpsc, rssi_command, rssi_terminal, rssi_value,
+    Arc, BackendCapabilities, BackendError, BackendEventIngressHandle, BackendGate, BleBackend,
+    CancelOperationRequest, CancelOutcome, CommandDispatchError, ConnectCommand, Duration,
+    EventIngressStatus, EventReadError, EventScenario, Mutex, Notify, RecordedCommand,
+    RuntimeOwner, ScanOptions, ScenarioBackend, StartScanCommand, WaiterError, connect_scenario,
+    connected_event, event, event_with_message, mpsc, rssi_command, rssi_terminal, rssi_value,
 };
 use crate::runtime::messages::{BeginConnect, BeginRssi, BeginScan};
 use std::{
@@ -27,93 +25,54 @@ struct PanickingDispatchBackend {
 }
 
 impl BleBackend for PanickingDispatchBackend {
-    fn adopt_platform(
-        &self,
-        _command: blehub::AdoptPlatformCommand,
-    ) -> Result<(), blehub::CommandDispatchError> {
-        Err(blehub::CommandDispatchError::NotSupported {
-            detail: "this backend cannot resolve a platform identity".to_owned(),
-        })
+    fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
+        self.inner.capabilities()
     }
-    delegate::delegate! {
-        to self.inner {
-            fn capabilities(&self) -> Result<BackendCapabilities, BleHubError>;
-            fn bind_event_ingress(&self, ingress: Arc<BackendEventIngressHandle>) -> Result<(), BleHubError>;
-            fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError>;
-            fn set_adapter_enabled(&self, command: blehub::SetAdapterEnabledCommand) -> Result<(), CommandDispatchError>;
-            fn query_devices(&self, command: blehub::QueryDevicesCommand) -> Result<(), CommandDispatchError>;
-            fn associate_companion_device(&self, command: blehub::AssociateCompanionDeviceCommand) -> Result<(), CommandDispatchError>;
-            fn refresh_gatt_cache(&self, command: blehub::RefreshGattCacheCommand) -> Result<(), CommandDispatchError>;
-            fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError>;
-            fn connect(&self, command: ConnectCommand) -> Result<(), CommandDispatchError>;
-            fn disconnect(&self, command: DisconnectCommand) -> Result<(), CommandDispatchError>;
-            fn discover_gatt(&self, command: DiscoverGattCommand) -> Result<(), CommandDispatchError>;
-            fn read_characteristic(&self, command: ReadCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn write_characteristic(&self, command: WriteCharacteristicCommand) -> Result<(), CommandDispatchError>;
-            fn set_notifications(&self, command: SetNotificationsCommand) -> Result<(), CommandDispatchError>;
-            fn cancel_operation(&self, request: CancelOperationRequest) -> Result<CancelOutcome, CommandDispatchError>;
+
+    fn bind_event_ingress(
+        &self,
+        ingress: Arc<BackendEventIngressHandle>,
+    ) -> Result<(), BackendError> {
+        self.inner.bind_event_ingress(ingress)
+    }
+
+    fn dispatch(&self, command: bleng_core::BleCommand) -> Result<(), CommandDispatchError> {
+        match command {
+            bleng_core::BleCommand::StartScan(_) => {
+                self.inner.dispatch(command)?;
+                self.panic_entered.notify_one();
+                self.panic_release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("panic dispatch gate was not released");
+                panic!("injected foreign dispatch panic");
+            }
+            bleng_core::BleCommand::ReadRssi(_) => {
+                // Hold the acknowledgement after success callbacks, so late acceptance
+                // would complete the RSSI waiter if retirement were incorrectly reversed.
+                let result = self.inner.dispatch(command);
+                self.rssi_entered.notify_one();
+                self.rssi_release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("RSSI dispatch gate was not released");
+                self.rssi_returning.notify_one();
+                result
+            }
+            other => self.inner.dispatch(other),
         }
     }
 
-    fn start_scan(&self, command: StartScanCommand) -> Result<(), CommandDispatchError> {
-        self.inner.start_scan(command)?;
-        self.panic_entered.notify_one();
-        self.panic_release
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(5))
-            .expect("panic dispatch gate was not released");
-        panic!("injected foreign dispatch panic");
-    }
-
-    fn read_rssi(&self, command: ReadRssiCommand) -> Result<(), CommandDispatchError> {
-        // Hold the acknowledgement after success callbacks, so late acceptance
-        // would complete the RSSI waiter if retirement were incorrectly reversed.
-        let result = self.inner.read_rssi(command);
-        self.rssi_entered.notify_one();
-        self.rssi_release
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(5))
-            .expect("RSSI dispatch gate was not released");
-        self.rssi_returning.notify_one();
-        result
-    }
-
-    fn mtu(&self, command: blehub::MtuCommand) -> Result<(), CommandDispatchError> {
-        self.inner.mtu(command)
-    }
-
-    fn set_connection_priority(
+    fn cancel_operation(
         &self,
-        command: blehub::SetConnectionPriorityCommand,
-    ) -> Result<(), CommandDispatchError> {
-        self.inner.set_connection_priority(command)
+        request: CancelOperationRequest,
+    ) -> Result<CancelOutcome, CommandDispatchError> {
+        self.inner.cancel_operation(request)
     }
 
-    fn create_bond(&self, command: blehub::CreateBondCommand) -> Result<(), CommandDispatchError> {
-        self.inner.create_bond(command)
-    }
-
-    fn remove_bond(&self, command: blehub::RemoveBondCommand) -> Result<(), CommandDispatchError> {
-        self.inner.remove_bond(command)
-    }
-
-    fn read_descriptor(
-        &self,
-        command: blehub::ReadDescriptorCommand,
-    ) -> Result<(), CommandDispatchError> {
-        self.inner.read_descriptor(command)
-    }
-
-    fn write_descriptor(
-        &self,
-        command: blehub::WriteDescriptorCommand,
-    ) -> Result<(), CommandDispatchError> {
-        self.inner.write_descriptor(command)
-    }
-
-    fn dispose(&self) -> Result<(), BleHubError> {
+    fn dispose(&self) -> Result<(), BackendError> {
         self.dispose_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.dispose()
     }
@@ -165,7 +124,7 @@ fn foreign_dispatch_panic_retires_all_pending_and_reader_without_worker_restart(
         dispose_calls: Arc::clone(&dispose_calls),
     };
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let late = handle.ingress_for_callback().unwrap();
     let host = tokio::runtime::Builder::new_current_thread()
@@ -234,7 +193,7 @@ fn foreign_dispatch_panic_retires_all_pending_and_reader_without_worker_restart(
             assert_eq!(connect_result, Err(WaiterError::TransportFault));
             assert_eq!(read_result, Err(EventReadError::Fault));
             assert!(owner.faulted_for_test());
-            // BleHub disposal waits for in-flight foreign calls to leave its
+            // BackendGate disposal waits for in-flight foreign calls to leave its
             // command gate. Caller retirement must not wait for this worker.
             assert_eq!(dispose_calls.load(Ordering::SeqCst), 0);
             rssi_release.send(()).unwrap();
@@ -276,7 +235,7 @@ fn foreign_dispatch_panic_retires_all_pending_and_reader_without_worker_restart(
 fn concurrent_event_readers_consume_one_shared_fifo_without_duplication() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, backend_handle) = ScenarioBackend::scripted([]);
-    let hub = BleHub::new(Arc::new(backend), owner.event_sink()).unwrap();
+    let hub = BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap();
     owner.attach_hub(hub).unwrap();
     let first = event_with_message("first");
     let second = event_with_message("second");
@@ -314,7 +273,7 @@ fn real_hub_ingress_reaches_bounded_actor_transport_and_closes() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, backend_handle) = ScenarioBackend::scripted([]);
     let sink = owner.event_sink();
-    let hub = BleHub::new(Arc::new(backend), Arc::clone(&sink)).unwrap();
+    let hub = BackendGate::new(Arc::new(backend), Arc::clone(&sink)).unwrap();
     let late = backend_handle.ingress_for_callback().unwrap();
     owner.attach_hub(hub).unwrap();
     assert_eq!(backend_handle.emit(event()), EventIngressStatus::Delivered);

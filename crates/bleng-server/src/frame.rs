@@ -1,7 +1,7 @@
 //! Length-prefixed JSON framing for the byte-stream carriers.
 //!
 //! A `u32` big-endian length in front of one UTF-8 JSON object. This lives with the carriers
-//! rather than with the wire vocabulary: `bleng-protocol` is data, and a front end that never
+//! rather than with the wire vocabulary: `bleng-wire` is data, and a front end that never
 //! touches a byte stream (a Tauri `Channel`, a UniFFI record) should not pull a frame codec to
 //! read the schema.
 //!
@@ -9,7 +9,8 @@
 //! [`LengthDelimitedCodec`]; this module only adds the JSON layer, so a carrier never
 //! hand-rolls reframing. `tokio_serde`-style adapters would add `erased-serde` and a second
 //! codec layer to save these two `impl`s, while taking away the two things that matter here: a
-//! typed [`FrameError`] and one place that owns [`MAX_FRAME_BYTES`].
+//! typed [`FrameError`] and one place that owns [`FrameSizeLimit`] (`MAX_REQUEST_FRAME_BYTES` /
+//! `MAX_RESPONSE_FRAME_BYTES`).
 
 use std::marker::PhantomData;
 
@@ -18,11 +19,30 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio_util::codec::{Decoder, Encoder, LengthDelimitedCodec};
 
-use crate::protocol::{ClientRequest, MAX_FRAME_BYTES, ServerFrame};
+use crate::protocol::{
+    ClientRequest, MAX_REQUEST_FRAME_BYTES, MAX_RESPONSE_FRAME_BYTES, ServerFrame,
+};
+
+/// Per-direction maximum frame size in bytes.
+///
+/// Requests are capped at [`MAX_REQUEST_FRAME_BYTES`] (64 KiB) while outbound server responses
+/// allow up to [`MAX_RESPONSE_FRAME_BYTES`] (4 MiB) so large `Gatt` or `Devices` frames never
+/// disconnect a client.
+pub trait FrameSizeLimit {
+    const MAX_BYTES: usize;
+}
+
+impl FrameSizeLimit for ClientRequest {
+    const MAX_BYTES: usize = MAX_REQUEST_FRAME_BYTES;
+}
+
+impl FrameSizeLimit for ServerFrame {
+    const MAX_BYTES: usize = MAX_RESPONSE_FRAME_BYTES;
+}
 
 /// A byte-stream frame that could not be read or decoded.
 ///
-/// This lives here, not in `bleng-protocol`: the JSON error is real, but the two other variants
+/// This lives here, not in `bleng-wire`: the JSON error is real, but the two other variants
 /// are the length prefix's own failure modes, and the wire vocabulary crate owns no framing. A
 /// front end that never touches a byte stream (a Tauri `Channel`, a UniFFI record) has no use for
 /// this type.
@@ -67,25 +87,36 @@ impl From<std::io::Error> for FrameError {
 /// Why not `tokio_serde` (or a similar adapter): it would add `erased-serde` and a second
 /// codec layer to do what these two `impl`s do — `serde_json` over an already-correct frame
 /// codec — while taking away the two things that matter here: a typed [`FrameError`] and one
-/// place that owns [`MAX_FRAME_BYTES`]. The WebSocket carrier does not use this type at all;
+/// place that owns [`FrameSizeLimit`] (`MAX_REQUEST_FRAME_BYTES` / `MAX_RESPONSE_FRAME_BYTES`).
+/// The WebSocket carrier does not use this type at all;
 /// `axum` owns its framing and the protocol's own text form owns the one message shape.
 pub struct JsonCodec<In, Out> {
-    length: LengthDelimitedCodec,
+    decode_length: LengthDelimitedCodec,
+    encode_length: LengthDelimitedCodec,
     _marker: PhantomData<fn() -> (In, Out)>,
 }
 
 impl<In, Out> JsonCodec<In, Out> {
-    pub fn new() -> Self {
-        let mut builder = LengthDelimitedCodec::builder();
-        builder.max_frame_length(MAX_FRAME_BYTES);
+    pub fn with_limits(max_decode: usize, max_encode: usize) -> Self {
+        let mut decode_builder = LengthDelimitedCodec::builder();
+        decode_builder.max_frame_length(max_decode);
+        let mut encode_builder = LengthDelimitedCodec::builder();
+        encode_builder.max_frame_length(max_encode);
         Self {
-            length: builder.new_codec(),
+            decode_length: decode_builder.new_codec(),
+            encode_length: encode_builder.new_codec(),
             _marker: PhantomData,
         }
     }
 }
 
-impl<In, Out> Default for JsonCodec<In, Out> {
+impl<In: FrameSizeLimit, Out: FrameSizeLimit> JsonCodec<In, Out> {
+    pub fn new() -> Self {
+        Self::with_limits(In::MAX_BYTES, Out::MAX_BYTES)
+    }
+}
+
+impl<In: FrameSizeLimit, Out: FrameSizeLimit> Default for JsonCodec<In, Out> {
     fn default() -> Self {
         Self::new()
     }
@@ -99,7 +130,7 @@ where
     type Error = FrameError;
 
     fn decode(&mut self, source: &mut BytesMut) -> Result<Option<In>, FrameError> {
-        let Some(payload) = self.length.decode(source)? else {
+        let Some(payload) = self.decode_length.decode(source)? else {
             return Ok(None);
         };
         if payload.is_empty() {
@@ -119,7 +150,7 @@ where
 
     fn encode(&mut self, value: Out, destination: &mut BytesMut) -> Result<(), std::io::Error> {
         let payload = serde_json::to_vec(&value).map_err(std::io::Error::other)?;
-        self.length.encode(Bytes::from(payload), destination)
+        self.encode_length.encode(Bytes::from(payload), destination)
     }
 }
 

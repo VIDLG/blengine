@@ -1,8 +1,8 @@
 # Platform BLE API reference snapshots
 
-This directory contains focused snapshots of official platform BLE Central API documentation used as design evidence for BleHub's common command/event contract.
+This directory contains focused snapshots of official platform BLE Central API documentation used as design evidence for BLEngine's common command/event contract.
 
-These files are references, not BleHub's public API contract. The reviewed contract remains in [`.plan/PLAN.md`](../../.plan/PLAN.md), and future user-facing documentation will be derived from that plan and the implementation. Project-authored interpretation of platform differences, information loss, and compatibility policy is maintained in [`docs/research/platform/platform-abstraction-and-compatibility.md`](../research/platform/platform-abstraction-and-compatibility.md).
+These files are references, not BLEngine's public API contract. The reviewed contract remains in [`.plan/PLAN.md`](../../.plan/PLAN.md), and user-facing documentation is derived from that plan and the implementation. Project-authored interpretation of platform differences, information loss, and compatibility policy is maintained in [`docs/research/platform/platform-abstraction-and-compatibility.md`](../research/platform/platform-abstraction-and-compatibility.md).
 
 ## Usage
 
@@ -24,10 +24,10 @@ Files below the four platform subdirectories are generated. Do not edit them by 
 ## Sources
 
 - `windows/`: selected Microsoft WinRT API Markdown from the official `MicrosoftDocs/winrt-api` repository, pinned to a commit on its `docs` branch.
-- `android/`: selected Android Bluetooth Framework source files and Javadocs extracted from Google's official Android 36 SDK Sources package (`source-36_r01.zip`). Android backends are implemented in Kotlin, which calls these Java-defined Framework APIs directly; the Java source remains the authoritative reference for return values, callback timing, and error semantics.
+- `android/`: selected Android Bluetooth Framework source files and Javadocs extracted from Google's official Android 36 SDK Sources package (`source-36_r01.zip`). BLEngine's Rust Android backend calls these Framework APIs through a thin Java/JNI seam; the Java source remains the authoritative reference for return values, callback timing, and error semantics.
 - `apple/`: selected Apple CoreBluetooth documentation Markdown endpoints. Apple does not expose a public source commit for these pages, so the lock records them as live snapshots and preserves content hashes.
 - `bluez/`: selected BlueZ D-Bus API RST documents from the official `bluez/bluez` repository, pinned to a commit on its default branch.
 
 ## Licensing and provenance
 
-The snapshots remain governed by each upstream project's license, documentation terms, and trademarks. `sources.lock.json` records a provenance/terms note and the exact upstream URL for every downloaded file. Keeping a file here does not relicense it under BleHub's project license.
+The snapshots remain governed by each upstream project's license, documentation terms, and trademarks. `sources.lock.json` records a provenance/terms note and the exact upstream URL for every downloaded file. Keeping a file here does not relicense it under BLEngine's project license.

@@ -28,11 +28,13 @@ DEPENDENCY_ANCHOR = "      - sdk: Security.framework\n"
 DEPENDENCY_LINE = "      - sdk: CoreBluetooth.framework\n"
 
 INFO_ANCHOR = "        LSRequiresIPhoneOS: true\n"
+BACKGROUND_MODES_BLOCK = "        UIBackgroundModes:\n          - bluetooth-central\n"
 INFO_BLOCK = (
     "        NSBluetoothAlwaysUsageDescription: BLEngine uses Bluetooth to scan for, connect to "
     "and exchange data with Bluetooth Low Energy peripherals.\n"
     "        NSBluetoothPeripheralUsageDescription: BLEngine uses Bluetooth to scan for, connect "
     "to and exchange data with Bluetooth Low Energy peripherals.\n"
+    + BACKGROUND_MODES_BLOCK
 )
 
 
@@ -47,11 +49,13 @@ def missing(spec: str) -> list[str]:
         absent.append("CoreBluetooth.framework")
     if "NSBluetoothAlwaysUsageDescription" not in spec:
         absent.append("usage strings")
+    if "bluetooth-central" not in spec:
+        absent.append("background modes")
     return absent
 
 
 def apply(spec: str) -> str:
-    """Return `spec` with the framework dependency and usage strings, or raise `PatchError`."""
+    """Return `spec` with the framework dependency, usage strings and background mode."""
     if DEPENDENCY_LINE not in spec:
         if DEPENDENCY_ANCHOR not in spec:
             raise PatchError(
@@ -64,6 +68,18 @@ def apply(spec: str) -> str:
                 f"anchor {INFO_ANCHOR.strip()!r} is gone from the template"
             )
         spec = spec.replace(INFO_ANCHOR, INFO_ANCHOR + INFO_BLOCK, 1)
+    elif "bluetooth-central" not in spec:
+        if INFO_ANCHOR not in spec:
+            raise PatchError(
+                f"anchor {INFO_ANCHOR.strip()!r} is gone from the template"
+            )
+        spec = spec.replace(INFO_ANCHOR, INFO_ANCHOR + BACKGROUND_MODES_BLOCK, 1)
+    # Physical iOS candidate ownership (`IosCandidateOwner`) and `verify_scan_bundle`
+    # require `CFBundleExecutable` to match `[A-Za-z0-9_-]+` (no spaces).
+    spec = spec.replace(
+        "      PRODUCT_NAME: BLEngine Workbench\n",
+        "      PRODUCT_NAME: BLEngineWorkbench\n",
+    )
     return spec
 
 

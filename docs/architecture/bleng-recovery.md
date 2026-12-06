@@ -1,6 +1,9 @@
 # BLeng Recovery 架构设计
 
-状态：`.plan/PLAN.md` 下的已批准 recovery 子设计；主计划仍是唯一的阶段与架构权威来源。
+> [!NOTE]
+> **历史设计基线（已由 4 层统一架构演进替代）：** 本文记录了 2026-10-31 针对旧 `crates/bleng-supervisor`、Nitro bridge 与原生 Swift/Kotlin 后端设计的 recovery 边界与原则。2026-12 起，BLEngine 已收口为 4 层架构（`bleng-core` / `bleng-backend-kit` → Rust `backends/{apple,android}` → 统一引擎 `crates/bleng` → `bleng-ffi` + `ubrn` / `tauri-plugin-bleng`），`crates/bleng-supervisor` 与 Nitro 已退役。当前有效架构请以 [`.plan/PLAN.md`](../../.plan/PLAN.md) 与 [`AGENTS.md`](../../AGENTS.md) 为准。
+
+状态：历史子设计参考；主计划仍是唯一的阶段与架构权威来源。
 
 日期：2026-10-31
 
@@ -53,7 +56,7 @@ Recovery policy 不创建 native manager、不拥有 `Bleng`、不操作 Setting
 
 正式 `react-native-bleng` 已由 Rust supervisor 组合 native adapter；旧 Swift/Kotlin supervisor 只保留在尚未迁移的历史 RN/HIL lane 中，不能成为 production Rust supervisor 的依赖。它们应在对应 lane 完成迁移并取得独立证据后再删除，不能反向进入新的 Rust ownership path。`tests/hil` 中的 Supervisor 继续是 HIL 专用实现。
 
-R1 已建立 `crates/bleng-supervisor` 的 Rust ownership seam：fake `PlatformSessionFactory` 可以创建一代 session，supervisor 将 backend 一次性装配到新的 `Bleng`，由 `Bleng` 负责已装配 backend 的 dispose，owner shutdown 后等待 event reader drain，再读取并校验 platform resource snapshot；未装配失败使用独立的 `dispose_unassembled` 路径，避免 double-dispose。这个顺序复用现有 `BleBackend::bind_event_ingress`、`BleHub` backend ownership 和 Apple/Android event-reader retirement 语义。R2 已增加 optional `ffi` feature 并通过编译/clippy，验证 object-safe foreign factory/session、`Arc<dyn BleBackend>`、`Arc<Bleng>`、async event-reader drain 和 async resource snapshot 的 UniFFI 机制；该 component 现已由 `bleng-uniffi` 组装并通过 Rust image check。R3 已生成 staged Swift/Kotlin bindings，Apple `ApplePlatformSession` 和 Android `AndroidPlatformSession`/factory 均已通过各自的静态编译 seam；Rust action loop、old-terminal barrier、same-owner/fresh-owner boundary、target validation、sequence fencing 和 resource-zero cleanup 已由 fake session 与 FFI tests 覆盖；Android 三组件 AAR（`blehub`、`bleng`、`bleng-supervisor`）已通过单一 native image、AAR 类表和 artifact-only consumer build；Apple Nitro bridge 也已在 Pixi 管理的 `apple-ci` 环境中通过 simulator compile。上述证据仍不等于 native runtime、RF、完整 Apple deterministic projection/runtime tests、公共 Nitro contract 或 ABI freeze 通过；历史 Swift/Kotlin supervisor 不属于新的 Rust ownership path，reviewed API snapshots 也不因这次生成而自动更新。
+R1 已建立 `crates/bleng-supervisor` 的 Rust ownership seam：fake `PlatformSessionFactory` 可以创建一代 session，supervisor 将 backend 一次性装配到新的 `Bleng`，由 `Bleng` 负责已装配 backend 的 dispose，owner shutdown 后等待 event reader drain，再读取并校验 platform resource snapshot；未装配失败使用独立的 `dispose_unassembled` 路径，避免 double-dispose。这个顺序复用现有 `BleBackend::bind_event_ingress`、`BleHub` backend ownership 和 Apple/Android event-reader retirement 语义。R2 已增加 optional `ffi` feature 并通过编译/clippy，验证 object-safe foreign factory/session、`Arc<dyn BleBackend>`、`Arc<Bleng>`、async event-reader drain 和 async resource snapshot 的 UniFFI 机制；该 component 现已由 `bleng-ffi` 组装并通过 Rust image check。R3 已生成 staged Swift/Kotlin bindings，Apple `ApplePlatformSession` 和 Android `AndroidPlatformSession`/factory 均已通过各自的静态编译 seam；Rust action loop、old-terminal barrier、same-owner/fresh-owner boundary、target validation、sequence fencing 和 resource-zero cleanup 已由 fake session 与 FFI tests 覆盖；Android 三组件 AAR（`blehub`、`bleng`、`bleng-supervisor`）已通过单一 native image、AAR 类表和 artifact-only consumer build；Apple Nitro bridge 也已在 Pixi 管理的 `apple-ci` 环境中通过 simulator compile。上述证据仍不等于 native runtime、RF、完整 Apple deterministic projection/runtime tests、公共 Nitro contract 或 ABI freeze 通过；历史 Swift/Kotlin supervisor 不属于新的 Rust ownership path，reviewed API snapshots 也不因这次生成而自动更新。
 
 ## 各层职责
 
@@ -126,8 +129,8 @@ Rust 测试覆盖 context/phase 与 handle 生命周期；Apple/Android artifact
 ### Observation projection：一个 reader，两条 typed lane
 
 观测事件的内部转交使用
-[`SessionObservationProjection`](../../crates/bleng-supervisor/src/observation.rs)；
-UniFFI 对应 [`SessionEventProjection`](../../crates/bleng-supervisor/src/ffi/scan.rs)。每个 assembled
+[`SessionObservationProjection`](../../crates/bleng/src/lanes/mod.rs)；
+UniFFI 对应 [`SessionEventProjection`](../../crates/bleng-ffi/src/views/scan.rs)。每个 assembled
 owner 都有独立 endpoint，它由 Rust 在启动 reader 前创建，并与同一个 `Bleng` 一起交给
 `start_event_reader(owner, event_projection)`：
 

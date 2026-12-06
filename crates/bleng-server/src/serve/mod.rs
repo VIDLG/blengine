@@ -1,7 +1,7 @@
 //! Local daemon for the desktop host: one shared, carrier-agnostic session loop.
 //!
 //! One `bleng-desktop serve` process owns exactly one [`Host`] — therefore one
-//! `SessionSupervisor`, one BLeng runtime and one backend. Clients arrive from any
+//! [`bleng::Bleng`] owner and one backend. Clients arrive from any
 //! enabled carrier and share the same typed protocol and lease state:
 //!
 //! - Unix domain socket: **length-prefixed JSON frames** (a `u32` big-endian
@@ -46,39 +46,63 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
-use blehub::{
-    AdapterSnapshot, AdvertisementObservation, DeviceQueryKind, MtuInfo, ScanOptions, ScanSessionId,
+use bleng::lanes::{
+    AdapterDelivery, ConnectionLane, LaneSubmissionError, NotificationDelivery, NotificationEvent,
+    ScanEvent, ScanHandoff,
 };
-use bleng_host::{
-    AdapterDelivery, BackendChoice, BleBackend, ConnectionEndBy, ConnectionLane, Host, HostError,
-    NotificationDelivery, NotificationEvent, OperationSlot, ScanEvent, ScanHandle,
-    connection_end_by, notification_end_reason,
+use bleng::{BackendChoice, Bleng, BlengError, CancelHandle, ProviderError, ResourceSnapshot};
+use bleng_core::{
+    AdapterSnapshot, AdvertisementObservation, BackendCapabilities, BackendError, BleBackend,
+    ConnectionEndReason, ConnectionId, GattCharacteristicId, GattDescriptorId, GattSessionId,
+    MtuInfo, OperationFailure, PeripheralId, ScanOptions, ScanSessionId, SubscriptionId,
 };
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, Stream, StreamExt};
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::codec::Framed;
 
 use crate::frame::{ClientCodec, ServerCodec};
 use crate::protocol::{
-    AdapterDto, AdoptSourceDto, ClientRequest, DeviceDto, ErrorCategoryDto, OperationKindDto,
-    PROTOCOL_VERSION, PlatformDto, ScanState, ServerFrame, SubscriptionDto, base64_decode,
-    base64_encode, canonical_uuids, parse_id, parse_request, project_gatt, to_json,
+    AdoptSource, CancelOutcome, ClientRequest, ErrorCategory, OperationKind, PROTOCOL_VERSION,
+    ScanState, ServerFrame, Subscription, WireManufacturerData, WireServiceData, base64_decode,
+    base64_encode, canonical_uuids, parse_id, parse_request, to_json,
 };
 
 mod dispatch;
 mod leases;
+mod operation;
 mod scan;
 mod session;
 
+use operation::OperationSlot;
+
 const OPERATION_TIMEOUT_MS: u64 = 10_000;
+const BOND_TIMEOUT_MS: u64 = 60_000;
+const AUTO_CONNECT_TIMEOUT_MS: u64 = 86_400_000;
+const MAX_SCAN_MILLIS: u64 = 86_400_000;
+const MAX_OPERATION_TIMEOUT_MS: u64 = 86_400_000;
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CONCURRENT_SESSIONS: usize = 64;
+const MAX_TOTAL_LEASES: usize = 128;
+const MAX_AUTO_CONNECTS_PER_LEASE: usize = 16;
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
+const MAX_CLIENT_ID_LEN: usize = 64;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Requests a client may queue while one operation is in flight. The socket buffer already
 /// queued them implicitly; this makes the bound explicit and refuses instead of growing.
 const MAX_PENDING_REQUESTS: usize = 64;
+
+/// Bound carrier endpoints announced once listeners are ready.
+#[derive(Clone, Debug, Default)]
+pub struct ServeAnnouncement {
+    pub uds: Option<PathBuf>,
+    pub http_origin: Option<String>,
+    pub http_open_url: Option<String>,
+    pub token_file: Option<PathBuf>,
+}
 
 /// One hashed dashboard file: its content type and its bytes.
 pub type DashboardAsset = (&'static str, &'static [u8]);
@@ -88,11 +112,11 @@ pub type DashboardLookup = fn(&str) -> Option<DashboardAsset>;
 
 /// Where the daemon's one owner comes from.
 ///
-/// `Production` names a backend this crate can build (the Swift Apple backend today). `Backend` is
-/// one the caller built: the in-memory double the samples and tests use, a device-lab backend, or a
-/// platform stack a foreign host assembled. The daemon needs only the backend and the label a
-/// report names — it never asks whether the radio is real, and it never carries a test double of
-/// its own.
+/// `Production` names a backend `bleng::provider` can build directly (`BackendChoice::Apple` on macOS).
+/// `Backend` is one the caller built: the in-memory double the samples and tests use, a device-lab
+/// backend, or a platform stack a foreign host assembled. The daemon needs only the backend and
+/// the label a report names — it never asks whether the radio is real, and it never carries a test
+/// double of its own.
 #[derive(Clone)]
 pub enum OwnerSource {
     Production(BackendChoice),
@@ -113,11 +137,19 @@ impl OwnerSource {
         }
     }
 
-    async fn assemble(self) -> Result<Host, HostError> {
-        match self {
-            Self::Production(choice) => Host::assemble(choice).await,
-            Self::Backend(backend, label) => Host::assemble_with(backend, label).await,
-        }
+    async fn assemble(self) -> Result<(Arc<Bleng>, BackendCapabilities), ServeError> {
+        let backend = match self {
+            Self::Production(choice) => bleng::provider::backend(choice)?,
+            Self::Backend(backend, _) => backend,
+        };
+        let (bleng, _) = Bleng::open(backend, Duration::from_secs(10)).await?;
+        let Some(capabilities) = bleng.capabilities() else {
+            let _ = bleng.shutdown().await;
+            return Err(ServeError::Capabilities(BackendError::BackendAssembly {
+                detail: "an opened owner reported no backend capabilities".to_owned(),
+            }));
+        };
+        Ok((bleng, capabilities))
     }
 }
 
@@ -159,7 +191,10 @@ impl Default for ServeOptions {
 #[derive(Debug)]
 pub enum ServeError {
     Io(std::io::Error),
-    Host(HostError),
+    Provider(ProviderError),
+    Capabilities(BackendError),
+    Bleng(BlengError),
+    AdapterSubmission(LaneSubmissionError),
     Socket(String),
 }
 
@@ -167,7 +202,10 @@ impl std::fmt::Display for ServeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(formatter, "{error}"),
-            Self::Host(error) => write!(formatter, "{error}"),
+            Self::Provider(error) => write!(formatter, "{error}"),
+            Self::Capabilities(error) => write!(formatter, "capabilities query failed: {error}"),
+            Self::Bleng(error) => write!(formatter, "BLeng: {error}"),
+            Self::AdapterSubmission(error) => write!(formatter, "adapter observation: {error}"),
             Self::Socket(detail) => write!(formatter, "{detail}"),
         }
     }
@@ -181,9 +219,15 @@ impl From<std::io::Error> for ServeError {
     }
 }
 
-impl From<HostError> for ServeError {
-    fn from(error: HostError) -> Self {
-        Self::Host(error)
+impl From<ProviderError> for ServeError {
+    fn from(error: ProviderError) -> Self {
+        Self::Provider(error)
+    }
+}
+
+impl From<BlengError> for ServeError {
+    fn from(error: BlengError) -> Self {
+        Self::Bleng(error)
     }
 }
 
@@ -197,6 +241,7 @@ enum Exit {
     Quit,
     Protocol,
     Abrupt,
+    Shutdown,
 }
 
 enum LeaseSend {
@@ -210,15 +255,32 @@ enum LeaseSend {
 
 struct Lease {
     sender: mpsc::Sender<ServerFrame>,
-    close: Arc<Notify>,
+    close: Arc<CloseFlag>,
+    /// Monotonic lease identity preserved across `reattach` and unique across newly created leases.
+    lease_id: u64,
+    /// Monotonic token uniquely identifying the currently attached carrier session.
+    session_token: u64,
+    /// True only once `ServerFrame::Hello` has been enqueued for the currently attached session.
+    hello_completed: bool,
     observing: bool,
     owner: bool,
     connected: bool,
+    /// When the lease entered its disconnected grace window (used to evict the oldest grace lease).
+    grace_since: Option<tokio::time::Instant>,
     generation: u64,
     /// Connections this lease opened (torn down on grace expiry / eviction).
     connections: HashSet<u64>,
     /// Subscriptions this lease enabled, by subscription id.
     subscriptions: HashMap<u64, SubscriptionRecord>,
+    /// Pending background `auto_connect` operations (keyed by monotonic id) so they never
+    /// head-of-line block the client session and are cancelled cleanly on `cancel` or teardown.
+    auto_connects: HashMap<u64, CancelHandle>,
+}
+
+impl Lease {
+    pub(super) fn public_label(&self) -> String {
+        format!("lease-{}", self.lease_id)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -228,34 +290,19 @@ struct SubscriptionRecord {
     characteristic: u64,
 }
 
-/// Native resources to release after a lease is gone: disable its subscriptions
-/// first (they need the link), then disconnect its connections.
+/// Native resources to release after a lease is gone: cancel pending background auto-connects,
+/// disable its subscriptions first (they need the link), then disconnect its connections.
 struct Teardown {
     connections: Vec<u64>,
     subscriptions: Vec<(u64, u64, u64)>,
+    auto_connects: Vec<CancelHandle>,
 }
 
 struct ActiveScan {
     session: ScanSessionId,
     owner: String,
-}
-
-/// Whether a request awaits one host operation.
-///
-/// These are dispatched one at a time across all leases (see `Daemon::dispatch_guard`),
-/// so the operation slot always belongs to exactly one session. Everything else —
-/// `hello`, `status`, watching a scan, `cancel`, `quit` — neither touches the host nor
-/// can own an operation. Unknown requests default to "yes": taking the guard is the
-/// conservative side.
-fn awaits_operation(request: &ClientRequest) -> bool {
-    !matches!(
-        request,
-        ClientRequest::Hello { .. }
-            | ClientRequest::Status
-            | ClientRequest::ScanWatch
-            | ClientRequest::Cancel { .. }
-            | ClientRequest::Quit
-    )
+    owner_lease_id: u64,
+    owner_label: String,
 }
 
 #[derive(Default)]
@@ -264,32 +311,203 @@ struct DaemonState {
     scan: Option<ActiveScan>,
     /// The latest adapter snapshot; `hello` reports it and every change is pushed.
     adapter: Option<AdapterSnapshot>,
-    next_client: u64,
+    next_lease_id: u64,
+    next_session_token: u64,
+    next_auto_connect_id: u64,
 }
 
 pub(crate) struct Daemon {
-    host: AsyncMutex<Host>,
+    bleng: Arc<Bleng>,
+    capabilities: BackendCapabilities,
     state: StdMutex<DaemonState>,
     options: ServeOptions,
-    /// The operation the host is waiting on. A clone lives here so `cancel` does not have
-    /// to take `host`, which the waiting operation itself holds.
-    slot: OperationSlot,
-    /// Serializes requests that await an operation. The host mutex already did that, so
-    /// this changes no observable timing; it makes "the operation in flight" belong to
-    /// exactly one lease, which is what stops one client cancelling another's connect.
-    dispatch_guard: AsyncMutex<()>,
+    session_permits: Arc<Semaphore>,
+    shutdown: Arc<CloseFlag>,
+    tasks: StdMutex<Vec<tokio::task::AbortHandle>>,
 }
 
 impl Daemon {
-    /// One compact line per lifecycle fact, on stderr, only when `--verbose` asked for it.
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, DaemonState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn try_acquire_session(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.session_permits).try_acquire_owned().ok()
+    }
+
+    pub(crate) fn shutdown_flag(&self) -> Arc<CloseFlag> {
+        Arc::clone(&self.shutdown)
+    }
+
+    pub(super) fn is_shutting_down(&self) -> bool {
+        self.shutdown.is_closed()
+    }
+
+    pub(super) async fn wait_shutdown(&self) {
+        self.shutdown.wait().await;
+    }
+
+    pub(crate) fn begin_shutdown(&self) {
+        self.shutdown.signal();
+        let state = self.lock_state();
+        for lease in state.leases.values() {
+            lease.close.signal();
+        }
+    }
+
+    pub(super) fn spawn_tracked<F>(&self, future: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.spawn_tracked_on(&tokio::runtime::Handle::current(), future);
+    }
+
+    pub(super) fn spawn_tracked_on<F>(&self, runtime: &tokio::runtime::Handle, future: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let handle = runtime.spawn(future);
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tasks.retain(|existing| !existing.is_finished());
+        tasks.push(handle.abort_handle());
+    }
+
+    /// Awaits `operation.wait(timeout_ms)` inside a single tracked waiter task that is the sole
+    /// owner of `ResultSlot::claim_wait_until`.
+    ///
+    /// If the caller's future is dropped at any instant (before, during, or after `operation.wait`
+    /// completes) or times out and settles late, exactly one owner (either `ReapOnDrop::drop` via
+    /// `oneshot::Receiver::close()` + `try_recv()`, or the waiter task on `send` failure / timeout
+    /// late settlement) receives the resolved resource and invokes `reap(daemon, resource)` —
+    /// preventing `BlengError::OperationResultConsumed` from ever orphaning physical BLE resources.
+    async fn wait_operation_with_reaper<T, F, Fut>(
+        self: &Arc<Self>,
+        slot: &OperationSlot,
+        operation: Arc<bleng::Operation<T>>,
+        timeout_ms: u64,
+        reap: F,
+    ) -> Result<T, BlengError>
+    where
+        T: Send + 'static,
+        F: Fn(Arc<Self>, T) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        struct ReapOnDrop<T, F, Fut>
+        where
+            T: Send + 'static,
+            F: Fn(Arc<Daemon>, T) -> Fut + Send + Sync + 'static,
+            Fut: std::future::Future<Output = ()> + Send + 'static,
+        {
+            daemon: Arc<Daemon>,
+            runtime: tokio::runtime::Handle,
+            cancel: bleng::CancelHandle,
+            reap: Arc<F>,
+            rx: Option<tokio::sync::oneshot::Receiver<Result<T, BlengError>>>,
+        }
+
+        impl<T, F, Fut> Drop for ReapOnDrop<T, F, Fut>
+        where
+            T: Send + 'static,
+            F: Fn(Arc<Daemon>, T) -> Fut + Send + Sync + 'static,
+            Fut: std::future::Future<Output = ()> + Send + 'static,
+        {
+            fn drop(&mut self) {
+                let Some(mut rx) = self.rx.take() else {
+                    return;
+                };
+                // Linearize with the waiter task's `result_tx.send(...)`:
+                // - If `send` ran before `close`, `try_recv()` recovers `Ok(resource)` right here.
+                // - If `close` ran before `send`, `send` returns `Err(Ok(resource))` to the waiter.
+                rx.close();
+                if let Ok(Ok(orphaned)) = rx.try_recv() {
+                    let daemon = Arc::clone(&self.daemon);
+                    let reap = Arc::clone(&self.reap);
+                    self.daemon.spawn_tracked_on(&self.runtime, async move {
+                        reap(daemon, orphaned).await;
+                    });
+                } else {
+                    let cancel = self.cancel.clone();
+                    self.daemon.spawn_tracked_on(&self.runtime, async move {
+                        let _ = cancel.cancel().await;
+                    });
+                }
+            }
+        }
+
+        let recorded = slot.record(&operation);
+        let runtime = tokio::runtime::Handle::current();
+        let reap = Arc::new(reap);
+        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+
+        let waiter_daemon = Arc::clone(self);
+        let waiter_reap = Arc::clone(&reap);
+        let waiter_op = Arc::clone(&operation);
+        self.spawn_tracked_on(&runtime, async move {
+            match waiter_op.wait(timeout_ms).await {
+                Ok(resource) => {
+                    if let Err(Ok(orphaned)) = result_tx.send(Ok(resource)) {
+                        waiter_reap(waiter_daemon, orphaned).await;
+                    }
+                }
+                Err(BlengError::Timeout) => {
+                    let _ = result_tx.send(Err(BlengError::Timeout));
+                    let cancel = waiter_op.cancel_handle();
+                    let _ = cancel.cancel().await;
+                    if let Ok(late_resource) = waiter_op.wait(OPERATION_TIMEOUT_MS).await {
+                        waiter_reap(waiter_daemon, late_resource).await;
+                    }
+                }
+                Err(error) => {
+                    let _ = result_tx.send(Err(error));
+                }
+            }
+        });
+
+        let mut guard = ReapOnDrop {
+            daemon: Arc::clone(self),
+            runtime,
+            cancel: operation.cancel_handle(),
+            reap,
+            rx: Some(result_rx),
+        };
+        let waited = match guard.rx.as_mut().expect("receiver present").await {
+            Ok(outcome) => outcome,
+            Err(_) => Err(BlengError::Closed),
+        };
+        guard.rx = None;
+        drop(recorded);
+        waited
+    }
+
+    pub(super) fn abort_tracked_tasks(&self) {
+        let handles: Vec<_> = {
+            let mut tasks = self
+                .tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *tasks)
+        };
+        for handle in handles {
+            handle.abort();
+        }
+    }
+
+    /// Emits a structured lifecycle record via `tracing` and, when `--verbose` is requested,
+    /// mirrors the compact `bleng: ` receipt line to stderr.
     fn log(&self, event: &str, fields: &str) {
+        tracing::info!(target: "bleng_server", event, fields, "lifecycle");
         if !self.options.verbose {
             return;
         }
         if fields.is_empty() {
-            eprintln!("blehub: {event}");
+            eprintln!("bleng: {event}");
         } else {
-            eprintln!("blehub: {event} {fields}");
+            eprintln!("bleng: {event} {fields}");
         }
     }
     pub(crate) async fn new(
@@ -297,22 +515,26 @@ impl Daemon {
         options: ServeOptions,
     ) -> Result<Arc<Self>, ServeError> {
         let backend_label = source.label();
-        let host = AsyncMutex::new(source.assemble().await?);
-        let (adapter, observation, slot) = {
-            let host = host.lock().await;
-            let adapter = host.adapter_snapshot().clone();
-            let observation = host.begin_observe_adapter()?;
-            (adapter, observation, host.operation_slot())
+        let (bleng, capabilities) = source.assemble().await?;
+        let adapter = bleng.adapter_snapshot();
+        let observation = match bleng.observe_adapter() {
+            Ok(observation) => observation,
+            Err(error) => {
+                let _ = bleng.shutdown().await;
+                return Err(ServeError::AdapterSubmission(error));
+            }
         };
         let daemon = Arc::new(Self {
-            host,
+            bleng,
+            capabilities,
             state: StdMutex::new(DaemonState {
                 adapter: Some(adapter),
                 ..DaemonState::default()
             }),
             options,
-            slot,
-            dispatch_guard: AsyncMutex::new(()),
+            session_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_SESSIONS)),
+            shutdown: Arc::new(CloseFlag::new()),
+            tasks: StdMutex::new(Vec::new()),
         });
         daemon.log(
             "daemon.start",
@@ -322,7 +544,7 @@ impl Daemon {
                 options.queue_capacity
             ),
         );
-        daemon.spawn_adapter_pump(observation.delivery);
+        daemon.spawn_adapter_pump(observation);
         Ok(daemon)
     }
 
@@ -330,7 +552,7 @@ impl Daemon {
     /// `hello`. Observation only: this never changes the radio or the engine.
     fn spawn_adapter_pump(self: &Arc<Self>, delivery: Arc<AdapterDelivery>) {
         let daemon = Arc::clone(self);
-        tokio::spawn(async move {
+        self.spawn_tracked(async move {
             loop {
                 let snapshot = match delivery.next_event().await {
                     Ok(snapshot) => snapshot,
@@ -338,17 +560,19 @@ impl Daemon {
                 };
                 let frame = adapter_frame(&snapshot);
                 let overflowed = {
-                    let mut state = daemon.state.lock().unwrap();
+                    let mut state = daemon.lock_state();
                     state.adapter = Some(snapshot);
-                    // Adapter state is global, so every connected lease hears it.
+                    // Adapter state is global, so every connected post-hello lease hears it.
                     let mut overflowed = Vec::new();
                     for (id, lease) in &state.leases {
-                        if !lease.connected {
+                        if !lease.connected || !lease.hello_completed {
                             continue;
                         }
                         match lease.sender.try_send(frame.clone()) {
                             Ok(()) => {}
-                            Err(mpsc::error::TrySendError::Full(_)) => overflowed.push(id.clone()),
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                overflowed.push((id.clone(), lease.lease_id))
+                            }
                             Err(mpsc::error::TrySendError::Closed(_)) => {}
                         }
                     }
@@ -373,9 +597,10 @@ impl Daemon {
         let framed = Framed::new(stream, ServerCodec::new());
         let (sink, frames) = framed.split();
         let (tx, rx) = mpsc::channel(self.options.queue_capacity.max(1));
-        let writer = tokio::spawn(write_framed(sink, rx));
+        let writer_closed = Arc::new(CloseFlag::new());
+        let writer = tokio::spawn(write_framed(sink, rx, Arc::clone(&writer_closed)));
         let requests = frames.map(|item| item.map_err(|error| error.to_string()));
-        self.run_session(requests, tx, writer).await
+        self.run_session(requests, tx, writer, writer_closed).await
     }
 
     /// Runs one WebSocket client session over the same lease/protocol machinery.
@@ -387,8 +612,53 @@ impl Daemon {
     pub(crate) async fn handle_ws(self: Arc<Self>, socket: WebSocket) -> Result<(), ServeError> {
         let (sink, stream) = socket.split();
         let (tx, rx) = mpsc::channel(self.options.queue_capacity.max(1));
-        let writer = tokio::spawn(write_ws(sink, rx));
-        self.run_session(ws_requests(stream), tx, writer).await
+        let writer_closed = Arc::new(CloseFlag::new());
+        let writer = tokio::spawn(write_ws(sink, rx, Arc::clone(&writer_closed)));
+        self.run_session(ws_requests(stream), tx, writer, writer_closed)
+            .await
+    }
+}
+
+/// Latching close signal so a writer exit can never be lost between `select!` polls.
+pub(crate) struct CloseFlag {
+    closed: std::sync::atomic::AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl CloseFlag {
+    pub(crate) fn new() -> Self {
+        Self {
+            closed: std::sync::atomic::AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn signal(&self) {
+        self.closed
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    pub(crate) async fn wait(&self) {
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.is_closed() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+struct NotifyOnDrop(Arc<CloseFlag>);
+
+impl Drop for NotifyOnDrop {
+    fn drop(&mut self) {
+        self.0.signal();
     }
 }
 
@@ -396,9 +666,11 @@ impl Daemon {
 async fn write_framed<T>(
     mut sink: SplitSink<Framed<T, ServerCodec>, ServerFrame>,
     mut rx: mpsc::Receiver<ServerFrame>,
+    writer_closed: Arc<CloseFlag>,
 ) where
     T: tokio::io::AsyncWrite + Send + Unpin,
 {
+    let _guard = NotifyOnDrop(writer_closed);
     while let Some(frame) = rx.recv().await {
         match tokio::time::timeout(WRITE_TIMEOUT, sink.send(frame)).await {
             Ok(Ok(())) => {}
@@ -440,7 +712,7 @@ fn ws_requests(
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                     Some(Ok(Message::Close(_))) | None => return None,
                     Some(Err(error)) => {
-                        eprintln!("serve: websocket error: {error}");
+                        tracing::warn!(target: "bleng_server::ws", %error, "websocket read error");
                         return None;
                     }
                 }
@@ -450,7 +722,12 @@ fn ws_requests(
 }
 
 /// Drains one WebSocket client's queue as text frames, then closes the socket.
-async fn write_ws(mut sink: SplitSink<WebSocket, Message>, mut rx: mpsc::Receiver<ServerFrame>) {
+async fn write_ws(
+    mut sink: SplitSink<WebSocket, Message>,
+    mut rx: mpsc::Receiver<ServerFrame>,
+    writer_closed: Arc<CloseFlag>,
+) {
+    let _guard = NotifyOnDrop(writer_closed);
     while let Some(frame) = rx.recv().await {
         let message = Message::Text(to_json(&frame).into());
         match tokio::time::timeout(WRITE_TIMEOUT, sink.send(message)).await {
@@ -462,28 +739,19 @@ async fn write_ws(mut sink: SplitSink<WebSocket, Message>, mut rx: mpsc::Receive
     let _ = tokio::time::timeout(WRITE_TIMEOUT, close).await;
 }
 
-async fn send_host_error(tx: &mpsc::Sender<ServerFrame>, error: &HostError) {
-    send_frame(
-        tx,
-        &ServerFrame::Error {
-            category: ErrorCategoryDto::Host,
-            code: None,
-            message: error.to_string(),
-        },
-    )
-    .await;
+/// One host refusal, projected by the table every surface renders from.
+///
+/// The category is always [`ErrorCategory::Host`]: every caller is a request the daemon handed to
+/// the host, and the path (`domain`), the finer word (`code`) and the platform's own `platform`
+/// record come from [`OperationFailure`], so a socket client reads the same fields a Tauri window
+/// or the React Native bridge reports for the same failure.
+async fn send_host_error(tx: &mpsc::Sender<ServerFrame>, error: impl Into<OperationFailure>) {
+    let failure = error.into();
+    send_frame(tx, &ServerFrame::error(ErrorCategory::Host, failure)).await;
 }
 
 async fn send_request_error(tx: &mpsc::Sender<ServerFrame>, message: impl Into<String>) {
-    send_frame(
-        tx,
-        &ServerFrame::Error {
-            category: ErrorCategoryDto::Request,
-            code: None,
-            message: message.into(),
-        },
-    )
-    .await;
+    send_frame(tx, &ServerFrame::request_error(message)).await;
 }
 
 /// Parses the decimal ids one request names, reporting the **first field** that was not decimal.
@@ -491,7 +759,7 @@ async fn send_request_error(tx: &mpsc::Sender<ServerFrame>, message: impl Into<S
 /// A request that names three ids has three ways to be wrong, and one sentence listing all three
 /// ("connection, session and characteristic must be decimal u64") told a client nothing about the
 /// one it got wrong. The plugin and the CLI read the same per-field sentence from
-/// [`bleng_protocol::parse_id`].
+/// [`bleng_core::parse_id`].
 pub(crate) fn parse_ids<const N: usize>(fields: [(&str, &str); N]) -> Result<[u64; N], String> {
     let mut ids = [0u64; N];
     for (index, (field, value)) in fields.into_iter().enumerate() {
@@ -504,15 +772,13 @@ pub(crate) fn parse_ids<const N: usize>(fields: [(&str, &str); N]) -> Result<[u6
 fn mtu_frame(connection_id: u64, info: MtuInfo) -> ServerFrame {
     ServerFrame::Mtu {
         connection: connection_id.to_string(),
-        mtu: info.mtu,
-        max_write_with_response: info.maximum_write_with_response,
-        max_write_without_response: info.maximum_write_without_response,
+        info,
     }
 }
 
 fn adapter_frame(snapshot: &AdapterSnapshot) -> ServerFrame {
     ServerFrame::Adapter {
-        adapter: AdapterDto::from(snapshot),
+        adapter: snapshot.clone(),
     }
 }
 
@@ -679,73 +945,210 @@ pub async fn serve_config_with_dashboard(
     options: ServeOptions,
     dashboard: Option<DashboardAssets>,
 ) -> Result<(), ServeError> {
+    serve_config_with_ready(source, socket, http, options, dashboard, |announcement| {
+        if let Some(uds) = &announcement.uds {
+            tracing::info!(target: "bleng_server", path = %uds.display(), "uds carrier listening");
+        }
+        if let Some(origin) = &announcement.http_origin {
+            tracing::info!(target: "bleng_server", origin = %origin, "http carrier listening");
+        }
+    })
+    .await
+}
+
+/// Removes a bound Unix domain socket file when dropped. Created only after `bind()` succeeds
+/// so a pre-existing stale or live socket owned by another process is never deleted.
+#[cfg(unix)]
+struct SocketCleanup(PathBuf);
+
+#[cfg(unix)]
+impl Drop for SocketCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// [`serve_config_with_dashboard`] with an explicit readiness callback invoked once listeners are
+/// bound, so CLI binaries can print startup lines without the library writing to stdout.
+#[cfg(unix)]
+pub async fn serve_config_with_ready(
+    source: OwnerSource,
+    socket: Option<&Path>,
+    http: Option<HttpOptions>,
+    options: ServeOptions,
+    dashboard: Option<DashboardAssets>,
+    on_ready: impl FnOnce(ServeAnnouncement),
+) -> Result<(), ServeError> {
+    serve_config_with_ready_and_shutdown(
+        source,
+        socket,
+        http,
+        options,
+        dashboard,
+        on_ready,
+        std::future::pending(),
+    )
+    .await
+}
+
+/// [`serve_config_with_ready`] with an explicit graceful-shutdown future (e.g. `SIGINT`/`SIGTERM`).
+///
+/// When `shutdown` resolves, listeners stop accepting, active sessions are signalled to close,
+/// the host shuts down cleanly, and any Unix socket bound by this process is unlinked.
+#[cfg(unix)]
+pub async fn serve_config_with_ready_and_shutdown<F>(
+    source: OwnerSource,
+    socket: Option<&Path>,
+    http: Option<HttpOptions>,
+    options: ServeOptions,
+    dashboard: Option<DashboardAssets>,
+    on_ready: impl FnOnce(ServeAnnouncement),
+    shutdown: F,
+) -> Result<(), ServeError>
+where
+    F: std::future::Future<Output = ()>,
+{
     if socket.is_none() && http.is_none() {
         return Err(ServeError::Socket("no carrier enabled".to_owned()));
     }
     let daemon = Daemon::new(source, options).await?;
+    let mut announcement = ServeAnnouncement::default();
 
+    let mut _uds_guard = None;
     let mut uds = None;
     if let Some(path) = socket {
-        let listener = bind(path).await?;
-        println!("serve: uds on {}", path.display());
+        let listener = match bind(path).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                let _ = daemon.shutdown_host().await;
+                return Err(error);
+            }
+        };
+        _uds_guard = Some(SocketCleanup(path.to_path_buf()));
+        announcement.uds = Some(path.to_path_buf());
         let daemon = Arc::clone(&daemon);
         uds = Some(tokio::spawn(accept_uds(daemon, listener)));
     }
 
     let mut web = None;
     if let Some(http) = http {
-        let (listener, endpoint) = crate::http::bind(http.addr).await?;
-        if let Some(file) = &http.token_file {
-            crate::http::write_token(file, &endpoint.token)?;
-            println!("serve: token file {} (0600)", file.display());
+        let (listener, endpoint) = match crate::http::bind(http.addr).await {
+            Ok(bound) => bound,
+            Err(error) => {
+                if let Some(handle) = uds {
+                    handle.abort();
+                }
+                let _ = daemon.shutdown_host().await;
+                return Err(error);
+            }
+        };
+        if let Some(file) = &http.token_file
+            && let Err(error) = crate::http::write_token(file, &endpoint.token)
+        {
+            if let Some(handle) = uds {
+                handle.abort();
+            }
+            let _ = daemon.shutdown_host().await;
+            return Err(error);
         }
-        println!("serve: http on {}", endpoint.origin());
-        println!("serve: open {}", endpoint.open_url());
+        announcement.token_file = http.token_file;
+        announcement.http_origin = Some(endpoint.origin());
+        announcement.http_open_url = Some(endpoint.open_url());
         let daemon = Arc::clone(&daemon);
         web = Some(tokio::spawn(crate::http::serve(
             daemon, listener, endpoint, dashboard,
         )));
     }
 
-    match (uds, web) {
-        (Some(uds), None) => join_carrier(uds).await,
-        (None, Some(web)) => join_carrier(web).await,
-        (Some(uds), Some(web)) => {
+    on_ready(announcement);
+
+    tokio::pin!(shutdown);
+    let result = match (uds, web) {
+        (Some(mut uds), None) => {
             tokio::select! {
-                result = join_carrier(uds) => result,
-                result = join_carrier(web) => result,
+                result = &mut uds => unwrap_carrier(result),
+                () = &mut shutdown => {
+                    daemon.begin_shutdown();
+                    uds.abort();
+                    Ok(())
+                }
+            }
+        }
+        (None, Some(mut web)) => {
+            tokio::select! {
+                result = &mut web => unwrap_carrier(result),
+                () = &mut shutdown => {
+                    daemon.begin_shutdown();
+                    web.abort();
+                    Ok(())
+                }
+            }
+        }
+        (Some(mut uds), Some(mut web)) => {
+            tokio::select! {
+                result = &mut uds => {
+                    web.abort();
+                    unwrap_carrier(result)
+                }
+                result = &mut web => {
+                    uds.abort();
+                    unwrap_carrier(result)
+                }
+                () = &mut shutdown => {
+                    daemon.begin_shutdown();
+                    uds.abort();
+                    web.abort();
+                    Ok(())
+                }
             }
         }
         (None, None) => unreachable!("a carrier is required"),
+    };
+    let _ = daemon.shutdown_host().await;
+    drop(_uds_guard);
+    result
+}
+
+#[cfg(unix)]
+fn unwrap_carrier(
+    result: Result<Result<(), ServeError>, tokio::task::JoinError>,
+) -> Result<(), ServeError> {
+    match result {
+        Ok(inner) => inner,
+        Err(error) => Err(ServeError::Socket(format!("carrier task failed: {error}"))),
     }
 }
 
 #[cfg(unix)]
 async fn accept_uds(daemon: Arc<Daemon>, listener: UnixListener) -> Result<(), ServeError> {
     loop {
-        let stream = match listener.accept().await {
-            Ok((stream, _)) => stream,
-            Err(error) => {
-                eprintln!("serve: accept failed: {error}");
-                continue;
-            }
+        let stream = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    tracing::warn!(target: "bleng_server::uds", %error, "accept failed");
+                    tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
+                    continue;
+                }
+            },
+            () = daemon.wait_shutdown() => return Ok(()),
         };
-        let daemon = Arc::clone(&daemon);
-        tokio::spawn(async move {
-            if let Err(error) = daemon.handle(stream).await {
-                eprintln!("serve: client error: {error}");
+        let Some(permit) = daemon.try_acquire_session() else {
+            tracing::warn!(
+                target: "bleng_server::uds",
+                max = MAX_CONCURRENT_SESSIONS,
+                "rejecting UDS client: concurrent session limit reached"
+            );
+            drop(stream);
+            continue;
+        };
+        let session_daemon = Arc::clone(&daemon);
+        daemon.spawn_tracked(async move {
+            let _permit = permit;
+            if let Err(error) = session_daemon.handle(stream).await {
+                tracing::warn!(target: "bleng_server::uds", %error, "client session ended with error");
             }
         });
-    }
-}
-
-#[cfg(unix)]
-async fn join_carrier(
-    handle: tokio::task::JoinHandle<Result<(), ServeError>>,
-) -> Result<(), ServeError> {
-    match handle.await {
-        Ok(result) => result,
-        Err(error) => Err(ServeError::Socket(format!("carrier task failed: {error}"))),
     }
 }
 
@@ -770,10 +1173,16 @@ pub async fn serve_stdio(source: OwnerSource, options: ServeOptions) -> Result<(
 pub async fn serve_once(source: OwnerSource, socket: &Path) -> Result<(), ServeError> {
     let daemon = Daemon::new(source, ServeOptions::default()).await?;
     let listener = bind(socket).await?;
-    println!("serve: listening on {} (single client)", socket.display());
+    let _uds_guard = SocketCleanup(socket.to_path_buf());
+    tracing::info!(
+        target: "bleng_server",
+        path = %socket.display(),
+        "uds carrier listening (single client)"
+    );
     let (stream, _) = listener.accept().await?;
     let result = Arc::clone(&daemon).handle(stream).await;
     let shutdown = daemon.shutdown_host().await;
+    drop(_uds_guard);
     result?;
     shutdown?;
     Ok(())

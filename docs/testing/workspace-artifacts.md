@@ -1,22 +1,22 @@
 # Local generated-artifact retention
 
-BleHub keeps build output and hardware evidence out of Git, but ignored does not mean automatically deleted. The project therefore uses explicit cleanup recipes rather than deleting work directories during ordinary builds.
+BLEngine keeps build output and hardware evidence out of Git, but ignored does not mean automatically deleted. The project therefore uses explicit cleanup recipes rather than deleting work directories during ordinary builds.
 
 ## Ownership and policy
 
 | Location | Contents | Default policy |
 |---|---|---|
 | `.work/react-native-ios-artifact-consumer/run-*` | Isolated npm tarball consumers, Pods, DerivedData and logs | Keep one newest run; older runs are disposable |
-| `tests/consumers/react-native-internal/ios/{Pods,build}` | Source-linked RN host CocoaPods and Xcode output | Disposable and rebuilt by the next recipe |
-| `tests/consumers/react-native-internal/android/app/{build,.cxx}` | Android Gradle/CMake output | Disposable and rebuilt by the next recipe |
-| `tests/consumers/react-native-internal/node_modules` | Local RN host dependencies | Disposable; `npm install` recreates it |
+| `tests/consumers/react-native-bleng/ios/{Pods,build}` | Source-linked RN host CocoaPods and Xcode output | Disposable and rebuilt by the next recipe |
+| `tests/consumers/react-native-bleng/android/app/{build,.cxx}` | Android Gradle/CMake output | Disposable and rebuilt by the next recipe |
+| `tests/consumers/react-native-bleng/node_modules` | Local RN host dependencies | Disposable; `npm install` recreates it |
 | `.work/archive-local` | Local copies made while archiving retired hosts | Disposable, but requires explicit all-cache cleanup |
 | `.work/cargo-target` | Rust target/build cache | Disposable, but deleting it causes a large rebuild |
-| `.pixi` | Pixi environments and package caches | Not owned by the BleHub cleanup recipe; use Pixi's own cache management |
+| `.pixi` | Pixi environments and package caches | Not owned by the BLEngine cleanup recipe; use Pixi's own cache management |
 | `.work/staged` and current platform evidence | Staged production inputs or active reports | Not removed by generic cleanup |
-| `.work/blehub-uniffi-apple-*` and matching `.lock` files | Rebuildable Apple package work/staging and advisory package-builder locks | Disposable; package recipes serialize access and recreate work output |
+| `.work/bleng-ffi-apple-*` and matching `.lock` files | Rebuildable Apple package work/staging and advisory package-builder locks | Disposable; package recipes serialize access and recreate work output |
 
-A successful report is stored under `docs/testing/reports/`; the ignored run directory is supporting local evidence, not a permanent release artifact. Reports must not claim that a local run directory is retained after it has been pruned.
+A successful report is stored under `docs/testing/reports/YYYY-MM/`; the ignored run directory is supporting local evidence, not a permanent release artifact. Reports must not claim that a local run directory is retained after it has been pruned.
 
 ## Commands
 

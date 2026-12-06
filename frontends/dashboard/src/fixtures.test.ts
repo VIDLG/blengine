@@ -9,8 +9,8 @@ import { apply, initialState } from "@/useDaemon";
 /**
  * The TypeScript half of the wire contract.
  *
- * `crates/bleng-protocol/fixtures/{request,frame}/*.json` are the shared bytes: the Rust side
- * parses them in `crates/bleng-protocol/tests/fixtures.rs`, and here the **real reducer** (and
+ * `crates/bleng-wire/fixtures/{request,frame}/*.json` are the shared bytes: the Rust side
+ * parses them in `crates/bleng-wire/tests/fixtures.rs`, and here the **real reducer** (and
  * the invariants the other language relies on) reads the very same files. Round-tripping one
  * language against itself cannot catch a disagreement; this can.
  *
@@ -19,7 +19,7 @@ import { apply, initialState } from "@/useDaemon";
  */
 
 const ROOT = fileURLToPath(
-  new URL("../../../crates/bleng-protocol/fixtures/", import.meta.url),
+  new URL("../../../crates/bleng-wire/fixtures/", import.meta.url),
 );
 
 const ID_FIELDS = new Set([
@@ -98,17 +98,18 @@ describe("the request fixtures", () => {
 
   it("carries every filter field in scan_start, so the request is self-describing", () => {
     const request = fixture("request", "scan_start.json") as ClientRequest;
-    if (request.type !== "scan_start") {
+    if (request.type !== "scanStart") {
       throw new Error("scan_start.json is not a scan_start request");
     }
     expect(Object.keys(request.filters).sort()).toEqual([
-      "allow_duplicates",
-      "company_id",
-      "exact_name",
-      "manufacturer_data",
-      "min_rssi",
-      "name_prefix",
-      "service_uuids",
+      "allowDuplicates",
+      "android",
+      "companyId",
+      "exactName",
+      "manufacturerData",
+      "minRssi",
+      "namePrefix",
+      "serviceUuids",
     ]);
   });
 });
@@ -140,7 +141,7 @@ describe("the frame fixtures", () => {
     const state = apply(initialState(), fixture("frame", "hello-active.json") as ServerFrame);
     expect(state.fatal).toBe(false);
     expect(state.host?.platform).toBe("apple");
-    expect(state.adapter?.state).toBe("powered_on");
+    expect(state.adapter?.state).toBe("poweredOn");
     expect(state.scanning).toBe(true);
     expect(state.scanSession).toBe("7");
     expect(Object.keys(state.connections)).toEqual(["1"]);
@@ -155,15 +156,15 @@ describe("the frame fixtures", () => {
   });
 
   it("an adapter frame replaces the snapshot a window already shows", () => {
-    // `AdapterDto` is flattened into the frame, so this also proves the flat shape a Rust host
+    // `AdapterSnapshot` is flattened into the frame, so this also proves the flat shape a Rust host
     // produces is what this reducer reads — no nested `adapter` key.
     const connected = apply(initialState(), fixture("frame", "hello-active.json") as ServerFrame);
     const state = apply(connected, fixture("frame", "adapter.json") as ServerFrame);
     // The dashboard renames the two authorisations for its own table; the wire keeps the long
     // names, and a flattened snapshot is exactly what it reads.
-    expect(state.adapter?.state).toBe("powered_off");
+    expect(state.adapter?.state).toBe("poweredOff");
     expect(state.adapter?.scanAuth).toBe("authorized");
-    expect(state.adapter?.linkAuth).toBe("not_determined");
+    expect(state.adapter?.linkAuth).toBe("notDetermined");
     expect(state.adapter?.name).toBe("Mac mini");
   });
 
@@ -192,6 +193,7 @@ describe("the frame fixtures", () => {
     const connected = apply(initialState(), fixture("frame", "hello-active.json") as ServerFrame);
     const state = apply(connected, fixture("frame", "mtu.json") as ServerFrame);
     expect(state.connections["1"]?.values.mtu).toContain("247");
+    expect(state.connections["1"]?.values.mtu).toContain("write 244/244");
   });
 
   it("a notification value is decoded for the characteristic it belongs to", () => {
@@ -208,7 +210,7 @@ describe("the frame fixtures", () => {
   it("an adapter error names the boundary and keeps its own code", () => {
     const state = apply(initialState(), fixture("frame", "error-adapter.json") as ServerFrame);
     expect(state.fatal).toBe(false);
-    expect(state.log.at(-1)?.text).toContain("adapter/scan_active");
+    expect(state.log.at(-1)?.text).toContain("adapter/submission/scan_active");
   });
 
   it("a protocol error is fatal here, which is why the version is checked at hello", () => {

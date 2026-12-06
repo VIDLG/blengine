@@ -1,0 +1,120 @@
+use bleng_core::{BleErrorCategory, BleEvent, CancelOutcome, CommandId};
+
+use crate::event_error;
+use crate::lane::{OperationLane, QueuedOperation};
+
+#[derive(Debug, PartialEq, Eq)]
+struct Op(CommandId);
+
+impl QueuedOperation for Op {
+    fn command_id(&self) -> CommandId {
+        self.0
+    }
+}
+
+#[test]
+fn cancel_reports_not_cancellable_for_active_and_withdraws_queued() {
+    let mut lane = OperationLane::new();
+    lane.set_active(Op(1.into()));
+    lane.push_back(Op(2.into()));
+    lane.push_back(Op(3.into()));
+    assert_eq!(lane.len(), 3);
+
+    let mut events = Vec::new();
+    assert_eq!(
+        lane.cancel(1.into(), &mut events),
+        Some(CancelOutcome::NotCancellable)
+    );
+    assert!(events.is_empty());
+
+    assert_eq!(
+        lane.cancel(2.into(), &mut events),
+        Some(CancelOutcome::Requested)
+    );
+    assert_eq!(lane.len(), 2);
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0],
+        BleEvent::CommandCompleted {
+            command_id,
+            error: Some(error),
+        } if *command_id == CommandId::from(2) && error.category == BleErrorCategory::Cancelled
+    ));
+
+    assert_eq!(lane.cancel(99.into(), &mut events), None);
+    assert_eq!(lane.pop_front(), Some(Op(3.into())));
+}
+
+#[test]
+fn retire_completes_active_and_queued_in_order() {
+    let mut lane = OperationLane::new();
+    lane.set_active(Op(10.into()));
+    lane.push_back(Op(11.into()));
+    lane.push_back(Op(12.into()));
+
+    let mut events = Vec::new();
+    lane.retire(
+        event_error(BleErrorCategory::Timeout, "timed out"),
+        event_error(BleErrorCategory::OperationAborted, "aborted"),
+        &mut events,
+    );
+    assert!(lane.is_free());
+    assert_eq!(events.len(), 3);
+    assert!(matches!(
+        &events[0],
+        BleEvent::CommandCompleted {
+            command_id,
+            error: Some(error),
+        } if *command_id == CommandId::from(10) && error.category == BleErrorCategory::Timeout
+    ));
+    assert!(matches!(
+        &events[1],
+        BleEvent::CommandCompleted {
+            command_id,
+            error: Some(error),
+        } if *command_id == CommandId::from(11) && error.category == BleErrorCategory::OperationAborted
+    ));
+    assert!(matches!(
+        &events[2],
+        BleEvent::CommandCompleted {
+            command_id,
+            error: Some(error),
+        } if *command_id == CommandId::from(12) && error.category == BleErrorCategory::OperationAborted
+    ));
+}
+
+#[test]
+fn retire_where_retires_matching_active_and_queued_preserving_remaining_order() {
+    let mut lane = OperationLane::new();
+    lane.set_active(Op(10.into()));
+    lane.push_back(Op(11.into()));
+    lane.push_back(Op(12.into()));
+    lane.push_back(Op(13.into()));
+
+    let mut events = Vec::new();
+    let retired = lane.retire_where(
+        |op| op.0.value.is_multiple_of(2),
+        &event_error(BleErrorCategory::OperationAborted, "session changed"),
+        &mut events,
+    );
+    assert_eq!(retired, Some(Op(10.into())));
+    assert_eq!(lane.active(), None);
+    assert_eq!(lane.pop_front(), Some(Op(11.into())));
+    assert_eq!(lane.pop_front(), Some(Op(13.into())));
+    assert!(lane.is_free());
+    assert_eq!(events.len(), 2);
+    assert!(matches!(
+        &events[0],
+        BleEvent::CommandCompleted {
+            command_id,
+            error: Some(error),
+        } if *command_id == CommandId::from(10) && error.category == BleErrorCategory::OperationAborted
+    ));
+    assert!(matches!(
+        &events[1],
+        BleEvent::CommandCompleted {
+            command_id,
+            error: Some(error),
+        } if *command_id == CommandId::from(12) && error.category == BleErrorCategory::OperationAborted
+    ));
+}

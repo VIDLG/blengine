@@ -2,6 +2,7 @@
   "name": "blengine-quickstart-ui",
   "private": true,
   "version": "0.0.1",
+  "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@12.4.1",
   "description": "The quickstart's own front end: React + Astryx over the typed guest API",

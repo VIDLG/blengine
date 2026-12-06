@@ -112,17 +112,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-trait"
-version = "0.1.92"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -205,33 +194,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
-name = "blehub"
+name = "bleng"
 version = "0.0.1"
 dependencies = [
- "derive_more",
- "strum",
+ "bleng-backend-android",
+ "bleng-backend-apple",
+ "bleng-backend-in-memory",
+ "bleng-core",
+ "bleng-testkit",
+ "delegate",
+ "proptest",
+ "scopeguard",
  "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
  "tracing",
- "uniffi",
- "uuid",
 ]
 
 [[package]]
-name = "blehub-android"
+name = "bleng-backend-android"
 version = "0.0.1"
 dependencies = [
- "blehub",
- "blehub-backend",
+ "bleng-backend-kit",
+ "bleng-core",
  "jni",
  "tracing",
 ]
 
 [[package]]
-name = "blehub-apple"
+name = "bleng-backend-apple"
 version = "0.0.1"
 dependencies = [
- "blehub",
- "blehub-backend",
+ "bleng-backend-kit",
+ "bleng-core",
  "dispatch2",
  "objc2",
  "objc2-core-bluetooth",
@@ -240,84 +235,64 @@ dependencies = [
 ]
 
 [[package]]
-name = "blehub-backend"
+name = "bleng-backend-in-memory"
 version = "0.0.1"
 dependencies = [
- "blehub",
+ "bleng-backend-kit",
+ "bleng-core",
+]
+
+[[package]]
+name = "bleng-backend-kit"
+version = "0.0.1"
+dependencies = [
+ "bleng-core",
  "tracing",
 ]
 
 [[package]]
-name = "blehub-testkit"
+name = "bleng-core"
 version = "0.0.1"
 dependencies = [
- "blehub",
-]
-
-[[package]]
-name = "blehub-uniffi"
-version = "0.0.1"
-dependencies = [
- "blehub",
- "uniffi",
-]
-
-[[package]]
-name = "bleng"
-version = "0.0.1"
-dependencies = [
- "async-trait",
- "blehub",
- "blehub-testkit",
- "delegate",
- "derive_more",
- "kameo",
- "proptest",
+ "base64",
  "scopeguard",
+ "serde",
+ "serde_json",
+ "strum",
  "thiserror 2.0.21",
- "tokio",
- "tokio-util",
  "tracing",
+ "ts-rs",
  "uniffi",
+ "uuid",
 ]
 
 [[package]]
 name = "bleng-desktop-cli"
 version = "0.0.1"
 dependencies = [
- "blehub",
- "blehub-testkit",
- "bleng-host",
- "bleng-protocol",
+ "bleng",
+ "bleng-backend-in-memory",
+ "bleng-core",
  "bleng-server",
+ "bleng-wire",
  "clap",
+ "futures-util",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
-name = "bleng-host"
+name = "bleng-ffi"
 version = "0.0.1"
 dependencies = [
- "blehub",
- "blehub-apple",
- "blehub-testkit",
  "bleng",
- "bleng-protocol",
- "bleng-supervisor",
+ "bleng-backend-in-memory",
+ "bleng-core",
+ "bleng-testkit",
  "thiserror 2.0.21",
  "tokio",
-]
-
-[[package]]
-name = "bleng-protocol"
-version = "0.0.1"
-dependencies = [
- "base64",
- "blehub",
- "serde",
- "serde_json",
- "ts-rs",
+ "uniffi",
 ]
 
 [[package]]
@@ -325,11 +300,10 @@ name = "bleng-server"
 version = "0.0.1"
 dependencies = [
  "axum",
- "base64",
- "blehub",
- "blehub-testkit",
- "bleng-host",
- "bleng-protocol",
+ "bleng",
+ "bleng-backend-in-memory",
+ "bleng-core",
+ "bleng-wire",
  "bytes",
  "futures-util",
  "getrandom 0.4.3",
@@ -338,34 +312,26 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "tracing",
 ]
 
 [[package]]
-name = "bleng-supervisor"
+name = "bleng-testkit"
 version = "0.0.1"
 dependencies = [
- "async-trait",
- "blehub",
- "blehub-android",
- "blehub-testkit",
- "bleng",
- "delegate",
- "derive_more",
- "getset",
+ "bleng-backend-in-memory",
+ "bleng-core",
+]
+
+[[package]]
+name = "bleng-wire"
+version = "0.0.1"
+dependencies = [
+ "bleng-core",
+ "serde",
+ "serde_json",
  "strum",
- "thiserror 2.0.21",
- "tokio",
- "uniffi",
-]
-
-[[package]]
-name = "bleng-uniffi"
-version = "0.0.1"
-dependencies = [
- "blehub",
- "bleng",
- "bleng-supervisor",
- "uniffi",
+ "ts-rs",
 ]
 
 [[package]]
@@ -511,15 +477,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "convert_case"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "633458d4ef8c78b72454de2d54fd6ab2e60f9e02be22f3c6104cdc8a4e0fceb9"
-dependencies = [
- "unicode-segmentation",
-]
-
-[[package]]
 name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -571,29 +528,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "derive_more"
-version = "2.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d751e9e49156b02b44f9c1815bcb94b984cdcc4396ecc32521c739452808b134"
-dependencies = [
- "derive_more-impl",
-]
-
-[[package]]
-name = "derive_more-impl"
-version = "2.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "799a97264921d8623a957f6c3b9011f3b5492f557bbb7a5a19b7fa6d06ba8dcb"
-dependencies = [
- "convert_case",
- "proc-macro2",
- "quote",
- "rustc_version",
- "syn 2.0.119",
- "unicode-xid",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -614,18 +548,6 @@ dependencies = [
  "libc",
  "objc2",
 ]
-
-[[package]]
-name = "downcast-rs"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
-
-[[package]]
-name = "dyn-clone"
-version = "1.0.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "equivalent"
@@ -659,52 +581,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "futures"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
-dependencies = [
- "futures-channel",
- "futures-core",
- "futures-executor",
- "futures-io",
- "futures-sink",
- "futures-task",
- "futures-util",
-]
-
-[[package]]
-name = "futures-channel"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
-dependencies = [
- "futures-core",
- "futures-sink",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
-
-[[package]]
-name = "futures-executor"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432"
-dependencies = [
- "futures-core",
- "futures-task",
- "futures-util",
-]
-
-[[package]]
-name = "futures-io"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
 
 [[package]]
 name = "futures-macro"
@@ -735,13 +615,10 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
- "futures-channel",
  "futures-core",
- "futures-io",
  "futures-macro",
  "futures-sink",
  "futures-task",
- "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -778,17 +655,6 @@ dependencies = [
  "libc",
  "r-efi 6.0.0",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "getset"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cf442baaabe4213ce7d1239afc26c039180b6456da2cededa316ae2c8a77a77"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -976,33 +842,6 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "kameo"
-version = "0.22.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cbab7323ed30490812f43ef6416a9e21bb150e9633e451ed124ca276b1ca82a"
-dependencies = [
- "downcast-rs",
- "dyn-clone",
- "futures",
- "kameo_macros",
- "serde",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "kameo_macros"
-version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7566055976eb86ee8e8fbafa0fbdad985c5d7c3f4eed04fc11bb495f71e3856"
-dependencies = [
- "heck",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -1264,15 +1103,6 @@ name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
-
-[[package]]
-name = "rustc_version"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
-dependencies = [
- "semver",
-]
 
 [[package]]
 name = "rustix"
@@ -1580,7 +1410,6 @@ dependencies = [
  "pin-project-lite",
  "socket2",
  "tokio-macros",
- "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -1776,22 +1605,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
-name = "unicode-segmentation"
-version = "1.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
-
-[[package]]
 name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
-
-[[package]]
-name = "unicode-xid"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
 name = "uniffi"

@@ -4,7 +4,7 @@ use crate::runtime::messages::{
     BeginWrite, OperationSpec,
 };
 use crate::waiter::WaiterSuccess;
-use blehub::{
+use bleng_core::{
     AdapterSnapshot, AdapterState, AuthorizationState, BluetoothUuid, ConnectionId,
     GattCharacteristicId, GattDatabase, GattService, GattServiceId, GattSessionId,
     NotificationMode, ScanSessionId, SubscriptionId,
@@ -259,7 +259,10 @@ fn enable_requires_allocated_subscription_and_preserves_optional_actual_mode() {
                     actual_mode,
                 },
             ),
-            Some((SUBSCRIPTION, actual_mode))
+            Some(crate::NotificationSubscription {
+                subscription: SUBSCRIPTION,
+                actual_mode,
+            })
         );
     }
     assert_eq!(

@@ -1,277 +1,348 @@
-# Reviewed BLeng Swift API shape; ABI remains unfrozen.
+# Reviewed BLeng UniFFI Swift API shape; ABI remains unfrozen.
 
-class AdoptPlatformOperation : AdoptPlatformOperationProtocol
+enum BlengFfiError {
+    case Operation(failure: OperationFailure)
+}
 
-protocol AdoptPlatformOperationProtocol {
+class Central : CentralProtocol
+
+class CentralAdapterObservation : CentralAdapterObservationProtocol
+
+protocol CentralAdapterObservationProtocol {
+    func detach()
+    func nextObservation(timeoutMs: UInt32) async throws -> ForeignAdapterObservation
+}
+
+class CentralBond : CentralBondProtocol
+
+protocol CentralBondProtocol {
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> PeripheralId
+    func nextState(timeoutMs: UInt32) async throws -> ForeignBondProgress
+    func wait(timeoutMs: UInt32) async throws -> BondState
 }
 
-class AssociateCompanionDeviceOperation : AssociateCompanionDeviceOperationProtocol
+class CentralCompanionPresenceObservation : CentralCompanionPresenceObservationProtocol
 
-protocol AssociateCompanionDeviceOperationProtocol {
+protocol CentralCompanionPresenceObservationProtocol {
+    func detach()
+    func nextObservation(timeoutMs: UInt32) async throws -> ForeignCompanionPresenceObservation
+}
+
+class CentralConnect : CentralConnectProtocol
+
+protocol CentralConnectProtocol {
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws
+    func wait(timeoutMs: UInt32) async throws -> CentralConnection
 }
 
-class Bleng : BlengProtocol
+class CentralConnection : CentralConnectionProtocol
 
-enum BlengBusyReason {
-    case scan
-    case peripheral
-    case gatt
-    case operation
-    case backendSlotOccupied
+class CentralConnectionPriority : CentralConnectionPriorityProtocol
+
+protocol CentralConnectionPriorityProtocol {
+    func cancel() async throws -> CancelOutcome
+    func wait(timeoutMs: UInt32) async throws
 }
 
-enum BlengContractFailure {
-    case invalidCommandId
-    case duplicateHubOwnership
+protocol CentralConnectionProtocol {
+    func awaitEnd(timeoutMs: UInt32) async throws -> ForeignConnectionEnd
+    func beginDisconnect() throws -> CentralDisconnect
+    func isConnected() -> Bool
+    func localName() -> String?
+    func sameConnection(other: CentralConnection) -> Bool
+    func beginDiscoverGatt() throws -> CentralGattDiscovery
+    func beginCreateBond(pin: String?) throws -> CentralBond
+    func beginQueryMtu() throws -> CentralMtu
+    func beginReadRssi() throws -> CentralRssi
+    func beginRefreshGattCache() throws -> CentralRefreshGattCache
+    func beginRemoveBond() throws -> CentralBond
+    func beginRequestMtu(mtu: UInt16) throws -> CentralMtu
+    func beginSetConnectionPriority(priority: ConnectionPriority) throws -> CentralConnectionPriority
 }
 
-enum BlengError {
+class CentralDescriptorRead : CentralDescriptorReadProtocol
+
+protocol CentralDescriptorReadProtocol {
+    func cancel() async throws -> CancelOutcome
+    func wait(timeoutMs: UInt32) async throws -> Data
+}
+
+class CentralDescriptorWrite : CentralDescriptorWriteProtocol
+
+protocol CentralDescriptorWriteProtocol {
+    func cancel() async throws -> CancelOutcome
+    func wait(timeoutMs: UInt32) async throws
+}
+
+class CentralDeviceQuery : CentralDeviceQueryProtocol
+
+protocol CentralDeviceQueryProtocol {
+    func cancel() async throws -> CancelOutcome
+    func wait(timeoutMs: UInt32) async throws -> [DeviceRecord]
+}
+
+class CentralDisconnect : CentralDisconnectProtocol
+
+protocol CentralDisconnectProtocol {
+    func cancel() async throws -> CancelOutcome
+    func wait(timeoutMs: UInt32) async throws
+}
+
+enum CentralFfiError {
+    case AlreadyStarted
     case Closed
-    case Cancelled
-    case OperationResultConsumed
-    case Disconnected
-    case InvalidTimeout
-    case NotReady(reason: BlengNotReadyReason)
-    case Busy(reason: BlengBusyReason)
-    case ResourceExhausted(resource: BlengResource)
-    case ContractFailure(reason: BlengContractFailure)
-    case DispatchRejected(error: CommandDispatchError)
-    case Operation(error: BleEventError)
-    case Assembly(error: BleHubError)
-    case Cleanup(error: BleHubError)
-    case Timeout
-    case TransportFault
-    case WorkerStopped
+    case Busy
+    case Timeout(detail: String)
+    case ResourcesNotZero(resources: [ForeignResourceCount])
+    case StartupCleanup(primary: String, cleanup: String)
+    case RetirementCleanup(primary: String, additional: String)
+    case Platform(detail: String)
 }
 
-enum BlengNotReadyReason {
-    case backendNotAssembled
-    case notInitialized
-    case scanNotActive
-    case connectionNotActive
-    case gattNotReady
-    case subscriptionNotActive
-}
+class CentralGattDiscovery : CentralGattDiscoveryProtocol
 
-protocol BlengProtocol {
-    func adoptPlatform(platformId: String, timeoutMs: UInt64) async throws -> PeripheralId
-    func assembleBackend(backend: BleBackend) async throws
-    func beginAdoptPlatform(platformId: String) throws -> AdoptPlatformOperation
-    func beginAssociateCompanion(serviceUuids: [BluetoothUuid], displayName: String?, deviceProfile: String?, notifyOnDeviceNearby: Bool) throws -> AssociateCompanionDeviceOperation
-    func beginConnect(peripheral: PeripheralId) throws -> ConnectOperation
-    func beginConnectWithOptions(peripheral: PeripheralId, autoConnect: Bool) throws -> ConnectOperation
-    func beginCreateBond(connection: ConnectionId, pin: String?) throws -> BondOperation
-    func beginDisableNotifications(connection: ConnectionId, session: GattSessionId, subscription: SubscriptionId) throws -> DisableNotificationsOperation
-    func beginDisconnect(connection: ConnectionId) throws -> DisconnectOperation
-    func beginDiscoverGatt(connection: ConnectionId) throws -> DiscoverGattOperation
-    func beginEnableNotifications(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, mode: NotificationModeRequest) throws -> EnableNotificationsOperation
-    func beginInitialize() throws -> InitializeOperation
-    func beginQueryDevices(kind: DeviceQueryKind, serviceUuids: [BluetoothUuid]) throws -> QueryDevicesOperation
-    func beginQueryMtu(connection: ConnectionId) throws -> MtuOperation
-    func beginReadCharacteristic(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId) throws -> ReadOperation
-    func beginReadDescriptor(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId) throws -> ReadDescriptorOperation
-    func beginReadRssi(connection: ConnectionId) throws -> ReadRssiOperation
-    func beginRefreshGattCache(connection: ConnectionId) throws -> RefreshGattCacheOperation
-    func beginRemoveBond(connection: ConnectionId) throws -> BondOperation
-    func beginRequestMtu(connection: ConnectionId, mtu: UInt16) throws -> MtuOperation
-    func beginSetAdapterEnabled(enabled: Bool) throws -> SetAdapterEnabledOperation
-    func beginSetConnectionPriority(connection: ConnectionId, priority: ConnectionPriority) throws -> SetConnectionPriorityOperation
-    func beginStartScan(options: ScanOptions) throws -> StartScanOperation
-    func beginStopScan(session: ScanSessionId) throws -> StopScanOperation
-    func beginWriteCharacteristic(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, value: Data, writeType: WriteType) throws -> WriteOperation
-    func beginWriteDescriptor(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId, value: Data) throws -> WriteDescriptorOperation
-    func cancelOperation(commandId: CommandId) async throws -> CancelOutcome
-    func connect(peripheral: PeripheralId, timeoutMs: UInt64) async throws -> ConnectionId
-    func connectWithOptions(peripheral: PeripheralId, autoConnect: Bool, timeoutMs: UInt64) async throws -> ConnectionId
-    func createBond(connection: ConnectionId, timeoutMs: UInt64) async throws -> BondState
-    func disableNotifications(connection: ConnectionId, session: GattSessionId, subscription: SubscriptionId, timeoutMs: UInt64) async throws
-    func disconnect(connection: ConnectionId, timeoutMs: UInt64) async throws
-    func discoverGatt(connection: ConnectionId, timeoutMs: UInt64) async throws -> GattDatabase
-    func enableNotifications(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, mode: NotificationModeRequest, timeoutMs: UInt64) async throws -> NotificationSubscription
-    func initialize(timeoutMs: UInt64) async throws -> AdapterSnapshot
-    func nextEvent(timeoutMs: UInt64) async throws -> BleEvent?
-    func queryDevices(kind: DeviceQueryKind, serviceUuids: [BluetoothUuid], timeoutMs: UInt64) async throws -> [DeviceRecord]
-    func queryMtu(connection: ConnectionId, timeoutMs: UInt64) async throws -> MtuInfo
-    func readCharacteristic(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, timeoutMs: UInt64) async throws -> Data
-    func readDescriptor(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId, timeoutMs: UInt64) async throws -> Data
-    func readRssi(connection: ConnectionId, timeoutMs: UInt64) async throws -> Int16
-    func refreshGattCache(connection: ConnectionId, timeoutMs: UInt64) async throws
-    func removeBond(connection: ConnectionId, timeoutMs: UInt64) async throws -> BondState
-    func requestMtu(connection: ConnectionId, mtu: UInt16, timeoutMs: UInt64) async throws -> MtuInfo
-    func setAdapterEnabled(enabled: Bool, timeoutMs: UInt64) async throws
-    func setConnectionPriority(connection: ConnectionId, priority: ConnectionPriority, timeoutMs: UInt64) async throws
-    func shutdown() async throws
-    func startScan(options: ScanOptions, timeoutMs: UInt64) async throws -> ScanSessionId
-    func stopScan(session: ScanSessionId, timeoutMs: UInt64) async throws
-    func writeCharacteristic(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, value: Data, writeType: WriteType, timeoutMs: UInt64) async throws
-    func writeDescriptor(connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId, value: Data, timeoutMs: UInt64) async throws
-}
-
-enum BlengResource {
-    case pendingWaiters
-    case submissionQueue
-    case identifiers
-}
-
-class BondOperation : BondOperationProtocol
-
-protocol BondOperationProtocol {
+protocol CentralGattDiscoveryProtocol {
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> BondState
+    func wait(timeoutMs: UInt32) async throws -> CentralGattSession
 }
 
-class ConnectOperation : ConnectOperationProtocol
+class CentralGattSession : CentralGattSessionProtocol
 
-protocol ConnectOperationProtocol {
+protocol CentralGattSessionProtocol {
+    func beginReadCharacteristic(characteristicId: UInt64) throws -> CentralRead
+    func beginReadDescriptor(characteristicId: UInt64, descriptorId: UInt64) throws -> CentralDescriptorRead
+    func beginWriteCharacteristic(characteristicId: UInt64, value: Data, writeType: WriteType) throws -> CentralWrite
+    func beginWriteDescriptor(characteristicId: UInt64, descriptorId: UInt64, value: Data) throws -> CentralDescriptorWrite
+    func sameSession(other: CentralGattSession) -> Bool
+    func services() -> [ForeignGattService]
+    func beginEnableNotifications(characteristicId: UInt64, mode: NotificationModeRequest) throws -> CentralNotifications
+}
+
+class CentralMtu : CentralMtuProtocol
+
+protocol CentralMtuProtocol {
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> ConnectionId
+    func wait(timeoutMs: UInt32) async throws -> MtuInfo
 }
 
-class DisableNotificationsOperation : DisableNotificationsOperationProtocol
+class CentralNotificationDisable : CentralNotificationDisableProtocol
 
-protocol DisableNotificationsOperationProtocol {
+protocol CentralNotificationDisableProtocol {
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws
+    func wait(timeoutMs: UInt32) async throws
 }
 
-class DisconnectOperation : DisconnectOperationProtocol
+class CentralNotifications : CentralNotificationsProtocol
 
-protocol DisconnectOperationProtocol {
+protocol CentralNotificationsProtocol {
+    func beginDisable() throws -> CentralNotificationDisable
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws
+    func deliverySnapshot() -> ForeignNotificationDeliverySnapshot
+    func detach()
+    func nextObservation(timeoutMs: UInt32) async throws -> ForeignNotificationObservation
+    func nextObservations(maxValues: UInt32, timeoutMs: UInt32) async throws -> ForeignNotificationBatch
+    func wait(timeoutMs: UInt32) async throws -> NotificationMode?
 }
 
-class DiscoverGattOperation : DiscoverGattOperationProtocol
+class CentralPeripheral : CentralPeripheralProtocol
 
-protocol DiscoverGattOperationProtocol {
+protocol CentralPeripheralProtocol {
+    func beginConnect(autoConnect: Bool) throws -> CentralConnect
+    func key() -> String
+    func localName() -> String?
+    func samePeripheral(other: CentralPeripheral) -> Bool
+}
+
+class CentralPlatformAdoption : CentralPlatformAdoptionProtocol
+
+protocol CentralPlatformAdoptionProtocol {
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> GattDatabase
+    func wait(timeoutMs: UInt32) async throws -> CentralPeripheral
 }
 
-class EnableNotificationsOperation : EnableNotificationsOperationProtocol
+protocol CentralProtocol {
+    func activeOwnerStart() throws -> ForeignOwnerStart?
+    func isActive() throws -> Bool
+    func lastClose() -> ForeignOwnerClose?
+    func ownerId() -> UInt64
+    func shutdown() async throws -> [ForeignResourceCount]
+    func shutdownReceipt() async -> ForeignOwnerClose
+    func start() async throws -> ForeignOwnerStart
+    func adoptPeripheral(key: String) throws -> CentralPeripheral
+    func beginAdoptPlatform(platformId: String) throws -> CentralPlatformAdoption
+    func beginObserveAdapter() throws -> CentralAdapterObservation
+    func beginQueryDevices(kind: DeviceQueryKind, serviceUuids: [BluetoothUuid]) throws -> CentralDeviceQuery
+    func beginObserveCompanionPresence() throws -> CentralCompanionPresenceObservation
+    func beginScan(options: ScanOptions) throws -> CentralScan
+}
 
-protocol EnableNotificationsOperationProtocol {
+class CentralRead : CentralReadProtocol
+
+protocol CentralReadProtocol {
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> NotificationSubscription
+    func wait(timeoutMs: UInt32) async throws -> Data
 }
 
-class InitializeOperation : InitializeOperationProtocol
+class CentralRefreshGattCache : CentralRefreshGattCacheProtocol
 
-protocol InitializeOperationProtocol {
+protocol CentralRefreshGattCacheProtocol {
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> AdapterSnapshot
+    func wait(timeoutMs: UInt32) async throws
 }
 
-class MtuOperation : MtuOperationProtocol
+class CentralRssi : CentralRssiProtocol
 
-protocol MtuOperationProtocol {
+protocol CentralRssiProtocol {
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> MtuInfo
+    func wait(timeoutMs: UInt32) async throws -> Int16
 }
 
-struct NotificationSubscription {
-    public var subscription: SubscriptionId
-    public var actualMode: NotificationMode?
+class CentralScan : CentralScanProtocol
+
+protocol CentralScanProtocol {
+    func beginStop() throws -> CentralScanStop
+    func cancelStart() async throws -> CancelOutcome
+    func detach()
+    func isScanning() -> Bool
+    func nextObservation(timeoutMs: UInt32) async throws -> ForeignScanObservation
+    func nextObservations(maxItems: UInt32, timeoutMs: UInt32) async throws -> ForeignScanBatch
+    func observationSnapshot() -> ForeignScanDeliverySnapshot
+    func waitStarted(timeoutMs: UInt32) async throws
 }
 
-class QueryDevicesOperation : QueryDevicesOperationProtocol
+class CentralScanStop : CentralScanStopProtocol
 
-protocol QueryDevicesOperationProtocol {
+protocol CentralScanStopProtocol {
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> [DeviceRecord]
+    func wait(timeoutMs: UInt32) async throws
 }
 
-class ReadDescriptorOperation : ReadDescriptorOperationProtocol
+class CentralWrite : CentralWriteProtocol
 
-protocol ReadDescriptorOperationProtocol {
+protocol CentralWriteProtocol {
     func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> Data
+    func wait(timeoutMs: UInt32) async throws
 }
 
-class ReadOperation : ReadOperationProtocol
-
-protocol ReadOperationProtocol {
-    func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> Data
+enum ForeignAdapterObservation {
+    case snapshot(snapshot: AdapterSnapshot)
+    case ended(reason: ForeignStreamEndReason)
 }
 
-class ReadRssiOperation : ReadRssiOperationProtocol
-
-protocol ReadRssiOperationProtocol {
-    func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> Int16
+enum ForeignBondProgress {
+    case state(state: BondState, ended: Bool)
+    case ended
 }
 
-class RefreshGattCacheOperation : RefreshGattCacheOperationProtocol
-
-protocol RefreshGattCacheOperationProtocol {
-    func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws
+enum ForeignCompanionPresenceObservation {
+    case presence(presence: CompanionPresence)
+    case ended(reason: ForeignStreamEndReason)
 }
 
-class SetAdapterEnabledOperation : SetAdapterEnabledOperationProtocol
-
-protocol SetAdapterEnabledOperationProtocol {
-    func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws
+struct ForeignConnectionEnd {
+    public var reason: ConnectionEndReason
+    public var failure: OperationFailure?
 }
 
-class SetConnectionPriorityOperation : SetConnectionPriorityOperationProtocol
-
-protocol SetConnectionPriorityOperationProtocol {
-    func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws
+struct ForeignGattCharacteristic {
+    public var id: UInt64
+    public var uuid: BluetoothUuid
+    public var properties: CharacteristicProperties
+    public var descriptors: [ForeignGattDescriptor]
 }
 
-class StartScanOperation : StartScanOperationProtocol
-
-protocol StartScanOperationProtocol {
-    func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws -> ScanSessionId
+struct ForeignGattDescriptor {
+    public var id: UInt64
+    public var uuid: BluetoothUuid
 }
 
-class StopScanOperation : StopScanOperationProtocol
-
-protocol StopScanOperationProtocol {
-    func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws
+struct ForeignGattService {
+    public var id: UInt64
+    public var uuid: BluetoothUuid
+    public var primary: Bool
+    public var characteristics: [ForeignGattCharacteristic]
 }
 
-class WriteDescriptorOperation : WriteDescriptorOperationProtocol
-
-protocol WriteDescriptorOperationProtocol {
-    func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws
+struct ForeignNotificationBatch {
+    public var values: [Data]
+    public var ended: ForeignNotificationEndReason?
 }
 
-class WriteOperation : WriteOperationProtocol
+struct ForeignNotificationDeliverySnapshot {
+    public var queuedValues: UInt64
+    public var queuedBytes: UInt64
+    public var bound: Bool
+    public var pullPending: Bool
+}
 
-protocol WriteOperationProtocol {
-    func cancel() async throws -> CancelOutcome
-    func commandId() -> CommandId
-    func wait(timeoutMs: UInt64) async throws
+enum ForeignNotificationEndReason {
+    case disabled
+    case connectionClosed
+    case ownerClosed
+    case overflow
+    case gattInvalidated
+}
+
+enum ForeignNotificationObservation {
+    case value(value: Data)
+    case ended(reason: ForeignNotificationEndReason)
+}
+
+struct ForeignOwnerClose {
+    public var ownerClosed: Bool
+    public var failure: OperationFailure?
+}
+
+struct ForeignOwnerStart {
+    public var adapterSnapshot: AdapterSnapshot
+}
+
+struct ForeignResourceCount {
+    public var name: String
+    public var count: UInt64
+}
+
+struct ForeignScanAdvertisement {
+    public var peripheral: CentralPeripheral
+    public var localName: String?
+    public var advertisedServices: [BluetoothUuid]
+    public var manufacturerData: [ManufacturerData]
+    public var serviceData: [ServiceData]
+    public var rssi: Int16?
+    public var connectable: Bool?
+}
+
+struct ForeignScanBatch {
+    public var advertisements: [ForeignScanAdvertisement]
+    public var ended: ForeignScanEnd?
+}
+
+struct ForeignScanDeliverySnapshot {
+    public var queuedAdvertisements: UInt64
+    public var queuedBytes: UInt64
+    public var queuedStopBytes: UInt64
+    public var pullPending: Bool
+}
+
+struct ForeignScanEnd {
+    public var reason: ForeignScanEndReason
+    public var failure: OperationFailure?
+}
+
+enum ForeignScanEndReason {
+    case requested
+    case systemSuspended
+    case failed
+    case ownerClosed
+    case overflow
+}
+
+enum ForeignScanObservation {
+    case advertisement(advertisement: ForeignScanAdvertisement)
+    case ended(end: ForeignScanEnd)
+}
+
+enum ForeignStreamEndReason {
+    case ownerClosed
+    case detached
 }

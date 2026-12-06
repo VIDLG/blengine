@@ -83,20 +83,8 @@ def _declared_roots(project_root: Path) -> list[tuple[GeneratedRoot, Path]]:
     return declared
 
 
-# Ordered as a reader would scan it: run windows first, then host output, then caches.
+# Ordered as a reader would scan it: run windows first, then retired roots, then caches.
 POLICY: tuple[GeneratedRoot, ...] = (
-    GeneratedRoot(
-        "rn-artifact-run",
-        Path(".work/react-native-ios-artifact-consumer"),
-        "consumer run copies older than the retained window",
-        RUN_WINDOW,
-    ),
-    GeneratedRoot(
-        "rn-artifact-run",
-        Path(".work/react-native-android-artifact-consumer"),
-        "consumer run copies older than the retained window",
-        RUN_WINDOW,
-    ),
     # Evidence lanes: a run is a UUID directory, so one family row per container would be a list
     # to keep growing. `*` expands to every direct `.work` child and each becomes its own window;
     # the UUID run unit is what keeps infrastructure children (installed toolchains, staged
@@ -108,12 +96,76 @@ POLICY: tuple[GeneratedRoot, ...] = (
         RUN_WINDOW,
         child_prefix="",
     ),
+    # Retired standalone native SDK consumers & pre-ubrn artifact consumers (2026-12-06 trim).
+    *(
+        GeneratedRoot(
+            "retired-native-consumer",
+            Path(relative),
+            "retired standalone native SDK / legacy artifact consumer output",
+            WHOLE,
+        )
+        for relative in (
+            ".work/apple-bleng-consumer",
+            ".work/apple-bleng-ios-consumer",
+            ".work/android-bleng/consumer",
+            ".work/react-native-android-artifact-consumer",
+            ".work/react-native-ios-artifact-consumer",
+        )
+    ),
     # An unreferenced Gradle tree left by an earlier consumer layout. Nothing reads it.
     GeneratedRoot(
         "gradle-scratch",
         Path(".work/react-native-bleng-android"),
         "unreferenced Gradle scratch tree",
         WHOLE,
+    ),
+    GeneratedRoot(
+        "tests-work",
+        Path("tests/.work"),
+        "stray working tree under tests/",
+        WHOLE,
+    ),
+    # Retired pre-unification staging outputs (pre-2026-12-05 blehub/candidate layouts).
+    # Active staging roots (`apple-bleng`, `apple-bleng-react-native`, `android-bleng-maven`,
+    # `agent-plist`) are intentionally NOT listed here.
+    *(
+        GeneratedRoot(
+            "retired-staged",
+            Path(f".work/staged/{name}"),
+            "retired pre-unification native staging output",
+            WHOLE,
+        )
+        for name in (
+            "android-maven",
+            "android-bleng-candidate-maven",
+            "apple-backend-production",
+            "apple-bleng-candidate",
+            "apple-production",
+            "apple-production-bindings",
+            "apple-production-react-native",
+        )
+    ),
+    # Retired pre-unification Cargo target subdirectories (from deleted blehub/bleng-uniffi crates).
+    # Active target directories (`debug`, `release`, `apple`, `tauri-apple`, `workbench-bundle`,
+    # `bleng-ffi-apple`, `bleng-ffi-android`, `bleng-ffi-bindgen`) are intentionally NOT listed.
+    *(
+        GeneratedRoot(
+            "retired-cargo-target",
+            Path(f".work/cargo-target/{name}"),
+            "retired pre-unification Cargo target directory",
+            WHOLE,
+        )
+        for name in (
+            "android-check",
+            "apple-rust",
+            "blehub-uniffi-bindgen",
+            "blehub-uniffi-production",
+            "bleng-snapshot",
+            "bleng-uniffi-android",
+            "bleng-uniffi-apple",
+            "bleng-uniffi-bindgen",
+            "tauri-apple-rust",
+        )
     ),
     # The formal host is the live lane. Its output is reproducible, but rebuilding it is
     # minutes of Gradle and Xcode work, so it is opt-in and keeps the installed candidate
@@ -168,6 +220,13 @@ POLICY: tuple[GeneratedRoot, ...] = (
         opt_in="formal-host-generated",
     ),
     GeneratedRoot(
+        "logs",
+        Path(".work/logs"),
+        "accumulated quiet build and test logs",
+        WHOLE,
+        opt_in="logs",
+    ),
+    GeneratedRoot(
         "archive-local",
         Path(".work/archive-local"),
         "local copies of already archived sources",
@@ -186,6 +245,53 @@ POLICY: tuple[GeneratedRoot, ...] = (
 # Every flag this tool understands for opting into an expensive root.
 OPT_IN_FLAGS = tuple(
     dict.fromkeys(root.opt_in for root in POLICY if root.opt_in is not None)
+)
+
+# Canonical allowlist of active top-level `.work/` directories owned by current tools/recipes.
+# Any direct child of `.work/` outside these sets (and outside `archive-local`, which has its own
+# opt-in flag) is classified as an orphan by `audit` and removed by `apply --include-orphans`.
+ACTIVE_WORK_DIRS = frozenset(
+    {
+        # Build & toolchain caches
+        "android-bleng",
+        "api-snapshot-generated",
+        "bleng-ffi-apple",
+        "cargo-target",
+        "quickstart-typecheck",
+        "staged",
+        "toolchains",
+        "tools",
+        "ubrn-port",
+        # Active runtime, fixture, lease & log roots
+        "android-radio-leases",
+        "apple-coordination-a",
+        "apple-coordination-b",
+        "apple-pair",
+        "desktop-radio",
+        "desktop-scenes",
+        "freeze-closed-loop",
+        "ios-radio-leases",
+        "logs",
+        "mutagen",
+        "peripheral",
+        "react-native-bleng-ios-consumer",
+        "sniffer",
+        "tauri-apple-pair",
+        # Run-windowed sequence & driver evidence roots
+        "android-native-sequence",
+        "android-scene-driver",
+        "ios-native-sequence",
+        "ios-scene-driver",
+        "rn-engine-reload",
+        "rn-managed",
+    }
+)
+
+ACTIVE_WORK_FILES = frozenset(
+    {
+        "bleng-ffi-apple.lock",
+        "freeze-closed-loop.json",
+    }
 )
 
 
@@ -243,6 +349,46 @@ def _format_bytes(value: int) -> str:
     return f"{value} B"
 
 
+def discover_orphans(
+    project_root: Path = PROJECT_ROOT,
+    *,
+    citations: str = "",
+) -> list[CleanupItem]:
+    """Direct `.work/` children not declared in the active allowlist (and not cited in docs)."""
+    work_root = project_root / ".work"
+    if not work_root.is_dir():
+        return []
+    orphans: list[CleanupItem] = []
+    for child in sorted(work_root.iterdir(), key=lambda entry: entry.name):
+        name = child.name
+        cited = bool(citations and f".work/{name}" in citations)
+        if child.is_dir() and not child.is_symlink():
+            if name in ACTIVE_WORK_DIRS or name == "archive-local":
+                continue
+            if cited:
+                continue
+            orphans.append(
+                CleanupItem(
+                    "orphan-work-dir",
+                    child,
+                    "unreferenced top-level .work directory",
+                )
+            )
+        else:
+            if name in ACTIVE_WORK_FILES:
+                continue
+            if cited:
+                continue
+            orphans.append(
+                CleanupItem(
+                    "orphan-work-file",
+                    child,
+                    "loose top-level file in .work",
+                )
+            )
+    return orphans
+
+
 def build_plan(
     project_root: Path = PROJECT_ROOT,
     *,
@@ -250,6 +396,8 @@ def build_plan(
     include_archive_local: bool = False,
     include_cargo_target: bool = False,
     include_formal_host_generated: bool = False,
+    include_logs: bool = False,
+    include_orphans: bool = False,
     protect_cited: bool = True,
 ) -> list[CleanupItem]:
     if keep_runs < 0:
@@ -261,6 +409,7 @@ def build_plan(
             ("archive-local", include_archive_local),
             ("cargo-target", include_cargo_target),
             ("formal-host-generated", include_formal_host_generated),
+            ("logs", include_logs),
         )
         if enabled
     }
@@ -303,6 +452,14 @@ def build_plan(
                 continue
             seen.add(path)
             items.append(CleanupItem(root.label, path, root.reason))
+    if include_orphans:
+        work_root = project_root / ".work"
+        for orphan in discover_orphans(project_root, citations=citations):
+            if orphan.path in seen:
+                continue
+            _assert_allowed(orphan.path, (work_root,))
+            seen.add(orphan.path)
+            items.append(orphan)
     return items
 
 
@@ -329,10 +486,10 @@ def apply_plan(items: Iterable[CleanupItem]) -> int:
     for item in items:
         item_bytes = _disk_bytes(item.path)
         reclaimed += item_bytes
-        if item.path.is_symlink() or item.path.is_file():
-            item.path.unlink()
-        elif item.path.is_dir():
+        if item.path.is_dir() and not item.path.is_symlink():
             shutil.rmtree(item.path)
+        else:
+            item.path.unlink()
         print(f"removed {item.label}: {item.path} ({_format_bytes(item_bytes)})")
     return reclaimed
 
@@ -350,9 +507,42 @@ def print_plan(items: Iterable[CleanupItem]) -> None:
     print(f"reclaimable={_format_bytes(total)}")
 
 
+def print_audit(
+    project_root: Path = PROJECT_ROOT, *, protect_cited: bool = True
+) -> int:
+    """Summarize `.work/` hygiene: active vs orphan top-level entries."""
+    work_root = project_root / ".work"
+    if not work_root.is_dir():
+        print("work_root=absent active_dirs=0 orphan_dirs=0 orphan_files=0")
+        return 0
+    citations = _citation_text(project_root) if protect_cited else ""
+    active_dirs = sorted(
+        child.name
+        for child in work_root.iterdir()
+        if child.is_dir() and not child.is_symlink() and child.name in ACTIVE_WORK_DIRS
+    )
+    orphans = discover_orphans(project_root, citations=citations)
+    orphan_dirs = [item for item in orphans if item.label == "orphan-work-dir"]
+    orphan_files = [item for item in orphans if item.label == "orphan-work-file"]
+    print(
+        f"work_active_dirs={len(active_dirs)} "
+        f"work_orphan_dirs={len(orphan_dirs)} "
+        f"work_orphan_files={len(orphan_files)}"
+    )
+    for item in orphan_dirs[:20]:
+        print(f"orphan_dir={item.path.name}")
+    if len(orphan_dirs) > 20:
+        print(f"orphan_dirs_omitted={len(orphan_dirs) - 20}")
+    if orphan_files:
+        print(
+            f"orphan_files_sample={','.join(item.path.name for item in orphan_files[:10])}"
+        )
+    return len(orphans)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("report", "apply"))
+    parser.add_argument("action", choices=("report", "apply", "audit"))
     parser.add_argument("--keep-runs", type=int, default=1)
     parser.add_argument(
         "--include-archive-local",
@@ -369,13 +559,40 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="also remove the live formal host's dependencies and build output",
     )
+    parser.add_argument(
+        "--include-logs",
+        action="store_true",
+        help="also remove accumulated build/test logs under .work/logs",
+    )
+    parser.add_argument(
+        "--include-orphans",
+        action="store_true",
+        help="also remove unreferenced top-level .work directories and loose files",
+    )
+    parser.add_argument(
+        "--no-protect-cited",
+        action="store_true",
+        help="do not exempt old runs or orphan entries named in historical reports",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="for `audit`: exit non-zero when any unreferenced top-level .work entries exist",
+    )
     args = parser.parse_args(argv)
     try:
+        protect_cited = not args.no_protect_cited
+        if args.action == "audit":
+            orphan_count = print_audit(protect_cited=protect_cited)
+            return 1 if args.strict and orphan_count else 0
         items = build_plan(
             keep_runs=args.keep_runs,
             include_archive_local=args.include_archive_local,
             include_cargo_target=args.include_cargo_target,
             include_formal_host_generated=args.include_formal_host_generated,
+            include_logs=args.include_logs,
+            include_orphans=args.include_orphans,
+            protect_cited=protect_cited,
         )
         if args.action == "report":
             print_plan(items)

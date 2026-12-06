@@ -1,7 +1,7 @@
 use super::support::{
-    Arc, BleErrorCategory, BleEvent, BleEventError, BleHub, CommandDispatchError, ConnectionId,
-    ConnectionState, ConnectionStateResult, Duration, EventIngressStatus, EventReadError,
-    EventScenario, GattCharacteristicId, GattSessionId, PeripheralId, RuntimeOwner,
+    Arc, BackendGate, BleErrorCategory, BleEvent, BleEventError, CommandDispatchError,
+    ConnectionId, ConnectionState, ConnectionStateResult, Duration, EventIngressStatus,
+    EventReadError, EventScenario, GattCharacteristicId, GattSessionId, PeripheralId, RuntimeOwner,
     ScenarioBackend, WaiterError, WriteType, connect_scenario, read_command, read_discovery,
     read_terminal, read_value, write_command, written,
 };
@@ -21,7 +21,7 @@ fn write_both_modes_require_exact_domain_and_terminal_and_keep_payload() {
         EventScenario::accept(write_command(10, &[1], WriteType::WithResponse)),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -107,7 +107,7 @@ fn write_timeout_does_not_block_sibling_failure_or_later_retry() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -198,7 +198,7 @@ fn write_predispatch_disconnect_and_rejected_callback_fail_closed() {
         connect_scenario(4, 3, 10),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     host.block_on(async {
         let connection = owner
@@ -245,7 +245,7 @@ fn write_predispatch_disconnect_and_rejected_callback_fail_closed() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     host.block_on(async {
         let connection = owner
@@ -292,7 +292,7 @@ fn read_requires_committed_gatt_identity_and_preserves_binary_value() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -370,7 +370,7 @@ fn read_timeout_retains_slot_until_late_domain_and_terminal() {
         EventScenario::accept(read_command(4)),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -447,7 +447,7 @@ fn read_failure_releases_only_its_reservation_and_siblings_complete_independentl
         EventScenario::accept(read_command(5)),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -538,7 +538,7 @@ fn read_predispatch_disconnect_releases_connection_and_callback_rejection_faults
             connect_scenario(4, 3, 10),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         host.block_on(async {
             let connection = owner
@@ -584,7 +584,7 @@ fn read_predispatch_disconnect_releases_connection_and_callback_rejection_faults
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     host.block_on(async {
         let connection = owner

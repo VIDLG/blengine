@@ -13,5 +13,11 @@
 <dict>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>BLEngine uses Bluetooth to scan for, connect to and exchange data with Bluetooth Low Energy peripherals.</string>
+    <!-- CoreBluetooth state restoration is requested only when the bundle declares this mode;
+         asking for it otherwise makes CoreBluetooth abort the process. -->
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>bluetooth-central</string>
+    </array>
 </dict>
 </plist>

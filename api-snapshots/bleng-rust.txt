@@ -1,295 +1,350 @@
-# Reviewed BLeng public API shape; ABI remains unfrozen.
+# Reviewed BLeng UniFFI Rust API shape; ABI remains unfrozen.
 
-pub struct AdoptPlatformOperation;
-
-impl AdoptPlatformOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<PeripheralId, BlengError>;
+pub enum BlengFfiError {
+    Operation {failure: OperationFailure},
 }
 
-pub struct AssociateCompanionDeviceOperation;
+pub struct Central;
 
-impl AssociateCompanionDeviceOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<(), BlengError>;
+impl Central {
+    pub fn native_android() -> Result<Arc<Self>, CentralFfiError>;
+    pub fn native_apple() -> Result<Arc<Self>, CentralFfiError>;
+    pub fn owner_id(&self) -> u64;
+    pub fn is_active(&self) -> Result<bool, CentralFfiError>;
+    pub fn active_owner_start(&self) -> Result<Option<ForeignOwnerStart>, CentralFfiError>;
+    pub fn last_close(&self) -> Option<ForeignOwnerClose>;
+    pub async fn start(&self) -> Result<ForeignOwnerStart, CentralFfiError>;
+    pub async fn shutdown(&self) -> Result<Vec<ForeignResourceCount>, CentralFfiError>;
+    pub async fn shutdown_receipt(&self) -> ForeignOwnerClose;
+    pub fn begin_observe_adapter(&self) -> Result<Arc<CentralAdapterObservation>, BlengFfiError>;
+    pub fn begin_query_devices(&self, kind: DeviceQueryKind, service_uuids: Vec<BluetoothUuid>,) -> Result<Arc<CentralDeviceQuery>, BlengFfiError>;
+    pub fn begin_adopt_platform(self: Arc<Self>, platform_id: String,) -> Result<Arc<CentralPlatformAdoption>, BlengFfiError>;
+    pub fn adopt_peripheral(self: Arc<Self>, key: String,) -> Result<Arc<CentralPeripheral>, BlengFfiError>;
+    pub fn begin_observe_companion_presence(&self,) -> Result<Arc<CentralCompanionPresenceObservation>, BlengFfiError>;
+    pub fn begin_scan(self: Arc<Self>, options: ScanOptions,) -> Result<Arc<CentralScan>, BlengFfiError>;
 }
 
-pub struct Bleng;
+pub struct CentralAdapterObservation;
 
-impl Bleng {
-    pub async fn observe_with_timeout<T: Send + 'static>(&self, timeout_ms: u64, observation: impl Future<Output = T> + Send + 'static,) -> Result<T, BlengError>;
-    pub fn new() -> Result<Arc<Self>, BlengError>;
-    pub async fn assemble_backend(&self, backend: Arc<dyn BleBackend>) -> Result<(), BlengError>;
-    pub async fn cancel_operation(&self, command_id: CommandId,) -> Result<CancelOutcome, BlengError>;
-    pub fn begin_initialize(&self) -> Result<Arc<InitializeOperation>, BlengError>;
-    pub fn begin_start_scan(&self, options: ScanOptions,) -> Result<Arc<StartScanOperation>, BlengError>;
-    pub fn begin_stop_scan(&self, session: ScanSessionId,) -> Result<Arc<StopScanOperation>, BlengError>;
-    pub fn begin_connect(&self, peripheral: PeripheralId,) -> Result<Arc<ConnectOperation>, BlengError>;
-    pub fn begin_connect_with_options(&self, peripheral: PeripheralId, auto_connect: bool,) -> Result<Arc<ConnectOperation>, BlengError>;
-    pub fn begin_disconnect(&self, connection: ConnectionId,) -> Result<Arc<DisconnectOperation>, BlengError>;
-    pub fn begin_discover_gatt(&self, connection: ConnectionId,) -> Result<Arc<DiscoverGattOperation>, BlengError>;
-    pub fn begin_read_characteristic(&self, connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId,) -> Result<Arc<ReadOperation>, BlengError>;
-    pub fn begin_write_characteristic(&self, connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, value: Vec<u8>, write_type: WriteType,) -> Result<Arc<WriteOperation>, BlengError>;
-    pub fn begin_read_descriptor(&self, connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId,) -> Result<Arc<ReadDescriptorOperation>, BlengError>;
-    pub fn begin_write_descriptor(&self, connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId, value: Vec<u8>,) -> Result<Arc<WriteDescriptorOperation>, BlengError>;
-    pub fn begin_enable_notifications(&self, connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, mode: NotificationModeRequest,) -> Result<Arc<EnableNotificationsOperation>, BlengError>;
-    pub fn begin_disable_notifications(&self, connection: ConnectionId, session: GattSessionId, subscription: SubscriptionId,) -> Result<Arc<DisableNotificationsOperation>, BlengError>;
-    pub fn begin_read_rssi(&self, connection: ConnectionId,) -> Result<Arc<ReadRssiOperation>, BlengError>;
-    pub fn begin_request_mtu(&self, connection: ConnectionId, mtu: u16,) -> Result<Arc<MtuOperation>, BlengError>;
-    pub fn begin_query_mtu(&self, connection: ConnectionId,) -> Result<Arc<MtuOperation>, BlengError>;
-    pub fn begin_set_connection_priority(&self, connection: ConnectionId, priority: ConnectionPriority,) -> Result<Arc<SetConnectionPriorityOperation>, BlengError>;
-    pub fn begin_set_adapter_enabled(&self, enabled: bool,) -> Result<Arc<SetAdapterEnabledOperation>, BlengError>;
-    pub fn begin_query_devices(&self, kind: DeviceQueryKind, service_uuids: Vec<BluetoothUuid>,) -> Result<Arc<QueryDevicesOperation>, BlengError>;
-    pub fn begin_adopt_platform(&self, platform_id: String,) -> Result<Arc<AdoptPlatformOperation>, BlengError>;
-    pub fn begin_associate_companion(&self, service_uuids: Vec<BluetoothUuid>, display_name: Option<String>, device_profile: Option<String>, notify_on_device_nearby: bool,) -> Result<Arc<AssociateCompanionDeviceOperation>, BlengError>;
-    pub fn begin_create_bond(&self, connection: ConnectionId, pin: Option<String>,) -> Result<Arc<BondOperation>, BlengError>;
-    pub fn begin_remove_bond(&self, connection: ConnectionId,) -> Result<Arc<BondOperation>, BlengError>;
-    pub fn begin_refresh_gatt_cache(&self, connection: ConnectionId,) -> Result<Arc<RefreshGattCacheOperation>, BlengError>;
-    pub async fn initialize(&self, timeout_ms: u64) -> Result<AdapterSnapshot, BlengError>;
-    pub async fn start_scan(&self, options: ScanOptions, timeout_ms: u64,) -> Result<ScanSessionId, BlengError>;
-    pub async fn stop_scan(&self, session: ScanSessionId, timeout_ms: u64,) -> Result<(), BlengError>;
-    pub async fn connect(&self, peripheral: PeripheralId, timeout_ms: u64,) -> Result<ConnectionId, BlengError>;
-    pub async fn connect_with_options(&self, peripheral: PeripheralId, auto_connect: bool, timeout_ms: u64,) -> Result<ConnectionId, BlengError>;
-    pub async fn set_adapter_enabled(&self, enabled: bool, timeout_ms: u64,) -> Result<(), BlengError>;
-    pub async fn query_devices(&self, kind: DeviceQueryKind, service_uuids: Vec<BluetoothUuid>, timeout_ms: u64,) -> Result<Vec<DeviceRecord>, BlengError>;
-    pub async fn adopt_platform(&self, platform_id: String, timeout_ms: u64,) -> Result<PeripheralId, BlengError>;
-    pub async fn disconnect(&self, connection: ConnectionId, timeout_ms: u64,) -> Result<(), BlengError>;
-    pub async fn discover_gatt(&self, connection: ConnectionId, timeout_ms: u64,) -> Result<GattDatabase, BlengError>;
-    pub async fn read_characteristic(&self, connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, timeout_ms: u64,) -> Result<Vec<u8>, BlengError>;
-    pub async fn write_characteristic(&self, connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, value: Vec<u8>, write_type: WriteType, timeout_ms: u64,) -> Result<(), BlengError>;
-    pub async fn enable_notifications(&self, connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, mode: NotificationModeRequest, timeout_ms: u64,) -> Result<NotificationSubscription, BlengError>;
-    pub async fn disable_notifications(&self, connection: ConnectionId, session: GattSessionId, subscription: SubscriptionId, timeout_ms: u64,) -> Result<(), BlengError>;
-    pub async fn read_rssi(&self, connection: ConnectionId, timeout_ms: u64,) -> Result<i16, BlengError>;
-    pub async fn request_mtu(&self, connection: ConnectionId, mtu: u16, timeout_ms: u64,) -> Result<MtuInfo, BlengError>;
-    pub async fn query_mtu(&self, connection: ConnectionId, timeout_ms: u64,) -> Result<MtuInfo, BlengError>;
-    pub async fn read_descriptor(&self, connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId, timeout_ms: u64,) -> Result<Vec<u8>, BlengError>;
-    pub async fn write_descriptor(&self, connection: ConnectionId, session: GattSessionId, characteristic: GattCharacteristicId, descriptor: GattDescriptorId, value: Vec<u8>, timeout_ms: u64,) -> Result<(), BlengError>;
-    pub async fn set_connection_priority(&self, connection: ConnectionId, priority: ConnectionPriority, timeout_ms: u64,) -> Result<(), BlengError>;
-    pub async fn create_bond(&self, connection: ConnectionId, timeout_ms: u64,) -> Result<BondState, BlengError>;
-    pub async fn remove_bond(&self, connection: ConnectionId, timeout_ms: u64,) -> Result<BondState, BlengError>;
-    pub async fn refresh_gatt_cache(&self, connection: ConnectionId, timeout_ms: u64,) -> Result<(), BlengError>;
-    pub async fn next_event(&self, timeout_ms: u64) -> Result<Option<BleEvent>, BlengError>;
-    pub async fn shutdown(&self) -> Result<(), BlengError>;
+impl CentralAdapterObservation {
+    pub fn detach(&self);
+    pub async fn next_observation(&self, timeout_ms: u32,) -> Result<ForeignAdapterObservation, BlengFfiError>;
 }
 
-pub enum BlengBusyReason {
-    Scan,
-    Peripheral,
-    Gatt,
-    Operation,
-    BackendSlotOccupied,
+pub struct CentralBond;
+
+impl CentralBond {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<BondState, BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
+    pub async fn next_state(&self, timeout_ms: u32) -> Result<ForeignBondProgress, BlengFfiError>;
 }
 
-pub enum BlengContractFailure {
-    InvalidCommandId,
-    DuplicateHubOwnership,
+pub struct CentralCompanionPresenceObservation;
+
+impl CentralCompanionPresenceObservation {
+    pub fn detach(&self);
+    pub async fn next_observation(&self, timeout_ms: u32,) -> Result<ForeignCompanionPresenceObservation, BlengFfiError>;
 }
 
-pub enum BlengError {
+pub struct CentralConnect;
+
+impl CentralConnect {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<Arc<CentralConnection>, BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
+}
+
+pub struct CentralConnection;
+
+impl CentralConnection {
+    pub fn same_connection(&self, other: Arc<Self>) -> bool;
+    pub fn is_connected(&self) -> bool;
+    pub fn local_name(&self) -> Option<String>;
+    pub fn begin_disconnect(&self) -> Result<Arc<CentralDisconnect>, BlengFfiError>;
+    pub async fn await_end(&self, timeout_ms: u32) -> Result<ForeignConnectionEnd, BlengFfiError>;
+    pub fn begin_discover_gatt(&self) -> Result<Arc<CentralGattDiscovery>, BlengFfiError>;
+    pub fn begin_read_rssi(&self) -> Result<Arc<CentralRssi>, BlengFfiError>;
+    pub fn begin_request_mtu(&self, mtu: u16) -> Result<Arc<CentralMtu>, BlengFfiError>;
+    pub fn begin_query_mtu(&self) -> Result<Arc<CentralMtu>, BlengFfiError>;
+    pub fn begin_set_connection_priority(&self, priority: ConnectionPriority,) -> Result<Arc<CentralConnectionPriority>, BlengFfiError>;
+    pub fn begin_create_bond(&self, pin: Option<String>,) -> Result<Arc<CentralBond>, BlengFfiError>;
+    pub fn begin_remove_bond(&self) -> Result<Arc<CentralBond>, BlengFfiError>;
+    pub fn begin_refresh_gatt_cache(&self) -> Result<Arc<CentralRefreshGattCache>, BlengFfiError>;
+}
+
+pub struct CentralConnectionPriority;
+
+impl CentralConnectionPriority {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
+}
+
+pub struct CentralDescriptorRead;
+
+impl CentralDescriptorRead {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<Vec<u8>, BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
+}
+
+pub struct CentralDescriptorWrite;
+
+impl CentralDescriptorWrite {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
+}
+
+pub struct CentralDeviceQuery;
+
+impl CentralDeviceQuery {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<Vec<DeviceRecord>, BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
+}
+
+pub struct CentralDisconnect;
+
+impl CentralDisconnect {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
+}
+
+pub enum CentralFfiError {
+    AlreadyStarted,
     Closed,
-    Cancelled,
-    OperationResultConsumed,
-    Disconnected,
-    InvalidTimeout,
-    NotReady {reason: BlengNotReadyReason},
-    Busy {reason: BlengBusyReason},
-    ResourceExhausted {resource: BlengResource},
-    ContractFailure {reason: BlengContractFailure},
-    DispatchRejected {error: CommandDispatchError},
-    Operation {error: BleEventError},
-    Assembly {error: BleHubError},
-    Cleanup {error: BleHubError},
-    Timeout,
-    TransportFault,
-    WorkerStopped,
+    Busy,
+    Timeout {detail: String},
+    ResourcesNotZero {resources: Vec<ForeignResourceCount>,},
+    StartupCleanup {primary: String, cleanup: String},
+    RetirementCleanup {primary: String, additional: String},
+    Platform {detail: String},
 }
 
-pub enum BlengNotReadyReason {
-    BackendNotAssembled,
-    NotInitialized,
-    ScanNotActive,
-    ConnectionNotActive,
-    GattNotReady,
-    SubscriptionNotActive,
+pub struct CentralGattDiscovery;
+
+impl CentralGattDiscovery {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<Arc<CentralGattSession>, BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
 }
 
-pub enum BlengResource {
-    PendingWaiters,
-    SubmissionQueue,
-    Identifiers,
+pub struct CentralGattSession;
+
+impl CentralGattSession {
+    pub fn same_session(&self, other: Arc<Self>) -> bool;
+    pub fn services(&self) -> Vec<ForeignGattService>;
+    pub fn begin_read_characteristic(&self, characteristic_id: u64,) -> Result<Arc<CentralRead>, BlengFfiError>;
+    pub fn begin_write_characteristic(&self, characteristic_id: u64, value: Vec<u8>, write_type: WriteType,) -> Result<Arc<CentralWrite>, BlengFfiError>;
+    pub fn begin_read_descriptor(&self, characteristic_id: u64, descriptor_id: u64,) -> Result<Arc<CentralDescriptorRead>, BlengFfiError>;
+    pub fn begin_write_descriptor(&self, characteristic_id: u64, descriptor_id: u64, value: Vec<u8>,) -> Result<Arc<CentralDescriptorWrite>, BlengFfiError>;
+    pub fn begin_enable_notifications(&self, characteristic_id: u64, mode: NotificationModeRequest,) -> Result<Arc<CentralNotifications>, BlengFfiError>;
 }
 
-pub struct BondOperation;
+pub struct CentralMtu;
 
-impl BondOperation {
-    pub async fn observe_with_timeout<T: Send + 'static>(&self, timeout_ms: u64, observation: impl Future<Output = T> + Send + 'static,) -> Result<T, BlengError>;
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<BondState, BlengError>;
+impl CentralMtu {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<MtuInfo, BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
 }
 
-pub struct ConnectOperation;
+pub struct CentralNotificationDisable;
 
-impl ConnectOperation {
-    pub async fn observe_with_timeout<T: Send + 'static>(&self, timeout_ms: u64, observation: impl Future<Output = T> + Send + 'static,) -> Result<T, BlengError>;
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<ConnectionId, BlengError>;
+impl CentralNotificationDisable {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
 }
 
-pub struct DisableNotificationsOperation;
+pub struct CentralNotifications;
 
-impl DisableNotificationsOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<(), BlengError>;
+impl CentralNotifications {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<Option<NotificationMode>, BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
+    pub async fn next_observation(&self, timeout_ms: u32,) -> Result<ForeignNotificationObservation, BlengFfiError>;
+    pub async fn next_observations(&self, max_values: u32, timeout_ms: u32,) -> Result<ForeignNotificationBatch, BlengFfiError>;
+    pub fn begin_disable(&self) -> Result<Arc<CentralNotificationDisable>, BlengFfiError>;
+    pub fn detach(&self);
+    pub fn delivery_snapshot(&self) -> ForeignNotificationDeliverySnapshot;
 }
 
-pub struct DisconnectOperation;
+pub struct CentralPeripheral;
 
-impl DisconnectOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<(), BlengError>;
+impl CentralPeripheral {
+    pub fn begin_connect(&self, auto_connect: bool) -> Result<Arc<CentralConnect>, BlengFfiError>;
+    pub fn same_peripheral(&self, other: Arc<Self>) -> bool;
+    pub fn key(&self) -> String;
+    pub fn local_name(&self) -> Option<String>;
 }
 
-pub struct DiscoverGattOperation;
+pub struct CentralPlatformAdoption;
 
-impl DiscoverGattOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<GattDatabase, BlengError>;
+impl CentralPlatformAdoption {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<Arc<CentralPeripheral>, BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
 }
 
-pub struct EnableNotificationsOperation;
+pub struct CentralRead;
 
-impl EnableNotificationsOperation {
-    pub async fn observe_with_timeout<T: Send + 'static>(&self, timeout_ms: u64, observation: impl Future<Output = T> + Send + 'static,) -> Result<T, BlengError>;
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<NotificationSubscription, BlengError>;
+impl CentralRead {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<Vec<u8>, BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
 }
 
-pub struct InitializeOperation;
+pub struct CentralRefreshGattCache;
 
-impl InitializeOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<AdapterSnapshot, BlengError>;
+impl CentralRefreshGattCache {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
 }
 
-pub struct MtuOperation;
+pub struct CentralRssi;
 
-impl MtuOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<MtuInfo, BlengError>;
+impl CentralRssi {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<i16, BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
 }
 
-pub struct NotificationSubscription {
-    pub subscription: SubscriptionId,
-    pub actual_mode: Option<NotificationMode>,
+pub struct CentralScan;
+
+impl CentralScan {
+    pub fn detach(&self);
+    pub fn is_scanning(&self) -> bool;
+    pub fn observation_snapshot(&self) -> ForeignScanDeliverySnapshot;
+    pub async fn wait_started(&self, timeout_ms: u32) -> Result<(), BlengFfiError>;
+    pub async fn cancel_start(&self) -> Result<CancelOutcome, BlengFfiError>;
+    pub async fn next_observation(&self, timeout_ms: u32,) -> Result<ForeignScanObservation, BlengFfiError>;
+    pub async fn next_observations(&self, max_items: u32, timeout_ms: u32,) -> Result<ForeignScanBatch, BlengFfiError>;
+    pub fn begin_stop(&self) -> Result<Arc<CentralScanStop>, BlengFfiError>;
 }
 
-pub trait OperationFailureObserver: Send + Sync {
-    fn operation_failed(&self);
+pub struct CentralScanStop;
+
+impl CentralScanStop {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
 }
 
-pub struct OperationFailureRegistration;
+pub struct CentralWrite;
 
-pub trait PendingOperation: Send + Sync {
-    fn command_id(&self) -> CommandId;
-    async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
+impl CentralWrite {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
 }
 
-pub struct QueryDevicesOperation;
-
-impl QueryDevicesOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<Vec<blehub::DeviceRecord>, BlengError>;
+pub enum ForeignAdapterObservation {
+    Snapshot {snapshot: AdapterSnapshot},
+    Ended {reason: ForeignStreamEndReason},
 }
 
-pub struct ReadDescriptorOperation;
-
-impl ReadDescriptorOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<Vec<u8>, BlengError>;
+pub enum ForeignBondProgress {
+    State {state: BondState, ended: bool},
+    Ended,
 }
 
-pub struct ReadOperation;
-
-impl ReadOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<Vec<u8>, BlengError>;
+pub enum ForeignCompanionPresenceObservation {
+    Presence {presence: CompanionPresence},
+    Ended {reason: ForeignStreamEndReason},
 }
 
-pub struct ReadRssiOperation;
-
-impl ReadRssiOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<i16, BlengError>;
+pub struct ForeignConnectionEnd {
+    pub reason: ConnectionEndReason,
+    pub failure: Option<OperationFailure>,
 }
 
-pub struct RefreshGattCacheOperation;
-
-impl RefreshGattCacheOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<(), BlengError>;
+pub struct ForeignGattCharacteristic {
+    pub id: u64,
+    pub uuid: BluetoothUuid,
+    pub properties: CharacteristicProperties,
+    pub descriptors: Vec<ForeignGattDescriptor>,
 }
 
-pub struct SetAdapterEnabledOperation;
-
-impl SetAdapterEnabledOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<(), BlengError>;
+pub struct ForeignGattDescriptor {
+    pub id: u64,
+    pub uuid: BluetoothUuid,
 }
 
-pub struct SetConnectionPriorityOperation;
-
-impl SetConnectionPriorityOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<(), BlengError>;
+pub struct ForeignGattService {
+    pub id: u64,
+    pub uuid: BluetoothUuid,
+    pub primary: bool,
+    pub characteristics: Vec<ForeignGattCharacteristic>,
 }
 
-pub struct StartScanOperation;
-
-impl StartScanOperation {
-    pub fn observe_failure(&self, observer: std::sync::Weak<dyn crate::OperationFailureObserver>,) -> Option<crate::OperationFailureRegistration>;
-    pub async fn observe_with_timeout<T: Send + 'static>(&self, timeout_ms: u64, observation: impl Future<Output = T> + Send + 'static,) -> Result<T, BlengError>;
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<ScanSessionId, BlengError>;
+pub struct ForeignNotificationBatch {
+    pub values: Vec<Vec<u8>>,
+    pub ended: Option<ForeignNotificationEndReason>,
 }
 
-pub struct StopScanOperation;
-
-impl StopScanOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<(), BlengError>;
+pub struct ForeignNotificationDeliverySnapshot {
+    pub queued_values: u64,
+    pub queued_bytes: u64,
+    pub bound: bool,
+    pub pull_pending: bool,
 }
 
-pub struct WriteDescriptorOperation;
-
-impl WriteDescriptorOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<(), BlengError>;
+pub enum ForeignNotificationEndReason {
+    Disabled,
+    ConnectionClosed,
+    OwnerClosed,
+    Overflow,
+    GattInvalidated,
 }
 
-pub struct WriteOperation;
+pub enum ForeignNotificationObservation {
+    Value {value: Vec<u8>,},
+    Ended {reason: ForeignNotificationEndReason,},
+}
 
-impl WriteOperation {
-    pub fn command_id(&self) -> CommandId;
-    pub async fn cancel(&self) -> Result<CancelOutcome, BlengError>;
-    pub async fn wait(&self, timeout_ms: u64) -> Result<(), BlengError>;
+pub struct ForeignOwnerClose {
+    pub owner_closed: bool,
+    pub failure: Option<OperationFailure>,
+}
+
+pub struct ForeignOwnerStart {
+    pub adapter_snapshot: AdapterSnapshot,
+}
+
+pub struct ForeignResourceCount {
+    pub name: String,
+    pub count: u64,
+}
+
+pub struct ForeignScanAdvertisement {
+    pub peripheral: Arc<CentralPeripheral>,
+    pub local_name: Option<String>,
+    pub advertised_services: Vec<BluetoothUuid>,
+    pub manufacturer_data: Vec<ManufacturerData>,
+    pub service_data: Vec<ServiceData>,
+    pub rssi: Option<i16>,
+    pub connectable: Option<bool>,
+}
+
+pub struct ForeignScanBatch {
+    pub advertisements: Vec<ForeignScanAdvertisement>,
+    pub ended: Option<ForeignScanEnd>,
+}
+
+pub struct ForeignScanDeliverySnapshot {
+    pub queued_advertisements: u64,
+    pub queued_bytes: u64,
+    pub queued_stop_bytes: u64,
+    pub pull_pending: bool,
+}
+
+pub struct ForeignScanEnd {
+    pub reason: ForeignScanEndReason,
+    pub failure: Option<OperationFailure>,
+}
+
+pub enum ForeignScanEndReason {
+    Requested,
+    SystemSuspended,
+    Failed,
+    OwnerClosed,
+    Overflow,
+}
+
+pub enum ForeignScanObservation {
+    Advertisement {advertisement: ForeignScanAdvertisement,},
+    Ended {end: ForeignScanEnd,},
+}
+
+pub enum ForeignStreamEndReason {
+    OwnerClosed,
+    Detached,
 }

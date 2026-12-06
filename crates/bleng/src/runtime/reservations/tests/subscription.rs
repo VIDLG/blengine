@@ -1,4 +1,4 @@
-use blehub::{
+use bleng_core::{
     BleErrorCategory, BleEvent, BleEventError, CancelOutcome, CommandId, ConnectionId,
     GattCharacteristicId, GattSessionId, NotificationMode, NotificationModeRequest,
     NotificationState, SubscriptionId,
@@ -46,7 +46,7 @@ fn record_domain(
 
 #[test]
 fn dispatch_gate_separates_command_ownership_from_connection_loss() {
-    use blehub::{ConnectionState, ConnectionStateResult};
+    use bleng_core::{ConnectionState, ConnectionStateResult};
 
     let mut route = enabling();
     for command_id in [None, Some(99.into())] {
@@ -659,7 +659,7 @@ fn collection_preserves_route_identity_and_sibling_progress_across_retirement() 
 
 #[test]
 fn collection_notification_lookup_keeps_identity_checks_and_connection_loss_scope() {
-    use blehub::{ConnectionState, ConnectionStateResult};
+    use bleng_core::{ConnectionState, ConnectionStateResult};
 
     let mut subscriptions = enabling_collection();
     activate_collection(&mut subscriptions);
@@ -861,7 +861,7 @@ fn collection_acceptance_transfers_early_events_once_without_recording_them() {
 #[test]
 fn collection_rejection_drains_loss_and_conflicts_before_applying_route_disposition() {
     use super::{DispatchAction, ReconciliationFault};
-    use blehub::{CommandDispatchError, ConnectionState, ConnectionStateResult};
+    use bleng_core::{CommandDispatchError, ConnectionState, ConnectionStateResult};
 
     for disabling in [false, true] {
         let mut subscriptions = enabling_collection();

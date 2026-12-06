@@ -18,7 +18,7 @@ Option B, with one simplification: instead of a host-level `DesktopOperation` en
   `kind()` match and a `cancel()` match over the same arms — three copies of one list. `bleng` now
   exposes a Rust-only `PendingOperation` trait implemented by one table beside the operation types,
   and `OperationSlot::record(kind, handle)` takes both facts from the method that submits the
-  operation. See `docs/testing/reports/2026-11-28-bleng-pending-operation.md`.
+  operation. See `docs/testing/reports/2026-11/2026-11-28-bleng-pending-operation.md`.
   *Updated 2026-11-28:* the slot is a token-scoped guard instead of a `set`/`clear` pair. A wait
   is a future, and a future that is dropped (a client that disconnects mid-operation) never
   reaches the `clear` after it — the slot then kept reporting an operation that no longer existed
@@ -29,8 +29,12 @@ Option B, with one simplification: instead of a host-level `DesktopOperation` en
   `BleHub::cancel_operation` return `Result<CancelOutcome, CommandDispatchError>`, the `bleng`
   runtime answers with the same type, and `bleng` re-exports it. The supervisor / RN / Tauri
   receipts carry it (`ForeignCancelResult`, `BlengReceipt.outcome`, `CancelView.outcome`). The daemon
-  wire deliberately keeps `cancelled: bool`: only `Requested` becomes `true`, and the other arms are
-  logged (`cancel.not-requested outcome=…`) instead of being reported as failures.
+  wire also carries it now: `CancelResult.outcome` is `blehub::CancelOutcome` itself, serialized by
+  the contract type (`requested` / `alreadyTerminal` / `notInFlight` / `notCancellable` /
+  `ownerUnavailable`). A real fault on the cancel path is an `error` frame, not one of those five
+  answers.
+  *(2026-12-03: the wire used to collapse this to `cancelled: bool`, which lost three answers and
+  made each JS package invent its own labels.)*
 - `crates/bleng-server/src/serve/session.rs`: the two carrier loops became one `run_session` over a
   `Stream<Item = Result<ClientRequest, String>>` (the WebSocket message stream is adapted by
   `ws_requests`; the byte carriers reuse `FramedRead`). While a dispatch runs, the loop keeps
@@ -41,10 +45,11 @@ Option B, with one simplification: instead of a host-level `DesktopOperation` en
 - Requests that await an operation take a daemon-wide `dispatch_guard`. The host mutex
   already serialized them, so timing is unchanged; the guard is what makes "the operation in
   flight" belong to exactly one lease, so another client's `cancel` cannot reach it (it is
-  answered `cancelled: false`).
-- Wire: `cancel{operation?}` and `cancel_result{operation, cancelled}` — additive, so
-  `PROTOCOL_VERSION` stays 2. `--verbose` logs `cancel` / `cancel.failed` with the operation
-  kind only.
+  answered `notInFlight`).
+- Wire: `cancel{operation?}` and `cancel_result{operation, outcome}` — additive, so
+  `PROTOCOL_VERSION` stayed 2 at the time (it is 9 now, for the camelCase shape and the error
+  frame's structured domain/platform records). `--verbose` logs
+  `cancel` / `cancel.failed` with the operation kind only.
 - The dev fake gained a peer whose connect is never answered (`BLOCKED_PERIPHERAL_ID`) and a
   `cancel_operation` that reports a `Cancelled` terminal, so the mechanism is exercised for
   real offline rather than against a backend that cannot cancel.
@@ -154,10 +159,10 @@ The steps remain the record of the reasoning.
 
 Implemented and green (2026-11-27, extended 2026-11-28):
 
-- Daemon (3): cancel during a blocked connect → `cancel_result{connect, true}`, then the
+- Daemon (3): cancel during a blocked connect → `cancel_result{connect, requested}`, then the
   platform's `Cancelled` terminal, then the request queued behind it, then normal service;
-  cancel with nothing in flight → `cancel_result{null, false}`; a second lease's cancel →
-  refused while the owner's own cancel is accepted.
+  cancel with nothing in flight → `cancel_result{null, notInFlight}`; a second lease's cancel →
+  `notInFlight` while the owner's own cancel is accepted.
 - Protocol (1): `cancel` with no field, with a name, and the `cancel_result` round trip.
 - Dashboard (2 reducer tests): an accepted cancel keeps `pending` until the terminal; a
   refusal clears it and logs "nothing was in flight".

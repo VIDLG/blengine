@@ -1,9 +1,9 @@
 use super::support::{
-    Arc, BleErrorCategory, BleEvent, BleEventError, BleHub, CommandDispatchError, CommandId,
-    Duration, EventIngressStatus, EventReadError, EventScenario, HoldActor, Notify,
+    Arc, BackendGate, BleErrorCategory, BleEvent, BleEventError, CommandDispatchError, CommandId,
+    CommandRoute, Duration, EventIngressStatus, EventReadError, EventScenario, HoldActor, Notify,
     RecordedCommand, RuntimeOwner, ScanOptions, ScanSessionId, ScanStopReason, ScanStopResult,
-    ScenarioBackend, StartScanCommand, WaiterError, WaiterExpectation, WaiterSuccess,
-    command_completed, requested_stop, started_scan, stop_command,
+    ScenarioBackend, StartScanCommand, TopLevelKind, WaiterError, WaiterSuccess, command_completed,
+    requested_stop, started_scan, stop_command,
 };
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -19,7 +19,7 @@ fn scan_state_retains_unsettled_start_and_ignores_stale_rejection() {
     });
     assert!(state.resolve_dispatch(99.into(), &rejection).is_none());
     assert_eq!(state.require_scan_available(), Err(WaiterError::ScanBusy));
-    assert!(!state.try_record_terminal(99.into(), &Ok(())));
+    assert!(state.progress_for_cmd_mut(99.into()).is_none());
 
     state.resolve_dispatch(1.into(), &Ok(())).unwrap();
     state.record_event(&BleEvent::ScanStopped {
@@ -28,7 +28,10 @@ fn scan_state_retains_unsettled_start_and_ignores_stale_rejection() {
             reason: ScanStopReason::SystemSuspended,
         },
     });
-    assert!(state.try_record_terminal(1.into(), &Ok(())));
+    state
+        .progress_for_cmd_mut(1.into())
+        .unwrap()
+        .record_terminal(&Ok(()));
     state.retire_completed();
     assert_eq!(state.waiter_result(1.into()), None);
     assert_eq!(state.require_scan_available(), Err(WaiterError::ScanBusy));
@@ -96,7 +99,10 @@ fn scan_installation_cannot_replace_a_session_or_bypass_stop_admission() {
                 command_id: 1.into(),
                 scan_id: 10.into(),
             }),
-            _ => assert!(state.try_record_terminal(1.into(), &Ok(()))),
+            _ => state
+                .progress_for_cmd_mut(1.into())
+                .unwrap()
+                .record_terminal(&Ok(())),
         }
     }
     assert_eq!(
@@ -114,7 +120,12 @@ fn scan_installation_cannot_replace_a_session_or_bypass_stop_admission() {
         Some(CancellationDecision::NotCancellable)
     ));
     assert!(state.request_cancellation(99.into()).is_none());
-    assert!(!state.try_claim_cancellation_dispatch(2.into()));
+    assert!(
+        !state
+            .progress_for_cmd_mut(2.into())
+            .unwrap()
+            .try_claim_cancellation_dispatch()
+    );
     assert!(
         catch_unwind(AssertUnwindSafe(|| {
             state.reserve_scan_stop(3.into());
@@ -122,7 +133,7 @@ fn scan_installation_cannot_replace_a_session_or_bypass_stop_admission() {
         .is_err()
     );
     assert_eq!(state.stop_command(), Some(2.into()));
-    assert!(!state.try_record_terminal(3.into(), &Ok(())));
+    assert!(state.progress_for_cmd_mut(3.into()).is_none());
 
     state.resolve_dispatch(2.into(), &Ok(())).unwrap();
     state.record_event(&BleEvent::ScanStopped {
@@ -143,7 +154,10 @@ fn scan_installation_cannot_replace_a_session_or_bypass_stop_admission() {
         },
     });
     assert_eq!(state.waiter_result(2.into()), None);
-    assert!(state.try_record_terminal(2.into(), &Ok(())));
+    state
+        .progress_for_cmd_mut(2.into())
+        .unwrap()
+        .record_terminal(&Ok(()));
     assert_eq!(
         state.waiter_result(2.into()),
         Some(Ok(WaiterSuccess::ScanStopped(10.into())))
@@ -175,7 +189,7 @@ fn start_scan_allocates_ids_and_accepts_synchronous_events_before_dispatch_retur
         vec![terminal.clone(), domain.clone()],
     )]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -255,7 +269,7 @@ fn stop_scan_requires_matching_domain_and_terminal_then_allows_new_scan() {
             ),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -342,7 +356,7 @@ fn foreign_scan_error_cannot_retire_suspended_stop_awaiting_terminal() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -438,7 +452,7 @@ fn rejected_stop_keeps_scan_active_unless_requested_evidence_contradicts_rejecti
             EventScenario::emit_before_reject(stop_command(2), callbacks, rejection.clone());
         let (backend, handle) = ScenarioBackend::scripted([started_scan(1), scenario]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -510,7 +524,7 @@ fn stop_rejection_after_failed_stop_ignores_foreign_requested_evidence() {
             ),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -605,7 +619,7 @@ fn passive_scan_end_before_rejected_stop_preserves_rejection_and_allows_restart(
             ),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -707,7 +721,7 @@ fn native_stop_error_retires_scan_and_cannot_poison_next_session() {
             ),
         ]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -797,7 +811,7 @@ fn failed_stop_terminal_without_native_stop_keeps_scan_for_retry() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -851,7 +865,7 @@ fn passive_scan_error_retires_session_without_a_stop_command() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -952,7 +966,7 @@ fn native_stop_retains_live_start_until_domain_and_terminal_settle() {
                 ),
             ]);
             owner
-                .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+                .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
                 .unwrap();
             let host = tokio::runtime::Builder::new_multi_thread()
                 .enable_time()
@@ -1032,7 +1046,7 @@ fn timed_out_stop_waits_for_matching_late_native_stop() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1104,7 +1118,7 @@ fn stop_requires_completed_start_and_never_dispatches_for_unknown_session() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1162,7 +1176,7 @@ fn cancelling_stop_ask_before_actor_handles_it_never_dispatches() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([started_scan(1)]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1175,22 +1189,26 @@ fn cancelling_stop_ask_before_actor_handles_it_never_dispatches() {
             .unwrap();
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        owner
-            .actor
-            .tell(HoldActor {
-                entered: Arc::clone(&entered),
-                release: Arc::clone(&release),
-            })
-            .try_send()
-            .unwrap();
+        HoldActor {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }
+        .send_to(&owner.actor);
         entered.notified().await;
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(20),
-                owner.stop_scan(session, Duration::from_secs(1))
-            )
-            .await
-            .is_err()
+        let pending = owner
+            .begin_operation(|submission| crate::runtime::BeginStop {
+                submission,
+                session,
+            })
+            .unwrap();
+        let (id, control, slot) = pending.into_parts();
+        assert_eq!(
+            control.cancel(id).await,
+            Ok(bleng_core::CancelOutcome::Requested)
+        );
+        assert_eq!(
+            slot.wait(Duration::from_secs(1)).await,
+            Err(WaiterError::Cancelled)
         );
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(2), owner.close())
@@ -1226,7 +1244,7 @@ fn test_waiter_registration_advances_only_command_ids() {
         ],
     )]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1234,7 +1252,10 @@ fn test_waiter_registration_advances_only_command_ids() {
         .unwrap();
     host.block_on(async {
         let ticket = owner
-            .register_waiter(CommandId { value: 1 }, WaiterExpectation::TerminalOnly)
+            .register_waiter(
+                CommandId { value: 1 },
+                CommandRoute::TopLevel(TopLevelKind::DevicesQuery),
+            )
             .await
             .unwrap();
         drop(ticket);
@@ -1282,7 +1303,7 @@ fn rejected_scan_start_faults_on_buffered_events_but_plain_rejection_does_not() 
         };
         let (backend, handle) = ScenarioBackend::scripted([scenario]);
         owner
-            .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -1328,7 +1349,7 @@ fn cancelling_begin_ask_before_actor_handles_it_does_not_dispatch() {
     let options = ScanOptions::default();
     let (backend, handle) = ScenarioBackend::scripted([]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1337,25 +1358,29 @@ fn cancelling_begin_ask_before_actor_handles_it_does_not_dispatch() {
     host.block_on(async {
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        owner
-            .actor
-            .tell(HoldActor {
-                entered: Arc::clone(&entered),
-                release: Arc::clone(&release),
-            })
-            .try_send()
-            .unwrap();
+        HoldActor {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }
+        .send_to(&owner.actor);
         entered.notified().await;
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(20),
-                owner.start_scan(options.clone(), Duration::from_secs(1))
-            )
-            .await
-            .is_err()
+        let pending = owner
+            .begin_operation(|submission| crate::runtime::BeginScan {
+                submission,
+                options: options.clone(),
+            })
+            .unwrap();
+        let (id, control, slot) = pending.into_parts();
+        assert_eq!(
+            control.cancel(id).await,
+            Ok(bleng_core::CancelOutcome::Requested)
+        );
+        assert_eq!(
+            slot.wait(Duration::from_secs(1)).await,
+            Err(WaiterError::Cancelled)
         );
         release.notify_one();
-        // The queued ask may be dropped or handled, but must not start native work.
+        // Pre-claim cancellation settles locally and must not start native work.
         tokio::time::timeout(Duration::from_secs(2), owner.close())
             .await
             .unwrap()
@@ -1389,7 +1414,7 @@ fn duplicate_failure_after_success_cannot_release_a_live_scan_slot() {
         ],
     )]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1471,7 +1496,7 @@ fn timeout_keeps_scan_slot_until_matching_native_stop() {
         ),
     ]);
     owner
-        .attach_hub(BleHub::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()

@@ -26,7 +26,7 @@ function render(view: DaemonState): string {
 
 const HOST = { client: "c1", platform: "test", contract: 1 };
 const ADAPTER = {
-  state: "powered_on",
+  state: "poweredOn",
   scanAuth: "authorized",
   linkAuth: "authorized",
   name: "Fake Adapter",
@@ -39,7 +39,7 @@ describe("the dashboard surface", () => {
     expect(html).toContain('data-testid="host-platform"');
     expect(html).toContain(">test<");
     expect(html).toContain('data-testid="adapter-state"');
-    expect(html).toContain(">powered_on<");
+    expect(html).toContain(">poweredOn<");
     expect(html).toContain('data-testid="adapter-name"');
     expect(html).toContain("Fake Adapter");
   });
@@ -65,6 +65,29 @@ describe("the dashboard surface", () => {
 
   it("renders a pending connect with Cancel instead of an empty connection", () => {
     const html = render(state({ phase: "connected", host: HOST, pending: "connect" }));
+    expect(html).toContain('data-testid="pending-operation"');
+    expect(html).toContain("Cancel");
+  });
+
+  it("renders Cancel for a pending connect even when another connection is already open", () => {
+    const html = render(
+      state({
+        phase: "connected",
+        host: HOST,
+        pending: "connect",
+        connections: {
+          "2": {
+            connection: "2",
+            gattSession: null,
+            services: [],
+            subscriptions: {},
+            values: {},
+          },
+        },
+        activeConnection: "2",
+      }),
+    );
+    expect(html).toContain('data-testid="connection"');
     expect(html).toContain('data-testid="pending-operation"');
     expect(html).toContain("Cancel");
   });
@@ -113,8 +136,8 @@ describe("the dashboard surface", () => {
         devices: [
           {
             key: "1",
-            platform_id: null,
-            local_name: "FakePeripheral",
+            platformId: null,
+            localName: "FakePeripheral",
             connected: true,
             bonded: false,
           },
@@ -129,7 +152,7 @@ describe("the dashboard surface", () => {
   it("offers a platform adoption only for a record that reports an identity", () => {
     const record = {
       key: "1",
-      local_name: "FakePeripheral",
+      localName: "FakePeripheral",
       connected: true,
       bonded: false,
     };
@@ -138,7 +161,7 @@ describe("the dashboard surface", () => {
         phase: "connected",
         host: HOST,
         devicesKind: "connected",
-        devices: [{ ...record, platform_id: null }],
+        devices: [{ ...record, platformId: null }],
       }),
     );
     expect(keyOnly).toContain("Adopt");
@@ -149,7 +172,7 @@ describe("the dashboard surface", () => {
         phase: "connected",
         host: HOST,
         devicesKind: "connected",
-        devices: [{ ...record, platform_id: "fake-platform-peer" }],
+        devices: [{ ...record, platformId: "fake-platform-peer" }],
       }),
     );
     expect(withPlatform).toContain("Adopt platform");
@@ -164,8 +187,8 @@ describe("the dashboard surface", () => {
         devices: [
           {
             key: "1",
-            platform_id: "fake-platform-peer",
-            local_name: "FakePeripheral",
+            platformId: "fake-platform-peer",
+            localName: "FakePeripheral",
             connected: true,
             bonded: false,
           },

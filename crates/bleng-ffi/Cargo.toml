@@ -1,0 +1,40 @@
+[package]
+name = "bleng-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Unified Stable UniFFI image for BLeng (bleng_core DTOs + bleng_ffi Central facade)"
+
+[lib]
+name = "bleng_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/uniffi_bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+default = []
+bindgen = ["uniffi/cli"]
+native-android-owner = ["bleng/android-backend"]
+native-apple-owner = ["bleng/apple-backend"]
+
+[dependencies]
+bleng.workspace = true
+bleng-core = { workspace = true, features = ["ffi"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+uniffi = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+bleng = { workspace = true, features = ["android-backend"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+bleng = { workspace = true, features = ["apple-backend"] }
+
+[dev-dependencies]
+bleng-backend-in-memory.workspace = true
+bleng-testkit.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
