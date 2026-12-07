@@ -434,20 +434,20 @@ describe('scan observations', () => {
 
     const manufacturer = advertisement.manufacturerData[0]
     expect(manufacturer.companyId).toBe(89)
-    expect(manufacturer.payload).toBeInstanceOf(ArrayBuffer)
-    expect(manufacturer.payload).not.toBe(sourceManufacturer)
-    expect(new Uint8Array(manufacturer.payload)).toEqual(new Uint8Array([0x48, 0x75, 0x62]))
+    expect(manufacturer.payload).toBeInstanceOf(Uint8Array)
+    expect(manufacturer.payload.buffer).not.toBe(sourceManufacturer)
+    expect(manufacturer.payload).toEqual(new Uint8Array([0x48, 0x75, 0x62]))
 
     const service = advertisement.serviceData[0]
     expect(service.serviceUuid).toBe('fff30000-0000-1000-8000-00805f9b34fb')
-    expect(service.payload).toBeInstanceOf(ArrayBuffer)
-    expect(new Uint8Array(service.payload)).toEqual(new Uint8Array([9, 8, 7]))
+    expect(service.payload).toBeInstanceOf(Uint8Array)
+    expect(service.payload).toEqual(new Uint8Array([9, 8, 7]))
 
     // The projection owns its bytes: mutating either native source must not change the result.
     new Uint8Array(sourceManufacturer)[0] = 0xff
     sourceService[0] = 0xff
-    expect(new Uint8Array(manufacturer.payload)).toEqual(new Uint8Array([0x48, 0x75, 0x62]))
-    expect(new Uint8Array(service.payload)).toEqual(new Uint8Array([9, 8, 7]))
+    expect(manufacturer.payload).toEqual(new Uint8Array([0x48, 0x75, 0x62]))
+    expect(service.payload).toEqual(new Uint8Array([9, 8, 7]))
 
     expect(advertisement.peripheral.key()).toBe('peer-key')
     expect(advertisement.peripheral.beginConnect()).toMatchObject({ connect: expect.anything() })

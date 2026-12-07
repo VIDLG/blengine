@@ -1,8 +1,16 @@
+import 'dart:async';
+
 import '../generated/bleng_core.dart' as core;
 import '../generated/bleng_ffi.dart' as ffi;
 
 /// Maximum operation or observation timeout accepted by the FFI contract (24 hours).
 const int maxTimeoutMs = 86400000;
+
+/// Default timeout used when a caller omits an explicit [Duration] on `wait` or `nextEvent`.
+const Duration defaultOperationTimeout = Duration(seconds: 15);
+
+/// Default per-pull idle timeout used internally by `events()` streams.
+const Duration defaultStreamPollTimeout = Duration(seconds: 30);
 
 /// Minimum ATT MTU accepted by the FFI contract.
 const int minMtu = 23;
@@ -24,6 +32,9 @@ class BlengFailureInfo {
   final String message;
   final core.PlatformErrorDetails? platform;
 
+  /// Whether this failure represents an idle/operation timeout (`bleng.timeout`).
+  bool get isTimeout => code == 'bleng.timeout';
+
   Map<String, Object?> toJson() => <String, Object?>{
         'domain': domain.name,
         'code': code,
@@ -43,25 +54,60 @@ class BlengFailureInfo {
   String toString() => 'BlengFailureInfo(${domain.name}/$code: $message)';
 }
 
-/// Exception thrown by submission/startup boundaries when an operation fails immediately.
+/// Exception thrown by BLEngine operations, submissions, and lifecycle boundaries.
 class BlengOperationException implements Exception {
   const BlengOperationException(this.failure);
 
   final BlengFailureInfo failure;
+
+  /// Convenience alias for [BlengFailureInfo.isTimeout].
+  bool get isTimeout => failure.isTimeout;
 
   @override
   String toString() =>
       'BlengOperationException(${failure.domain.name}/${failure.code}: ${failure.message})';
 }
 
-/// Receipt returned by completion or cancellation boundaries that yield no payload.
-class BlengReceipt {
-  const BlengReceipt({this.outcome, this.failure});
+/// A submitted asynchronous BLE operation with bounded [wait] and independent [cancel].
+///
+/// [wait] consumes the single terminal result (or throws [BlengOperationException]).
+/// [cancel] only requests cancellation and returns the platform's typed [core.CancelOutcome];
+/// cancellation never rolls back an already-completed remote effect.
+class BlengOperation<T> {
+  BlengOperation({
+    required Future<T> Function(int timeoutMs) wait,
+    required Future<core.CancelOutcome> Function() cancel,
+    required String bridgeMessage,
+  })  : _wait = wait,
+        _cancel = cancel,
+        _bridgeMessage = bridgeMessage;
 
-  final core.CancelOutcome? outcome;
-  final BlengFailureInfo? failure;
+  final Future<T> Function(int timeoutMs) _wait;
+  final Future<core.CancelOutcome> Function() _cancel;
+  final String _bridgeMessage;
 
-  bool get isOk => failure == null;
+  /// Waits up to [timeout] for the operation's terminal result.
+  Future<T> wait([Duration timeout = defaultOperationTimeout]) async {
+    final timeoutMs = durationToTimeoutMs(timeout);
+    try {
+      return await _wait(timeoutMs);
+    } on BlengOperationException {
+      rethrow;
+    } catch (error) {
+      throw BlengOperationException(toFfiFailure(error, _bridgeMessage));
+    }
+  }
+
+  /// Requests cancellation and resolves with the platform's [core.CancelOutcome].
+  Future<core.CancelOutcome> cancel() async {
+    try {
+      return await _cancel();
+    } on BlengOperationException {
+      rethrow;
+    } catch (error) {
+      throw BlengOperationException(toFfiFailure(error, _bridgeMessage));
+    }
+  }
 }
 
 /// Unified stream/link termination reason matching the RN and Tauri surfaces.
@@ -97,6 +143,16 @@ BlengFailureInfo? validateTimeoutMs(int timeoutMs) {
   return null;
 }
 
+/// Converts [timeout] to milliseconds or throws [BlengOperationException] if out of range.
+int durationToTimeoutMs(Duration timeout) {
+  final ms = timeout.inMilliseconds;
+  final invalid = validateTimeoutMs(ms);
+  if (invalid != null) {
+    throw BlengOperationException(invalid);
+  }
+  return ms;
+}
+
 /// Validates a requested MTU against `[23, 517]`.
 BlengFailureInfo? validateMtu(int mtu) {
   if (mtu < minMtu || mtu > maxMtu) {
@@ -107,6 +163,69 @@ BlengFailureInfo? validateMtu(int mtu) {
     );
   }
   return null;
+}
+
+/// Exposes a bounded pull cursor as a single-subscription Dart [Stream].
+///
+/// Idle timeouts (`bleng.timeout`) transparently retry. Cancelling the stream subscription
+/// calls [onDetach] only — it never stops a scan or disables a remote notification.
+Stream<T> pullLaneStream<T>({
+  required Future<T> Function(Duration timeout) nextEvent,
+  required bool Function(T event) isTerminal,
+  required void Function() onDetach,
+  Duration pollTimeout = defaultStreamPollTimeout,
+}) {
+  // Validate pollTimeout eagerly so invalid durations fail fast on listen.
+  durationToTimeoutMs(pollTimeout);
+  late final StreamController<T> controller;
+  var cancelled = false;
+
+  Future<void> pump() async {
+    while (!cancelled && !controller.isClosed) {
+      try {
+        final event = await nextEvent(pollTimeout);
+        if (cancelled || controller.isClosed) {
+          return;
+        }
+        controller.add(event);
+        if (isTerminal(event)) {
+          await controller.close();
+          return;
+        }
+      } on BlengOperationException catch (error) {
+        if (cancelled || controller.isClosed) {
+          return;
+        }
+        if (error.isTimeout) {
+          continue;
+        }
+        if (error.failure.code == 'delivery.detached') {
+          await controller.close();
+          return;
+        }
+        controller.addError(error);
+        await controller.close();
+        return;
+      } catch (error, stackTrace) {
+        if (!cancelled && !controller.isClosed) {
+          controller.addError(error, stackTrace);
+          await controller.close();
+        }
+        return;
+      }
+    }
+  }
+
+  controller = StreamController<T>(
+    onListen: () {
+      unawaited(pump());
+    },
+    onCancel: () {
+      cancelled = true;
+      onDetach();
+    },
+  );
+  return controller.stream;
 }
 
 BlengFailureInfo bridgeFailure(core.FailureDomain domain, String message) =>
@@ -131,9 +250,6 @@ BlengFailureInfo toBlengFailureInfo(core.OperationFailure value) =>
       message: value.message,
       platform: value.platformDetails,
     );
-
-BlengReceipt toCancelReceipt(core.CancelOutcome outcome) =>
-    BlengReceipt(outcome: outcome);
 
 BlengEndReason scanEndReasonOf(ffi.ForeignScanEndReason value) {
   switch (value) {
@@ -201,6 +317,9 @@ BlengFailureInfo toFfiFailure(Object error, String fallbackMessage) {
   if (error is ffi.CentralFfiException) {
     return toCentralFailure(error);
   }
+  if (error is BlengOperationException) {
+    return error.failure;
+  }
   return bridgeFailure(core.FailureDomain.delivery, fallbackMessage);
 }
 
@@ -226,6 +345,20 @@ BlengFailureInfo toCentralFailure(Object error) {
       message: 'Central is closed.',
     );
   }
+  if (error is ffi.BusyCentralFfiException) {
+    return const BlengFailureInfo(
+      domain: core.FailureDomain.lifecycle,
+      code: 'central.busy',
+      message: 'Central is busy.',
+    );
+  }
+  if (error is ffi.TimeoutCentralFfiException) {
+    return BlengFailureInfo(
+      domain: core.FailureDomain.lifecycle,
+      code: 'central.timeout',
+      message: error.detail,
+    );
+  }
   if (error is ffi.ResourcesNotZeroCentralFfiException) {
     return const BlengFailureInfo(
       domain: core.FailureDomain.lifecycle,
@@ -249,20 +382,6 @@ BlengFailureInfo toCentralFailure(Object error) {
           'Owner retirement failed: ${error.primary}; additional failures: ${error.additional}',
     );
   }
-  if (error is ffi.TimeoutCentralFfiException) {
-    return BlengFailureInfo(
-      domain: core.FailureDomain.lifecycle,
-      code: 'central.timeout',
-      message: error.detail,
-    );
-  }
-  if (error is ffi.BusyCentralFfiException) {
-    return const BlengFailureInfo(
-      domain: core.FailureDomain.lifecycle,
-      code: 'central.busy',
-      message: 'Central operation is already in progress.',
-    );
-  }
   if (error is ffi.PlatformCentralFfiException) {
     return BlengFailureInfo(
       domain: core.FailureDomain.lifecycle,
@@ -270,5 +389,8 @@ BlengFailureInfo toCentralFailure(Object error) {
       message: error.detail,
     );
   }
-  return bridgeFailure(core.FailureDomain.lifecycle, error.toString());
+  return bridgeFailure(
+    core.FailureDomain.lifecycle,
+    'Native central lifecycle bridge failed.',
+  );
 }

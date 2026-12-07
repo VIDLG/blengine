@@ -24,7 +24,7 @@ export interface BlengCharacteristicProperties {
 export interface BlengGattDescriptor extends BlengObject {
   uuid(): string
   beginRead(): BlengDescriptorReadSubmission
-  beginWrite(value: ArrayBuffer): BlengDescriptorWriteSubmission
+  beginWrite(value: Uint8Array): BlengDescriptorWriteSubmission
 }
 
 export interface BlengDescriptorRead extends BlengObject {
@@ -45,7 +45,7 @@ export interface BlengDescriptorWriteAccepted {
 }
 /** A descriptor value; `undefined` is distinct from a zero-length descriptor. */
 export interface BlengDescriptorReadOutcome {
-  value: ArrayBuffer
+  value: Uint8Array
 }
 
 export type BlengDescriptorReadSubmission = BlengDescriptorReadAccepted | BlengFailure
@@ -79,7 +79,7 @@ export interface BlengGattCharacteristic extends BlengObject {
   properties(): BlengCharacteristicProperties
   descriptors(): BlengGattDescriptor[]
   beginRead(): BlengReadSubmission
-  beginWrite(value: ArrayBuffer, writeType: BlengWriteType): BlengWriteSubmission
+  beginWrite(value: Uint8Array, writeType: BlengWriteType): BlengWriteSubmission
   /** One bounded enable; its value stream is a separate bounded lane. */
   beginSubscription(
     mode: BlengNotificationModeRequest,
@@ -140,7 +140,7 @@ export interface BlengMtuAccepted {
 }
 /** A read value; `undefined` is distinct from a zero-length value. */
 export interface BlengReadOutcome {
-  value: ArrayBuffer
+  value: Uint8Array
 }
 /** Zero and negative RSSI are real values, so absence is `undefined`. */
 export interface BlengRssiOutcome {

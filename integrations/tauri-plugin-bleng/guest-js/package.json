@@ -1,6 +1,6 @@
 {
   "name": "@blengine/tauri-bleng",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -14,7 +14,7 @@
     ".": "./index.ts"
   },
   "dependencies": {
-    "@blengine/bleng-core": "0.1.0"
+    "@blengine/bleng-core": "0.1.1"
   },
   "peerDependencies": {
     "@tauri-apps/api": "^2.12.0"

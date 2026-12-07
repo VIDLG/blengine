@@ -5,22 +5,6 @@ import 'gatt.dart';
 
 const String _connectionBridgeMessage = 'Native connection bridge failed.';
 
-/// Result of [BlengConnection.awaitEnd].
-class BlengConnectionNext {
-  const BlengConnectionNext({this.ended, this.failure});
-
-  final BlengEnd? ended;
-  final BlengFailureInfo? failure;
-}
-
-/// Submission result of [BlengConnection.beginDisconnect].
-class BlengDisconnectSubmission {
-  const BlengDisconnectSubmission({this.disconnect, this.failure});
-
-  final BlengDisconnect? disconnect;
-  final BlengFailureInfo? failure;
-}
-
 /// Owner-scoped live BLE connection capability.
 class BlengConnection {
   BlengConnection(
@@ -31,7 +15,8 @@ class BlengConnection {
   final ffi.CentralConnectionInterface _connection;
   final bool Function() _isOwnerAvailable;
 
-  String? localName() {
+  /// Cached local name of the connected peer, if known.
+  String? get localName {
     try {
       return _connection.localName();
     } catch (_) {
@@ -39,7 +24,8 @@ class BlengConnection {
     }
   }
 
-  bool isConnected() {
+  /// Whether this connection capability currently observes an active link.
+  bool get isConnected {
     try {
       return _connection.isConnected();
     } catch (_) {
@@ -47,21 +33,24 @@ class BlengConnection {
     }
   }
 
-  Future<BlengConnectionNext> awaitEnd(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengConnectionNext(failure: invalidTimeout);
-    }
+  /// Waits up to [timeout] for the retained end of this connection.
+  Future<BlengEnd> awaitEnd([
+    Duration timeout = defaultOperationTimeout,
+  ]) async {
+    final timeoutMs = durationToTimeoutMs(timeout);
     try {
       final end = await _connection.awaitEnd(timeoutMs: timeoutMs);
-      return BlengConnectionNext(ended: toConnectionEnd(end));
+      return toConnectionEnd(end);
+    } on BlengOperationException {
+      rethrow;
     } catch (error) {
-      return BlengConnectionNext(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
       );
     }
   }
 
+  /// Whether [other] refers to the same native connection generation.
   bool sameConnection(BlengConnection other) {
     final selfNative = _connection;
     final otherNative = other._connection;
@@ -72,149 +61,145 @@ class BlengConnection {
     return identical(selfNative, otherNative);
   }
 
-  BlengDisconnectSubmission beginDisconnect() {
+  /// Submits a disconnect operation.
+  BlengOperation<void> beginDisconnect() {
     try {
-      return BlengDisconnectSubmission(
-        disconnect: BlengDisconnect(_connection.beginDisconnect()),
+      final op = _connection.beginDisconnect();
+      return BlengOperation<void>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _connectionBridgeMessage,
       );
     } catch (error) {
-      return BlengDisconnectSubmission(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
       );
     }
   }
 
-  BlengGattDiscoverySubmission beginDiscoverGatt() {
+  /// Submits a GATT service/characteristic/descriptor discovery.
+  BlengOperation<BlengGattSession> beginDiscoverGatt() {
     try {
-      return BlengGattDiscoverySubmission(
-        discovery: BlengGattDiscovery(
-          _connection.beginDiscoverGatt(),
-          _isOwnerAvailable,
-        ),
+      final op = _connection.beginDiscoverGatt();
+      return BlengOperation<BlengGattSession>(
+        wait: (timeoutMs) async {
+          final session = await op.wait(timeoutMs: timeoutMs);
+          return BlengGattSession(session, _isOwnerAvailable);
+        },
+        cancel: op.cancel,
+        bridgeMessage: _connectionBridgeMessage,
       );
     } catch (error) {
-      return BlengGattDiscoverySubmission(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
       );
     }
   }
 
-  BlengRssiSubmission beginReadRssi() {
+  /// Submits a connected RSSI read.
+  BlengOperation<int> beginReadRssi() {
     try {
-      return BlengRssiSubmission(rssi: BlengRssi(_connection.beginReadRssi()));
+      final op = _connection.beginReadRssi();
+      return BlengOperation<int>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _connectionBridgeMessage,
+      );
     } catch (error) {
-      return BlengRssiSubmission(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
       );
     }
   }
 
-  BlengMtuSubmission beginQueryMtu() {
+  /// Submits an ATT MTU snapshot query.
+  BlengOperation<core.MtuInfo> beginQueryMtu() {
     try {
-      return BlengMtuSubmission(mtu: BlengMtu(_connection.beginQueryMtu()));
+      final op = _connection.beginQueryMtu();
+      return BlengOperation<core.MtuInfo>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _connectionBridgeMessage,
+      );
     } catch (error) {
-      return BlengMtuSubmission(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
       );
     }
   }
 
-  BlengMtuSubmission beginRequestMtu(int mtu) {
+  /// Submits an ATT MTU negotiation request (`23..517`).
+  BlengOperation<core.MtuInfo> beginRequestMtu(int mtu) {
     final invalidMtu = validateMtu(mtu);
     if (invalidMtu != null) {
-      return BlengMtuSubmission(failure: invalidMtu);
+      throw BlengOperationException(invalidMtu);
     }
     try {
-      return BlengMtuSubmission(
-        mtu: BlengMtu(_connection.beginRequestMtu(mtu: mtu)),
+      final op = _connection.beginRequestMtu(mtu: mtu);
+      return BlengOperation<core.MtuInfo>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _connectionBridgeMessage,
       );
     } catch (error) {
-      return BlengMtuSubmission(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
       );
     }
   }
 
-  BlengPrioritySubmission beginSetConnectionPriority(
+  /// Submits a connection priority hint.
+  BlengOperation<void> beginSetConnectionPriority(
     core.ConnectionPriority priority,
   ) {
     try {
-      return BlengPrioritySubmission(
-        priority: BlengPriority(
-          _connection.beginSetConnectionPriority(priority: priority),
-        ),
+      final op = _connection.beginSetConnectionPriority(priority: priority);
+      return BlengOperation<void>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _connectionBridgeMessage,
       );
     } catch (error) {
-      return BlengPrioritySubmission(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
       );
     }
   }
 
-  BlengGattCacheRefreshSubmission beginGattCacheRefresh() {
+  /// Submits a GATT cache refresh.
+  BlengOperation<void> beginGattCacheRefresh() {
     try {
-      return BlengGattCacheRefreshSubmission(
-        refresh: BlengGattCacheRefresh(_connection.beginRefreshGattCache()),
+      final op = _connection.beginRefreshGattCache();
+      return BlengOperation<void>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _connectionBridgeMessage,
       );
     } catch (error) {
-      return BlengGattCacheRefreshSubmission(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
       );
     }
   }
 
-  BlengBondSubmission beginBond({String? pin}) {
+  /// Submits a bond creation request.
+  BlengBond beginBond({String? pin}) {
     try {
-      return BlengBondSubmission(
-        bond: BlengBond(_connection.beginCreateBond(pin: pin)),
-      );
+      return BlengBond(_connection.beginCreateBond(pin: pin));
     } catch (error) {
-      return BlengBondSubmission(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
       );
     }
   }
 
-  BlengBondSubmission beginRemoveBond() {
+  /// Submits a bond removal request.
+  BlengBond beginRemoveBond() {
     try {
-      return BlengBondSubmission(
-        bond: BlengBond(_connection.beginRemoveBond()),
-      );
+      return BlengBond(_connection.beginRemoveBond());
     } catch (error) {
-      return BlengBondSubmission(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
-      );
-    }
-  }
-}
-
-/// In-flight disconnect operation.
-class BlengDisconnect {
-  BlengDisconnect(this._disconnect);
-
-  final ffi.CentralDisconnectInterface _disconnect;
-
-  Future<BlengReceipt> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengReceipt(failure: invalidTimeout);
-    }
-    try {
-      await _disconnect.wait(timeoutMs: timeoutMs);
-      return const BlengReceipt();
-    } catch (error) {
-      return BlengReceipt(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
-      );
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _disconnect.cancel());
-    } catch (error) {
-      return BlengReceipt(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
       );
     }
   }

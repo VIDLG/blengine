@@ -12,7 +12,7 @@ import type {
 } from '../../specs/BlengScan'
 import type { BlengReceipt } from '../../specs/BlengFailure'
 import { BlengOperationError } from '../pending'
-import { copyByteArray } from './bytes'
+import { copyByteArray, copyUint8Array } from './bytes'
 import { AndroidScanMode, AndroidScanPhy } from '../generated/bleng_core'
 import type { ScanOptions } from '../generated/bleng_core'
 import type {
@@ -53,7 +53,7 @@ export interface ScanOwner {
 /**
  * Submits one scan against the generated `Central`.
  */
-export function beginScan(owner: ScanOwner, options: BlengScanOptions): BlengScan {
+export function beginScan(owner: ScanOwner, options: BlengScanOptions = {}): BlengScan {
   if (!owner.isAvailable()) {
     throw new BlengOperationError(
       submissionUnavailable('No started session is available for scan submission.'),
@@ -230,13 +230,13 @@ function toScanAdvertisement(
     manufacturerData: value.manufacturerData.map(
       (entry): BlengManufacturerData => ({
         companyId: entry.companyId,
-        payload: copyByteArray(entry.payload),
+        payload: copyUint8Array(entry.payload),
       }),
     ),
     serviceData: value.serviceData.map(
       (entry): BlengServiceData => ({
         serviceUuid: entry.serviceUuid.value,
-        payload: copyByteArray(entry.payload),
+        payload: copyUint8Array(entry.payload),
       }),
     ),
     rssi: value.rssi,
@@ -271,7 +271,7 @@ function androidScanPhyOf(phy: BlengAndroidScanPhy): AndroidScanPhy {
 function toScanOptions(options: BlengScanOptions): ScanOptions {
   const android = options.android
   return {
-    serviceUuids: options.serviceUuids.map((value) => ({ value })),
+    serviceUuids: (options.serviceUuids ?? []).map((value) => ({ value })),
     namePrefix: options.namePrefix,
     exactName: options.exactName,
     companyId: options.companyId,
@@ -297,6 +297,6 @@ function toScanOptions(options: BlengScanOptions): ScanOptions {
             reportDelayMs: android.reportDelayMs,
             legacy: android.legacy,
           },
-    allowDuplicates: options.allowDuplicates,
+    allowDuplicates: options.allowDuplicates ?? false,
   }
 }

@@ -50,7 +50,7 @@ answers typed (a promise per terminal) and the streams bounded (: `begin*` retur
 - **Package**: `@blengine/tauri-bleng` (the `guest-js` directory). Its scope matches
   `@blengine/react-native-bleng`; the name says which framework's adapter it is. The dashboard
   consumes it by source (an alias in `tsconfig`/`vite.config.ts`), and `just package::tauri-guest`
-  packs the same directory into `dist/@blengine/tauri-bleng/0.1.0/` for an integrator. Its shared
+  packs the same directory into `dist/@blengine/tauri-bleng/0.1.1/` for an integrator. Its shared
   types come from `@blengine/bleng-core` by **package name**, so the packed file has no
   checkout-relative import.
 - **Plugin / ACL key**: `bleng` — the crate name minus `tauri-plugin-`.
@@ -67,10 +67,11 @@ answers typed (a promise per terminal) and the streams bounded (: `begin*` retur
 - **Permission sets**: `bleng:default` → standard BLE commands (excluding `shutdown`), plus least-privilege presets `bleng:observe-only`, `bleng:read-only`, and `bleng:admin` (which includes `allow-shutdown`).
 
 A resolved `begin*` is a **submission**, and the matching `wait*` is the **BLE fact**. A rejected
-promise is a `Failure` — `{ domain, code, message }`, the same projection the React Native surface
-returns (there it arrives as a `{ failure }` arm; a Tauri command rejects with the object itself).
-`code` is stable and `message` is display only; `domain` is `input`, `submission`, `operation`,
-`observation`, `delivery` or `lifecycle`.
+promise is a `BlengError` (`extends Error implements Failure`, with `{ domain, code, message, platform? }`),
+the same structured projection the React Native and Flutter surfaces report. `code` is stable and
+`message` is display only; `domain` is `input`, `submission`, `operation`, `observation`, `delivery`
+or `lifecycle`. Use `run(capability, { timeoutMs, signal })` to forward an `AbortSignal` to
+`capability.cancel()`.
 
 | Command | Answer |
 |---|---|
@@ -82,7 +83,7 @@ returns (there it arrives as a `{ failure }` arm; a Tauri command rejects with t
 | `connection_end` | the retained end, `reason` included |
 | `begin_disconnect` | the disconnect command's terminal |
 | `begin_discover_gatt` | `{ session, services }` — a new session per discovery |
-| `begin_read_/begin_write_characteristic`, `begin_read_/begin_write_descriptor` | base64, exactly as the BLE contract carries bytes |
+| `begin_read_/begin_write_characteristic`, `begin_read_/begin_write_descriptor` | `Uint8Array` (decoded/encoded across IPC base64 automatically) |
 | `begin_read_rssi`, `begin_query_mtu`, `begin_request_mtu` | the platform's own values, never an echo |
 | `begin_set_connection_priority`, `begin_gatt_cache_refresh` | acceptance only |
 | `begin_bond`, `begin_remove_bond` (+ `bond_next`) | the platform's bond receipt, plus progress |

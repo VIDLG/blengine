@@ -4,7 +4,7 @@ import type { BlengEnd } from './BlengEnd'
 import type { BlengConnectSubmission } from './BlengConnection'
 
 export interface BlengScanOptions {
-  serviceUuids: string[]
+  serviceUuids?: string[]
   namePrefix?: string
   exactName?: string
   companyId?: number
@@ -16,7 +16,7 @@ export interface BlengScanOptions {
    * `bleng.dispatch_rejected.not_supported` instead of scanning with different behaviour.
    */
   android?: BlengAndroidScanOptions
-  allowDuplicates: boolean
+  allowDuplicates?: boolean
 }
 
 export type BlengAndroidScanMode =
@@ -40,18 +40,18 @@ export interface BlengAndroidScanOptions {
 
 export interface BlengManufacturerDataFilter {
   companyId: number
-  data: ArrayBuffer
-  mask?: ArrayBuffer
+  data: Uint8Array
+  mask?: Uint8Array
 }
 
 export interface BlengManufacturerData {
   companyId: number
-  payload: ArrayBuffer
+  payload: Uint8Array
 }
 
 export interface BlengServiceData {
   serviceUuid: string
-  payload: ArrayBuffer
+  payload: Uint8Array
 }
 
 /**

@@ -141,10 +141,32 @@ export type ScanFiltersInput = Partial<ScanFilters>;
 export type Failure = OperationFailure;
 
 /**
+ * Structured error thrown by `@blengine/tauri-bleng` commands and validation.
+ *
+ * Extends `Error` so stack traces and error boundaries work out of the box while implementing
+ * {@link Failure} (`domain`, `code`, `message`, optional `platform`).
+ */
+export class BlengError extends Error implements Failure {
+  readonly domain: FailureDomain;
+  readonly code: string;
+  readonly platform?: PlatformErrorDetails;
+
+  constructor(failure: Failure) {
+    super(failure.message);
+    this.name = "BlengError";
+    this.domain = failure.domain;
+    this.code = failure.code;
+    if (failure.platform !== undefined) {
+      this.platform = failure.platform;
+    }
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
  * Narrow a caught rejection to a {@link Failure}.
  *
- * The rejection payload *is* the failure (Tauri rejects; React Native resolves with a `{ failure }`
- * arm), so this is the one adapter between the two surfaces.
+ * Matches both {@link BlengError} instances and plain serialized failure objects.
  */
 export function isFailure(error: unknown): error is Failure {
   return (
@@ -232,17 +254,40 @@ export interface ScanStartedView {
 /** One item on a scan lane. */
 export type ScanEndReason = "requested" | "systemSuspended" | "failed";
 
-/** Manufacturer data reported on an advertisement (`payload` is base64). */
+/** Manufacturer data reported on an advertisement. */
 export interface ManufacturerDataView {
+  companyId: number;
+  payload: Uint8Array;
+}
+
+/** Service data reported on an advertisement. */
+export interface ServiceDataView {
+  serviceUuid: string;
+  payload: Uint8Array;
+}
+
+interface RawManufacturerDataView {
   companyId: number;
   payload: string;
 }
 
-/** Service data reported on an advertisement (`payload` is base64). */
-export interface ServiceDataView {
+interface RawServiceDataView {
   serviceUuid: string;
   payload: string;
 }
+
+type RawScanEvent =
+  | {
+      kind: "advertisement";
+      peripheral: string;
+      rssi: number | null;
+      name: string | null;
+      services: string[];
+      manufacturerData?: RawManufacturerDataView[];
+      serviceData?: RawServiceDataView[];
+      connectable?: boolean | null;
+    }
+  | { kind: "ended"; session: string; reason: ScanEndReason; error: string | null };
 
 export type ScanEvent =
   | {
@@ -312,14 +357,13 @@ export interface BondStateView {
 }
 
 /** One item on a subscription lane. */
-export type NotificationEvent =
+type RawNotificationEvent =
   | {
       kind: "value";
       connection: string;
       session: string;
       subscription: string;
       characteristic: string;
-      /** Base64. */
       value: string;
     }
   | {
@@ -329,6 +373,35 @@ export type NotificationEvent =
       subscription: string;
       reason: NotificationEndReason;
     };
+
+export type NotificationEvent =
+  | {
+      kind: "value";
+      connection: string;
+      session: string;
+      subscription: string;
+      characteristic: string;
+      value: Uint8Array;
+    }
+  | {
+      kind: "ended";
+      connection: string;
+      session: string;
+      subscription: string;
+      reason: NotificationEndReason;
+    };
+
+/** Edge-triggered companion-presence observation cursor. */
+export interface CompanionPresenceLane {
+  nextEvent(timeoutMs?: number): Promise<CompanionPresence>;
+  detach(): Promise<void>;
+}
+
+/** Options for {@link run}. */
+export interface RunOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
 
 /** One adopted inventory key. Nothing is connected until `beginConnect`. */
 export interface PeripheralView {
@@ -364,17 +437,72 @@ export interface AdapterNextView {
 const MAX_TIMEOUT_MS = 86_400_000;
 const MAX_BATCH_LIMIT = 256;
 
+function decodeBase64(encoded: string): Uint8Array {
+  if (encoded.length === 0) return new Uint8Array(0);
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  if (bytes.length === 0) return "";
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function decodeScanEvent(raw: RawScanEvent): ScanEvent {
+  if (raw.kind === "ended") return raw;
+  const decoded: Extract<ScanEvent, { kind: "advertisement" }> = {
+    kind: "advertisement",
+    peripheral: raw.peripheral,
+    rssi: raw.rssi,
+    name: raw.name,
+    services: raw.services,
+  };
+  if (raw.manufacturerData !== undefined) {
+    decoded.manufacturerData = raw.manufacturerData.map((item) => ({
+      companyId: item.companyId,
+      payload: decodeBase64(item.payload),
+    }));
+  }
+  if (raw.serviceData !== undefined) {
+    decoded.serviceData = raw.serviceData.map((item) => ({
+      serviceUuid: item.serviceUuid,
+      payload: decodeBase64(item.payload),
+    }));
+  }
+  if (raw.connectable !== undefined) {
+    decoded.connectable = raw.connectable;
+  }
+  return decoded;
+}
+
+function decodeNotificationEvent(raw: RawNotificationEvent): NotificationEvent {
+  if (raw.kind === "ended") return raw;
+  return {
+    ...raw,
+    value: decodeBase64(raw.value),
+  };
+}
+
 function validateOptionalDuration(
   value: number | undefined,
   field: "timeoutMs" | "millis",
 ): number | undefined {
   if (value === undefined) return undefined;
   if (!Number.isInteger(value) || value < 1 || value > MAX_TIMEOUT_MS) {
-    throw {
+    throw new BlengError({
       domain: "input",
       code: "invalid_timeout",
       message: `${field} must be an integer between 1 ms and 24 hours`,
-    } satisfies Failure;
+    });
   }
   return value;
 }
@@ -385,22 +513,22 @@ function validateOptionalBatchLimit(
 ): number | undefined {
   if (value === undefined) return undefined;
   if (!Number.isSafeInteger(value) || value < 1 || value > MAX_BATCH_LIMIT) {
-    throw {
+    throw new BlengError({
       domain: "input",
       code: "invalid_batch_limit",
       message: `${field} must be an integer between 1 and ${MAX_BATCH_LIMIT}`,
-    } satisfies Failure;
+    });
   }
   return value;
 }
 
 function validateMtu(mtu: number): number {
   if (!Number.isInteger(mtu) || mtu < 23 || mtu > 517) {
-    throw {
+    throw new BlengError({
       domain: "input",
       code: "invalid_mtu",
       message: "mtu must be an integer between 23 and 517",
-    } satisfies Failure;
+    });
   }
   return mtu;
 }
@@ -424,13 +552,45 @@ async function call<T>(
   if ("mtu" in args) {
     validateMtu(args.mtu as number);
   }
-  return invoke<T>(`plugin:${PLUGIN_NAME}|${command}`, args);
+  try {
+    return await invoke<T>(`plugin:${PLUGIN_NAME}|${command}`, args);
+  } catch (error) {
+    if (error instanceof BlengError) throw error;
+    if (isFailure(error)) throw new BlengError(error);
+    throw error;
+  }
+}
+
+/**
+ * Waits for a submitted {@link Capability}, forwarding an optional {@link AbortSignal} to
+ * `capability.cancel()`.
+ */
+export async function run<T>(
+  capability: Capability<T>,
+  options: RunOptions = {},
+): Promise<T> {
+  const { timeoutMs, signal } = options;
+  const onAbort = () => {
+    void capability.cancel().catch(() => undefined);
+  };
+  if (signal !== undefined) {
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+  try {
+    return await capability.wait(timeoutMs);
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 /**
  * The guest half of a submission: the numeric id becomes `{ wait, cancel }`.
  *
- * `project` is the per-verb view the native side projected (a read's base64, an MTU snapshot, an
+ * `project` is the per-verb view the native side projected (a read's bytes, an MTU snapshot, an
  * empty acknowledgement) — the submission already fixed the type, so a wrapper never has to guess.
  */
 function capability<T>(
@@ -445,8 +605,8 @@ function capability<T>(
   };
 }
 
-function bytesView(raw: unknown): string {
-  return (raw as { value: string }).value;
+function bytesView(raw: unknown): Uint8Array {
+  return decodeBase64((raw as { value: string }).value);
 }
 
 // Session and adapter.
@@ -518,11 +678,11 @@ export async function beginScan(
   let session: string | undefined;
   const requireSession = (): string => {
     if (session === undefined) {
-      throw {
+      throw new BlengError({
         domain: "input",
         code: "scan_not_started",
         message: "call waitUntilStarted before pulling, stopping, or detaching this scan",
-      } satisfies Failure;
+      });
     }
     return session;
   };
@@ -541,10 +701,12 @@ export async function beginScan(
     async nextEvent(timeoutMs?: number) {
       const activeSession = requireSession();
       try {
-        const item = await call<ScanEvent>("scan_next", {
-          session: activeSession,
-          timeoutMs,
-        });
+        const item = decodeScanEvent(
+          await call<RawScanEvent>("scan_next", {
+            session: activeSession,
+            timeoutMs,
+          }),
+        );
         if (item.kind === "ended") scanning = false;
         return item;
       } catch (error) {
@@ -562,11 +724,12 @@ export async function beginScan(
     async nextEvents(maxItems?: number, timeoutMs?: number) {
       const activeSession = requireSession();
       try {
-        const items = await call<ScanEvent[]>("scan_next_batch", {
+        const rawItems = await call<RawScanEvent[]>("scan_next_batch", {
           session: activeSession,
           maxItems,
           timeoutMs,
         });
+        const items = rawItems.map(decodeScanEvent);
         if (items.some((item) => item.kind === "ended")) scanning = false;
         return items;
       } catch (error) {
@@ -653,24 +816,24 @@ export async function beginDiscoverGatt(connection: string): Promise<Capability<
   return capability(submitted.operation);
 }
 
-/** Reads one characteristic. The value is base64, exactly as the BLE contract carries bytes. */
+/** Reads one characteristic as raw bytes. */
 export async function beginReadCharacteristic(where: {
   connection: string;
   session: string;
   characteristic: string;
-}): Promise<Capability<string>> {
+}): Promise<Capability<Uint8Array>> {
   const submitted = await call<Operation>("begin_read_characteristic", where);
   return capability(submitted.operation, bytesView);
 }
 
 export async function beginWriteCharacteristic(
   where: { connection: string; session: string; characteristic: string },
-  value: string,
+  value: Uint8Array,
   writeType: WriteType,
 ): Promise<Capability<void>> {
   const submitted = await call<Operation>("begin_write_characteristic", {
     ...where,
-    value,
+    value: encodeBase64(value),
     writeType,
   });
   return capability(submitted.operation, () => undefined);
@@ -681,7 +844,7 @@ export async function beginReadDescriptor(where: {
   session: string;
   characteristic: string;
   descriptor: string;
-}): Promise<Capability<string>> {
+}): Promise<Capability<Uint8Array>> {
   const submitted = await call<Operation>("begin_read_descriptor", where);
   return capability(submitted.operation, bytesView);
 }
@@ -689,9 +852,12 @@ export async function beginReadDescriptor(where: {
 /** A write receipt is not a read-back; read the descriptor to see what the peer holds. */
 export async function beginWriteDescriptor(
   where: { connection: string; session: string; characteristic: string; descriptor: string },
-  value: string,
+  value: Uint8Array,
 ): Promise<Capability<void>> {
-  const submitted = await call<Operation>("begin_write_descriptor", { ...where, value });
+  const submitted = await call<Operation>("begin_write_descriptor", {
+    ...where,
+    value: encodeBase64(value),
+  });
   return capability(submitted.operation, () => undefined);
 }
 
@@ -796,8 +962,12 @@ export async function adoptPlatform(platformId: string): Promise<Capability<Peri
 }
 
 /** Opens the window's companion-presence lane. Presence is an association fact, not a link. */
-export function beginCompanionPresence(): Promise<void> {
-  return call("begin_companion_presence");
+export async function beginCompanionPresence(): Promise<CompanionPresenceLane> {
+  await call<void>("begin_companion_presence");
+  return {
+    nextEvent: (timeoutMs?: number) => companionPresenceNext(timeoutMs),
+    detach: () => detachCompanionPresence(),
+  };
 }
 
 /** The next companion-presence transition. */
@@ -830,11 +1000,11 @@ export async function beginSubscription(
   let subscription: string | undefined;
   const requireId = (): string => {
     if (subscription === undefined) {
-      throw {
+      throw new BlengError({
         domain: "input",
         code: "subscription_not_enabled",
         message: "call waitUntilEnabled before pulling or disabling this subscription",
-      } satisfies Failure;
+      });
     }
     return subscription;
   };
@@ -850,17 +1020,20 @@ export async function beginSubscription(
     },
     cancel: () => call<CancelView>("cancel_operation", { operation }),
     async nextEvent(timeoutMs?: number) {
-      return call<NotificationEvent>("subscription_next", {
-        subscription: requireId(),
-        timeoutMs,
-      });
+      return decodeNotificationEvent(
+        await call<RawNotificationEvent>("subscription_next", {
+          subscription: requireId(),
+          timeoutMs,
+        }),
+      );
     },
     async nextEvents(maxValues?: number, timeoutMs?: number) {
-      return call<NotificationEvent[]>("subscription_next_batch", {
+      const rawItems = await call<RawNotificationEvent[]>("subscription_next_batch", {
         subscription: requireId(),
         maxValues,
         timeoutMs,
       });
+      return rawItems.map(decodeNotificationEvent);
     },
     async beginDisable() {
       const disabled = await call<Operation>("begin_disable_subscription", {

@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "bleng"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-backend-android",
  "bleng-backend-apple",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-backend-android"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-backend-kit",
  "bleng-core",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-backend-apple"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-backend-kit",
  "bleng-core",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-backend-in-memory"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-backend-kit",
  "bleng-core",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-backend-kit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-core",
  "tracing",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "scopeguard",
@@ -3274,7 +3274,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-bleng"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "bleng",

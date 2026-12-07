@@ -397,13 +397,13 @@ describe('GATT discovery and capabilities', () => {
 
     const read = await characteristics[0].beginRead().read.wait(1_000)
     expect(topology.session.beginReadCharacteristic).toHaveBeenCalledWith(CHAR_ID)
-    expect(read.value).toBeInstanceOf(ArrayBuffer)
-    expect(read.value).not.toBe(readSource)
-    expect(new Uint8Array(read.value)).toEqual(new Uint8Array([0x42, 0x6c, 0x65]))
+    expect(read.value).toBeInstanceOf(Uint8Array)
+    expect(read.value.buffer).not.toBe(readSource)
+    expect(read.value).toEqual(new Uint8Array([0x42, 0x6c, 0x65]))
 
     // The projection owns its bytes: mutating the native source cannot change the result.
     new Uint8Array(readSource)[0] = 0xff
-    expect(new Uint8Array(read.value)).toEqual(new Uint8Array([0x42, 0x6c, 0x65]))
+    expect(read.value).toEqual(new Uint8Array([0x42, 0x6c, 0x65]))
 
     const descriptors = characteristics[0].descriptors()
     expect(descriptors).toHaveLength(1)
@@ -411,8 +411,8 @@ describe('GATT discovery and capabilities', () => {
 
     const descriptorRead = await descriptors[0].beginRead().read.wait(1_000)
     expect(topology.session.beginReadDescriptor).toHaveBeenCalledWith(CHAR_ID, DESC_ID)
-    expect(new Uint8Array(descriptorRead.value)).toEqual(new Uint8Array([0x00, 0x00]))
-    expect(descriptorRead.value).not.toBe(descriptorSource)
+    expect(descriptorRead.value).toEqual(new Uint8Array([0x00, 0x00]))
+    expect(descriptorRead.value.buffer).not.toBe(descriptorSource)
   })
 
   it('copies written bytes and maps the public write type', async () => {
@@ -469,8 +469,8 @@ describe('GATT discovery and capabilities', () => {
     expect(notifications.cancel).toHaveBeenCalledTimes(1)
 
     const value = await subscription.nextEvent(1_000)
-    expect(value.value).toBeInstanceOf(ArrayBuffer)
-    expect(new Uint8Array(value.value)).toEqual(new Uint8Array([9, 9]))
+    expect(value.value).toBeInstanceOf(Uint8Array)
+    expect(value.value).toEqual(new Uint8Array([9, 9]))
 
     expect(notifications.nextObservations).toHaveBeenLastCalledWith(64, 1_000)
 

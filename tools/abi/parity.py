@@ -370,37 +370,110 @@ def verify(
     return problems
 
 
+#: RN single-operation capability interfaces unified under generic `BlengOperation<T>` in Dart.
+FLUTTER_GENERIC_OPERATIONS = frozenset(
+    {
+        "BlengConnect",
+        "BlengDisconnect",
+        "BlengDeviceQuery",
+        "BlengPlatformAdopt",
+        "BlengGattDiscovery",
+        "BlengRead",
+        "BlengWrite",
+        "BlengDescriptorRead",
+        "BlengDescriptorWrite",
+        "BlengRssi",
+        "BlengMtu",
+        "BlengPriority",
+        "BlengGattCacheRefresh",
+        "BlengScanStop",
+        "BlengSubscriptionDisable",
+    }
+)
+
+
 def flutter_methods(facade_dir: Path = FLUTTER_FACADE) -> dict[str, set[str]]:
-    """Every public method declared on Dart facade capability classes, grouped by class name."""
+    """Every public method and getter declared on Dart facade capability classes."""
     found: dict[str, set[str]] = {}
+    extends_map: dict[str, str] = {}
     class_re = re.compile(
-        r"^class\s+(Bleng\w+)[^{]*\{(.*?)\n\}", re.MULTILINE | re.DOTALL
+        r"^class\s+(Bleng\w+)(?:<[^>]*>)?(?:\s+extends\s+(Bleng\w+)(?:<[^>]*>)?)?[^{]*\{(.*?)\n\}",
+        re.MULTILINE | re.DOTALL,
     )
     method_re = re.compile(
         r"^\s{2}(?:[A-Za-z_][\w<>,?.\s]*?)\s+([a-z][A-Za-z0-9_]*)\s*\(",
+        re.MULTILINE,
+    )
+    getter_re = re.compile(
+        r"^\s{2}(?:[A-Za-z_][\w<>,?.\s]*?)\s+get\s+([a-z][A-Za-z0-9_]*)\b",
         re.MULTILINE,
     )
     skip = {"if", "for", "while", "switch", "return", "throw"}
     for path in sorted(facade_dir.glob("*.dart")):
         text = path.read_text(encoding="utf-8")
         for match in class_re.finditer(text):
-            cls_name, body = match.group(1), match.group(2)
-            methods = {m for m in method_re.findall(body) if m not in skip}
-            if methods:
-                found[cls_name] = methods
+            cls_name, parent_name, body = (
+                match.group(1),
+                match.group(2),
+                match.group(3),
+            )
+            members = {m for m in method_re.findall(body) if m not in skip}
+            members |= set(getter_re.findall(body))
+            if members:
+                found[cls_name] = members
+            if parent_name:
+                extends_map[cls_name] = parent_name
+    for cls_name, parent_name in extends_map.items():
+        if parent_name in found:
+            found.setdefault(cls_name, set()).update(found[parent_name])
+    return found
+
+
+#: RN capabilities that map to a top-level Dart entry point rather than a class member.
+FLUTTER_TOP_LEVEL = {
+    "BlengCentral.initialize": (
+        "createBlengCentral",
+        "Flutter constructs and starts the central owner in one async factory (`createBlengCentral`)",
+    ),
+}
+
+
+def flutter_top_level_functions(facade_dir: Path = FLUTTER_FACADE) -> set[str]:
+    """Every public top-level function declared in the Dart facade directory."""
+    fn_re = re.compile(
+        r"^(?:Future<[^>]*>|[A-Za-z_][\w<>,?.\s]*?)\s+([a-z][A-Za-z0-9_]*)\s*\(",
+        re.MULTILINE,
+    )
+    skip = {"if", "for", "while", "switch", "return", "throw"}
+    found: set[str] = set()
+    for path in sorted(facade_dir.glob("*.dart")):
+        text = path.read_text(encoding="utf-8")
+        found.update(m for m in fn_re.findall(text) if m not in skip)
     return found
 
 
 def verify_flutter(facade_dir: Path = FLUTTER_FACADE) -> list[str]:
-    """Ensure every canonical RN/Tauri capability method exists on `flutter_bleng`'s Dart facade."""
+    """Ensure every canonical RN/Tauri capability maps to an idiomatic Dart facade member."""
     methods = flutter_methods(facade_dir)
+    top_level = flutter_top_level_functions(facade_dir)
     expected_keys = sorted(set(mapping()) | set(NO_COMMAND))
     problems: list[str] = []
     for key in expected_keys:
+        if key in FLUTTER_TOP_LEVEL:
+            fn_name, _ = FLUTTER_TOP_LEVEL[key]
+            if fn_name not in top_level:
+                problems.append(
+                    f"{key}: Flutter facade is missing top-level `{fn_name}` "
+                    f"(expected semantic parity with RN/Tauri capability surface)"
+                )
+            continue
         cls_name, _, method_name = key.partition(".")
-        if method_name not in methods.get(cls_name, set()):
+        dart_cls = (
+            "BlengOperation" if cls_name in FLUTTER_GENERIC_OPERATIONS else cls_name
+        )
+        if method_name not in methods.get(dart_cls, set()):
             problems.append(
-                f"{key}: Flutter facade is missing `{cls_name}.{method_name}` "
-                f"(expected parity with RN/Tauri capability surface)"
+                f"{key}: Flutter facade is missing `{dart_cls}.{method_name}` "
+                f"(expected semantic parity with RN/Tauri capability surface)"
             )
     return problems

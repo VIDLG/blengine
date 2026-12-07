@@ -135,7 +135,7 @@ dependencies {
     // The Kotlin-level supervisor tests construct the owner directly. The package keeps the
     // image as an `implementation` detail, so the tests declare the two artifacts they compile
     // against instead of inheriting them through `api`.
-    androidTestImplementation("dev.blengine:bleng:0.1.0")
+    androidTestImplementation("dev.blengine:bleng:0.1.1")
     androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
 
     // The version of react-native is set by the React Native Gradle Plugin

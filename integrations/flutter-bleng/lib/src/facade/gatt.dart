@@ -11,153 +11,31 @@ const int _notificationBatchSize = 64;
 /// Whether a discovered GATT service is primary or secondary.
 enum BlengServiceKind { primary, secondary }
 
-class BlengGattDiscoverySubmission {
-  const BlengGattDiscoverySubmission({this.discovery, this.failure});
-
-  final BlengGattDiscovery? discovery;
-  final BlengFailureInfo? failure;
-}
-
-class BlengGattDiscoveryResult {
-  const BlengGattDiscoveryResult({this.session, this.failure});
-
-  final BlengGattSession? session;
-  final BlengFailureInfo? failure;
-}
-
-class BlengReadSubmission {
-  const BlengReadSubmission({this.read, this.failure});
-
-  final BlengRead? read;
-  final BlengFailureInfo? failure;
-}
-
-class BlengReadResult {
-  const BlengReadResult({this.value, this.failure});
-
-  final Uint8List? value;
-  final BlengFailureInfo? failure;
-}
-
-class BlengWriteSubmission {
-  const BlengWriteSubmission({this.write, this.failure});
-
-  final BlengWrite? write;
-  final BlengFailureInfo? failure;
-}
-
-class BlengDescriptorReadSubmission {
-  const BlengDescriptorReadSubmission({this.read, this.failure});
-
-  final BlengDescriptorRead? read;
-  final BlengFailureInfo? failure;
-}
-
-class BlengDescriptorReadResult {
-  const BlengDescriptorReadResult({this.value, this.failure});
-
-  final Uint8List? value;
-  final BlengFailureInfo? failure;
-}
-
-class BlengDescriptorWriteSubmission {
-  const BlengDescriptorWriteSubmission({this.write, this.failure});
-
-  final BlengDescriptorWrite? write;
-  final BlengFailureInfo? failure;
-}
-
-class BlengRssiSubmission {
-  const BlengRssiSubmission({this.rssi, this.failure});
-
-  final BlengRssi? rssi;
-  final BlengFailureInfo? failure;
-}
-
-class BlengRssiResult {
-  const BlengRssiResult({this.rssi, this.failure});
-
-  final int? rssi;
-  final BlengFailureInfo? failure;
-}
-
-class BlengMtuSubmission {
-  const BlengMtuSubmission({this.mtu, this.failure});
-
-  final BlengMtu? mtu;
-  final BlengFailureInfo? failure;
-}
-
-class BlengMtuResult {
-  const BlengMtuResult({this.info, this.failure});
-
-  final core.MtuInfo? info;
-  final BlengFailureInfo? failure;
-}
-
-class BlengPrioritySubmission {
-  const BlengPrioritySubmission({this.priority, this.failure});
-
-  final BlengPriority? priority;
-  final BlengFailureInfo? failure;
-}
-
-class BlengGattCacheRefreshSubmission {
-  const BlengGattCacheRefreshSubmission({this.refresh, this.failure});
-
-  final BlengGattCacheRefresh? refresh;
-  final BlengFailureInfo? failure;
-}
-
-class BlengBondSubmission {
-  const BlengBondSubmission({this.bond, this.failure});
-
-  final BlengBond? bond;
-  final BlengFailureInfo? failure;
-}
-
-class BlengBondResult {
-  const BlengBondResult({this.state, this.failure});
+/// One progress step emitted by [BlengBond.nextState].
+class BlengBondProgress {
+  const BlengBondProgress({this.state, required this.ended});
 
   final core.BondState? state;
-  final BlengFailureInfo? failure;
+  final bool ended;
 }
 
-class BlengBondProgressResult {
-  const BlengBondProgressResult({this.state, this.ended, this.failure});
-
-  final core.BondState? state;
-  final bool? ended;
-  final BlengFailureInfo? failure;
+/// One event yielded by [BlengSubscription].
+sealed class BlengSubscriptionEvent {
+  const BlengSubscriptionEvent();
 }
 
-class BlengSubscriptionSubmission {
-  const BlengSubscriptionSubmission({this.notifications, this.failure});
+/// A notification or indication payload delivered by the peer.
+final class BlengSubscriptionValue extends BlengSubscriptionEvent {
+  const BlengSubscriptionValue(this.value);
 
-  final BlengSubscription? notifications;
-  final BlengFailureInfo? failure;
+  final Uint8List value;
 }
 
-class BlengSubscriptionResult {
-  const BlengSubscriptionResult({this.mode, this.failure});
+/// Terminal event on a notification/indication subscription lane.
+final class BlengSubscriptionEnded extends BlengSubscriptionEvent {
+  const BlengSubscriptionEnded(this.end);
 
-  final core.NotificationMode? mode;
-  final BlengFailureInfo? failure;
-}
-
-class BlengSubscriptionNext {
-  const BlengSubscriptionNext({this.value, this.ended, this.failure});
-
-  final Uint8List? value;
-  final BlengEnd? ended;
-  final BlengFailureInfo? failure;
-}
-
-class BlengSubscriptionDisableSubmission {
-  const BlengSubscriptionDisableSubmission({this.disable, this.failure});
-
-  final BlengSubscriptionDisable? disable;
-  final BlengFailureInfo? failure;
+  final BlengEnd end;
 }
 
 /// Discovered GATT topology bound to one connection generation.
@@ -170,17 +48,22 @@ class BlengGattSession {
   final ffi.CentralGattSessionInterface _session;
   final bool Function() _isOwnerAvailable;
 
-  List<BlengGattService> services() {
+  /// Services discovered in this GATT session.
+  List<BlengGattService> get services {
     try {
       return _session
           .services()
-          .map((service) => BlengGattService._(_session, service, _isOwnerAvailable))
+          .map(
+            (service) =>
+                BlengGattService._(_session, service, _isOwnerAvailable),
+          )
           .toList();
     } catch (_) {
       return const <BlengGattService>[];
     }
   }
 
+  /// Whether [other] refers to the same native GATT discovery generation.
   bool sameSession(BlengGattSession other) {
     final selfNative = _session;
     final otherNative = other._session;
@@ -192,6 +75,7 @@ class BlengGattSession {
   }
 }
 
+/// One discovered GATT service.
 class BlengGattService {
   BlengGattService._(this._session, this._service, this._isOwnerAvailable);
 
@@ -199,19 +83,23 @@ class BlengGattService {
   final ffi.ForeignGattService _service;
   final bool Function() _isOwnerAvailable;
 
-  String uuid() => _service.uuid.value;
+  String get uuid => _service.uuid.value;
 
-  BlengServiceKind kind() =>
+  BlengServiceKind get kind =>
       _service.primary ? BlengServiceKind.primary : BlengServiceKind.secondary;
 
-  List<BlengGattCharacteristic> characteristics() => _service.characteristics
+  List<BlengGattCharacteristic> get characteristics => _service.characteristics
       .map(
-        (characteristic) =>
-            BlengGattCharacteristic._(_session, characteristic, _isOwnerAvailable),
+        (characteristic) => BlengGattCharacteristic._(
+          _session,
+          characteristic,
+          _isOwnerAvailable,
+        ),
       )
       .toList();
 }
 
+/// One discovered GATT characteristic.
 class BlengGattCharacteristic {
   BlengGattCharacteristic._(
     this._session,
@@ -223,71 +111,72 @@ class BlengGattCharacteristic {
   final ffi.ForeignGattCharacteristic _characteristic;
   final bool Function() _isOwnerAvailable;
 
-  String uuid() => _characteristic.uuid.value;
+  String get uuid => _characteristic.uuid.value;
 
-  core.CharacteristicProperties properties() => _characteristic.properties;
+  core.CharacteristicProperties get properties => _characteristic.properties;
 
-  List<BlengGattDescriptor> descriptors() => _characteristic.descriptors
+  List<BlengGattDescriptor> get descriptors => _characteristic.descriptors
       .map(
         (descriptor) =>
             BlengGattDescriptor._(_session, _characteristic.id, descriptor),
       )
       .toList();
 
-  BlengReadSubmission beginRead() {
+  /// Submits a characteristic read operation.
+  BlengOperation<Uint8List> beginRead() {
     try {
-      return BlengReadSubmission(
-        read: BlengRead(
-          _session.beginReadCharacteristic(characteristicId: _characteristic.id),
-        ),
+      final op = _session.beginReadCharacteristic(
+        characteristicId: _characteristic.id,
+      );
+      return BlengOperation<Uint8List>(
+        wait: (timeoutMs) async =>
+            Uint8List.fromList(await op.wait(timeoutMs: timeoutMs)),
+        cancel: op.cancel,
+        bridgeMessage: _gattBridgeMessage,
       );
     } catch (error) {
-      return BlengReadSubmission(
-        failure: toFfiFailure(error, _gattBridgeMessage),
-      );
+      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
     }
   }
 
-  BlengWriteSubmission beginWrite(Uint8List value, core.WriteType writeType) {
+  /// Submits a characteristic write operation.
+  BlengOperation<void> beginWrite(Uint8List value, core.WriteType writeType) {
     try {
-      return BlengWriteSubmission(
-        write: BlengWrite(
-          _session.beginWriteCharacteristic(
-            characteristicId: _characteristic.id,
-            value: Uint8List.fromList(value),
-            writeType: writeType,
-          ),
-        ),
+      final op = _session.beginWriteCharacteristic(
+        characteristicId: _characteristic.id,
+        value: Uint8List.fromList(value),
+        writeType: writeType,
+      );
+      return BlengOperation<void>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _gattBridgeMessage,
       );
     } catch (error) {
-      return BlengWriteSubmission(
-        failure: toFfiFailure(error, _gattBridgeMessage),
-      );
+      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
     }
   }
 
-  BlengSubscriptionSubmission beginSubscription([
+  /// Submits a notification/indication subscription and returns its observation lane.
+  BlengSubscription beginSubscription([
     core.NotificationModeRequest mode =
         core.NotificationModeRequest.platformDefault,
   ]) {
     try {
-      return BlengSubscriptionSubmission(
-        notifications: BlengSubscription(
-          _session.beginEnableNotifications(
-            characteristicId: _characteristic.id,
-            mode: mode,
-          ),
-          _isOwnerAvailable,
+      return BlengSubscription(
+        _session.beginEnableNotifications(
+          characteristicId: _characteristic.id,
+          mode: mode,
         ),
+        _isOwnerAvailable,
       );
     } catch (error) {
-      return BlengSubscriptionSubmission(
-        failure: toFfiFailure(error, _gattBridgeMessage),
-      );
+      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
     }
   }
 }
 
+/// One discovered GATT descriptor.
 class BlengGattDescriptor {
   BlengGattDescriptor._(
     this._session,
@@ -299,347 +188,85 @@ class BlengGattDescriptor {
   final int _characteristicId;
   final ffi.ForeignGattDescriptor _descriptor;
 
-  String uuid() => _descriptor.uuid.value;
+  String get uuid => _descriptor.uuid.value;
 
-  BlengDescriptorReadSubmission beginRead() {
+  /// Submits a descriptor read operation.
+  BlengOperation<Uint8List> beginRead() {
     try {
-      return BlengDescriptorReadSubmission(
-        read: BlengDescriptorRead(
-          _session.beginReadDescriptor(
-            characteristicId: _characteristicId,
-            descriptorId: _descriptor.id,
-          ),
-        ),
+      final op = _session.beginReadDescriptor(
+        characteristicId: _characteristicId,
+        descriptorId: _descriptor.id,
+      );
+      return BlengOperation<Uint8List>(
+        wait: (timeoutMs) async =>
+            Uint8List.fromList(await op.wait(timeoutMs: timeoutMs)),
+        cancel: op.cancel,
+        bridgeMessage: _gattBridgeMessage,
       );
     } catch (error) {
-      return BlengDescriptorReadSubmission(
-        failure: toFfiFailure(error, _gattBridgeMessage),
-      );
+      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
     }
   }
 
-  BlengDescriptorWriteSubmission beginWrite(Uint8List value) {
+  /// Submits a descriptor write operation.
+  BlengOperation<void> beginWrite(Uint8List value) {
     try {
-      return BlengDescriptorWriteSubmission(
-        write: BlengDescriptorWrite(
-          _session.beginWriteDescriptor(
-            characteristicId: _characteristicId,
-            descriptorId: _descriptor.id,
-            value: Uint8List.fromList(value),
-          ),
-        ),
+      final op = _session.beginWriteDescriptor(
+        characteristicId: _characteristicId,
+        descriptorId: _descriptor.id,
+        value: Uint8List.fromList(value),
       );
-    } catch (error) {
-      return BlengDescriptorWriteSubmission(
-        failure: toFfiFailure(error, _gattBridgeMessage),
-      );
-    }
-  }
-}
-
-class BlengGattDiscovery {
-  BlengGattDiscovery(
-    this._discovery, [
-    this._isOwnerAvailable = _alwaysAvailable,
-  ]);
-
-  final ffi.CentralGattDiscoveryInterface _discovery;
-  final bool Function() _isOwnerAvailable;
-
-  Future<BlengGattDiscoveryResult> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengGattDiscoveryResult(failure: invalidTimeout);
-    }
-    try {
-      final session = await _discovery.wait(timeoutMs: timeoutMs);
-      return BlengGattDiscoveryResult(
-        session: BlengGattSession(session, _isOwnerAvailable),
+      return BlengOperation<void>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _gattBridgeMessage,
       );
     } catch (error) {
-      return BlengGattDiscoveryResult(
-        failure: toFfiFailure(error, _gattBridgeMessage),
-      );
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _discovery.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
+      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
     }
   }
 }
 
-class BlengRead {
-  BlengRead(this._read);
-
-  final ffi.CentralReadInterface _read;
-
-  Future<BlengReadResult> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengReadResult(failure: invalidTimeout);
-    }
-    try {
-      final bytes = await _read.wait(timeoutMs: timeoutMs);
-      return BlengReadResult(value: Uint8List.fromList(bytes));
-    } catch (error) {
-      return BlengReadResult(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _read.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-}
-
-class BlengWrite {
-  BlengWrite(this._write);
-
-  final ffi.CentralWriteInterface _write;
-
-  Future<BlengReceipt> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengReceipt(failure: invalidTimeout);
-    }
-    try {
-      await _write.wait(timeoutMs: timeoutMs);
-      return const BlengReceipt();
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _write.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-}
-
-class BlengDescriptorRead {
-  BlengDescriptorRead(this._read);
-
-  final ffi.CentralDescriptorReadInterface _read;
-
-  Future<BlengDescriptorReadResult> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengDescriptorReadResult(failure: invalidTimeout);
-    }
-    try {
-      final bytes = await _read.wait(timeoutMs: timeoutMs);
-      return BlengDescriptorReadResult(value: Uint8List.fromList(bytes));
-    } catch (error) {
-      return BlengDescriptorReadResult(
-        failure: toFfiFailure(error, _gattBridgeMessage),
-      );
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _read.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-}
-
-class BlengDescriptorWrite {
-  BlengDescriptorWrite(this._write);
-
-  final ffi.CentralDescriptorWriteInterface _write;
-
-  Future<BlengReceipt> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengReceipt(failure: invalidTimeout);
-    }
-    try {
-      await _write.wait(timeoutMs: timeoutMs);
-      return const BlengReceipt();
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _write.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-}
-
-class BlengRssi {
-  BlengRssi(this._rssi);
-
-  final ffi.CentralRssiInterface _rssi;
-
-  Future<BlengRssiResult> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengRssiResult(failure: invalidTimeout);
-    }
-    try {
-      return BlengRssiResult(rssi: await _rssi.wait(timeoutMs: timeoutMs));
-    } catch (error) {
-      return BlengRssiResult(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _rssi.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-}
-
-class BlengMtu {
-  BlengMtu(this._mtu);
-
-  final ffi.CentralMtuInterface _mtu;
-
-  Future<BlengMtuResult> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengMtuResult(failure: invalidTimeout);
-    }
-    try {
-      return BlengMtuResult(info: await _mtu.wait(timeoutMs: timeoutMs));
-    } catch (error) {
-      return BlengMtuResult(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _mtu.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-}
-
-class BlengPriority {
-  BlengPriority(this._priority);
-
-  final ffi.CentralConnectionPriorityInterface _priority;
-
-  Future<BlengReceipt> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengReceipt(failure: invalidTimeout);
-    }
-    try {
-      await _priority.wait(timeoutMs: timeoutMs);
-      return const BlengReceipt();
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _priority.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-}
-
-class BlengGattCacheRefresh {
-  BlengGattCacheRefresh(this._refresh);
-
-  final ffi.CentralRefreshGattCacheInterface _refresh;
-
-  Future<BlengReceipt> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengReceipt(failure: invalidTimeout);
-    }
-    try {
-      await _refresh.wait(timeoutMs: timeoutMs);
-      return const BlengReceipt();
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _refresh.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-}
-
-class BlengBond {
-  BlengBond(this._bond);
+/// Submitted bond creation or removal operation with progress observation.
+class BlengBond extends BlengOperation<core.BondState> {
+  BlengBond(ffi.CentralBondInterface bond)
+      : _bond = bond,
+        super(
+          wait: (timeoutMs) => bond.wait(timeoutMs: timeoutMs),
+          cancel: bond.cancel,
+          bridgeMessage: _gattBridgeMessage,
+        );
 
   final ffi.CentralBondInterface _bond;
 
-  Future<BlengBondResult> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengBondResult(failure: invalidTimeout);
-    }
-    try {
-      return BlengBondResult(state: await _bond.wait(timeoutMs: timeoutMs));
-    } catch (error) {
-      return BlengBondResult(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _bond.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-
-  Future<BlengBondProgressResult> nextState(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengBondProgressResult(failure: invalidTimeout);
-    }
+  /// Pulls the next bond progress step within [timeout].
+  Future<BlengBondProgress> nextState([
+    Duration timeout = defaultOperationTimeout,
+  ]) async {
+    final timeoutMs = durationToTimeoutMs(timeout);
     try {
       final progress = await _bond.nextState(timeoutMs: timeoutMs);
       if (progress is ffi.StateForeignBondProgress) {
-        return BlengBondProgressResult(
+        return BlengBondProgress(
           state: progress.state,
           ended: progress.ended,
         );
       }
       if (progress is ffi.EndedForeignBondProgress) {
-        return const BlengBondProgressResult(ended: true);
+        return const BlengBondProgress(ended: true);
       }
-      return BlengBondProgressResult(
-        failure: bridgeFailure(core.FailureDomain.delivery, _gattBridgeMessage),
+      throw BlengOperationException(
+        bridgeFailure(core.FailureDomain.delivery, _gattBridgeMessage),
       );
+    } on BlengOperationException {
+      rethrow;
     } catch (error) {
-      return BlengBondProgressResult(
-        failure: toFfiFailure(error, _gattBridgeMessage),
-      );
+      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
     }
   }
 }
 
+/// Active notification/indication subscription with batched pull cursor and [Stream] view.
 class BlengSubscription {
   BlengSubscription(
     this._notifications, [
@@ -649,41 +276,46 @@ class BlengSubscription {
   final ffi.CentralNotificationsInterface _notifications;
   final bool Function() _isOwnerAvailable;
 
-  final Queue<BlengSubscriptionNext> _buffered = Queue<BlengSubscriptionNext>();
+  final Queue<BlengSubscriptionEvent> _buffered =
+      Queue<BlengSubscriptionEvent>();
   bool _detached = false;
   int _generation = 0;
 
-  Future<BlengSubscriptionResult> waitUntilEnabled(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengSubscriptionResult(failure: invalidTimeout);
-    }
+  /// Waits up to [timeout] for the platform to confirm subscription enablement.
+  ///
+  /// Returns the effective [core.NotificationMode] reported by the platform, if any.
+  Future<core.NotificationMode?> waitUntilEnabled([
+    Duration timeout = defaultOperationTimeout,
+  ]) async {
+    final timeoutMs = durationToTimeoutMs(timeout);
     try {
-      final actualMode = await _notifications.wait(timeoutMs: timeoutMs);
-      return BlengSubscriptionResult(mode: actualMode);
+      return await _notifications.wait(timeoutMs: timeoutMs);
+    } on BlengOperationException {
+      rethrow;
     } catch (error) {
-      return BlengSubscriptionResult(
-        failure: toFfiFailure(error, _gattBridgeMessage),
-      );
+      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
     }
   }
 
-  Future<BlengReceipt> cancel() async {
+  /// Requests cancellation of an in-flight enable submission.
+  Future<core.CancelOutcome> cancel() async {
     try {
-      return toCancelReceipt(await _notifications.cancel());
+      return await _notifications.cancel();
+    } on BlengOperationException {
+      rethrow;
     } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
+      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
     }
   }
 
-  Future<BlengSubscriptionNext> nextEvent(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengSubscriptionNext(failure: invalidTimeout);
-    }
+  /// Pulls the next notification value or terminal event within [timeout].
+  Future<BlengSubscriptionEvent> nextEvent([
+    Duration timeout = defaultOperationTimeout,
+  ]) async {
+    final timeoutMs = durationToTimeoutMs(timeout);
     if (_detached) {
-      return const BlengSubscriptionNext(
-        failure: BlengFailureInfo(
+      throw const BlengOperationException(
+        BlengFailureInfo(
           domain: core.FailureDomain.delivery,
           code: 'delivery.detached',
           message: 'notification observation was detached',
@@ -692,8 +324,8 @@ class BlengSubscription {
     }
     if (!_isOwnerAvailable()) {
       _buffered.clear();
-      return const BlengSubscriptionNext(
-        ended: BlengEnd(reason: BlengEndReason.ownerClosed),
+      return const BlengSubscriptionEnded(
+        BlengEnd(reason: BlengEndReason.ownerClosed),
       );
     }
     if (_buffered.isNotEmpty) {
@@ -707,8 +339,8 @@ class BlengSubscription {
       );
       final items = _toSubscriptionBatch(batch);
       if (_detached || _generation != generation) {
-        return const BlengSubscriptionNext(
-          failure: BlengFailureInfo(
+        throw const BlengOperationException(
+          BlengFailureInfo(
             domain: core.FailureDomain.delivery,
             code: 'delivery.detached',
             message: 'notification observation was detached',
@@ -717,8 +349,8 @@ class BlengSubscription {
       }
       if (!_isOwnerAvailable()) {
         _buffered.clear();
-        return const BlengSubscriptionNext(
-          ended: BlengEnd(reason: BlengEndReason.ownerClosed),
+        return const BlengSubscriptionEnded(
+          BlengEnd(reason: BlengEndReason.ownerClosed),
         );
       }
       final first = items.first;
@@ -726,25 +358,42 @@ class BlengSubscription {
         _buffered.addLast(items[i]);
       }
       return first;
+    } on BlengOperationException {
+      rethrow;
     } catch (error) {
-      return BlengSubscriptionNext(
-        failure: toFfiFailure(error, _gattBridgeMessage),
-      );
+      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
     }
   }
 
-  BlengSubscriptionDisableSubmission beginDisable() {
+  /// Exposes this subscription's observation cursor as a Dart [Stream].
+  ///
+  /// Cancelling the stream subscription detaches local observation only; call [beginDisable]
+  /// to disable notifications on the remote peer.
+  Stream<BlengSubscriptionEvent> events({
+    Duration pollTimeout = defaultStreamPollTimeout,
+  }) =>
+      pullLaneStream<BlengSubscriptionEvent>(
+        nextEvent: nextEvent,
+        isTerminal: (event) => event is BlengSubscriptionEnded,
+        onDetach: detach,
+        pollTimeout: pollTimeout,
+      );
+
+  /// Submits a remote subscription disable operation.
+  BlengOperation<void> beginDisable() {
     try {
-      return BlengSubscriptionDisableSubmission(
-        disable: BlengSubscriptionDisable(_notifications.beginDisable()),
+      final op = _notifications.beginDisable();
+      return BlengOperation<void>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _gattBridgeMessage,
       );
     } catch (error) {
-      return BlengSubscriptionDisableSubmission(
-        failure: toFfiFailure(error, _gattBridgeMessage),
-      );
+      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
     }
   }
 
+  /// Detaches local observation without disabling notifications on the remote peer.
   void detach() {
     _detached = true;
     _generation += 1;
@@ -755,57 +404,26 @@ class BlengSubscription {
       // Detach is observation-only; there is no native teardown to report.
     }
   }
-
-  void dispose() => detach();
 }
 
-class BlengSubscriptionDisable {
-  BlengSubscriptionDisable(this._disable);
-
-  final ffi.CentralNotificationDisableInterface _disable;
-
-  Future<BlengReceipt> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengReceipt(failure: invalidTimeout);
-    }
-    try {
-      await _disable.wait(timeoutMs: timeoutMs);
-      return const BlengReceipt();
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _disable.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _gattBridgeMessage));
-    }
-  }
-}
-
-List<BlengSubscriptionNext> _toSubscriptionBatch(
+List<BlengSubscriptionEvent> _toSubscriptionBatch(
   ffi.ForeignNotificationBatch batch,
 ) {
-  final items = <BlengSubscriptionNext>[
+  final items = <BlengSubscriptionEvent>[
     for (final bytes in batch.values)
-      BlengSubscriptionNext(value: Uint8List.fromList(bytes)),
+      BlengSubscriptionValue(Uint8List.fromList(bytes)),
   ];
   if (batch.ended != null) {
     items.add(
-      BlengSubscriptionNext(
-        ended: BlengEnd(reason: notificationEndReasonOf(batch.ended!)),
+      BlengSubscriptionEnded(
+        BlengEnd(reason: notificationEndReasonOf(batch.ended!)),
       ),
     );
   }
   if (items.isEmpty) {
-    return <BlengSubscriptionNext>[
-      BlengSubscriptionNext(
-        failure: bridgeFailure(core.FailureDomain.delivery, _gattBridgeMessage),
-      ),
-    ];
+    throw BlengOperationException(
+      bridgeFailure(core.FailureDomain.delivery, _gattBridgeMessage),
+    );
   }
   return items;
 }

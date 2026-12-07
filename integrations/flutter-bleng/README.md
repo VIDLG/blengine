@@ -75,7 +75,7 @@ marshalling:
 
 | Platform | Native artifact consumed | Local staging command |
 |---|---|---|
-| **Android** (minSdk 31) | Local Maven `dev.blengine:bleng:0.1.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | Local Maven `dev.blengine:bleng:0.1.1` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
 | **iOS** | Local CocoaPods `BlengFfi` pod + `BlengFfiNative.xcframework` (`.work/staged/apple-bleng-react-native/BlengFfi`) | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 | **macOS** | Apple-linked `libbleng_ffi.dylib` (`.work/cargo-target/apple/{release,debug}/libbleng_ffi.dylib`) | `pixi run just flutter::macos-bleng-build` |
 

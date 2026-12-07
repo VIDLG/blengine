@@ -15,7 +15,6 @@ export 'src/generated/bleng_core.dart'
         AndroidScanOptions,
         AndroidScanPhy,
         AuthorizationState,
-        BluetoothUuid,
         BondState,
         CancelOutcome,
         CharacteristicProperties,
@@ -33,110 +32,56 @@ export 'src/generated/bleng_core.dart'
         NotificationModeRequest,
         OperationFailure,
         PlatformErrorDetails,
-        ScanOptions,
-        ServiceData,
         WriteType;
 
 export 'src/facade/adapter.dart'
     show
-        BlengAdapterNext,
+        BlengAdapterEnded,
+        BlengAdapterEvent,
         BlengAdapterObservation,
-        BlengAdapterObservationSubmission;
+        BlengAdapterSnapshotEvent;
 export 'src/facade/central.dart'
-    show
-        BlengCentral,
-        BlengCentralFactory,
-        BlengCloseResult,
-        BlengInitializeResult,
-        BlengStartupCleanupException,
-        createBlengCentral;
+    show BlengCentral, BlengStartupCleanupException, createBlengCentral;
 export 'src/facade/companion.dart'
     show
         BlengCompanionPresence,
-        BlengCompanionPresenceNext,
-        BlengCompanionPresenceSubmission;
-export 'src/facade/connection.dart'
-    show
-        BlengConnection,
-        BlengConnectionNext,
-        BlengDisconnect,
-        BlengDisconnectSubmission;
+        BlengCompanionPresenceChanged,
+        BlengCompanionPresenceEnded,
+        BlengCompanionPresenceEvent;
+export 'src/facade/connection.dart' show BlengConnection;
 export 'src/facade/errors.dart'
     show
         BlengEnd,
         BlengEndReason,
         BlengFailureInfo,
+        BlengOperation,
         BlengOperationException,
-        BlengReceipt,
-        maxMtu,
-        maxTimeoutMs,
-        minMtu,
-        validateMtu,
-        validateTimeoutMs;
+        defaultOperationTimeout,
+        defaultStreamPollTimeout;
 export 'src/facade/gatt.dart'
     show
         BlengBond,
-        BlengBondProgressResult,
-        BlengBondResult,
-        BlengBondSubmission,
-        BlengDescriptorRead,
-        BlengDescriptorReadResult,
-        BlengDescriptorReadSubmission,
-        BlengDescriptorWrite,
-        BlengDescriptorWriteSubmission,
-        BlengGattCacheRefresh,
-        BlengGattCacheRefreshSubmission,
+        BlengBondProgress,
         BlengGattCharacteristic,
         BlengGattDescriptor,
-        BlengGattDiscovery,
-        BlengGattDiscoveryResult,
-        BlengGattDiscoverySubmission,
         BlengGattService,
         BlengGattSession,
-        BlengMtu,
-        BlengMtuResult,
-        BlengMtuSubmission,
-        BlengPriority,
-        BlengPrioritySubmission,
-        BlengRead,
-        BlengReadResult,
-        BlengReadSubmission,
-        BlengRssi,
-        BlengRssiResult,
-        BlengRssiSubmission,
         BlengServiceKind,
         BlengSubscription,
-        BlengSubscriptionDisable,
-        BlengSubscriptionDisableSubmission,
-        BlengSubscriptionNext,
-        BlengSubscriptionResult,
-        BlengSubscriptionSubmission,
-        BlengWrite,
-        BlengWriteSubmission;
-export 'src/facade/inventory.dart'
-    show
-        BlengDeviceQuery,
-        BlengDeviceQueryResult,
-        BlengDeviceQuerySubmission,
-        BlengPeripheralAdoptSubmission,
-        BlengPlatformAdopt,
-        BlengPlatformAdoptResult,
-        BlengPlatformAdoptSubmission;
+        BlengSubscriptionEnded,
+        BlengSubscriptionEvent,
+        BlengSubscriptionValue;
 export 'src/facade/lifecycle.dart'
     show BlengLifecycleBridge, MethodChannelBlengLifecycleBridge;
-export 'src/facade/peripheral.dart'
-    show
-        BlengConnect,
-        BlengConnectResult,
-        BlengConnectSubmission,
-        BlengPeripheral;
+export 'src/facade/peripheral.dart' show BlengPeripheral;
 export 'src/facade/scan.dart'
     show
         BlengScan,
         BlengScanAdvertisement,
-        BlengScanNext,
-        BlengScanStop,
-        BlengScanStopSubmission;
+        BlengScanEnded,
+        BlengScanEvent,
+        BlengScanOptions,
+        BlengServiceData;
 
 /// Alias for `bleng_core`'s `Platform` enum that avoids colliding with `dart:io`'s `Platform`.
 typedef BlengPlatform = core.Platform;

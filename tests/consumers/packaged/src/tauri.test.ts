@@ -1,8 +1,8 @@
 // The *packed* Tauri guest package, loaded as a downstream window would load it: identity
 // constants, the command list and the failure guard must be there, and the wire types must still be
 // reachable through `@blengine/bleng-core` (which the install resolved from `dist/`).
-import { COMMANDS, PLUGIN_NAME, adapterNext, isFailure, isIdle } from '@blengine/tauri-bleng'
-import type { Failure, ScanFiltersInput } from '@blengine/tauri-bleng'
+import { BlengError, COMMANDS, PLUGIN_NAME, adapterNext, isFailure, isIdle, run } from '@blengine/tauri-bleng'
+import type { Capability, Failure, ScanFiltersInput } from '@blengine/tauri-bleng'
 
 it('pins the plugin identity a window and its ACL both use', () => {
   expect(PLUGIN_NAME).toBe('bleng')
@@ -25,6 +25,30 @@ it('narrows a failure by its stable domain and code', () => {
   expect(isIdle({ domain: 'operation', code: 'operation.timeout', message: 'not idle' })).toBe(
     false,
   )
+})
+
+it('wraps failures in BlengError extending Error and supports run() with AbortSignal', async () => {
+  const err = new BlengError({ domain: 'operation', code: 'bleng.timeout', message: 'timed out' })
+  expect(err).toBeInstanceOf(Error)
+  expect(err).toBeInstanceOf(BlengError)
+  expect(isFailure(err)).toBe(true)
+  expect(isIdle(err)).toBe(true)
+
+  let cancelled = false
+  const controller = new AbortController()
+  const cap: Capability<string> = {
+    operation: 1,
+    wait: async () => {
+      controller.abort()
+      return 'ok'
+    },
+    cancel: async () => {
+      cancelled = true
+      return { outcome: 'requested' }
+    },
+  }
+  await expect(run(cap, { signal: controller.signal })).resolves.toBe('ok')
+  expect(cancelled).toBe(true)
 })
 
 it('keeps the caller-side filter shape importable', () => {

@@ -34,7 +34,7 @@ export interface BlengSubscriptionDisable extends BlengObject {
 }
 
 export interface BlengSubscriptionValueEvent {
-  value: ArrayBuffer
+  value: Uint8Array
 }
 
 export interface BlengSubscriptionEndedEvent {

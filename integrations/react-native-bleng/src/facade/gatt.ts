@@ -73,7 +73,7 @@ import type {
   ForeignGattService,
   ForeignNotificationBatch,
 } from '../generated/bleng_ffi'
-import { copyByteArray } from './bytes'
+import { copyByteArray, copyUint8Array } from './bytes'
 import { bridgeFailure, toCancelReceipt, toFfiFailure, validateTimeoutMs } from './errors'
 import { FacadeObject } from './facadeObject'
 
@@ -233,7 +233,7 @@ class GattCharacteristicFacade extends FacadeObject implements BlengGattCharacte
     }
   }
 
-  beginWrite(value: ArrayBuffer, writeType: BlengWriteType): BlengWriteSubmission {
+  beginWrite(value: Uint8Array, writeType: BlengWriteType): BlengWriteSubmission {
     try {
       return {
         write: new CentralWriteFacade(
@@ -293,7 +293,7 @@ class GattDescriptorFacade extends FacadeObject implements BlengGattDescriptor {
     }
   }
 
-  beginWrite(value: ArrayBuffer): BlengDescriptorWriteSubmission {
+  beginWrite(value: Uint8Array): BlengDescriptorWriteSubmission {
     try {
       return {
         write: new CentralDescriptorWriteFacade(
@@ -347,7 +347,7 @@ class CentralReadFacade extends FacadeObject implements BlengRead {
 
   async wait(timeoutMs: number): Promise<BlengReadResult> {
     try {
-      return { value: copyByteArray(await this.read.wait(timeoutMs)) }
+      return { value: copyUint8Array(await this.read.wait(timeoutMs)) }
     } catch (error) {
       return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
     }
@@ -396,7 +396,7 @@ class CentralDescriptorReadFacade extends FacadeObject implements BlengDescripto
 
   async wait(timeoutMs: number): Promise<BlengDescriptorReadResult> {
     try {
-      return { value: copyByteArray(await this.read.wait(timeoutMs)) }
+      return { value: copyUint8Array(await this.read.wait(timeoutMs)) }
     } catch (error) {
       return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
     }
@@ -720,7 +720,7 @@ function toBondProgress(value: ForeignBondProgress): BlengBondProgressResult {
 
 function toSubscriptionBatch(value: ForeignNotificationBatch): BlengSubscriptionNext[] {
   const items: BlengSubscriptionNext[] = value.values.map((bytes) => ({
-    value: copyByteArray(bytes),
+    value: copyUint8Array(bytes),
   }))
   if (value.ended !== undefined) {
     items.push({ ended: { reason: notificationEndReasonOf(value.ended) } })

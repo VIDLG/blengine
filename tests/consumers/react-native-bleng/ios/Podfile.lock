@@ -1,6 +1,6 @@
 PODS:
-  - BlengFfi (0.0.1)
-  - BlengReactNative (0.0.1):
+  - BlengFfi (0.1.1)
+  - BlengReactNative (0.1.1):
     - BlengFfi
     - React-Core
     - React-jsi
@@ -2098,8 +2098,8 @@ EXTERNAL SOURCES:
     :path: build/rncore-facades/Yoga
 
 SPEC CHECKSUMS:
-  BlengFfi: f00772f6ffdd68e09f7c97696514da0296a2f906
-  BlengReactNative: 8e1e1a9cb278e155f60d30e62ba7344121536a51
+  BlengFfi: 3b8685cd2b2050742188adff8b2f221d65a17171
+  BlengReactNative: 3a9df52e2200d99e49ecc568966a14c6a1a6d2a3
   boost: 8502bfdc46e2804408af2e163049ece181009af4
   DoubleConversion: 501a575c40c0b50c89685762dd3e415e6bb26fb0
   fast_float: 7c925d1cebf8328d4018d061f49377e9f887e3b4

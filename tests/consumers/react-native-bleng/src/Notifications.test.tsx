@@ -282,13 +282,13 @@ it('retires the subscription when the link ends instead of claiming it on a dead
 it('counts values from the stream and keeps only the latest eight', async () => {
   await subscribed()
   for (let index = 0; index < 10; index += 1) {
-    current.nextEvent.mockResolvedValue({ value: new Uint8Array([index]).buffer })
+    current.nextEvent.mockResolvedValue({ value: new Uint8Array([index]) })
     await press('pull-notification')
   }
   expect(screen.getByTestId('notify-count')).toHaveTextContent(/10 values received; 2 omitted/)
   expect(current.nextEvent).toHaveBeenCalledTimes(10)
   // An empty value is a real notification, not a missing one.
-  current.nextEvent.mockResolvedValue({ value: new ArrayBuffer(0) })
+  current.nextEvent.mockResolvedValue({ value: new Uint8Array(0) })
   await press('pull-notification')
   expect(screen.getByTestId('notify-count')).toHaveTextContent(/11 values received/)
 })
@@ -325,7 +325,7 @@ it('reports a refused disable as unverified, then resolves it from a delivered v
   expect(screen.getByTestId('pull-notification')).toBeEnabled()
 
   // A value arrives: the subscription is live, and the refusal's detail is retired.
-  current.nextEvent.mockResolvedValue({ value: new Uint8Array([0xe1]).buffer })
+  current.nextEvent.mockResolvedValue({ value: new Uint8Array([0xe1]) })
   await press('pull-notification')
   expect(screen.getByTestId('notify-state')).toHaveTextContent(/^subscribed$/)
   expect(screen.queryByTestId('notify-error')).toBeNull()

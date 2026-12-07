@@ -13,7 +13,7 @@ import '../scene/scene_harness_registry.dart';
 class _OutstandingRead {
   _OutstandingRead(this.capability);
 
-  final BlengRead capability;
+  final BlengOperation<Uint8List> capability;
   bool cancelRequested = false;
 }
 
@@ -56,7 +56,7 @@ class WorkbenchController extends ChangeNotifier {
 
   // Scan state
   BlengScan? _scan;
-  BlengScanStop? _scanStop;
+  BlengOperation<void>? _scanStop;
   bool _scanPullPending = false;
   String scanPhase = runStatusNone;
   int scanTotal = 0;
@@ -67,7 +67,7 @@ class WorkbenchController extends ChangeNotifier {
   BlengPeripheral? _selectedPeripheral;
 
   // Connection state
-  BlengConnect? _connect;
+  BlengOperation<BlengConnection>? _connect;
   BlengConnection? _connection;
   String linkState = runStatusNone;
   String linkEnd = runStatusNone;
@@ -165,14 +165,15 @@ class WorkbenchController extends ChangeNotifier {
     _emit();
   }
 
-  int _parsedTimeoutMs() => int.tryParse(scanTimeoutText.trim()) ?? 5000;
+  Duration _parsedTimeout() =>
+      Duration(milliseconds: int.tryParse(scanTimeoutText.trim()) ?? 5000);
 
   List<BlengGattCharacteristic> _allCharacteristics() {
     final session = _gattSession;
     if (session == null) return const <BlengGattCharacteristic>[];
     final out = <BlengGattCharacteristic>[];
-    for (final service in session.services()) {
-      out.addAll(service.characteristics());
+    for (final service in session.services) {
+      out.addAll(service.characteristics);
     }
     return out;
   }
@@ -186,7 +187,7 @@ class WorkbenchController extends ChangeNotifier {
       return (status: 'invalid', entry: null);
     }
     final matches = _allCharacteristics()
-        .where((c) => c.uuid().toLowerCase() == target)
+        .where((c) => c.uuid.toLowerCase() == target)
         .toList();
     if (matches.isEmpty) {
       return (status: runStatusNone, entry: null);
@@ -202,8 +203,8 @@ class WorkbenchController extends ChangeNotifier {
     if (entry == null) return null;
     final target = descriptorTargetText.trim().toLowerCase();
     if (target.isEmpty) return null;
-    for (final desc in entry.descriptors()) {
-      if (desc.uuid().toLowerCase() == target) {
+    for (final desc in entry.descriptors) {
+      if (desc.uuid.toLowerCase() == target) {
         return desc;
       }
     }
@@ -212,7 +213,7 @@ class WorkbenchController extends ChangeNotifier {
 
   String _gattPropsSummary(BlengGattCharacteristic? ch) {
     if (ch == null) return runStatusNone;
-    final p = ch.properties();
+    final p = ch.properties;
     final parts = <String>[
       if (p.readable) 'read',
       if (p.writableWithResponse) 'write',
@@ -248,7 +249,7 @@ class WorkbenchController extends ChangeNotifier {
     final serviceData = svc
         .take(4)
         .map((item) {
-          final uuid = item.serviceUuid.value;
+          final uuid = item.serviceUuid;
           final trimmed = uuid.length > 160 ? uuid.substring(0, 160) : uuid;
           return 'service=$trimmed: ${formatBinaryBytes(item.payload)}';
         })
@@ -458,24 +459,21 @@ class WorkbenchController extends ChangeNotifier {
     final seq = _beginAction('close');
     _scan?.detach();
     _subscription?.detach();
-    final receipt = await central.close();
-    if (receipt.closed) {
+    try {
+      await central.close();
       _central = null;
       _resetRunFields();
-      if (receipt.failure != null) {
-        final formatted = formatFailureText(receipt.failure!);
+      sessionState = 'closed';
+      _settleAction(seq, 'succeeded');
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      if (central.isClosed) {
+        _central = null;
+        _resetRunFields();
         sessionState = 'closedWithError';
-        sessionError = formatted;
-        _settleAction(seq, 'failed', formatted);
       } else {
-        sessionState = 'closed';
-        _settleAction(seq, 'succeeded');
+        sessionState = 'failed';
       }
-    } else {
-      final formatted = receipt.failure != null
-          ? formatFailureText(receipt.failure!)
-          : 'close refused';
-      sessionState = 'failed';
       sessionError = formatted;
       _settleAction(seq, 'failed', formatted);
     }
@@ -496,32 +494,30 @@ class WorkbenchController extends ChangeNotifier {
     scanError = null;
     scanEnded = null;
     final submitSeq = _beginAction('begin-scan');
+    late final BlengScan scan;
     try {
-      final scan = central.beginScan(
-        ScanOptions(
-          serviceUuids:
-              parsed.uuids.map((u) => BluetoothUuid(value: u)).toList(),
-          allowDuplicates: false,
-        ),
+      scan = central.beginScan(
+        BlengScanOptions(serviceUuids: parsed.uuids),
       );
       _scan = scan;
       _settleAction(submitSeq, 'succeeded');
-      final waitSeq = _beginAction('scan-start-wait');
-      final started = await scan.waitUntilStarted(_parsedTimeoutMs());
-      if (!started.isOk) {
-        final formatted = formatFailureText(started.failure!);
-        scanPhase = 'failed';
-        scanError = formatted;
-        _settleAction(waitSeq, 'failed', formatted);
-        return;
-      }
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      scanPhase = 'failed';
+      scanError = formatted;
+      _settleAction(submitSeq, 'failed', formatted);
+      return;
+    }
+    final waitSeq = _beginAction('scan-start-wait');
+    try {
+      await scan.waitUntilStarted(_parsedTimeout());
       scanPhase = 'running';
       _settleAction(waitSeq, 'succeeded');
     } on BlengOperationException catch (error) {
       final formatted = formatFailureText(error.failure);
       scanPhase = 'failed';
       scanError = formatted;
-      _settleAction(submitSeq, 'failed', formatted);
+      _settleAction(waitSeq, 'failed', formatted);
     }
   }
 
@@ -531,23 +527,24 @@ class WorkbenchController extends ChangeNotifier {
     _scanPullPending = true;
     final seq = _beginAction('scan-pull');
     try {
-      final next = await scan.nextEvent(_parsedTimeoutMs());
-      if (next.advertisement != null) {
-        latestAd = next.advertisement;
-        scanLatestText = _formatAdvertisementSummary(next.advertisement!);
-        _selectedPeripheral = next.advertisement!.peripheral;
-        scanTotal += 1;
-        scanError = null;
-        _settleAction(seq, 'succeeded');
-      } else if (next.ended != null) {
-        scanPhase = 'ended';
-        scanEnded = next.ended!.reason.name;
-        _settleAction(seq, 'succeeded', 'ended: ${next.ended!.reason.name}');
-      } else if (next.failure != null) {
-        final formatted = formatFailureText(next.failure!);
-        scanError = formatted;
-        _settleAction(seq, 'failed', formatted);
+      final next = await scan.nextEvent(_parsedTimeout());
+      switch (next) {
+        case BlengScanAdvertisement():
+          latestAd = next;
+          scanLatestText = _formatAdvertisementSummary(next);
+          _selectedPeripheral = next.peripheral;
+          scanTotal += 1;
+          scanError = null;
+          _settleAction(seq, 'succeeded');
+        case BlengScanEnded(:final end):
+          scanPhase = 'ended';
+          scanEnded = end.reason.name;
+          _settleAction(seq, 'succeeded', 'ended: ${end.reason.name}');
       }
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      scanError = formatted;
+      _settleAction(seq, 'failed', formatted);
     } finally {
       _scanPullPending = false;
       _emit();
@@ -559,21 +556,15 @@ class WorkbenchController extends ChangeNotifier {
     if (scan == null) return;
     scanPhase = 'stopping';
     final seq = _beginAction('scan-stop');
-    final sub = scan.beginStop();
-    if (sub.stop == null) {
-      final formatted = formatFailureText(sub.failure!);
-      scanError = formatted;
-      _settleAction(seq, 'failed', formatted);
-      return;
-    }
-    _scanStop = sub.stop;
-    final receipt = await sub.stop!.wait(_parsedTimeoutMs());
-    if (receipt.isOk) {
+    try {
+      final stop = scan.beginStop();
+      _scanStop = stop;
+      await stop.wait(_parsedTimeout());
       scanPhase = 'stopped';
       scanError = null;
       _settleAction(seq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(receipt.failure!);
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
       scanPhase = 'failed';
       scanError = formatted;
       _settleAction(seq, 'failed', formatted);
@@ -584,11 +575,11 @@ class WorkbenchController extends ChangeNotifier {
     final scan = _scan;
     if (scan == null) return;
     final seq = _beginAction('scan-cancel-start');
-    final receipt = await scan.cancelStart();
-    if (receipt.isOk) {
-      _settleAction(seq, 'succeeded', receipt.outcome?.name);
-    } else {
-      _settleAction(seq, 'failed', formatFailureText(receipt.failure!));
+    try {
+      final outcome = await scan.cancelStart();
+      _settleAction(seq, 'succeeded', outcome.name);
+    } on BlengOperationException catch (error) {
+      _settleAction(seq, 'failed', formatFailureText(error.failure));
     }
   }
 
@@ -596,11 +587,11 @@ class WorkbenchController extends ChangeNotifier {
     final stop = _scanStop;
     if (stop == null) return;
     final seq = _beginAction('scan-cancel-stop');
-    final receipt = await stop.cancel();
-    if (receipt.isOk) {
-      _settleAction(seq, 'succeeded', receipt.outcome?.name);
-    } else {
-      _settleAction(seq, 'failed', formatFailureText(receipt.failure!));
+    try {
+      final outcome = await stop.cancel();
+      _settleAction(seq, 'succeeded', outcome.name);
+    } on BlengOperationException catch (error) {
+      _settleAction(seq, 'failed', formatFailureText(error.failure));
     }
   }
 
@@ -612,14 +603,16 @@ class WorkbenchController extends ChangeNotifier {
     final action = autoConnect ? 'auto-connect' : 'connect';
     final submitSeq = _beginAction(action);
     try {
-      final sub = autoConnect
-          ? peripheral.beginAutoConnect()
-          : peripheral.beginConnect();
-      if (sub.connect == null) {
-        final formatted = formatFailureText(sub.failure!);
+      late final BlengOperation<BlengConnection> connectOp;
+      try {
+        connectOp = autoConnect
+            ? peripheral.beginAutoConnect()
+            : peripheral.beginConnect();
+      } on BlengOperationException catch (error) {
+        final formatted = formatFailureText(error.failure);
         scanError = formatted;
         if (autoConnect) {
-          autoPhase = isNotSupportedCode(sub.failure?.code)
+          autoPhase = isNotSupportedCode(error.failure.code)
               ? 'unsupported'
               : 'failed';
           linkState = runStatusNone;
@@ -629,7 +622,7 @@ class WorkbenchController extends ChangeNotifier {
         _settleAction(submitSeq, 'failed', formatted);
         return;
       }
-      _connect = sub.connect;
+      _connect = connectOp;
       if (autoConnect) {
         autoPhase = 'pending';
       }
@@ -639,12 +632,12 @@ class WorkbenchController extends ChangeNotifier {
       _settleAction(submitSeq, 'succeeded');
 
       final waitSeq = _beginAction('$action-wait');
-      final result = await sub.connect!.wait(_parsedTimeoutMs());
-      if (identical(_connect, sub.connect)) {
-        _connect = null;
-      }
-      if (result.connection != null) {
-        _connection = result.connection;
+      try {
+        final connection = await connectOp.wait(_parsedTimeout());
+        if (identical(_connect, connectOp)) {
+          _connect = null;
+        }
+        _connection = connection;
         _resetLinkScopedFields();
         linkState = 'connected';
         linkEnd = runStatusNone;
@@ -653,12 +646,15 @@ class WorkbenchController extends ChangeNotifier {
           autoPhase = 'done';
         }
         _settleAction(waitSeq, 'succeeded');
-        unawaited(_watchConnectionEnd(result.connection!));
-      } else {
-        final formatted = formatFailureText(result.failure!);
+        unawaited(_watchConnectionEnd(connection));
+      } on BlengOperationException catch (error) {
+        if (identical(_connect, connectOp)) {
+          _connect = null;
+        }
+        final formatted = formatFailureText(error.failure);
         scanError = formatted;
         if (autoConnect) {
-          autoPhase = isNotSupportedCode(result.failure?.code)
+          autoPhase = isNotSupportedCode(error.failure.code)
               ? 'unsupported'
               : 'failed';
           linkState = runStatusNone;
@@ -697,23 +693,22 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> _watchConnectionEnd(BlengConnection connection) async {
     while (identical(_connection, connection)) {
-      final next = await connection.awaitEnd(maxTimeoutMs);
-      if (!identical(_connection, connection)) return;
-      if (next.ended != null) {
+      try {
+        final end = await connection.awaitEnd(const Duration(hours: 24));
+        if (!identical(_connection, connection)) return;
         _settleLinkEnd(
-          next.ended!.reason.name,
-          next.ended!.failure != null
-              ? formatFailureText(next.ended!.failure!)
-              : null,
+          end.reason.name,
+          end.failure != null ? formatFailureText(end.failure!) : null,
         );
         _emit();
         return;
-      }
-      if (next.failure?.code != 'timeout') {
-        if (next.failure != null) {
-          scanError = formatFailureText(next.failure!);
-          _emit();
+      } on BlengOperationException catch (error) {
+        if (!identical(_connection, connection)) return;
+        if (error.isTimeout || error.failure.code == 'timeout') {
+          continue;
         }
+        scanError = formatFailureText(error.failure);
+        _emit();
         return;
       }
     }
@@ -723,11 +718,11 @@ class WorkbenchController extends ChangeNotifier {
     final connect = _connect;
     if (connect == null) return;
     final seq = _beginAction('cancel-connect');
-    final receipt = await connect.cancel();
-    if (receipt.isOk) {
-      _settleAction(seq, 'succeeded', receipt.outcome?.name);
-    } else {
-      _settleAction(seq, 'failed', formatFailureText(receipt.failure!));
+    try {
+      final outcome = await connect.cancel();
+      _settleAction(seq, 'succeeded', outcome.name);
+    } on BlengOperationException catch (error) {
+      _settleAction(seq, 'failed', formatFailureText(error.failure));
     }
   }
 
@@ -736,9 +731,11 @@ class WorkbenchController extends ChangeNotifier {
     if (conn == null) return;
     linkState = 'disconnecting';
     final submitSeq = _beginAction('disconnect');
-    final sub = conn.beginDisconnect();
-    if (sub.disconnect == null) {
-      final formatted = formatFailureText(sub.failure!);
+    late final BlengOperation<void> op;
+    try {
+      op = conn.beginDisconnect();
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
       linkState = 'connected';
       scanError = formatted;
       _settleAction(submitSeq, 'failed', formatted);
@@ -747,13 +744,13 @@ class WorkbenchController extends ChangeNotifier {
     scanError = null;
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('disconnect-wait');
-    final receipt = await sub.disconnect!.wait(_parsedTimeoutMs());
-    if (receipt.isOk) {
+    try {
+      await op.wait(_parsedTimeout());
       _settleLinkEnd(BlengEndReason.requested.name);
       scanError = null;
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(receipt.failure!);
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
       scanError = formatted;
       _settleAction(waitSeq, 'failed', formatted);
     }
@@ -765,9 +762,11 @@ class WorkbenchController extends ChangeNotifier {
     gattPhase = 'discovering';
     gattErrorText = null;
     final submitSeq = _beginAction('gatt-discover');
-    final sub = conn.beginDiscoverGatt();
-    if (sub.discovery == null) {
-      final formatted = formatFailureText(sub.failure!);
+    late final BlengOperation<BlengGattSession> op;
+    try {
+      op = conn.beginDiscoverGatt();
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
       gattPhase = 'failed';
       gattErrorText = formatted;
       _settleAction(submitSeq, 'failed', formatted);
@@ -775,13 +774,12 @@ class WorkbenchController extends ChangeNotifier {
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('gatt-discover-wait');
-    final result = await sub.discovery!.wait(_parsedTimeoutMs());
-    if (result.session != null) {
-      _gattSession = result.session;
+    try {
+      _gattSession = await op.wait(_parsedTimeout());
       gattPhase = 'ready';
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(result.failure!);
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
       gattPhase = 'failed';
       gattErrorText = formatted;
       _settleAction(waitSeq, 'failed', formatted);
@@ -796,44 +794,44 @@ class WorkbenchController extends ChangeNotifier {
     gattResultText = null;
     gattCancelText = null;
     final submitSeq = _beginAction('gatt-read');
-    final sub = entry.beginRead();
-    if (sub.read == null) {
+    late final BlengOperation<Uint8List> op;
+    try {
+      op = entry.beginRead();
+    } on BlengOperationException catch (error) {
       _gattPending = false;
-      final formatted = formatFailureText(sub.failure!);
+      final formatted = formatFailureText(error.failure);
       gattErrorText = formatted;
       gattReadPhase = 'failed';
       _settleAction(submitSeq, 'failed', formatted);
       return;
     }
     _gattPending = false;
-    final outstanding = _OutstandingRead(sub.read!);
+    final outstanding = _OutstandingRead(op);
     _reads.add(outstanding);
     gattReadPhase = 'waiting';
     _settleAction(submitSeq, 'succeeded');
 
     final waitSeq = _beginAction('gatt-read-wait');
     try {
-      final result = await sub.read!.wait(_parsedTimeoutMs());
-      if (result.value != null) {
-        gattResultText = '${entry.uuid()}: ${formatBinaryBytes(result.value!)}';
-        gattReadPhase = 'done';
-        _settleAction(waitSeq, 'succeeded');
+      final value = await op.wait(_parsedTimeout());
+      gattResultText = '${entry.uuid}: ${formatBinaryBytes(value)}';
+      gattReadPhase = 'done';
+      _settleAction(waitSeq, 'succeeded');
+    } on BlengOperationException catch (error) {
+      final failure = error.failure;
+      final formatted = formatFailureText(failure);
+      final cancelled = failure.domain == FailureDomain.operation &&
+          failure.code == cancelledCode &&
+          outstanding.cancelRequested;
+      if (cancelled) {
+        gattReadPhase = 'cancelled';
+        gattCancelText = formatted;
+        gattErrorText = null;
       } else {
-        final failure = result.failure!;
-        final formatted = formatFailureText(failure);
-        final cancelled = failure.domain == FailureDomain.operation &&
-            failure.code == cancelledCode &&
-            outstanding.cancelRequested;
-        if (cancelled) {
-          gattReadPhase = 'cancelled';
-          gattCancelText = formatted;
-          gattErrorText = null;
-        } else {
-          gattReadPhase = 'failed';
-          gattErrorText = formatted;
-        }
-        _settleAction(waitSeq, 'failed', formatted);
+        gattReadPhase = 'failed';
+        gattErrorText = formatted;
       }
+      _settleAction(waitSeq, 'failed', formatted);
     } finally {
       _reads.remove(outstanding);
       gattReadTotal += 1;
@@ -848,14 +846,12 @@ class WorkbenchController extends ChangeNotifier {
     target.cancelRequested = true;
     final seq = _beginAction('gatt-read-cancel');
     try {
-      final receipt = await target.capability.cancel();
-      if (receipt.isOk) {
-        _settleAction(seq, 'succeeded', receipt.outcome?.name);
-      } else {
-        final formatted = formatFailureText(receipt.failure!);
-        gattErrorText = formatted;
-        _settleAction(seq, 'failed', formatted);
-      }
+      final outcome = await target.capability.cancel();
+      _settleAction(seq, 'succeeded', outcome.name);
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      gattErrorText = formatted;
+      _settleAction(seq, 'failed', formatted);
     } finally {
       _cancelReadPending = false;
       _emit();
@@ -866,11 +862,11 @@ class WorkbenchController extends ChangeNotifier {
     final entry = _resolveGattTarget().entry;
     if (entry == null || _gattPending) return;
     final writeType = explicitType ??
-        (entry.properties().writableWithResponse
+        (entry.properties.writableWithResponse
             ? WriteType.withResponse
             : WriteType.withoutResponse);
     if (writeType == WriteType.withoutResponse &&
-        !entry.properties().writableWithoutResponse) {
+        !entry.properties.writableWithoutResponse) {
       return;
     }
     _gattPending = true;
@@ -885,22 +881,24 @@ class WorkbenchController extends ChangeNotifier {
     final payloadBytes = Uint8List.fromList(utf8.encode(gattWriteValueText));
     final submitSeq = _beginAction(submitAction);
     try {
-      final sub = entry.beginWrite(payloadBytes, writeType);
-      if (sub.write == null) {
-        final formatted = formatFailureText(sub.failure!);
+      late final BlengOperation<void> op;
+      try {
+        op = entry.beginWrite(payloadBytes, writeType);
+      } on BlengOperationException catch (error) {
+        final formatted = formatFailureText(error.failure);
         gattErrorText = formatted;
         _settleAction(submitSeq, 'failed', formatted);
         return;
       }
       _settleAction(submitSeq, 'succeeded');
       final waitSeq = _beginAction(waitAction);
-      final receipt = await sub.write!.wait(_parsedTimeoutMs());
-      if (receipt.isOk) {
+      try {
+        await op.wait(_parsedTimeout());
         gattResultText =
-            '${entry.uuid()}: wrote ${payloadBytes.length} bytes (${writeType.name})';
+            '${entry.uuid}: wrote ${payloadBytes.length} bytes (${writeType.name})';
         _settleAction(waitSeq, 'succeeded');
-      } else {
-        final formatted = formatFailureText(receipt.failure!);
+      } on BlengOperationException catch (error) {
+        final formatted = formatFailureText(error.failure);
         gattErrorText = formatted;
         _settleAction(waitSeq, 'failed', formatted);
       }
@@ -913,7 +911,7 @@ class WorkbenchController extends ChangeNotifier {
   Future<void> subscribeNotifications() async {
     final entry = _resolveGattTarget().entry;
     if (entry == null) return;
-    final props = entry.properties();
+    final props = entry.properties;
     final requestMode = props.notifiable
         ? NotificationModeRequest.requireNotification
         : (props.indicatable
@@ -923,28 +921,30 @@ class WorkbenchController extends ChangeNotifier {
     notifyError = null;
     _unverifiedNotification = false;
     final submitSeq = _beginAction('notify-enable');
-    final sub = entry.beginSubscription(requestMode);
-    if (sub.notifications == null) {
-      final formatted = formatFailureText(sub.failure!);
+    late final BlengSubscription sub;
+    try {
+      sub = entry.beginSubscription(requestMode);
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
       notifyPhase = 'failed';
       notifyError = formatted;
       _settleAction(submitSeq, 'failed', formatted);
       return;
     }
-    _subscription = sub.notifications;
+    _subscription = sub;
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('notify-enable-wait');
-    final enabled = await sub.notifications!.waitUntilEnabled(_parsedTimeoutMs());
-    if (enabled.failure != null) {
-      final formatted = formatFailureText(enabled.failure!);
+    try {
+      final mode = await sub.waitUntilEnabled(_parsedTimeout());
+      notifyPhase = 'subscribed';
+      notifyMode = mode?.name;
+      _settleAction(waitSeq, 'succeeded');
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
       notifyPhase = 'failed';
       notifyError = formatted;
       _settleAction(waitSeq, 'failed', formatted);
-      return;
     }
-    notifyPhase = 'subscribed';
-    notifyMode = enabled.mode?.name;
-    _settleAction(waitSeq, 'succeeded');
   }
 
   Future<void> pullNotification() async {
@@ -953,25 +953,26 @@ class WorkbenchController extends ChangeNotifier {
     _notifyPending = true;
     final seq = _beginAction('notify-pull');
     try {
-      final next = await sub.nextEvent(_parsedTimeoutMs());
-      if (next.value != null) {
-        notifyTotal += 1;
-        notifyLatestText = formatBinaryBytes(next.value!);
-        notifyError = null;
-        if (_unverifiedNotification) {
-          _unverifiedNotification = false;
-          notifyPhase = 'subscribed';
-        }
-        _settleAction(seq, 'succeeded');
-      } else if (next.ended != null) {
-        notifyPhase = 'ended';
-        notifyError = null;
-        _settleAction(seq, 'succeeded', 'ended: ${next.ended!.reason.name}');
-      } else if (next.failure != null) {
-        final formatted = formatFailureText(next.failure!);
-        notifyError = formatted;
-        _settleAction(seq, 'failed', formatted);
+      final next = await sub.nextEvent(_parsedTimeout());
+      switch (next) {
+        case BlengSubscriptionValue(:final value):
+          notifyTotal += 1;
+          notifyLatestText = formatBinaryBytes(value);
+          notifyError = null;
+          if (_unverifiedNotification) {
+            _unverifiedNotification = false;
+            notifyPhase = 'subscribed';
+          }
+          _settleAction(seq, 'succeeded');
+        case BlengSubscriptionEnded(:final end):
+          notifyPhase = 'ended';
+          notifyError = null;
+          _settleAction(seq, 'succeeded', 'ended: ${end.reason.name}');
       }
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      notifyError = formatted;
+      _settleAction(seq, 'failed', formatted);
     } finally {
       _notifyPending = false;
       _emit();
@@ -982,23 +983,25 @@ class WorkbenchController extends ChangeNotifier {
     final sub = _subscription;
     if (sub == null) return;
     final submitSeq = _beginAction('notify-disable');
-    final req = sub.beginDisable();
-    if (req.disable == null) {
-      final formatted = formatFailureText(req.failure!);
+    late final BlengOperation<void> op;
+    try {
+      op = sub.beginDisable();
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
       notifyError = formatted;
       _settleAction(submitSeq, 'failed', formatted);
       return;
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('notify-disable-wait');
-    final receipt = await req.disable!.wait(_parsedTimeoutMs());
-    if (receipt.isOk) {
+    try {
+      await op.wait(_parsedTimeout());
       _unverifiedNotification = false;
       notifyPhase = 'ended';
       notifyError = null;
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(receipt.failure!);
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
       _unverifiedNotification = true;
       notifyPhase = 'unverified';
       notifyError = formatted;
@@ -1010,19 +1013,13 @@ class WorkbenchController extends ChangeNotifier {
     final conn = _connection;
     if (conn == null) return;
     final seq = _beginAction('rssi');
-    final sub = conn.beginReadRssi();
-    if (sub.rssi == null) {
-      rssiError = formatFailureText(sub.failure!);
-      _settleAction(seq, 'failed', rssiError);
-      return;
-    }
-    final res = await sub.rssi!.wait(_parsedTimeoutMs());
-    if (res.rssi != null) {
-      rssiText = '${res.rssi} dBm';
+    try {
+      final rssi = await conn.beginReadRssi().wait(_parsedTimeout());
+      rssiText = '$rssi dBm';
       rssiError = null;
       _settleAction(seq, 'succeeded');
-    } else {
-      rssiError = formatFailureText(res.failure!);
+    } on BlengOperationException catch (error) {
+      rssiError = formatFailureText(error.failure);
       _settleAction(seq, 'failed', rssiError);
     }
   }
@@ -1033,10 +1030,12 @@ class WorkbenchController extends ChangeNotifier {
     mtuPhase = 'pending';
     scanError = null;
     final submitSeq = _beginAction('mtu-query');
-    final sub = conn.beginQueryMtu();
-    if (sub.mtu == null) {
-      final formatted = formatFailureText(sub.failure!);
-      mtuPhase = isNotSupportedCode(sub.failure?.code)
+    late final BlengOperation<MtuInfo> op;
+    try {
+      op = conn.beginQueryMtu();
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      mtuPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1045,20 +1044,20 @@ class WorkbenchController extends ChangeNotifier {
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('mtu-query-wait');
-    final res = await sub.mtu!.wait(_parsedTimeoutMs());
-    if (res.info != null) {
+    try {
+      final info = await op.wait(_parsedTimeout());
       mtuPhase = 'done';
       mtuQueryTotal += 1;
       scanError = null;
-      final wr = res.info!.maximumWriteWithResponse;
-      final wnr = res.info!.maximumWriteWithoutResponse;
+      final wr = info.maximumWriteWithResponse;
+      final wnr = info.maximumWriteWithoutResponse;
       if (wr != null || wnr != null) {
         mtuValue = '${wr ?? 'none'}/${wnr ?? 'none'}';
       }
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(res.failure!);
-      mtuPhase = isNotSupportedCode(res.failure?.code)
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      mtuPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1072,10 +1071,12 @@ class WorkbenchController extends ChangeNotifier {
     mtuRequestPhase = 'pending';
     scanError = null;
     final submitSeq = _beginAction('mtu-request');
-    final sub = conn.beginRequestMtu(expectedMtu);
-    if (sub.mtu == null) {
-      final formatted = formatFailureText(sub.failure!);
-      mtuRequestPhase = isNotSupportedCode(sub.failure?.code)
+    late final BlengOperation<MtuInfo> op;
+    try {
+      op = conn.beginRequestMtu(expectedMtu);
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      mtuRequestPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1084,19 +1085,19 @@ class WorkbenchController extends ChangeNotifier {
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('mtu-request-wait');
-    final res = await sub.mtu!.wait(_parsedTimeoutMs());
-    if (res.info != null) {
+    try {
+      final info = await op.wait(_parsedTimeout());
       mtuRequestPhase = 'done';
       scanError = null;
-      final wr = res.info!.maximumWriteWithResponse;
-      final wnr = res.info!.maximumWriteWithoutResponse;
+      final wr = info.maximumWriteWithResponse;
+      final wnr = info.maximumWriteWithoutResponse;
       if (wr != null || wnr != null) {
         mtuValue = '${wr ?? 'none'}/${wnr ?? 'none'}';
       }
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(res.failure!);
-      mtuRequestPhase = isNotSupportedCode(res.failure?.code)
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      mtuRequestPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1110,10 +1111,12 @@ class WorkbenchController extends ChangeNotifier {
     priorityPhase = 'pending';
     scanError = null;
     final submitSeq = _beginAction('priority');
-    final sub = conn.beginSetConnectionPriority(ConnectionPriority.high);
-    if (sub.priority == null) {
-      final formatted = formatFailureText(sub.failure!);
-      priorityPhase = isNotSupportedCode(sub.failure?.code)
+    late final BlengOperation<void> op;
+    try {
+      op = conn.beginSetConnectionPriority(ConnectionPriority.high);
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      priorityPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1122,14 +1125,14 @@ class WorkbenchController extends ChangeNotifier {
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('priority-wait');
-    final receipt = await sub.priority!.wait(_parsedTimeoutMs());
-    if (receipt.isOk) {
+    try {
+      await op.wait(_parsedTimeout());
       priorityPhase = 'done';
       scanError = null;
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(receipt.failure!);
-      priorityPhase = isNotSupportedCode(receipt.failure?.code)
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      priorityPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1143,10 +1146,12 @@ class WorkbenchController extends ChangeNotifier {
     refreshPhase = 'pending';
     scanError = null;
     final submitSeq = _beginAction('refresh');
-    final sub = conn.beginGattCacheRefresh();
-    if (sub.refresh == null) {
-      final formatted = formatFailureText(sub.failure!);
-      refreshPhase = isNotSupportedCode(sub.failure?.code)
+    late final BlengOperation<void> op;
+    try {
+      op = conn.beginGattCacheRefresh();
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      refreshPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1155,14 +1160,14 @@ class WorkbenchController extends ChangeNotifier {
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('refresh-wait');
-    final receipt = await sub.refresh!.wait(_parsedTimeoutMs());
-    if (receipt.isOk) {
+    try {
+      await op.wait(_parsedTimeout());
       refreshPhase = 'done';
       scanError = null;
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(receipt.failure!);
-      refreshPhase = isNotSupportedCode(receipt.failure?.code)
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      refreshPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1185,10 +1190,12 @@ class WorkbenchController extends ChangeNotifier {
     descriptorPhase = 'pending';
     scanError = null;
     final submitSeq = _beginAction('descriptor-read');
-    final sub = desc.beginRead();
-    if (sub.read == null) {
-      final formatted = formatFailureText(sub.failure!);
-      descriptorPhase = isNotSupportedCode(sub.failure?.code)
+    late final BlengOperation<Uint8List> op;
+    try {
+      op = desc.beginRead();
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      descriptorPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1197,16 +1204,16 @@ class WorkbenchController extends ChangeNotifier {
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('descriptor-read-wait');
-    final res = await sub.read!.wait(_parsedTimeoutMs());
-    if (res.value != null) {
+    try {
+      final value = await op.wait(_parsedTimeout());
       descriptorPhase = 'done';
       descriptorReadTotal += 1;
-      descriptorValue = formatPlainHex(res.value!);
+      descriptorValue = formatPlainHex(value);
       scanError = null;
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(res.failure!);
-      descriptorPhase = isNotSupportedCode(res.failure?.code)
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      descriptorPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1242,10 +1249,12 @@ class WorkbenchController extends ChangeNotifier {
     descriptorWritePhase = 'pending';
     scanError = null;
     final submitSeq = _beginAction('descriptor-write');
-    final sub = desc.beginWrite(bytes);
-    if (sub.write == null) {
-      final formatted = formatFailureText(sub.failure!);
-      descriptorWritePhase = isNotSupportedCode(sub.failure?.code)
+    late final BlengOperation<void> op;
+    try {
+      op = desc.beginWrite(bytes);
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      descriptorWritePhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1254,14 +1263,14 @@ class WorkbenchController extends ChangeNotifier {
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('descriptor-write-wait');
-    final receipt = await sub.write!.wait(_parsedTimeoutMs());
-    if (receipt.isOk) {
+    try {
+      await op.wait(_parsedTimeout());
       descriptorWritePhase = 'done';
       scanError = null;
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(receipt.failure!);
-      descriptorWritePhase = isNotSupportedCode(receipt.failure?.code)
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      descriptorWritePhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1286,10 +1295,12 @@ class WorkbenchController extends ChangeNotifier {
     final serviceUuids =
         parsedFilter.error == null ? parsedFilter.uuids : const <String>[];
     final submitSeq = _beginAction('devices-query');
-    final sub = central.beginDeviceQuery(kind, serviceUuids);
-    if (sub.query == null) {
-      final formatted = formatFailureText(sub.failure!);
-      devicesPhase = isNotSupportedCode(sub.failure?.code)
+    late final BlengOperation<List<DeviceRecord>> op;
+    try {
+      op = central.beginDeviceQuery(kind, serviceUuids);
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      devicesPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1298,24 +1309,24 @@ class WorkbenchController extends ChangeNotifier {
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('devices-query-wait');
-    final res = await sub.query!.wait(_parsedTimeoutMs());
-    if (res.devices != null) {
+    try {
+      final devices = await op.wait(_parsedTimeout());
       devicesPhase = 'done';
-      devicesCount = res.devices!.length;
-      _deviceKeys = res.devices!.map((d) => d.key).toList();
+      devicesCount = devices.length;
+      _deviceKeys = devices.map((d) => d.key).toList();
       _devicePlatformIds = <String, String>{
-        for (final d in res.devices!)
+        for (final d in devices)
           if (d.platformId != null) d.key: d.platformId!,
       };
-      final selectedKey = _selectedPeripheral?.key();
+      final selectedKey = _selectedPeripheral?.key;
       devicesPeer = selectedKey == null
           ? null
-          : res.devices!.any((d) => d.key == selectedKey);
+          : devices.any((d) => d.key == selectedKey);
       scanError = null;
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(res.failure!);
-      devicesPhase = isNotSupportedCode(res.failure?.code)
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      devicesPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1326,30 +1337,30 @@ class WorkbenchController extends ChangeNotifier {
   void adoptSelectedPeripheral() {
     final central = _central;
     if (central == null || _deviceKeys.isEmpty) return;
-    final selectedKey = _selectedPeripheral?.key();
+    final selectedKey = _selectedPeripheral?.key;
     final key = selectedKey != null && _deviceKeys.contains(selectedKey)
         ? selectedKey
         : _deviceKeys.first;
     adoptPhase = 'pending';
     scanError = null;
     final seq = _beginAction('adopt');
-    final sub = central.adoptPeripheral(key);
-    if (sub.peripheral != null) {
-      if (sub.peripheral!.key() != key) {
+    try {
+      final peripheral = central.adoptPeripheral(key);
+      if (peripheral.key != key) {
         final detail =
-            'adoptPeripheral returned key ${sub.peripheral!.key()} for requested $key';
+            'adoptPeripheral returned key ${peripheral.key} for requested $key';
         adoptPhase = 'failed';
         scanError = detail;
         _settleAction(seq, 'failed', detail);
         return;
       }
-      _selectedPeripheral = sub.peripheral;
+      _selectedPeripheral = peripheral;
       adoptPhase = 'done';
       scanError = null;
       _settleAction(seq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(sub.failure!);
-      adoptPhase = isNotSupportedCode(sub.failure?.code)
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      adoptPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1360,7 +1371,7 @@ class WorkbenchController extends ChangeNotifier {
   Future<void> adoptPlatformId() async {
     final central = _central;
     if (central == null || _devicePlatformIds.isEmpty) return;
-    final peerKey = _selectedPeripheral?.key();
+    final peerKey = _selectedPeripheral?.key;
     final platformId =
         (peerKey != null ? _devicePlatformIds[peerKey] : null) ??
             _devicePlatformIds.values.first;
@@ -1369,10 +1380,12 @@ class WorkbenchController extends ChangeNotifier {
     platformAdoptMatches = null;
     scanError = null;
     final submitSeq = _beginAction('adopt-platform');
-    final sub = central.adoptPlatform(platformId);
-    if (sub.adoption == null) {
-      final formatted = formatFailureText(sub.failure!);
-      platformAdoptPhase = isNotSupportedCode(sub.failure?.code)
+    late final BlengOperation<BlengPeripheral> op;
+    try {
+      op = central.adoptPlatform(platformId);
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      platformAdoptPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1381,17 +1394,17 @@ class WorkbenchController extends ChangeNotifier {
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('adopt-platform-wait');
-    final res = await sub.adoption!.wait(_parsedTimeoutMs());
-    if (res.peripheral != null) {
+    try {
+      final peripheral = await op.wait(_parsedTimeout());
       platformAdoptMatches =
-          peerKey == null ? null : res.peripheral!.key() == peerKey;
-      _selectedPeripheral = res.peripheral;
+          peerKey == null ? null : peripheral.key == peerKey;
+      _selectedPeripheral = peripheral;
       platformAdoptPhase = 'done';
       scanError = null;
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(res.failure!);
-      platformAdoptPhase = isNotSupportedCode(res.failure?.code)
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      platformAdoptPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1405,10 +1418,12 @@ class WorkbenchController extends ChangeNotifier {
     bondPhase = 'creating';
     scanError = null;
     final submitSeq = _beginAction('create-bond');
-    final sub = conn.beginBond();
-    if (sub.bond == null) {
-      final formatted = formatFailureText(sub.failure!);
-      bondPhase = isNotSupportedCode(sub.failure?.code)
+    late final BlengBond bond;
+    try {
+      bond = conn.beginBond();
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      bondPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1417,14 +1432,14 @@ class WorkbenchController extends ChangeNotifier {
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('create-bond-wait');
-    final res = await sub.bond!.wait(_parsedTimeoutMs());
-    if (res.state != null) {
-      bondPhase = res.state!.name;
+    try {
+      final state = await bond.wait(_parsedTimeout());
+      bondPhase = state.name;
       scanError = null;
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(res.failure!);
-      bondPhase = isNotSupportedCode(res.failure?.code)
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      bondPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1438,10 +1453,12 @@ class WorkbenchController extends ChangeNotifier {
     bondPhase = 'removing';
     scanError = null;
     final submitSeq = _beginAction('remove-bond');
-    final sub = conn.beginRemoveBond();
-    if (sub.bond == null) {
-      final formatted = formatFailureText(sub.failure!);
-      bondPhase = isNotSupportedCode(sub.failure?.code)
+    late final BlengBond bond;
+    try {
+      bond = conn.beginRemoveBond();
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      bondPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1450,14 +1467,14 @@ class WorkbenchController extends ChangeNotifier {
     }
     _settleAction(submitSeq, 'succeeded');
     final waitSeq = _beginAction('remove-bond-wait');
-    final res = await sub.bond!.wait(_parsedTimeoutMs());
-    if (res.state != null) {
-      bondPhase = res.state!.name;
+    try {
+      final state = await bond.wait(_parsedTimeout());
+      bondPhase = state.name;
       scanError = null;
       _settleAction(waitSeq, 'succeeded');
-    } else {
-      final formatted = formatFailureText(res.failure!);
-      bondPhase = isNotSupportedCode(res.failure?.code)
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      bondPhase = isNotSupportedCode(error.failure.code)
           ? 'unsupported'
           : 'failed';
       scanError = formatted;
@@ -1684,7 +1701,7 @@ class WorkbenchController extends ChangeNotifier {
           return !isLinked() ||
               entry == null ||
               _gattPending ||
-              !entry.properties().writableWithoutResponse;
+              !entry.properties.writableWithoutResponse;
         },
         press: () => unawaited(writeGatt(explicitType: WriteType.withoutResponse)),
       ),

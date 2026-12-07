@@ -2,10 +2,10 @@ allowBuilds:
   '@swc/core': set this to true or false
 # pnpm >= 11 reads settings from this file, not from package.json.
 #
-# `@blengine/tauri-bleng` depends on `@blengine/bleng-core@0.1.0`, and that version exists only in
+# `@blengine/tauri-bleng` depends on `@blengine/bleng-core@0.1.1`, and that version exists only in
 # `dist/` — nothing is published yet. The override is what makes "install both tarballs from
 # `dist/`" the consumer's actual dependency graph, instead of a registry lookup that must fail.
 # The direct dependency in package.json alone would not satisfy the transitive range: pnpm
 # resolves each spec independently.
 overrides:
-  "@blengine/bleng-core": "file:../../../dist/@blengine/bleng-core/0.1.0/blengine-bleng-core-0.1.0.tgz"
+  "@blengine/bleng-core": "file:../../../dist/@blengine/bleng-core/0.1.1/blengine-bleng-core-0.1.1.tgz"

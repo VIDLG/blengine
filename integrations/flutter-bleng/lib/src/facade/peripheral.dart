@@ -4,22 +4,6 @@ import 'errors.dart';
 
 const String _connectionBridgeMessage = 'Native connection bridge failed.';
 
-/// Submission result of [BlengPeripheral.beginConnect] or [BlengPeripheral.beginAutoConnect].
-class BlengConnectSubmission {
-  const BlengConnectSubmission({this.connect, this.failure});
-
-  final BlengConnect? connect;
-  final BlengFailureInfo? failure;
-}
-
-/// Terminal result of [BlengConnect.wait].
-class BlengConnectResult {
-  const BlengConnectResult({this.connection, this.failure});
-
-  final BlengConnection? connection;
-  final BlengFailureInfo? failure;
-}
-
 /// Owner-scoped peripheral capability discovered by scan or adopted from inventory.
 class BlengPeripheral {
   BlengPeripheral(
@@ -30,7 +14,8 @@ class BlengPeripheral {
   final ffi.CentralPeripheralInterface _peripheral;
   final bool Function() _isOwnerAvailable;
 
-  String key() {
+  /// Stable owner-scoped peripheral key.
+  String get key {
     try {
       return _peripheral.key();
     } catch (_) {
@@ -38,7 +23,8 @@ class BlengPeripheral {
     }
   }
 
-  String? localName() {
+  /// Advertised or cached local name, if reported.
+  String? get localName {
     try {
       return _peripheral.localName();
     } catch (_) {
@@ -46,6 +32,7 @@ class BlengPeripheral {
     }
   }
 
+  /// Whether [other] refers to the same native peripheral identity.
   bool samePeripheral(BlengPeripheral other) {
     final selfNative = _peripheral;
     final otherNative = other._peripheral;
@@ -56,56 +43,26 @@ class BlengPeripheral {
     return identical(selfNative, otherNative);
   }
 
-  BlengConnectSubmission beginConnect() => _submit(false);
+  /// Submits a direct connection attempt.
+  BlengOperation<BlengConnection> beginConnect() => _submit(false);
 
-  BlengConnectSubmission beginAutoConnect() => _submit(true);
+  /// Submits a standing auto-connect attempt (fails with `not_supported` where unsupported).
+  BlengOperation<BlengConnection> beginAutoConnect() => _submit(true);
 
-  BlengConnectSubmission _submit(bool autoConnect) {
+  BlengOperation<BlengConnection> _submit(bool autoConnect) {
     try {
-      return BlengConnectSubmission(
-        connect: BlengConnect(
-          _peripheral.beginConnect(autoConnect: autoConnect),
-          _isOwnerAvailable,
-        ),
+      final connect = _peripheral.beginConnect(autoConnect: autoConnect);
+      return BlengOperation<BlengConnection>(
+        wait: (timeoutMs) async {
+          final connection = await connect.wait(timeoutMs: timeoutMs);
+          return BlengConnection(connection, _isOwnerAvailable);
+        },
+        cancel: connect.cancel,
+        bridgeMessage: _connectionBridgeMessage,
       );
     } catch (error) {
-      return BlengConnectSubmission(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
-      );
-    }
-  }
-}
-
-/// In-flight connection attempt with bounded wait and independent cancellation.
-class BlengConnect {
-  BlengConnect(this._connect, [this._isOwnerAvailable = _alwaysAvailable]);
-
-  final ffi.CentralConnectInterface _connect;
-  final bool Function() _isOwnerAvailable;
-
-  Future<BlengConnectResult> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengConnectResult(failure: invalidTimeout);
-    }
-    try {
-      final connection = await _connect.wait(timeoutMs: timeoutMs);
-      return BlengConnectResult(
-        connection: BlengConnection(connection, _isOwnerAvailable),
-      );
-    } catch (error) {
-      return BlengConnectResult(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
-      );
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _connect.cancel());
-    } catch (error) {
-      return BlengReceipt(
-        failure: toFfiFailure(error, _connectionBridgeMessage),
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
       );
     }
   }

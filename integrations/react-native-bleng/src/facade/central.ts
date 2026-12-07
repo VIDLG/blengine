@@ -83,7 +83,7 @@ export async function createCentral(): Promise<FacadeCentral> {
 export interface FacadeCentral {
   readonly adapter: BlengAdapterSnapshot
   initialize(): Promise<BlengInitializeResult>
-  beginScan(options: BlengScanOptions): BlengScan
+  beginScan(options?: BlengScanOptions): BlengScan
   beginAdapterObservation(): BlengAdapterObservationSubmission
   beginDeviceQuery(
     kind: BlengDeviceQueryKind,
@@ -110,7 +110,7 @@ class CentralFacade implements FacadeCentral {
     return Promise.resolve({ snapshot: this.adapter })
   }
 
-  beginScan(options: BlengScanOptions): BlengScan {
+  beginScan(options: BlengScanOptions = {}): BlengScan {
     const central = this.central
     if (central === undefined) {
       throw new BlengOperationError(

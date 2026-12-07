@@ -135,7 +135,7 @@ export interface BlengCentral extends BlengObject {
    * running, so `close()` is the only meaningful next step.
    */
   initialize(): Promise<BlengInitializeResult>
-  beginScan(options: BlengScanOptions): BlengScanSubmission
+  beginScan(options?: BlengScanOptions): BlengScanSubmission
   /**
    * Reads a read-only system inventory. Results are data (`BlengDeviceInfo`), not connectable
    * capabilities. Android supports all three kinds; Apple supports only `connected`, requires at

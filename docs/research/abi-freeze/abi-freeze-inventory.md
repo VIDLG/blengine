@@ -58,7 +58,7 @@
 - `BlengPlatformAdoptAccepted`
 - `BlengCentral`
   - `initialize(): Promise<BlengInitializeResult>`
-  - `beginScan(options: BlengScanOptions): BlengScanSubmission`
+  - `beginScan(options?: BlengScanOptions): BlengScanSubmission`
   - `beginDeviceQuery(kind: BlengDeviceQueryKind, serviceUuids: string[]): BlengDeviceQuerySubmission`
   - `adoptPeripheral(key: string): BlengPeripheralAdoptSubmission`
   - `adoptPlatform(platformId: string): BlengPlatformAdoptSubmission`
@@ -138,7 +138,7 @@
 - `BlengGattDescriptor`
   - `uuid(): string`
   - `beginRead(): BlengDescriptorReadSubmission`
-  - `beginWrite(value: ArrayBuffer): BlengDescriptorWriteSubmission`
+  - `beginWrite(value: Uint8Array): BlengDescriptorWriteSubmission`
 - `BlengDescriptorRead`
   - `wait(timeoutMs: number): Promise<BlengDescriptorReadResult>`
   - `cancel(): Promise<BlengReceipt>`
@@ -159,7 +159,7 @@
   - `properties(): BlengCharacteristicProperties`
   - `descriptors(): BlengGattDescriptor[]`
   - `beginRead(): BlengReadSubmission`
-  - `beginWrite(value: ArrayBuffer, writeType: BlengWriteType): BlengWriteSubmission`
+  - `beginWrite(value: Uint8Array, writeType: BlengWriteType): BlengWriteSubmission`
   - `beginSubscription(mode: BlengNotificationModeRequest): BlengSubscriptionSubmission`
 - `BlengGattDiscovery`
   - `wait(timeoutMs: number): Promise<BlengGattDiscoveryResult>`

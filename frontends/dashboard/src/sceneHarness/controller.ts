@@ -36,7 +36,6 @@ import {
   type SessionState,
   type WorkbenchPage,
 } from "@blengine/scene-contract";
-import { bytesToBase64, encodeText } from "@/protocol";
 import { liveTauriBlengClient, type TauriBlengClient } from "./client";
 import {
   gattCharacteristicText,
@@ -126,7 +125,7 @@ export interface RunEvidence {
 }
 
 interface OutstandingRead {
-  capability: Capability<string>;
+  capability: Capability<Uint8Array>;
   cancelRequested: boolean;
 }
 
@@ -266,16 +265,6 @@ function extractFailure(cause: unknown): Failure | undefined {
   return isFailure(cause) ? cause : undefined;
 }
 
-function base64ToBytes(encoded: string): Uint8Array {
-  if (encoded === "") return new Uint8Array(0);
-  const decoded = atob(encoded);
-  const out = new Uint8Array(decoded.length);
-  for (let i = 0; i < decoded.length; i += 1) {
-    out[i] = decoded.charCodeAt(i);
-  }
-  return out;
-}
-
 function limited(values: string[], limit: number): string {
   return `${values
     .slice(0, limit)
@@ -292,13 +281,13 @@ function formatAdvertisementSummary(
     .slice(0, 4)
     .map(
       (item) =>
-        `company=${item.companyId}: ${formatBinaryBytes(base64ToBytes(item.payload))}`,
+        `company=${item.companyId}: ${formatBinaryBytes(item.payload)}`,
     );
   const serviceData = svc
     .slice(0, 4)
     .map(
       (item) =>
-        `service=${item.serviceUuid.slice(0, 160)}: ${formatBinaryBytes(base64ToBytes(item.payload))}`,
+        `service=${item.serviceUuid.slice(0, 160)}: ${formatBinaryBytes(item.payload)}`,
     );
   const connectable =
     event.connectable === null || event.connectable === undefined
@@ -1200,7 +1189,7 @@ export class SceneHarnessController {
       gattCancel: undefined,
       gattRead: "none",
     });
-    let capability: Capability<string>;
+    let capability: Capability<Uint8Array>;
     try {
       capability = await this.client.beginReadCharacteristic({
         connection: entry.connection,
@@ -1222,10 +1211,9 @@ export class SceneHarnessController {
     this.publish(run, { gattRead: "waiting" });
     const sequence = this.record("gatt-read-wait");
     try {
-      const base64Value = await capability.wait(timeout);
+      const bytes = await capability.wait(timeout);
       this.settle(sequence, "succeeded");
       if (!this.current(run, observation)) return;
-      const bytes = base64ToBytes(base64Value);
       this.publish(run, {
         gattResult: `${entry.uuid}: ${formatBinaryBytes(bytes)}`,
         gattRead: "done",
@@ -1312,7 +1300,6 @@ export class SceneHarnessController {
     const submission = this.record(submitAction);
     this.publish(run, { gattError: undefined, gattResult: undefined });
     const payloadBytes = new TextEncoder().encode(text);
-    const payloadBase64 = encodeText(text);
     try {
       let capability: Capability<void>;
       try {
@@ -1322,7 +1309,7 @@ export class SceneHarnessController {
             session: entry.session,
             characteristic: entry.id,
           },
-          payloadBase64,
+          payloadBytes,
           writeType,
         );
         this.settle(submission, "succeeded");
@@ -1778,7 +1765,7 @@ export class SceneHarnessController {
     const submission = this.record("descriptor-read");
     this.publish(run, { error: undefined });
     try {
-      let capability: Capability<string>;
+      let capability: Capability<Uint8Array>;
       try {
         capability = await this.client.beginReadDescriptor({
           connection: target.entry.connection,
@@ -1796,11 +1783,10 @@ export class SceneHarnessController {
       }
       const sequence = this.record("descriptor-read-wait");
       try {
-        const base64Value = await capability.wait(timeout);
+        const bytes = await capability.wait(timeout);
         run.descriptorReadTotal += 1;
         this.settle(sequence, "succeeded");
         if (!this.current(run, observation)) return;
-        const bytes = base64ToBytes(base64Value);
         this.publish(run, {
           descriptorPhase: "done",
           descriptorValue: formatPlainHex(bytes),
@@ -1833,7 +1819,6 @@ export class SceneHarnessController {
       descriptorWritePhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
       error: detail,
     });
-    const payloadBase64 = bytesToBase64(bytes);
     this.publish(run, { error: undefined });
     try {
       let capability: Capability<void>;
@@ -1845,7 +1830,7 @@ export class SceneHarnessController {
             characteristic: target.entry.id,
             descriptor: target.descriptor.id,
           },
-          payloadBase64,
+          bytes,
         );
         this.settle(submission, "succeeded");
       } catch (cause) {
@@ -2053,7 +2038,7 @@ export class SceneHarnessController {
       } else {
         this.settle(sequence, "succeeded");
         if (!this.current(run, observation)) return;
-        const sample = formatBinaryBytes(base64ToBytes(event.value));
+        const sample = formatBinaryBytes(event.value);
         this.view = {
           ...this.view,
           notifyTotal: this.view.notifyTotal + 1,

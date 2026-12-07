@@ -131,7 +131,7 @@ function acceptDiscovery(services?: BlengGattService[]) {
   const write = { wait: current.writeWait, cancel: current.writeCancel } as unknown as BlengWrite
   current.beginRead.mockReturnValue({ read })
   current.beginWrite.mockReturnValue({ write })
-  current.readWait.mockResolvedValue({ value: new Uint8Array([0x10, 0x11]).buffer })
+  current.readWait.mockResolvedValue({ value: new Uint8Array([0x10, 0x11]) })
   current.writeWait.mockResolvedValue({})
 
   const readable = characteristic(
@@ -286,7 +286,7 @@ it('cancels an outstanding read, reports the cancelled terminal, and reads again
   expect(screen.queryByTestId('gatt-result')).toBeNull()
   expect(screen.queryByTestId('gatt-error')).toBeNull()
   // The cancelled read is not the last word: the same characteristic reads normally after.
-  current.readWait.mockResolvedValue({ value: new Uint8Array([0x10, 0x11]).buffer })
+  current.readWait.mockResolvedValue({ value: new Uint8Array([0x10, 0x11]) })
   await press('gatt-read')
   expect(screen.getByTestId('run-status')).toHaveTextContent(/gattRead=done(;|$)/)
   expect(screen.getByTestId('run-status')).toHaveTextContent(/gattReadTotal=2(;|$)/)
@@ -322,7 +322,7 @@ it('cancels the queued read while the active one still completes', async () => {
   expect(evidence.match(/gatt-read-wait: failed/g)).toHaveLength(1)
   expect(evidence.match(/gatt-read: pending/g)).toBeNull()
   await press('workbench-current')
-  await act(async () => { active.resolve({ value: new Uint8Array([0x2a, 0x2b]).buffer }) })
+  await act(async () => { active.resolve({ value: new Uint8Array([0x2a, 0x2b]) }) })
   // The active read was never cancelled: it completes normally and is what the UI shows.
   expect(screen.getByTestId('run-status')).toHaveTextContent(/gattRead=done(;|$)/)
   expect(screen.getByTestId('gatt-result')).toHaveTextContent(/2 bytes \[2a 2b\]/)
@@ -397,7 +397,7 @@ it('uses the declared write mode and never claims a read-back', async () => {
   expect(current.beginWrite).toHaveBeenCalledTimes(1)
   const [payload, writeType] = current.beginWrite.mock.calls[0]
   expect(writeType).toBe('withoutResponse')
-  expect(Array.from(new Uint8Array(payload as ArrayBuffer))).toEqual([0x41, 0x42])
+  expect(Array.from(payload as Uint8Array)).toEqual([0x41, 0x42])
   expect(screen.getByTestId('gatt-result')).toHaveTextContent(/wrote 2 bytes \(withoutResponse\)/)
   // The accepted submission settles its own receipt: the wait that follows is a
   // separate fact, so a write that was accepted cannot read as a never-answered one.

@@ -10,53 +10,68 @@ class LaneOwner {
   final bool Function() isAvailable;
 }
 
-/// Submission result of [BlengCentral.beginAdapterObservation].
-class BlengAdapterObservationSubmission {
-  const BlengAdapterObservationSubmission({
-    this.adapterObservation,
-    this.failure,
-  });
-
-  final BlengAdapterObservation? adapterObservation;
-  final BlengFailureInfo? failure;
+/// One event yielded by [BlengAdapterObservation].
+sealed class BlengAdapterEvent {
+  const BlengAdapterEvent();
 }
 
-/// One observation pulled from [BlengAdapterObservation.nextEvent].
-class BlengAdapterNext {
-  const BlengAdapterNext({this.snapshot, this.ended, this.failure});
+/// An updated adapter state/authorization snapshot.
+final class BlengAdapterSnapshotEvent extends BlengAdapterEvent {
+  const BlengAdapterSnapshotEvent(this.snapshot);
 
-  final core.AdapterSnapshot? snapshot;
-  final BlengEnd? ended;
-  final BlengFailureInfo? failure;
+  final core.AdapterSnapshot snapshot;
 }
 
-/// Adapter state/authorization observation pull cursor.
+/// Terminal event on an adapter observation lane.
+final class BlengAdapterEnded extends BlengAdapterEvent {
+  const BlengAdapterEnded(this.end);
+
+  final BlengEnd end;
+}
+
+/// Adapter state/authorization observation pull cursor and [Stream] view.
 class BlengAdapterObservation {
   BlengAdapterObservation(this._observation);
 
   final ffi.CentralAdapterObservationInterface _observation;
 
-  Future<BlengAdapterNext> nextEvent(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengAdapterNext(failure: invalidTimeout);
-    }
+  /// Pulls the next adapter snapshot or terminal event within [timeout].
+  Future<BlengAdapterEvent> nextEvent([
+    Duration timeout = defaultOperationTimeout,
+  ]) async {
+    final timeoutMs = durationToTimeoutMs(timeout);
     try {
       final obs = await _observation.nextObservation(timeoutMs: timeoutMs);
       if (obs is ffi.SnapshotForeignAdapterObservation) {
-        return BlengAdapterNext(snapshot: obs.snapshot);
+        return BlengAdapterSnapshotEvent(obs.snapshot);
       }
       if (obs is ffi.EndedForeignAdapterObservation) {
-        return BlengAdapterNext(ended: toStreamEnd(obs.reason));
+        return BlengAdapterEnded(toStreamEnd(obs.reason));
       }
-      return BlengAdapterNext(failure: adapterBridgeFailure());
+      throw BlengOperationException(adapterBridgeFailure());
+    } on BlengOperationException {
+      rethrow;
     } catch (error) {
-      return BlengAdapterNext(
-        failure: toFfiFailure(error, 'Native adapter bridge failed.'),
+      throw BlengOperationException(
+        toFfiFailure(error, 'Native adapter bridge failed.'),
       );
     }
   }
 
+  /// Exposes this observation cursor as a Dart [Stream].
+  ///
+  /// Cancelling the stream subscription detaches this local cursor.
+  Stream<BlengAdapterEvent> events({
+    Duration pollTimeout = defaultStreamPollTimeout,
+  }) =>
+      pullLaneStream<BlengAdapterEvent>(
+        nextEvent: nextEvent,
+        isTerminal: (event) => event is BlengAdapterEnded,
+        onDetach: detach,
+        pollTimeout: pollTimeout,
+      );
+
+  /// Detaches this local observation cursor.
   void detach() {
     try {
       _observation.detach();
@@ -64,22 +79,17 @@ class BlengAdapterObservation {
       // Detach is observation-only; nothing native to tear down.
     }
   }
-
-  void dispose() => detach();
 }
 
-BlengAdapterObservationSubmission submitAdapterObservation(LaneOwner owner) {
+BlengAdapterObservation submitAdapterObservation(LaneOwner owner) {
   if (!owner.isAvailable()) {
-    return BlengAdapterObservationSubmission(failure: laneUnavailable());
+    throw BlengOperationException(laneUnavailable());
   }
   try {
-    final observation = owner.central.beginObserveAdapter();
-    return BlengAdapterObservationSubmission(
-      adapterObservation: BlengAdapterObservation(observation),
-    );
+    return BlengAdapterObservation(owner.central.beginObserveAdapter());
   } catch (error) {
-    return BlengAdapterObservationSubmission(
-      failure: toFfiFailure(error, 'Native adapter bridge failed.'),
+    throw BlengOperationException(
+      toFfiFailure(error, 'Native adapter bridge failed.'),
     );
   }
 }

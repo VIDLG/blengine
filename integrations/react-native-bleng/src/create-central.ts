@@ -95,7 +95,7 @@ class UbrnCentral implements BlengCentral {
     return createUbrnCentral()
   }
 
-  beginScan(options: BlengScanOptions): BlengScanSubmission {
+  beginScan(options: BlengScanOptions = {}): BlengScanSubmission {
     const owner = this.requireOwner()
     if (owner === undefined) {
       return this.unavailable()

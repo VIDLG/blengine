@@ -7,8 +7,18 @@ import {
 } from "@blengine/tauri-bleng";
 import * as bleng from "@blengine/tauri-bleng";
 
-import { PROTOCOL_VERSION, type ClientRequest, type ServerFrame } from "@/protocol";
+import { PROTOCOL_VERSION, bytesToBase64, type ClientRequest, type ServerFrame } from "@/protocol";
 import type { Transport, TransportEvents } from "@/transport";
+
+function base64ToBytes(encoded: string): Uint8Array {
+  if (encoded.length === 0) return new Uint8Array(0);
+  const binary = atob(encoded);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
 
 /**
  * The Tauri carrier for **this sample's frame-based dashboard**.
@@ -63,8 +73,14 @@ function scanFrame(event: ScanEvent): ServerFrame {
         rssi: event.rssi,
         name: event.name,
         services: event.services,
-        manufacturerData: event.manufacturerData ?? [],
-        serviceData: event.serviceData ?? [],
+        manufacturerData: (event.manufacturerData ?? []).map((item) => ({
+          companyId: item.companyId,
+          payload: bytesToBase64(item.payload),
+        })),
+        serviceData: (event.serviceData ?? []).map((item) => ({
+          serviceUuid: item.serviceUuid,
+          payload: bytesToBase64(item.payload),
+        })),
         connectable: event.connectable ?? null,
       };
     case "ended":
@@ -80,7 +96,7 @@ function notificationFrame(event: NotificationEvent): ServerFrame {
         connection: event.connection,
         session: event.session,
         characteristic: event.characteristic,
-        value: event.value,
+        value: bytesToBase64(event.value),
       };
     case "ended":
       return { type: "notificationEnded", subscription: event.subscription, reason: event.reason };
@@ -387,7 +403,7 @@ export function tauriTransport(events: TransportEvents): Transport {
           connection: request.connection,
           session: request.session,
           characteristic: request.characteristic,
-          value,
+          value: bytesToBase64(value),
         });
         return;
       }
@@ -399,7 +415,7 @@ export function tauriTransport(events: TransportEvents): Transport {
               session: sessionOf(request.connection, request.session),
               characteristic: request.characteristic,
             },
-            request.value,
+            base64ToBytes(request.value),
             request.writeType,
           ),
         );
@@ -426,7 +442,7 @@ export function tauriTransport(events: TransportEvents): Transport {
           session: request.session,
           characteristic: request.characteristic,
           descriptor: request.descriptor,
-          value,
+          value: bytesToBase64(value),
         });
         return;
       }
@@ -439,7 +455,7 @@ export function tauriTransport(events: TransportEvents): Transport {
               characteristic: request.characteristic,
               descriptor: request.descriptor,
             },
-            request.value,
+            base64ToBytes(request.value),
           ),
         );
         frame({

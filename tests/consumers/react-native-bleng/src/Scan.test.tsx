@@ -133,8 +133,8 @@ it('requires a successfully started owner; accepted scan is not running and uses
 it('projects optional advertisement facts and bounded binary prefixes without using a peripheral ID', async () => {
   current.scan.nextEvent.mockResolvedValueOnce({ advertisement: {
     ...advertisement(), localName: '', rssi: 0, connectable: false,
-    manufacturerData: [{ companyId: 76, payload: Uint8Array.from({ length: 24 }, (_, i) => i).buffer }],
-    serviceData: [{ serviceUuid: '180d', payload: new Uint8Array([255, 0]).buffer }],
+    manufacturerData: [{ companyId: 76, payload: Uint8Array.from({ length: 24 }, (_, i) => i) }],
+    serviceData: [{ serviceUuid: '180d', payload: new Uint8Array([255, 0]) }],
   } }).mockResolvedValueOnce({ advertisement: { ...advertisement(), localName: undefined } })
   await startedApp()
   await press('start-scan')

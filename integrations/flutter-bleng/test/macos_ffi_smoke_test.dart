@@ -81,13 +81,10 @@ void main() {
       await bridge.retire(ownerId);
       raw.dispose();
 
-      // 2. Verify createBlengCentral -> initialize -> close against real CoreBluetooth on macOS.
+      // 2. Verify createBlengCentral -> adapter -> close against real CoreBluetooth on macOS.
       final central = await createBlengCentral(lifecycle: bridge);
-      final init = await central.initialize();
-      expect(init.snapshot, isNotNull);
-      final closed = await central.close();
-      expect(closed.closed, isTrue);
-      expect(closed.failure, isNull);
+      expect(central.adapter.state, isNotNull);
+      await central.close();
     },
     skip: !enabled
         ? 'Set BLENG_MACOS_SMOKE=1 on macOS (or run `just flutter::macos-smoke`).'

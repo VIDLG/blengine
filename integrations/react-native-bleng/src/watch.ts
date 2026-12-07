@@ -27,10 +27,10 @@ function isIdle(event: unknown): boolean {
  * Seed the UI from `initialize()`; this lane reports changes only. It stops on `ended` or a
  * terminal failure, and the unsubscribe only ends this loop.
  */
-export async function watchAdapter(
+export function watchAdapter(
   central: BlengCentral,
   listener: (event: BlengAdapterNext) => void,
-): Promise<StopWatching> {
+): StopWatching {
   const submission = central.beginAdapterObservation()
   if (isBlengFailure(submission)) {
     listener(submission)
@@ -75,10 +75,10 @@ export async function watchAdapter(
  * The end is retained, so a link that already ended answers on the first pull. A timeout is idle
  * and retried; the unsubscribe only ends this loop.
  */
-export async function watchEnd(
+export function watchEnd(
   connection: BlengConnection,
   listener: (event: BlengConnectionNext) => void,
-): Promise<StopWatching> {
+): StopWatching {
   let stopped = false
   void (async () => {
     while (!stopped) {

@@ -7,32 +7,17 @@ import 'companion.dart';
 import 'errors.dart';
 import 'inventory.dart';
 import 'lifecycle.dart';
+import 'peripheral.dart';
 import 'scan.dart';
 
-/// Factory creating the underlying UniFFI [ffi.CentralInterface] for the current platform.
+/// Internal factory creating the underlying UniFFI [ffi.CentralInterface] for tests.
 typedef BlengCentralFactory = ffi.CentralInterface Function();
-
-/// Result of [BlengCentral.initialize].
-class BlengInitializeResult {
-  const BlengInitializeResult({this.snapshot, this.failure});
-
-  final core.AdapterSnapshot? snapshot;
-  final BlengFailureInfo? failure;
-}
-
-/// Result of [BlengCentral.close].
-class BlengCloseResult {
-  const BlengCloseResult({required this.closed, this.failure});
-
-  final bool closed;
-  final BlengFailureInfo? failure;
-}
 
 /// Thrown when startup fails and best-effort cleanup also failed or remained incomplete.
 class BlengStartupCleanupException extends BlengOperationException {
   const BlengStartupCleanupException(super.failure, this.close);
 
-  final Future<BlengCloseResult> Function() close;
+  final Future<void> Function() close;
 }
 
 ffi.CentralInterface _defaultCentralFactory() {
@@ -54,6 +39,12 @@ ffi.CentralInterface _defaultCentralFactory() {
 /// Assembles, retains, and starts one Rust `Central` owner for the current platform
 /// (iOS, macOS, or Android).
 Future<BlengCentral> createBlengCentral({
+  BlengLifecycleBridge lifecycle = const MethodChannelBlengLifecycleBridge(),
+}) =>
+    createBlengCentralForTesting(lifecycle: lifecycle);
+
+/// Internal entry point allowing unit tests to inject a fake [ffi.CentralInterface].
+Future<BlengCentral> createBlengCentralForTesting({
   BlengLifecycleBridge lifecycle = const MethodChannelBlengLifecycleBridge(),
   BlengCentralFactory? centralFactory,
 }) async {
@@ -85,8 +76,24 @@ Future<BlengCentral> createBlengCentral({
       throw BlengStartupCleanupException(
         failure,
         cleanup.closed
-            ? () => Future<BlengCloseResult>.value(cleanup)
-            : () => _shutdownCentral(central, lifecycle, held: held),
+            ? () async {
+                if (cleanup.failure != null) {
+                  throw BlengOperationException(cleanup.failure!);
+                }
+              }
+            : () async {
+                final retry =
+                    await _shutdownCentral(central, lifecycle, held: held);
+                if (!retry.closed || retry.failure != null) {
+                  throw BlengOperationException(
+                    retry.failure ??
+                        bridgeFailure(
+                          core.FailureDomain.lifecycle,
+                          'Owner retirement did not complete.',
+                        ),
+                  );
+                }
+              },
       );
     }
     throw BlengOperationException(failure);
@@ -100,25 +107,14 @@ class BlengCentral {
   final core.AdapterSnapshot adapter;
   final BlengLifecycleBridge _lifecycle;
   ffi.CentralInterface? _central;
-  Future<BlengCloseResult>? _closing;
+  Future<void>? _closing;
   bool _closingRequested = false;
 
-  Future<BlengInitializeResult> initialize() {
-    if (!_isAvailable()) {
-      return Future<BlengInitializeResult>.value(
-        BlengInitializeResult(
-          failure: submissionUnavailable(
-            'Central session is closing or already closed.',
-          ),
-        ),
-      );
-    }
-    return Future<BlengInitializeResult>.value(
-      BlengInitializeResult(snapshot: adapter),
-    );
-  }
+  /// Whether this central owner has completed retirement.
+  bool get isClosed => _central == null;
 
-  BlengScan beginScan(core.ScanOptions options) {
+  /// Submits a scan with [options] (defaults to unfiltered scan).
+  BlengScan beginScan([BlengScanOptions options = const BlengScanOptions()]) {
     final central = _central;
     if (central == null) {
       throw BlengOperationException(
@@ -133,45 +129,59 @@ class BlengCentral {
     );
   }
 
-  BlengAdapterObservationSubmission beginAdapterObservation() {
+  /// Opens an adapter state/authorization observation lane.
+  BlengAdapterObservation beginAdapterObservation() {
     final owner = _laneOwner();
-    return owner == null
-        ? BlengAdapterObservationSubmission(failure: laneUnavailable())
-        : submitAdapterObservation(owner);
+    if (owner == null) {
+      throw BlengOperationException(laneUnavailable());
+    }
+    return submitAdapterObservation(owner);
   }
 
-  BlengDeviceQuerySubmission beginDeviceQuery(
+  /// Submits a read-only device inventory query.
+  BlengOperation<List<core.DeviceRecord>> beginDeviceQuery(
     core.DeviceQueryKind kind, [
     List<String> serviceUuids = const <String>[],
   ]) {
     final owner = _laneOwner();
-    return owner == null
-        ? BlengDeviceQuerySubmission(failure: laneUnavailable())
-        : submitDeviceQuery(owner, kind, serviceUuids);
+    if (owner == null) {
+      throw BlengOperationException(laneUnavailable());
+    }
+    return submitDeviceQuery(owner, kind, serviceUuids);
   }
 
-  BlengPeripheralAdoptSubmission adoptPeripheral(String key) {
+  /// Adopts one inventory key as an addressable [BlengPeripheral].
+  BlengPeripheral adoptPeripheral(String key) {
     final owner = _laneOwner();
-    return owner == null
-        ? BlengPeripheralAdoptSubmission(failure: laneUnavailable())
-        : submitAdoptPeripheral(owner, key);
+    if (owner == null) {
+      throw BlengOperationException(laneUnavailable());
+    }
+    return submitAdoptPeripheral(owner, key);
   }
 
-  BlengPlatformAdoptSubmission adoptPlatform(String platformId) {
+  /// Resolves a platform identifier into an addressable [BlengPeripheral].
+  BlengOperation<BlengPeripheral> adoptPlatform(String platformId) {
     final owner = _laneOwner();
-    return owner == null
-        ? BlengPlatformAdoptSubmission(failure: laneUnavailable())
-        : submitAdoptPlatform(owner, platformId);
+    if (owner == null) {
+      throw BlengOperationException(laneUnavailable());
+    }
+    return submitAdoptPlatform(owner, platformId);
   }
 
-  BlengCompanionPresenceSubmission beginCompanionPresence() {
+  /// Opens an edge-triggered companion presence observation lane.
+  BlengCompanionPresence beginCompanionPresence() {
     final owner = _laneOwner();
-    return owner == null
-        ? BlengCompanionPresenceSubmission(failure: laneUnavailable())
-        : submitCompanionPresence(owner);
+    if (owner == null) {
+      throw BlengOperationException(laneUnavailable());
+    }
+    return submitCompanionPresence(owner);
   }
 
-  Future<BlengCloseResult> close() {
+  /// Explicitly retires this central owner and verifies native resource-zero cleanup.
+  ///
+  /// Throws [BlengOperationException] if retirement or cleanup fails. Calling [close]
+  /// again after a completed close is a no-op.
+  Future<void> close() {
     _closingRequested = true;
     final inFlight = _closing;
     if (inFlight != null) {
@@ -179,9 +189,7 @@ class BlengCentral {
     }
     final central = _central;
     if (central == null) {
-      return Future<BlengCloseResult>.value(
-        const BlengCloseResult(closed: true),
-      );
+      return Future<void>.value();
     }
     final pending = _shutdownCentral(central, _lifecycle).then((receipt) {
       if (receipt.closed) {
@@ -189,7 +197,15 @@ class BlengCentral {
       } else {
         _closing = null;
       }
-      return receipt;
+      if (!receipt.closed || receipt.failure != null) {
+        throw BlengOperationException(
+          receipt.failure ??
+              bridgeFailure(
+                core.FailureDomain.lifecycle,
+                'Owner retirement did not complete.',
+              ),
+        );
+      }
     });
     _closing = pending;
     return pending;
@@ -206,7 +222,14 @@ class BlengCentral {
   }
 }
 
-Future<BlengCloseResult> _shutdownCentral(
+class _ShutdownOutcome {
+  const _ShutdownOutcome({required this.closed, this.failure});
+
+  final bool closed;
+  final BlengFailureInfo? failure;
+}
+
+Future<_ShutdownOutcome> _shutdownCentral(
   ffi.CentralInterface central,
   BlengLifecycleBridge lifecycle, {
   bool held = true,
@@ -229,8 +252,11 @@ Future<BlengCloseResult> _shutdownCentral(
         central.dispose();
       }
     }
-    return BlengCloseResult(closed: closeReceipt.ownerClosed, failure: failure);
+    return _ShutdownOutcome(
+      closed: closeReceipt.ownerClosed,
+      failure: failure,
+    );
   } catch (error) {
-    return BlengCloseResult(closed: false, failure: toCentralFailure(error));
+    return _ShutdownOutcome(closed: false, failure: toCentralFailure(error));
   }
 }

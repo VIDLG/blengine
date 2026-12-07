@@ -346,8 +346,8 @@ export function scanFailureText(failure: BlengFailureInfo): string {
   return `${failure.domain}/${failure.code}: ${failure.message}${platform
     ? ` [${platform.platform}${platform.code === undefined ? '' : `/${platform.code}`}${platform.name === undefined ? '' : ` ${platform.name}`}${platform.message === undefined ? '' : `: ${platform.message}`}]` : ''}`
 }
-function binary(payload: ArrayBuffer): string {
-  const prefix = Array.from(new Uint8Array(payload, 0, Math.min(16, payload.byteLength)),
+function binary(payload: Uint8Array): string {
+  const prefix = Array.from(payload.subarray(0, Math.min(16, payload.byteLength)),
     byte => byte.toString(16).padStart(2, '0')).join(' ')
   return `${payload.byteLength} bytes [${prefix}${payload.byteLength > 16 ? ' …' : ''}]`
 }
@@ -1066,7 +1066,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       let pending: PendingOperation<unknown>
       try {
         pending = pendingOperation(
-          entry.capability.beginWrite(payload.buffer, writeType), timeout,
+          entry.capability.beginWrite(payload, writeType), timeout,
         )
         // The submission settles here: `beginWrite` returned a capability, and the wait
         // that follows is a separate receipt. Leaving this pending would hide an accepted
@@ -1545,7 +1545,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     const submission = record('descriptor-read')
     publish(run, { error: undefined })
     try {
-      let pending: PendingOperation<{ value?: ArrayBuffer }>
+      let pending: PendingOperation<{ value?: Uint8Array }>
       try {
         pending = pendingOperation(descriptor.beginRead(), timeout)
         settle(submission, 'succeeded')
@@ -1569,7 +1569,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
         }
         publish(run, {
           descriptorPhase: 'done',
-          descriptorValue: Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join(''),
+          descriptorValue: Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(''),
           error: undefined,
         })
       } catch (cause) {
@@ -1607,7 +1607,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     try {
       let pending: PendingOperation<BlengReceipt>
       try {
-        pending = pendingOperation(descriptor.beginWrite(bytes.buffer as ArrayBuffer), timeout)
+        pending = pendingOperation(descriptor.beginWrite(bytes), timeout)
         settle(submission, 'succeeded')
       } catch (cause) {
         const detail = operationFailureText(cause)

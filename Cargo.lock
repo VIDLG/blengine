@@ -195,7 +195,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "bleng"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-backend-android",
  "bleng-backend-apple",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-backend-android"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-backend-kit",
  "bleng-core",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-backend-apple"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-backend-kit",
  "bleng-core",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-backend-in-memory"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-backend-kit",
  "bleng-core",
@@ -244,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-backend-kit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-core",
  "tracing",
@@ -252,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "scopeguard",
@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-desktop-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng",
  "bleng-backend-in-memory",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-ffi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng",
  "bleng-backend-in-memory",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "bleng",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-testkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-backend-in-memory",
  "bleng-core",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "bleng-wire"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bleng-core",
  "serde",

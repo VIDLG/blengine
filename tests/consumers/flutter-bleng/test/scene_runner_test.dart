@@ -2,6 +2,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_bleng/flutter_bleng.dart';
+import 'package:flutter_bleng/src/facade/central.dart'
+    show createBlengCentralForTesting;
+import 'package:flutter_bleng/src/generated/bleng_core.dart'
+    show BluetoothUuid, ScanOptions, ServiceData;
 import 'package:flutter_bleng/src/generated/bleng_ffi.dart' as ffi;
 import 'package:flutter_bleng_host/main.dart';
 import 'package:flutter_bleng_host/scene/ids.dart';
@@ -147,7 +151,7 @@ void main() {
         registry: registry,
         sceneBridge: bridge,
         startWatcher: false,
-        createCentral: () => createBlengCentral(
+        createCentral: () => createBlengCentralForTesting(
           lifecycle: _NoopLifecycle(),
           centralFactory: () => _FakeCentral(),
         ),

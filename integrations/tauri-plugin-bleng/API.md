@@ -66,14 +66,14 @@ const where = {
   characteristic: gatt.services[0].characteristics[0].id,
 };
 const read = await bleng.beginReadCharacteristic(where);
-const value = await read.wait(5_000);            // base64, exactly as the wire carries bytes
+const value = await read.wait(5_000);            // Uint8Array (decoded from IPC base64)
 
 // 6. Subscribe and pull values; `beginDisable` is the terminal.
 const subscription = await bleng.beginSubscription(where, "platform_default");
 await subscription.waitUntilEnabled(5_000);
 for (;;) {
   const item = await subscription.nextEvent(10_000);
-  if (item.kind === "value") console.log(item.value);   // base64
+  if (item.kind === "value") console.log(item.value);   // Uint8Array
   if (item.kind === "ended") break;
 }
 const disable = await subscription.beginDisable();
@@ -294,7 +294,7 @@ await disable.wait(5_000);                                    // also the lane's
 ```ts
 const gatt = await (await bleng.beginDiscoverGatt(connection)).wait(10_000);
 const value = await (await bleng.beginReadCharacteristic(where)).wait(5_000);
-await (await bleng.beginWriteCharacteristic(where, base64, "withResponse")).wait(5_000);
+await (await bleng.beginWriteCharacteristic(where, bytes, "withResponse")).wait(5_000);
 
 const mtu = await (await bleng.beginQueryMtu(connection)).wait(5_000);
 await (await bleng.beginRequestMtu(connection, 247)).wait(5_000);
@@ -361,7 +361,7 @@ interface Failure {
 - Window bookkeeping has its own codes, because React Native holds objects where this surface
   holds ids: `unknown_operation`, `wrong_operation`, `unknown_connection`, `no_scan`,
   `no_subscription`, `scan_active`.
-- `isFailure(error)` and `isIdle(error)` narrow a caught rejection.
+- `BlengError` (`extends Error implements Failure`) is thrown by commands and input validation; `isFailure(error)` and `isIdle(error)` narrow a caught rejection, and `run(capability, { timeoutMs, signal })` forwards an `AbortSignal` to `cancel()`.
 - Every wait takes an explicit `timeoutMs`; there is no global deadline and no implicit retry.
 - **A wait is one-shot; a deadline is not a terminal.** A timeout ends that wait, but the operation
   is still in flight: `cancel_operation` can still withdraw it, a retry answers

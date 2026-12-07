@@ -64,14 +64,14 @@ const where = {
   characteristic: gatt.services[0].characteristics[0].id,
 };
 const read = await bleng.beginReadCharacteristic(where);
-const value = await read.wait(5_000);            // base64，与 wire 携带字节的方式一致
+const value = await read.wait(5_000);            // Uint8Array（已在边界从 IPC base64 解码）
 
 // 6. 订阅并拉取值；`beginDisable` 是终止。
 const subscription = await bleng.beginSubscription(where, "platform_default");
 await subscription.waitUntilEnabled(5_000);
 for (;;) {
   const item = await subscription.nextEvent(10_000);
-  if (item.kind === "value") console.log(item.value);   // base64
+  if (item.kind === "value") console.log(item.value);   // Uint8Array
   if (item.kind === "ended") break;
 }
 const disable = await subscription.beginDisable();
@@ -276,7 +276,7 @@ await disable.wait(5_000);                                    // 同时也是 la
 ```ts
 const gatt = await (await bleng.beginDiscoverGatt(connection)).wait(10_000);
 const value = await (await bleng.beginReadCharacteristic(where)).wait(5_000);
-await (await bleng.beginWriteCharacteristic(where, base64, "withResponse")).wait(5_000);
+await (await bleng.beginWriteCharacteristic(where, bytes, "withResponse")).wait(5_000);
 
 const mtu = await (await bleng.beginQueryMtu(connection)).wait(5_000);
 await (await bleng.beginRequestMtu(connection, 247)).wait(5_000);
@@ -337,7 +337,7 @@ interface Failure {
   att_code? }`——供日志使用，永不用于控制流。
 - 窗口记账有自己的一套 code，因为 React Native 持有对象，而这里持有 id：`unknown_operation`、
   `wrong_operation`、`unknown_connection`、`no_scan`、`no_subscription`、`scan_active`。
-- `isFailure(error)` 与 `isIdle(error)` 用于收窄捕获到的拒绝。
+- 命令与参数校验统一抛出 `BlengError`（`extends Error implements Failure`）；`isFailure(error)` 与 `isIdle(error)` 用于收窄捕获到的拒绝，`run(capability, { timeoutMs, signal })` 可将 `AbortSignal` 转发到 `cancel()`。
 - 每次等待都显式传入 `timeoutMs`；没有全局 deadline，也没有隐式重试。
 - **等待是一次性的，而超时不是终止。** 超时结束的是这一次等待，操作仍在进行：
   `cancel_operation` 仍可撤回它，重试会得到 `bleng.operation_result_consumed`，而真正的终止会花掉

@@ -17,12 +17,13 @@ interface LaneEventShape {
 
 export interface ShareableLane<TEvent> {
   nextEvent(timeoutMs: number): Promise<TEvent>
+  detach?(): void
 }
 
 export interface SharedLane<TEvent> {
   /** Add one listener. Returns an unsubscribe function; unsubscribing never stops the lane. */
   subscribe(listener: (event: TEvent) => void): () => void
-  /** Close this local fan-out. A pending native pull stays pending until its own timeout. */
+  /** Close this local fan-out and detach the underlying observation cursor when supported. */
   close(): void
 }
 
@@ -102,6 +103,11 @@ export function shareLane<TEvent>(
     close() {
       stopped = true
       listeners.clear()
+      try {
+        lane.detach?.()
+      } catch {
+        // Detach is best-effort observation cleanup.
+      }
     },
   }
 }

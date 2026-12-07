@@ -1,4 +1,6 @@
 import 'package:flutter_bleng/flutter_bleng.dart';
+import 'package:flutter_bleng/src/facade/central.dart'
+    show createBlengCentralForTesting;
 import 'package:flutter_bleng/src/generated/bleng_ffi.dart' as ffi;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -104,7 +106,7 @@ void main() {
       final lifecycle = _RecordingLifecycle();
       final fake = _FakeCentral(id: 7);
 
-      final central = await createBlengCentral(
+      final central = await createBlengCentralForTesting(
         lifecycle: lifecycle,
         centralFactory: () => fake,
       );
@@ -112,39 +114,28 @@ void main() {
       expect(lifecycle.calls, <String>['ensureReady', 'hold:7']);
       expect(central.adapter.state, AdapterState.poweredOn);
       expect(central.adapter.name, 'FakeAdapter');
+      expect(central.isClosed, isFalse);
 
-      final init = await central.initialize();
-      expect(init.snapshot?.name, 'FakeAdapter');
-
-      final close1 = await central.close();
-      final close2 = await central.close();
-      expect(close1.closed, isTrue);
-      expect(close1.failure, isNull);
-      expect(close2.closed, isTrue);
+      await central.close();
+      await central.close();
+      expect(central.isClosed, isTrue);
       expect(fake.shutdownCalls, 1);
       expect(lifecycle.calls, <String>['ensureReady', 'hold:7', 'retire:7']);
 
-      final initAfterClose = await central.initialize();
-      expect(initAfterClose.snapshot, isNull);
-      expect(initAfterClose.failure?.code, 'submissionUnavailable');
-
-      expect(
-        () => central.beginScan(
-          ScanOptions(serviceUuids: const <BluetoothUuid>[], allowDuplicates: false),
-        ),
-        throwsA(
-          isA<BlengOperationException>().having(
-            (e) => e.failure.code,
-            'code',
-            'submissionUnavailable',
-          ),
-        ),
+      final unavailable = isA<BlengOperationException>().having(
+        (e) => e.failure.code,
+        'code',
+        'submissionUnavailable',
       );
-      expect(central.beginAdapterObservation().failure?.code, 'submissionUnavailable');
-      expect(central.beginDeviceQuery(DeviceQueryKind.connected).failure?.code, 'submissionUnavailable');
-      expect(central.adoptPeripheral('p1').failure?.code, 'submissionUnavailable');
-      expect(central.adoptPlatform('id1').failure?.code, 'submissionUnavailable');
-      expect(central.beginCompanionPresence().failure?.code, 'submissionUnavailable');
+      expect(() => central.beginScan(), throwsA(unavailable));
+      expect(() => central.beginAdapterObservation(), throwsA(unavailable));
+      expect(
+        () => central.beginDeviceQuery(DeviceQueryKind.connected),
+        throwsA(unavailable),
+      );
+      expect(() => central.adoptPeripheral('p1'), throwsA(unavailable));
+      expect(() => central.adoptPlatform('id1'), throwsA(unavailable));
+      expect(() => central.beginCompanionPresence(), throwsA(unavailable));
     });
 
     test('rolls back cleanly when start fails', () async {
@@ -155,7 +146,10 @@ void main() {
       );
 
       await expectLater(
-        createBlengCentral(lifecycle: lifecycle, centralFactory: () => fake),
+        createBlengCentralForTesting(
+          lifecycle: lifecycle,
+          centralFactory: () => fake,
+        ),
         throwsA(
           isA<BlengOperationException>()
               .having((e) => e.failure.code, 'code', 'central.platform_failure')
@@ -173,7 +167,10 @@ void main() {
       final fake = _FakeCentral(id: 23);
 
       await expectLater(
-        createBlengCentral(lifecycle: lifecycle, centralFactory: () => fake),
+        createBlengCentralForTesting(
+          lifecycle: lifecycle,
+          centralFactory: () => fake,
+        ),
         throwsA(
           isA<BlengOperationException>()
               .having((e) => e.failure.code, 'code', 'lifecycle.hold_failed')
@@ -204,7 +201,10 @@ void main() {
 
       BlengStartupCleanupException? caught;
       try {
-        await createBlengCentral(lifecycle: lifecycle, centralFactory: () => fake);
+        await createBlengCentralForTesting(
+          lifecycle: lifecycle,
+          centralFactory: () => fake,
+        );
       } on BlengStartupCleanupException catch (error) {
         caught = error;
       }
@@ -213,9 +213,7 @@ void main() {
       expect(caught!.failure.code, 'central.platform_failure');
       expect(lifecycle.calls, <String>['ensureReady', 'hold:19']);
 
-      final retry = await caught.close();
-      expect(retry.closed, isTrue);
-      expect(retry.failure, isNull);
+      await caught.close();
       expect(lifecycle.calls, <String>['ensureReady', 'hold:19', 'retire:19']);
     });
   });

@@ -53,8 +53,8 @@ export function describe(cause: unknown): string {
     : cause instanceof Error ? cause.message : String(cause)
 }
 
-function bytes(value: ArrayBuffer): string {
-  const view = new Uint8Array(value, 0, Math.min(16, value.byteLength))
+function bytes(value: Uint8Array): string {
+  const view = value.subarray(0, Math.min(16, value.byteLength))
   const shown = Array.from(view, byte => byte.toString(16).padStart(2, '0')).join(' ')
   return `${value.byteLength} bytes [${shown}]`
 }

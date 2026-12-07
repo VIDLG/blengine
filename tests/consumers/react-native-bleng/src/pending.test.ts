@@ -78,12 +78,12 @@ function fakeSignal(alreadyAborted = false) {
 describe('pendingOperation', () => {
   it('settles with the value the operation waited for, on the declared budget', async () => {
     const read = readCapability()
-    read.wait.mockResolvedValue({ value: new Uint8Array([7]).buffer })
+    read.wait.mockResolvedValue({ value: new Uint8Array([7]) })
 
     const pending = pendingOperation(submission(read), 5_000)
 
     expect(read.wait).toHaveBeenCalledWith(5_000)
-    await expect(pending.result).resolves.toEqual({ value: new Uint8Array([7]).buffer })
+    await expect(pending.result).resolves.toEqual({ value: new Uint8Array([7]) })
   })
 
   it('raises a refused submission synchronously, before anything is submitted', () => {
@@ -154,13 +154,13 @@ describe('pendingOperation', () => {
     const first = readCapability()
     const second = readCapability()
     first.wait.mockResolvedValue({ failure: cancelled })
-    second.wait.mockResolvedValue({ value: new Uint8Array([1]).buffer })
+    second.wait.mockResolvedValue({ value: new Uint8Array([1]) })
 
     const one = pendingOperation(submission(first), 100)
     const two = pendingOperation(submission(second), 200)
 
     await expect(one.result).rejects.toMatchObject({ code: 'bleng.cancelled' })
-    await expect(two.result).resolves.toEqual({ value: new Uint8Array([1]).buffer })
+    await expect(two.result).resolves.toEqual({ value: new Uint8Array([1]) })
     expect(first.cancel).not.toHaveBeenCalled()
     expect(second.cancel).not.toHaveBeenCalled()
   })
@@ -203,13 +203,13 @@ describe('pendingOperation', () => {
 
   it('types the settled value from the submission, with no lane list to maintain', async () => {
     const read = readCapability()
-    read.wait.mockResolvedValue({ value: new ArrayBuffer(1) })
+    read.wait.mockResolvedValue({ value: new Uint8Array(1) })
     const submitted: BlengReadSubmission = submission(read)
 
     // Compile-time assertion: the settled arm, not the submission union, and not the failure arm.
     const settled: Promise<BlengReadOutcome> = pendingOperation(submitted, 100).result
 
-    await expect(settled).resolves.toEqual({ value: new ArrayBuffer(1) })
+    await expect(settled).resolves.toEqual({ value: new Uint8Array(1) })
   })
 
   it('aborting submits the operation cancel but leaves the result to native', async () => {
@@ -224,8 +224,8 @@ describe('pendingOperation', () => {
 
     expect(read.cancel).toHaveBeenCalledTimes(1)
     // Abort is a request, not rollback: `result` still settles from the native outcome.
-    finish({ value: new Uint8Array([9]).buffer })
-    await expect(pending.result).resolves.toEqual({ value: new Uint8Array([9]).buffer })
+    finish({ value: new Uint8Array([9]) })
+    await expect(pending.result).resolves.toEqual({ value: new Uint8Array([9]) })
     await Promise.resolve()
     expect(controller.removeEventListener).toHaveBeenCalledTimes(1)
   })
@@ -244,7 +244,7 @@ describe('pendingOperation', () => {
 
   it('detaches the abort listener once the operation settles', async () => {
     const read = readCapability()
-    read.wait.mockResolvedValue({ value: new ArrayBuffer(1) })
+    read.wait.mockResolvedValue({ value: new Uint8Array(1) })
     const controller = fakeSignal()
 
     const pending = pendingOperation(submission(read), 5_000, controller.signal)
@@ -291,9 +291,9 @@ describe('requireAccepted', () => {
 describe('run', () => {
   it('is the one-liner: settles the outcome with the declared budget', async () => {
     const read = readCapability()
-    read.wait.mockResolvedValue({ value: new Uint8Array([1]).buffer })
+    read.wait.mockResolvedValue({ value: new Uint8Array([1]) })
 
-    await expect(run(submission(read), 1_000)).resolves.toEqual({ value: new Uint8Array([1]).buffer })
+    await expect(run(submission(read), 1_000)).resolves.toEqual({ value: new Uint8Array([1]) })
     expect(read.wait).toHaveBeenCalledWith(1_000)
   })
 
@@ -330,7 +330,7 @@ describe('requireOutcome', () => {
 describe('isBlengFailure', () => {
   it('recognises the one failure shape and nothing else', () => {
     expect(isBlengFailure({ failure: unreadable })).toBe(true)
-    expect(isBlengFailure({ value: new Uint8Array([0]).buffer })).toBe(false)
+    expect(isBlengFailure({ value: new Uint8Array([0]) })).toBe(false)
     expect(isBlengFailure({})).toBe(false)
     expect(isBlengFailure({ failure: null })).toBe(false)
     expect(isBlengFailure(undefined)).toBe(false)

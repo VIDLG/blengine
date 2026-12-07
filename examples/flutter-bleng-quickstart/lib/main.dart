@@ -40,6 +40,7 @@ class QuickstartHomePage extends StatefulWidget {
 class _QuickstartHomePageState extends State<QuickstartHomePage> {
   BlengCentral? _central;
   BlengScan? _scan;
+  StreamSubscription<BlengScanEvent>? _scanSub;
   bool _busy = false;
   bool _scanning = false;
   String _status = 'idle';
@@ -99,21 +100,37 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
       _status = 'scanning';
     });
     try {
-      final scan = central.beginScan(
-        ScanOptions(serviceUuids: const <BluetoothUuid>[], allowDuplicates: false),
-      );
+      final scan = central.beginScan();
       _scan = scan;
-      final started = await scan.waitUntilStarted(5000);
-      if (!started.isOk) {
-        if (!mounted) return;
-        setState(() {
-          _scanning = false;
-          _error = started.failure.toString();
-          _status = 'scan failed';
-        });
-        return;
-      }
-      unawaited(_drainScan(scan));
+      await scan.waitUntilStarted(const Duration(seconds: 5));
+      _scanSub = scan
+          .events(pollTimeout: const Duration(seconds: 2))
+          .listen(
+            (event) {
+              if (!mounted || !identical(_scan, scan)) return;
+              switch (event) {
+                case BlengScanAdvertisement():
+                  setState(() {
+                    _seen[event.peripheral.key] = event;
+                  });
+                case BlengScanEnded(:final end):
+                  setState(() {
+                    _scanning = false;
+                    _status = 'scan ended (${end.reason.name})';
+                  });
+              }
+            },
+            onError: (Object error) {
+              if (!mounted || !identical(_scan, scan)) return;
+              setState(() {
+                _scanning = false;
+                _error = error is BlengOperationException
+                    ? error.failure.toString()
+                    : error.toString();
+                _status = 'scan error';
+              });
+            },
+          );
     } on BlengOperationException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -124,41 +141,17 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
     }
   }
 
-  Future<void> _drainScan(BlengScan scan) async {
-    while (mounted && identical(_scan, scan) && _scanning) {
-      final next = await scan.nextEvent(2000);
-      if (!mounted || !identical(_scan, scan)) {
-        return;
-      }
-      if (next.advertisement != null) {
-        final ad = next.advertisement!;
-        setState(() {
-          _seen[ad.peripheral.key()] = ad;
-        });
-      } else if (next.ended != null) {
-        setState(() {
-          _scanning = false;
-          _status = 'scan ended (${next.ended!.reason.name})';
-        });
-        return;
-      } else if (next.failure != null && next.failure!.code != 'timeout') {
-        setState(() {
-          _scanning = false;
-          _error = next.failure.toString();
-          _status = 'scan error';
-        });
-        return;
-      }
-    }
-  }
-
   Future<void> _stopScan() async {
     final scan = _scan;
+    final sub = _scanSub;
     _scan = null;
+    _scanSub = null;
+    await sub?.cancel();
     if (scan == null) return;
-    final sub = scan.beginStop();
-    if (sub.stop != null) {
-      await sub.stop!.wait(5000);
+    try {
+      await scan.beginStop().wait(const Duration(seconds: 5));
+    } on BlengOperationException {
+      // Best-effort stop during UI toggle/close.
     }
     scan.detach();
     if (!mounted) return;
@@ -178,12 +171,18 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
       await _stopScan();
       final central = _central;
       if (central == null) return;
-      final receipt = await central.close();
+      await central.close();
       if (!mounted) return;
       setState(() {
-        _central = receipt.closed ? null : central;
-        _status = receipt.closed ? 'closed' : 'close failed';
-        _error = receipt.failure?.toString();
+        _central = null;
+        _status = 'closed';
+        _error = null;
+      });
+    } on BlengOperationException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _status = 'close failed';
+        _error = error.failure.toString();
       });
     } finally {
       if (mounted) {
@@ -196,6 +195,7 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
 
   @override
   void dispose() {
+    unawaited(_scanSub?.cancel());
     _scan?.detach();
     final central = _central;
     if (central != null) {
@@ -253,7 +253,7 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
                   final ad = items[index];
                   return ListTile(
                     title: Text(ad.localName ?? '(unnamed)'),
-                    subtitle: Text(ad.peripheral.key()),
+                    subtitle: Text(ad.peripheral.key),
                     trailing: Text(ad.rssi != null ? '${ad.rssi} dBm' : ''),
                   );
                 },

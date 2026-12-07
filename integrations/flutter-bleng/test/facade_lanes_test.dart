@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_bleng/flutter_bleng.dart';
 import 'package:flutter_bleng/src/facade/scan.dart';
+import 'package:flutter_bleng/src/generated/bleng_core.dart' as core;
 import 'package:flutter_bleng/src/generated/bleng_ffi.dart' as ffi;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -93,11 +94,13 @@ void main() {
       final ad1 = ffi.ForeignScanAdvertisement(
         peripheral: _FakePeripheral('k1', 'DK-A'),
         localName: 'DK-A',
-        advertisedServices: <BluetoothUuid>[BluetoothUuid(value: '0000180d-0000-1000-8000-00805f9b34fb')],
+        advertisedServices: <core.BluetoothUuid>[
+          core.BluetoothUuid(value: '0000180d-0000-1000-8000-00805f9b34fb'),
+        ],
         manufacturerData: <ManufacturerData>[
           ManufacturerData(companyId: 0x0059, payload: Uint8List.fromList(<int>[1, 2])),
         ],
-        serviceData: const <ServiceData>[],
+        serviceData: const <core.ServiceData>[],
         rssi: -52,
         connectable: true,
       );
@@ -109,25 +112,68 @@ void main() {
       ]);
 
       final scan = BlengScan(fake);
-      expect((await scan.waitUntilStarted(1000)).isOk, isTrue);
+      await scan.waitUntilStarted(const Duration(seconds: 1));
+      expect(scan.isScanning, isTrue);
 
-      final invalid = await scan.nextEvent(0);
-      expect(invalid.failure?.code, 'invalid_timeout');
+      await expectLater(
+        scan.nextEvent(Duration.zero),
+        throwsA(
+          isA<BlengOperationException>()
+              .having((e) => e.failure.code, 'code', 'invalid_timeout'),
+        ),
+      );
       expect(fake.pullCalls, 0);
 
-      final first = await scan.nextEvent(1000);
-      expect(first.advertisement?.localName, 'DK-A');
-      expect(first.advertisement?.rssi, -52);
+      final first = await scan.nextEvent(const Duration(seconds: 1));
+      expect(first, isA<BlengScanAdvertisement>());
+      final adv = first as BlengScanAdvertisement;
+      expect(adv.localName, 'DK-A');
+      expect(adv.peripheral.key, 'k1');
+      expect(adv.peripheral.localName, 'DK-A');
+      expect(adv.rssi, -52);
       expect(fake.pullCalls, 1);
 
-      final second = await scan.nextEvent(1000);
-      expect(second.ended?.reason, BlengEndReason.requested);
+      final second = await scan.nextEvent(const Duration(seconds: 1));
+      expect(second, isA<BlengScanEnded>());
+      expect((second as BlengScanEnded).end.reason, BlengEndReason.requested);
       expect(fake.pullCalls, 1);
 
       scan.detach();
-      final afterDetach = await scan.nextEvent(1000);
-      expect(afterDetach.failure?.code, 'delivery.detached');
+      await expectLater(
+        scan.nextEvent(const Duration(seconds: 1)),
+        throwsA(
+          isA<BlengOperationException>()
+              .having((e) => e.failure.code, 'code', 'delivery.detached'),
+        ),
+      );
       expect(fake.detached, isTrue);
+    });
+
+    test('events() stream yields sealed events and closes on terminal', () async {
+      final ad1 = ffi.ForeignScanAdvertisement(
+        peripheral: _FakePeripheral('k2', 'DK-B'),
+        localName: 'DK-B',
+        advertisedServices: const <core.BluetoothUuid>[],
+        manufacturerData: const <ManufacturerData>[],
+        serviceData: const <core.ServiceData>[],
+        rssi: -60,
+        connectable: true,
+      );
+      final fake = _FakeScan(<ffi.ForeignScanBatch>[
+        ffi.ForeignScanBatch(
+          advertisements: <ffi.ForeignScanAdvertisement>[ad1],
+          ended: ffi.ForeignScanEnd(reason: ffi.ForeignScanEndReason.requested),
+        ),
+      ]);
+
+      final scan = BlengScan(fake);
+      final received = await scan
+          .events(pollTimeout: const Duration(seconds: 1))
+          .toList();
+      expect(received, hasLength(2));
+      expect(received[0], isA<BlengScanAdvertisement>());
+      expect((received[0] as BlengScanAdvertisement).localName, 'DK-B');
+      expect(received[1], isA<BlengScanEnded>());
     });
 
     test('reports ownerClosed without pulling once owner is unavailable', () async {
@@ -136,8 +182,9 @@ void main() {
       final scan = BlengScan(fake, () => available);
       available = false;
 
-      final next = await scan.nextEvent(1000);
-      expect(next.ended?.reason, BlengEndReason.ownerClosed);
+      final next = await scan.nextEvent(const Duration(seconds: 1));
+      expect(next, isA<BlengScanEnded>());
+      expect((next as BlengScanEnded).end.reason, BlengEndReason.ownerClosed);
       expect(fake.pullCalls, 0);
     });
   });
@@ -155,19 +202,31 @@ void main() {
       ]);
 
       final sub = BlengSubscription(fake);
-      final enabled = await sub.waitUntilEnabled(1000);
-      expect(enabled.mode, NotificationMode.notification);
+      final mode = await sub.waitUntilEnabled(const Duration(seconds: 1));
+      expect(mode, NotificationMode.notification);
 
-      final v1 = await sub.nextEvent(1000);
-      expect(v1.value, Uint8List.fromList(<int>[0xAA, 0xBB]));
-      final v2 = await sub.nextEvent(1000);
-      expect(v2.value, Uint8List.fromList(<int>[0xCC]));
-      final end = await sub.nextEvent(1000);
-      expect(end.ended?.reason, BlengEndReason.requested);
+      final v1 = await sub.nextEvent(const Duration(seconds: 1));
+      expect(
+        (v1 as BlengSubscriptionValue).value,
+        Uint8List.fromList(<int>[0xAA, 0xBB]),
+      );
+      final v2 = await sub.nextEvent(const Duration(seconds: 1));
+      expect(
+        (v2 as BlengSubscriptionValue).value,
+        Uint8List.fromList(<int>[0xCC]),
+      );
+      final end = await sub.nextEvent(const Duration(seconds: 1));
+      expect((end as BlengSubscriptionEnded).end.reason, BlengEndReason.requested);
       expect(fake.pullCalls, 1);
 
-      sub.dispose();
-      expect((await sub.nextEvent(1000)).failure?.code, 'delivery.detached');
+      sub.detach();
+      await expectLater(
+        sub.nextEvent(const Duration(seconds: 1)),
+        throwsA(
+          isA<BlengOperationException>()
+              .having((e) => e.failure.code, 'code', 'delivery.detached'),
+        ),
+      );
     });
   });
 
@@ -177,22 +236,10 @@ void main() {
         central: _ThrowingCentral(),
         isAvailable: () => true,
       );
-      final invalidCases = <ScanOptions>[
-        ScanOptions(
-          serviceUuids: const <BluetoothUuid>[],
-          allowDuplicates: false,
-          companyId: -1,
-        ),
-        ScanOptions(
-          serviceUuids: const <BluetoothUuid>[],
-          allowDuplicates: false,
-          minRssi: -40000,
-        ),
-        ScanOptions(
-          serviceUuids: const <BluetoothUuid>[],
-          allowDuplicates: false,
-          android: AndroidScanOptions(reportDelayMs: -5),
-        ),
+      final invalidCases = <BlengScanOptions>[
+        const BlengScanOptions(companyId: -1),
+        const BlengScanOptions(minRssi: -40000),
+        BlengScanOptions(android: AndroidScanOptions(reportDelayMs: -5)),
       ];
       for (final options in invalidCases) {
         expect(

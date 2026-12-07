@@ -129,8 +129,8 @@ function createFakeClient(overrides: Partial<TauriBlengClient> = {}): {
       rssi: -48,
       name: "BlengPeer",
       services: [SERVICE_UUID],
-      manufacturerData: [{ companyId: 89, payload: btoa("\x01\x02") }],
-      serviceData: [{ serviceUuid: SERVICE_UUID, payload: btoa("\xaa\xbb") }],
+      manufacturerData: [{ companyId: 89, payload: new Uint8Array([0x01, 0x02]) }],
+      serviceData: [{ serviceUuid: SERVICE_UUID, payload: new Uint8Array([0xaa, 0xbb]) }],
       connectable: true,
     },
   ];
@@ -172,9 +172,9 @@ function createFakeClient(overrides: Partial<TauriBlengClient> = {}): {
     connectionEnd: async () => linkEndGate.promise,
     beginDisconnect: async () => cap(undefined),
     beginDiscoverGatt: async () => cap({ session: "7", services }),
-    beginReadCharacteristic: async () => cap(btoa("hi")),
+    beginReadCharacteristic: async () => cap(new TextEncoder().encode("hi")),
     beginWriteCharacteristic: async () => cap(undefined),
-    beginReadDescriptor: async () => cap(btoa("\x01\x00")),
+    beginReadDescriptor: async () => cap(new Uint8Array([0x01, 0x00])),
     beginWriteDescriptor: async () => cap(undefined),
     beginReadRssi: async () => cap(-52),
     beginQueryMtu: async () =>
@@ -313,7 +313,7 @@ describe("Tauri RN-aligned SceneHarness", () => {
       session: "7",
       subscription: "55",
       characteristic: "11",
-      value: btoa("\xde\xad"),
+      value: new Uint8Array([0xde, 0xad]),
     });
     await ctrl.pullNotification();
     expect(ctrl.getSnapshot().view.notifySamples[0]).toBe("2 bytes [de ad]");
@@ -352,7 +352,7 @@ describe("Tauri RN-aligned SceneHarness", () => {
   });
 
   it("reports cancelled queued read, passive disconnect, and closedWithError honestly", async () => {
-    const readWait = deferred<string>();
+    const readWait = deferred<Uint8Array>();
     const fake = createFakeClient({
       beginReadCharacteristic: async () => ({
         operation: 7,

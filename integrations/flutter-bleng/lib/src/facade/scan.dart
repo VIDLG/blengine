@@ -20,8 +20,59 @@ class ScanOwner {
   final bool Function() isAvailable;
 }
 
+/// Options and filters for [BlengCentral.beginScan].
+class BlengScanOptions {
+  const BlengScanOptions({
+    this.serviceUuids = const <String>[],
+    this.namePrefix,
+    this.exactName,
+    this.companyId,
+    this.minRssi,
+    this.manufacturerData,
+    this.android,
+    this.allowDuplicates = false,
+  });
+
+  final List<String> serviceUuids;
+  final String? namePrefix;
+  final String? exactName;
+  final int? companyId;
+  final int? minRssi;
+  final core.ManufacturerDataFilter? manufacturerData;
+  final core.AndroidScanOptions? android;
+  final bool allowDuplicates;
+
+  core.ScanOptions toCore() => core.ScanOptions(
+        serviceUuids:
+            serviceUuids.map((u) => core.BluetoothUuid(value: u)).toList(),
+        namePrefix: namePrefix,
+        exactName: exactName,
+        companyId: companyId,
+        minRssi: minRssi,
+        manufacturerData: manufacturerData,
+        android: android,
+        allowDuplicates: allowDuplicates,
+      );
+}
+
+/// Service data advertised for one service UUID.
+class BlengServiceData {
+  const BlengServiceData({
+    required this.serviceUuid,
+    required this.payload,
+  });
+
+  final String serviceUuid;
+  final Uint8List payload;
+}
+
+/// One event yielded by [BlengScan].
+sealed class BlengScanEvent {
+  const BlengScanEvent();
+}
+
 /// One scanned advertisement with its owner-scoped peripheral capability.
-class BlengScanAdvertisement {
+final class BlengScanAdvertisement extends BlengScanEvent {
   const BlengScanAdvertisement({
     required this.peripheral,
     this.localName,
@@ -36,30 +87,20 @@ class BlengScanAdvertisement {
   final String? localName;
   final List<String> advertisedServices;
   final List<core.ManufacturerData> manufacturerData;
-  final List<core.ServiceData> serviceData;
+  final List<BlengServiceData> serviceData;
   final int? rssi;
   final bool? connectable;
 }
 
-/// One observation pulled from [BlengScan.nextEvent].
-class BlengScanNext {
-  const BlengScanNext({this.advertisement, this.ended, this.failure});
+/// Terminal event on a scan lane.
+final class BlengScanEnded extends BlengScanEvent {
+  const BlengScanEnded(this.end);
 
-  final BlengScanAdvertisement? advertisement;
-  final BlengEnd? ended;
-  final BlengFailureInfo? failure;
-}
-
-/// Submission result of [BlengScan.beginStop].
-class BlengScanStopSubmission {
-  const BlengScanStopSubmission({this.stop, this.failure});
-
-  final BlengScanStop? stop;
-  final BlengFailureInfo? failure;
+  final BlengEnd end;
 }
 
 /// Submits one scan against the generated `Central`.
-BlengScan submitScan(ScanOwner owner, core.ScanOptions options) {
+BlengScan submitScan(ScanOwner owner, BlengScanOptions options) {
   if (!owner.isAvailable()) {
     throw BlengOperationException(
       submissionUnavailable(
@@ -72,14 +113,14 @@ BlengScan submitScan(ScanOwner owner, core.ScanOptions options) {
     throw BlengOperationException(invalidOptions);
   }
   try {
-    final scan = owner.central.beginScan(options: options);
+    final scan = owner.central.beginScan(options: options.toCore());
     return BlengScan(scan, owner.isAvailable);
   } catch (error) {
     throw BlengOperationException(toFfiFailure(error, _scanBridgeMessage));
   }
 }
 
-BlengFailureInfo? _validateScanOptions(core.ScanOptions options) {
+BlengFailureInfo? _validateScanOptions(BlengScanOptions options) {
   final companyId = options.companyId;
   if (companyId != null && (companyId < 0 || companyId > 0xFFFF)) {
     return const BlengFailureInfo(
@@ -101,7 +142,8 @@ BlengFailureInfo? _validateScanOptions(core.ScanOptions options) {
     return const BlengFailureInfo(
       domain: core.FailureDomain.input,
       code: 'invalid_scan_options',
-      message: 'manufacturerData.companyId must be a 16-bit unsigned integer (0..65535)',
+      message:
+          'manufacturerData.companyId must be a 16-bit unsigned integer (0..65535)',
     );
   }
   final reportDelayMs = options.android?.reportDelayMs;
@@ -116,39 +158,19 @@ BlengFailureInfo? _validateScanOptions(core.ScanOptions options) {
   return null;
 }
 
-/// Active scan handle with bounded start wait, batched pull cursor, and explicit stop.
+/// Active scan handle with bounded start wait, batched pull cursor, [Stream] view, and explicit stop.
 class BlengScan {
   BlengScan(this._scan, [this._isOwnerAvailable = _alwaysAvailable]);
 
   final ffi.CentralScanInterface _scan;
   final bool Function() _isOwnerAvailable;
 
-  final Queue<BlengScanNext> _buffered = Queue<BlengScanNext>();
+  final Queue<BlengScanEvent> _buffered = Queue<BlengScanEvent>();
   bool _detached = false;
   int _generation = 0;
 
-  Future<BlengReceipt> waitUntilStarted(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengReceipt(failure: invalidTimeout);
-    }
-    try {
-      await _scan.waitStarted(timeoutMs: timeoutMs);
-      return const BlengReceipt();
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _scanBridgeMessage));
-    }
-  }
-
-  Future<BlengReceipt> cancelStart() async {
-    try {
-      return toCancelReceipt(await _scan.cancelStart());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _scanBridgeMessage));
-    }
-  }
-
-  bool isScanning() {
+  /// Whether this scan handle currently observes an active scan.
+  bool get isScanning {
     try {
       return _scan.isScanning();
     } catch (_) {
@@ -156,14 +178,39 @@ class BlengScan {
     }
   }
 
-  Future<BlengScanNext> nextEvent(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengScanNext(failure: invalidTimeout);
+  /// Waits up to [timeout] for the platform to confirm scan startup.
+  Future<void> waitUntilStarted([
+    Duration timeout = defaultOperationTimeout,
+  ]) async {
+    final timeoutMs = durationToTimeoutMs(timeout);
+    try {
+      await _scan.waitStarted(timeoutMs: timeoutMs);
+    } on BlengOperationException {
+      rethrow;
+    } catch (error) {
+      throw BlengOperationException(toFfiFailure(error, _scanBridgeMessage));
     }
+  }
+
+  /// Requests cancellation of an in-flight scan start.
+  Future<core.CancelOutcome> cancelStart() async {
+    try {
+      return await _scan.cancelStart();
+    } on BlengOperationException {
+      rethrow;
+    } catch (error) {
+      throw BlengOperationException(toFfiFailure(error, _scanBridgeMessage));
+    }
+  }
+
+  /// Pulls the next advertisement or terminal scan event within [timeout].
+  Future<BlengScanEvent> nextEvent([
+    Duration timeout = defaultOperationTimeout,
+  ]) async {
+    final timeoutMs = durationToTimeoutMs(timeout);
     if (_detached) {
-      return const BlengScanNext(
-        failure: BlengFailureInfo(
+      throw const BlengOperationException(
+        BlengFailureInfo(
           domain: core.FailureDomain.delivery,
           code: 'delivery.detached',
           message: 'scan observation was detached',
@@ -172,9 +219,7 @@ class BlengScan {
     }
     if (!_isOwnerAvailable()) {
       _buffered.clear();
-      return const BlengScanNext(
-        ended: BlengEnd(reason: BlengEndReason.ownerClosed),
-      );
+      return const BlengScanEnded(BlengEnd(reason: BlengEndReason.ownerClosed));
     }
     if (_buffered.isNotEmpty) {
       return _buffered.removeFirst();
@@ -187,8 +232,8 @@ class BlengScan {
       );
       final items = _toScanBatch(batch, _isOwnerAvailable);
       if (_detached || _generation != generation) {
-        return const BlengScanNext(
-          failure: BlengFailureInfo(
+        throw const BlengOperationException(
+          BlengFailureInfo(
             domain: core.FailureDomain.delivery,
             code: 'delivery.detached',
             message: 'scan observation was detached',
@@ -197,8 +242,8 @@ class BlengScan {
       }
       if (!_isOwnerAvailable()) {
         _buffered.clear();
-        return const BlengScanNext(
-          ended: BlengEnd(reason: BlengEndReason.ownerClosed),
+        return const BlengScanEnded(
+          BlengEnd(reason: BlengEndReason.ownerClosed),
         );
       }
       final first = items.first;
@@ -206,21 +251,42 @@ class BlengScan {
         _buffered.addLast(items[i]);
       }
       return first;
+    } on BlengOperationException {
+      rethrow;
     } catch (error) {
-      return BlengScanNext(failure: toFfiFailure(error, _scanBridgeMessage));
+      throw BlengOperationException(toFfiFailure(error, _scanBridgeMessage));
     }
   }
 
-  BlengScanStopSubmission beginStop() {
-    try {
-      return BlengScanStopSubmission(stop: BlengScanStop(_scan.beginStop()));
-    } catch (error) {
-      return BlengScanStopSubmission(
-        failure: toFfiFailure(error, _scanBridgeMessage),
+  /// Exposes this scan's observation cursor as a Dart [Stream].
+  ///
+  /// Cancelling the stream subscription detaches local observation only; call [beginStop]
+  /// to stop the radio scan.
+  Stream<BlengScanEvent> events({
+    Duration pollTimeout = defaultStreamPollTimeout,
+  }) =>
+      pullLaneStream<BlengScanEvent>(
+        nextEvent: nextEvent,
+        isTerminal: (event) => event is BlengScanEnded,
+        onDetach: detach,
+        pollTimeout: pollTimeout,
       );
+
+  /// Submits a scan stop operation.
+  BlengOperation<void> beginStop() {
+    try {
+      final op = _scan.beginStop();
+      return BlengOperation<void>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _scanBridgeMessage,
+      );
+    } catch (error) {
+      throw BlengOperationException(toFfiFailure(error, _scanBridgeMessage));
     }
   }
 
+  /// Detaches local observation without stopping the underlying scan.
   void detach() {
     _detached = true;
     _generation += 1;
@@ -231,86 +297,48 @@ class BlengScan {
       // Detach is observation-only; a failure here has no native stop to report.
     }
   }
-
-  void dispose() => detach();
 }
 
-/// In-flight scan stop command.
-class BlengScanStop {
-  BlengScanStop(this._stop);
-
-  final ffi.CentralScanStopInterface _stop;
-
-  Future<BlengReceipt> wait(int timeoutMs) async {
-    final invalidTimeout = validateTimeoutMs(timeoutMs);
-    if (invalidTimeout != null) {
-      return BlengReceipt(failure: invalidTimeout);
-    }
-    try {
-      await _stop.wait(timeoutMs: timeoutMs);
-      return const BlengReceipt();
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _scanBridgeMessage));
-    }
-  }
-
-  Future<BlengReceipt> cancel() async {
-    try {
-      return toCancelReceipt(await _stop.cancel());
-    } catch (error) {
-      return BlengReceipt(failure: toFfiFailure(error, _scanBridgeMessage));
-    }
-  }
-}
-
-List<BlengScanNext> _toScanBatch(
+List<BlengScanEvent> _toScanBatch(
   ffi.ForeignScanBatch batch,
   bool Function() isOwnerAvailable,
 ) {
-  final items = <BlengScanNext>[
-    for (final ad in batch.advertisements)
-      BlengScanNext(advertisement: _toScanAdvertisement(ad, isOwnerAvailable)),
+  final items = <BlengScanEvent>[
+    for (final adv in batch.advertisements)
+      BlengScanAdvertisement(
+        peripheral: BlengPeripheral(adv.peripheral, isOwnerAvailable),
+        localName: adv.localName,
+        advertisedServices:
+            adv.advertisedServices.map((uuid) => uuid.value).toList(),
+        manufacturerData: adv.manufacturerData
+            .map(
+              (entry) => core.ManufacturerData(
+                companyId: entry.companyId,
+                payload: Uint8List.fromList(entry.payload),
+              ),
+            )
+            .toList(),
+        serviceData: adv.serviceData
+            .map(
+              (entry) => BlengServiceData(
+                serviceUuid: entry.serviceUuid.value,
+                payload: Uint8List.fromList(entry.payload),
+              ),
+            )
+            .toList(),
+        rssi: adv.rssi,
+        connectable: adv.connectable,
+      ),
   ];
   if (batch.ended != null) {
-    items.add(BlengScanNext(ended: toScanEnd(batch.ended!)));
+    items.add(BlengScanEnded(toScanEnd(batch.ended!)));
   }
   if (items.isEmpty) {
-    return <BlengScanNext>[
-      BlengScanNext(
-        failure: bridgeFailure(core.FailureDomain.delivery, _scanBridgeMessage),
-      ),
-    ];
+    throw BlengOperationException(
+      bridgeFailure(core.FailureDomain.delivery, _scanBridgeMessage),
+    );
   }
   return items;
-}
-
-BlengScanAdvertisement _toScanAdvertisement(
-  ffi.ForeignScanAdvertisement value,
-  bool Function() isOwnerAvailable,
-) {
-  return BlengScanAdvertisement(
-    peripheral: BlengPeripheral(value.peripheral, isOwnerAvailable),
-    localName: value.localName,
-    advertisedServices: value.advertisedServices.map((u) => u.value).toList(),
-    manufacturerData: value.manufacturerData
-        .map(
-          (entry) => core.ManufacturerData(
-            companyId: entry.companyId,
-            payload: Uint8List.fromList(entry.payload),
-          ),
-        )
-        .toList(),
-    serviceData: value.serviceData
-        .map(
-          (entry) => core.ServiceData(
-            serviceUuid: entry.serviceUuid,
-            payload: Uint8List.fromList(entry.payload),
-          ),
-        )
-        .toList(),
-    rssi: value.rssi,
-    connectable: value.connectable,
-  );
 }
 
 bool _alwaysAvailable() => true;

@@ -17,3 +17,8 @@ export function copyByteArray(value: ArrayBuffer | ArrayBufferView | ArrayLike<n
   }
   return Uint8Array.from(value).buffer
 }
+
+/** Own a fresh `Uint8Array` copy of native bytes. */
+export function copyUint8Array(value: ArrayBuffer | ArrayBufferView | ArrayLike<number>): Uint8Array {
+  return new Uint8Array(copyByteArray(value))
+}

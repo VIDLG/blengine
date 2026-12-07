@@ -35,13 +35,13 @@ function properties(flags: Partial<BlengCharacteristicProperties>): BlengCharact
 }
 
 function descriptorFixture() {
-  const readWait = jest.fn<Promise<{ value?: ArrayBuffer }>, [number]>()
+  const readWait = jest.fn<Promise<{ value?: Uint8Array }>, [number]>()
   const writeWait = jest.fn<Promise<BlengReceipt>, [number]>()
   const beginWrite = jest.fn()
   const descriptor = {
     uuid: () => CCCD,
     beginRead: () => ({ read: { wait: readWait, cancel: jest.fn() } } as unknown as BlengDescriptorRead),
-    beginWrite: (value: ArrayBuffer) => {
+    beginWrite: (value: Uint8Array) => {
       // A platform may refuse the submission before anything is queued (CoreBluetooth refuses
       // a direct CCCD write), so the fixture lets a test return that refusal itself.
       return beginWrite(value)
@@ -135,7 +135,7 @@ it('reads the peer\u2019s own CCCD value as a separate fact', async () => {
   const cccd = descriptorFixture()
   await linked([cccd.descriptor])
   expect(fact('descriptor')).toBe('none')
-  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x00, 0x00]).buffer })
+  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x00, 0x00]) })
   await press('descriptor-read')
   expect(fact('descriptor')).toBe('done')
   expect(fact('descriptorValue')).toBe('0000')
@@ -149,7 +149,7 @@ it('counts settled reads, so a same-value re-read is still a new fact', async ()
   const cccd = descriptorFixture()
   await linked([cccd.descriptor])
   expect(fact('descriptorReadTotal')).toBe('0')
-  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x00, 0x00]).buffer })
+  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x00, 0x00]) })
   await press('descriptor-read')
   expect(fact('descriptorValue')).toBe('0000')
   expect(fact('descriptorReadTotal')).toBe('1')
@@ -173,14 +173,14 @@ it('writes back exactly the bytes the peer reported, and only after a read', asy
   await linked([cccd.descriptor])
   // Nothing was read yet, so there is nothing honest to write.
   expect(screen.getByTestId('descriptor-write')).toBeDisabled()
-  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x01, 0x00]).buffer })
+  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x01, 0x00]) })
   await press('descriptor-read')
   expect(fact('descriptorValue')).toBe('0100')
   cccd.writeWait.mockResolvedValue({})
   await press('descriptor-write')
   expect(fact('descriptorWrite')).toBe('done')
   expect(cccd.beginWrite).toHaveBeenCalledTimes(1)
-  expect(Array.from(new Uint8Array(cccd.beginWrite.mock.calls[0][0] as ArrayBuffer)))
+  expect(Array.from(cccd.beginWrite.mock.calls[0][0] as Uint8Array))
     .toEqual([0x01, 0x00])
 })
 
@@ -201,7 +201,7 @@ it('reports a platform that refuses the write as itself, not as a failed write',
   // `unsupported` rather than blur it into `failed`, and the bytes it read stay on screen.
   const cccd = descriptorFixture()
   await linked([cccd.descriptor])
-  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x00, 0x00]).buffer })
+  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x00, 0x00]) })
   await press('descriptor-read')
   expect(fact('descriptorValue')).toBe('0000')
   cccd.beginWrite.mockReturnValue({
