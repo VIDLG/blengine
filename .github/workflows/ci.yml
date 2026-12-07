@@ -77,6 +77,7 @@ jobs:
         run: |
           pixi run cargo test --locked -p bleng-backend-apple
           pixi run just desktop::check-apple
+          pixi run python -m unittest tools.tests.react_native.test_recipe_wiring -q
 
       - name: Shared Dashboard Typecheck, Unit Tests & React Compiler Build
         run: |

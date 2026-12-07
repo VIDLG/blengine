@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 import unittest
 
 from tools.tests.support.recipes import ROOT, dry_run
@@ -192,6 +193,10 @@ class RecipeWiringTests(unittest.TestCase):
         for command in android + ios_build + ios:
             self.assertFalse(any("react-native-internal" in part for part in command))
 
+    @unittest.skipUnless(
+        sys.platform == "darwin",
+        "just recipe apple::ios-device-doctor carries [macos]",
+    )
     def test_ios_doctor_has_no_hidden_build_or_setup_dependencies(self) -> None:
         for mode, app in (
             ("build-signing", ""),

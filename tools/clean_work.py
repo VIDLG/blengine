@@ -441,7 +441,7 @@ def build_plan(
                         else _RUN_DIRECTORY.match(child.name) is not None
                     )
                 ),
-                key=lambda child: child.stat().st_mtime,
+                key=lambda child: (child.stat().st_mtime, child.name),
                 reverse=True,
             )
             for run in runs[keep_runs:]:
