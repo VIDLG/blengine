@@ -1,6 +1,11 @@
 # BLEngine
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [在线项目主页](https://vidlg.github.io/blengine/) · [GitHub Releases 发布页](https://github.com/VIDLG/blengine/releases)
+
+[![CI](https://github.com/VIDLG/blengine/actions/workflows/ci.yml/badge.svg)](https://github.com/VIDLG/blengine/actions/workflows/ci.yml)
+[![Packages](https://github.com/VIDLG/blengine/actions/workflows/packages.yml/badge.svg)](https://github.com/VIDLG/blengine/actions/workflows/packages.yml)
+[![Docs](https://github.com/VIDLG/blengine/actions/workflows/docs-checks.yml/badge.svg)](https://github.com/VIDLG/blengine/actions/workflows/docs-checks.yml)
+[![Release](https://img.shields.io/github/v/release/VIDLG/blengine?label=release)](https://github.com/VIDLG/blengine/releases/latest)
 
 BLEngine 是以纯 Rust 为核心的跨平台低功耗蓝牙（BLE Central）协议栈，统一服务 **React Native**、**Flutter**、**Tauri 2** 与**桌面/守护进程**应用：一份规范契约（canonical contract）、一个异步运行时（async runtime）、纯 Rust 平台后端，以及极薄的自动生成跨语言绑定。上层业务代码只面对明确的命令、有界拉取流（bounded pull lanes）与结构化错误码，而各操作系统底层的回调、句柄、线程约束与超时看门狗全部收敛在各自的后端层内。
 

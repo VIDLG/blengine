@@ -82,6 +82,11 @@ docs-install:
 docs-check-mermaid:
     npm run check:mermaid
 
+# Build the static bilingual GitHub Pages homepage + TypeDoc bundle into `.work/pages-site`.
+pages-build:
+    npm run docs:api
+    python -m tools.pages_site --out .work/pages-site
+
 # Report shipped source size per package and per file, excluding tests.
 loc *args:
     python -m tools.loc {{ args }}

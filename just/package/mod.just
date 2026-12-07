@@ -24,6 +24,10 @@ core:
 tauri-guest: core
     python -m tools.packaging.dist npm integrations/tauri-plugin-bleng/guest-js --dist {{quote(dist_root)}}
 
+# Pack the Flutter FFI plugin (`flutter_bleng`) into dist/ and verify it.
+flutter:
+    python -m tools.packaging.dist pub integrations/flutter-bleng --dist {{quote(dist_root)}}
+
 # Merge the staged Android Maven repositories into one local repository package. Gradle consumers
 # add a single `maven { url }`; the coordinates (`dev.blengine:*`) are the ones the RN module already
 # declares. Requires the Android staging recipes to have run.
@@ -37,7 +41,7 @@ apple:
     python -m tools.packaging.dist podspec --source .work/staged/apple-bleng-react-native --dist {{quote(dist_root)}}
 
 # Every package line that can be built without a native staging prerequisite.
-all: rn tauri-guest
+all: rn tauri-guest flutter
 
 # Re-check every package already under dist/, by kind (manifest, sha256, delivery rules).
 verify:
@@ -82,7 +86,7 @@ release:
 
 # Render the React Native `Package.swift` rewritten from its local checkout symlink to a published
 # SwiftPM `.binaryTarget(url:, checksum:)` pointing at a GitHub Release tag (read-only preview).
-rn-spm-manifest tag="v0.0.1":
+rn-spm-manifest tag="v0.1.0":
     python -m tools.packaging.dist spm-release --base-url {{quote("https://github.com/VIDLG/blengine/releases/download/" + tag)}} --dist {{quote(dist_root)}}
 
 # Tooling tests (no pnpm, no network).

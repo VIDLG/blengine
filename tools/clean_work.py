@@ -257,6 +257,7 @@ ACTIVE_WORK_DIRS = frozenset(
         "api-snapshot-generated",
         "bleng-ffi-apple",
         "cargo-target",
+        "pages-site",
         "quickstart-typecheck",
         "staged",
         "toolchains",

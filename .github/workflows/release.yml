@@ -1,0 +1,173 @@
+# Build, audit, and attach all cross-platform packages + precompiled native binaries
+# (`dev.blengine:bleng` Android AAR & `BlengFfi` / `BlengFfiNative.xcframework`) to a GitHub Release.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to build and publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate Tag & Version Parity
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Verify Tag Matches VERSION and All Package Manifests
+        id: meta
+        run: |
+          set -euo pipefail
+          raw_tag="${{ inputs.tag || github.ref_name }}"
+          version="$(tr -d '[:space:]' < VERSION)"
+          expected_tag="v${version}"
+          if [ "${raw_tag}" != "${expected_tag}" ]; then
+            echo "error: tag '${raw_tag}' does not match VERSION '${version}' (expected '${expected_tag}')" >&2
+            exit 1
+          fi
+          python3 -m unittest tools.tests.packaging.test_versions -v
+          echo "tag=${raw_tag}" >> "${GITHUB_OUTPUT}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+  build-android:
+    name: Build & Audit Android Maven AAR
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          environments: android
+          cache: true
+
+      - name: Ensure Android Platform 36, Build-Tools 36.0.0 & NDK 28.2.13676358
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          sdkmanager="${sdk}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "${sdkmanager}" ]; then
+            sdkmanager="$(command -v sdkmanager)"
+          fi
+          yes | "${sdkmanager}" --sdk_root="${sdk}" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358" >/dev/null
+
+      - name: Build & ELF-Audit dev.blengine:bleng AAR
+        run: |
+          pixi run -e android python -m tools.packaging.android_aar
+          pixi run python -m tools.packaging.dist maven --repo .work/staged/android-bleng-maven --dist dist-android
+          pixi run python -m tools.packaging.dist verify dist-android
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-android
+          path: dist-android/
+          retention-days: 7
+
+  build-apple:
+    name: Build & Audit Apple XCFramework & Pod
+    needs: validate
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          environments: apple-ci
+          cache: true
+
+      - name: Stage & Symbol-Audit BlengFfi XCFramework
+        run: |
+          pixi run -e apple-ci python -m tools.platform.ios.swift_toolchain verify
+          pixi run -e apple-ci python -m tools.packaging.apple_uniffi --bleng
+          pixi run python -m tools.packaging.fingerprint write apple-bleng
+          pixi run python -m tools.react_native.stage_apple
+          pixi run python -m tools.packaging.dist podspec --source .work/staged/apple-bleng-react-native --dist dist-apple
+          pixi run python -m tools.packaging.dist verify dist-apple
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-apple
+          path: dist-apple/
+          retention-days: 7
+
+  publish:
+    name: Assemble Release & Publish to GitHub Releases
+    needs: [validate, build-android, build-apple]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          environments: default
+          cache: true
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-android
+          path: dist/
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-apple
+          path: dist/
+
+      - name: Pack Cross-Platform npm & Flutter Packages and Smoke-Test
+        run: |
+          pixi run just package::all
+          pixi run just package::smoke
+
+      - name: Export Unified Release Bundle & Verify Checksums
+        run: |
+          set -euo pipefail
+          version="${{ needs.validate.outputs.version }}"
+          pixi run just package::release
+          pixi run just package::verify
+          (cd "dist/release/${version}" && sha256sum -c SHA256SUMS)
+          ls -lh "dist/release/${version}"
+
+      - name: Publish Release Assets to GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.validate.outputs.tag }}
+          name: BLEngine ${{ needs.validate.outputs.tag }}
+          body_path: dist/release/${{ needs.validate.outputs.version }}/RELEASE.md
+          draft: false
+          prerelease: false
+          make_latest: "true"
+          fail_on_unmatched_files: true
+          files: |
+            dist/release/${{ needs.validate.outputs.version }}/*.tgz
+            dist/release/${{ needs.validate.outputs.version }}/*.tar.gz
+            dist/release/${{ needs.validate.outputs.version }}/*.zip
+            dist/release/${{ needs.validate.outputs.version }}/release.json
+            dist/release/${{ needs.validate.outputs.version }}/SHA256SUMS

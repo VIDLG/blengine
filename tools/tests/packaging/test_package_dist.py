@@ -1084,5 +1084,27 @@ class StaleCommandTests(unittest.TestCase):
             return package_dist.main(["verify", *arguments]), output.getvalue()
 
 
+class PubPackageTests(unittest.TestCase):
+    def test_flutter_plugin_packs_deterministically_and_verifies_in_release(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            dist = Path(scratch) / "dist"
+            source = package_dist.PROJECT_ROOT / "integrations" / "flutter-bleng"
+            packed = package_dist.package_pub(source, dist)
+            self.assertEqual(packed.name, "flutter_bleng")
+            self.assertEqual(packed.kind, "pub")
+            self.assertTrue(packed.tarball is not None and packed.tarball.is_file())
+
+            manifest = json.loads(packed.manifest.read_text(encoding="utf-8"))
+            package_dist.verify_pub(packed.manifest.parent, manifest)
+            verdict, reasons = package_dist.stale_package(packed.manifest.parent)
+            self.assertEqual((verdict, reasons), ("fresh", []))
+
+            release = package_dist.build_release(dist)
+            self.assertTrue((release / packed.tarball.name).is_file())
+            self.assertEqual(package_dist.verify_release(dist)["assets"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -52,7 +52,18 @@ DEFAULT_DIST = PROJECT_ROOT / "dist"
 # Directories that are tool output, never package content. Checked as *path segments of
 # directories*: `android/build.gradle` is a file the package needs, `android/build/` is a cache.
 FORBIDDEN_DIRECTORIES = frozenset(
-    {"node_modules", ".build", ".cxx", ".gradle", ".swiftpm", "site", "build"}
+    {
+        "node_modules",
+        ".build",
+        ".cxx",
+        ".gradle",
+        ".swiftpm",
+        "site",
+        "build",
+        ".dart_tool",
+        ".symlinks",
+        "Pods",
+    }
 )
 # Files whose content an integrator's build reads, so a machine-specific path inside one is a real
 # defect rather than a comment in a document.
@@ -345,6 +356,159 @@ def verify_npm(directory: Path, manifest: dict) -> dict:
         violations = check_tree(unpacked)
         violations += _required_entry_points(unpacked, declared)
 
+    if violations:
+        raise PackageError("; ".join(violations))
+    return manifest
+
+
+# --------------------------------------------------------------------------------------------------
+# pub (Flutter / Dart FFI plugin archive)
+# --------------------------------------------------------------------------------------------------
+
+PUB_ALLOWLIST = (
+    "pubspec.yaml",
+    "analysis_options.yaml",
+    "README.md",
+    "README.zh-CN.md",
+    "API.md",
+    "API.zh.md",
+    "LICENSE",
+    "lib",
+    "hook",
+    "android",
+    "ios",
+    "macos",
+)
+PUB_REQUIRED_FILES = (
+    "pubspec.yaml",
+    "LICENSE",
+    "lib/flutter_bleng.dart",
+    "hook/build.dart",
+    "android/build.gradle",
+    "ios/flutter_bleng.podspec",
+    "macos/flutter_bleng.podspec",
+)
+PUB_EXCLUDED_FILES = frozenset({"local.properties"})
+
+
+def _parse_pubspec_header(pubspec_path: Path) -> tuple[str, str]:
+    if not pubspec_path.is_file():
+        raise PackageError(f"missing pubspec.yaml: {pubspec_path}")
+    text = pubspec_path.read_text(encoding="utf-8")
+    name_match = re.search(r"^name:\s*([^\s#]+)", text, re.MULTILINE)
+    version_match = re.search(r"^version:\s*([^\s#]+)", text, re.MULTILINE)
+    if not name_match or not version_match:
+        raise PackageError(f"pubspec.yaml missing name or version: {pubspec_path}")
+    return name_match.group(1).strip(), version_match.group(1).strip()
+
+
+def _copy_pub_entry(src: Path, dst: Path) -> None:
+    if src.name in OS_METADATA_NAMES or src.name in PUB_EXCLUDED_FILES:
+        return
+    if src.is_dir():
+        if src.name in FORBIDDEN_DIRECTORIES:
+            return
+        dst.mkdir(parents=True, exist_ok=True)
+        for child in sorted(src.iterdir()):
+            _copy_pub_entry(child, dst / child.name)
+        return
+    if src.is_file():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+
+def package_pub(source: Path, dist: Path = DEFAULT_DIST) -> Packed:
+    """Pack a Flutter/Dart package source tree into `dist/<name>/<version>/<name>-<version>.tar.gz`."""
+    source = Path(source).resolve()
+    name, version = _parse_pubspec_header(source / "pubspec.yaml")
+
+    with tempfile.TemporaryDirectory() as scratch:
+        staged_root = Path(scratch) / name
+        staged_root.mkdir(parents=True, exist_ok=True)
+        for item in PUB_ALLOWLIST:
+            candidate = source / item
+            if candidate.exists():
+                _copy_pub_entry(candidate, staged_root / item)
+        if (
+            not (staged_root / "LICENSE").is_file()
+            and (PROJECT_ROOT / "LICENSE").is_file()
+        ):
+            shutil.copy2(PROJECT_ROOT / "LICENSE", staged_root / "LICENSE")
+
+        violations = check_tree(staged_root.parent)
+        for required in PUB_REQUIRED_FILES:
+            if not (staged_root / required).is_file():
+                violations.append(f"required pub file missing: {required}")
+        if violations:
+            raise PackageError("; ".join(violations))
+
+        destination = Path(dist) / name / version
+        destination.mkdir(parents=True, exist_ok=True)
+        _prune_other_versions(destination, version)
+        for stale in destination.glob("*.tar.gz"):
+            stale.unlink()
+        tarball = destination / f"{name}-{version}.tar.gz"
+        _deterministic_tarball(staged_root, tarball)
+
+    with tarfile.open(tarball) as archive:
+        entries = len(archive.getmembers())
+        unpacked_bytes = sum(m.size for m in archive.getmembers() if m.isfile())
+
+    manifest = {
+        "kind": "pub",
+        "name": name,
+        "version": version,
+        "private": True,
+        "tarball": tarball.name,
+        "sha256": sha256(tarball),
+        "bytes": tarball.stat().st_size,
+        "entries": entries,
+        "unpacked_bytes": unpacked_bytes,
+        "packer": "dist pub",
+        "source": source.relative_to(PROJECT_ROOT).as_posix()
+        if source.is_relative_to(PROJECT_ROOT)
+        else str(source),
+        **_git_fields(),
+    }
+    manifest_path = destination / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return Packed(
+        name=name, version=version, kind="pub", tarball=tarball, manifest=manifest_path
+    )
+
+
+def verify_pub(directory: Path, manifest: dict) -> dict:
+    """Re-check one Flutter/Dart pub archive against its manifest."""
+    tarball = directory / manifest["tarball"]
+    if not tarball.is_file():
+        raise PackageError(f"manifest names a missing tarball: {tarball}")
+    if sha256(tarball) != manifest["sha256"]:
+        raise PackageError(f"sha256 does not match the manifest: {tarball}")
+    if tarball.stat().st_size != manifest["bytes"]:
+        raise PackageError(f"size does not match the manifest: {tarball}")
+
+    with tempfile.TemporaryDirectory() as scratch:
+        unpacked = Path(scratch)
+        with tarfile.open(tarball) as archive:
+            archive.extractall(unpacked, filter="data")
+        package_root = unpacked / manifest["name"]
+        declared_name, declared_version = _parse_pubspec_header(
+            package_root / "pubspec.yaml"
+        )
+        if declared_name != manifest["name"]:
+            raise PackageError(
+                f"pub package name {declared_name!r} != {manifest['name']!r}"
+            )
+        if declared_version != manifest["version"]:
+            raise PackageError(
+                f"pub package version {declared_version!r} != {manifest['version']!r}"
+            )
+        violations = check_tree(unpacked)
+        for required in PUB_REQUIRED_FILES:
+            if not (package_root / required).is_file():
+                violations.append(f"required pub file missing: {required}")
     if violations:
         raise PackageError("; ".join(violations))
     return manifest
@@ -895,6 +1059,8 @@ def _release_contents(manifest: dict) -> str:
     if kind == "xcframework":
         return f"{manifest['framework']} (SwiftPM binaryTarget)"
     size, entries = manifest.get("bytes"), manifest.get("entries")
+    if kind == "pub" and isinstance(size, int) and isinstance(entries, int):
+        return f"{size} B, {entries} entries (Flutter FFI plugin)"
     if isinstance(size, int) and isinstance(entries, int):
         return f"{size} B, {entries} entries"
     return "npm tarball"
@@ -951,7 +1117,7 @@ def _write_release(directories: list[Path], release: Path, version: str) -> Path
         manifest = json.loads((directory / "manifest.json").read_text("utf-8"))
         kind = manifest.get("kind", "npm")
         name = manifest["name"]
-        if kind == "npm":
+        if kind in ("npm", "pub"):
             source = directory / manifest["tarball"]
             asset = release / manifest["tarball"]
             shutil.copy2(source, asset)
@@ -1058,6 +1224,19 @@ def _write_release(directories: list[Path], release: Path, version: str) -> Path
         report += ["npm — install each tarball directly:", "", "```sh"]
         report += [f"pnpm add file:./{name}" for name, _ in npm_assets]
         report += ["```", ""]
+    pub_assets = [(name, manifest) for name, kind, manifest in assets if kind == "pub"]
+    if pub_assets:
+        pub_name, pub_manifest = pub_assets[0]
+        report += [
+            "Flutter — extract the plugin archive and reference it from `pubspec.yaml`:",
+            "",
+            "```yaml",
+            "dependencies:",
+            f"  {pub_manifest['name']}:",
+            f"    path: ./{pub_manifest['name']}  # extracted from {pub_name}",
+            "```",
+            "",
+        ]
     if any(kind == "maven" for _, kind, _ in assets):
         report += [
             "Android — `settings.gradle.kts` (the extracted path) and the module dependency:",
@@ -1322,6 +1501,8 @@ def verify_package(directory: Path) -> dict:
     kind = manifest.get("kind", "npm")
     if kind == "npm":
         return verify_npm(directory, manifest)
+    if kind == "pub":
+        return verify_pub(directory, manifest)
     if kind == "maven":
         return verify_maven(directory, manifest)
     if kind == "podspec":
@@ -1429,7 +1610,7 @@ def stale_package(directory: Path, runner=subprocess.run) -> tuple[str, list[str
         raise PackageError(f"no manifest.json in {directory}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     kind = manifest.get("kind", "npm")
-    if kind == "npm":
+    if kind in ("npm", "pub"):
         sources = [_input_path(manifest["source"])]
     elif kind == "maven":
         sources = [_input_path(recorded) for recorded in manifest["sources"]]
@@ -1447,6 +1628,8 @@ def stale_package(directory: Path, runner=subprocess.run) -> tuple[str, list[str
         try:
             if kind == "npm":
                 rebuilt = package_npm(sources[0], rebuilt_root, runner=runner)
+            elif kind == "pub":
+                rebuilt = package_pub(sources[0], rebuilt_root)
             elif kind == "maven":
                 rebuilt = package_maven(
                     sources,
@@ -1463,10 +1646,10 @@ def stale_package(directory: Path, runner=subprocess.run) -> tuple[str, list[str
             return "stale", [f"repack-failed:{error}"]
         changes = _fingerprint_changes(
             _npm_payload(directory)
-            if kind == "npm"
+            if kind in ("npm", "pub")
             else _payload_fingerprint(directory),
             _npm_payload(rebuilt.manifest.parent)
-            if kind == "npm"
+            if kind in ("npm", "pub")
             else _payload_fingerprint(rebuilt.manifest.parent),
         )
     return ("fresh", []) if not changes else ("stale", changes)
@@ -1549,6 +1732,12 @@ def main(argv: list[str] | None = None) -> int:
     npm.add_argument("source", type=Path)
     npm.add_argument("--dist", type=Path, default=DEFAULT_DIST)
 
+    pub = subcommands.add_parser(
+        "pub", help="pack one Flutter/Dart source directory into dist/"
+    )
+    pub.add_argument("source", type=Path)
+    pub.add_argument("--dist", type=Path, default=DEFAULT_DIST)
+
     maven = subcommands.add_parser(
         "maven", help="merge staged Maven repositories into dist/"
     )
@@ -1600,7 +1789,7 @@ def main(argv: list[str] | None = None) -> int:
     spm_release.add_argument(
         "--base-url",
         required=True,
-        help="Release download base URL, e.g. https://github.com/VIDLG/blengine/releases/download/v0.0.1",
+        help="Release download base URL, e.g. https://github.com/VIDLG/blengine/releases/download/v0.1.0",
     )
     spm_release.add_argument("--dist", type=Path, default=DEFAULT_DIST)
     spm_release.add_argument(
@@ -1621,6 +1810,19 @@ def main(argv: list[str] | None = None) -> int:
         manifest = json.loads(packed.manifest.read_text(encoding="utf-8"))
         print(
             f"package={packed.name} version={packed.version} kind=npm entries={manifest['entries']} "
+            f"bytes={manifest['bytes']} dir={packed.manifest.parent}"
+        )
+        return 0
+
+    if arguments.command == "pub":
+        try:
+            packed = package_pub(arguments.source, arguments.dist)
+        except PackageError as error:
+            print(f"package=failed kind=pub reason={error}", file=sys.stderr)
+            return 1
+        manifest = json.loads(packed.manifest.read_text(encoding="utf-8"))
+        print(
+            f"package={packed.name} version={packed.version} kind=pub entries={manifest['entries']} "
             f"bytes={manifest['bytes']} dir={packed.manifest.parent}"
         )
         return 0

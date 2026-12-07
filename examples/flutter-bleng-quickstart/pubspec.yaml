@@ -1,7 +1,7 @@
 name: flutter_bleng_quickstart
 description: Minimal runnable Flutter sample consuming flutter_bleng across Android, iOS, and macOS.
 publish_to: 'none'
-version: 0.0.1
+version: 0.1.0
 
 environment:
   sdk: '>=3.10.0 <4.0.0'

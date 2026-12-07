@@ -1,7 +1,9 @@
+val blengVersion = rootProject.file("../../../VERSION").readText().trim()
+
 allprojects {
     repositories {
         maven { url = rootProject.file("../../../.work/staged/android-bleng-maven").toURI() }
-        maven { url = rootProject.file("../../../dist/bleng-android/0.0.1/maven").toURI() }
+        maven { url = rootProject.file("../../../dist/bleng-android/$blengVersion/repo").toURI() }
         google()
         mavenCentral()
     }

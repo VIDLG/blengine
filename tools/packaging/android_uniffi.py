@@ -65,7 +65,7 @@ def main() -> int:
     output_root = cast(Path, arguments.output_root)
     library_name = cast(str, arguments.library_name)
 
-    environment = toolchain_environment()
+    environment = toolchain_environment(build_only=True)
     target_dir = (
         cast(Path, arguments.target_dir).resolve()
         if arguments.target_dir is not None

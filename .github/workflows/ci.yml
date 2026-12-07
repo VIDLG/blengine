@@ -1,0 +1,173 @@
+# Continuous Integration across the 4-layer Rust core, ABI snapshots, cross-framework parity,
+# Apple/macOS CoreBluetooth & Tauri/Dashboard builds, React Native consumer, and Flutter plugin.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-and-abi:
+    name: Rust Core, Lint, Snapshots & Tooling
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          environments: default
+          cache: true
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/sccache
+            .work/cargo-target/debug/deps
+            .work/cargo-target/debug/build
+          key: rust-linux-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            rust-linux-
+
+      - name: Formatting, Clippy, Layering & Profile Checks
+        run: pixi run just lint
+
+      - name: Rust Workspace & Conformance Tests
+        run: pixi run just test::all
+
+      - name: Tauri 2 Plugin MockRuntime Tests & Lint
+        run: |
+          pixi run just tauri::plugin-test
+          pixi run just tauri::plugin-lint
+
+      - name: TypeScript Schema, 6-File API Snapshots & 3-Surface Parity
+        run: |
+          pixi run just binding::ts-check
+          pixi run just binding::snapshot-check
+          pixi run just binding::freeze-inventory-check
+          pixi run just binding::api-parity
+
+      - name: Python Host Tooling & Scene Schema Suite
+        run: TMPDIR=/tmp pixi run just test::tools
+
+  apple-and-web:
+    name: macOS Apple Backend, Dashboard & Tauri
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          environments: default
+          cache: true
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/Library/Caches/Mozilla.sccache
+            ~/.cache/sccache
+          key: rust-macos-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            rust-macos-
+
+      - name: Apple CoreBluetooth Backend Unit Tests & CLI Link Check
+        run: |
+          pixi run cargo test --locked -p bleng-backend-apple
+          pixi run just desktop::check-apple
+
+      - name: Shared Dashboard Typecheck, Unit Tests & React Compiler Build
+        run: |
+          pixi run pnpm --dir frontends/dashboard install --frozen-lockfile
+          pixi run just desktop::web-gate
+          pixi run just desktop::web-stale
+
+      - name: Tauri Quickstart UI, Icons, Bundle Invariants & Workbench Tests
+        run: |
+          pixi run pnpm --dir examples/tauri-quickstart/ui install --frozen-lockfile
+          pixi run just tauri::quickstart-ui
+          pixi run just tauri::quickstart-ui-stale
+          pixi run just tauri::icon-check
+          pixi run just tauri::bundle-check
+          pixi run just tauri::workbench-test
+
+  react-native:
+    name: React Native JSI Package & Consumer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            integrations/react-native-bleng/package-lock.json
+            tests/consumers/react-native-bleng/package-lock.json
+
+      - name: Verify Checked-In ubrn Binding Checksums
+        run: |
+          set -euo pipefail
+          for tree in src/generated cpp/generated cpp/includes; do
+            (cd "integrations/react-native-bleng/${tree}" && sha256sum -c --status SHA256SUMS)
+          done
+
+      - name: Install Package & Formal Host Dependencies
+        run: |
+          npm --prefix integrations/react-native-bleng ci --ignore-scripts --no-audit --no-fund
+          npm --prefix tests/consumers/react-native-bleng ci --ignore-scripts --no-audit --no-fund
+
+      - name: Package Typecheck, Host Autolinking & Jest Suite
+        run: |
+          npm --prefix integrations/react-native-bleng run typecheck
+          npm --prefix tests/consumers/react-native-bleng run typecheck
+          npm --prefix tests/consumers/react-native-bleng test -- --ci
+
+      - name: Quickstart Typecheck & React Compiler Transform
+        run: |
+          python3 -m tools.react_native.quickstart_typecheck
+          python3 -m tools.react_native.quickstart_compile
+
+  flutter:
+    name: Flutter FFI Plugin, Quickstart & Workbench
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2.23.0
+        with:
+          channel: stable
+          cache: true
+
+      - name: Verify Checked-In uniffi-dart Binding Checksums
+        run: |
+          cd integrations/flutter-bleng/lib/src/generated
+          sha256sum -c --status SHA256SUMS
+
+      - name: Analyze & Test flutter_bleng Plugin
+        working-directory: integrations/flutter-bleng
+        run: |
+          flutter pub get --suppress-analytics
+          dart analyze --fatal-infos
+          flutter test --suppress-analytics
+
+      - name: Analyze & Test Flutter Quickstart Sample
+        working-directory: examples/flutter-bleng-quickstart
+        run: |
+          flutter pub get --suppress-analytics
+          dart analyze --fatal-infos .
+          flutter test --suppress-analytics
+
+      - name: Analyze & Test Formal Flutter RF Consumer Workbench
+        working-directory: tests/consumers/flutter-bleng
+        run: |
+          flutter pub get --suppress-analytics
+          dart analyze --fatal-infos .
+          flutter test --suppress-analytics

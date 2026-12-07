@@ -20,7 +20,7 @@ WORK_ROOT = PROJECT_ROOT / ".work" / "android-bleng"
 TARGET_ROOT = PROJECT_ROOT / ".work" / "cargo-target" / "bleng-ffi-android"
 GENERATED_ROOT = WORK_ROOT / "generated"
 MAVEN_ROOT = PROJECT_ROOT / ".work" / "staged" / "android-bleng-maven"
-ARTIFACT_PATH = Path("dev/blengine/bleng/0.0.1/bleng-0.0.1.aar")
+ARTIFACT_PATH = Path("dev/blengine/bleng/0.1.0/bleng-0.1.0.aar")
 BLENG_LIBRARY_NAME = "libbleng_ffi.so"
 PACKAGING_PROJECT = PROJECT_ROOT / "crates/bleng-ffi/android"
 CONFIG = PROJECT_ROOT / "crates/bleng-ffi/android/uniffi.bleng.android.toml"
@@ -243,7 +243,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         print("[android-bleng] toolchain-preflight started", flush=True)
-        environment = toolchain_environment()
+        environment = toolchain_environment(build_only=True)
         print("[android-bleng] toolchain-preflight passed", flush=True)
         environment["CARGO_TARGET_DIR"] = str(TARGET_ROOT)
         host_tag, _ = _ndk_host_tag()

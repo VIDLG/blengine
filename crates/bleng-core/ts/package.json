@@ -1,6 +1,6 @@
 {
   "name": "@blengine/bleng-core",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "license": "MIT",
   "private": true,
   "description": "Generated canonical BLeng TypeScript model and failure types (ts-rs output from crates/bleng-core). Do not edit index.ts by hand.",

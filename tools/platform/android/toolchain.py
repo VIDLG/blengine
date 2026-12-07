@@ -118,6 +118,9 @@ def _android_packages() -> tuple[AndroidPackage, ...]:
 
 
 PACKAGES = _android_packages()
+BUILD_PACKAGE_DIRECTORIES = frozenset(
+    {"build-tools/36.0.0", "platforms/android-36", "ndk/28.2.13676358"}
+)
 
 
 def configured_sdk_root() -> ConfiguredPath:
@@ -255,9 +258,35 @@ def verify_packages() -> None:
         )
 
 
-def toolchain_environment() -> dict[str, str]:
-    verify_android_cli()
-    verify_packages()
+def verify_build_packages() -> None:
+    """Verify only the compile-time SDK/NDK packages required for headless AAR builds."""
+    root = sdk_root()
+    failures: list[str] = []
+    for package in PACKAGES:
+        if package.directory not in BUILD_PACKAGE_DIRECTORIES:
+            continue
+        directory = root / Path(package.directory)
+        if not directory.is_dir():
+            failures.append(f"missing directory {directory}")
+            continue
+        if package.directory == "ndk/28.2.13676358":
+            failures.extend(package_problems(package, root))
+            continue
+        for relative in package.required_files:
+            required = directory / Path(relative)
+            if not required.is_file():
+                failures.append(f"missing required file {required}")
+    if failures:
+        joined = "\n  - ".join(failures)
+        raise RuntimeError(f"Android build SDK at {root} is incomplete:\n  - {joined}")
+
+
+def toolchain_environment(*, build_only: bool = False) -> dict[str, str]:
+    if build_only:
+        verify_build_packages()
+    else:
+        verify_android_cli()
+        verify_packages()
     root = sdk_root()
     environment = os.environ.copy()
     environment["ANDROID_HOME"] = str(root)

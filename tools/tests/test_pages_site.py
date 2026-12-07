@@ -1,0 +1,49 @@
+"""Verify the bilingual GitHub Pages homepage builder."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools import pages_site
+
+
+class PagesSiteTests(unittest.TestCase):
+    def test_builds_bilingual_homepage_without_external_cdn_links(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch) / "site"
+            typedoc = Path(scratch) / "typedoc"
+            typedoc.mkdir()
+            (typedoc / "index.html").write_text("<h1>TypeDoc</h1>\n", encoding="utf-8")
+
+            built = pages_site.build_site(out, typedoc_dir=typedoc)
+            self.assertEqual(built, out)
+            self.assertTrue((out / ".nojekyll").is_file())
+            self.assertTrue((out / "styles.css").is_file())
+            self.assertTrue((out / "app.js").is_file())
+            self.assertTrue((out / "api" / "react-native" / "index.html").is_file())
+
+            html_text = (out / "index.html").read_text(encoding="utf-8")
+            version = pages_site.read_version()
+            self.assertIn(f"v{version}", html_text)
+            self.assertIn("./api/react-native/index.html", html_text)
+            for surface in ("React Native", "Flutter", "Tauri 2", "bleng-desktop"):
+                self.assertIn(surface, html_text)
+            self.assertIn("i18n-en", html_text)
+            self.assertIn("i18n-zh", html_text)
+            # Every link except github.com must be self-hosted (zero external font/script CDNs).
+            for forbidden in (
+                "fonts.googleapis.com",
+                "unpkg.com",
+                "jsdelivr.net",
+                "cdnjs",
+            ):
+                self.assertNotIn(forbidden, html_text)
+                self.assertNotIn(
+                    forbidden, (out / "styles.css").read_text(encoding="utf-8")
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

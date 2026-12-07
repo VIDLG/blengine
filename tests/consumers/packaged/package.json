@@ -1,7 +1,7 @@
 {
   "name": "bleng-packaged-consumer",
   "private": true,
-  "version": "0.0.1",
+  "version": "0.1.0",
   "packageManager": "pnpm@12.4.1",
   "description": "Artifact-only consumer: installs the packed tarballs from ../../../dist and typechecks a downstream program against them. It resolves no source checkout of integrations/ or crates/.",
   "scripts": {
@@ -9,9 +9,9 @@
     "test": "jest --runInBand"
   },
   "dependencies": {
-    "@blengine/bleng-core": "file:../../../dist/@blengine/bleng-core/0.0.1/blengine-bleng-core-0.0.1.tgz",
-    "@blengine/react-native-bleng": "file:../../../dist/@blengine/react-native-bleng/0.0.1/blengine-react-native-bleng-0.0.1.tgz",
-    "@blengine/tauri-bleng": "file:../../../dist/@blengine/tauri-bleng/0.0.1/blengine-tauri-bleng-0.0.1.tgz",
+    "@blengine/bleng-core": "file:../../../dist/@blengine/bleng-core/0.1.0/blengine-bleng-core-0.1.0.tgz",
+    "@blengine/react-native-bleng": "file:../../../dist/@blengine/react-native-bleng/0.1.0/blengine-react-native-bleng-0.1.0.tgz",
+    "@blengine/tauri-bleng": "file:../../../dist/@blengine/tauri-bleng/0.1.0/blengine-tauri-bleng-0.1.0.tgz",
     "@tauri-apps/api": "2.12.5",
     "react": "19.3.0",
     "react-native": "0.87.1"

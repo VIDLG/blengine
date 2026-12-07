@@ -18,7 +18,7 @@ SPM_IMAGE = RN_PACKAGE / "apple" / "BlengFfiNative.xcframework"
 
 BLENG_FFI_PODSPEC = """Pod::Spec.new do |spec|
   spec.name         = "BlengFfi"
-  spec.version      = "0.0.1"
+  spec.version      = "0.1.0"
   spec.summary      = "Staged BLeng Stable UniFFI Swift bindings"
   spec.description  = "Generated React Native BLeng dependency for the combined UniFFI image."
   spec.homepage     = "https://github.com/VIDLG/blengine"
