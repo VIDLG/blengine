@@ -1,5 +1,7 @@
 # `packaged/` — the artifact-only consumer
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 This lane answers one question: **can a stranger with nothing but the tarballs in `dist/` install
 them, compile against them, and load them?** It resolves no source checkout of `integrations/` or
 `crates/`; the only local inputs are the packed artifacts.

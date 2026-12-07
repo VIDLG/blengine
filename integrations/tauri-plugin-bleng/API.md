@@ -1,8 +1,10 @@
 # `@blengine/tauri-bleng` — API
 
+[English](API.md) · [简体中文](API.zh.md)
+
 Typed BLE Central for a Tauri webview. One Rust engine owns every operation; this package is the
-plugin's JavaScript face, and every command lands on `bleng_host::Host` — the same composition
-root the desktop sample (`bleng-desktop`, the CLI and its `serve` mode) uses.
+plugin's JavaScript face, and every command lands on `bleng::Bleng` — the same unified engine
+the desktop sample (`bleng-desktop`, the CLI and its `serve` mode) uses.
 
 > This is the English mirror of [`API.zh.md`](API.zh.md). Both files are pinned by
 > `tools/tests/tauri/test_api_docs.py`: every command in [`commands.txt`](commands.txt) must
@@ -79,6 +81,17 @@ await disable.wait(5_000);
 ```
 
 ## The model: three shapes, one contract
+
+```mermaid
+flowchart LR
+    Init["initialize()"] --> Scan["beginScan -> nextEvent"]
+    Scan -->|"peripheral id"| Conn["beginConnect + wait"]
+    Init -->|"adopt*"| Conn
+    Conn -->|"connection id"| Gatt["beginDiscoverGatt + wait"]
+    Conn -->|"connectionEnd"| End["Retained Link End"]
+    Gatt -->|"where"| IO["beginRead* / beginWrite*"]
+    Gatt -->|"where"| Sub["beginSubscription -> nextEvent"]
+```
 
 | shape | examples | how you wait |
 |---|---|---|

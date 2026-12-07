@@ -1,5 +1,7 @@
 # BLEngine test peripherals
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 This directory contains project-managed BLE Peripheral fixtures used to validate BLEngine Central
 backends. They are test infrastructure, not a BLEngine Peripheral product API.
 
@@ -15,8 +17,8 @@ The retired Android peripheral fixture, Linux/BlueZ BLESS provider, and QEMU VM 
 removed; historical reports under `docs/testing/reports/` preserve their prior evidence.
 
 The active RF priority is standalone nRF52840 Peripheral + isolated provider-owned BTP control,
-with real Android/iPhone React Native and Tauri Centrals controlled by the Mac, plus macOS
-CoreBluetooth desktop lanes.
+with real Android/iPhone React Native, Flutter, and Tauri Centrals controlled by the Mac, plus
+macOS CoreBluetooth desktop lanes.
 
 Within `nrf52840/`, ordinary modules are live fixture infrastructure, `tests/test_*.py` files are
 hardware-free regressions, and `support/` contains only synthetic emulators and samples.

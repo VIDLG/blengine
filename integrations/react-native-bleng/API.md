@@ -1,5 +1,7 @@
 # `@blengine/react-native-bleng` — API
 
+[English](API.md) · [简体中文](API.zh.md)
+
 Typed BLE Central for React Native. One Rust engine owns every operation; this package is the
 ubrn (uniffi-bindgen-react-native) JSI bridge to it, plus a small await layer.
 

@@ -1,5 +1,7 @@
 # Desktop lane: daemon, Tauri quickstart, and the shared dashboard
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 A **sample** desktop lane for BLEngine, macOS-first: the `bleng-desktop` CLI/daemon plus a Tauri
 quickstart app, both consuming the same Rust stack and the same React + Astryx dashboard. The
 automated Tauri workbench is a consumer, not a sample: `tests/consumers/tauri-bleng`.
@@ -14,6 +16,34 @@ It is **not** a product and **not** a published ABI:
   adapter in `integrations/` — so an adapter never depends on a sample.
 
 ## Ownership
+
+```mermaid
+flowchart LR
+    subgraph Frontends["Desktop Front Ends"]
+        CLI1["CLI Client"]
+        CLI2["CLI One-Shot"]
+        ED["Editor Plugin"]
+        WEB["Browser Dashboard"]
+        TW["Tauri Apps"]
+    end
+
+    subgraph Daemon["bleng-desktop serve"]
+        SRV["crates/bleng-server"]
+    end
+
+    subgraph Core["Engine & Backends"]
+        ENG["crates/bleng"]
+        BACK["backends/apple | in-memory"]
+    end
+
+    CLI1 -->|"UDS 0600 (bleng-wire)"| SRV
+    ED -->|"stdio (bleng-wire)"| SRV
+    WEB -->|"127.0.0.1 WS + token"| SRV
+    SRV --> ENG
+    CLI2 -->|"in-process"| ENG
+    TW -->|"tauri-plugin-bleng"| ENG
+    ENG --> BACK
+```
 
 | Path | Crate | Role |
 |---|---|---|
@@ -588,8 +618,9 @@ is human/device gated:
    `serve_stream`, `serve_stdio`, `inproc`, `protocol`) is no longer Unix-gated, so the plugin
    and the daemon core are shaped to build there; the socket carrier and `client` still are.
    Nothing was built for Windows (no target installed), so this is structural, not verified.
-3. A Flutter adapter is exploration only
-   (`docs/research/integrations/flutter-integration-assessment.md`), not scheduled.
+3. Flutter (`integrations/flutter-bleng`, `examples/flutter-bleng-quickstart`, and
+   `tests/consumers/flutter-bleng`) uses direct `dart:ffi` over `crates/bleng-ffi` rather than this
+   daemon carrier; see [`integrations/flutter-bleng/README.md`](../../integrations/flutter-bleng/README.md).
 
 Known coverage gaps inside the implemented surface: multi-connection reattach is covered at
 the daemon level (a lease holding two links is restored from `hello`) but not in a window

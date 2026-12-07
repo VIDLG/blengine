@@ -1,61 +1,66 @@
-# Android lanes
+# Android backend & physical-device validation
 
-## Scope and evidence boundary
+[English](android.md) · [简体中文](android.zh-CN.md)
 
-Android has exactly one BLE implementation, `backends/android` (crate `bleng-backend-android`), a
-Rust core behind one mechanical Java seam (`BlengSeam.java` + `CompanionDeviceService.java`). The Kotlin backend, its artifact consumer
-and the `android-native-hil` host were retired on
-2026-11-30; there is no second implementation to compare against and no ticket/UniFFI handoff lane.
+## Architecture & verification lanes
 
-What exists now:
+BLEngine ships **one** Android BLE implementation: [`backends/android`](../../backends/android/README.md)
+(`bleng-backend-android`), a pure-Rust state machine behind a thin mechanical Java seam
+(`BlengSeam.java` + platform-bound `CompanionDeviceService.java`, minSdk 31). All three mobile
+frameworks share that single backend:
 
-| Lane | Entry | Proves |
-|---|---|---|
-| Precompiled BLeng AAR | `pixi run just ffi android-bleng-build` (re-audit: `pixi run just ffi android-bleng-audit`) | the `dev.blengine:bleng` AAR carries one audited native image (`bleng_core` + `bleng_ffi`) + `BlengSeam.java` for React Native (the standalone ART consumer `ffi android-bleng` was retired with standalone native SDKs on 2026-12-06) |
-| Managed scenes (RN App) | `pixi run just react-native formal-host-android-managed-scene <scene> …` / `formal-host-android-managed-sequence …` (`python -m tools.rf {scene,sequence} --surface rn --platform android`) | real RF through the app's own process, one sealed bundle per scene |
-| Managed scenes (Tauri workbench) | `pixi run just tauri android-managed-scene …` / `android-managed-sequence …` (`python -m tools.rf {scene,sequence} --surface tauri --platform android`; fake software gate: `just tauri android-scenes`) | the same unified scene catalog through the plugin adapter |
-
-Scene admission, leases, fixtures, cleanup and evidence bundles are described once in
-[mobile scene lanes](mobile-scene-lanes.md). Build and run stay separate: compiling an APK or
-running `ffi android-bleng-build` is not RF evidence.
-
-## What an RF run requires
-
-- A physical phone with the package under test already installed, its Bluetooth permissions granted,
-  and no other project process running. The runners refuse to take over a running App or an occupied
-  phone/DK lease instead of adopting it.
-- The managed nRF52840 Multifunction Fault v2 fixture on the requested BTP port, with the installed
-  image attested under a live lease before canonical profile/advertising setup. The reviewed
-  [v2 contracts](../../tests/peripherals/nrf52840/firmware/contracts/) and
-  [profiles](../../tests/peripherals/nrf52840/firmware/profiles/) are the authorization; historical
-  attestation files are not.
-- No flashing, firmware reset, radio change, permission mutation, SDK installation or destructive
-  retry happens inside a scene run.
-
-`--use-root` and the `--authorize-*` flags are how a host action that needs them is scoped; the
-scene runners never grant permissions themselves. Android also throttles one app to five scans per
-30 s, so back-to-back plans are spaced rather than retried.
-
-## Verdicts
-
-A scene bundle is `passed` only when the App's own pinned surface reached the plan's declared
-states, the fixture's half matched (including the fault ticket the host armed), and cleanup
-completed with no errors. `skip` is not a pass, and a pushed plan with no verdict at all is a
-failure. Only a complete, cleanup-successful hardware attempt may report
-`formal_android_managed_scene=passed`.
-
-Bundle contents live under the ignored run root the runner prints (`result.json`, the driver's
-`record.json` and receipt, the snapshotted APKs with their SHA-256, the fixture request/receipt and
-the phone observation).
-
-## Hardware-free validation
-
-```sh
-pixi run cargo test -p bleng-backend-android      # lane, cancellation and mapper tests
-pixi run just ffi android-bleng-build             # static build, ELF single-image audit, consumer compile
-pixi run just test tools                          # scene plans, fixture protocol and runner guards
-pixi run just peripheral nrf52840-test            # fixture hosts: the peer the scenes drive
+```mermaid
+flowchart LR
+    Rust["backends/android"] --> AAR["dev.blengine:bleng AAR"]
+    AAR --> RN["RN Release APK"]
+    AAR --> FL["Flutter Release APK"]
+    Rust --> TR["Tauri Android APK"]
+    RN --> R8["minified_seam (28/28)"]
+    FL --> R8
+    TR --> R8
+    R8 --> RF["tools.rf 18-Scene RF"]
 ```
 
-Synthetic output never contributes to RF evidence: it proves host ownership and failure gating, not
-a phone, a radio or a peer.
+| Lane | Entry point | What it proves |
+|---|---|---|
+| **Rust backend unit suite** | `pixi run cargo test -p bleng-backend-android` | Serialized GATT queue, watchdog, cancellation, address/UUID mapping, and callback delivery outside locks |
+| **Precompiled `dev.blengine:bleng` AAR** | `pixi run just ffi::android-bleng-build` (re-audit: `just ffi::android-bleng-audit`) | Single audited native image (`bleng_core` + `bleng_ffi` inside `libbleng_ffi.so`) + `BlengSeam.java` + `CentralLifetime.java` |
+| **R8 / ProGuard DEX seam audit** | `just react-native::formal-host-android-minify`, `just flutter::consumer-android-minify`, `just tauri::quickstart-android-minify` | Forces R8 minification and inspects shipped DEX bytecode (`tools.platform.android.minified_seam --expect-minified`) to prove all **28/28** `BlengSeam` JNI methods survive shrinking |
+| **Engine reload & CDM instrumented gates** | `just react-native::formal-host-android-engine-reload <serial>`, `formal-host-android-companion-presence <serial>` | Multi-slot owner retirement across live `ReactHost.reload()` and `CompanionDeviceService` appear/disappear transitions |
+| **Managed 18-scene RF (RN / Flutter / Tauri)** | `just react-native::formal-host-android-managed-sequence`, `just flutter::consumer-android-managed-sequence`, `just tauri::android-managed-sequence` | Physical Android Bluetooth controller + attested nRF52840 Multifunction Fault v2 BTP peer across all 18 shared RF scenes |
+
+## Why the offline R8 `minified_seam` gate is mandatory
+
+Rust invokes `BlengSeam` static methods dynamically via JNI `GetStaticMethodID`. Because R8 cannot see
+JNI string lookups across native `.so` boundaries, a missing consumer ProGuard keep rule strips up to
+26 of the 28 methods only in minified release builds (while debug and unminified builds appear green).
+`minified_seam.py` inspects the compiled DEX offline—requiring no attached phone—and asserts both
+that R8 actually obfuscated the APK (`--expect-minified`) and that all 28 `BlengSeam` signatures
+remain intact.
+
+## Hardware-free validation commands
+
+```sh
+pixi run cargo test -p bleng-backend-android          # backend state, watchdog & mapper unit tests
+pixi run just ffi::android-bleng-build                # stage AAR + ELF single-image symbol audit
+pixi run just react-native::formal-host-android-minify # RN R8 release build + 28/28 DEX seam check
+pixi run just flutter::consumer-android-minify        # Flutter R8 release build + 28/28 DEX seam check
+pixi run just test::tools                             # scene schemas, runner guards & BTP host tests
+pixi run just peripheral::nrf52840-test               # nRF52840 v2 BTP host protocol unit tests
+```
+
+## Physical-device RF requirements & verdicts
+
+Full execution order, `--tier gate|full`, and `manual-bonding` commands are documented in
+[Mobile in-process RF scene lanes](mobile-scene-lanes.md):
+
+- **Clean device state**: screen unlocked and awake, Bluetooth enabled, and the target package stopped
+  (`adb -s <serial> shell am force-stop <app-id>`). Runners refuse to adopt a running PID or an
+  occupied phone/DK lease.
+- **Attested v2 BTP peer**: live nRF52840 Multifunction Fault v2 fixture matching the reviewed
+  contracts and profiles under `tests/peripherals/nrf52840/firmware/{contracts,profiles}/`.
+- **Android 5-scans / 30-second throttle**: `managed-sequence` automatically spaces scan-heavy scenes
+  so Android's `AppScanStats` never silently drops the 6th scan within a 30 s window.
+- **Sealed verdicts**: a bundle passes only when the app's pinned surface reaches every declared step,
+  the BTP peer receipt agrees, and `cleanup_errors=[]`. Verify any sealed bundle offline with
+  `pixi run python -m tools.rf.evidence <attempt_dir>`.

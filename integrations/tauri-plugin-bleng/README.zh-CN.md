@@ -1,0 +1,77 @@
+# `tauri-plugin-bleng` — Tauri 2 跨平台 BLE 插件
+
+[English](README.md) · [简体中文](README.zh-CN.md)
+
+面向 Tauri 2（支持 **macOS**、**iOS** 与 **Android**）的类型化蓝牙插件，由两部分组成：
+- Rust 插件主体（`tauri-plugin-bleng`）：在宿主进程内直接通过 `bleng::provider` 装配并持有单一 `bleng::Bleng` 引擎实例；
+- 前端 TypeScript 包（`guest-js/`，即 `@blengine/tauri-bleng`）：向 WebView 暴露与 React Native / Flutter 机械对齐的命令、有界拉取游标与结构化错误。
+
+完整 JavaScript/TypeScript 调用接口详见 [`API.zh.md`](API.zh.md)（[English](API.md)），并由 `tools/tests/tauri/test_api_docs.py` 与 `commands.txt` 自动锁定校验。
+
+仓库内有两个职责严格分离的应用消费本插件：
+- [`examples/tauri-quickstart`](../../examples/tauri-quickstart/README.zh-CN.md)：最小使用示例（单窗口 + 精简独立前端 `ui/`）；
+- [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.zh-CN.md)：自动化测试工作台（支持 macOS、iOS 与 Android，嵌入 [`frontends/dashboard`](../../frontends/dashboard/README.zh-CN.md) 并执行声明式场景计划）。
+
+## 为什么不走守护进程帧隧道（Frame Tunnel）
+
+Tauri WebView 与宿主 Rust 代码本来就在同一个进程内，`invoke` 直接调用 Rust 函数。如果把跨进程守护进程的 `send(request)` + 全局 `bleng://frame` 事件隧道搬进插件，前端就不得不重新实现帧解复用与 `begin/wait/cancel` 状态机。因此，`tauri-plugin-bleng` **完全不依赖** `bleng-wire` 或 `bleng-server`，而是直接将 41 条类型化命令映射到 `crates/bleng`：
+
+```mermaid
+flowchart LR
+    Web["@blengine/tauri-bleng"] -->|"41 条 ACL 鉴权命令"| Cmd["tauri-plugin-bleng"]
+    Cmd -->|"同进程 Rust 直调"| Eng["L2: crates/bleng"]
+    Cmd -.->|"Android 启动初始化"| Kt["BlengPlugin + Seam"]
+    Eng --> Core["L0: bleng-core"]
+    Eng --> Back["L1: 各平台 BLE 后端"]
+```
+
+## 命令与返回结果速查表
+
+| 命令族 | 核心命令（`commands.txt`） | 返回值 / 语义 |
+|---|---|---|
+| 会话与权限 | `initialize`、`status`、`shutdown`、`check_permissions`、`request_permissions` | `StartView` 快照；`shutdown`（JS `close()`）返回资源归零表（需显式授予 `bleng:admin` 或 `allow-shutdown`）；运行时权限返回 `authorized` / `denied` / `notDetermined` |
+| 广播扫描 | `begin_scan` → `wait_scan_started`、`scan_next` / `scan_next_batch`、`begin_scan_stop`、`detach_scan` | 有界拉取广播与流终结，`detach_scan` 仅脱离本地观察而不停无线电 |
+| 连接与断链 | `begin_connect` / `begin_auto_connect` → `wait_connect`、`connection_end`、`begin_disconnect` | `{ connection }` 句柄；`connection_end` 返回保留型断链原因（`requested` / `unrequested` / `ownerClosed`） |
+| GATT 拓扑与读写 | `begin_discover_gatt`、`begin_read_*`、`begin_write_*`（特征与描述符） | 每次发现生成新 `session`；读写二进制统一采用标准 Base64 编码 |
+| 链路参数与配对 | `begin_read_rssi`、`begin_query_mtu`、`begin_request_mtu`、`begin_set_connection_priority`、`begin_gatt_cache_refresh`、`begin_bond` / `begin_remove_bond`（+ `bond_next`） | 返回平台真实观测值或类型化 `not_supported` 拒绝，绝不伪造回显 |
+| 清点、认领与伴随设备 | `begin_device_query`、`adopt_peripheral`、`adopt_platform`、`begin_companion_presence`、`companion_presence_next` | 查询 `connected`/`bonded`/`companion` 清单、无扫描认领句柄与在场状态拉取 |
+| 通知订阅与通用控制 | `begin_subscription` → `wait_subscription_enabled`、`subscription_next` / `subscription_next_batch`、`begin_disable_subscription`、`wait_operation`、`cancel_operation` | 返回平台实际生效订阅模式 `actual_mode`、有界通知字节流及任意挂起操作的等待/取消回执 |
+
+## 宿主装配与 `BackendChoice` 选项
+
+```rust
+let app = tauri::Builder::default()
+    .plugin(tauri_plugin_bleng::init(choice))
+    .build(tauri::generate_context!())?;
+app.run(|app, event| {
+    if matches!(event, tauri::RunEvent::Exit) {
+        let snapshot = tauri::async_runtime::block_on(tauri_plugin_bleng::shutdown(app))?;
+        eprintln!("bleng: resources at exit: {snapshot:?}");
+    }
+});
+```
+
+| `BackendChoice` 名称 | 装配的底层后端 | 所需 Cargo Feature / 目标条件 |
+|---|---|---|
+| `android` | 纯 Rust Android 后端 `backends/android` | Android 目标自动链接，并在 `setup` 中先行注册 Kotlin `BlengPlugin` |
+| `apple`（兼容别名 `macos` / `rust`） | 纯 Rust CoreBluetooth 后端 `backends/apple` | Apple 目标下开启 `apple-backend` feature（未开启时显式返回 `NotLinked`，绝不静默降级） |
+| `fake`（兼容别名 `in-memory`） | 内存模拟电台 `backends/in-memory`（非射频证据） | 需显式开启默认关闭的 `dev-fake-backend` feature |
+
+## 内聚 Android 平台子模块（`android/`）
+
+通过 `build.rs` 的 `.android_path("android")` 自动挂载为宿主 Gradle 子工程（**minSdk 31**），接入方零手写 Kotlin 配置：
+
+| 文件 | 作用 |
+|---|---|
+| `build.gradle.kts` | 直接引入 `backends/android/java` 作为源码目录，确保全仓只有一份 `BlengSeam.java` 定义 |
+| `BlengPlugin.kt` | 构造函数中执行 `BlengSeam.initialize(applicationContext)`，并通过 `@Permission` 注解由 Tauri 框架自动派生权限查询与弹窗请求，零自定义 JNI 业务桥 |
+| `consumer-rules.pro` | `-keep class dev.blengine.bleng.rust.BlengSeam { *; }`，防止 R8 Release 混淆裁剪 Rust 运行时反射调用的 28 个静态入口（由 `test_plugin_minify.py` 守护） |
+| `AndroidManifest.xml` | 声明 Android 12+ 标准 `BLUETOOTH_SCAN`（`neverForLocation`）与 `BLUETOOTH_CONNECT` 权限 |
+
+## 构建与离线门禁
+
+```sh
+pixi run just tauri::plugin-test   # 基于 tauri::test::MockRuntime 覆盖全部 41 条命令、超时、取消与拒绝分支
+pixi run just tauri::plugin-lint   # 格式与 Clippy -D warnings 检查（同时校验关闭 fake 后的纯生产编译）
+pixi run just tauri::gate          # 插件 + 工作台 + 快速开始 + 场景计划全套离线门禁
+```

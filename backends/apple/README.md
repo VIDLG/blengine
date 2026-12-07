@@ -1,9 +1,11 @@
 # `bleng-backend-apple` — the Rust CoreBluetooth backend
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 `bleng-core` owns the canonical contract; this crate is the single implementation of
 [`bleng_core::BleBackend`](../../crates/bleng-core/src/backend.rs) for `target_vendor = "apple"` (macOS and
-iOS). Every shipped adapter (the desktop host, the Tauri plugin, the React Native image) assembles
-this backend.
+iOS). Every shipped Apple surface (the desktop host, the Tauri plugin, the React Native iOS image,
+and the Flutter iOS/macOS plugin) assembles this backend.
 
 The crate is a **platform backend**, not a portable library: it compiles only on Apple targets and
 pulls in `objc2`, `objc2-foundation`, `objc2-core-bluetooth` and `dispatch2`. On any other host the
@@ -33,6 +35,23 @@ the lock and delivered after it is released, because the sink is caller-owned an
 called back into synchronously. A panic in a delegate method is contained before it reaches
 Objective-C: it is logged, published as `BackendError`, and a connected link the callback named is
 retired like a watchdog expiry.
+
+```mermaid
+sequenceDiagram
+    participant Caller as Caller Thread
+    participant Lock as Shared State Mutex
+    participant CB as CoreBluetooth Queue (objc2)
+    participant Timer as WatchdogSlot Thread
+    participant Sink as Engine Event Ingress
+
+    Caller->>Lock: lock + enqueue on OperationLane
+    Lock->>CB: send Objective-C msg + arm 30s Watchdog
+    Lock-->>Caller: unlock
+    CB->>Lock: delegate callback (catch_unwind)
+    Lock->>Timer: immediate disarm + collect BleEvents
+    Lock-->>CB: unlock
+    CB->>Sink: deliver BleEvents outside lock
+```
 
 ## Capabilities
 

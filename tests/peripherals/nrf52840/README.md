@@ -1,5 +1,7 @@
 # nRF52840 multifunction fault v2 fixture
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 This is the maintained entry for BleHub's standalone nRF52840 Peripheral fixture:
 **one v2 image family for normal RF and nonblocking read / response-write / managed
 CCC faults**. There is no live v1 read-hold compatibility lane or legacy-wire fallback.
@@ -9,6 +11,29 @@ BleHub owns the declarations, profiles, expected contracts, BTP control and scen
 coordination. The configured independent `nrftest` checkout supplies the firmware
 builder/toolchain and shared physical lease authority during migration; it is not a
 production BLE dependency. Runtime BTP control belongs to this provider.
+
+```mermaid
+flowchart LR
+    subgraph Host["Mac Host (DirectFixture)"]
+        LEASE["Port & J-Link Lease"]
+        BTP["Serial BTP Controller"]
+    end
+
+    subgraph Board["nRF52840 Multifunction Fault v2 (dk_a / dk_b)"]
+        ATT["5 GATT Roles"]
+        FAULT["Nonblocking Fault Hooks"]
+    end
+
+    subgraph DUT["Central Under Test"]
+        APP["Phone or Mac Central"]
+    end
+
+    LEASE --> BTP
+    BTP -->|"UART BTP"| FAULT
+    BTP -->|"UART BTP"| ATT
+    ATT <-->|"2.4 GHz BLE RF"| APP
+    FAULT -.->|"ATT error / LL drop"| APP
+```
 
 ## Canonical inputs and evidence boundary
 

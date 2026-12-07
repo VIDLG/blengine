@@ -1,48 +1,34 @@
-# `tests/` — what lives here, and which of it is *data*
+# `tests/` — consumers, declarative scenes, peer profiles, and RF fixtures
 
-Four directories, three kinds. The distinction matters because "a JSON file under `tests/`" can mean
-very different things: an input a driver executes, an input a fixture image must satisfy, or a
-byproduct of a build.
+[English](README.md) · [简体中文](README.zh-CN.md)
+
+Four directories, three distinct responsibilities:
 
 | Directory | Kind | Owns | Read by |
 |---|---|---|---|
-| [`consumers/`](consumers/README.md) | **host** | Downstream Apps and suites that consume packages (RN App, Tauri workbench, desktop browser suite, `packaged/` artifact consumer) | their own gates |
-| [`scenes/`](scenes/README.md) | **data** — central side | Lane-neutral UI plans: `wait`/`tap`/`type`/`read`/`handoff` over `data-testid` controls | Tauri scene executor, desktop Playwright runner, iOS/Android in-process drivers, plan guards |
-| [`conformance/`](conformance/README.md) | **data** — peer side | GATT fixture profiles (`profile_id`, services, characteristics) and what a built firmware image must answer | `peripherals/`, `tools/rf/` and desktop/Tauri RF recipes |
-| [`peripherals/`](peripherals/nrf52840/README.md) | **harness** | Fixture implementation, protocol/control code, and software tests (`nrf52840/tests/`) | host actions of RF scenes; firmware build gates |
+| [`consumers/`](consumers/README.md) | **host** | Self-contained downstream apps and suites consuming packages (`react-native-bleng`, `flutter-bleng`, `tauri-bleng`, `desktop`, `packaged`) | consumer & RF gates |
+| [`scenes/`](scenes/README.md) | **data** — Central side | Language-neutral specs (`spec/{handoffs,receipts}.json`) and declarative Dashboard UI plans (`*.json`) | Tauri scene executor, desktop Playwright runner, mobile in-process drivers, plan guards |
+| [`conformance/`](conformance/README.md) | **data** — Peripheral side | GATT fixture profiles (`profile_id`, services, characteristics) and firmware build contracts (`fixture-contracts/`) | `peripherals/`, `tools/rf/`, desktop/mobile RF recipes |
+| [`peripherals/`](peripherals/README.md) | **harness** | Standalone nRF52840 Multifunction Fault v2 firmware, BTP/AutoPTS host control, and hardware-free fixture regressions | RF scene host actions and firmware build checks |
 
-Production Android AAR and Apple SwiftPM packaging descriptors (`crates/bleng-ffi/{android,apple}/`) live outside `tests/`.
+Production Android AAR and Apple XCFramework/SwiftPM packaging descriptors (`crates/bleng-ffi/{android,apple}/`) live outside `tests/`.
 
 ```mermaid
 graph LR
-    scenes["tests/scenes - central-side plans"]
-    conformance["tests/conformance - peer-side profiles"]
-    consumers["tests/consumers - Apps and suites"]
-    peripherals["tests/peripherals - fixture harness"]
-    consumers -->|executes| scenes
-    peripherals -->|implements| conformance
-    consumers -.->|talks over RF to| peripherals
+    scenes["tests/scenes"]
+    conformance["tests/conformance"]
+    consumers["tests/consumers"]
+    peripherals["tests/peripherals"]
+    consumers -->|"executes Central plans"| scenes
+    peripherals -->|"implements Peer GATT"| conformance
+    consumers -.->|"real RF over air"| peripherals
 ```
 
-## The two data roots, and why they are not merged
+## Why `scenes/` and `conformance/` stay separate
 
-`scenes/` and `conformance/` are **opposite ends of the same link**:
+`scenes/` and `conformance/` describe **opposite ends of the same BLE link**:
 
-- `scenes/` says what the Central (App, window) does, and asserts it through controls the UI must
-  declare. A plan never names a service UUID.
-- `conformance/` says what the Peripheral exposes: services, characteristics, properties, initial
-  values, and the build contracts a flashed image must satisfy. A profile never names a control.
+- **`scenes/`** states what the Central (App or desktop window) does and asserts it solely through pinned UI controls and `run-status` / `action-ledger` projections. A scene plan never hardcodes a raw GATT database layout.
+- **`conformance/`** states what the Peripheral exposes: services, characteristics, properties, initial values, and the build receipt a flashed firmware image must satisfy. A fixture profile never names a UI control.
 
-Merging them would put the peer's GATT database next to the App's click path and break the
-`BLENG_SCENE_COORDINATION` handoff, whose whole point is that the two sides are described
-separately. See [`conformance/README.md`](conformance/README.md).
-
-## Why the profiles sit at the root of `conformance/`
-
-Until 2026-11-29 they lived one level deeper, under `tests/conformance/scenarios/`. That level only
-repeated the concept (`conformance` already says it), and worse, it made `scenarios` read like a
-sibling of `scenes` when the two describe opposite ends of the link. The profiles are now the root
-of `conformance/`; `fixture-contracts/` for build receipts is its only child.
-
-Historical reports under `docs/testing/reports/` keep older paths on purpose: they describe what
-was true when they were written.
+Keeping them separate ensures "Did the App behave according to contract?" and "Did the peer expose the expected GATT database?" are independently verifiable without entangling peer topology into UI click paths.

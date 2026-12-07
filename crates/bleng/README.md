@@ -1,5 +1,7 @@
 # `bleng` — the unified async BLeng engine
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 `bleng-core` is synchronous dispatch; `bleng` is the **owner** and lane runtime a host runs: a
 Tokio-native command loop that admits commands, tracks operations (up to 2 concurrent operations via
 bounded FIFO + permit semaphores), applies deadlines and cancellation, projects events into bounded
@@ -13,6 +15,20 @@ canonical failure projection (`failure.rs`), and `shutdown()` as the resource-ze
 
 **It does not own:** the platform backend (a `BleBackend` is handed in), FFI glue (that is
 `bleng-ffi`), transport, clients, or UI.
+
+```mermaid
+flowchart LR
+    Caller["Caller / Adapter"] -->|"begin_* / shutdown"| Facade["Bleng Facade"]
+    Facade -->|"bounded channel"| Actor["Tokio Runtime Actor"]
+    Actor -->|"permit + validate"| Gate["L0: BackendGate"]
+    Gate -->|"dispatch"| Backend["L1: BleBackend"]
+    Backend -->|"BleEvent"| Ingress["FIFO Event Ingress"]
+    Ingress --> Actor
+    Actor -->|"settle terminal"| Waiter["Operation Waiter"]
+    Actor -->|"push bounded"| Lanes["Bounded Pull Lanes"]
+    Waiter -->|"failure.rs"| Caller
+    Lanes -->|"next_event"| Caller
+```
 
 ## Reading order
 

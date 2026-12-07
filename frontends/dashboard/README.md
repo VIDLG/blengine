@@ -1,5 +1,7 @@
 # BLEngine dashboard (React + TypeScript + Astryx)
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 The **shared front end** for the desktop lane. React + TypeScript + Astryx is the standard for
 every package under `frontends/`, and this package is consumed, not owned, by the apps:
 
@@ -106,6 +108,16 @@ build-and-stamp pair, and `tauri::gate` starts with the check.
   the Host section and never answer a request.
 
 ## Transport seam (browser and Tauri)
+
+```mermaid
+flowchart LR
+    Src["Dashboard React + Astryx"] -->|"vite build + stamp"| Dist["dist/ + ui-build.json"]
+    Dist -->|"embedded by build.rs"| CLI["bleng-desktop serve --http"]
+    Dist -->|"frontendDist"| TW["Tauri Workbench"]
+    Src --> Seam["src/transport.ts"]
+    Seam -->|"Browser (#token)"| WS["WebSocket (/ws)"]
+    Seam -->|"__TAURI_INTERNALS__"| IPC["@blengine/tauri-bleng invoke"]
+```
 
 `src/transport.ts` is the only place that knows how frames travel:
 

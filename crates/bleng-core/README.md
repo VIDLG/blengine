@@ -1,8 +1,46 @@
 # `bleng-core` — the canonical BLE contract, gate, and shared facts
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 The bottom (L0) of the architecture. Everything above it (`bleng-backend-kit`, `backends/*`,
 `bleng`, `bleng-ffi`, `bleng-wire`, and every adapter) speaks these types; nothing
 here knows about Tokio, workers, timers, transports, or platform SDKs.
+
+```mermaid
+flowchart LR
+    subgraph Engine["Upper Layers (L2 / L3)"]
+        L2["bleng Runtime"]
+        FFI["bleng-ffi (ffi)"]
+        WIRE["bleng-wire (wire)"]
+        TS["@blengine/bleng-core"]
+    end
+
+    subgraph Core["L0: crates/bleng-core"]
+        DTO["contract/ DTOs"]
+        GATE["BackendGate"]
+        ING["BackendEventIngress"]
+    end
+
+    subgraph L1["L1: backends/*"]
+        BE["impl BleBackend"]
+    end
+
+    L2 -->|"dispatch"| GATE
+    GATE --> BE
+    BE -->|"push BleEvent"| ING
+    ING --> L2
+    DTO --> FFI
+    DTO --> WIRE
+    DTO --> TS
+```
+
+| Module | Responsibility |
+|---|---|
+| `src/contract/` | Commands, DTOs, events, `BackendError`, opaque `u64` IDs, GATT topology, `OperationFailure`, end reasons |
+| `src/backend.rs` | `BleBackend` trait implemented by `backends/{apple,android,in-memory}` |
+| `src/gate.rs` | Synchronous `BackendGate` enforcing input bounds before backend dispatch |
+| `src/ingress.rs` | `BackendEventIngressHandle` & `BleEventSink` returning events upward |
+| `src/wire.rs` + `ts/` | Optional `wire` / `ts` serde & `ts-rs` projections (`ScanFilters`, Base64, `ts/index.ts`) |
 
 **It owns:**
 

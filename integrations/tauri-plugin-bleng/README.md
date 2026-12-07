@@ -1,11 +1,13 @@
 # `tauri-plugin-bleng`
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 A Tauri 2 plugin that gives a webview **typed BLE commands** over one BLeng owner, plus a
 `guest-js` package that is the JavaScript face of those commands.
 
 It is an **adapter**, not a backend and not a daemon: it adds no BLE logic, no protocol and no
-frame tunnel. Its setup hook assembles `bleng_host::Host` (the same composition root the
-`bleng-desktop` CLI and daemon use), and each command calls one host operation directly.
+frame tunnel. Its setup hook assembles `bleng::Bleng` directly via `bleng::provider` (the same
+engine the `bleng-desktop` CLI and daemon use), and each command calls one engine operation directly.
 
 Two repository apps consume it, and they have different jobs:
 
@@ -100,6 +102,15 @@ bleng-core = { path = "../../crates/bleng-core" }   # canonical BLE DTOs and sca
 It never depends on `examples/desktop/*`, and it depends on **neither** `bleng-wire` **nor**
 `bleng-server`: daemon wire framing, leases, carriers and multi-client policy belong to the daemon
 lane, while a Tauri plugin is already inside the process.
+
+```mermaid
+flowchart LR
+    Web["@blengine/tauri-bleng"] -->|"41 ACL commands"| Cmd["tauri-plugin-bleng"]
+    Cmd -->|"direct Rust calls"| Eng["L2: crates/bleng"]
+    Cmd -.->|"Android setup"| Kt["BlengPlugin + Seam"]
+    Eng --> Core["L0: bleng-core"]
+    Eng --> Back["L1: BLE Backends"]
+```
 
 ## Host app integration
 

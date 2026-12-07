@@ -1,5 +1,7 @@
 # ubrn port tooling
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 The React Native package's JSI bindings come from `uniffi-bindgen-react-native` (`ubrn`). Because
 upstream still targets UniFFI 0.31 while this workspace pins UniFFI 0.32.2 — and because BLEngine
 carries C++ JSI callback thread-safety and buffer-ownership fixes — the checked-in generator output

@@ -1,5 +1,7 @@
 # `bleng-backend-in-memory` — a simulated radio
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 This crate answers one question: *"give me a `BleBackend` that needs no hardware."* It implements
 the contract in [`bleng-core`](../../crates/bleng-core/README.md) as one driveable peer plus a few that misbehave on
 purpose (blocked connect, refused connect, a link that drops itself), with adapter power, bonds,
@@ -10,11 +12,11 @@ with the off-by-default `in-memory-backend` feature), so the demo, the simulator
 the engine tests all run the same implementation. It never touches a radio, and it is not RF
 evidence.
 
-```text
-BleBackend (bleng-core) ◀── FakeBackend (src/environment.rs)
-                                 ▲                      ▲
-                  bleng::provider             testkits/bleng-testkit
-                  (BackendChoice::InMemory)   (re-exported as `environment`)
+```mermaid
+flowchart TD
+    Prov["bleng::provider (InMemory)"] --> Fake["FakeBackend (environment.rs)"]
+    TK["testkits/bleng-testkit"] -->|"re-exports"| Fake
+    Fake -->|"implements"| Trait["bleng_core::BleBackend"]
 ```
 
 ## Reading order

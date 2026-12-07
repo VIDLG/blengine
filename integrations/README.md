@@ -1,46 +1,61 @@
 # `integrations/` — framework adapters
 
-An adapter makes `crates/` usable from a framework. It owns the framework's idioms (commands,
-channels, lifecycle hooks, language bindings) and **no BLE logic and no second protocol**.
+[English](README.md) · [简体中文](README.zh-CN.md)
 
-| Adapter | Platform | Surface |
+An adapter makes `crates/` usable from an application framework. It owns the framework's idioms
+(commands, lifecycle hooks, language bindings, idiomatic error/stream wrappers) and **no BLE state
+machine and no second protocol**.
+
+| Adapter | Platforms | Package / Surface |
 |---|---|---|
-| `react-native-bleng` | iOS + Android (ubrn JSI) | the RN typed API over the UniFFI image (`bleng-ffi`) |
-| `tauri-plugin-bleng` | macOS, iOS, and Android | typed Tauri commands + pull lanes + a `guest-js` TS package (`@blengine/tauri-bleng`) |
+| [`react-native-bleng/`](react-native-bleng/README.md) | iOS + Android | `@blengine/react-native-bleng` — typed JS/TS surface over `bleng-ffi` via `ubrn` JSI ([`API.md`](react-native-bleng/API.md) · [`API.zh.md`](react-native-bleng/API.zh.md)) |
+| [`flutter-bleng/`](flutter-bleng/README.md) | Android + iOS + macOS | `flutter_bleng` — typed Dart surface over `bleng-ffi` via `uniffi-dart` `dart:ffi` ([`API.md`](flutter-bleng/API.md) · [`API.zh.md`](flutter-bleng/API.zh.md)) |
+| [`tauri-plugin-bleng/`](tauri-plugin-bleng/README.md) | macOS + iOS + Android | `tauri-plugin-bleng` + `@blengine/tauri-bleng` — typed Tauri 2 commands directly over `crates/bleng` ([`API.md`](tauri-plugin-bleng/API.md) · [`API.zh.md`](tauri-plugin-bleng/API.zh.md)) |
 
-The previous low-level frame-tunnel plugin (`tauri-plugin-blehub`) was retired on 2026-11-28; its
-design record survives in `docs/research/integrations/` and the code in git history.
+## Dependency direction
 
-## The arrow
+```mermaid
+flowchart TD
+    subgraph Adapters["integrations/ (Framework Adapters)"]
+        RN["react-native-bleng"]
+        FL["flutter-bleng"]
+        TR["tauri-plugin-bleng"]
+    end
 
-```text
-integrations/ ─→ crates/ ─→ backends/ (per backend feature)
-integrations/ ✗→ examples/        examples/ ─→ crates/
-tauri-plugin-bleng ✗→ bleng-wire / bleng-server
+    subgraph Foreign["Foreign FFI Image"]
+        FFI["crates/bleng-ffi"]
+    end
+
+    subgraph RustCore["Rust Engine & Contract"]
+        ENG["crates/bleng"]
+        CORE["crates/bleng-core"]
+    end
+
+    RN -->|"ubrn JSI"| FFI
+    FL -->|"uniffi-dart dart:ffi"| FFI
+    FFI --> ENG
+    FFI --> CORE
+    TR -->|"in-process Rust"| ENG
+    TR --> CORE
 ```
 
 An adapter must survive the deletion of any sample: if two consumers share code, that code belongs
-in `crates/`. This is why the engine and provider assembly (`bleng`), the daemon wire schema
-(`bleng-wire`) and the daemon policy (`bleng-server`) are crates, while `examples/desktop/*` is
-only a runnable sample. `tauri-plugin-bleng` depends on `bleng` and `bleng-core`
-(`@blengine/bleng-core`), never on the daemon's `bleng-wire` or `bleng-server`.
+in `crates/`. `tauri-plugin-bleng` calls `crates/bleng` directly in Rust; `react-native-bleng` and
+`flutter-bleng` both bind to the single unified `crates/bleng-ffi` native image (`bleng_core` +
+`bleng_ffi`) so foreign-language hosts share one FFI surface and one native binary channel.
 
-## Which one to use
+## Which surface to choose
 
-- **A Tauri app** → `tauri-plugin-bleng`. Pass the `BackendChoice` to `init(choice)`; on Android that
-  is `BackendChoice::Android`, and the same in-process setup registers the platform half first.
-- **A React Native app** → `react-native-bleng`.
-- **A script, an editor plugin, a headless host** → the `bleng-desktop` CLI/daemon, not an adapter.
+- **React Native app (iOS / Android)** → [`@blengine/react-native-bleng`](react-native-bleng/README.md).
+- **Flutter app (Android / iOS / macOS)** → [`flutter_bleng`](flutter-bleng/README.md).
+- **Tauri 2 app (macOS / iOS / Android)** → [`tauri-plugin-bleng`](tauri-plugin-bleng/README.md) + `@blengine/tauri-bleng`.
+- **CLI tool, editor plugin, or browser host** → the [`bleng-desktop`](../examples/desktop/README.md) daemon/CLI over `bleng-server` + `bleng-wire`.
 
-## Adapter themes (both adapters, deliberately aligned)
+## Shared design invariants across all three adapters
 
-- **Verbs**: `initialize`, `beginScan`, `beginConnect` + `wait` + `cancel`, `beginSubscription`, … so a
-  project that ships both surfaces teaches one vocabulary.
-- **Answers are terminals**: resolving means the BLE operation settled; acceptance of a submission
-  is never a separate event a caller has to wait for.
-- **Refusals are data**: a stable `code` to branch on, plus a message for humans.
-- **Lanes are per call**: both adapters return per-call bounded pull cursors (`nextEvent`). Neither
-  demultiplexes one global stream.
-- **UniFFI is not between an adapter and the core**: it is the *foreign-language boundary*
-  consumed by React Native (`ubrn` JSI bridge over `bleng-ffi`). A Rust adapter calls Rust (`bleng`)
-  directly.
+Every adapter is mechanically checked by `tools/abi/parity.py` (`pixi run just binding::api-parity`):
+
+- **Unified verbs**: `initialize`, `beginScan`, `beginConnect` + `wait` + `cancel`, `beginDiscoverGatt`, `beginSubscription`, `close`, etc., teaching one mental model across JS/TS and Dart.
+- **Submission ≠ completion**: `begin*` returns an accepted operation handle or stream cursor; awaiting `wait` / `waitUntilStarted` / `waitUntilEnabled` yields the actual BLE terminal.
+- **Stable failure taxonomy**: every failure projects from `crates/bleng/src/failure.rs` with `{ domain, code, message }` (plus optional platform details). Callers branch on `code`, never on `message`.
+- **Bounded per-call pull cursors**: streams (`scan`, `subscription`, `adapter`, `companionPresence`, `bond`) expose `nextEvent(timeoutMs)` over bounded fail-closed queues rather than unbounded global push emitters.

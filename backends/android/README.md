@@ -1,5 +1,7 @@
 # `bleng-backend-android` — the Rust Android backend
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 `backends/android` implements `bleng_core::BleBackend` for Android behind a **thin Java seam**.
 Android exposes BLE only through Java framework classes (`BluetoothManager`, `BluetoothAdapter`,
 `BluetoothLeScanner`, `BluetoothGatt`, …), so the seam is not removable; everything else is Rust.
@@ -36,14 +38,28 @@ that empties the set cannot unregister it after a new request registered it).
 JNI calls attach Rust-owned threads permanently and run inside a local reference frame; no error
 path leaves a Java exception pending; every `extern "system"` entry contains panics.
 
+```mermaid
+sequenceDiagram
+    participant Caller as Rust Command / Binder Callback
+    participant Lock as Shared State Mutex
+    participant Sink as Engine Event Ingress
+    participant JNI as BlengSeam.java (JNI)
+
+    Caller->>Lock: lock + transition pure Rust state
+    Lock-->>Caller: unlock with BleEvents + NativeActions
+    Note over Lock,JNI: Zero JNI calls while holding State lock (prevents Binder deadlocks)
+    Caller->>Sink: push collected BleEvents
+    Caller->>JNI: execute NativeActions outside lock
+```
+
 ## How the app wires it
 
 1. `BlengSeam.initialize(applicationContext)` — one call per process, before any backend.
 2. `bleng_backend_android::AndroidBackend::new()` — fails at assembly if that call never happened, and
    refuses a second backend in the same process via `bleng_backend_kit::lease::ProcessLease`.
 
-The seam class belongs to this crate, not to a host App. Both the Tauri plugin's Android module and
-the `bleng` AAR compile directly from `java/`.
+The seam class belongs to this crate, not to a host App. The Tauri plugin's Android module and the
+`dev.blengine:bleng` AAR (consumed by both React Native and Flutter) compile directly from `java/`.
 
 ## Capabilities
 

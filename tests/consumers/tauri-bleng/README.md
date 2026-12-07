@@ -1,138 +1,92 @@
 # Tauri BLEngine consumer (the workbench)
 
-This directory is both the downstream consumer and the **workbench app** for
+[English](README.md) · [简体中文](README.zh-CN.md)
+
+This directory is both the downstream consumer and the **automated workbench app** for
 [`integrations/tauri-plugin-bleng`](../../../integrations/tauri-plugin-bleng/README.md):
-one Tauri crate that serves macOS, iOS and Android, driven by declarative scene plans
-instead of clicks. It is the Tauri counterpart of
-[`react-native-bleng/`](../react-native-bleng/README.md).
+one self-contained Tauri 2 crate serving macOS, iOS, and Android, driven by declarative scene plans
+rather than manual clicks. It is the Tauri counterpart of
+[`react-native-bleng/`](../react-native-bleng/README.md) and
+[`flutter-bleng/`](../flutter-bleng/README.md).
 
-It is **self-contained**: its own `Cargo.toml`/`tauri.conf.json`, mobile shells and icons live
-here. It consumes **packages only** — `crates/`, `integrations/`, and
-the shared React/Astryx front end in `frontends/dashboard` — never `examples/`, and it reads the
-lane-neutral scene plans from [`tests/scenes/`](../../scenes/README.md) rather than keeping a
-copy. The usage demo lives separately in [`examples/tauri-quickstart`](../../../examples/tauri-quickstart/README.md).
-
-Its Android platform half is **not here**: it ships in the plugin
-(`integrations/tauri-plugin-bleng/android/`) and `tauri-build` wires it into the generated project,
-so this crate is an ordinary consumer with no Kotlin source and no Gradle patch.
+It consumes **packages only** — `crates/`, `integrations/`, and the shared React/Astryx front end in
+[`frontends/dashboard`](../../../frontends/dashboard/README.md) — never `examples/`, and it reads
+lane-neutral scene plans from [`tests/scenes/`](../../scenes/README.md) and `tools/rf/plans.py`. The
+minimal human-clickable demo lives separately in
+[`examples/tauri-quickstart`](../../../examples/tauri-quickstart/README.md).
 
 | Path | Role |
 |---|---|
-| `Cargo.toml`, `src/` | the app crate (`bleng-tauri`, lib `bleng_tauri_lib`, desktop bin `bleng-desktop-window`) |
-| `src/scene.rs` | the host-owned scene executor over the webview's `data-testid` surface |
-| `tauri.conf.json`, `capabilities/`, `Info.plist`, `Entitlements.plist`, `icons/` | the app shell (desktop identifier `dev.blengine.workbench`) |
-| `gen/apple`, `gen/android` | generated, git-ignored platform projects; recreated by `init`, with the Android plugin module wired in by `tauri-build` |
-| [`tests/scenes/`](../../scenes/README.md) | the shared plans this executor runs; not owned by this directory |
-| [`APP.md`](APP.md) | the detailed build/run/mobile guide and the measured behaviour |
+| `Cargo.toml`, `src/` | App crate (`bleng-tauri`, lib `bleng_tauri_lib`, desktop bin `bleng-desktop-window`) |
+| `src/scene.rs` | In-process scene executor over the webview's pinned `data-testid` surface |
+| `tauri.conf.json`, `capabilities/`, `Info.plist`, `Entitlements.plist`, `icons/` | App shell (`dev.blengine.workbench`) and ACL grants |
+| `gen/apple`, `gen/android` | Git-ignored generated mobile shells (`tauri-plugin-bleng/android/` wired automatically by `tauri-build`) |
+| [`tests/scenes/`](../../scenes/README.md) | Shared desktop/fake-lane JSON plans executed by this workbench and `tests/consumers/desktop` |
+| [`APP.md`](APP.md) | Detailed mobile shell generation and runtime notes |
 
-## Boundary: the workbench drives a sample host
+## One plan model across three carriers
 
-Unlike `tests/consumers/packaged` (which consumes packed tarballs), `tauri-plugin-bleng` is a
-Rust crate consumed by path in this workspace. So:
-
-- the workbench is the system under test, driven over its real command surface
-  (the adapter's typed commands and its pull cursors), not through `crates/` internals;
-- a plan is owned here; the crate accepts `--scene <plan.json>` and embeds none;
-- when a Tauri plugin artifact is published this lane must switch to it. The demo must then
-  stay a demo — never a second build of the plugin.
-
-## One plan, three carriers
-
-| Carrier | Entry | Backend | Plan execution |
+| Carrier | Entry points | Backend | What it proves |
 |---|---|---|---|
-| macOS window | `bleng-desktop-window --scene <plan>` (`tauri::scene`) | `fake` (no radio) or `apple` (production Rust CoreBluetooth backend) | yes |
-| Android app | `tauri::android-scene <plan>` | the app's own Rust backend (`backends/android`), installed by the plugin's Android half | yes (plan pushed into the app's files dir) |
-| iOS app | `tauri::ios-scene <plan>` (in-memory backend) / `tauri::ios-bootstrap` (Apple owner) | the app's own process; a simulator has no Bluetooth, so scene plans run against the in-memory backend | yes (in-memory); the Apple owner is proven by the bootstrap receipt, not by a plan |
+| **macOS window (fake)** | `just tauri::scene <name>` / `just tauri::scenes` | `backends/in-memory` (`fake`) | Real Tauri window, `@blengine/tauri-bleng` IPC, and all 20 deterministic scene plans |
+| **macOS window (radio)** | `just tauri::scenes-radio` / `apple-radio-scenes` / `apple-radio-faults` / `apple-two-peers` | `backends/apple` (pure-Rust CoreBluetooth) | Live Mac Bluetooth controller + 1–2 nRF52840 v2 BTP peers (+ LaunchServices `.app` bundle TCC gates) |
+| **Android & iOS mobile** | Software fake gate: `just tauri::{android,ios}-scenes`; Physical RF: `just tauri::{android,ios}-managed-{scene,sequence}` | `fake` (simulator/software gate) or `backends/android` & `backends/apple` (physical RF) | Simulator/APK command routing (`fake`) and unified 18-scene physical-phone RF (`tools.rf`) |
 
-A plan is a declarative list of steps over the App's pinned `data-testid` surface (`phase`,
-`adapter-state`, `advertisement`, `characteristic`, `log-line`, …). It never scrolls, never
-guesses coordinates and never reads a platform accessibility tree. A fact the App does not
-publish is a missing pin in the App, not a driver trick.
+Every plan drives the dashboard's pinned `data-testid` surface (`phase`, `adapter-state`,
+`advertisement`, `characteristic`, `log-line`, …) without scrolling or coordinate guessing. Carrier
+assertions on step 1 (`host-platform = test` vs `apple`, `adapter-state = powered_on`) ensure a fake
+backend run can never masquerade as a physical radio pass.
 
-The first steps of a plan are carrier-scoped on purpose (`host-platform = test` for the fake,
-`host-platform = apple` for the macOS radio lane, `adapter-state = powered_on` for the mobile
-lanes), so a plan cannot silently pass on the wrong carrier.
+## Scene inventories
 
-## Scene inventory
-
-Fake backend — no radio, no permission prompt, no human click (`tauri::scenes` on macOS,
-`tauri::ios-scene <plan>` on the iOS simulator). 20 plans, each run one launch:
-
-`scan`, `scan-filter`, `cancel-connect`, `connect-failure`, `gatt`, `io`, `io-hex`, `notify`,
-`descriptor`, `link-facts`, `bonds`, `devices-query`, `devices-kinds`, `adopt`,
-`adopt-platform`, `auto-connect`, `disconnect`, `passive-disconnect`, `recovery`, `recovery-ten`.
-
-The same plans run against the daemon over WebSocket
-([`tests/consumers/desktop`](../desktop/README.md)), so a plan that passes proves both carriers
-agree. What the plans cover is what the sample's pinned surface exposes. One adapter capability has
-no control there, so no plan can drive it: companion presence (Android-association only, and the
-dev fake has no associations). It is covered at the adapter level instead
-(`cargo test -p tauri-plugin-bleng`, which exercises every one of the 38 commands, including the
-refusals), and it is not RF evidence either way.
-
-macOS production backend against the Mac's own controller (`tauri::scenes-radio`):
-
-`radio-ready`, `radio-scan`.
-
-macOS production backend against a physical nRF52840 fixture (`tauri::apple-radio-scenes`,
-`tauri::scene-radio`, `tauri::apple-radio-faults`, `tauri::apple-two-peers`):
-
-`radio-connect`, `radio-reconnect`, `radio-gatt`, `radio-io`, `radio-indication`, `radio-recovery`,
-`radio-scan-filter`, `radio-write-reject`, `radio-write-commit`, `radio-ccc-enable-reject`,
-`radio-ccc-disable-reject`, `radio-two-peers`, `radio-two-links`.
-
-Mobile app against the same fixture (`tauri::android-managed-{scene,sequence}` and
-`tauri::ios-managed-{scene,sequence}` over `tools/rf/plans.py` — 18 shared mobile RF scenes aligned
-with React Native across `--tier smoke|gate|full`).
+1. **20 deterministic fake-backend plans** (`tauri::scenes`, `tauri::ios-scenes`,
+   `tauri::android-scenes`, and browser `desktop::desktop-e2e`):
+   `scan`, `scan-filter`, `cancel-connect`, `connect-failure`, `gatt`, `io`, `io-hex`, `notify`,
+   `descriptor`, `link-facts`, `bonds`, `devices-query`, `devices-kinds`, `adopt`, `adopt-platform`,
+   `auto-connect`, `disconnect`, `passive-disconnect`, `recovery`, `recovery-ten`. (All 41 plugin
+   commands, including Android-only companion presence, are also unit-tested under `MockRuntime` in
+   `just tauri::plugin-test`.)
+2. **macOS CoreBluetooth `radio-*` plans**:
+   - Controller-only (`tauri::scenes-radio`): `radio-ready`, `radio-scan`.
+   - Single/dual nRF52840 v2 BTP peer (`tauri::apple-radio-scenes`, `apple-radio-faults`,
+     `apple-two-peers`): `radio-connect`, `radio-reconnect`, `radio-gatt`, `radio-io`,
+     `radio-indication`, `radio-recovery`, `radio-scan-filter`, `radio-write-reject`,
+     `radio-write-commit`, `radio-ccc-enable-reject`, `radio-ccc-disable-reject`, `radio-two-peers`,
+     `radio-two-links`.
+3. **18 unified mobile RF scenes (`tools/rf/plans.py`)**:
+   Driven on physical Android phones and signed iPhones via
+   `just tauri::{android,ios}-managed-{scene,sequence}` (plus `just tauri::{android,ios}-manual-bonding`),
+   producing the exact same sealed offline-verifiable evidence bundles as React Native and Flutter.
 
 ## Evidence levels
 
-1. **Software** — the fake backend in the real window, or `tauri::workbench-test` /
-   `tauri::plugin-test`. No radio, no permission, not RF evidence.
-2. **Real radio** — a plan against the Mac controller or the fixture (`fake` never qualifies).
-3. **Mobile radio** — the plan ran inside the installed **Android** app on a physical device,
-   the receipt came back from that process, and the fixture's coordination markers agree with
-   what the App reported (for notify/background). **iOS scenes** run in-process on a simulator
-   against the in-memory backend; that proves the command path, not RF — iOS physical-device
-   BLE still needs a signed app and is not covered yet.
+1. **Software (`fake` backend / `MockRuntime`)**: `tauri::gate`, `tauri::scenes`, `tauri::ios-scenes`,
+   `tauri::android-scenes`. Proves IPC, ACLs, and UI pins — **never RF**.
+2. **macOS desktop radio**: `tauri::scenes-radio`, `tauri::apple-radio-*`, `tauri::bundle-radio-*`
+   against the Mac's CoreBluetooth controller and physical nRF52840 v2 BTP fixtures.
+3. **Mobile physical RF**: `tauri::{android,ios}-managed-{scene,sequence}` on an unlocked Android
+   phone or signed physical iPhone paired with an attested nRF52840 v2 BTP fixture.
 
-`scene=passed` means: this plan's steps completed against the App's reported state within their
-timeouts. It is **not** an ABI/package freeze, resource-zero or release exit — those are owned by
-the reviewed snapshots (`api-snapshots/`) and the freeze inventory.
-
-## Checks
+## Commands
 
 ```sh
-# Offline: dashboard build, workbench build + embedded-asset check, plugin tests/lint,
-# demo build, tooling tests and the plan ↔ dashboard guard. No radio, no device.
+# Full offline Tauri gate (UI freshness + icons + bundle invariants + 41-command plugin tests + plan guard):
 pixi run just tauri::gate
 
-# Just the plan guard: every plan id/within must be a testid the dashboard declares,
-# the demo must own no plans, and the workbench must not nest an app/ directory.
+# Fast offline plan <-> dashboard data-testid schema guard:
 pixi run python -m unittest tools.tests.tauri.test_scene_plans -q
-```
 
-The guard is what keeps a plan honest: rename a control in the dashboard and the plan fails by
-name here instead of timing out on a device.
-
-## Running
-
-```sh
-# fake, fully automatic, one receipt per scene under .work/desktop-scenes/
+# Desktop fake-backend window automation (writes receipts under .work/desktop-scenes/):
 pixi run just tauri::scene scan
 pixi run just tauri::scenes
 
-# macOS production backend (Rust CoreBluetooth, `backends/apple`)
+# macOS CoreBluetooth radio scenes (requires session authorization + leased DK for peer scenes):
 pixi run just tauri::scenes-radio
-
-# physical fixture + desktop peer scenes
 pixi run just tauri::radio-fixture a
 pixi run just tauri::scene-radio radio-gatt
+pixi run just peripheral::nrf52840-stop
 
-# Android / iOS 2×2 managed RF scenes on a physical phone
-pixi run just tauri::android-managed-scene --scene scan --device <serial> --output .work/tauri-android-scan
-pixi run just tauri::ios-managed-scene --scene scan --device <udid> --output .work/tauri-ios-scan
+# Physical Android & iPhone 18-scene managed RF entry points:
+pixi run just tauri::android-managed-sequence --help
+pixi run just tauri::ios-managed-sequence --help
 ```
-
-Physical control stays an explicit, caller-owned step: this lane never installs, grants, flashes
-or starts a fixture implicitly, and an old receipt is never replayed as a pass.

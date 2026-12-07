@@ -4,7 +4,7 @@ A reference that drifts from the specs is worse than none: it is the first thing
 reads. The capability set is derived from the package specs themselves (every interface that declares
 a method), so adding a capability without documenting it fails here.
 
-The reference ships as a mirror pair — `API.zh.md` (中文) and `API.md` (English). Both are checked
+The reference ships as a mirror pair — `API.zh.md` (Simplified Chinese) and `API.md` (English). Both are checked
 against the same derived set, because a translation that silently drops a capability is exactly the
 kind of drift a second copy invites.
 """

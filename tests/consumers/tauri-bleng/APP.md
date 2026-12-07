@@ -443,54 +443,31 @@ an identifier/product name that moved, a `version` that disagrees across
 missing Bluetooth usage string or `com.apple.security.device.bluetooth` entitlement, an empty
 `frontendDist`, or a window CSP that allows inline script.
 
-## What is proven, and what is not
+## What is proven, and what remains human / deferred
 
-Proven by automated gates:
+Proven by automated offline and leased hardware gates:
 
-- the plugin's setup hook, command body, event emission and shutdown run against
-  `tauri::test::MockRuntime` (`cargo test --manifest-path integrations/tauri-plugin-bleng`);
-- the workbench's Tauri transport calls the plugin's typed commands (`plugin:bleng|connect`, …)
-  through the real `@tauri-apps/api` (`frontends/dashboard/src/transport.test.ts`);
-- a real window drives that path end to end: `pixi run just tauri::scenes` runs the
-  fake-backend scenes over `guest-js`;
-- the capability resolves at build time — `tauri-build` validates `bleng:default`, which lists
-  one `allow-<command>` per line of `integrations/tauri-plugin-bleng/commands.txt`;
-- the binary compiles and links with `--features apple-backend` (a Rust trait object — no
-  Swift link boundary left to assert);
-- `cargo test --manifest-path tests/consumers/tauri-bleng/Cargo.toml` covers the deferred-owner
-  contract (3 tests); the Apple backend's own construction is covered by its crate's tests and the
-  real-radio scenes;
-- the iOS and Android projects generate, build and launch (simulator / OnePlus), with the
-  WebView up;
-- on iOS, `setup` assembles the Rust Apple owner and records it: the simulator app writes
-  `backend=apple bootstrap=installed adapter=unavailable` when asked
-  (`tauri::ios-bootstrap`);
-- on Android, the plugin's own Kotlin class hands the seam its `Context` and Rust installs the one
-  owner (`android_bootstrap=installed adapter=powered_on`), with no bootstrap code in this app;
-- on Android, a host-pushed scene drives the real dashboard end to end: scan (real advertisements),
-  connect, GATT discovery (21 characteristics), a characteristic read of the fixture's `BleHub`
-  bytes, write/read-back, a write receipt, a real subscribe → notification (`ef`) → unsubscribe
-  with the fixture's own acknowledgement, the `fff20000` CCCD read `00 00` → `01 00` across that
-  subscription, and a 12 s home/away window in which the notification and the unsubscribe were
-  processed **before** the host resumed the task (same pid); one Rust image, no second UniFFI
-  runtime in the APK.
+- **Plugin & ACL contract (`just tauri::plugin-test`)**: setup hook, all 41 typed commands in
+  `integrations/tauri-plugin-bleng/commands.txt`, ACL permissions (`bleng:default` / `bleng:admin`),
+  and shutdown run under `tauri::test::MockRuntime`.
+- **Desktop window & embedded UI (`just tauri::gate`, `just tauri::scenes`)**: `frontends/dashboard`
+  embeds via `custom-protocol`, and all 20 deterministic fake-backend scene plans run end to end in
+  a real macOS window.
+- **macOS CoreBluetooth & dual-DK radio (`just tauri::scenes-radio`, `apple-radio-*`, `bundle-radio-*`)**:
+  pure-Rust `backends/apple` drives live scans, GATT I/O, indications, peer-decided write/CCC
+  rejections, passive-disconnect recovery, two simultaneous links, and LaunchServices `.app` bundle
+  TCC attribution.
+- **Android & iOS mobile RF (`just tauri::{android,ios}-managed-sequence`)**: single Rust image per
+  app (`backends/android` via `BlengPlugin.kt` + `BlengSeam`; `backends/apple` on signed physical
+  iPhones) verified across the unified 18-scene in-process RF catalog (`tools/rf/plans.py`) plus
+  `manual-bonding`.
 
-Not proven by any automated gate (human step):
+Human-only or deferred outside current gates:
 
-- window creation and webview asset loading;
-- the real IPC crossing from the webview to the plugin command;
-- the runtime assembly on a **radio** on iOS — the Rust owner is assembled on the simulator, a
-  radio answer is not;
-- the Android system dialog's **acceptance**: the app requests the permissions and proceeds on a
-  refusal (measured), but tapping "Allow" is a person; and no long/Doze background or soak has been
-  run (the 12 s home/away window is a short-window result).
-
-## Deferred
-
-- Bundling/signing (`bundle.active` is `true` but no gate builds it; a macOS `.app`/`.dmg`
-  needs an icon set, signing identities and a keychain — all human-only actions).
-- A real background lane: a `connectedDevice` foreground service, a long/Doze window and a soak
-  (the 12 s run is a short-window result, not a pass).
-- The iOS device run (signing identity is a human step) and its first radio answer.
-- Windows and Linux: `bleng-server`'s socket carrier is `#[cfg(unix)]`, so nothing here is
-  built for Windows, and the plan defers both indefinitely.
+- **Code signing, notarization, and OS consent dialogs**: macOS/iOS signing identities, keychain
+  unlock, `tccutil reset`, and tapping system Bluetooth / pairing confirmation prompts remain
+  explicit human actions.
+- **Multi-hour Doze / background soak**: the `background` scene verifies a bounded 12 s
+  away/resume window, not multi-hour Android Doze or ForegroundService endurance.
+- **Windows and Linux desktop targets**: deferred by `.plan/PLAN.md` (`bleng-server`'s Unix domain
+  socket carrier is `#[cfg(unix)]`).

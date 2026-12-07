@@ -1,5 +1,7 @@
 # `examples/tauri-quickstart` — the BLEngine quickstart app
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 The smallest Tauri app that uses [`integrations/tauri-plugin-bleng`](../../integrations/tauri-plugin-bleng/README.md):
 one window, one in-process BLE owner, and its **own** small front end in `ui/` (scan, connect,
 disconnect — nothing else). The JS surface it calls is documented in

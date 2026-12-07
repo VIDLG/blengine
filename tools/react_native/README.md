@@ -1,5 +1,7 @@
 # React Native Tooling (`tools/react_native/`)
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 This package contains **only React Native-specific** host build, CocoaPods/autolinking,
 quickstart compile/typecheck, and Android engine-reload helpers.
 
@@ -11,6 +13,6 @@ Shared cross-surface infrastructure lives in dedicated layered packages (enforce
   schema.
 - `tools/platform/{android,ios}/` — device control, SDK/toolchain, radio leases, candidate owners,
   and shared host-app file IPC (`app_ipc.py`).
-- `tools/rf/` — unified 2×2 real-device RF test engine (`python -m tools.rf {scene,sequence}
-  --surface {rn,tauri} --platform {ios,android}`, with `--tier smoke|gate|full`), in-process scene
-  drivers, 18-scene plan builders, and sealed evidence verifiers.
+- `tools/rf/` — unified real-device RF test engine (`python -m tools.rf {scene,sequence,manual-bonding}
+  --surface {rn,tauri,flutter} --platform {ios,android}`, with `--tier smoke|gate|full`), in-process
+  scene drivers, 18-scene plan builders, and sealed evidence verifiers.

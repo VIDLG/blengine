@@ -1,5 +1,7 @@
 # `bleng-backend-kit` — shared backend primitives
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 Reusable mechanical primitives shared by [`backends/apple`](../../backends/apple/README.md) and
 [`backends/android`](../../backends/android/README.md), with zero platform SDK dependencies.
 

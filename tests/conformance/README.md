@@ -1,5 +1,7 @@
 # `tests/conformance` — Peripheral fixture profiles, not UI scenes
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 This directory describes the **peer** (the standalone nRF52840 Multifunction Fault v2 fixture):
 which services and characteristics it exposes, their properties, and their initial values. It says
 nothing about what the App or a window does.

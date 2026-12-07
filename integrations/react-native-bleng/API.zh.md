@@ -1,5 +1,7 @@
 # `@blengine/react-native-bleng` — API
 
+[English](API.md) · [简体中文](API.zh.md)
+
 React Native 的有类型 BLE Central。所有操作都由一个 Rust 引擎拥有；这个包是它的 ubrn
 （uniffi-bindgen-react-native）JSI 桥，外加一层很小的 await 便捷接口。
 
@@ -242,7 +244,7 @@ const sessionB = requireOutcome(await run(b.beginDiscoverGatt(), 10_000)).sessio
 **在 React 里跑一个 lane**
 
 lane 是拉取式的，所以屏幕在 effect 里跑循环、卸载时停掉；完整的 `ScanScreen` 例子见
-[从 React 驱动一条 lane](#从-react-驱动一条-lane)。
+[在 React 里驱动一条 lane](#在-react-里驱动一条-lane)。
 
 ## 先记住五条规则
 

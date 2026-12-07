@@ -1,262 +1,98 @@
-# Desktop execution guide
+# Desktop daemon & Tauri execution guide
 
-How to run and verify the desktop lane (`examples/desktop/cli` (daemon), `examples/tauri-quickstart`
-(Tauri quickstart), `frontends/dashboard`, `crates/bleng`, `crates/bleng-{wire,server}`,
-`integrations/tauri-plugin-bleng`, and the workbench at `tests/consumers/tauri-bleng`). Architecture and ownership live in
-[`examples/desktop/README.md`](../../examples/desktop/README.md); this page is only "what to
-type and what it proves".
+[English](desktop.md) · [简体中文](desktop.zh-CN.md)
 
-> **Naming note (2026-11-28, split 2026-11-29, 4-layer consolidation 2026-12-05).** The desktop
-> crates are `crates/bleng` (engine + `provider`), `crates/bleng-wire` (`@blengine/bleng-wire`),
-> `crates/bleng-server`, `examples/desktop/cli`, `frontends/dashboard`, and the two Tauri apps:
-> `examples/tauri-quickstart` (quickstart, bin `bleng-tauri-quickstart`) and `tests/consumers/tauri-bleng`
-> (workbench, bin `bleng-desktop-window`). The Apple backend is the Rust one in
-> `backends/apple` (`bleng-backend-apple`), linked by `bleng`'s `apple-backend` feature;
-> the CLI and workbench binaries are `bleng-desktop` and `bleng-desktop-window`, the env contract is
-> `BLENG_DESKTOP_BACKEND` / `BLENG_DESKTOP_SOCKET`, and the workbench identifier is
-> `dev.blengine.workbench` (the quickstart's is `dev.blengine.quickstart`; the launchd label for the CLI agent stays
-> `dev.blengine.desktop`). Earlier dated reports under `docs/testing/reports/` use the crate names of
-> their day (`bleng-protocol`, `bleng-host`, `platforms/apple`); the findings are unchanged.
+How to build, run, and verify the desktop CLI/daemon (`examples/desktop/cli`), shared web UI
+(`frontends/dashboard`), Tauri 2 plugin (`integrations/tauri-plugin-bleng`), runnable Tauri sample
+(`examples/tauri-quickstart`), and automated Tauri workbench (`tests/consumers/tauri-bleng`).
 
-> **Ownership note (2026-11-29).** The scene plans moved to
-[`tests/scenes/`](../../tests/scenes/README.md): a plan is lane-neutral data, and the workbench,
-the mobile lanes and the desktop consumer each own a driver over the same files. The Tauri recipes moved from `just/desktop`
-to [`just/tauri`](../../just/tauri/mod.just) and split by owner (`workbench-*`, `quickstart-*`, `gate`);
-`just/desktop` keeps the daemon/CLI and the shared dashboard build. Dated reports keep their
-original recipe names and paths.
+## Components & binary / environment map
 
-Normal entry point, from the repository root:
-
-```sh
-pixi run just desktop::<recipe>   # the daemon/CLI sample and the shared dashboard
-pixi run just tauri::<recipe>     # the Tauri sample host, plugin and consumer scenes
+```mermaid
+flowchart LR
+    Plans["tests/scenes/*.json"] --> PW["Playwright Chrome"]
+    Plans --> WB["Tauri Workbench"]
+    PW -->|"WS + token"| SRV["bleng-desktop serve"]
+    WB -->|"Tauri IPC"| PLG["tauri-plugin-bleng"]
+    QS["tauri-quickstart"] -->|"Tauri IPC"| PLG
+    SRV --> ENG["crates/bleng"]
+    PLG --> ENG
 ```
 
-The scene plans are lane-neutral data under
-[`tests/scenes/`](../../tests/scenes/README.md); the window accepts any plan path and embeds
-none, and the desktop consumer runs the fake-lane plans with Playwright
-(`desktop::desktop-e2e`).
+| Surface | Path | Binary / Identifier | Embedded Frontend |
+|---|---|---|---|
+| **CLI & Local Daemon** | [`examples/desktop/cli`](../../examples/desktop/README.md) | `bleng-desktop` (`launchd`: `dev.blengine.desktop`) | [`frontends/dashboard`](../../frontends/dashboard/README.md) |
+| **Browser Consumer E2E** | [`tests/consumers/desktop`](../../tests/consumers/desktop/README.md) | Playwright Chrome runner | Connects to `bleng-desktop serve` |
+| **Tauri 2 Plugin** | [`integrations/tauri-plugin-bleng`](../../integrations/tauri-plugin-bleng/README.md) | `tauri-plugin-bleng` + `@blengine/tauri-bleng` | None (pure adapter) |
+| **Tauri Quickstart** | [`examples/tauri-quickstart`](../../examples/tauri-quickstart/README.md) | `bleng-tauri-quickstart` (`dev.blengine.quickstart`) | Own minimal `ui/dist` |
+| **Tauri Workbench** | [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.md) | `bleng-desktop-window` (`dev.blengine.workbench`) | [`frontends/dashboard`](../../frontends/dashboard/README.md) |
 
-## Automated gates
+- **Environment variables**: `BLENG_DESKTOP_BACKEND` (`fake` or `apple`; unknown values exit `2`) and
+  `BLENG_DESKTOP_SOCKET` (fallback Unix domain socket path for both `serve` and CLI subcommands).
+- **Standalone Cargo workspaces**: `integrations/tauri-plugin-bleng`, `examples/tauri-quickstart`, and
+  `tests/consumers/tauri-bleng` maintain separate `Cargo.toml` manifests so Tauri dependencies never
+  enter the root `Cargo.lock`.
+- **Isolated Apple target directories**: `--features apple-backend` builds output to
+  `.work/cargo-target/apple` (CLI) and `.work/cargo-target/tauri-apple` (workbench) so ordinary
+  feature-less builds never overwrite Apple-linked binaries.
 
-| Gate | Recipe | Proves |
+## 1. Daemon, CLI & wire protocol gates (`just desktop::*`)
+
+| Recipe | What it verifies |
+|---|---|
+| `desktop::check` / `desktop::lint` | Type-checks and runs `clippy -D warnings` across `bleng-wire`, `bleng-server`, and `bleng-desktop`. |
+| `desktop::test` | Wire round-trips, multi-client leases, UDS/stdio/HTTP+WS carriers, CSP enforcement (rejects inline `<style>`), scan filter forwarding, independent in-flight `cancel` receipts, single-owner socket refusal, and `bleng-desktop agent install/status/uninstall` `launchd` plist validation (`plutil -lint`). |
+| `desktop::check-apple` / `desktop::apple-build` | Compiles `bleng` and `bleng-desktop` with `apple-backend` (`backends/apple`) into `.work/cargo-target/apple`. |
+
+## 2. Shared dashboard & browser E2E gates
+
+| Recipe | What it verifies |
+|---|---|
+| `desktop::web-gate` / `desktop::web-stale` | `tsc`, unit tests (reducer, per-connection views, cancel/pending states, monotonic link-end counter, hex parser, protocol fixtures), Vite + React Compiler + Astryx/StyleX build, and content-hashed `ui-build.json` freshness stamp. |
+| `desktop::desktop-e2e` | Spawns a real `bleng-desktop serve` (ephemeral loopback port, fragment bearer token, fake backend) and runs **7 carrier/security specs** + all **20 shared scene plans** from `tests/scenes/*.json` in real headless Chrome. |
+
+## 3. Tauri plugin, quickstart & workbench offline gates (`just tauri::*`)
+
+`pixi run just tauri::gate` runs all offline slices below in one command (requiring no radio and no
+device):
+
+| Recipe | What it verifies |
+|---|---|
+| `tauri::assets-stale` / `tauri::icon-check` / `tauri::bundle-check` | Verifies content stamps for both UIs (`frontends/dashboard` and `examples/tauri-quickstart/ui`), deterministic `.png`/`.icns` window icons, and 13 bundle invariants per app (identifier, version, Bluetooth plist strings, non-empty `frontendDist`, strict CSP). |
+| `tauri::plugin-check` / `plugin-test` / `plugin-lint` | Compiles `tauri-plugin-bleng` both with and without `dev-fake-backend`, and exercises all 41 commands and ACL permissions under `tauri::test::MockRuntime`. |
+| `tauri::workbench-test` / `window-verify` / `quickstart-window-verify` | Verifies single-owner initialization/shutdown guards and asserts both compiled binaries actually embed their `frontendDist` assets (`custom-protocol` active). |
+| `tauri::mobile-check <target>` / `quickstart-mobile-check <target>` | Cross-checks the plugin, workbench, and quickstart libraries for `aarch64-apple-ios` and `aarch64-linux-android`. |
+| `tauri::scene <name>` / `tauri::scenes` | Runs one or all **20 fake-backend scene plans** (`scan`, `scan-filter`, `cancel-connect`, `connect-failure`, `gatt`, `io`, `io-hex`, `notify`, `descriptor`, `link-facts`, `bonds`, `devices-query`, `devices-kinds`, `adopt`, `adopt-platform`, `auto-connect`, `disconnect`, `passive-disconnect`, `recovery`, `recovery-ten`) in a real macOS GUI window and writes `.work/desktop-scenes/<name>.json` receipts. |
+| `tauri::ios-bootstrap` / `tauri::ios-scenes` / `tauri::android-scenes` | Software-only (`fake` backend) execution of the 20 shared plans inside the iOS Simulator or attached Android shell (proves IPC and UI pins, never RF). |
+| `binding::api-parity` | Mechanically verifies 1:1 capability and failure-code parity across React Native, Tauri, and Flutter. |
+
+## 4. macOS CoreBluetooth & physical nRF52840 radio gates
+
+Physical radio gates require explicit session authorization and (for peer scenes) one or two leased
+**nRF52840 Multifunction Fault v2 + BTP** boards (`dk_a` / `dk_b`):
+
+| Recipe | Peer required | What it verifies |
 |---|---|---|
-| Host + daemon type-check | `desktop::check` | the protocol, backend core and carriers compile for all targets |
-| Host + daemon tests | `desktop::test` | the dispatch, leases, carriers, CLI/client and the Apple-link checker; the protocol's wire round-trips run here too (the crate is named explicitly, so resolving it as a dependency cannot skip them), including `scan_start` filters being forwarded to the platform predicate and an unusable filter becoming a `request` error; the HTTP test supplies its own dashboard and proves the asset table is served while an unknown path is a 404 (the library embeds no UI); the CLI's `build.rs` refuses a built `index.html` that carries an inline `<style>`, which the daemon's CSP would drop |
-| CLI as a client | `desktop::test` | `gatt`/`read`/`write`/`subscribe`/`discover`/`devices`/`adapter` over a real Unix socket: library-level flows plus process-boundary tests. Run against a daemon with `bleng-desktop <command> --name <peer>`; see `examples/desktop/README.md`. `--auto-connect` asks for a standing link; the dev fake refuses it with a typed error while macOS accepts it (CoreBluetooth `connect` already waits for the peer), and a serve test proves the flag reaches the backend (one-shot still connects). `discover --service …` proves a filter reaches the radio: the excluded service yields `scan finished: 0 advertisement(s)`, an unusable one exits 2 before scanning |
-| Daemon diagnostics | `desktop::test` | `serve --verbose` writes one compact stderr line per lifecycle fact (client hello/grace/expired/release, scan start/stop/busy, connect/disconnect, cancel) and never a payload; a process-boundary test asserts the lines appear and that stdout stays empty |
-| Cancellation | `desktop::test` | while an operation is in flight the daemon keeps reading: `cancel` → `cancel_result{operation, outcome}` (the same five typed answers the window and React Native use) then the platform's own terminal, a request sent behind it runs afterwards in order, the session stays usable; nothing in flight → `{null, notInFlight}`; a second lease cannot cancel the owner's connect. The dev fake has a peer whose connect never answers, and its `cancel_operation` reports `Cancelled` |
-| Single owner | `desktop::test` | a second `serve` on an occupied socket fails closed and **names the live owner** (`already in use by a running bleng-desktop serve (client c-…, platform test, protocol v10, contract v1)`) by probing it with one `hello`/`quit`; a path nothing answers on is reported as possibly stale and is never deleted. Same check across a process boundary in `tests/cli_agent.rs` |
-| launchd agent | `desktop::test` | `bleng-desktop agent install` / `status` / `uninstall` under a temporary `HOME`: the plist names the installing binary, `serve`, the recorded backend and the pinned socket, with `RunAtLoad`, `KeepAlive` (`SuccessfulExit: false`), `ProcessType Interactive` and logs under `~/Library/Logs/bleng-desktop`; the `launchctl` commands are **printed, never run**; `status` keeps "installed" and "answering" apart and, when nothing answers on an installed plist, points at the job's own log; `BLENG_DESKTOP_SOCKET` is the env contract that makes a CLI reach that daemon; the written file is parsed by `plutil -lint` and read back through `plutil -convert json`; a socket path too long for `sockaddr_un` (>103 bytes) is refused at install time. Loaded for real on 2026-11-28 (`docs/testing/reports/2026-11/2026-11-28-desktop-agent-load.md`) |
-| Lint | `desktop::lint` | `clippy -D warnings` on `bleng-wire` + `bleng-server` + `bleng-desktop` (`--no-deps`) |
-| Dashboard | `desktop::web-gate` | `tsc`, 86 unit tests (reducer including per-connection views, the cancel/pending path, one-end-once dedupe across the two carriers, the monotonic link-end counter and the platform-adoption record, transport contract, hex parser, scan-filter form, protocol fixtures, and component rendering of the pinned surface), `vite build` with **React Compiler** on (Astryx/StyleX source build; no inline style in the emitted page) |
-| Playwright (browser) | `desktop::desktop-e2e` (suite owned by `tests/consumers/desktop`, because it spawns the binary) | 7 carrier specs plus the 20 shared fake-lane scene plans from `tests/scenes/` — a real Chrome window against a real `bleng-desktop serve` (ephemeral port, fragment token, fake backend): `hello` → host/adapter, scan → advertisement, a scan filter that excludes the peer (and the same form matching it again), Cancel on a peer that never answers (`cancel connect: accepted`, then the engine's terminal), a second connect to the same peer refused by the engine while the first link survives, connect → GATT, the no-token refusal, and a CSP check (no policy violation, StyleX token applied, Astryx font loaded under `font-src 'self'`) |
-| Scene (window) | `tauri::scene <name>` | the plan drives the real Tauri window through its pinned `data-testid` surface, writes a receipt with the resource snapshot, and exits by itself. Needs a GUI session; `fake` backend (no radio, no permission prompt) |
-| All scenes | `tauri::scenes` | the 20 fake-backend scenes (`scan`, `scan-filter`, `cancel-connect`, `gatt`, `io`, `io-hex`, `notify`, `descriptor`, `link-facts`, `bonds`, `devices-query`, `devices-kinds`, `adopt`, `adopt-platform`, `auto-connect`, `disconnect`, `passive-disconnect`, `connect-failure`, `recovery`, `recovery-ten`) in sequence, derived from the scene files; one receipt each, non-zero if any fails. `cancel-connect` is the Cancel click: a peer that never answers, Cancel, `cancel connect: accepted`, then the engine's terminal. `recovery`/`recovery-ten` re-link the peer that drops every link and wait on the monotonic `link-ends` counter, so run i cannot be satisfied by run i-1's end |
-| Radio scenes (no DK) | `tauri::scenes-radio` | the same driver against the production CoreBluetooth backend (`backends/apple`) and the Mac's controller: `radio-ready` (platform `apple`, `powered_on`, both authorizations) and `radio-scan` (real advertisements, `scan finished`). Exits non-zero if either fails |
-| Radio peer scenes | `tauri::radio-fixture <a\|b>` then `tauri::apple-radio-scenes` | starts one fixture from a freshly frozen session with the `persistent` advertising policy, then runs `radio-connect`, `radio-gatt`, `radio-io`, `radio-write-commit`, and `radio-reconnect` (second connect on the resumed advertisement) on that single process. `tauri::scene-radio <name>` runs one plan against an already-started peer |
-| Two-peer scene | `tauri::apple-two-peers` (or `tauri::radio-fixtures` → `tauri::scene-radio radio-two-peers` → `tauri::radio-fixtures-stop`) | starts **both** DKs from their own frozen sessions, then runs `radio-two-links` and `radio-two-peers` (connects to A, disconnects, connects to B). Also `tauri::radio-fixtures-status` reports a manually started pair |
-| Two-link dashboard | `tauri::apple-two-peers` (or `tauri::radio-fixtures` → `tauri::scene-radio radio-two-links` → `tauri::radio-fixtures-stop`) | the same pair, but both links stay up: connect A, connect B, two tabs appear, GATT is discovered on B (15 characteristics) and switching to A shows **no** tree — per-connection state, on real RF (15 steps, 2.4 s, `resources at exit: {}`) |
-| Radio write | `tauri::scene-radio radio-io` | connect → discover → write `fff10000` → read back (`63 6c 69`). Passes against the write-capacity fixture image (2026-11-27); the earlier failure was the peer's ATT 0x0D, fixed in the tester |
-| Radio indication | `tauri::radio-indication` (desktop) or `tauri::android-managed-scene --scene indication …` (Android) | subscribes in indication mode to the fixture's indicate-only `fff50000`, waits for the host-applied value, then unsubscribes. The fixture's `indication` coordination writes the `indications` characteristic; the macOS plan's `handoff` steps write the marker when the App has subscribed (no host timer race), and the recipe also checks `value-applied`; Android refuses strict indication on a dual-property characteristic, which is why the plan targets the indicate-only one |
-| Radio recovery | `tauri::radio-recovery` | the peer ends the link without a request and then advertises again: the App must announce `link ended (unrequested)` and link the same peer a second time, then take an operator disconnect. The plan's `handoff` steps tell the fixture when the App has subscribed and seen the link; the recipe also checks the fixture's `fault-triggered` and `recovery-ready`, so “it dropped” and “it re-advertised” are the peer's facts, not inferred from the App |
-| Radio faults (write + CCC reject) | `tauri::apple-radio-faults` | runs `radio-write-reject`, `radio-ccc-enable-reject`, and `radio-ccc-disable-reject` in sequence, each arming the matching fixture mode (`desktop-write-reject`, `desktop-ccc-enable-reject`, `desktop-ccc-disable-reject`) and verifying both the App's ATT 14 receipt and the peer's refusal receipt (`winner=REJECT`, `after == before`, CCC unchanged) |
-| Mobile managed RF (Android / iOS) | `tauri::android-managed-{scene,sequence}` / `tauri::ios-managed-{scene,sequence}` | drives the unified 18-scene in-process RF catalog (`python -m tools.rf {scene,sequence} --surface tauri --platform {android,ios}`, `tools/rf/plans.py`) including peer-decided `write-reject` / `indication` / `recovery` faults, producing the same sealed evidence bundles verified by `verify_scan_bundle` |
-| Icon | `tauri::icon-check` | the committed window icon equals `tools/desktop/icon.py` output, and the `.icns` the macOS bundle needs was converted from that exact picture |
-| Web assets | `desktop::web-stale` + `tauri::quickstart-ui-stale` (both run via `tauri::assets-stale`, the first step of `tauri::gate`) | each UI's stamp (`<ui>/dist/ui-build.json`) matches the sources that produce it, naming `changed`/`added`/`removed` inputs. Content, never timestamps, so an embedded UI cannot silently be older than its sources. Two UIs are registered: the dashboard (daemon + workbench) and the quickstart's own `ui/` |
-| Bundle invariants | `tauri::bundle-check` | 13 offline checks per app (quickstart and workbench): bundling enabled and targeting `app`, identifier/product/version agreement, fresh `.icns`, Bluetooth usage description + entitlement, non-empty `frontendDist`, no inline-script CSP |
-| App bundle | `tauri::quickstart-bundle` | builds the macOS `.app` unsigned. Needs the human-installed Tauri CLI; without it the recipe fails closed and names the install command. Signing, notarization and TCC reset stay human |
-| Plugin | `tauri::plugin-check`, `tauri::plugin-test`, `tauri::plugin-lint` | plugin setup, command, emit path and shutdown under `tauri::test::MockRuntime`; the recipes also build the **no-fake** library (`--lib`) so the production shape keeps compiling without the dev backend |
-| Mobile host (deferred) | `tauri::mobile-check <target>`, `tauri::mobile-app-check <target>`, `tauri::quickstart-mobile-check <target>`, `tauri::workbench-test` | the plugin and both app crates (`tests/consumers/tauri-bleng`, `examples/tauri-quickstart`) for an iOS/Android target (fail-closed when the toolchain has no std for it), plus the deferred-owner contract: the first platform delivery is accepted, a second is refused (`owner_active`), a delivery after shutdown is refused (`closed`). Mock runtime, fake backend: no radio, no Xcode/Gradle project |
-| Tauri window | `tauri::workbench-check` (builds the dashboard first) | `tauri::generate_context!`, `frontendDist`, capability resolution, `bleng:default` ACL |
-| Quickstart UI | `tauri::quickstart-ui` (`tauri::quickstart-ui-deps` once) | builds `examples/tauri-quickstart/ui/dist` from React + Astryx over the guest package (`@blengine/tauri-bleng` and the generated protocol schema are aliased to their sources; React Compiler is on) and stamps its inputs. The sample embeds this, never the dashboard: the pinned machine surface the scenes drive belongs to the workbench |
-| Window assets | `tauri::window-verify` / `tauri::quickstart-window-verify` | each built binary embeds the UI its `frontendDist` names (the workbench the dashboard, the quickstart its own `ui/`). A Tauri build without `custom-protocol` embeds nothing and opens a blank window, with no build error |
-| iOS scene (simulator) | `tauri::ios-scene <name>` (`tauri::ios-scenes` for all 20) | pushes the plan into the app's container, launches with the in-memory backend, and reads `bleng-scene-receipt.json` back. No WDA/tunnel; no RF (a simulator has no `bluetoothd`) |
-| Scene plans | `tools.tests.tauri.test_scene_plans` | the consumer's plans are the only plans: each names itself, is validated by the shared schema (`tools/scenes/plan_schema.py`, the same one the RN lane uses), and every `id`/`within` is a `data-testid` the dashboard declares; `examples/tauri-quickstart` carries no `scenes/` copy |
-| RN↔Tauri operation table | `binding::api-parity` | every RN capability method maps to a Tauri command (or says why it has none) and every command names an RN method; a new operation on one side alone fails |
-| All Tauri slices | `tauri::gate` | the rows above in one command (build + asset check + plugin tests + tooling tests) |
-| Apple link (CLI) | `desktop::check-apple`, `desktop::apple-build` | type-checks `bleng` / `bleng-desktop` with `apple-backend`, then builds the real CLI into its own target directory (`.work/cargo-target/apple`), so a later feature-less build cannot replace it |
-| Apple link (window) | `tauri::apple-window-gate` | builds `bleng-desktop-window` with `apple-backend` into `.work/cargo-target/tauri-apple`, then the window-asset check |
-| Real radio (window) | `tauri::scenes-radio`, `tauri::apple-radio-scenes`, `tauri::apple-radio-faults`, `tauri::bundle-radio-gate`, `tauri::bundle-radio-peer-gate` | the window drives its own pinned surface from a plan and writes a receipt; the last two launch the **bundled** app through LaunchServices, so the receipt proves the *bundle's* own Bluetooth grant (`tools/desktop/bundle_window.py` judges it). No person reads a window and no WebDriver is involved |
-| Staging tool | `pixi run -e apple-ci python -m unittest tools.tests.packaging.test_package_uniffi` | the iOS XCFramework staging package carries only the audited iOS slices and expected UniFFI symbols |
+| `tauri::apple-window-gate` | None | Builds Apple-linked `bleng-desktop-window` into `.work/cargo-target/tauri-apple` and verifies embedded assets. |
+| `tauri::scenes-radio` | None (Mac controller only) | Runs `radio-ready` (`powered_on` + authorizations) and `radio-scan` against live macOS CoreBluetooth. |
+| `tauri::radio-fixture <a\|b>` → `tauri::apple-radio-scenes` | 1 DK (`persistent` advertising) | Runs `radio-connect`, `radio-gatt`, `radio-io`, `radio-write-commit`, and `radio-reconnect`; release afterwards with `just peripheral::nrf52840-stop`. |
+| `tauri::radio-indication` / `tauri::radio-recovery` | 1 DK | Verifies strict indication delivery (`fff50000`) and peer-initiated `unrequested` link drop + re-link recovery with BTP handoff markers. |
+| `tauri::apple-radio-faults` | 1 DK (fault modes) | Runs `radio-write-reject`, `radio-ccc-enable-reject`, and `radio-ccc-disable-reject`, verifying both ATT `0x0E` receipts and peer state invariance. |
+| `tauri::apple-two-peers` | 2 DKs (`dk_a` + `dk_b`) | Runs `radio-two-links` (two simultaneous connections with isolated per-tab GATT state) and `radio-two-peers` (sequential A → B switching). |
+| `tauri::bundle-radio-gate` / `bundle-radio-peer-gate` | None / 1 DK | Launches the packaged `.app` bundle via macOS LaunchServices (`open -g -W -n`) to verify bundle-attributed TCC Bluetooth authorization. |
 
-**RF re-verification (2026-11-28):** every radio lane above was re-run on the current tree — after
-wire v5, the dev fake moving out of the production libraries, and `bleng::PendingOperation`
-replacing the host's operation enum — against the same Mac controller and the DK pair. All eight
-scenes passed (`radio-connect` 1.5 s, `radio-two-links` 3.6 s, `radio-io` 7.6 s, …), plus
-`radio-write-reject` (peer `winner=REJECT`) and `radio-write-commit` (`winner=COMMIT before=00
-after=78`). Receipts and environment: `docs/testing/reports/2026-11/2026-11-28-desktop-real-rf-verification.md`
-(second pass).
+For Tauri Android and iOS physical-phone 18-scene RF (`tauri::{android,ios}-managed-sequence`), see
+[Mobile in-process RF scene lanes](mobile-scene-lanes.md).
 
-**RF re-verification (2026-11-29):** the whole radio surface was re-run on one tree — adapter +
-authorizations, scan, connect, reconnect, GATT discovery/read, peer indication, passive disconnect +
-re-link, both CCC rejections, write reject/commit with peer receipts, io round trip, two peers, both
-scan filters (20 matching vs 0 non-matching) and the adapter-control/companion refusals — plus the
-bundle identity through LaunchServices (`tauri::bundle-radio-gate` /
-`bundle-radio-peer-gate`). Table and numbers:
-`docs/testing/reports/2026-11/2026-11-29-desktop-window-automation.md`.
+## macOS Bluetooth TCC grant attribution
 
-Two things are always built by **manifest path** because they are standalone workspaces
-(Tauri's dependency graph must not enter the root `Cargo.lock`):
+macOS keys Bluetooth consent (`kTCCServiceBluetoothAlways`) to the responsible process identity:
 
-```sh
-cargo check --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --all-targets
-cargo check --manifest-path tests/consumers/tauri-bleng/Cargo.toml
-```
+| Launch mode | Who owns the TCC Bluetooth grant | Notes |
+|---|---|---|
+| Terminal CLI (`just tauri::workbench-run apple`) | The **terminal / IDE app** (e.g. Terminal, iTerm, Zed) | Persists across unsigned binary rebuilds once granted to the terminal. |
+| Packaged `.app` (`tauri::bundle-radio-gate`) | The **`.app` bundle ID + code signature** | Requires `NSBluetoothAlwaysUsageDescription` in `Info.plist` (checked by `tauri::bundle-check`). |
+| Login daemon (`bleng-desktop agent install --backend apple`) | The **`launchd` job** (`dev.blengine.desktop`) | `agent install` writes the plist and prints `launchctl bootstrap` + `export BLENG_DESKTOP_SOCKET=...` without running `launchctl` implicitly. |
 
-The workbench reads `frontends/dashboard/dist` at compile time; the quickstart reads its own
-`examples/tauri-quickstart/ui/dist` instead (a sample that embedded the workbench's machine surface
-would be neither minimal nor honest). `tauri::workbench-check` and `tauri::quickstart-check` build
-their UI first; a bare `cargo check` in either directory fails with a `frontendDist` error until
-`pnpm --dir frontends/dashboard run build` (workbench) or `pnpm --dir examples/tauri-quickstart/ui
-run build` (quickstart) has run once.
-
-The Apple-linked builds need no Swift toolchain and no staging: `--features apple-backend`
-links `backends/apple` and `bleng::provider` constructs `AppleBackend` directly. They do need their own
-target directory (see the table above), so an ordinary feature-less build cannot replace the
-Apple-linked binary.
-
-## Manual gates (human/device only)
-
-These need a display, a radio, or a signing identity. They are not part of any recipe.
-
-What still needs a person is narrow: the **first Bluetooth TCC prompt** (only when the
-responsible process has no grant yet), and anything about a real radio. The UI itself does
-not require clicking — the browser front end is driven by `desktop::desktop-e2e` (real Chrome),
-the window by `tauri::scenes` (fake) and `tauri::scenes-radio` (real controller).
-
-One more human step is the daemon's: `bleng-desktop agent install` writes
-`~/Library/LaunchAgents/dev.blengine.desktop.plist` but never runs `launchctl`. Loading it
-(`launchctl bootstrap gui/$(id -u) "…"`) changes which process owns the daemon; do that
-deliberately, then `bleng-desktop agent status` (installed vs answering) and
-`export BLENG_DESKTOP_SOCKET="…"` (printed by the install) are the whole check.
-
-**Measured 2026-11-28:** the job loads and is supervised, and its first start **waits for the
-Bluetooth consent prompt** (`tccd: AUTHREQ_PROMPTING service=kTCCServiceBluetoothAlways`) — that
-run's grant did not carry over from the terminal.
-
-**Measured 2026-11-29:** a later install needed **no prompt at all**: after `launchctl bootstrap`
-the job was `state = running`, owned the socket, and over that socket reported
-`adapter: powered_on`, `scan authorization: authorized`, `connection authorization: authorized`,
-and `bleng-desktop discover --timeout 6` returned **224 advertisements** from the daemon's own
-CoreBluetooth session. So a grant for that binary identity can exist already; do not conclude
-"no prompt" means "no radio" — ask the daemon to scan instead. Install from a path nothing else
-overwrites: the Apple-linked build now lives in its **own** target directory
-(`.work/cargo-target/apple/debug/bleng-desktop`, see `just/desktop/mod.just`), so a plain
-`cargo test` can no longer replace it with a feature-less binary. A **rebuild** is still a new
-unsigned identity.
-
-**The bundle's own identity is a machine gate, not a window to read (2026-11-29):**
-`tauri::bundle-radio-gate` bundles the workbench into its own target directory, has LaunchServices
-start it (`open -g -W -n … --args --scene … --scene-out …`), and validates the scene receipt
-(`bundle_scene=radio-ready steps=7 result=passed`); `tauri::bundle-radio-peer-gate` does the same
-with a real DK link (`bundle_scene=radio-gatt steps=15 result=passed`). What remains human is only
-what cannot be mechanised: **signing/notarization** (desktop is a sample, so nothing is signed or
-published) and answering a consent dialog *if* one ever appears.
-
-TCC attribution, in one line: a terminal-launched binary inherits the **terminal's** Bluetooth
-grant (permanent across rebuilds, measured); a bundled app is keyed on bundle id + signing
-identity, and both Tauri apps carry an `Info.plist` with the usage description a bundle needs.
-The launchd agent is the third case: the grant belongs to the agent's job, which survives a
-reboot — and `tccutil reset` is still a human action.
-
-```sh
-pixi run just tauri::scenes              # all 20 fake-backend scenes, no clicks
-pixi run just tauri::scenes-radio        # real Mac controller: adapter + scan
-pixi run just tauri::radio-fixture a     # mint persistent session + start peer A
-pixi run just tauri::apple-radio-scenes  # connect, GATT, io, write-commit, reconnect
-pixi run just tauri::apple-radio-faults  # write-reject, ccc-enable-reject, ccc-disable-reject
-pixi run just tauri::apple-two-peers     # start both DKs + two-links + two-peers (auto-stopped)
-pixi run just peripheral::nrf52840-stop  # release a single `radio-fixture` peer
-pixi run just tauri::scene notify        # one scene by name
-pixi run just tauri::apple-window-gate   # build + verify the Apple-linked window
-pixi run just tauri::workbench-run apple # window opens; TCC prompt appears if ungranted
-
-# the daemon as a login item (human step: `launchctl bootstrap` is printed, not run)
-bleng-desktop agent install --backend apple
-bleng-desktop agent status
-bleng-desktop agent uninstall
-```
-
-(The plain `tauri::workbench-run fake` binary comes from `tauri::workbench-build`;
-`workbench-run apple` resolves the Apple-linked binary in
-`.work/cargo-target/tauri-apple`, which `apple-window-gate` builds. The fake lane's binaries
-land in `.work/cargo-target/debug/`.)
-
-1. The window opens with the dashboard and shows the adapter state (a `hello` frame
-   arrived through the plugin's typed `initialize` command). Expect the heading
-   `BLEngine`, a phase badge, and the Host/Scan/Connection/Inventory sections; a
-   blank window means the frontend was built without Tauri's `custom-protocol` feature or
-   with a wrong `frontendDist` (the build refuses the first, the second is a compile error).
-2. Scan → connect → discover GATT → read/write → subscribe against the nRF52840 peer.
-3. Quit the app; stderr must carry the `resources at exit: {…callbacks: 0…}` line.
-
-With the Apple-linked binary, step 1 additionally proves the whole Rust path: `bleng::provider`
-constructed `AppleBackend` from `backends/apple`, handed it to `bleng::Bleng`, and the adapter
-snapshot in the dashboard came from CoreBluetooth. No Swift launcher and no `deliver_backend` are
-involved.
-
-### The one remaining human run, in order
-
-Build the Apple-linked window first (its own target directory, so an earlier fake build cannot
-get in the way):
-
-```sh
-pixi run just desktop::web                 # ui/dist the window embeds
-pixi run just tauri::apple-window-gate   # build + verify the Apple-linked window
-```
-
-Optional peer, so scan/connect has something to find (second terminal):
-
-```sh
-pixi run just tauri::radio-fixture a     # DK-A advertises (BleHubMultiRfV2DKA)
-```
-
-Then launch and watch the terminal:
-
-```sh
-pixi run just tauri::workbench-run apple
-```
-
-- If macOS asks *"Terminal/zed would like to use Bluetooth"*, click **Allow**.
-- If it was denied in the past: System Settings → Privacy & Security → Bluetooth, enable the
-  terminal app, and relaunch. `tccutil reset Bluetooth` is a human action; no recipe runs it.
-- In the window: adapter `powered_on`, both authorizations `authorized`; **Scan** lists
-  `BleHubMultiRfV2DKA`; **Connect** shows the GATT tree; open a characteristic to read/write;
-  **Subscribe** delivers a notification.
-- Quit with ⌘Q. The terminal must print `bleng: resources at exit: {…}` with zero live
-  resources.
-
-Record the result (this is the only missing evidence for the sample): paste the
-`bleng: resources at exit:` line, the peer identity and the macOS version into a short report
-under `docs/testing/reports/YYYY-MM/YYYY-MM-DD-<name>.md`. If the prompt never appeared, say so explicitly — that means the
-launch inherited an existing terminal grant, which is a different (also valid) attribution
-than the one a bundle would get.
-
-Stop the peer afterwards: `pixi run just peripheral::nrf52840-stop`.
-
-`apple` additionally needs a build with `--features apple-backend`; it needs no Swift
-toolchain and no UniFFI staging, only the TCC prompts that a person must answer. The fake backend
-never touches a radio and is **not** RF evidence.
-
-## Constraints worth remembering
-
-- `BLENG_DESKTOP_BACKEND` accepts `fake` or `apple` (`apple-rust`/`apple_rust`/`macos`/`rust` are
-  older spellings),
-  and both Tauri windows expose the same choice as `--backend`; anything else exits `2` instead of
-  choosing a backend silently.
-- `BLENG_DESKTOP_SOCKET` is the fallback for `--socket` (both the CLI and `serve`), which is how the
-  agent's pinned socket is reachable without repeating the flag; `bleng-desktop agent install` prints
-  the exact `export` line.
-- The agent's socket lives at `~/Library/Application Support/bleng-desktop/desktop.sock`: stable across
-  reboots and private to the user. A Unix socket address holds at most 103 bytes, so a very long
-  home path is refused at install time with `--socket` in the message — not written as a plist
-  whose job could never start.
-- A plugin command is `plugin:<name>|<command>` and the plugin name/ACL key is the crate
-  name minus `tauri-plugin-` (`bleng`). Both sides pin it in tests.
-- The in-process carrier and `serve` live in `examples/desktop/cli`, whose carriers are
-  `#[cfg(unix)]`: there is no Windows build of the plugin yet.
-- Standalone Tauri workspaces (`examples/tauri-quickstart`, `tests/consumers/tauri-bleng`,
-  `integrations/tauri-plugin-bleng`) commit their own `Cargo.lock` for reproducible `--locked`
-  builds. Never commit generated build artifacts: plugin `permissions/autogenerated/`,
-  `permissions/schemas/`, or any workspace's `gen/` or `target/`.
+When manually exercising `pixi run just tauri::workbench-run apple`, quitting the window (`⌘Q`) must
+emit `bleng: resources at exit: {...}` on `stderr` with every counter at `0`.

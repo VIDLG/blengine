@@ -1,5 +1,7 @@
 # `bleng-server` — the application layer: one protocol, several local carriers
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 This is what a **daemon** is made of: one BLE owner, one typed protocol, and a policy for more than
 one local client. It ships no binary and embeds no UI.
 
@@ -7,7 +9,7 @@ Why this is a crate and not part of the sample: the *binary* is the sample (`exa
 but the *local server* is a delivery form in its own right — a browser dashboard, a Zed/VSCode
 plugin, or a future `blengd` all need these leases, carriers and queues. The Tauri plugin is the
 counter-example that keeps it honest: an adapter runs *inside* the process and therefore needs
-`bleng-host`, not this crate.
+`bleng`, not this crate.
 
 A front end assembles a `Daemon`, then hands it one transport:
 
@@ -20,6 +22,32 @@ A front end assembles a `Daemon`, then hands it one transport:
 
 All four run the **same** `Daemon::serve_stream`; the in-process pipe only replaces the socket with
 `tokio::io::duplex`. There is no second dispatch path.
+
+```mermaid
+flowchart LR
+    subgraph Clients["Local Clients"]
+        C1["CLI (UDS 0600)"]
+        C2["Editor (stdio)"]
+        C3["Browser (WS + token)"]
+        C4["Test (duplex pipe)"]
+    end
+
+    subgraph Daemon["bleng-server Daemon"]
+        Stream["serve_stream + JsonCodec"]
+        Leases["Lease & Grace Table"]
+        Queues["Bounded Outbound Queues"]
+    end
+
+    C1 -->|"bleng-wire"| Stream
+    C2 -->|"bleng-wire"| Stream
+    C3 -->|"bleng-wire"| Stream
+    C4 -->|"bleng-wire"| Stream
+
+    Stream --> Leases
+    Leases -->|"single BLE owner"| Engine["L2: bleng"]
+    Engine -->|"fan-out events"| Queues
+    Queues --> Stream
+```
 
 ## What it owns
 
@@ -36,8 +64,8 @@ All four run the **same** `Daemon::serve_stream`; the in-process pipe only repla
 
 ## Who assembles the owner
 
-A front end hands the daemon an `OwnerSource`: `Production(BackendChoice)` for a backend this
-crate can build (the Swift Apple backend today), or `Backend(Arc<dyn BleBackend>, label)` for one
+A front end hands the daemon an `OwnerSource`: `Production(BackendChoice)` for a backend `bleng::provider`
+can build (such as the Rust CoreBluetooth backend on macOS), or `Backend(Arc<dyn BleBackend>, label)` for one
 the caller built — a lab backend, a platform stack a foreign host assembled, or the in-memory double
 the samples and tests pass in. The daemon needs only the backend and the label its report names; it
 never asks whether the radio is real.
@@ -48,9 +76,9 @@ dev-dependencies depend on; a production build of this crate cannot reach it.
 
 ## What it does not own
 
-BLE semantics (that is `bleng-host` → `bleng` → `bleng-core`), a dashboard (the front end passes one
-in), and a second assembly path (there is exactly one `Host`). The **Tauri plugin does not
-use this crate**: it calls `bleng-host` directly and exposes typed commands, because a plugin is an
+BLE semantics (that is `bleng` → `bleng-core`), a dashboard (the front end passes one
+in), and a second assembly path (there is exactly one `Bleng` owner). The **Tauri plugin does not
+use this crate**: it calls `bleng` directly and exposes typed commands, because a plugin is an
 adapter, not a daemon. This crate is what a *process* boundary needs; a plugin is already inside the
 process.
 

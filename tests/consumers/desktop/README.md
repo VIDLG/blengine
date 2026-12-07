@@ -1,6 +1,8 @@
 # Desktop consumer: the daemon lane in a real browser
 
-The desktop lane's **complete** test, aligned with the other two consumers:
+[English](README.md) · [简体中文](README.zh-CN.md)
+
+The desktop lane's **complete** test, aligned with the other UI consumers:
 
 | Consumer | What it is |
 |---|---|

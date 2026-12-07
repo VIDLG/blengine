@@ -15,12 +15,36 @@ const DEFAULT_PATHS = [
   "README.md",
   "README.zh-CN.md",
   "AGENTS.md",
+  "backends",
+  "crates",
   "docs/README.md",
+  "docs/README.zh-CN.md",
   "docs/architecture",
+  "docs/platform-api-reference",
   "docs/research",
   "docs/testing",
+  "examples",
+  "frontends",
   "integrations",
+  "testkits",
+  "tests",
+  "tools",
 ];
+
+const IGNORED_DIRS = new Set([
+  ".cxx",
+  ".dart_tool",
+  ".gradle",
+  ".kotlin",
+  ".symlinks",
+  "Pods",
+  "__pycache__",
+  "build",
+  "dist",
+  "gen",
+  "node_modules",
+  "target",
+]);
 
 async function markdownFiles(inputPath) {
   const entry = await stat(inputPath);
@@ -31,7 +55,7 @@ async function markdownFiles(inputPath) {
   const entries = await readdir(inputPath, { withFileTypes: true });
   const nested = await Promise.all(
     entries
-      .filter((child) => child.name !== "node_modules" && child.name !== "dist")
+      .filter((child) => !child.isSymbolicLink() && !IGNORED_DIRS.has(child.name))
       .map((child) => markdownFiles(path.join(inputPath, child.name))),
   );
   return nested.flat();

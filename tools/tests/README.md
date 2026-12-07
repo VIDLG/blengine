@@ -1,17 +1,19 @@
 # Host tooling tests
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 `tools/tests/` is the single discovery root for all hardware-free Python tooling regressions. Its
 subpackages mirror `tools/` 1-to-1:
 
 - Root (`test_clean_work.py`, `test_layering.py`, `test_layout.py`, `test_loc.py`): workspace tier
   boundaries, acyclic `tools/` layering, `.work/` hygiene, and LOC accounting.
-- `abi/`: API snapshots, RN/Tauri API parity, freeze inventory, and closed-loop checklist.
+- `abi/`: API snapshots, RN/Tauri/Flutter API parity, freeze inventory, and closed-loop checklist.
 - `desktop/`: desktop assets, bundle, icon, and window tooling.
 - `io/`: bounded capture I/O, host command termination, and quiet runner.
 - `packaging/`: dist packaging, versions, package boundaries, Android AAR, and Apple XCFramework.
 - `platform/android/` & `platform/ios/`: SDK/ADB/CoreDevice drivers, leases, preflight, permissions,
   minification seam, and iOS state restoration contracts.
-- `rf/`: unified 2×2 RF runners, CLI, evidence, action ledger, scene semantics, sniffer, and
+- `rf/`: unified mobile RF runners (`rn` / `tauri` / `flutter`), CLI, evidence, action ledger, scene semantics, sniffer, and
   peripheral profile checks.
 - `scenes/`: cross-language handoff/receipt vocabularies, catalog, and plan schema.
 - `react_native/`: RN-specific autolinking cache, Pod preparation, API docs/site, topology,

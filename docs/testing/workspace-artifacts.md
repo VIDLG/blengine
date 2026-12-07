@@ -1,43 +1,41 @@
-# Local generated-artifact retention
+# Local generated-artifact retention (`.work/`)
 
-BLEngine keeps build output and hardware evidence out of Git, but ignored does not mean automatically deleted. The project therefore uses explicit cleanup recipes rather than deleting work directories during ordinary builds.
+[English](workspace-artifacts.md) · [简体中文](workspace-artifacts.zh-CN.md)
 
-## Ownership and policy
+BLEngine keeps build caches, staged native binaries, and hardware evidence bundles out of Git under
+`.work/`, governed by one declarative table in [`tools/clean_work.py`](../../tools/clean_work.py).
+Ordinary `build`, `test`, RF, and packaging recipes never prune `.work/` automatically so a failed
+hardware run never loses its logs.
 
-| Location | Contents | Default policy |
+```mermaid
+flowchart TD
+    Entry[".work/ directory"] --> Cited{"Cited in reports?"}
+    Cited -->|"Yes"| Keep["Protected by default"]
+    Cited -->|"No"| Kind{"clean_work.py policy"}
+    Kind -->|"run-window"| Win["Keep newest N runs"]
+    Kind -->|"retired whole"| Ret["Remove retired root"]
+    Kind -->|"active cache"| Cache["Kept unless opt-in"]
+    Kind -->|"orphan"| Orph["Flagged by work-audit"]
+```
+
+## Active roots and retention policy
+
+| Location | Contents | Policy |
 |---|---|---|
-| `.work/react-native-ios-artifact-consumer/run-*` | Isolated npm tarball consumers, Pods, DerivedData and logs | Keep one newest run; older runs are disposable |
-| `tests/consumers/react-native-bleng/ios/{Pods,build}` | Source-linked RN host CocoaPods and Xcode output | Disposable and rebuilt by the next recipe |
-| `tests/consumers/react-native-bleng/android/app/{build,.cxx}` | Android Gradle/CMake output | Disposable and rebuilt by the next recipe |
-| `tests/consumers/react-native-bleng/node_modules` | Local RN host dependencies | Disposable; `npm install` recreates it |
-| `.work/archive-local` | Local copies made while archiving retired hosts | Disposable, but requires explicit all-cache cleanup |
-| `.work/cargo-target` | Rust target/build cache | Disposable, but deleting it causes a large rebuild |
-| `.pixi` | Pixi environments and package caches | Not owned by the BLEngine cleanup recipe; use Pixi's own cache management |
-| `.work/staged` and current platform evidence | Staged production inputs or active reports | Not removed by generic cleanup |
-| `.work/bleng-ffi-apple-*` and matching `.lock` files | Rebuildable Apple package work/staging and advisory package-builder locks | Disposable; package recipes serialize access and recreate work output |
-
-A successful report is stored under `docs/testing/reports/YYYY-MM/`; the ignored run directory is supporting local evidence, not a permanent release artifact. Reports must not claim that a local run directory is retained after it has been pruned.
+| `.work/{rn-managed,flutter-android-managed,flutter-ios-managed,android-native-sequence,ios-native-sequence,...}/*` | Sealed RF scene and sequence run directories | `run-window`: keep newest `keep_runs` (default `1`), plus any run ID cited in authored Markdown reports |
+| `.work/staged/{android-bleng-maven,apple-bleng,apple-bleng-react-native}` | Staged native AAR & XCFramework inputs | Active build cache; never removed by default `work-clean` |
+| `.work/{ubrn-port,uniffi-dart-port}` | Compiled `VIDLG/uniffi-bindgen-react-native` and `VIDLG/uniffi-dart` CLIs | Active maintainer toolchains; preserved across `work-clean` |
+| `.work/cargo-target` | Rust build cache (`debug`, `release`, `apple`, `tauri-apple`, `bleng-ffi-*`) | Preserved by default; opt-in via `--include-cargo-target` (`work-clean-all`) |
+| `.work/logs` | Quiet build and test logs (`run_quiet.py`) | Preserved by default; opt-in via `--include-logs` |
+| `tests/consumers/react-native-bleng/{node_modules,ios/Pods,ios/build,android/app/build}` | Formal RN host dependencies and build trees | Preserved by default; opt-in via `--include-formal-host-generated` |
+| `.pixi/` | Pixi environments and conda/PyPI caches | Managed solely by `pixi clean`, never touched by `clean_work.py` |
 
 ## Commands
 
-Report without changing anything:
-
-```text
-pixi run just work-report
+```sh
+pixi run just work-audit           # summarize active allowlisted .work/ roots vs unreferenced orphans
+pixi run just work-report          # dry-run: list reclaimable paths and sizes without deleting anything
+pixi run just work-clean           # prune old run windows (retaining 1 newest + cited runs) and retired roots
+pixi run just work-clean-orphans   # also remove unreferenced top-level .work/ orphan directories/files
+pixi run just work-clean-all       # also remove .work/archive-local and the .work/cargo-target Rust cache
 ```
-
-Remove stale RN runs and generated RN host output while retaining one newest artifact-consumer run:
-
-```text
-pixi run just work-clean
-```
-
-Also remove local retired-host copies and the rebuildable Cargo target cache:
-
-```text
-pixi run just work-clean-all
-```
-
-The cleanup tool only acts below the explicitly listed generated roots, refuses negative retention, does not follow symlinks, and never reads or changes credentials. It does not run automatically as part of `build`, `test`, RF, or package recipes so that a failed hardware run cannot silently lose its logs.
-
-After cleanup, `work-report` should be rerun. A large `.pixi` directory is a separate tool-environment cache and should only be pruned through Pixi-aware commands after confirming which environments will need to be recreated.

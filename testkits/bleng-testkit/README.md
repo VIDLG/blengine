@@ -1,5 +1,7 @@
 # `bleng-testkit` — test doubles for the `bleng-core` contract
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 Two halves, on purpose:
 
 | Half | What it is | Use it when |

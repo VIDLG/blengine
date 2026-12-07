@@ -1,10 +1,22 @@
 # `bleng-wire` — the daemon wire protocol
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 `bleng-wire` is the single place where the *desktop daemon wire protocol* is defined: one request
 enum (`ClientRequest`), one frame enum (`ServerFrame`), one JSON shape, and the TypeScript schema
 (`@blengine/bleng-wire`) that mirrors it. It is **not** the BLE ABI — that is `bleng-core` — and the
 Tauri plugin (`tauri-plugin-bleng`) no longer depends on this crate at all (it uses `bleng-core` /
 `@blengine/bleng-core` directly).
+
+```mermaid
+flowchart LR
+    Core["bleng-core (wire)"] -->|"zero-copy re-export"| Wire["crates/bleng-wire"]
+    Wire -->|"ClientRequest / ServerFrame"| Daemon["bleng-server Carriers"]
+    Wire -->|"ts-rs byte-gated"| TS["@blengine/bleng-wire"]
+    Fixtures["fixtures/*.json"] -->|"round-trip"| Wire
+    Fixtures -->|"reducer test"| Dash["frontends/dashboard"]
+    TS --> Dash
+```
 
 ## What is in here
 

@@ -1,5 +1,7 @@
 # `tests/scenes` — the shared scene-plan store
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 One JSON plan per capability. A plan is **lane-neutral data**: it names `data-testid` controls
 and the facts to wait for, never a platform API. Three independent drivers execute the same
 files, so a plan change is judged by all of them:
@@ -10,8 +12,9 @@ files, so a plan change is judged by all of them:
 | `desktop::desktop-e2e` | `tests/consumers/desktop/e2e/plans.e2e.ts` (Playwright, real Chrome) | the fake lane |
 | scene guards | `tools/tests/tauri/test_scene_plans.py` | structure, ids and the fake-lane rule |
 
-(Mobile 2×2 RF plans for React Native and Tauri mobile are parameterized in Python under
-`tools/rf/plans.py` and executed via `tools/rf/inproc_driver.py` over `frontends/scene-contract/`.)
+(Mobile 18-scene RF plans for React Native, Flutter, and Tauri mobile are parameterized in Python
+under `tools/rf/plans.py` and executed via `tools/rf/inproc_driver.py` over
+`frontends/scene-contract/`.)
 
 ## The naming rules
 
@@ -68,6 +71,23 @@ mechanically:
 - **an acked action is an imperative to the peer**: `peer-withdraw`, `peer-return`. Its ack is
   `<action>-applied` and reads as "the withdrawal was applied"; that is why these are imperatives
   and not `peer-withdrawn`, and why the plan may only continue once the ack exists.
+
+```mermaid
+sequenceDiagram
+    participant Plan as Central Scene Plan
+    participant IPC as Coordination Directory
+    participant Peer as Host DirectFixture (nRF52840)
+
+    Note over Plan,Peer: 1. Gate marker (acked = false)
+    Plan->>IPC: write subscription-enabled
+    IPC-->>Peer: peer observes gate & emits notification
+
+    Note over Plan,Peer: 2. Imperative marker (acked = true)
+    Plan->>IPC: write peer-withdraw
+    IPC-->>Peer: stop advertising
+    Peer->>IPC: write peer-withdraw-applied
+    IPC-->>Plan: ack observed -> plan continues
+```
 
 A `read` writes its observation into the receipt under the `as` label; each driver keeps that
 receipt (a JSON file on disk for the Rust executor, a Playwright attachment for the browser).

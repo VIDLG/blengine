@@ -1,5 +1,7 @@
 # uniffi-dart port tooling
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 The Flutter package (`integrations/flutter-bleng`, `flutter_bleng`) generates its `dart:ffi`
 bindings directly from `crates/bleng-ffi` using our pinned fork
 [`VIDLG/uniffi-dart`](https://github.com/VIDLG/uniffi-dart) (branch `vidlg/uniffi-0.32.2`, tag
