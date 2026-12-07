@@ -56,7 +56,7 @@ jobs:
           pixi run just binding::api-parity
 
       - name: Python Host Tooling & Scene Schema Suite
-        run: TMPDIR=/tmp pixi run just test::tools
+        run: TMPDIR="$(realpath /tmp)" pixi run just test::tools
 
   apple-and-web:
     name: macOS Apple Backend, Dashboard & Tauri

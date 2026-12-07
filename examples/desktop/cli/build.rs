@@ -84,20 +84,28 @@ fn main() {
         }
     }
 
-    writeln!(
-        generated,
-        "pub(crate) fn lookup(path: &str) -> Option<(&'static str, &'static [u8])> {{\n    match path {{"
-    )
-    .expect("write generated code");
-    for (relative, absolute) in &assets {
+    if assets.is_empty() {
         writeln!(
             generated,
-            "        {relative:?} => Some(({:?}, include_bytes!({absolute:?}))),",
-            mime_for(relative),
+            "pub(crate) fn lookup(_path: &str) -> Option<(&'static str, &'static [u8])> {{\n    None\n}}"
         )
         .expect("write generated code");
+    } else {
+        writeln!(
+            generated,
+            "pub(crate) fn lookup(path: &str) -> Option<(&'static str, &'static [u8])> {{\n    match path {{"
+        )
+        .expect("write generated code");
+        for (relative, absolute) in &assets {
+            writeln!(
+                generated,
+                "        {relative:?} => Some(({:?}, include_bytes!({absolute:?}))),",
+                mime_for(relative),
+            )
+            .expect("write generated code");
+        }
+        writeln!(generated, "        _ => None,\n    }}\n}}").expect("write generated code");
     }
-    writeln!(generated, "        _ => None,\n    }}\n}}").expect("write generated code");
 
     std::fs::write(out_dir.join("assets.rs"), generated).expect("write the asset table");
 }
