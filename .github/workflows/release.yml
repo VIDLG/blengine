@@ -61,21 +61,37 @@ jobs:
           environments: android
           cache: true
 
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/sccache
+          key: release-android-sccache-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            release-android-sccache-
+
       - name: Ensure Android Platform 36, Build-Tools 36.0.0 & NDK 28.2.13676358
         run: |
           set -euo pipefail
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          export ANDROID_HOME="${sdk}"
+          export ANDROID_SDK_ROOT="${sdk}"
           sdkmanager="${sdk}/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "${sdkmanager}" ]; then
             sdkmanager="$(command -v sdkmanager)"
           fi
+          set +o pipefail
           yes | "${sdkmanager}" --sdk_root="${sdk}" \
             "platforms;android-36" \
             "build-tools;36.0.0" \
             "ndk;28.2.13676358" >/dev/null
+          sdk_status="${PIPESTATUS[1]}"
+          set -o pipefail
+          test "${sdk_status}" -eq 0
 
       - name: Build & ELF-Audit dev.blengine:bleng AAR
         run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          export ANDROID_HOME="${sdk}"
+          export ANDROID_SDK_ROOT="${sdk}"
           pixi run -e android python -m tools.packaging.android_aar
           pixi run python -m tools.packaging.dist maven --repo .work/staged/android-bleng-maven --dist dist-android
           pixi run python -m tools.packaging.dist verify dist-android
@@ -99,6 +115,15 @@ jobs:
         with:
           environments: apple-ci
           cache: true
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/Library/Caches/Mozilla.sccache
+            ~/.cache/sccache
+          key: release-apple-sccache-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            release-apple-sccache-
 
       - name: Stage & Symbol-Audit BlengFfi XCFramework
         run: |

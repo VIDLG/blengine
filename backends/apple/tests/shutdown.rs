@@ -3,6 +3,8 @@
 //! This test never touches the radio: it assembles and disposes the backend without `initialize`.
 //! It guards the timer-thread join, which is otherwise only exercised by a real RF run.
 
+#![cfg(target_vendor = "apple")]
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
