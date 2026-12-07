@@ -305,7 +305,7 @@ if ('failure' in submission) {
   // refused before anything was submitted; nothing is pending
 } else {
   const result = await submission.read.wait(5_000)
-  // result is { value: ArrayBuffer } | { failure }
+  // result is { value: Uint8Array } | { failure }
 }
 ```
 
@@ -392,8 +392,8 @@ page documents behaviour, not the type inventory.
 
 **Submissions**
 
-- `central.beginScan(options)` → `BlengScanSubmission` — `{ serviceUuids, namePrefix?, exactName?,
-  companyId?, minRssi?, manufacturerData?, allowDuplicates }`.
+- `central.beginScan(options?)` → `BlengScanSubmission` — `{ serviceUuids?, namePrefix?, exactName?,
+  companyId?, minRssi?, manufacturerData?, android?, allowDuplicates? }` (omit `options` for an unfiltered scan).
 - `central.beginDeviceQuery(kind, serviceUuids)` → `BlengDeviceQuerySubmission` — `{ query }` or
   failure; read-only inventory.
 - `central.beginCompanionPresence()` → `BlengCompanionPresenceSubmission` — `{ companionPresence }` or
@@ -529,7 +529,7 @@ const next = await lane.nextEvent(30_000) // { snapshot } | { ended } | { failur
 ## Scan
 
 ```ts
-const scan = requireAccepted(central.beginScan({ serviceUuids: [], allowDuplicates: false }))
+const scan = requireAccepted(central.beginScan())
 const started = await scan.waitUntilStarted(5_000) // { failure? }; absence of failure is the start
 const next = await scan.nextEvent(5_000)          // one pending pull at a time
 ```
@@ -759,7 +759,7 @@ for (const service of session.services()) {
 
 | call | result |
 |---|---|
-| `characteristic.beginRead()` | `{ value: ArrayBuffer }` (`undefined` is distinct from an empty value) |
+| `characteristic.beginRead()` | `{ value: Uint8Array }` (`undefined` is distinct from an empty value) |
 | `characteristic.beginWrite(value, 'withResponse' \| 'withoutResponse')` | empty receipt; a receipt is **not** a read-back |
 | `connection.beginReadRssi()` | `{ rssi: number }` (0 and negative are real readings) |
 | `discovery.wait`, `read.cancel()`, … | each operation has its own wait and cancel |
@@ -788,11 +788,11 @@ await write.wait(5_000) // empty receipt
 
 ```ts
 for (const descriptor of characteristic.descriptors()) {
-  const { value } = await run(descriptor.beginRead(), 5_000)   // { value: ArrayBuffer }
+  const { value } = await run(descriptor.beginRead(), 5_000)   // { value: Uint8Array }
 }
 
 await run(
-  descriptor.beginWrite(new Uint8Array([0x01, 0x00]).buffer), // ArrayBuffer
+  descriptor.beginWrite(new Uint8Array([0x01, 0x00])), // Uint8Array
   5_000,
 )                                            // empty receipt, not a read-back
 ```
@@ -909,7 +909,7 @@ const notifications = requireAccepted(
 )
 const { mode } = requireOutcome(await notifications.waitUntilEnabled(5_000)) // 'notification' | 'indication' | undefined
 
-const next = await notifications.nextEvent(5_000)        // { value } | { ended } | { failure }
+const next = await notifications.nextEvent(5_000)        // { value: Uint8Array } | { ended } | { failure }
 const disable = requireAccepted(notifications.beginDisable())
 await disable.wait(5_000)                                // also the stream's terminal
 ```
@@ -1057,9 +1057,9 @@ const unsubscribe = shared.subscribe((next) => {
 
 `shareLane` keeps one pull loop, keeps draining even when no listener is attached, does not deliver
 `bleng.timeout` as an event, and delivers/replays a terminal (`ended` or `failure`) to late
-subscribers. `close()` stops pulling; it does not cancel native work. `unsubscribe()` only removes a
-listener. The native lane stays single-puller by design, so there is still exactly one backpressure
-budget.
+subscribers. `close()` stops pulling and detaches the underlying observation cursor (`lane.detach?.()`);
+it does not cancel native work. `unsubscribe()` only removes a listener. The native lane stays
+single-puller by design, so there is still exactly one backpressure budget.
 
 ## Push-style helpers
 
@@ -1072,14 +1072,14 @@ import { isBlengFailure, watchAdapter, watchEnd } from '@blengine/react-native-b
 
 // Seed once, then receive changes. `bleng.timeout` is filtered; the loop stops on `ended`.
 render(requireOutcome(await central.initialize()).snapshot)
-const stopAdapter = await watchAdapter(central, (next) => {
+const stopAdapter = watchAdapter(central, (next) => {
   if (isBlengFailure(next)) return showFailure(next.failure)
   if ('ended' in next) return showEnded(next.ended)
   render(next.snapshot)
 })
 
 // A link's end is retained, so this fires even if the link already ended.
-const stopEnd = await watchEnd(connection, (next) => {
+const stopEnd = watchEnd(connection, (next) => {
   if (isBlengFailure(next)) showFailure(next.failure)
   else showEnded(next.ended)
 })

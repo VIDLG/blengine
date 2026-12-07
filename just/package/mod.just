@@ -91,6 +91,10 @@ default_tag := "v" + trim(read(justfile_directory() + "/VERSION"))
 rn-spm-manifest tag=default_tag:
     python -m tools.packaging.dist spm-release --base-url {{quote("https://github.com/VIDLG/blengine/releases/download/" + tag)}} --dist {{quote(dist_root)}}
 
+# Structurally synchronize `VERSION` and all owned manifests/lockfiles without touching 3rd-party deps.
+bump-version version:
+    python -m tools.packaging.bump_version {{quote(version)}}
+
 # Tooling tests (no pnpm, no network).
 test:
     python -m unittest discover -s tools/tests/packaging -t . -q

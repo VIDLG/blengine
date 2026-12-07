@@ -10,7 +10,7 @@
 ## 示例展示的核心用法
 
 1. **清晰的会话生命周期（`createBlengCentral` → `close`）**：点击按钮按需创建并持有当前平台的 Rust `Central`，读取初始蓝牙适配器状态快照（`AdapterSnapshot`），并在用户点击关闭或页面 `dispose()` 时安全释放原生资源。
-2. **两阶段有界扫描拉取**：调用 `central.beginScan(...)` → `waitUntilStarted(5000)` 确认系统扫描启动，使用 `scan.nextEvent(2000)` 按需拉取广播样本（将 `bleng.timeout` 视为正常安静窗口），最后通过 `scan.beginStop().stop?.wait(5000)` 显式停止无线电扫描。
+2. **两阶段有界扫描流**：调用 `central.beginScan()` → `waitUntilStarted(const Duration(seconds: 5))` 确认系统扫描启动，通过 `scan.events(pollTimeout: const Duration(seconds: 2))` 消费 Dart 3 `sealed` `BlengScanEvent` 流（内部自动处理 `bleng.timeout` 安静窗口），最后通过 `scan.beginStop().wait(const Duration(seconds: 5))` 显式停止无线电扫描。
 3. **操作互斥与结构化错误处理**：通过 `_busy` 状态防止启动、扫描与关闭并发重入，并统一捕获 `BlengOperationException` 展示结构化 `domain/code`。
 
 ## 离线检查与运行前置条件

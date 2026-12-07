@@ -13,9 +13,10 @@ across **Android (API 31+)**, **iOS**, and **macOS** (`lib/main.dart`).
 1. **One owner lifecycle (`createBlengCentral` → `close`)**: creates and holds the platform Rust
    `Central` on demand, displays the initial `AdapterSnapshot`, and drains native resources both on
    explicit **Close** and on widget `dispose()`.
-2. **Two-phase scan cursor**: calls `central.beginScan(...)` → `waitUntilStarted(5000)`, pulls up to
-   5 advertisements via `scan.nextEvent(2000)` (treating `bleng.timeout` as a normal quiet window),
-   and stops cleanly via `scan.beginStop().stop?.wait(5000)`.
+2. **Two-phase scan stream**: calls `central.beginScan()` → `waitUntilStarted(const Duration(seconds: 5))`,
+   observes sealed `BlengScanEvent` items through `scan.events(pollTimeout: const Duration(seconds: 2))`
+   (which treats `bleng.timeout` quiet windows internally without busy-polling), and stops cleanly via
+   `scan.beginStop().wait(const Duration(seconds: 5))`.
 3. **Pending-action guard**: serializes user taps with `_busy` so start/scan/close operations never
    overlap, and branches strictly on `BlengOperationException.failure.code`.
 

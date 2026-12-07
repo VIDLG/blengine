@@ -296,7 +296,7 @@ if ('failure' in submission) {
   // 在提交任何东西之前就被拒了；没有任何东西处于 pending
 } else {
   const result = await submission.read.wait(5_000)
-  // result 是 { value: ArrayBuffer } | { failure }
+  // result 是 { value: Uint8Array } | { failure }
 }
 ```
 
@@ -380,8 +380,8 @@ if ('failure' in submission) {
 
 **提交**
 
-- `central.beginScan(options)` → `BlengScanSubmission` —— `{ serviceUuids, namePrefix?, exactName?,
-  companyId?, minRssi?, manufacturerData?, allowDuplicates }`。
+- `central.beginScan(options?)` → `BlengScanSubmission` —— `{ serviceUuids?, namePrefix?, exactName?,
+  companyId?, minRssi?, manufacturerData?, android?, allowDuplicates? }`（省略 `options` 即为无过滤扫描）。
 - `central.beginDeviceQuery(kind, serviceUuids)` → `BlengDeviceQuerySubmission` —— `{ query }` 或失败；只读清单。
 - `central.beginCompanionPresence()` → `BlengCompanionPresenceSubmission` —— `{ companionPresence }` 或失败；
   已 opt-in 关联的在场变化。
@@ -505,7 +505,7 @@ const next = await lane.nextEvent(30_000) // { snapshot } | { ended } | { failur
 ## 扫描
 
 ```ts
-const scan = requireAccepted(central.beginScan({ serviceUuids: [], allowDuplicates: false }))
+const scan = requireAccepted(central.beginScan())
 const started = await scan.waitUntilStarted(5_000) // { failure? }；没有 failure 就是已开始
 const next = await scan.nextEvent(5_000)          // 同一时刻只能有一个挂起的 pull
 ```
@@ -703,7 +703,7 @@ for (const service of session.services()) {
 
 | 调用 | 结果 |
 |---|---|
-| `characteristic.beginRead()` | `{ value: ArrayBuffer }`（`undefined` 与空值不是一回事） |
+| `characteristic.beginRead()` | `{ value: Uint8Array }`（`undefined` 与空值不是一回事） |
 | `characteristic.beginWrite(value, 'withResponse' \| 'withoutResponse')` | 空回执；回执**不是**回读 |
 | `connection.beginReadRssi()` | `{ rssi: number }`（0 和负数都是真实读数） |
 | `discovery.wait`、`read.cancel()` … | 每个 operation 都有自己的 wait 和 cancel |
@@ -727,11 +727,11 @@ await write.wait(5_000) // 空回执
 
 ```ts
 for (const descriptor of characteristic.descriptors()) {
-  const { value } = await run(descriptor.beginRead(), 5_000)   // { value: ArrayBuffer }
+  const { value } = await run(descriptor.beginRead(), 5_000)   // { value: Uint8Array }
 }
 
 await run(
-  descriptor.beginWrite(new Uint8Array([0x01, 0x00]).buffer), // ArrayBuffer
+  descriptor.beginWrite(new Uint8Array([0x01, 0x00])), // Uint8Array
   5_000,
 )                                            // 空回执，不是回读
 ```
@@ -832,7 +832,7 @@ const notifications = requireAccepted(
 )
 const { mode } = requireOutcome(await notifications.waitUntilEnabled(5_000)) // 'notification' | 'indication' | undefined
 
-const next = await notifications.nextEvent(5_000)        // { value } | { ended } | { failure }
+const next = await notifications.nextEvent(5_000)        // { value: Uint8Array } | { ended } | { failure }
 const disable = requireAccepted(notifications.beginDisable())
 await disable.wait(5_000)                                // 同时也是这条流的终结点
 ```
@@ -966,8 +966,8 @@ const unsubscribe = shared.subscribe((next) => {
 ```
 
 `shareLane` 只保留一个 pull 循环，即使没有 listener 也继续 drain，不把 `bleng.timeout` 当成事件，
-并把终态（`ended` 或 `failure`）投递给后订阅者/重放。`close()` 只是停止 pull，不取消原生工作；
-`unsubscribe()` 只摘掉一个 listener。原生 lane 仍然按设计只允许一个 puller，所以背压预算仍然只有一份。
+并把终态（`ended` 或 `failure`）投递给后订阅者/重放。`close()` 停止 pull 并解绑底层观察游标（`lane.detach?.()`），
+不取消原生工作；`unsubscribe()` 只摘掉一个 listener。原生 lane 仍然按设计只允许一个 puller，所以背压预算仍然只有一份。
 
 ## 回调式便利层
 
@@ -979,14 +979,14 @@ import { isBlengFailure, watchAdapter, watchEnd } from '@blengine/react-native-b
 
 // 先用 initialize() 打底，再接收变化。`bleng.timeout` 被过滤；`ended` 时循环结束。
 render(requireOutcome(await central.initialize()).snapshot)
-const stopAdapter = await watchAdapter(central, (next) => {
+const stopAdapter = watchAdapter(central, (next) => {
   if (isBlengFailure(next)) return showFailure(next.failure)
   if ('ended' in next) return showEnded(next.ended)
   render(next.snapshot)
 })
 
 // 链路的结束是保留的，所以即使调用前已经结束也会触发一次。
-const stopEnd = await watchEnd(connection, (next) => {
+const stopEnd = watchEnd(connection, (next) => {
   if (isBlengFailure(next)) showFailure(next.failure)
   else showEnded(next.ended)
 })

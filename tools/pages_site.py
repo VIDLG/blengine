@@ -536,14 +536,14 @@ const { snapshot } = requireOutcome(await central.initialize())
 
 const scan = requireAccepted(central.beginScan({ serviceUuids: ['180d'] }))
 await run(scan.waitUntilStarted, 5_000)
-const { advertisement } = await scan.nextEvent(10_000)
+const event = await scan.nextEvent(10_000)
 await run(scan.beginStop(), 5_000)
 
-if (advertisement) {
-  const { connection } = await run(advertisement.peripheral.beginConnect(), 10_000)
+if ('advertisement' in event) {
+  const { connection } = await run(event.advertisement.peripheral.beginConnect(), 10_000)
   const { session } = await run(connection.beginDiscoverGatt(), 10_000)
   const ch = session.services()[0].characteristics()[0]
-  const { value } = await run(ch.beginRead(), 5_000)
+  const { value } = await run(ch.beginRead(), 5_000) // Uint8Array
   await run(connection.beginDisconnect(), 5_000)
 }
 await central.close()"""
@@ -553,24 +553,20 @@ import 'package:flutter_bleng/flutter_bleng.dart';
 
 final central = await createBlengCentral();
 try {
-  final scan = central.beginScan(
-    const ScanOptions(serviceUuids: <BluetoothUuid>[], allowDuplicates: false),
-  );
-  await scan.waitUntilStarted(5000);
-  final next = await scan.nextEvent(5000);
-  await scan.beginStop().stop?.wait(5000);
+  final scan = central.beginScan(const BlengScanOptions(serviceUuids: ['180d']));
+  await scan.waitUntilStarted(const Duration(seconds: 5));
+  final event = await scan.nextEvent(const Duration(seconds: 10));
+  await scan.beginStop().wait(const Duration(seconds: 5));
 
-  final ad = next.advertisement;
-  if (ad != null) {
-    final linked = await ad.peripheral.beginConnect().connect?.wait(10000);
-    final conn = linked?.connection;
-    if (conn != null) {
-      final gatt = await conn.beginDiscoverGatt().discovery?.wait(10000);
-      final ch = gatt?.session?.services().first.characteristics().first;
-      final read = await ch?.beginRead().read?.wait(5000);
-      await conn.beginDisconnect().disconnect?.wait(5000);
-    }
+  if (event is BlengScanAdvertisement) {
+    final conn = await event.peripheral.beginConnect().wait(const Duration(seconds: 10));
+    final gatt = await conn.beginDiscoverGatt().wait(const Duration(seconds: 10));
+    final ch = gatt.services.first.characteristics.first;
+    final bytes = await ch.beginRead().wait(const Duration(seconds: 5)); // Uint8List
+    await conn.beginDisconnect().wait(const Duration(seconds: 5));
   }
+} on BlengOperationException catch (error) {
+  // Branch strictly on error.failure.code, never on error.failure.message
 } finally {
   await central.close();
 }"""
@@ -579,21 +575,21 @@ TAURI_SNIPPET = """\
 import * as bleng from '@blengine/tauri-bleng'
 
 const start = await bleng.initialize()
-const scan = await bleng.beginScan({ serviceUuids: ['180d'] })
+const scan = await bleng.beginScan({ filters: { services: ['180d'] } })
 await scan.waitUntilStarted(5_000)
-const step = await scan.nextEvent(10_000)
-await (await bleng.beginScanStop()).wait(5_000)
+const event = await scan.nextEvent(10_000)
+await bleng.run(await scan.beginStop(), { timeoutMs: 5_000 })
 
-if ('advertisement' in step) {
-  const { connection } = await (await bleng.beginConnect(step.advertisement.peripheral)).wait(10_000)
-  const gatt = await (await bleng.beginDiscoverGatt(connection)).wait(10_000)
-  const sub = await bleng.beginSubscription(
-    { connection, session: gatt.session, characteristic: '2a37' },
-    'platform_default',
-  )
-  await sub.waitUntilEnabled(5_000)
-  const pkt = await sub.nextEvent(10_000)
-  await (await bleng.beginDisconnect(connection)).wait(5_000)
+if (event.kind === 'advertisement') {
+  const { connection } = await bleng.run(await bleng.beginConnect(event.peripheral), { timeoutMs: 10_000 })
+  const gatt = await bleng.run(await bleng.beginDiscoverGatt(connection), { timeoutMs: 10_000 })
+  const where = {
+    connection,
+    session: gatt.session,
+    characteristic: gatt.services[0].characteristics[0].id,
+  }
+  const bytes = await bleng.run(await bleng.beginReadCharacteristic(where), { timeoutMs: 5_000 }) // Uint8Array
+  await bleng.run(await bleng.beginDisconnect(connection), { timeoutMs: 5_000 })
 }
 await bleng.close()"""
 
@@ -826,7 +822,7 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
           <span class="i18n-zh">四端一致的接入体验</span>
         </h2>
         <p>
-          <span class="i18n-en">Same verbs (<code>initialize</code>, <code>beginScan</code>, <code>beginConnect</code>, <code>beginDiscoverGatt</code>, <code>beginSubscription</code>, <code>close</code>) and identical error codes everywhere.</span>
+          <span class="i18n-en">Same verbs (<code>beginScan</code>, <code>beginConnect</code>, <code>beginDiscoverGatt</code>, <code>beginSubscription</code>, <code>close</code>), typed byte views (<code>Uint8Array</code> / <code>Uint8List</code>), and identical error codes everywhere.</span>
           <span class="i18n-zh">四端共享完全相同的命令动词与同源 <code>domain / code</code> 错误分类树，跨技术栈零心智割裂。</span>
         </p>
       </div>

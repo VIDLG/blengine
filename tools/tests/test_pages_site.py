@@ -30,6 +30,16 @@ class PagesSiteTests(unittest.TestCase):
             self.assertIn("./api/react-native/index.html", html_text)
             for surface in ("React Native", "Flutter", "Tauri 2", "bleng-desktop"):
                 self.assertIn(surface, html_text)
+            for idiomatic in (
+                "BlengScanOptions",
+                "BlengOperationException",
+                "bleng.run(",
+                "Uint8Array",
+                "Uint8List",
+            ):
+                self.assertIn(idiomatic, html_text)
+            for retired in ("BluetoothUuid", ".stop?.wait", ".connect?.wait"):
+                self.assertNotIn(retired, html_text)
             self.assertIn("i18n-en", html_text)
             self.assertIn("i18n-zh", html_text)
             # Every link except github.com must be self-hosted (zero external font/script CDNs).
