@@ -43,11 +43,6 @@ jobs:
       - name: Rust Workspace & Conformance Tests
         run: pixi run just test::all
 
-      - name: Tauri 2 Plugin MockRuntime Tests & Lint
-        run: |
-          pixi run just tauri::plugin-test
-          pixi run just tauri::plugin-lint
-
       - name: TypeScript Schema, 6-File API Snapshots & 3-Surface Parity
         run: |
           pixi run just binding::ts-check
@@ -89,8 +84,10 @@ jobs:
           pixi run just desktop::web-gate
           pixi run just desktop::web-stale
 
-      - name: Tauri Quickstart UI, Icons, Bundle Invariants & Workbench Tests
+      - name: Tauri 2 Plugin, Quickstart UI, Icons, Bundle Invariants & Workbench Tests
         run: |
+          pixi run just tauri::plugin-test
+          pixi run just tauri::plugin-lint
           pixi run pnpm --dir examples/tauri-quickstart/ui install --frozen-lockfile
           pixi run just tauri::quickstart-ui
           pixi run just tauri::quickstart-ui-stale
