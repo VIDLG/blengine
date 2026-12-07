@@ -84,9 +84,11 @@ list:
 release:
     python -m tools.packaging.dist release {{quote(dist_root)}}
 
+default_tag := "v" + trim(read(justfile_directory() + "/VERSION"))
+
 # Render the React Native `Package.swift` rewritten from its local checkout symlink to a published
 # SwiftPM `.binaryTarget(url:, checksum:)` pointing at a GitHub Release tag (read-only preview).
-rn-spm-manifest tag="v0.1.0":
+rn-spm-manifest tag=default_tag:
     python -m tools.packaging.dist spm-release --base-url {{quote("https://github.com/VIDLG/blengine/releases/download/" + tag)}} --dist {{quote(dist_root)}}
 
 # Tooling tests (no pnpm, no network).

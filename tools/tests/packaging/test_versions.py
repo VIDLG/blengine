@@ -33,6 +33,10 @@ NPM_MANIFESTS = (
     "integrations/react-native-bleng/package.json",
     "integrations/tauri-plugin-bleng/guest-js/package.json",
 )
+NPM_LOCKFILES = (
+    "integrations/react-native-bleng/package-lock.json",
+    "tests/consumers/react-native-bleng/package-lock.json",
+)
 GRADLE_PUBLICATIONS = ("crates/bleng-ffi/android/bindings/build.gradle.kts",)
 PODSPECS = (
     "integrations/react-native-bleng/BlengReactNative.podspec",
@@ -96,6 +100,21 @@ class VersionTests(unittest.TestCase):
                     (PROJECT_ROOT / relative).read_text(encoding="utf-8")
                 )
                 self.assertEqual(declared["version"], version())
+
+    def test_every_npm_lockfile_matches(self) -> None:
+        for relative in NPM_LOCKFILES:
+            with self.subTest(lockfile=relative):
+                declared = json.loads(
+                    (PROJECT_ROOT / relative).read_text(encoding="utf-8")
+                )
+                self.assertEqual(declared["version"], version())
+                packages = declared["packages"]
+                self.assertEqual(packages[""]["version"], version())
+                for key, meta in packages.items():
+                    if str(meta.get("name", "")).startswith("@blengine/"):
+                        self.assertEqual(
+                            meta["version"], version(), f"{relative}:{key}"
+                        )
 
     def test_every_standalone_cargo_manifest_matches(self) -> None:
         for relative in CARGO_MANIFESTS:
