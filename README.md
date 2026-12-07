@@ -60,10 +60,10 @@ flowchart TD
 | `crates/bleng-wire`, `crates/bleng-server` | L3 daemon wire protocol (`@blengine/bleng-wire`) and multi-client daemon/leases/carriers. |
 | `backends/apple`, `backends/android`, `backends/in-memory` | L1 BLE backends in Rust: CoreBluetooth via `objc2`, Android framework BLE behind `BlengSeam`, and the deterministic in-memory simulator. |
 | `testkits/bleng-testkit` | Shared deterministic fake backends and conformance helpers for Rust tests (dev-dep tier enforced by `test_layering.py`). |
-| `integrations/react-native-bleng`, `integrations/tauri-plugin-bleng` | Framework adapters: the React Native (ubrn JSI) package and the Tauri 2 plugin. |
+| `integrations/react-native-bleng`, `integrations/flutter-bleng`, `integrations/tauri-plugin-bleng` | Framework adapters: the React Native (ubrn JSI) package, the Flutter (`flutter_bleng`, uniffi-dart) plugin, and the Tauri 2 plugin. |
 | `frontends/dashboard`, `frontends/scene-contract` | Shared React + Astryx dashboard and the shared TypeScript UI test-ID / run-status scene contract. |
-| `examples/desktop/cli`, `examples/tauri-quickstart`, `examples/react-native-bleng-quickstart` | Runnable samples: daemon/CLI, Tauri quickstart and React Native quickstart. Never released. |
-| `tests/scenes/`, `tests/consumers/`, `tests/peripherals/` | Language-neutral scene specs (`tests/scenes/spec/`) & Dashboard plans (`tests/scenes/*.json`), self-contained consumers (`react-native-bleng`, `tauri-bleng`, `desktop`, `packaged`), and nRF52840 firmware/conformance suites. |
+| `examples/desktop/cli`, `examples/tauri-quickstart`, `examples/react-native-bleng-quickstart`, `examples/flutter-bleng-quickstart` | Runnable samples: daemon/CLI, Tauri quickstart, React Native quickstart and Flutter quickstart. Never released. |
+| `tests/scenes/`, `tests/consumers/`, `tests/peripherals/` | Language-neutral scene specs (`tests/scenes/spec/`) & Dashboard plans (`tests/scenes/*.json`), self-contained consumers (`react-native-bleng`, `flutter-bleng`, `tauri-bleng`, `desktop`, `packaged`), and nRF52840 firmware/conformance suites. |
 | `api-snapshots/` | Reviewed public API shape (`bleng-core-{rust,kotlin,swift}.txt`, `bleng-{rust,kotlin,swift}.txt`). |
 | `just/`, `tools/` | Modular Just recipes and acyclic host tooling (`io`, `scenes`, `platform`, `rf`, `packaging`, `abi`, `desktop`). |
 | `docs/` | Architecture, research, testing guides and dated reports. |

@@ -36,8 +36,11 @@ NPM_MANIFESTS = (
 GRADLE_PUBLICATIONS = ("crates/bleng-ffi/android/bindings/build.gradle.kts",)
 PODSPECS = (
     "integrations/react-native-bleng/BlengReactNative.podspec",
+    "integrations/flutter-bleng/ios/flutter_bleng.podspec",
+    "integrations/flutter-bleng/macos/flutter_bleng.podspec",
     "tools/react_native/stage_apple.py",
 )
+PUBSPEC_MANIFESTS = ("integrations/flutter-bleng/pubspec.yaml",)
 # The standalone workspaces (the Tauri plugin and the two apps) are not members of the root
 # workspace, so the root `[workspace.package]` does not reach them: each declares its own package
 # fields, and those literals are the declaration sites this test guards.
@@ -46,9 +49,13 @@ CARGO_MANIFESTS = (
     "examples/tauri-quickstart/Cargo.toml",
     "tests/consumers/tauri-bleng/Cargo.toml",
 )
-# The RN podspec deliberately reads its version from the package manifest (`package["version"]`);
-# the other two are templates that must carry the number literally.
-DELEGATING_PODSPECS = ("integrations/react-native-bleng/BlengReactNative.podspec",)
+# The RN and Flutter podspecs deliberately read their version from their package manifest
+# (`package.json` / `pubspec.yaml`); the staging template carries the literal version.
+DELEGATING_PODSPECS = (
+    "integrations/react-native-bleng/BlengReactNative.podspec",
+    "integrations/flutter-bleng/ios/flutter_bleng.podspec",
+    "integrations/flutter-bleng/macos/flutter_bleng.podspec",
+)
 # `dev/blengine/bleng/<version>/bleng-<version>.aar`
 MAVEN_ARTIFACT = "tools/packaging/android_aar.py"
 CONSUMER = "tests/consumers/packaged"
@@ -117,11 +124,26 @@ class VersionTests(unittest.TestCase):
                 )
                 self.assertEqual(declared, {version()})
 
+    def test_every_pubspec_manifest_matches(self) -> None:
+        for relative in PUBSPEC_MANIFESTS:
+            with self.subTest(manifest=relative):
+                text = (PROJECT_ROOT / relative).read_text(encoding="utf-8")
+                match = re.search(r"^version:\s*([^\s#]+)", text, re.MULTILINE)
+                self.assertIsNotNone(match, f"missing version in {relative}")
+                assert match is not None
+                self.assertEqual(match.group(1), version())
+
     def test_the_rn_podspec_delegates_to_its_manifest(self) -> None:
         for relative in DELEGATING_PODSPECS:
             with self.subTest(podspec=relative):
                 text = (PROJECT_ROOT / relative).read_text(encoding="utf-8")
-                self.assertIn('spec.version      = package["version"]', text)
+                delegates = (
+                    'spec.version      = package["version"]' in text
+                    or "spec.version          = package_version" in text
+                )
+                self.assertTrue(
+                    delegates, f"podspec {relative} does not delegate version"
+                )
 
     def test_the_maven_artifact_path_matches(self) -> None:
         text = (PROJECT_ROOT / MAVEN_ARTIFACT).read_text(encoding="utf-8")

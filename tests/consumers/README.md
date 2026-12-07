@@ -17,6 +17,7 @@ source-checkout host does not replace an artifact-only consumer.
 | Location | Boundary under test | UI role |
 |---|---|---|
 | [`react-native-bleng/`](react-native-bleng/README.md) | Formal JS API and its ubrn/native bridge (iOS + Android) | **Only RN App** |
+| [`flutter-bleng/`](flutter-bleng/README.md) | Formal Dart/Flutter FFI plugin (`integrations/flutter-bleng`) on Android, iOS, and macOS | **Only Flutter workbench App**; the usage demo is `examples/flutter-bleng-quickstart` |
 | [`tauri-bleng/`](tauri-bleng/README.md) | Tauri adapter (`integrations/tauri-plugin-bleng`) driven by the workbench app on macOS, iOS and Android | **Only Tauri workbench App**; the usage demo is `examples/tauri-quickstart` |
 | [`desktop/`](desktop/README.md) | The daemon lane's browser carrier: real Chrome against a real `bleng-desktop serve` | **Only desktop browser suite**; the CLI sample is `examples/desktop/cli` |
 | [`packaged/`](packaged/README.md) | The packed JavaScript package line: installs the tarballs from `dist/`, then compiles **and runs** a downstream program against them | No UI; artifact-only |

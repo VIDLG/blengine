@@ -287,6 +287,7 @@ def snapshot(
     max_file_bytes: int = MAX_FILE_BYTES,
     max_document_bytes: int = MAX_DOCUMENT_BYTES,
     skip_files: frozenset[str] = frozenset({"manifest.json"}),
+    opaque_directories: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, tuple[int, ...]]]:
     """Inventory a bounded evidence tree, including empty directories and modes.
 
@@ -345,9 +346,12 @@ def snapshot(
                     )
                     if name in skip_files:
                         continue
+                    is_evidence_json = (
+                        path.suffix == ".json" and top not in opaque_directories
+                    )
                     limit = (
                         min(max_file_bytes, max_document_bytes)
-                        if path.suffix == ".json"
+                        if is_evidence_json
                         else max_file_bytes
                     )
                     digest, size, raw = read_bytes(path, limit=limit, deadline=deadline)
@@ -355,7 +359,7 @@ def snapshot(
                         identity(info) == identity(path.lstat()),
                         "file drift during inventory",
                     )
-                    if path.suffix == ".json":
+                    if is_evidence_json:
                         strict_json(raw)
                     files.append(
                         {

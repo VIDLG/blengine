@@ -24,6 +24,8 @@ from tools.rf.android_session import (
 )
 from tools.rf.driver import NativeSceneDriver
 from tools.rf.evidence import (
+    FLUTTER_INPROC_ANDROID_DRIVER_KIND,
+    FLUTTER_INPROC_IOS_DRIVER_KIND,
     RN_INPROC_ANDROID_DRIVER_KIND,
     RN_INPROC_IOS_DRIVER_KIND,
     TAURI_ANDROID_DRIVER_KIND,
@@ -34,7 +36,7 @@ from tools.rf.plans import build_harness_plan
 from tools.rf.receipt import decode_projection, require_receipt
 from tools.scenes import receipts
 
-Surface = Literal["rn", "tauri"]
+Surface = Literal["rn", "tauri", "flutter"]
 
 _ACTIVITY = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_$]*)+")
 
@@ -49,6 +51,11 @@ IOS_SURFACE_SPECS: dict[Surface, tuple[str, str, str]] = {
         "formal-tauri-ios-webview-scene-driver",
         receipts.TAURI.driver,
     ),
+    "flutter": (
+        FLUTTER_INPROC_IOS_DRIVER_KIND,
+        "formal-flutter-ios-inproc-scene-driver",
+        receipts.FLUTTER.driver_for("ios"),
+    ),
 }
 
 ANDROID_SURFACE_SPECS: dict[Surface, tuple[str, str, str]] = {
@@ -61,6 +68,11 @@ ANDROID_SURFACE_SPECS: dict[Surface, tuple[str, str, str]] = {
         TAURI_ANDROID_DRIVER_KIND,
         "formal-tauri-android-webview-scene-driver",
         receipts.TAURI.driver,
+    ),
+    "flutter": (
+        FLUTTER_INPROC_ANDROID_DRIVER_KIND,
+        "formal-flutter-android-inproc-scene-driver",
+        receipts.FLUTTER.driver_for("android"),
     ),
 }
 

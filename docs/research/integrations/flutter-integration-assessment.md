@@ -1,6 +1,19 @@
-# Flutter 集成可行性评估（探索，2026-11-27）
+# Flutter 集成可行性评估（2026-11-27 探索；2026-12-06 决议更新）
 
-- 状态：**探索完成，暂缓实施**（future only）。本文件是研究记录，不是 Plan 变更、产品承诺或 ABI 决策。
+> **2026-12-06 架构决议更新（已解除旧阻塞，正式启动 `integrations/flutter-bleng`）：**
+> 2026-12-05 完成四层全 Rust 后端统一（`backends/apple` `objc2` + `backends/android` JNI/Seam）后，
+> `crates/bleng-ffi` 已**不存在任何 UniFFI foreign trait 或 foreign callback**（所有观察流均为拉取游标 `async fn`）。
+> 2026-12-06 实测社区主线 [`Uniffi-Dart/uniffi-dart`](https://github.com/Uniffi-Dart/uniffi-dart)（通过
+> `VIDLG/uniffi-dart@0.32.2-vidlg.1` 合入上游 PR `#149` 与 `#196`）对真实双组件 `libbleng_ffi.dylib`
+> 生成 `bleng_core.dart` + `bleng_ffi.dart` + `uniffi_runtime.dart` 达到 **`dart analyze` 0 errors**，
+> 并通过 Dart Native Assets（`hook/build.dart` + `package:code_assets`）跑通真实跨 FFI 调用与结构化异常解包。
+> 因此不再需要 `flutter_rust_bridge` 或第二套 ABI；`integrations/flutter-bleng`（包名 `flutter_bleng`，
+> 目标 **Android + iOS + macOS**）直接复用唯一 `bleng-ffi` 镜像，仅保留极薄原生 Plugin 处理 Android
+> `BlengSeam.initialize(context)` 与多端热重启 `hold`/`retire`。2026-12-06 至 2026-12-07 候选实机验证已通过
+> Flutter Android 18/18、Flutter iOS 18/18 + `manual-bonding` 与 macOS 真 CoreBluetooth FFI smoke（详见证据报告
+> `docs/testing/reports/2026-12/2026-12-07-flutter-android-ios-rf-candidate.md`）。以下保留 2026-11-27 历史探索记录供溯源。
+
+- 历史状态（2026-11-27）：**探索完成，暂缓实施**（已在 2026-12-06 随全 Rust 后端收敛解除阻塞）。
 - 范围：以 **mobile（iOS/Android）** 为目标，评估 Flutter 作为新的 host framework 接入 BleHub/BLeng 的可行性与成本。
 - 结论摘要：**机制上可行，但不是"便宜"路径。** 真正的成本不在 Dart FFI，而在"如何让 Dart 绑定同一套 Rust 引擎，且不引入漂移的第二套 BLE 契约"；而 UniFFI 的第三方 Dart 生成器目前**不支持 foreign callbacks**，正好卡住本项目的 `BleBackend`/`BleEventSink` 架构。
 

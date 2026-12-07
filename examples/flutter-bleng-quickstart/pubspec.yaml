@@ -1,0 +1,23 @@
+name: flutter_bleng_quickstart
+description: Minimal runnable Flutter sample consuming flutter_bleng across Android, iOS, and macOS.
+publish_to: 'none'
+version: 0.0.1
+
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+  flutter: '>=3.38.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_bleng:
+    path: ../../integrations/flutter-bleng
+  material_ui: ^1.1.0
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

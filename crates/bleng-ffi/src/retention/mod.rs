@@ -6,13 +6,13 @@
 //! (`Central::owner_id()` — monotonic `u64`, zero raw pointers, zero ABA) with non-blocking `hold`
 //! and bounded off-thread `retire`.
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 mod registry;
 
 #[cfg(target_os = "android")]
 mod android;
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "macos"))]
 mod apple;
 
 use std::collections::HashMap;
@@ -58,7 +58,7 @@ pub(crate) fn unregister_live(owner_id: u64) {
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 mod imp {
     use std::sync::{Arc, Weak, mpsc};
     use std::time::Duration;
@@ -166,6 +166,6 @@ mod imp {
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 #[allow(unused_imports)]
 use imp::{FAILED, INVALID_HANDLE, RETIRED, hold, retire};

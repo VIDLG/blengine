@@ -214,6 +214,46 @@ class WorkbenchIdTests(unittest.TestCase):
             "contentDescription from Ids, then update this guard",
         )
 
+    def test_flutter_workbench_ids_and_run_status_keys_match_contract(self) -> None:
+        """Dart cannot import TS directly; pin both Flutter scene files mechanically."""
+        flutter_ids = ROOT / "tests/consumers/flutter-bleng/lib/scene/ids.dart"
+        dart_ids = {
+            match.group(1)
+            for match in QUOTED.finditer(flutter_ids.read_text(encoding="utf-8"))
+            if KEBAB.match(match.group(1))
+        }
+        expected_ids = set(app_ids())
+        self.assertEqual(
+            sorted(expected_ids - dart_ids),
+            [],
+            "Flutter ids.dart is missing identifiers from frontends/scene-contract/ids.ts",
+        )
+
+        ts_status = (ROOT / "frontends/scene-contract/runStatus.ts").read_text(
+            encoding="utf-8"
+        )
+        dart_status = (
+            ROOT / "tests/consumers/flutter-bleng/lib/scene/run_status.dart"
+        ).read_text(encoding="utf-8")
+        ts_block = re.search(
+            r"export const RUN_STATUS_KEYS = \[(.*?)\] as const", ts_status, re.DOTALL
+        )
+        dart_block = re.search(
+            r"const List<String> runStatusKeys = <String>\[(.*?)\];",
+            dart_status,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(ts_block)
+        self.assertIsNotNone(dart_block)
+        assert ts_block is not None and dart_block is not None
+        ts_keys = QUOTED.findall(ts_block.group(1))
+        dart_keys = QUOTED.findall(dart_block.group(1))
+        self.assertEqual(
+            dart_keys,
+            ts_keys,
+            "Flutter run_status.dart keys drifted from frontends/scene-contract/runStatus.ts",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

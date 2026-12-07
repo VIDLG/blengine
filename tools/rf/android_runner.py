@@ -49,6 +49,7 @@ from tools.rf.evidence import (
     ScanEvidenceError,
     SceneEvidence,
     publish_scan_bundle,
+    require_flutter_android_apk,
     require_release_apk,
     require_tauri_android_apk,
     verify_android_session,
@@ -264,6 +265,8 @@ def run_android_scene(
                 )
                 if surface == "tauri":
                     require_tauri_android_apk(frozen_apk, deadline)
+                elif surface == "flutter":
+                    require_flutter_android_apk(frozen_apk, deadline)
                 else:
                     require_release_apk(frozen_apk, deadline)
             _remaining(deadline)
@@ -680,6 +683,14 @@ def build_android_parser(surface: Surface = "rn") -> argparse.ArgumentParser:
     if surface == "tauri":
         parser.add_argument("--app-id", default=DEFAULT_TAURI_APP_ID)
         parser.add_argument("--activity", default=DEFAULT_TAURI_ACTIVITY)
+    elif surface == "flutter":
+        parser.add_argument(
+            "--app-id", default="dev.blengine.flutter.flutter_bleng_host"
+        )
+        parser.add_argument(
+            "--activity",
+            default="dev.blengine.flutter.flutter_bleng_host.MainActivity",
+        )
     else:
         parser.add_argument("--app-id", required=True)
         parser.add_argument("--activity", required=True)
@@ -711,12 +722,16 @@ def _run_parsed(
     session: AndroidSceneSession | None,
 ) -> int:
     scene = SCENES[args.scene]
-    tag = (
-        "formal_android_managed_scene"
-        if surface == "rn"
-        else "formal_tauri_android_managed_scene"
-    )
-    prefix = "formal_rn" if surface == "rn" else "formal_tauri_android"
+    tag = {
+        "rn": "formal_android_managed_scene",
+        "tauri": "formal_tauri_android_managed_scene",
+        "flutter": "formal_flutter_android_managed_scene",
+    }[surface]
+    prefix = {
+        "rn": "formal_rn",
+        "tauri": "formal_tauri_android",
+        "flutter": "formal_flutter_android",
+    }[surface]
     try:
         with reporter(
             scene.name,
@@ -843,6 +858,7 @@ def run_android_sequence_cli(
         use_root=parsed.use_root,
         cwd=PROJECT_ROOT,
         tauri_apk=(surface == "tauri"),
+        flutter_apk=(surface == "flutter"),
     )
     document: dict[str, object] | None = None
     try:

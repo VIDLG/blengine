@@ -991,6 +991,93 @@ class ScanEvidenceTests(unittest.TestCase):
         evidence.publish_scan_bundle(partial, result)
         self.assertEqual(evidence.verify_scan_bundle(partial), result)
 
+    def test_require_flutter_android_apk_enforces_abi_and_native_images(self) -> None:
+        deadline = time.monotonic() + 30.0
+        good = self.root / "flutter-good.apk"
+        with zipfile.ZipFile(good, "w") as zf:
+            zf.writestr("AndroidManifest.xml", b"manifest")
+            zf.writestr("classes.dex", b"dex")
+            for abi in ("arm64-v8a", "x86_64"):
+                zf.writestr(f"lib/{abi}/libbleng_ffi.so", b"ffi")
+                zf.writestr(f"lib/{abi}/libflutter.so", b"flutter")
+        evidence.require_flutter_android_apk(good, deadline)
+
+        stray_abi = self.root / "flutter-stray-abi.apk"
+        with zipfile.ZipFile(stray_abi, "w") as zf:
+            zf.writestr("AndroidManifest.xml", b"manifest")
+            zf.writestr("classes.dex", b"dex")
+            zf.writestr("lib/arm64-v8a/libbleng_ffi.so", b"ffi")
+            zf.writestr("lib/arm64-v8a/libflutter.so", b"flutter")
+            zf.writestr("lib/armeabi-v7a/libjnidispatch.so", b"jna")
+        with self.assertRaisesRegex(
+            evidence.ScanEvidenceError,
+            "missing/empty formal Flutter BLeng native image",
+        ):
+            evidence.require_flutter_android_apk(stray_abi, deadline)
+
+        legacy = self.root / "flutter-legacy.apk"
+        with zipfile.ZipFile(legacy, "w") as zf:
+            zf.writestr("AndroidManifest.xml", b"manifest")
+            zf.writestr("classes.dex", b"dex")
+            zf.writestr("lib/arm64-v8a/libbleng_ffi.so", b"ffi")
+            zf.writestr("lib/arm64-v8a/libflutter.so", b"flutter")
+            zf.writestr("lib/arm64-v8a/libBlengReactNative.so", b"legacy")
+        with self.assertRaisesRegex(
+            evidence.ScanEvidenceError,
+            "unexpected/legacy BleHub or BLeng native image in Flutter APK",
+        ):
+            evidence.require_flutter_android_apk(legacy, deadline)
+
+    def test_opaque_candidate_app_hashes_non_object_json_assets(self) -> None:
+        bundle = self.root / "flutter-ios-partial"
+        bundle.mkdir()
+        font_manifest = (
+            bundle
+            / "candidate.app/Frameworks/App.framework/flutter_assets/FontManifest.json"
+        )
+        font_manifest.parent.mkdir(parents=True)
+        font_manifest.write_text(
+            '[{"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]}]',
+            encoding="utf-8",
+        )
+        result = {
+            "schema_version": 1,
+            "scope": evidence.SCAN_SCENE.scope("ios"),
+            "run_id": RUN,
+            "platform": "ios",
+            "device": DEVICE,
+            "app_id": APP,
+            "app_tree_sha256": "b" * 64,
+            "status": "failed",
+            "host_gate_status": "failed",
+            "rf": "scan-ui-observation",
+            "scenario_status": "not_run",
+            "session_status": "not_run",
+            "phone_status": "not_acquired",
+            "fixture_status": "not_acquired",
+            "fixture_close": None,
+            "primary_error": "awaiting bluetooth consent",
+            "cleanup_errors": [],
+            "phone_cleanup_errors": [],
+            "cleanup_order": [],
+        }
+        evidence.publish_scan_bundle(bundle, result)
+        self.assertEqual(evidence.verify_scan_bundle(bundle), result)
+        manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+        self.assertTrue(
+            any(
+                row["path"].endswith("flutter_assets/FontManifest.json")
+                for row in manifest["files"]
+            )
+        )
+        # Non-object JSON outside `candidate.app/` must still be rejected by strict_json.
+        bad = self.root / "flutter-ios-bad-doc"
+        bad.mkdir()
+        (bad / "driver").mkdir()
+        (bad / "driver/bad.json").write_text("[1, 2, 3]", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "JSON object required"):
+            evidence.publish_scan_bundle(bad, result)
+
 
 if __name__ == "__main__":
     unittest.main()

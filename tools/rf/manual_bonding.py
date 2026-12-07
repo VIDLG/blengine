@@ -221,6 +221,14 @@ def build_parser(surface: Surface, platform: str) -> argparse.ArgumentParser:
             parser.add_argument(
                 "--activity", default=android_runner.DEFAULT_TAURI_ACTIVITY
             )
+        elif surface == "flutter":
+            parser.add_argument(
+                "--app-id", default="dev.blengine.flutter.flutter_bleng_host"
+            )
+            parser.add_argument(
+                "--activity",
+                default="dev.blengine.flutter.flutter_bleng_host.MainActivity",
+            )
         else:
             parser.add_argument("--app-id", required=True)
             parser.add_argument("--activity", required=True)

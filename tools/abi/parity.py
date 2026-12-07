@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RN_SPECS = ROOT / "integrations" / "react-native-bleng" / "specs"
 TAURI_COMMANDS = ROOT / "integrations" / "tauri-plugin-bleng" / "commands.txt"
+FLUTTER_FACADE = ROOT / "integrations" / "flutter-bleng" / "lib" / "src" / "facade"
 
 #: `Interface.method` → Tauri command, where the snake_case of the method *is* the command.
 ALIGNED = {
@@ -366,4 +367,40 @@ def verify(
             f"ADAPTER_ONLY names `{command}`, which the plugin no longer exposes (remove the row)"
         )
 
+    return problems
+
+
+def flutter_methods(facade_dir: Path = FLUTTER_FACADE) -> dict[str, set[str]]:
+    """Every public method declared on Dart facade capability classes, grouped by class name."""
+    found: dict[str, set[str]] = {}
+    class_re = re.compile(
+        r"^class\s+(Bleng\w+)[^{]*\{(.*?)\n\}", re.MULTILINE | re.DOTALL
+    )
+    method_re = re.compile(
+        r"^\s{2}(?:[A-Za-z_][\w<>,?.\s]*?)\s+([a-z][A-Za-z0-9_]*)\s*\(",
+        re.MULTILINE,
+    )
+    skip = {"if", "for", "while", "switch", "return", "throw"}
+    for path in sorted(facade_dir.glob("*.dart")):
+        text = path.read_text(encoding="utf-8")
+        for match in class_re.finditer(text):
+            cls_name, body = match.group(1), match.group(2)
+            methods = {m for m in method_re.findall(body) if m not in skip}
+            if methods:
+                found[cls_name] = methods
+    return found
+
+
+def verify_flutter(facade_dir: Path = FLUTTER_FACADE) -> list[str]:
+    """Ensure every canonical RN/Tauri capability method exists on `flutter_bleng`'s Dart facade."""
+    methods = flutter_methods(facade_dir)
+    expected_keys = sorted(set(mapping()) | set(NO_COMMAND))
+    problems: list[str] = []
+    for key in expected_keys:
+        cls_name, _, method_name = key.partition(".")
+        if method_name not in methods.get(cls_name, set()):
+            problems.append(
+                f"{key}: Flutter facade is missing `{cls_name}.{method_name}` "
+                f"(expected parity with RN/Tauri capability surface)"
+            )
     return problems

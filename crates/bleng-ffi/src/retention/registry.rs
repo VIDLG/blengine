@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// `retire` found no retained owner in the process.
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 pub(super) const NOT_HELD: i32 = 1;
 /// `retire` presented a token that does not match any active retention.
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 pub(super) const STALE_TOKEN: i32 = 4;
 
 /// One retained value and the token that owns it.

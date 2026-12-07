@@ -16,6 +16,9 @@ mod dev "just/dev/mod.just"
 # Stable UniFFI prebuilt binary builds (Android AAR & Apple XCFramework).
 mod ffi "just/ffi/mod.just"
 
+# Flutter FFI plugin (`flutter_bleng`) for Android, iOS, and macOS.
+mod flutter "just/flutter/mod.just"
+
 # Distributable packages under `dist/` (the deliverable an integrator consumes).
 mod package "just/package/mod.just"
 

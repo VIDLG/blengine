@@ -1,0 +1,7 @@
+# Checked-in uniffi-dart generator config for `flutter_bleng`.
+# Sets the Dart Native Asset package prefix (`package:flutter_bleng/uniffi:bleng_ffi`)
+# consumed by `hook/build.dart`.
+
+[bindings.dart]
+package_name = "flutter_bleng"
+cdylib_name = "bleng_ffi"

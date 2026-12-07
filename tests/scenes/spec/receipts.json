@@ -41,6 +41,15 @@
       },
       "scene_receipt": "scene-receipt.json",
       "done": "scene-done"
+    },
+    "flutter": {
+      "drivers": {
+        "android": "flutter-android-scene-driver",
+        "ios": "flutter-ios-scene-driver",
+        "macos": "flutter-macos-scene-driver"
+      },
+      "plan": "bleng-scene.json",
+      "scene_receipt": "bleng-scene-receipt.json"
     }
   }
 }

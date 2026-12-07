@@ -262,6 +262,7 @@ ACTIVE_WORK_DIRS = frozenset(
         "toolchains",
         "tools",
         "ubrn-port",
+        "uniffi-dart-port",
         # Active runtime, fixture, lease & log roots
         "android-radio-leases",
         "apple-coordination-a",
@@ -280,6 +281,8 @@ ACTIVE_WORK_DIRS = frozenset(
         # Run-windowed sequence & driver evidence roots
         "android-native-sequence",
         "android-scene-driver",
+        "flutter-android-managed",
+        "flutter-ios-managed",
         "ios-native-sequence",
         "ios-scene-driver",
         "rn-engine-reload",

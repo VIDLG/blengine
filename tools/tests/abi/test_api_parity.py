@@ -14,6 +14,10 @@ class ParityTableTests(unittest.TestCase):
         problems = api_parity.verify()
         self.assertEqual(problems, [], "\n".join(problems))
 
+    def test_flutter_facade_matches_capability_surface(self):
+        problems = api_parity.verify_flutter()
+        self.assertEqual(problems, [], "\n".join(problems))
+
     def test_a_key_is_in_exactly_one_table(self):
         declared = api_parity.mapping()
         overlap = set(declared) & set(api_parity.NO_COMMAND)
@@ -99,6 +103,19 @@ class DriftDetectionTests(unittest.TestCase):
         )
         problems = api_parity.verify(self.specs, self.commands)
         self.assertTrue(any("start_scan" in problem for problem in problems), problems)
+
+    def test_a_missing_flutter_facade_method_fails(self):
+        facade = Path(self.temporary.name) / "facade"
+        facade.mkdir()
+        (facade / "central.dart").write_text(
+            "class BlengCentral {\n  Future<void> initialize() async {}\n}\n",
+            encoding="utf-8",
+        )
+        problems = api_parity.verify_flutter(facade)
+        self.assertTrue(
+            any("BlengCentral.beginScan" in problem for problem in problems),
+            problems,
+        )
 
 
 if __name__ == "__main__":

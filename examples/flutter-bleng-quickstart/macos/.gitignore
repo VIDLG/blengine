@@ -1,0 +1,10 @@
+# Flutter-related
+**/Flutter/ephemeral/
+Flutter/GeneratedPluginRegistrant.swift
+**/Pods/
+Podfile.lock
+**/.symlinks/
+
+# Xcode-related
+**/dgph
+**/xcuserdata/

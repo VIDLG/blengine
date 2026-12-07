@@ -1,0 +1,33 @@
+name: flutter_bleng
+description: Cross-platform Flutter FFI bridge for BLEngine (Android, iOS, macOS) powered by uniffi-dart over the unified bleng-ffi image.
+version: 0.0.1
+homepage: https://github.com/VIDLG/blengine
+repository: https://github.com/VIDLG/blengine/tree/main/integrations/flutter-bleng
+publish_to: none
+
+environment:
+  sdk: ">=3.10.0 <4.0.0"
+  flutter: ">=3.38.0"
+
+dependencies:
+  code_assets: ^1.0.0
+  ffi: ^2.1.0
+  flutter:
+    sdk: flutter
+  hooks: ^1.0.0
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.blengine.flutter
+        pluginClass: BlengFlutterPlugin
+      ios:
+        pluginClass: BlengFlutterPlugin
+      macos:
+        pluginClass: BlengFlutterPlugin

@@ -1,6 +1,6 @@
 # Single authoritative ignore file for this monorepo. Add a local .gitignore only
-# when a directory becomes an independently published/distributed package
-# (npm package, Rust crate, Tauri plugin) and must stay self-contained.
+# when a directory becomes an independently published/distributed package or standalone app
+# (npm package, Rust crate, Tauri plugin, Flutter plugin/app) and must stay self-contained.
 
 # Local project tooling and machine-local configuration
 /blehub.local.toml
@@ -38,6 +38,40 @@ venv/
 **/test-results/
 **/playwright-report/
 **/blob-report/
+
+# Dart and Flutter package caches and ephemeral build outputs
+**/.dart_tool/
+**/.packages
+**/.pub-cache/
+**/.pub/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/.widget_preview/
+**/.symlinks/
+**/doc/api/
+**/Flutter/ephemeral/
+**/Flutter/Generated.xcconfig
+**/Flutter/flutter_export_environment.sh
+**/Flutter/App.framework
+**/Flutter/Flutter.framework
+**/Flutter/FlutterMacOS.framework
+**/Flutter/Flutter.podspec
+**/Flutter/FlutterMacOS.podspec
+**/Flutter/app.flx
+**/Flutter/app.zip
+**/Flutter/flutter_assets/
+**/Flutter/.last_build_id
+**/GeneratedPluginRegistrant.*
+**/ServiceDefinitions.json
+app.*.symbols
+app.*.map.json
+# Library packages omit pubspec.lock; runnable Flutter apps commit pubspec.lock for reproducible
+# offline gates while keeping host-resolved CocoaPods `Podfile.lock` ephemeral per Xcode/Flutter SDK.
+/integrations/flutter-bleng/pubspec.lock
+/examples/flutter-bleng-quickstart/ios/Podfile.lock
+/examples/flutter-bleng-quickstart/macos/Podfile.lock
+/tests/consumers/flutter-bleng/ios/Podfile.lock
+/tests/consumers/flutter-bleng/macos/Podfile.lock
 
 # Python caches and test output
 **/__pycache__/
@@ -95,6 +129,7 @@ xcuserdata/
 *.xccheckout
 *.xcscmblueprint
 **/.xcode.env.local
+**/IDEWorkspaceChecks.plist
 
 # Secrets and signing material (never commit)
 .env
@@ -128,6 +163,9 @@ id_ed25519
 !/integrations/react-native-bleng/src/generated/**
 !/integrations/react-native-bleng/cpp/generated
 !/integrations/react-native-bleng/cpp/generated/**
+# The uniffi-dart bindings are tracked for the same reason (`just flutter::generated-check`).
+!/integrations/flutter-bleng/lib/src/generated
+!/integrations/flutter-bleng/lib/src/generated/**
 # SwiftPM binary target for the RN package: a staging-time symlink to the one image copy. npm's
 # `files` allowlist never ships it; a published package uses a URL binary target instead.
 /integrations/react-native-bleng/apple/

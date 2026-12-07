@@ -647,6 +647,8 @@ TAURI_IOS_DRIVER_KIND = "tauri-ios-webview-in-process"
 TAURI_ANDROID_DRIVER_KIND = "tauri-android-webview-in-process"
 RN_INPROC_IOS_DRIVER_KIND = "rn-js-in-process-ios"
 RN_INPROC_ANDROID_DRIVER_KIND = "rn-js-in-process-android"
+FLUTTER_INPROC_IOS_DRIVER_KIND = "flutter-dart-in-process-ios"
+FLUTTER_INPROC_ANDROID_DRIVER_KIND = "flutter-dart-in-process-android"
 # The driver kinds a bundle may name. A managed run states which one drove the App instead
 # of assuming a remote automation server, because the in-process lanes own none.
 DRIVER_KINDS = (
@@ -656,6 +658,8 @@ DRIVER_KINDS = (
     TAURI_ANDROID_DRIVER_KIND,
     RN_INPROC_IOS_DRIVER_KIND,
     RN_INPROC_ANDROID_DRIVER_KIND,
+    FLUTTER_INPROC_IOS_DRIVER_KIND,
+    FLUTTER_INPROC_ANDROID_DRIVER_KIND,
 )
 IOS_NATIVE_REQUEST_FIELDS = {
     "schema_version",
@@ -892,6 +896,9 @@ REQUIRED_APK_NATIVE = (
 # Tauri Android compiles the Rust engine, backend, and plugin directly into the app's one native
 # shared library (`bleng_tauri_lib`), with the React UI embedded via Tauri's custom protocol.
 REQUIRED_TAURI_APK_NATIVE = ("libbleng_tauri_lib.so",)
+# Flutter Android ships the unified Rust UniFFI image (`libbleng_ffi.so` via `dev.blengine:bleng`)
+# alongside the Flutter engine (`libflutter.so`), with Dart code compiled into the Flutter assets/AOT.
+REQUIRED_FLUTTER_APK_NATIVE = ("libbleng_ffi.so", "libflutter.so")
 
 
 def _inspect_apk_entries(path: Path, deadline: float) -> dict[str, int]:
@@ -1024,6 +1031,41 @@ def require_tauri_android_apk(path: Path, deadline: float) -> None:
     evidence_io.check_deadline(deadline)
 
 
+def require_flutter_android_apk(path: Path, deadline: float) -> None:
+    """Prove the Flutter APK carries its manifest, dex, `libflutter.so`, and `libbleng_ffi.so`."""
+    files = _inspect_apk_entries(path, deadline)
+    _require(
+        files.get("AndroidManifest.xml", 0) > 0, "missing/empty AndroidManifest.xml"
+    )
+    _require(
+        any(
+            size > 0 and re.fullmatch(r"classes(?:[1-9][0-9]*)?\.dex", name)
+            for name, size in files.items()
+        ),
+        "missing/empty dex",
+    )
+    libraries = {name for name in files if re.fullmatch(r"lib/[^/]+/[^/]+\.so", name)}
+    abis = {name.split("/")[1] for name in libraries}
+    _require(bool(abis), "missing Flutter BLeng native images")
+    for abi in abis:
+        _require(
+            all(
+                files.get(f"lib/{abi}/{name}", 0) > 0
+                for name in REQUIRED_FLUTTER_APK_NATIVE
+            ),
+            f"missing/empty formal Flutter BLeng native image for {abi}",
+        )
+    _require(
+        not any(
+            ("blehub" in Path(name).name.lower() or "bleng" in Path(name).name.lower())
+            and Path(name).name not in REQUIRED_FLUTTER_APK_NATIVE
+            for name in libraries
+        ),
+        "unexpected/legacy BleHub or BLeng native image in Flutter APK",
+    )
+    evidence_io.check_deadline(deadline)
+
+
 def _snapshot(
     attempt: Path, deadline: float, *, extra_root_files: frozenset[str] = frozenset()
 ):
@@ -1032,6 +1074,7 @@ def _snapshot(
         deadline,
         allowed_directories=DIRECTORIES,
         allowed_root_files=ROOT_FILES | extra_root_files,
+        opaque_directories=frozenset({"candidate.app"}),
     )
 
 
@@ -1039,7 +1082,9 @@ def _documents(attempt: Path, files: list[dict], deadline: float) -> dict[str, d
     return {
         row["path"]: evidence_io.read_document(attempt / row["path"], deadline)
         for row in files
-        if row["path"].endswith(".json") and row["path"] != "result.json"
+        if row["path"].endswith(".json")
+        and row["path"] != "result.json"
+        and not row["path"].startswith("candidate.app/")
     }
 
 
@@ -1205,14 +1250,24 @@ def _request(request: Any, result: dict, scene: SceneEvidence = SCAN_SCENE) -> N
     if result["platform"] == "ios":
         fields = (
             TAURI_IOS_REQUEST_FIELDS
-            if driver_kind in (TAURI_IOS_DRIVER_KIND, RN_INPROC_IOS_DRIVER_KIND)
+            if driver_kind
+            in (
+                TAURI_IOS_DRIVER_KIND,
+                RN_INPROC_IOS_DRIVER_KIND,
+                FLUTTER_INPROC_IOS_DRIVER_KIND,
+            )
             else IOS_NATIVE_REQUEST_FIELDS
         )
         allowed = (fields, fields | {"session_id"})
     else:
         fields = (
             TAURI_ANDROID_REQUEST_FIELDS
-            if driver_kind in (TAURI_ANDROID_DRIVER_KIND, RN_INPROC_ANDROID_DRIVER_KIND)
+            if driver_kind
+            in (
+                TAURI_ANDROID_DRIVER_KIND,
+                RN_INPROC_ANDROID_DRIVER_KIND,
+                FLUTTER_INPROC_ANDROID_DRIVER_KIND,
+            )
             else ANDROID_NATIVE_REQUEST_FIELDS
         )
         allowed = (fields, fields | {"session_id"})
@@ -1247,6 +1302,7 @@ def _android_native_request(
             ANDROID_NATIVE_DRIVER_KIND,
             TAURI_ANDROID_DRIVER_KIND,
             RN_INPROC_ANDROID_DRIVER_KIND,
+            FLUTTER_INPROC_ANDROID_DRIVER_KIND,
         ),
         "the Android in-process request must name its driver",
     )
@@ -1293,6 +1349,7 @@ def _ios_native_request(
             IOS_NATIVE_DRIVER_KIND,
             TAURI_IOS_DRIVER_KIND,
             RN_INPROC_IOS_DRIVER_KIND,
+            FLUTTER_INPROC_IOS_DRIVER_KIND,
         ),
         "the native iOS request must name the in-process driver",
     )
@@ -1729,6 +1786,11 @@ def _android_install_facts(
             and request.get("driver_kind") == TAURI_ANDROID_DRIVER_KIND
         ):
             require_tauri_android_apk(attempt / "candidate.apk", deadline)
+        elif (
+            request is not None
+            and request.get("driver_kind") == FLUTTER_INPROC_ANDROID_DRIVER_KIND
+        ):
+            require_flutter_android_apk(attempt / "candidate.apk", deadline)
         else:
             require_release_apk(attempt / "candidate.apk", deadline)
     if result["status"] != "passed":
@@ -1967,7 +2029,11 @@ def _automation_facts(docs: dict[str, dict], result: dict, inner: dict | None) -
     assert isinstance(driver, dict)
     kind = driver.get("kind")
     if result["platform"] == "ios":
-        if kind in (TAURI_IOS_DRIVER_KIND, RN_INPROC_IOS_DRIVER_KIND):
+        if kind in (
+            TAURI_IOS_DRIVER_KIND,
+            RN_INPROC_IOS_DRIVER_KIND,
+            FLUTTER_INPROC_IOS_DRIVER_KIND,
+        ):
             _tauri_webview_driver_facts(
                 docs, result, inner or {}, driver, expected_kind=kind
             )
@@ -1978,7 +2044,11 @@ def _automation_facts(docs: dict[str, dict], result: dict, inner: dict | None) -
         )
         _ios_native_driver_facts(docs, result, inner or {}, driver)
         return
-    if kind in (TAURI_ANDROID_DRIVER_KIND, RN_INPROC_ANDROID_DRIVER_KIND):
+    if kind in (
+        TAURI_ANDROID_DRIVER_KIND,
+        RN_INPROC_ANDROID_DRIVER_KIND,
+        FLUTTER_INPROC_ANDROID_DRIVER_KIND,
+    ):
         _tauri_webview_driver_facts(
             docs, result, inner or {}, driver, expected_kind=kind
         )

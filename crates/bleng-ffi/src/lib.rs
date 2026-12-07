@@ -7,10 +7,13 @@
 //!   `NotificationMode`, `ConnectionEndReason`, `NotificationEndReason`, `CancelOutcome`, etc.).
 //! - `bleng_ffi`: the [`Central`] owner facade and owner-scoped capability views (`views::*`).
 //!
-//! Process-level retention glue for React Native (`hold`/`retire` tokens over `Central::owner_id`
-//! via JNI on Android and C ABI on iOS) is isolated in [`retention`].
+//! Process-level retention glue for foreign shells (`hold`/`retire` tokens over `Central::owner_id`
+//! via JNI on Android and C ABI on Apple platforms) is isolated in [`retention`].
 
-#![cfg_attr(not(any(target_os = "android", target_os = "ios")), deny(unsafe_code))]
+#![cfg_attr(
+    not(any(target_os = "android", target_os = "ios", target_os = "macos")),
+    deny(unsafe_code)
+)]
 // UniFFI error enums return `OperationFailure` by value across the FFI boundary.
 #![allow(clippy::result_large_err)]
 

@@ -1,0 +1,9 @@
+# Dart / Flutter package build outputs (library package: do not commit pubspec.lock or .dart_tool).
+.dart_tool/
+.packages
+build/
+coverage/
+doc/api/
+pubspec.lock
+.flutter-plugins
+.flutter-plugins-dependencies

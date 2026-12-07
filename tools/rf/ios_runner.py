@@ -939,12 +939,16 @@ def _run_parsed(
     session: IosSceneSession | None,
 ) -> int:
     scene = SCENES[args.scene]
-    tag = (
-        "formal_ios_managed_scene"
-        if surface == "rn"
-        else "formal_tauri_ios_managed_scene"
-    )
-    prefix = "formal_rn" if surface == "rn" else "formal_tauri_ios"
+    tag = {
+        "rn": "formal_ios_managed_scene",
+        "tauri": "formal_tauri_ios_managed_scene",
+        "flutter": "formal_flutter_ios_managed_scene",
+    }[surface]
+    prefix = {
+        "rn": "formal_rn",
+        "tauri": "formal_tauri_ios",
+        "flutter": "formal_flutter_ios",
+    }[surface]
     try:
         app, app_id, executable, team, identity = _resolved(args)
         with reporter(

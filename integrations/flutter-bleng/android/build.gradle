@@ -1,0 +1,61 @@
+group = 'dev.blengine.flutter'
+
+def pubspecFile = new File(project.projectDir, '../pubspec.yaml')
+def versionMatch = (pubspecFile.getText('UTF-8') =~ /(?m)^version:\s*([^\s#]+)/)
+if (!versionMatch.find()) {
+    throw new GradleException("Unable to read version from ${pubspecFile}")
+}
+def blengVersion = versionMatch.group(1).trim()
+version = blengVersion
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+
+    dependencies {
+        classpath 'com.android.tools.build:gradle:9.3.1'
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+apply plugin: 'com.android.library'
+
+android {
+    namespace = 'dev.blengine.flutter'
+    compileSdk = 36
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main.java.srcDirs += 'src/main/kotlin'
+    }
+
+    defaultConfig {
+        minSdk = 31
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+dependencies {
+    // One artifact carries `libbleng_ffi.so`, the Android Rust backend, `BlengSeam`,
+    // `CentralLifetime`, and `CompanionDeviceService`. Dart calls `libbleng_ffi.so` directly
+    // via `dart:ffi`; Kotlin only initializes `BlengSeam` and retains/retires owner tokens.
+    implementation "dev.blengine:bleng:$blengVersion"
+}

@@ -54,10 +54,10 @@ flowchart TD
 | `crates/bleng-wire`、`crates/bleng-server` | L3 守护进程客户端/服务端线协议（`@blengine/bleng-wire`）与多客户端 lease/传输承载。 |
 | `backends/apple`、`backends/android`、`backends/in-memory` | L1 纯 Rust BLE 后端：`objc2` 直连 CoreBluetooth、Android Framework BLE + 薄 Java `BlengSeam`，以及确定性内存模拟电台。 |
 | `testkits/bleng-testkit` | Rust 测试共用的确定性测试后端与一致性辅助工具（由 `test_layering.py` 强制限制在 dev-dep 层）。 |
-| `integrations/react-native-bleng`、`integrations/tauri-plugin-bleng` | 框架适配器：RN（ubrn JSI）包与 Tauri 2 插件。 |
+| `integrations/react-native-bleng`、`integrations/flutter-bleng`、`integrations/tauri-plugin-bleng` | 框架适配器：RN（ubrn JSI）包、Flutter（`flutter_bleng`，uniffi-dart）插件与 Tauri 2 插件。 |
 | `frontends/dashboard`、`frontends/scene-contract` | 共享 React + Astryx 前端面板与跨框架 TypeScript UI 测试 ID / 状态投影场景契约。 |
-| `examples/desktop/cli`、`examples/tauri-quickstart`、`examples/react-native-bleng-quickstart` | 可运行样例：daemon/CLI、Tauri 快速开始与 React Native 快速开始。永不发布。 |
-| `tests/scenes/`、`tests/consumers/`、`tests/peripherals/` | 跨语言场景契约（`tests/scenes/spec/`）与面板场景计划（`tests/scenes/*.json`）、自包含消费者（`react-native-bleng`、`tauri-bleng`、`desktop`、`packaged`）及 nRF52840 固件/一致性套件。 |
+| `examples/desktop/cli`、`examples/tauri-quickstart`、`examples/react-native-bleng-quickstart`、`examples/flutter-bleng-quickstart` | 可运行样例：daemon/CLI、Tauri 快速开始、React Native 快速开始与 Flutter 快速开始。永不发布。 |
+| `tests/scenes/`、`tests/consumers/`、`tests/peripherals/` | 跨语言场景契约（`tests/scenes/spec/`）与面板场景计划（`tests/scenes/*.json`）、自包含消费者（`react-native-bleng`、`flutter-bleng`、`tauri-bleng`、`desktop`、`packaged`）及 nRF52840 固件/一致性套件。 |
 | `api-snapshots/` | 经评审的公共 API 快照（`bleng-core-{rust,kotlin,swift}.txt`、`bleng-{rust,kotlin,swift}.txt`）。 |
 | `just/`、`tools/` | 模块化 Just 配方与无环分层 host 工具链（`io`、`scenes`、`platform`、`rf`、`packaging`、`abi`、`desktop`）。 |
 | `docs/` | 架构、研究、测试指南和带日期的报告。 |

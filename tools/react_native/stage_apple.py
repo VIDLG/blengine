@@ -28,6 +28,7 @@ BLENG_FFI_PODSPEC = """Pod::Spec.new do |spec|
 
   spec.platforms    = { :ios => "16.0" }
   spec.module_name  = "BlengFfi"
+  spec.frameworks   = "CoreBluetooth"
   spec.source_files = "Sources/BlengFfi/*.swift"
   spec.vendored_frameworks = "BlengFfiNative.xcframework"
   spec.prefix_header_contents = <<-HEADER

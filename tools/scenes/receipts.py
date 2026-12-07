@@ -268,6 +268,9 @@ TAURI = LANES["tauri"]
 #: The React Native lanes' names (its writers are Kotlin and Swift).
 REACT_NATIVE = LANES["react-native"]
 
+#: The Flutter lane's names (Android, iOS, and macOS).
+FLUTTER = LANES["flutter"]
+
 
 def lane(name: str) -> Lane:
     """One declared lane, refusing a name no lane uses."""
@@ -319,6 +322,7 @@ def observations(document: Any) -> dict[str, Any] | None:
 
 __all__ = [
     "FACTS",
+    "FLUTTER",
     "KEYS",
     "LANES",
     "PREFIX",

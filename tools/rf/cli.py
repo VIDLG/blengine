@@ -35,10 +35,10 @@ def _dispatch(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m tools.rf",
-        description="Unified 2x2 real-device RF runner (rn|tauri x ios|android).",
+        description="Unified real-device RF runner (rn|tauri|flutter x ios|android).",
     )
     parser.add_argument("mode", choices=("scene", "sequence", "manual-bonding"))
-    parser.add_argument("--surface", choices=("rn", "tauri"), required=True)
+    parser.add_argument("--surface", choices=("rn", "tauri", "flutter"), required=True)
     parser.add_argument("--platform", choices=("ios", "android"), required=True)
     args, forwarded = parser.parse_known_args(argv)
     try:

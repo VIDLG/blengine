@@ -29,9 +29,11 @@ DEFAULT_EXTENSIONS = (".rs",)
 IGNORED_DIRECTORY_NAMES = frozenset(
     {
         ".cxx",
+        ".dart_tool",
         ".gradle",
         ".kotlin",
         ".pixi",
+        ".symlinks",
         ".work",
         "Pods",
         "build",
@@ -80,8 +82,8 @@ def count_lines(path: Path) -> tuple[int, int]:
     return total, code
 
 
-#: Manifests that name a package: a Rust crate or a Node package.
-PACKAGE_MANIFESTS = ("Cargo.toml", "package.json")
+#: Manifests that name a package: a Rust crate, Node package, or Dart/Flutter package.
+PACKAGE_MANIFESTS = ("Cargo.toml", "package.json", "pubspec.yaml")
 
 
 def _package_of(path: Path, root: str, cache: dict[Path, str]) -> str:

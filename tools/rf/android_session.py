@@ -28,6 +28,7 @@ from tools.platform.android.native_host import validate_android_inputs
 from tools.platform.android.state_control import AndroidRadioController
 from tools.rf.evidence import (
     ANDROID_SESSION_SCOPE,
+    require_flutter_android_apk,
     require_release_apk,
     require_tauri_android_apk,
 )
@@ -96,6 +97,7 @@ def open_android_session(
     use_root: bool,
     cwd: Path,
     tauri_apk: bool = False,
+    flutter_apk: bool = False,
 ) -> AndroidSceneSession:
     """Freeze, grant permissions, install, launch, and lease once for a whole batched Android sequence."""
     if not (authorize_install is True and authorize_fixture_start is True):
@@ -139,6 +141,8 @@ def open_android_session(
     )
     if tauri_apk:
         require_tauri_android_apk(frozen, deadline)
+    elif flutter_apk:
+        require_flutter_android_apk(frozen, deadline)
     else:
         require_release_apk(frozen, deadline)
 
