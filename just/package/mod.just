@@ -95,6 +95,10 @@ rn-spm-manifest tag=default_tag:
 bump-version version:
     python -m tools.packaging.bump_version {{quote(version)}}
 
+# Verify every owned manifest, lockfile, and doc declaration matches `VERSION` without writing.
+version-check:
+    python -m tools.packaging.bump_version --check
+
 # Tooling tests (no pnpm, no network).
 test:
     python -m unittest discover -s tools/tests/packaging -t . -q

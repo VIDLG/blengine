@@ -60,8 +60,24 @@ class BumpVersionTests(unittest.TestCase):
                 (root / "VERSION").read_text(encoding="utf-8").strip(), "9.8.7"
             )
 
-            # Idempotence: a second bump to the same version modifies nothing.
+            # Idempotence & check_version_sync: zero drift after bump.
             self.assertEqual(bv.bump_version("9.8.7", root=root), [])
+            self.assertEqual(bv.check_version_sync(root=root), [])
+
+            # Any single file left behind at an old version is reported by check_version_sync
+            # without mutating disk.
+            drifted_file = root / "Cargo.toml"
+            before_bytes = drifted_file.read_bytes()
+            drifted_file.write_text(
+                drifted_file.read_text(encoding="utf-8").replace(
+                    'version = "9.8.7"', 'version = "0.0.1"'
+                ),
+                encoding="utf-8",
+            )
+            with_drift = drifted_file.read_bytes()
+            self.assertEqual(bv.check_version_sync(root=root), ["Cargo.toml"])
+            self.assertEqual(drifted_file.read_bytes(), with_drift)
+            drifted_file.write_bytes(before_bytes)
 
             after_lock = json.loads(host_lock.read_text(encoding="utf-8"))
             self.assertEqual(after_lock["version"], "9.8.7")

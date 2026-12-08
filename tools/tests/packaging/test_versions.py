@@ -25,6 +25,8 @@ from pathlib import Path
 # predates `tomllib`, so it sorts it with the third-party block; this note is why.
 import tomllib
 
+from tools.packaging.bump_version import check_version_sync
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 NPM_MANIFESTS = (
@@ -183,6 +185,13 @@ class VersionTests(unittest.TestCase):
                 self.assertEqual(FILE_SPEC.findall(spec), [version()])
         overrides = (PROJECT_ROOT / CONSUMER_OVERRIDES).read_text(encoding="utf-8")
         self.assertEqual(FILE_SPEC.findall(overrides), [version()])
+
+    def test_every_owned_manifest_lockfile_and_doc_site_is_in_sync(self) -> None:
+        self.assertEqual(
+            check_version_sync(root=PROJECT_ROOT),
+            [],
+            "run `pixi run just package::bump-version <VERSION>` to synchronize drifted files",
+        )
 
 
 class LicenseTests(unittest.TestCase):
