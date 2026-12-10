@@ -346,26 +346,27 @@ impl LinkRegistry {
         connection: u64,
         end: ConnectionEndedView,
     ) -> bool {
-        {
-            let mut book = lock(&self.links);
-            if current_gen.load(Ordering::Acquire) != expected {
-                return false;
-            }
-            let first_end = !matches!(book.links.get(&connection), Some(LinkPhase::Ended(_)));
-            book.links
-                .insert(connection, LinkPhase::Ended(Box::new(end)));
-            if first_end {
-                book.order.push_back(connection);
-            }
-            while book.order.len() > MAX_RETAINED_ENDS {
-                let Some(oldest) = book.order.pop_front() else {
-                    break;
-                };
-                book.links.remove(&oldest);
-            }
+        let mut book = lock(&self.links);
+        if current_gen.load(Ordering::Acquire) != expected {
+            return false;
         }
-        self.changed.notify_waiters();
+        let first_end = !matches!(book.links.get(&connection), Some(LinkPhase::Ended(_)));
+        book.links
+            .insert(connection, LinkPhase::Ended(Box::new(end)));
+        if first_end {
+            book.order.push_back(connection);
+        }
+        while book.order.len() > MAX_RETAINED_ENDS {
+            let Some(oldest) = book.order.pop_front() else {
+                break;
+            };
+            book.links.remove(&oldest);
+        }
         true
+    }
+
+    pub(crate) fn notify_waiters(&self) {
+        self.changed.notify_waiters();
     }
 
     /// The retained end of one link, if this window can still read it.
@@ -1177,10 +1178,12 @@ impl HostState {
                     }
                 }
             };
-            // Record the link end first, then mark this connection's subscriptions as
+            // Record the link end first, mark this connection's subscriptions as
             // disconnected-draining so `status()` stops reporting them while buffered unread
-            // values + `Ended(ConnectionClosed)` remain drainable up to the cap. Skip both if the
-            // owner retired or was reopened to a newer generation.
+            // values + `Ended(ConnectionClosed)` remain drainable up to the cap, and THEN wake
+            // `connection_end` waiters so no caller waking from `connection_end` can race against
+            // a stale live subscription in `status()`. Skip all of it if the owner retired or was
+            // reopened to a newer generation.
             if state.links.record_end_if_generation(
                 &state.owner_generation,
                 generation,
@@ -1191,6 +1194,7 @@ impl HostState {
                     Some(generation),
                     connection.value,
                 );
+                state.links.notify_waiters();
             }
         });
     }

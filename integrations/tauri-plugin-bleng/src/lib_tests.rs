@@ -1351,7 +1351,11 @@ fn install_scan_and_take_scan_if_never_deadlock_under_contention() {
 fn submission_cap_rejects_before_native_submit_and_prunes_abandoned() {
     let app = assembled();
     let mut ops = Vec::new();
-    for _ in 0..256 {
+    // `bleng`'s actor command channel (`COMMAND_CHANNEL_CAPACITY = 64`) and waiter registry
+    // (`MAX_PENDING = 64`) are bounded, so pace submissions in batches of 32 and await one
+    // barrier query between batches. That drains the FIFO actor queue deterministically under
+    // heavy CI load while leaving all 256 table slots occupied and unwaited.
+    for i in 0..256 {
         let view = block(commands::begin_device_query(
             state(&app),
             bleng_core::DeviceQueryKind::Connected,
@@ -1359,6 +1363,26 @@ fn submission_cap_rejects_before_native_submit_and_prunes_abandoned() {
         ))
         .expect("within submission capacity");
         ops.push(view.operation);
+        if (i + 1) % 32 == 0 && i + 1 < 256 {
+            let barrier = block(commands::begin_device_query(
+                state(&app),
+                bleng_core::DeviceQueryKind::Connected,
+                None,
+            ))
+            .expect("barrier within submission capacity");
+            // Whether the barrier wins the query slot (`Ok`) or is immediately refused by
+            // single-flight admission (`bleng.busy.operation`), settling proves the FIFO actor
+            // has popped all 32 preceding items and retires the barrier's submission slot.
+            match block(commands::wait_operation(
+                state(&app),
+                barrier.operation,
+                Some(5_000),
+            )) {
+                Ok(_) => {}
+                Err(failure) if failure.code == "bleng.busy.operation" => {}
+                Err(other) => panic!("unexpected barrier failure: {other:?}"),
+            }
+        }
     }
 
     // 257th submission must be rejected BEFORE submitting native work (so `begin_scan` never

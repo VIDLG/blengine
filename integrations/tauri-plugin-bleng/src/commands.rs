@@ -668,6 +668,7 @@ pub async fn connection_end(
         tokio::pin!(notice);
         notice.as_mut().enable();
         if let Some(end) = state.links.retained(connection) {
+            state.mark_connection_subscriptions_disconnected(connection);
             return Ok(end);
         }
         if state.is_retired() {
