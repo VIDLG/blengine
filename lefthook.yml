@@ -68,9 +68,6 @@ pre-commit:
 pre-push:
   parallel: true
   jobs:
-    - name: lint
-      run: pixi run just lint
-
     - name: version-sync
       run: pixi run just package::version-check
 
@@ -80,5 +77,12 @@ pre-push:
     - name: freeze-inventory
       run: pixi run just binding::freeze-inventory-check
 
-    - name: abi-snapshots
-      run: pixi run just binding::snapshot-check
+    - name: rust-gates
+      group:
+        parallel: false
+        jobs:
+          - name: lint
+            run: pixi run env RUSTC_WRAPPER= just lint
+
+          - name: abi-snapshots
+            run: pixi run env RUSTC_WRAPPER= just binding::snapshot-check
