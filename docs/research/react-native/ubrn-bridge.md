@@ -29,11 +29,11 @@ React Native 的“原生模块”由四个概念拼起来，缺一不可：
 
 1. App 进程启动，`MainApplication.reactHost` 第一次被取用：`getDefaultReactHost(context, PackageList(this).packages)` 构造 `BlengReactNativePackage`（每进程一次）。
 2. Activity 建立 React 实例：`ReactInstance` 把 packages 交给 `TurboModuleManagerDelegate`，再建 `TurboModuleManager`。
-3. delegate 读 `getReactModuleInfoProvider()`。`needsEagerInit=true` 使得模块在 JS 启动前就 `getModule("NativeBlengBridge")` → 构造 `NativeBlengBridgeModule`，其 `init` 执行 `ensurePlatformLoaded()`：加载 `libbleng_ffi.so` → `BleHubSeam.initialize(context)` → 加载 `libbleng_bridge.so`。
+3. delegate 读 `getReactModuleInfoProvider()`。`needsEagerInit=true` 使得模块在 JS 启动前就 `getModule("NativeBlengBridge")` → 构造 `NativeBlengBridgeModule`，其 `init` 执行 `ensurePlatformLoaded()`：加载 `libbleng_ffi.so` → `BlengSeam.initialize(context)` → 加载 `libbleng_bridge.so`。
 4. JS 加载 bundle：`TurboModuleRegistry.getEnforcing('NativeBlengBridge')` → `TurboModuleManager` → `BlengBridge_ModuleProvider` → `NativeBlengBridgeSpecJSI`。之后每次调用由它经 JNI 转到 Kotlin。
-5. `install()` 是同步方法，在 JS 线程执行：C++ 把 `NativeBlehub`、`NativeBleng`、`NativeBlengSupervisor` 三个 JSI 全局写进当前 Hermes runtime；生成的 TS 命名空间随即 `initialize()` 校验 contract 与各 namespace 的校验和。
-6. JS 把 supervisor 的 UniFFI 句柄交给 `hold()`：Kotlin 解析十六进制，镜像 clone 成自己的 `Arc`，返回一个 token；Kotlin 只记住 token。
-7. 引擎重载或销毁：`TurboModuleManager` 对 TurboModule 调 `invalidate()`，Kotlin 用 token 调镜像的 `retire()`；镜像在 10 秒预算内 `Supervisor::shutdown`，返回结果为 `0` 即干净退出。
+5. `install()` 是同步方法，在 JS 线程执行：C++ 把 `NativeBlengCore`、`NativeBlengFfi` 两个 JSI 全局写进当前 Hermes runtime；生成的 TS 命名空间随即 `initialize()` 校验 contract 与各 namespace 的校验和。
+6. JS 把 `Central` 的单调 64 位 `ownerId`（十进制字符串）交给 `hold()`：Kotlin 解析后向镜像的多槽注册表登记持仓并记录 `(ownerId -> token)`。
+7. 引擎重载或销毁：`TurboModuleManager` 对 TurboModule 调 `invalidate()`，Kotlin 用 token 调镜像的 `retire()`；镜像在 10 秒预算内 `Central::shutdown`，返回结果为 `0` 即干净退出。
 8. 新引擎重复第 3–6 步。旧引擎迟到的 retire 携带旧 token，镜像拒绝（`4`），不会关掉新引擎的 owner。
 
 ## 4. 四个文件，各自的关键点
@@ -42,8 +42,8 @@ React Native 的“原生模块”由四个概念拼起来，缺一不可：
 | --- | --- | --- |
 | `BlengReactNativePackage.kt` | 每进程一次 | 声明模块名、类名、`isTurboModule`、`needsEagerInit`；根据名字返回模块实例 |
 | `bridge/NativeBlengBridgeModule.kt` | 每个 JS 引擎一次 | 加载两个 `.so`、`install()` 转 C++、`hold()`/`retire()` 转镜像、`invalidate()` 时持仓退出 |
-| `android/src/main/cpp/bleng_bridge.cpp` | 静态库，无实例 | 解出 `jsi::Runtime*` 与 `CallInvoker`，调用三个 `registerModule` |
-| `crates/bleng-ffi/src/android_lifetime.rs` + `SupervisorLifetime.java` | 每进程一个槽位 | 从句柄 clone `Arc<Supervisor>`、发 token、在预算内 shutdown |
+| `android/src/main/cpp/bleng_bridge.cpp` | 静态库，无实例 | 解出 `jsi::Runtime*` 与 `CallInvoker`，调用两个 `registerModule` |
+| `crates/bleng-ffi/src/retention/android.rs` + `CentralLifetime.java` | 每进程多槽注册表 | 按 `ownerId` 持仓 `Arc<Central>`、发 token、在预算内 shutdown |
 
 关键点：
 
@@ -55,9 +55,9 @@ React Native 的“原生模块”由四个概念拼起来，缺一不可：
 
 ## 5. JS 层：一个公共外观，两套平台入口
 
-公开的 `createBlengCentral()` 只有一份实现（`src/create-central.ts`）：先构建 ubrn facade，`initialize()` 时才装配 Rust owner。`src/next/central.ts` 按 `Platform.OS` 选择 `Supervisor.nativeApple` 或 `Supervisor.nativeAndroid`，两者形状一致，只差平台后端。
+公开的 `createBlengCentral()` 只有一份扁平实现（`src/facade/central.ts` 中的 `CentralOwner`）：先构造 JS 外观，`initialize()` 时再按 `Platform.OS` 选择 `Central.nativeApple()` 或 `Central.nativeAndroid()` 装配 Rust owner，两者形状一致，只差平台后端。
 
-`specs/*.ts` 现在是纯粹的 TypeScript 类型来源（capability 词汇表），不再喂给任何代码生成器；`src/index.ts` 只用 `export type` 引用，类型在编译期擦除。
+`specs/NativeBlengBridge.ts` 专供 RN TurboModule codegen；全部公开 TypeScript 能力类型集中在 `src/types/*.ts`，`src/index.ts` 只用 `export type` 再导出，编译期完全擦除。
 
 macOS/iOS 的 podspec 只编译 `ios/NativeBlengBridge.{h,mm}` 与 `cpp/generated`、`cpp/includes`；Android 编译 `android/src/main/cpp/bleng_bridge.cpp` 与同一份生成物。`nitrogen/`、`nitro.json`、`*.nitro.ts` 和 Swift 桥已删除。
 
@@ -91,5 +91,5 @@ hold pointer=... token=2
 
 - **新增一个 JS 方法**：先改 `specs/NativeBlengBridge.ts`，再实现 Kotlin；codegen 与 C++ 转发自动生成。
 - **改 ubrn 的命名空间/版本**：重生成 `src/generated` 与 `cpp/generated`，不要手改。
-- **改 owner 生命周期**：只动镜像的 `android_lifetime.rs` 与其单测；Kotlin 的 token 语义不变。
+- **改 owner 生命周期**：只动镜像的 `crates/bleng-ffi/src/retention/` 与其单测；Kotlin 的 token 语义不变。
 - **换后端/加平台**：Android 的自动链接与 AAR 依赖是包形状的一部分；不要改成“纯 C++ 依赖”，那会失去 `dev.blengine:bleng` 这个发布通道。

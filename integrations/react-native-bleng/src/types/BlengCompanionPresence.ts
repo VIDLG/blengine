@@ -1,31 +1,30 @@
-import type { BlengObject } from './BlengObject'
 import type { BlengEnd } from './BlengEnd'
-import type { BlengFailure } from './BlengFailure'
+import type { BlengEventsOptions } from './BlengOperation'
 
 /**
  * One presence transition for one associated peer.
  *
  * Presence is an association fact, not a link: `present` never means connected. `key` is the
- * owner-scoped inventory key, comparable with `peripheral.key()` for the same peer; `localName` is
+ * owner-scoped inventory key, comparable with `peripheral.key` for the same peer; `localName` is
  * the platform's association label when it has one. Transitions are edge-triggered while the
  * observation is open, so a late observer does not receive a replayed current state.
  */
-export interface BlengCompanionPresenceEvent {
+export interface BlengCompanionPresenceTransitionEvent {
+  kind: 'presence'
   present: boolean
   key: string
   localName?: string
 }
 
 export interface BlengCompanionPresenceEndedEvent {
+  kind: 'ended'
   /** Reports `ownerClosed` or `detached`. */
   ended: BlengEnd
 }
 
-// Distinct required keys are representable by the pinned generated record union.
-export type BlengCompanionPresenceNext =
-  | BlengCompanionPresenceEvent
+export type BlengCompanionPresenceEvent =
+  | BlengCompanionPresenceTransitionEvent
   | BlengCompanionPresenceEndedEvent
-  | BlengFailure
 
 /**
  * Live presence transitions for an associated peer.
@@ -34,19 +33,16 @@ export type BlengCompanionPresenceNext =
  * pulls has no effect on the association or the platform's presence subscription. Presence needs an
  * association created with `notifyOnDeviceNearby`; without it the platform reports nothing.
  */
-export interface BlengCompanionPresence
-  extends BlengObject {
-  /** At most one pending pull; a timeout is the caller's bound and does not end observation. */
-  nextEvent(timeoutMs: number): Promise<BlengCompanionPresenceNext>
+export interface BlengCompanionPresence {
+  /** At most one pending pull; rejects with `BlengOperationError` on timeout/fault. */
+  nextEvent(timeoutMs?: number): Promise<BlengCompanionPresenceEvent>
+  /**
+   * Exposes this presence observation cursor as an `AsyncIterable` for `for await` loops.
+   *
+   * Idle timeouts (`bleng.timeout`) are retried transparently. Exiting the loop early calls
+   * `detach()` only.
+   */
+  events(options?: BlengEventsOptions): AsyncIterable<BlengCompanionPresenceEvent>
   /** Ends observation only. Never changes the companion association or platform presence state. */
   detach(): void
 }
-
-export interface BlengCompanionPresenceAccepted {
-  companionPresence: BlengCompanionPresence
-}
-
-/** Absence of failure is a bounded observation, not a claim about the peer. */
-export type BlengCompanionPresenceSubmission =
-  | BlengCompanionPresenceAccepted
-  | BlengFailure

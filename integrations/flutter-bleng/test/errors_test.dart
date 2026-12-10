@@ -94,10 +94,10 @@ void main() {
       }
     });
 
-    test('projects unexpected exceptions to bridgeFailure', () {
+    test('projects unexpected exceptions to bridge_failure', () {
       final projected = toFfiFailure(StateError('unexpected'), 'bridge down');
       expect(projected.domain, FailureDomain.delivery);
-      expect(projected.code, 'bridgeFailure');
+      expect(projected.code, 'bridge_failure');
       expect(projected.message, 'bridge down');
     });
   });

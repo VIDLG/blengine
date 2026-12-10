@@ -870,14 +870,17 @@ fn a_bond_reports_progress_and_its_receipt() {
     loop {
         let step = block(commands::bond_next(state(&app), bond, Some(5_000)))
             .expect("the fake reports bond progress");
+        let serialized = json(&step);
+        assert_eq!(serialized["kind"], "state");
+        let ended = serialized["ended"].as_bool().expect("an ended flag");
         steps.push((
-            json(&step)["state"]
+            serialized["state"]
                 .as_str()
                 .expect("a state label")
                 .to_owned(),
-            step.ended,
+            ended,
         ));
-        if step.ended {
+        if ended {
             break;
         }
     }

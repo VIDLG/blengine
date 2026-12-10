@@ -13,22 +13,22 @@ const properties: BlengCharacteristicProperties = {
 
 function characteristic(uuid: string): BlengGattCharacteristic {
   return {
-    uuid: () => uuid,
-    properties: () => properties,
-    descriptors: () => [],
+    uuid,
+    properties,
+    descriptors: [],
   } as unknown as BlengGattCharacteristic
 }
 
 function service(uuid: string, uuids: string[]): BlengGattService {
   return {
-    uuid: () => uuid,
-    kind: () => 'primary',
-    characteristics: () => uuids.map(characteristic),
+    uuid,
+    kind: 'primary',
+    characteristics: uuids.map(characteristic),
   } as unknown as BlengGattService
 }
 
 function session(services: BlengGattService[]): BlengGattSession {
-  return { services: () => services } as unknown as BlengGattSession
+  return { services } as unknown as BlengGattSession
 }
 
 /** GAP-like, GATT-like, Device-Information-like, then the application's own service. */

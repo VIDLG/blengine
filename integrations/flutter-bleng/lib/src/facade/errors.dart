@@ -7,7 +7,7 @@ import '../generated/bleng_ffi.dart' as ffi;
 const int maxTimeoutMs = 86400000;
 
 /// Default timeout used when a caller omits an explicit [Duration] on `wait` or `nextEvent`.
-const Duration defaultOperationTimeout = Duration(seconds: 15);
+const Duration defaultOperationTimeout = Duration(seconds: 10);
 
 /// Default per-pull idle timeout used internally by `events()` streams.
 const Duration defaultStreamPollTimeout = Duration(seconds: 30);
@@ -229,16 +229,17 @@ Stream<T> pullLaneStream<T>({
 }
 
 BlengFailureInfo bridgeFailure(core.FailureDomain domain, String message) =>
-    BlengFailureInfo(domain: domain, code: 'bridgeFailure', message: message);
+    BlengFailureInfo(domain: domain, code: 'bridge_failure', message: message);
 
-BlengFailureInfo submissionUnavailable(String message) => BlengFailureInfo(
+BlengFailureInfo centralClosedFailure([
+  String message =
+      'Central is closed; create a new owner to use Bluetooth again.',
+]) =>
+    BlengFailureInfo(
       domain: core.FailureDomain.lifecycle,
-      code: 'submissionUnavailable',
+      code: 'central.closed',
       message: message,
     );
-
-BlengFailureInfo laneUnavailable() =>
-    submissionUnavailable('No started session is available.');
 
 BlengFailureInfo adapterBridgeFailure() =>
     bridgeFailure(core.FailureDomain.delivery, 'Native adapter bridge failed.');

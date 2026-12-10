@@ -1,16 +1,15 @@
 import React from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
-import { createBlengCentral } from '@blengine/react-native-bleng'
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
-  BlengAdapterSnapshot, BlengConnect, BlengConnectResult, BlengConnection,
-  BlengDeviceQueryOutcome, BlengDeviceQuerySubmission, BlengFailureInfo, BlengPeripheral,
-  BlengPeripheralAdoptSubmission, BlengScan, BlengScanAdvertisement, BlengScanNext,
-  BlengCentral,
+  BlengAdapterSnapshot, BlengCancelOutcome, BlengConnection, BlengDeviceInfo,
+  BlengFailureInfo, BlengOperation, BlengPeripheral, BlengScan, BlengScanAdvertisement,
+  BlengScanEvent, BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
 
-// Only the native factory is replaced: the package's own await layer is the real one, so the
-// App's dispatch, ledger and projection are exercised exactly as they ship.
+// Only the native factory is replaced: the package's own error/helper layer is the real one, so
+// the App's dispatch, ledger and projection are exercised exactly as they ship.
 jest.mock('@blengine/react-native-bleng', () => ({
   ...jest.requireActual('@blengine/react-native-bleng'),
   createBlengCentral: jest.fn(),
@@ -29,26 +28,28 @@ const unsupported: BlengFailureInfo = {
 }
 
 function fixture() {
-  const beginDeviceQuery = jest.fn<BlengDeviceQuerySubmission, [string, string[]]>()
-  const adoptPeripheral = jest.fn<BlengPeripheralAdoptSubmission, [string]>()
+  const beginDeviceQuery = jest.fn<BlengOperation<BlengDeviceInfo[]>, [string, string[]?]>()
+  const adoptPeripheral = jest.fn<BlengPeripheral, [string]>()
   const beginConnect = jest.fn()
-  const peripheral = { beginConnect, key: () => PEER_KEY } as unknown as BlengPeripheral
+  const peripheral = { beginConnect, key: PEER_KEY } as unknown as BlengPeripheral
   const scan = {
-    waitUntilStarted: jest.fn<Promise<object>, [number]>().mockResolvedValue({}),
-    cancelStart: jest.fn<Promise<object>, []>().mockResolvedValue({}),
-    nextEvent: jest.fn<Promise<BlengScanNext>, [number]>().mockResolvedValue({
+    waitUntilStarted: jest.fn<Promise<void>, [number?]>().mockResolvedValue(undefined),
+    cancelStart: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
+    nextEvent: jest.fn<Promise<BlengScanEvent>, [number?]>().mockResolvedValue({
+      kind: 'advertisement',
       advertisement: {
         peripheral, localName: 'inventory-target', advertisedServices: [], manufacturerData: [],
         serviceData: [], connectable: true,
       } as BlengScanAdvertisement,
     }),
-    beginStop: jest.fn().mockReturnValue({ stop: { wait: jest.fn(), cancel: jest.fn() } }),
+    beginStop: jest.fn().mockReturnValue({ wait: jest.fn(), cancel: jest.fn() }),
     detach: jest.fn(),
   }
   const central = {
-    initialize: jest.fn().mockResolvedValue({ snapshot }),
-    close: jest.fn().mockResolvedValue({ closed: true }),
-    beginScan: jest.fn().mockReturnValue({ scan: scan as unknown as BlengScan }),
+    isClosed: false,
+    initialize: jest.fn().mockResolvedValue(snapshot),
+    close: jest.fn().mockResolvedValue(undefined),
+    beginScan: jest.fn().mockReturnValue(scan as unknown as BlengScan),
     beginDeviceQuery,
     adoptPeripheral,
   }
@@ -81,27 +82,28 @@ async function linked() {
   await press('workbench-current')
   await press('start-scan')
   await press('next-scan-event')
-  const connection = { beginDisconnect: jest.fn(), beginDiscoverGatt: jest.fn() } as unknown as BlengConnection
+  const connection = {
+    beginDisconnect: jest.fn(),
+    beginDiscoverGatt: jest.fn(),
+    awaitEnd: jest.fn(() => new Promise(() => {})),
+  } as unknown as BlengConnection
   current.beginConnect.mockReturnValue({
-    connect: {
-      wait: jest.fn().mockResolvedValue({ connection } as unknown as BlengConnectResult),
-      cancel: jest.fn().mockResolvedValue({}),
-    } as unknown as BlengConnect,
-  })
+    wait: jest.fn().mockResolvedValue(connection),
+    cancel: jest.fn().mockResolvedValue('requested'),
+  } as unknown as BlengOperation<BlengConnection>)
   await press('connect-peripheral')
   expect(fact('link')).toBe('connected')
 }
 
-const outcome = (keys: string[]): BlengDeviceQueryOutcome => ({
-  devices: keys.map(key => ({ key, localName: 'peer', connected: true, bonded: false })),
-})
+const devicesOf = (keys: string[]): BlengDeviceInfo[] =>
+  keys.map(key => ({ key, localName: 'peer', connected: true, bonded: false }))
 
 it('reports the inventory and the peer it says is connected', async () => {
-  const wait = jest.fn<Promise<BlengDeviceQueryOutcome>, [number]>()
-  current.beginDeviceQuery.mockReturnValue({ query: { wait, cancel: jest.fn() } } as unknown as BlengDeviceQuerySubmission)
+  const wait = jest.fn<Promise<BlengDeviceInfo[]>, [number?]>()
+  current.beginDeviceQuery.mockReturnValue({ wait, cancel: jest.fn() } as unknown as BlengOperation<BlengDeviceInfo[]>)
   await linked()
   expect(fact('devices')).toBe('none')
-  wait.mockResolvedValue(outcome([PEER_KEY]))
+  wait.mockResolvedValue(devicesOf([PEER_KEY]))
   await press('devices-query')
   expect(fact('devices')).toBe('done')
   expect(fact('devicesCount')).toBe('1')
@@ -115,11 +117,11 @@ it('reports the inventory and the peer it says is connected', async () => {
 })
 
 it('reports a list that omits the linked peer as a fact, not as success', async () => {
-  const wait = jest.fn<Promise<BlengDeviceQueryOutcome>, [number]>()
-  current.beginDeviceQuery.mockReturnValue({ query: { wait, cancel: jest.fn() } } as unknown as BlengDeviceQuerySubmission)
+  const wait = jest.fn<Promise<BlengDeviceInfo[]>, [number?]>()
+  current.beginDeviceQuery.mockReturnValue({ wait, cancel: jest.fn() } as unknown as BlengOperation<BlengDeviceInfo[]>)
   await linked()
   // A list came back, but it is not this link: the scene must be able to say so.
-  wait.mockResolvedValue(outcome(['some-other-peer']))
+  wait.mockResolvedValue(devicesOf(['some-other-peer']))
   await press('devices-query')
   expect(fact('devices')).toBe('done')
   expect(fact('devicesCount')).toBe('1')
@@ -127,8 +129,10 @@ it('reports a list that omits the linked peer as a fact, not as success', async 
 })
 
 it('keeps a platform that has no such inventory out of the success path', async () => {
-  // A refused submission is synchronous; `devices` states the platform's own refusal.
-  current.beginDeviceQuery.mockReturnValue({ failure: unsupported } as unknown as BlengDeviceQuerySubmission)
+  // A refused submission throws synchronously; `devices` states the platform's own refusal.
+  current.beginDeviceQuery.mockImplementation(() => {
+    throw new BlengOperationError(unsupported)
+  })
   await linked()
   await press('devices-query')
   expect(fact('devices')).toBe('unsupported')
@@ -136,15 +140,15 @@ it('keeps a platform that has no such inventory out of the success path', async 
 })
 
 it('answers a bonded inventory from the Probe page without any link', async () => {
-  const wait = jest.fn<Promise<BlengDeviceQueryOutcome>, [number]>()
+  const wait = jest.fn<Promise<BlengDeviceInfo[]>, [number?]>()
   current.beginDeviceQuery.mockReturnValue(
-    { query: { wait, cancel: jest.fn() } } as unknown as BlengDeviceQuerySubmission,
+    { wait, cancel: jest.fn() } as unknown as BlengOperation<BlengDeviceInfo[]>,
   )
   render(<App />)
   await press('start-session')
   await press('workbench-probe')
   expect(fact('link')).toBe('none')
-  wait.mockResolvedValue(outcome([]))
+  wait.mockResolvedValue(devicesOf([]))
   await press('devices-bonded')
   expect(current.beginDeviceQuery).toHaveBeenCalledWith('bonded', expect.any(Array))
   expect(fact('devices')).toBe('done')
@@ -162,11 +166,11 @@ it('offers no inventory query before there is a link to check it against', async
 })
 
 it('adopts the linked peer\'s own key from the inventory it listed', async () => {
-  const wait = jest.fn<Promise<BlengDeviceQueryOutcome>, [number]>()
-  current.beginDeviceQuery.mockReturnValue({ query: { wait, cancel: jest.fn() } } as unknown as BlengDeviceQuerySubmission)
-  current.adoptPeripheral.mockReturnValue({ peripheral: { key: () => PEER_KEY } } as unknown as BlengPeripheralAdoptSubmission)
+  const wait = jest.fn<Promise<BlengDeviceInfo[]>, [number?]>()
+  current.beginDeviceQuery.mockReturnValue({ wait, cancel: jest.fn() } as unknown as BlengOperation<BlengDeviceInfo[]>)
+  current.adoptPeripheral.mockReturnValue({ key: PEER_KEY } as unknown as BlengPeripheral)
   await linked()
-  wait.mockResolvedValue(outcome([PEER_KEY]))
+  wait.mockResolvedValue(devicesOf([PEER_KEY]))
   await press('devices-query')
   // The adopt control lives on the Probe page with the other capability probes.
   await press('workbench-probe')
@@ -179,11 +183,13 @@ it('adopts the linked peer\'s own key from the inventory it listed', async () =>
 })
 
 it('keeps a platform that refuses the key out of the success path', async () => {
-  const wait = jest.fn<Promise<BlengDeviceQueryOutcome>, [number]>()
-  current.beginDeviceQuery.mockReturnValue({ query: { wait, cancel: jest.fn() } } as unknown as BlengDeviceQuerySubmission)
-  current.adoptPeripheral.mockReturnValue({ failure: unsupported } as unknown as BlengPeripheralAdoptSubmission)
+  const wait = jest.fn<Promise<BlengDeviceInfo[]>, [number?]>()
+  current.beginDeviceQuery.mockReturnValue({ wait, cancel: jest.fn() } as unknown as BlengOperation<BlengDeviceInfo[]>)
+  current.adoptPeripheral.mockImplementation(() => {
+    throw new BlengOperationError(unsupported)
+  })
   await linked()
-  wait.mockResolvedValue(outcome([PEER_KEY]))
+  wait.mockResolvedValue(devicesOf([PEER_KEY]))
   await press('devices-query')
   await press('workbench-probe')
   await press('adopt-peripheral')

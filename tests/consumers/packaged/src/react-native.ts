@@ -4,11 +4,13 @@
 import {
   createBlengCentral,
   failureReason,
-  isBlengFailure,
-  pendingOperation,
+  isBlengError,
+  isBlengTimeout,
+  run,
 } from '@blengine/react-native-bleng'
 import type {
   BlengAdapterState,
+  BlengOperation,
   BlengScanOptions,
 } from '@blengine/react-native-bleng'
 
@@ -16,13 +18,15 @@ const adapterState: BlengAdapterState = 'poweredOn'
 const scanOptions: BlengScanOptions = { serviceUuids: [], allowDuplicates: false }
 
 function describe(value: unknown): string {
-  return isBlengFailure(value) ? failureReason(value.failure) : 'not a failure'
+  if (isBlengTimeout(value)) return 'timeout'
+  return isBlengError(value) ? failureReason(value) : 'not a failure'
 }
 
 export const smoke = {
   adapterState,
   scanOptions,
   createBlengCentral,
-  pendingOperation,
+  run,
   describe,
 }
+export type OperationSmoke = BlengOperation<Uint8Array>

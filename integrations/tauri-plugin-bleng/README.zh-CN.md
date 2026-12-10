@@ -34,7 +34,7 @@ flowchart LR
 | 连接与断链 | `begin_connect` / `begin_auto_connect` → `wait_connect`、`connection_end`、`begin_disconnect` | `{ connection }` 句柄；`connection_end` 返回保留型断链原因（`requested` / `unrequested` / `ownerClosed`） |
 | GATT 拓扑与读写 | `begin_discover_gatt`、`begin_read_*`、`begin_write_*`（特征与描述符） | 每次发现生成新 `session`；JS 边界统一使用 `Uint8Array`（内部自动与 IPC Base64 互转） |
 | 链路参数与配对 | `begin_read_rssi`、`begin_query_mtu`、`begin_request_mtu`、`begin_set_connection_priority`、`begin_gatt_cache_refresh`、`begin_bond` / `begin_remove_bond`（+ `bond_next`） | 返回平台真实观测值或类型化 `not_supported` 拒绝，绝不伪造回显 |
-| 清点、认领与伴随设备 | `begin_device_query`、`adopt_peripheral`、`adopt_platform`、`begin_companion_presence`、`companion_presence_next`、`detach_companion_presence` | 查询 `connected`/`bonded`/`companion` 清单、无扫描认领句柄与 `CompanionPresenceLane` 边沿在场拉取 |
+| 清点、认领与伴随设备 | `begin_device_query`、`adopt_peripheral`、`begin_adopt_platform`、`begin_companion_presence`、`companion_presence_next`、`detach_companion_presence` | 查询 `connected`/`bonded`/`companion` 清单、无扫描认领句柄与 `CompanionPresenceLane` 边沿在场拉取 |
 | 通知订阅与通用控制 | `begin_subscription` → `wait_subscription_enabled`、`subscription_next` / `subscription_next_batch`、`begin_disable_subscription`、`wait_operation`、`cancel_operation` | 返回平台实际生效订阅模式 `actual_mode`、有界通知字节流及任意挂起操作的等待/取消回执 |
 
 ## 宿主装配与 `BackendChoice` 选项

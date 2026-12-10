@@ -1,6 +1,6 @@
 # `@blengine/react-native-bleng` — type reference
 
-This site is **generated** from the package's TypeScript specs and its public entry point by TypeDoc, so
+This site is **generated** from the package's public TypeScript types and entry point by TypeDoc, so
 every signature, union arm and field is exactly what the compiler sees. Nothing here is hand-edited,
 and it is not a second source of truth.
 

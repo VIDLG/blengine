@@ -204,6 +204,7 @@ void main() {
       final sub = BlengSubscription(fake);
       final mode = await sub.waitUntilEnabled(const Duration(seconds: 1));
       expect(mode, NotificationMode.notification);
+      expect(await sub.cancelEnable(), CancelOutcome.alreadyTerminal);
 
       final v1 = await sub.nextEvent(const Duration(seconds: 1));
       expect(

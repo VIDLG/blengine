@@ -6,10 +6,11 @@
  * so two consumers of the same stream should share it with `shareLane` instead of racing.
  */
 
-import type { BlengAdapterNext } from '../specs/BlengAdapterObservation'
-import type { BlengCentral } from '../specs/BlengCentral'
-import type { BlengConnection, BlengConnectionNext } from '../specs/BlengConnection'
-import { isBlengFailure } from './pending'
+import type { BlengAdapterEvent, BlengAdapterObservation } from './types/BlengAdapterObservation'
+import type { BlengCentral } from './types/BlengCentral'
+import type { BlengConnection } from './types/BlengConnection'
+import type { BlengEnd } from './types/BlengEnd'
+import { isBlengTimeout } from './operation'
 
 /** The loop's own idle bound; a timeout is not a terminal and is retried. */
 const IDLE_TIMEOUT_MS = 30_000
@@ -17,40 +18,48 @@ const IDLE_TIMEOUT_MS = 30_000
 /** Stops the local loop. It never cancels a native operation. */
 export type StopWatching = () => void
 
-function isIdle(event: unknown): boolean {
-  return isBlengFailure(event) && event.failure.code === 'bleng.timeout'
-}
-
 /**
  * Delivers every adapter change after the call, as a callback.
  *
  * Seed the UI from `initialize()`; this lane reports changes only. It stops on `ended` or a
- * terminal failure, and the unsubscribe only ends this loop.
+ * terminal error (forwarded to `onError`), and the unsubscribe only ends this loop.
  */
 export function watchAdapter(
   central: BlengCentral,
-  listener: (event: BlengAdapterNext) => void,
+  listener: (event: BlengAdapterEvent) => void,
+  onError?: (error: unknown) => void,
 ): StopWatching {
-  const submission = central.beginAdapterObservation()
-  if (isBlengFailure(submission)) {
-    listener(submission)
+  let lane: BlengAdapterObservation
+  try {
+    lane = central.beginAdapterObservation()
+  } catch (error) {
+    try {
+      onError?.(error)
+    } catch {
+      // Isolate callback exceptions.
+    }
     return () => {}
   }
-  const lane = submission.adapterObservation
+
   let stopped = false
   void (async () => {
     while (!stopped) {
-      let event: BlengAdapterNext
+      let event: BlengAdapterEvent
       try {
         event = await lane.nextEvent(IDLE_TIMEOUT_MS)
-      } catch {
-        // A rejection here is a bridge fault, not a BLE answer; stop instead of spinning.
+      } catch (error) {
+        if (stopped) return
+        if (isBlengTimeout(error)) continue
         stopped = true
+        try {
+          onError?.(error)
+        } catch {
+          // Isolate error-handler exceptions.
+        }
         return
       }
       if (stopped) return
-      if (isIdle(event)) continue
-      if (isBlengFailure(event) || 'ended' in event) stopped = true
+      if (event.kind === 'ended') stopped = true
       try {
         listener(event)
       } catch {
@@ -58,6 +67,7 @@ export function watchAdapter(
       }
     }
   })()
+
   return () => {
     if (stopped) return
     stopped = true
@@ -70,30 +80,38 @@ export function watchAdapter(
 }
 
 /**
- * Delivers one link's end as a callback.
+ * Delivers one link's retained end as a callback.
  *
  * The end is retained, so a link that already ended answers on the first pull. A timeout is idle
- * and retried; the unsubscribe only ends this loop.
+ * and retried; any non-timeout error stops the loop and is forwarded to `onError`. The unsubscribe
+ * only ends this loop.
  */
 export function watchEnd(
   connection: BlengConnection,
-  listener: (event: BlengConnectionNext) => void,
+  listener: (ended: BlengEnd) => void,
+  onError?: (error: unknown) => void,
 ): StopWatching {
   let stopped = false
   void (async () => {
     while (!stopped) {
-      let event: BlengConnectionNext
+      let ended: BlengEnd
       try {
-        event = await connection.awaitEnd(IDLE_TIMEOUT_MS)
-      } catch {
+        ended = await connection.awaitEnd(IDLE_TIMEOUT_MS)
+      } catch (error) {
+        if (stopped) return
+        if (isBlengTimeout(error)) continue
         stopped = true
+        try {
+          onError?.(error)
+        } catch {
+          // Isolate error-handler exceptions.
+        }
         return
       }
       if (stopped) return
-      if (isIdle(event)) continue
       stopped = true
       try {
-        listener(event)
+        listener(ended)
       } catch {
         // Isolate subscriber exceptions so the watcher never leaks an unhandled rejection.
       }

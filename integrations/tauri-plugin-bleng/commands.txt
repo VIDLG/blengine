@@ -37,7 +37,7 @@ begin_remove_bond
 bond_next
 begin_device_query
 adopt_peripheral
-adopt_platform
+begin_adopt_platform
 begin_companion_presence
 companion_presence_next
 detach_companion_presence

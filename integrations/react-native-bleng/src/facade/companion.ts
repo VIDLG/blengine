@@ -1,52 +1,62 @@
 import type {
   BlengCompanionPresence,
-  BlengCompanionPresenceNext,
-  BlengCompanionPresenceSubmission,
-} from '../../specs/BlengCompanionPresence'
+  BlengCompanionPresenceEvent,
+} from '../types/BlengCompanionPresence'
+import type { BlengEventsOptions } from '../types/BlengOperation'
 import { ForeignCompanionPresenceObservation_Tags } from '../generated/bleng_ffi'
 import type {
   CentralCompanionPresenceObservationLike,
   ForeignCompanionPresenceObservation,
 } from '../generated/bleng_ffi'
+import { BlengOperationError } from '../operation'
 import type { LaneOwner } from './adapter'
 import {
   adapterBridgeFailure,
-  laneUnavailable,
+  centralClosedFailure,
+  resolveTimeoutMs,
   toFfiFailure,
   toStreamEnd,
 } from './errors'
-import { FacadeObject } from './facadeObject'
+import { pullLaneEvents } from './events'
 
 /**
  * Companion presence lane over the generated `CentralCompanionPresenceObservation` proxy.
  */
 
-export function beginCompanionPresence(owner: LaneOwner): BlengCompanionPresenceSubmission {
+export function beginCompanionPresence(owner: LaneOwner): BlengCompanionPresence {
   if (!owner.isAvailable()) {
-    return { failure: laneUnavailable() }
+    throw new BlengOperationError(centralClosedFailure())
   }
 
   try {
     const presence = owner.central.beginObserveCompanionPresence()
-    return { companionPresence: new CentralCompanionPresenceFacade(presence) }
+    return new CentralCompanionPresenceFacade(presence)
   } catch (error) {
-    return { failure: toFfiFailure(error, 'Native adapter bridge failed.') }
+    throw new BlengOperationError(toFfiFailure(error, 'Native adapter bridge failed.'))
   }
 }
 
-class CentralCompanionPresenceFacade extends FacadeObject implements BlengCompanionPresence {
-  readonly name = 'CentralCompanionPresence'
+class CentralCompanionPresenceFacade implements BlengCompanionPresence {
+  constructor(private readonly presence: CentralCompanionPresenceObservationLike) {}
 
-  constructor(private readonly presence: CentralCompanionPresenceObservationLike) {
-    super()
+  async nextEvent(timeoutMs?: number): Promise<BlengCompanionPresenceEvent> {
+    const budget = resolveTimeoutMs(timeoutMs)
+    try {
+      return toCompanionPresenceEvent(await this.presence.nextObservation(budget))
+    } catch (error) {
+      if (error instanceof BlengOperationError) {
+        throw error
+      }
+      throw new BlengOperationError(toFfiFailure(error, 'Native adapter bridge failed.'))
+    }
   }
 
-  async nextEvent(timeoutMs: number): Promise<BlengCompanionPresenceNext> {
-    try {
-      return toCompanionPresenceNext(await this.presence.nextObservation(timeoutMs))
-    } catch (error) {
-      return { failure: toFfiFailure(error, 'Native adapter bridge failed.') }
-    }
+  events(options?: BlengEventsOptions): AsyncIterable<BlengCompanionPresenceEvent> {
+    return pullLaneEvents(
+      (timeoutMs) => this.nextEvent(timeoutMs),
+      () => this.detach(),
+      options,
+    )
   }
 
   detach(): void {
@@ -56,23 +66,24 @@ class CentralCompanionPresenceFacade extends FacadeObject implements BlengCompan
       // Detach is observation-only; nothing native to tear down.
     }
   }
-
-  override dispose(): void {
-    this.detach()
-  }
 }
 
-function toCompanionPresenceNext(
+function toCompanionPresenceEvent(
   value: ForeignCompanionPresenceObservation,
-): BlengCompanionPresenceNext {
+): BlengCompanionPresenceEvent {
   switch (value.tag) {
     case ForeignCompanionPresenceObservation_Tags.Presence: {
       const presence = value.inner.presence
-      return { present: presence.present, key: presence.key, localName: presence.localName }
+      return {
+        kind: 'presence',
+        present: presence.present,
+        key: presence.key,
+        localName: presence.localName,
+      }
     }
     case ForeignCompanionPresenceObservation_Tags.Ended:
-      return { ended: toStreamEnd(value.inner.reason) }
+      return { kind: 'ended', ended: toStreamEnd(value.inner.reason) }
     default:
-      return { failure: adapterBridgeFailure() }
+      throw new BlengOperationError(adapterBridgeFailure())
   }
 }

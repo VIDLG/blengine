@@ -14,16 +14,20 @@
  * retries: a retry is the caller's policy, so it stays visible in the screen.
  */
 import {
-  BlengOperationError, createBlengCentral, isBlengFailure, requireAccepted, requireOutcome, run,
+  createBlengCentral,
+  isBlengError,
+  isBlengTimeout,
 } from '@blengine/react-native-bleng'
 import type {
-  BlengCentral, BlengConnection, BlengScan, BlengScanAdvertisement, BlengSubscription,
+  BlengCentral,
+  BlengConnection,
+  BlengScan,
+  BlengScanAdvertisement,
+  BlengSubscription,
 } from '@blengine/react-native-bleng'
 
 /** One bounded budget for every wait on this screen. */
 const TIMEOUT = 5_000
-/** A quiet radio is not a failure: the pull simply expired and is worth repeating. */
-const TIMEOUT_CODE = 'bleng.timeout'
 /** Recent sightings, not a device inventory: a scan has no stable device identity to key on. */
 const MAX_SIGHTINGS = 20
 
@@ -48,7 +52,7 @@ export type ScreenDispatch = (change: (screen: Screen) => Screen) => void
 
 /** The one place a failure becomes text: `code` for decisions, `message` for people. */
 export function describe(cause: unknown): string {
-  return cause instanceof BlengOperationError
+  return isBlengError(cause)
     ? `${cause.code}: ${cause.message}`
     : cause instanceof Error ? cause.message : String(cause)
 }
@@ -100,15 +104,18 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
 
   const pullAdvertisements = async (lane: BlengScan): Promise<void> => {
     while (ownsScan(lane)) {
-      const next = await lane.nextEvent(TIMEOUT)
-      // A stop or a restart may have happened while this pull was parked.
-      if (!ownsScan(lane)) return
-      if ('failure' in next) {
-        if (next.failure.code === TIMEOUT_CODE) continue
-        patch({ scanning: false, error: describe(new BlengOperationError(next.failure)) })
+      let next
+      try {
+        next = await lane.nextEvent(TIMEOUT)
+      } catch (error) {
+        if (!ownsScan(lane)) return
+        if (isBlengTimeout(error)) continue
+        patch({ scanning: false, error: describe(error) })
         return
       }
-      if ('ended' in next) {
+      // A stop or a restart may have happened while this pull was parked.
+      if (!ownsScan(lane)) return
+      if (next.kind === 'ended') {
         scanLane = undefined
         patch({ scanning: false, error: `scan ended: ${next.ended.reason}` })
         return
@@ -123,15 +130,18 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
 
   const pullValues = async (lane: BlengSubscription): Promise<void> => {
     while (ownsSubscription(lane)) {
-      const next = await lane.nextEvent(TIMEOUT)
-      // Disabling or dropping the link may have happened while this pull was parked.
-      if (!ownsSubscription(lane)) return
-      if ('failure' in next) {
-        if (next.failure.code === TIMEOUT_CODE) continue
-        patch({ error: describe(new BlengOperationError(next.failure)) })
+      let next
+      try {
+        next = await lane.nextEvent(TIMEOUT)
+      } catch (error) {
+        if (!ownsSubscription(lane)) return
+        if (isBlengTimeout(error)) continue
+        patch({ error: describe(error) })
         return
       }
-      if ('ended' in next) return
+      // Disabling or dropping the link may have happened while this pull was parked.
+      if (!ownsSubscription(lane)) return
+      if (next.kind === 'ended') return
       dispatch(previous => ({ ...previous, values: previous.values + 1 }))
     }
   }
@@ -140,7 +150,7 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
     const created = createBlengCentral()
     central = created
     try {
-      const { snapshot } = requireOutcome(await created.initialize())
+      const snapshot = await created.initialize()
       patch({
         adapter: `${snapshot.state} (scan ${snapshot.scanAuthorization}, `
           + `link ${snapshot.connectionAuthorization})`,
@@ -164,16 +174,8 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
     if (!current) return
     patch({ devices: [], scanning: true, error: undefined })
     try {
-      const lane = requireAccepted(
-        current.beginScan({ serviceUuids: [], allowDuplicates: false }),
-      )
-      const started = await lane.waitUntilStarted(TIMEOUT)
-      // `waitUntilStarted` answers with a receipt: a failure is carried, not thrown. The lane is
-      // retained only once it started, so a refusal here leaves nothing to stop.
-      if (isBlengFailure(started)) {
-        patch({ scanning: false, error: describe(new BlengOperationError(started.failure)) })
-        return
-      }
+      const lane = current.beginScan({ serviceUuids: [], allowDuplicates: false })
+      await lane.waitUntilStarted(TIMEOUT)
       scanLane = lane
       void pullAdvertisements(lane)
     } catch (error) {
@@ -190,8 +192,7 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
     // Retire the handle first: the pull loop stops before the stop's own terminal arrives.
     scanLane = undefined
     try {
-      // `beginStop()` is an operation like any other: one bounded wait, thrown on refusal.
-      await run(lane.beginStop(), TIMEOUT)
+      await lane.beginStop().wait(TIMEOUT)
     } catch (error) {
       patch({ error: describe(error) })
     }
@@ -201,25 +202,24 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
   const connect = async (advertisement: BlengScanAdvertisement): Promise<void> => {
     patch({ link: 'connecting', services: [], value: undefined, values: 0, error: undefined })
     try {
-      const { connection: linked } = await run(advertisement.peripheral.beginConnect(), TIMEOUT)
+      const linked = await advertisement.peripheral.beginConnect().wait(TIMEOUT)
       connection = linked
       patch({ link: 'connected' })
       // The end is retained, so a caller that starts listening late still learns about it.
       void (async () => {
         while (connection === linked) {
-          const next = await linked.awaitEnd(120_000)
-          if ('ended' in next) {
+          try {
+            const ended = await linked.awaitEnd(120_000)
             if (connection === linked) {
               connection = undefined
-              patch({ link: 'ended', error: `link ended: ${next.ended.reason}` })
+              patch({ link: 'ended', error: `link ended: ${ended.reason}` })
             }
             return
-          }
-          if (next.failure.code !== 'bleng.timeout') {
-            return
+          } catch (error) {
+            if (!isBlengTimeout(error)) return
           }
         }
-      })().catch(() => {})
+      })()
     } catch (error) {
       patch({ link: 'none', error: describe(error) })
     }
@@ -229,22 +229,22 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
     const current = connection
     if (!current) return
     try {
-      const { session } = await run(current.beginDiscoverGatt(), TIMEOUT)
-      const services = session.services()
+      const session = await current.beginDiscoverGatt().wait(TIMEOUT)
+      const services = session.services
       patch({
-        services: services.map(service => `${service.kind()} ${service.uuid()}`),
+        services: services.map(service => `${service.kind} ${service.uuid}`),
         value: undefined,
         error: undefined,
       })
       const characteristic = services
-        .flatMap(service => service.characteristics())
-        .find(item => item.properties().readable)
+        .flatMap(service => service.characteristics)
+        .find(item => item.properties.readable)
       if (!characteristic) {
         patch({ error: 'no readable characteristic on this peer' })
         return
       }
-      const read = await run(characteristic.beginRead(), TIMEOUT)
-      patch({ value: `${characteristic.uuid()}: ${bytes(read.value)}` })
+      const value = await characteristic.beginRead().wait(TIMEOUT)
+      patch({ value: `${characteristic.uuid}: ${bytes(value)}` })
     } catch (error) {
       patch({ error: describe(error) })
     }
@@ -254,23 +254,21 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
     const current = connection
     if (!current) return
     try {
-      const { session } = await run(current.beginDiscoverGatt(), TIMEOUT)
+      const session = await current.beginDiscoverGatt().wait(TIMEOUT)
       const characteristic = session
-        .services()
-        .flatMap(service => service.characteristics())
-        .find(item => item.properties().notifiable || item.properties().indicatable)
+        .services
+        .flatMap(service => service.characteristics)
+        .find(item => item.properties.notifiable || item.properties.indicatable)
       if (!characteristic) {
         patch({ error: 'no notifiable characteristic on this peer' })
         return
       }
       // Ask for exactly what the peer advertises; the platform reports what it selected.
-      const mode = characteristic.properties().notifiable
+      const mode = characteristic.properties.notifiable
         ? 'requireNotification'
         : 'requireIndication'
-      const lane = requireAccepted(characteristic.beginSubscription(mode))
-      // `waitUntilEnabled` answers with a union, so its success arm is unwrapped here; the arm also
-      // carries the mode the platform chose, which this screen does not need to show.
-      requireOutcome(await lane.waitUntilEnabled(TIMEOUT))
+      const lane = characteristic.beginSubscription(mode)
+      await lane.waitUntilEnabled(TIMEOUT)
       subscription = lane
       patch({ values: 0, error: undefined })
       void pullValues(lane)
@@ -287,13 +285,13 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
     if (lane) {
       subscription = undefined
       try {
-        await run(lane.beginDisable(), TIMEOUT)
+        await lane.beginDisable().wait(TIMEOUT)
       } catch (error) {
         patch({ error: describe(error) })
       }
     }
     try {
-      await run(current.beginDisconnect(), TIMEOUT)
+      await current.beginDisconnect().wait(TIMEOUT)
       connection = undefined
       patch({ link: 'none', services: [], values: 0 })
     } catch (error) {

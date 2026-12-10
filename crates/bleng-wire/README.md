@@ -48,7 +48,7 @@ Every closed vocabulary has one owner. The four facts a runtime also produces li
 `bleng-core` and are re-exported here, so there is no second enum and no `From` in `bleng`:
 
 - `OperationKind` (what a `cancel` names) — stated by `Bleng::begin_*` on every `Operation<T>`;
-- `ConnectionEndReason` and `NotificationEndReason` — the supervisor's lane facts, spelled for the
+- `ConnectionEndReason` and `NotificationEndReason` — the engine's lane facts, spelled for the
   wire by serde (the runtime's `NotificationEndReason::Disabled` is `requested` on the wire);
 - `CompanionPresence` — one field-for-field presence transition.
 

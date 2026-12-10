@@ -1,37 +1,36 @@
+import type { BlengCancelOutcome } from '../types/BlengFailure'
+import type { BlengEventsOptions, BlengOperation } from '../types/BlengOperation'
 import type {
   BlengAndroidScanMode,
   BlengAndroidScanPhy,
   BlengManufacturerData,
   BlengScan,
   BlengScanAdvertisement,
-  BlengScanNext,
+  BlengScanEvent,
   BlengScanOptions,
-  BlengScanStop,
-  BlengScanStopSubmission,
   BlengServiceData,
-} from '../../specs/BlengScan'
-import type { BlengReceipt } from '../../specs/BlengFailure'
-import { BlengOperationError } from '../pending'
-import { copyByteArray, copyUint8Array } from './bytes'
+} from '../types/BlengScan'
 import { AndroidScanMode, AndroidScanPhy } from '../generated/bleng_core'
 import type { ScanOptions } from '../generated/bleng_core'
 import type {
   CentralLike,
   CentralScanLike,
-  CentralScanStopLike,
   ForeignScanAdvertisement,
   ForeignScanBatch,
 } from '../generated/bleng_ffi'
+import { BlengOperationError } from '../operation'
+import { copyByteArray, copyUint8Array } from './bytes'
 import {
   bridgeFailure,
-  submissionUnavailable,
-  toCancelReceipt,
+  centralClosedFailure,
+  resolveTimeoutMs,
+  toCancelOutcome,
   toFfiFailure,
   toScanEnd,
-  validateTimeoutMs,
 } from './errors'
+import { pullLaneEvents } from './events'
+import { wrapOperation } from './operation'
 import { wrapPeripheral } from './peripheral'
-import { FacadeObject } from './facadeObject'
 
 export { copyByteArray } from './bytes'
 
@@ -55,9 +54,7 @@ export interface ScanOwner {
  */
 export function beginScan(owner: ScanOwner, options: BlengScanOptions = {}): BlengScan {
   if (!owner.isAvailable()) {
-    throw new BlengOperationError(
-      submissionUnavailable('No started session is available for scan submission.'),
-    )
+    throw new BlengOperationError(centralClosedFailure())
   }
 
   try {
@@ -68,39 +65,18 @@ export function beginScan(owner: ScanOwner, options: BlengScanOptions = {}): Ble
   }
 }
 
-class CentralScanFacade extends FacadeObject implements BlengScan {
-  readonly name = 'CentralScan'
-
+class CentralScanFacade implements BlengScan {
   /** Items already pulled from native in a batch but not yet handed to the caller, in order. */
-  private buffered: BlengScanNext[] = []
+  private buffered: BlengScanEvent[] = []
   private detached = false
   private generation = 0
 
   constructor(
     private readonly scan: CentralScanLike,
     private readonly isOwnerAvailable: () => boolean = () => true,
-  ) {
-    super()
-  }
+  ) {}
 
-  async waitUntilStarted(timeoutMs: number): Promise<BlengReceipt> {
-    try {
-      await this.scan.waitStarted(timeoutMs)
-      return {}
-    } catch (error) {
-      return { failure: toFfiFailure(error, SCAN_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancelStart(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.scan.cancelStart())
-    } catch (error) {
-      return { failure: toFfiFailure(error, SCAN_BRIDGE_MESSAGE) }
-    }
-  }
-
-  isScanning(): boolean {
+  get isScanning(): boolean {
     try {
       return this.scan.isScanning()
     } catch {
@@ -108,23 +84,35 @@ class CentralScanFacade extends FacadeObject implements BlengScan {
     }
   }
 
-  async nextEvent(timeoutMs: number): Promise<BlengScanNext> {
-    const invalidTimeout = validateTimeoutMs(timeoutMs)
-    if (invalidTimeout !== undefined) {
-      return { failure: invalidTimeout }
+  async waitUntilStarted(timeoutMs?: number): Promise<void> {
+    const budget = resolveTimeoutMs(timeoutMs)
+    try {
+      await this.scan.waitStarted(budget)
+    } catch (error) {
+      throw new BlengOperationError(toFfiFailure(error, SCAN_BRIDGE_MESSAGE))
     }
+  }
+
+  async cancelStart(): Promise<BlengCancelOutcome> {
+    try {
+      return toCancelOutcome(await this.scan.cancelStart())
+    } catch (error) {
+      throw new BlengOperationError(toFfiFailure(error, SCAN_BRIDGE_MESSAGE))
+    }
+  }
+
+  async nextEvent(timeoutMs?: number): Promise<BlengScanEvent> {
+    const budget = resolveTimeoutMs(timeoutMs)
     if (this.detached) {
-      return {
-        failure: {
-          domain: 'delivery',
-          code: 'delivery.detached',
-          message: 'scan observation was detached',
-        },
-      }
+      throw new BlengOperationError({
+        domain: 'delivery',
+        code: 'delivery.detached',
+        message: 'scan observation was detached',
+      })
     }
     if (!this.isOwnerAvailable()) {
       this.buffered = []
-      return { ended: { reason: 'ownerClosed', failure: undefined } }
+      return { kind: 'ended', ended: { reason: 'ownerClosed', failure: undefined } }
     }
     const ready = this.buffered.shift()
     if (ready !== undefined) {
@@ -133,35 +121,44 @@ class CentralScanFacade extends FacadeObject implements BlengScan {
     const generation = this.generation
     try {
       const items = toScanBatch(
-        await this.scan.nextObservations(SCAN_BATCH, timeoutMs),
+        await this.scan.nextObservations(SCAN_BATCH, budget),
         this.isOwnerAvailable,
       )
       if (this.detached || this.generation !== generation) {
-        return {
-          failure: {
-            domain: 'delivery',
-            code: 'delivery.detached',
-            message: 'scan observation was detached',
-          },
-        }
+        throw new BlengOperationError({
+          domain: 'delivery',
+          code: 'delivery.detached',
+          message: 'scan observation was detached',
+        })
       }
       if (!this.isOwnerAvailable()) {
         this.buffered = []
-        return { ended: { reason: 'ownerClosed', failure: undefined } }
+        return { kind: 'ended', ended: { reason: 'ownerClosed', failure: undefined } }
       }
-      const first = items.shift() as BlengScanNext
+      const first = items.shift() as BlengScanEvent
       this.buffered.push(...items)
       return first
     } catch (error) {
-      return { failure: toFfiFailure(error, SCAN_BRIDGE_MESSAGE) }
+      if (error instanceof BlengOperationError) {
+        throw error
+      }
+      throw new BlengOperationError(toFfiFailure(error, SCAN_BRIDGE_MESSAGE))
     }
   }
 
-  beginStop(): BlengScanStopSubmission {
+  events(options?: BlengEventsOptions): AsyncIterable<BlengScanEvent> {
+    return pullLaneEvents(
+      (timeoutMs) => this.nextEvent(timeoutMs),
+      () => this.detach(),
+      options,
+    )
+  }
+
+  beginStop(): BlengOperation<void> {
     try {
-      return { stop: new CentralScanStopFacade(this.scan.beginStop()) }
+      return wrapOperation(this.scan.beginStop(), SCAN_BRIDGE_MESSAGE, () => undefined)
     } catch (error) {
-      return { failure: toFfiFailure(error, SCAN_BRIDGE_MESSAGE) }
+      throw new BlengOperationError(toFfiFailure(error, SCAN_BRIDGE_MESSAGE))
     }
   }
 
@@ -175,48 +172,23 @@ class CentralScanFacade extends FacadeObject implements BlengScan {
       // Detach is observation-only; a failure here has no native stop to report.
     }
   }
-
-  override dispose(): void {
-    this.detach()
-  }
-}
-
-class CentralScanStopFacade extends FacadeObject implements BlengScanStop {
-  readonly name = 'CentralScanStop'
-
-  constructor(private readonly stop: CentralScanStopLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengReceipt> {
-    try {
-      await this.stop.wait(timeoutMs)
-      return {}
-    } catch (error) {
-      return { failure: toFfiFailure(error, SCAN_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.stop.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, SCAN_BRIDGE_MESSAGE) }
-    }
-  }
 }
 
 function toScanBatch(
   batch: ForeignScanBatch,
   isOwnerAvailable: () => boolean,
-): BlengScanNext[] {
-  const items: BlengScanNext[] = batch.advertisements.map((advertisement) => ({
+): BlengScanEvent[] {
+  const items: BlengScanEvent[] = batch.advertisements.map((advertisement) => ({
+    kind: 'advertisement',
     advertisement: toScanAdvertisement(advertisement, isOwnerAvailable),
   }))
   if (batch.ended !== undefined) {
-    items.push({ ended: toScanEnd(batch.ended) })
+    items.push({ kind: 'ended', ended: toScanEnd(batch.ended) })
   }
-  return items.length > 0 ? items : [{ failure: bridgeFailure('delivery', SCAN_BRIDGE_MESSAGE) }]
+  if (items.length === 0) {
+    throw new BlengOperationError(bridgeFailure('delivery', SCAN_BRIDGE_MESSAGE))
+  }
+  return items
 }
 
 function toScanAdvertisement(

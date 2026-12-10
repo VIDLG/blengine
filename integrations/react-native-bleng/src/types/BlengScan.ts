@@ -1,7 +1,7 @@
-import type { BlengObject } from './BlengObject'
-import type { BlengReceipt, BlengFailure } from './BlengFailure'
+import type { BlengConnection } from './BlengConnection'
 import type { BlengEnd } from './BlengEnd'
-import type { BlengConnectSubmission } from './BlengConnection'
+import type { BlengCancelOutcome } from './BlengFailure'
+import type { BlengEventsOptions, BlengOperation } from './BlengOperation'
 
 export interface BlengScanOptions {
   serviceUuids?: string[]
@@ -60,22 +60,24 @@ export interface BlengServiceData {
  * Connecting is the only control a scanned observation offers; the resulting connection is again
  * a Rust-created capability.
  */
-export interface BlengPeripheral extends BlengObject {
+export interface BlengPeripheral {
   /**
    * Opaque and owner-scoped: stable across advertisements of the same peer, useful only as a map
    * key. It is not a platform device id and cannot address native state.
    */
-  key(): string
+  readonly key: string
   /**
    * Local name from the advertisement that produced this capability.
    *
-   * `null` when the peer advertised no name, and for a capability adopted from an inventory key
-   * before any new observation. It is the peer's self-reported name, never a platform device name
-   * and never a claim about a live link.
+   * `undefined` when the peer advertised no name, and for a capability adopted from an inventory
+   * key before any new observation. It is the peer's self-reported name, never a platform device
+   * name and never a claim about a live link.
    */
-  localName(): string | undefined
+  readonly localName: string | undefined
+  /** Whether `other` refers to the same native owner-scoped peripheral capability. */
+  samePeripheral(other: BlengPeripheral): boolean
   /** One-shot connect attempt. */
-  beginConnect(): BlengConnectSubmission
+  beginConnect(): BlengOperation<BlengConnection>
   /**
    * Asks the platform to establish the link whenever the peer becomes available.
    *
@@ -83,7 +85,7 @@ export interface BlengPeripheral extends BlengObject {
    * and CoreBluetooth's `connect` stays pending until the peripheral is connectable. Neither
    * reconnects after an established link ends — a peer that returns later needs a new connect.
    */
-  beginAutoConnect(): BlengConnectSubmission
+  beginAutoConnect(): BlengOperation<BlengConnection>
 }
 
 export interface BlengScanAdvertisement {
@@ -97,45 +99,39 @@ export interface BlengScanAdvertisement {
 }
 
 export interface BlengScanAdvertisementEvent {
+  kind: 'advertisement'
   advertisement: BlengScanAdvertisement
 }
 
 export interface BlengScanEndedEvent {
+  kind: 'ended'
   /** Reports `requested`, `systemSuspended`, `failed`, `ownerClosed` or `overflowed`. */
   ended: BlengEnd
 }
 
-// Distinct required keys are representable by the pinned generated record union.
-export type BlengScanNext = BlengScanAdvertisementEvent | BlengScanEndedEvent | BlengFailure
+export type BlengScanEvent = BlengScanAdvertisementEvent | BlengScanEndedEvent
 
-export interface BlengScanStop extends BlengObject {
-  wait(timeoutMs: number): Promise<BlengReceipt>
-  cancel(): Promise<BlengReceipt>
-}
-
-export interface BlengScan extends BlengObject {
-  /** Single-consumer original start result; timeout does not stop native scanning. */
-  waitUntilStarted(timeoutMs: number): Promise<BlengReceipt>
-  cancelStart(): Promise<BlengReceipt>
+export interface BlengScan {
   /**
    * Whether this lane has observed a confirmed start that has not ended.
    *
    * `false` means the engine does not know a scan is active (start unconfirmed, or a terminal was
    * observed, including this lane's own overflow). It never claims the native scan has stopped.
    */
-  isScanning(): boolean
-  /** At most one pending pull; caller consumption never blocks native control. */
-  nextEvent(timeoutMs: number): Promise<BlengScanNext>
-  beginStop(): BlengScanStopSubmission
+  readonly isScanning: boolean
+  /** Single-consumer original start result; timeout does not stop native scanning. */
+  waitUntilStarted(timeoutMs?: number): Promise<void>
+  cancelStart(): Promise<BlengCancelOutcome>
+  /** At most one pending pull; rejects with `BlengOperationError` on timeout/fault. */
+  nextEvent(timeoutMs?: number): Promise<BlengScanEvent>
+  /**
+   * Exposes this scan's observation cursor as an `AsyncIterable` for `for await` loops.
+   *
+   * Idle timeouts (`bleng.timeout`) are retried transparently. Exiting the loop early calls
+   * `detach()` only — call `beginStop()` to stop the radio scan.
+   */
+  events(options?: BlengEventsOptions): AsyncIterable<BlengScanEvent>
+  beginStop(): BlengOperation<void>
   /** Ends local observation only; native scanning stays independent until stopped. */
   detach(): void
 }
-
-export interface BlengScanAccepted {
-  scan: BlengScan
-}
-export interface BlengScanStopAccepted {
-  stop: BlengScanStop
-}
-export type BlengScanSubmission = BlengScanAccepted | BlengFailure
-export type BlengScanStopSubmission = BlengScanStopAccepted | BlengFailure

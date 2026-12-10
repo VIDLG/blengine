@@ -14,7 +14,7 @@ BLEngine 正式包产品线的 React Native 低功耗蓝牙（BLE Central）集�
 flowchart TD
     subgraph JS["Hermes JS 运行时"]
         FAC["BlengCentral 门面"]
-        AWT["pendingOperation"]
+        AWT["BlengOperation & run()"]
         GEN["ubrn JSI 宿主对象"]
     end
 
@@ -77,7 +77,7 @@ sequenceDiagram
 - **Fast Refresh 与完整 JS 重载区分**：`BlengProvider` 与 `getBlengCentral()` 在同一 JS 运行时内维持单例，因此 React Fast Refresh 期间已建立的蓝牙连接与通知订阅保持不断；挂载或卸载 `BlengProvider` 绝不会隐式启动或关闭蓝牙，显式释放统一调用 `closeBlengCentral()` 或 `central.close()`。完整 JS 重载会创建新运行时并由原生层自动退役旧 Owner。
 - **Token 隔离的多槽位保留表**：进程级 Rust 保留注册表按单调递增 `owner_id` 追踪每个存活 `Central`。引擎销毁触发 `retire(token_1)` 时在 10 秒预算内精确排空旧实例；旧引擎迟到的重复销毁回调无法误关新引擎创建的 `owner_id = 2`。
 - **时间点初始化快照与诚实关闭语义**：
-  - `central.initialize()` 返回 `{ snapshot }` 或 `{ failure }`（原生层未就绪作为结构化数据返回，而非未类型化异常）。`snapshot` 仅反映初始化瞬间的 `state`、相互独立的 `scanAuthorization` / `connectionAuthorization` 与可选 `name`；后续蓝牙开关或权限变化统一通过 `central.beginAdapterObservation()` 拉取。
+  - `central.initialize()` 直接返回初始 `BlengAdapterSnapshot`（失败抛出 `BlengOperationError`）。`snapshot` 仅反映初始化瞬间的 `state`、相互独立的 `scanAuthorization` / `connectionAuthorization` 与可选 `name`；后续蓝牙开关或权限变化统一通过 `central.beginAdapterObservation()` 拉取。
   - `central.close()` 将逻辑关闭标志 `ownerClosed` 与可选清理错误 `failure` 分离报告，繁忙拒绝或清理超时绝不会伪装成原生资源已归零。
 
 ## 核心能力与观察流模型摘要
@@ -86,8 +86,8 @@ sequenceDiagram
 
 | 能力面 | 契约保证 |
 |---|---|
-| **两阶段操作（`begin*` + `wait`）** | `begin*` 同步校验参数并分配命令预约；`.wait(timeoutMs)` 单次消费终态结果；`.cancel()` 返回独立取消受理回执，绝不隐式回滚原生状态。 |
-| **派生 `await` 辅助层（`pendingOperation`）** | `pendingOperation(sub, timeoutMs)` 将 `begin*` + `wait` 包装为 `{ result, cancel }`，**不新增任何第二套执行模型**；丢弃 `result` 不会取消底层在途蓝牙操作。 |
+| **两阶段操作（`begin*` → `BlengOperation<T>`）** | `begin*` 同步校验参数并分配命令预约（被拒抛出 `BlengOperationError`）；`.wait(timeoutMs?)` 单次消费终态结果 `T`；`.cancel()` 返回独立 `BlengCancelOutcome` 取消回执，绝不隐式回滚原生状态。 |
+| **轻量 `AbortSignal` 辅助（`run`）** | `run(op, { timeoutMs?, signal? })` 仅将 `AbortSignal` 绑定到 `op.cancel()` 并等待 `op.wait(timeoutMs)`，**不新增任何第二套执行模型**；丢弃 Promise 不会取消底层在途蓝牙操作。 |
 | **有界扫描游标（`BlengScan`）** | 基于 `nextEvent(timeoutMs)` 单挂起拉取，底层维护 64 条 / 256 KiB 有界队列；消费过慢触发溢出时以 `reason: 'overflowed'` 显式终结该流，不隐式停扫或关闭会话。 |
 | **能力句柄树（无裸 ID 暴露）** | `BlengPeripheral` → `BlengConnection` → `BlengGattSession` → `BlengGattService` → `BlengGattCharacteristic` / `BlengGattDescriptor` 在 Rust 内绑定精确的会话与拓扑代次；重新执行 `beginDiscoverGatt()` 后，旧拓扑句柄会被准入层以 `bleng.not_ready.gatt_not_ready` 安全拒绝。 |
 | **有界通知订阅流（`BlengSubscription`）** | 在提交底层 CCCD 使能前原子挂载 64 条 / 16 KiB 有界通道，杜绝首包竞态丢失；`waitUntilEnabled` 返回平台真实生效的 `{ mode? }`，`nextEvent` 交付数据或保留型终态（`disabled`、`connectionClosed`、`gattInvalidated`、`overflowed`、`ownerClosed`）。 |

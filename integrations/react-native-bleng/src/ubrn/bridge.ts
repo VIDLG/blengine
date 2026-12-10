@@ -1,7 +1,7 @@
 import { TurboModuleRegistry } from 'react-native'
 import type { Spec } from '../../specs/NativeBlengBridge'
 import { bridgeFailure } from '../facade/errors'
-import { BlengOperationError } from '../pending'
+import { BlengOperationError } from '../operation'
 
 export interface RetainedOwnerHandle {
   ownerId(): bigint

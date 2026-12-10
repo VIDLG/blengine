@@ -19,7 +19,7 @@ MARKERS = [
 
 
 def log(markers: list[str]) -> str:
-    return "\n".join(f"BLEHUB_NITRO_RUNTIME {marker}" for marker in markers)
+    return "\n".join(f"BLENG_RF_RUNTIME {marker}" for marker in markers)
 
 
 GATT_MARKERS = [

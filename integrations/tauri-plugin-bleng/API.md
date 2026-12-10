@@ -69,7 +69,7 @@ const read = await bleng.beginReadCharacteristic(where);
 const value = await read.wait(5_000);            // Uint8Array (decoded from IPC base64)
 
 // 6. Subscribe and pull values; `beginDisable` is the terminal.
-const subscription = await bleng.beginSubscription(where, "platform_default");
+const subscription = await bleng.beginSubscription(where, "platformDefault");
 await subscription.waitUntilEnabled(5_000);
 for (;;) {
   const item = await subscription.nextEvent(10_000);
@@ -160,7 +160,7 @@ silently.
 
 **Inventory and companion**
 
-- `begin_device_query`, `adopt_peripheral`, `adopt_platform`
+- `begin_device_query`, `adopt_peripheral`, `begin_adopt_platform`
 - `begin_companion_presence`, `companion_presence_next`, `detach_companion_presence`
 
 **Notifications**
@@ -179,7 +179,7 @@ silently.
 inventory array, an adopted peripheral `{ peripheral }`, or `null` for an empty acknowledgement. The
 guest wrappers declare the type, so a caller never reads raw JSON.
 
-`adopt_platform` is the one inventory task that is not local: it asks the backend whether the
+`begin_adopt_platform` is the one inventory task that is not local: it asks the backend whether the
 platform knows a saved `platform_id`, so its answer arrives through `wait_operation` as
 `{ peripheral }` or a typed `not_found`. `adopt_peripheral` stays a local constructor and answers
 synchronously.
@@ -213,6 +213,90 @@ const stop = await bleng.watchEnd(connection, (end) => {
 });
 ```
 
+**Deduplicating repeated scan advertisements.** Even with `allow_duplicates: false` (default), the
+scan lane can legitimately deliver more than one `"advertisement"` item for the same peer: the Rust
+backend coalesces identical, RSSI-only, and subset repeats (up to 4,096 peers per session), while
+forwarding `SCAN_RSP` enrichments (such as `name`, `serviceData`, or `manufacturerData`), dynamic
+beacons, or observations from a new scan. Key your device map by `event.peripheral` (stable for the
+owner's lifetime), merge optional fields non-destructively, and stop scanning before auto-connecting
+so a follow-up `SCAN_RSP` does not trigger a duplicate `beginConnect()`:
+
+```ts
+type DiscoveredPeer = Extract<bleng.ScanEvent, { kind: "advertisement" }> & { lastSeenAt: number };
+const peers = new Map<string, DiscoveredPeer>();
+
+function upsertAdvertisement(event: Extract<bleng.ScanEvent, { kind: "advertisement" }>) {
+  const prev = peers.get(event.peripheral);
+  peers.set(event.peripheral, {
+    ...event,
+    name: event.name ?? prev?.name ?? null,
+    services: event.services.length > 0 ? event.services : (prev?.services ?? []),
+    manufacturerData:
+      event.manufacturerData?.length ? event.manufacturerData : prev?.manufacturerData,
+    serviceData: event.serviceData?.length ? event.serviceData : prev?.serviceData,
+    rssi: event.rssi ?? prev?.rssi ?? null,
+    connectable: event.connectable ?? prev?.connectable ?? null,
+    lastSeenAt: Date.now(),
+  });
+}
+```
+
+**Unstable signal (out of range & back) and peer power-off.** At the BLE Link Layer, walking out of
+range and sudden hard power-off look identical: the OS stack waits until **Link Supervision Timeout**
+(typically a few seconds) expires before reporting the drop, whereas a graceful software power-off
+sends `LL_TERMINATE_IND` and drops within milliseconds. In all cases, BLEngine reacts consistently
+across three surfaces:
+
+1. **`connectionEnd` / `watchEnd`** reports `reason === "unrequested"` (retained even across window
+   reloads; branch on `reason`, not platform error numbers).
+2. **Every active subscription** emits `{ kind: "ended", reason: "connectionClosed" }`.
+3. **In-flight GATT commands** reject with `BlengError` instead of hanging, and the old `connection`
+   and `session` are permanently obsolete.
+
+Do not confuse `bleng.isIdle(err)` (`bleng.timeout`) on `nextEvent()` with a broken link — it only
+means no packet arrived inside your poll window. Poll `bleng.beginReadRssi(connection)` if your UI
+needs weak-signal warnings. Because `beginAutoConnect()` waits for peer availability only *before*
+link establishment and never silently reconnects *after* a link ends, run a single-flight loop with
+exponential backoff and always re-discover GATT and re-subscribe on the new link:
+
+```ts
+async function maintainLink(peripheral: string, signal: AbortSignal) {
+  let backoffMs = 1_000;
+  while (!signal.aborted) {
+    // 1. Wait in low power until the peer returns in range or powers back on.
+    const { connection } = await bleng.run(await bleng.beginAutoConnect(peripheral), {
+      timeoutMs: 60_000,
+      signal,
+    });
+    backoffMs = 1_000;
+
+    // 2. Always discover a fresh GATT topology and re-enable subscriptions on the new connection.
+    const gatt = await bleng.run(await bleng.beginDiscoverGatt(connection), {
+      timeoutMs: 10_000,
+      signal,
+    });
+    const sub = await bleng.beginSubscription(
+      { connection, session: gatt.session, characteristic: gatt.services[0].characteristics[0].id },
+      "platformDefault",
+    );
+    await sub.waitUntilEnabled(5_000);
+
+    // 3. Observe until supervision timeout, peer power-off, or explicit disconnect.
+    const end = await bleng.connectionEnd(connection, 300_000);
+    if (end.reason !== "unrequested") break; // requested disconnect or ownerClosed
+
+    // 4. Exponential backoff prevents reconnect thrashing at the edge of radio range.
+    await new Promise((resolve) => setTimeout(resolve, backoffMs));
+    backoffMs = Math.min(backoffMs * 2, 30_000);
+  }
+}
+```
+
+When a peer is powered off directly, `connectionEnd` reports `"unrequested"` and active subscriptions
+emit `"connectionClosed"`; either let `beginAutoConnect()` stay pending with a UI cancel button
+wired to `controller.abort()`, or cap the wait (`60_000` ms above) and fall back to manual reconnect
+when `bleng.isIdle(err)` triggers.
+
 **Reconnecting.** A scan advertisement is the only way to address a peer by a fresh connect; an
 inventory record must be adopted first.
 
@@ -226,7 +310,7 @@ const again = await bleng.beginConnect(peripheral);
 
 ```ts
 const start = await bleng.initialize();             // seed
-const stop = await bleng.watchAdapter(render);      // then every change
+const stop = await bleng.watchAdapter(render, start.adapterVersion, console.error); // then every change
 ```
 
 ## Scan
@@ -239,9 +323,11 @@ const next = await scan.nextEvent(5_000);            // { kind: "advertisement" 
 
 - The filters reach the platform's scan predicate, so a peer the radio excludes is never
   delivered; an unusable filter rejects with `invalid_filter` and nothing is submitted.
-- `isScanning()` is this **lane's own** knowledge: `true` only between the start it confirmed and a
+- `isScanning` is this **lane's own** knowledge: `true` only between the start it confirmed and a
   terminal it observed. The `beginScanStop` receipt does not clear it — the lane's `ended` item
-  does, exactly as `scan.isScanning()` behaves in React Native.
+  does, exactly as `scan.isScanning` behaves in React Native and Flutter.
+- `for await (const event of scan.events())` transparently skips `bleng.timeout` and calls
+  `detach()` on early exit (without stopping the radio scan).
 - A second `nextEvent` while one is outstanding rejects with `delivery.pull_busy` in the
   `delivery` domain; it leaves the pending pull and the native scan untouched.
 - A `bleng.timeout` is your own idle bound. It never stops native scanning.
@@ -279,7 +365,7 @@ const disable = await lane.beginDisable();
 await disable.wait(5_000);                                    // also the lane's terminal
 ```
 
-- The request mode is `platformDefault` | `notification` | `indication`; the answer's `actualMode`
+- The request mode is `"platformDefault"` (default when omitted) | `"notification"` | `"indication"`; the answer's `actualMode`
   is what the platform chose, and `null` when it did not report one.
 - The value lane is registered **with** the submission, so a value the peer sent while
   `waitUntilEnabled` was pending is already readable.
@@ -361,8 +447,8 @@ interface Failure {
 - Window bookkeeping has its own codes, because React Native holds objects where this surface
   holds ids: `unknown_operation`, `wrong_operation`, `unknown_connection`, `no_scan`,
   `no_subscription`, `scan_active`.
-- `BlengError` (`extends Error implements Failure`) is thrown by commands and input validation; `isFailure(error)` and `isIdle(error)` narrow a caught rejection, and `run(capability, { timeoutMs, signal })` forwards an `AbortSignal` to `cancel()`.
-- Every wait takes an explicit `timeoutMs`; there is no global deadline and no implicit retry.
+- `BlengError` (`extends Error implements Failure`) is thrown by commands and input validation (with `error.isTimeout`); `isBlengError(error)` / `isBlengTimeout(error)` (plus aliases `isFailure` / `isIdle`) narrow a caught rejection, and `run(capability, { timeoutMs, signal })` forwards an `AbortSignal` to `cancel()`.
+- Every wait takes an explicit `timeoutMs` (defaulting to `DEFAULT_OPERATION_TIMEOUT_MS = 10_000` when omitted); there is no global deadline and no implicit retry.
 - **A wait is one-shot; a deadline is not a terminal.** A timeout ends that wait, but the operation
   is still in flight: `cancel_operation` can still withdraw it, a retry answers
   `bleng.operation_result_consumed`, and a real terminal spends the id
@@ -372,6 +458,71 @@ interface Failure {
   `beginDisconnect` or `beginDisable`, and it proves nothing about native resources beyond the
   snapshot it returns.
 - Process death is not resource-zero. Nothing here promises recovery across a cold start.
+
+### Under the hood: `Capability<T>`, `run()`, `BlengError` & object shapes
+
+Because Tauri `invoke` already returns a rejecting `Promise`, `@blengine/tauri-bleng` shares the exact same
+direct-return + throwing mental model as `@blengine/react-native-bleng` and `flutter_bleng`. Every one-shot `begin*()` command wraps the
+numeric Rust operation id into one plain `Capability<T>` object, and `run()` is just a 15-line
+`AbortSignal` adapter over `capability.wait()` / `capability.cancel()` (`guest-js/index.ts`):
+
+```ts
+export interface Capability<T> {
+  readonly operation: number;
+  wait(timeoutMs?: number): Promise<T>;
+  cancel(): Promise<CancelOutcome>; // "requested" | "alreadyTerminal" | "notInFlight" | "notCancellable" | "ownerUnavailable"
+}
+
+function capability<T>(
+  operation: number,
+  project: (raw: unknown) => T = (raw) => raw as T,
+): Capability<T> {
+  return {
+    operation,
+    wait: (timeoutMs?: number) =>
+      call<unknown>("wait_operation", { operation, timeoutMs }).then(project),
+    cancel: () => cancelOperation(operation),
+  };
+}
+
+export async function run<T>(
+  cap: Capability<T>,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<T> {
+  const { timeoutMs, signal } = options;
+  const onAbort = () => { void cap.cancel().catch(() => undefined); };
+  if (signal !== undefined) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+  try {
+    return await cap.wait(timeoutMs);
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+export function isBlengError(error: unknown): error is Failure {
+  return typeof error === "object" && error !== null
+    && typeof (error as Failure).code === "string"
+    && typeof (error as Failure).domain === "string"
+    && typeof (error as Failure).message === "string";
+}
+
+export function isBlengTimeout(error: unknown): boolean {
+  return isBlengError(error) && error.code === "bleng.timeout";
+}
+
+export const isFailure = isBlengError;
+export const isIdle = isBlengTimeout;
+```
+
+| Object | Shape & fields |
+|---|---|
+| `Capability<T>` | `{ operation: number, wait(timeoutMs?): Promise<T>, cancel(): Promise<CancelOutcome> }` (default `timeoutMs = 10_000`) |
+| `wait()` / `run()` resolved `T` | `beginConnect` / `beginAutoConnect` → `{ connection: string }`; `beginDiscoverGatt` → `{ session: string, services: GattService[] }`; `beginReadCharacteristic` / `beginReadDescriptor` → `Uint8Array`; `beginReadRssi` → `number`; `beginQueryMtu` / `beginRequestMtu` → `MtuInfo`; `beginBond` / `beginRemoveBond` → `{ state: BondState }` (`nextState()` yields `BondProgress`: `{ kind: "state", state, ended } \| { kind: "ended" }`); `beginDeviceQuery` → `DeviceRecord[]`; `beginAdoptPlatform` → `{ peripheral: string }`; writes / stop / disconnect / priority / cache refresh / disable → `void` |
+| `CancelOutcome` | `"requested" \| "alreadyTerminal" \| "notInFlight" \| "notCancellable" \| "ownerUnavailable"` |
+| `BlengError` (thrown on failure) | `extends Error implements Failure` with `.domain`, `.code` (branch on this), `.message` (display only), `.isTimeout`, `.platform?` |
 
 ### Platform notes
 

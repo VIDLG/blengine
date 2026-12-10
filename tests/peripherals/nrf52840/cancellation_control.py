@@ -206,7 +206,7 @@ class SuiteControlRelay:
     def observe(self, text: str) -> None:
         if load_suite_controls(self.root) != self.controls:
             raise ValueError("continuous control generation drift")
-        records = re.findall(r"BLEHUB_NITRO_RUNTIME (rf-control:[^\r\n]+)", text)
+        records = re.findall(r"BLENG_RF_RUNTIME (rf-control:[^\r\n]+)", text)
         expected = [
             record for control in self.controls for record in control_markers(control)
         ]
@@ -220,7 +220,7 @@ class SuiteControlRelay:
             scoped = "\n".join(
                 line
                 for line in text.splitlines()
-                if "BLEHUB_NITRO_RUNTIME rf-control:" not in line
+                if "BLENG_RF_RUNTIME rf-control:" not in line
                 or f":token={relay.control.token}:" in line
             )
             relay.observe(scoped)
@@ -263,7 +263,7 @@ class ControlRelay:
         self.records: list[str] = []
 
     def observe(self, text: str) -> None:
-        records = re.findall(r"BLEHUB_NITRO_RUNTIME (rf-control:[^\r\n]+)", text)
+        records = re.findall(r"BLENG_RF_RUNTIME (rf-control:[^\r\n]+)", text)
         if any(line.startswith("rf-control:host-failed:") for line in records):
             raise RuntimeError("native host rejected RF control signal")
         expected_records = control_markers(self.control)
@@ -302,7 +302,7 @@ class ControlRelay:
                 raise ValueError("RF control request preceded provider signal")
             phase = self.control.requests[index]
             if phase == "release" and self.control.flow == 8:
-                terminal = "BLEHUB_NITRO_RUNTIME rf:step:cancellation-terminal:passed:commandId=9028:error=cancelled"
+                terminal = "BLENG_RF_RUNTIME rf:step:cancellation-terminal:passed:commandId=9028:error=cancelled"
                 if text.count(terminal) != 1 or text.index(terminal) >= text.index(
                     self.control.marker("ready", phase)
                 ):
@@ -626,7 +626,7 @@ def check_physical_evidence(path: Path | None, log: str, service_uuid: str) -> N
         "cleanup_errors",
     }
     continuous = (
-        "BLEHUB_NITRO_RUNTIME rf-lab-suite:flow-started:index=8:mode=rf-cancellation\n"
+        "BLENG_RF_RUNTIME rf-lab-suite:flow-started:index=8:mode=rf-cancellation\n"
         in log
     )
     if continuous:
@@ -777,7 +777,7 @@ def check_physical_evidence(path: Path | None, log: str, service_uuid: str) -> N
         raise ValueError("physical resolution exceeded firmware bound")
     if times[4] - times[0] >= RELEASE_BUDGET:
         raise ValueError("physical release missed pre-native-watchdog budget")
-    records = re.findall(r"BLEHUB_NITRO_RUNTIME (rf-control:[^\r\n]+)", log)
+    records = re.findall(r"BLENG_RF_RUNTIME (rf-control:[^\r\n]+)", log)
     if records != control_markers(control):
         raise ValueError("missing, foreign, early or duplicated RF control signals")
     ordered = [
@@ -797,7 +797,7 @@ def check_physical_evidence(path: Path | None, log: str, service_uuid: str) -> N
         "rf:step:close:passed:",
         "rf-cancellation:passed:",
     ]
-    ledger = re.findall(r"BLEHUB_NITRO_RUNTIME (rf-cancellation:event:[^\r\n]+)", log)
+    ledger = re.findall(r"BLENG_RF_RUNTIME (rf-cancellation:event:[^\r\n]+)", log)
     if (
         len(ledger) != 1
         or ":commandId=9028|9027|9027|9029|9029:" not in ledger[0]

@@ -83,7 +83,7 @@ class BlengAdapterObservation {
 
 BlengAdapterObservation submitAdapterObservation(LaneOwner owner) {
   if (!owner.isAvailable()) {
-    throw BlengOperationException(laneUnavailable());
+    throw BlengOperationException(centralClosedFailure());
   }
   try {
     return BlengAdapterObservation(owner.central.beginObserveAdapter());

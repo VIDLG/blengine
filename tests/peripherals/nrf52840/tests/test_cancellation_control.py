@@ -116,9 +116,7 @@ class CancellationControlTests(unittest.TestCase):
             attempt = fake_attempt(Path(tmp))
             control = attempt.control
             records = control_api.control_markers(control)
-            text = lambda lines: "\n".join(
-                "BLEHUB_NITRO_RUNTIME " + line for line in lines
-            )
+            text = lambda lines: "\n".join("BLENG_RF_RUNTIME " + line for line in lines)
             for invalid in (
                 records[1:2],
                 records[:1] * 2,
@@ -156,9 +154,7 @@ class CancellationControlTests(unittest.TestCase):
             attempt = fake_attempt(Path(tmp))
             relay = control_api.ControlRelay(attempt.root, attempt.control)
             records = control_api.control_markers(attempt.control)
-            relay.observe(
-                "\n".join("BLEHUB_NITRO_RUNTIME " + line for line in records[:2])
-            )
+            relay.observe("\n".join("BLENG_RF_RUNTIME " + line for line in records[:2]))
             control_api.write_document(
                 attempt.directory / "signal-armed.json", asdict(attempt.control)
             )
@@ -264,7 +260,7 @@ class CancellationControlTests(unittest.TestCase):
             for invalid in (
                 text.replace(attempt.control.token, attempt.control.session),
                 text
-                + "\nBLEHUB_NITRO_RUNTIME "
+                + "\nBLENG_RF_RUNTIME "
                 + attempt.control.marker("observed", "held"),
                 text.replace(
                     "commandId=9028|9027|9027|9029|9029",

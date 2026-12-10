@@ -67,22 +67,22 @@ export function projectGatt(
   session: BlengGattSession,
   limit: number = GATT_ADDRESSABLE_LIMIT,
 ): GattProjection {
-  const discovered = session.services().map(service => ({
+  const discovered = session.services.map(service => ({
     service,
-    characteristics: service.characteristics(),
+    characteristics: service.characteristics,
   }))
   const { retained, characteristics, omitted, addressable } =
     retainGattCharacteristicsRoundRobin(
       discovered,
       limit,
       (serviceIndex, index, capability) => {
-        const descriptors = capability.descriptors().slice(0, GATT_DESCRIPTOR_LIMIT)
+        const descriptors = capability.descriptors.slice(0, GATT_DESCRIPTOR_LIMIT)
         return {
           key: `${serviceIndex}.${index}`,
-          uuid: capability.uuid(),
-          properties: capability.properties(),
+          uuid: capability.uuid,
+          properties: capability.properties,
           descriptorCapabilities: descriptors,
-          descriptors: descriptors.map(descriptor => descriptor.uuid()),
+          descriptors: descriptors.map(descriptor => descriptor.uuid),
           capability,
         }
       },
@@ -90,8 +90,8 @@ export function projectGatt(
   return {
     services: discovered.map((entry, serviceIndex) => ({
       key: String(serviceIndex),
-      uuid: entry.service.uuid(),
-      kind: entry.service.kind(),
+      uuid: entry.service.uuid,
+      kind: entry.service.kind,
       characteristicCount: entry.characteristics.length,
       characteristics: retained[serviceIndex]!,
     })),

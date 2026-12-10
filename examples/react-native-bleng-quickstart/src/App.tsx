@@ -53,7 +53,7 @@ export default function App(): React.JSX.Element {
       <Text style={styles.line}>link: {screen.link}</Text>
       {screen.devices.map((advertisement, sighting) => (
         <Button
-          key={`${advertisement.peripheral.key()}-${sighting}`}
+          key={`${advertisement.peripheral.key}-${sighting}`}
           title={`Connect ${advertisement.localName ?? '(unnamed)'} `
             + `rssi=${advertisement.rssi ?? 'not reported'}`}
           onPress={() => void controller.connect(advertisement)}

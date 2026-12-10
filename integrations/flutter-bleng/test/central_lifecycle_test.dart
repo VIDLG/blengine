@@ -122,20 +122,20 @@ void main() {
       expect(fake.shutdownCalls, 1);
       expect(lifecycle.calls, <String>['ensureReady', 'hold:7', 'retire:7']);
 
-      final unavailable = isA<BlengOperationException>().having(
+      final closed = isA<BlengOperationException>().having(
         (e) => e.failure.code,
         'code',
-        'submissionUnavailable',
+        'central.closed',
       );
-      expect(() => central.beginScan(), throwsA(unavailable));
-      expect(() => central.beginAdapterObservation(), throwsA(unavailable));
+      expect(() => central.beginScan(), throwsA(closed));
+      expect(() => central.beginAdapterObservation(), throwsA(closed));
       expect(
         () => central.beginDeviceQuery(DeviceQueryKind.connected),
-        throwsA(unavailable),
+        throwsA(closed),
       );
-      expect(() => central.adoptPeripheral('p1'), throwsA(unavailable));
-      expect(() => central.adoptPlatform('id1'), throwsA(unavailable));
-      expect(() => central.beginCompanionPresence(), throwsA(unavailable));
+      expect(() => central.adoptPeripheral('p1'), throwsA(closed));
+      expect(() => central.beginAdoptPlatform('id1'), throwsA(closed));
+      expect(() => central.beginCompanionPresence(), throwsA(closed));
     });
 
     test('rolls back cleanly when start fails', () async {

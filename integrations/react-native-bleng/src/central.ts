@@ -1,12 +1,11 @@
-import type { BlengCentral, BlengCloseResult } from '../specs/BlengCentral'
-import { createBlengCentral } from './create-central'
+import type { BlengCentral } from './types/BlengCentral'
+import { createBlengCentral } from './facade/central'
 
 /**
  * The owner constructor for this platform.
  *
- * There is one implementation on every platform (`create-central.ts`): the ubrn facade over the
- * Rust image. The platform difference lives in `facade/central.ts`, which picks
- * `Central.nativeApple` or `Central.nativeAndroid`.
+ * There is one implementation on every platform (`facade/central.ts`): the ubrn facade over the
+ * Rust image, picking `Central.nativeApple` or `Central.nativeAndroid` during `initialize()`.
  */
 export { createBlengCentral }
 
@@ -33,22 +32,24 @@ export function getBlengCentral(): BlengCentral {
 }
 
 /**
- * Closes the runtime-scoped central and clears the slot only when it reports closure.
+ * Closes the runtime-scoped central and clears the slot once it reports closure.
  *
  * This is explicit teardown, not an unmount hook: a provider or screen unmount must not close the
  * engine, or navigation and Fast Refresh would tear down live BLE operations. Calling
  * `central.close()` directly leaves this slot pointing at a closed central, so use this helper for
- * the runtime-scoped central.
+ * the runtime-scoped central. Rejects with `BlengOperationError` if retirement or cleanup fails.
  */
-export async function closeBlengCentral(): Promise<BlengCloseResult> {
+export async function closeBlengCentral(): Promise<void> {
   const runtime = globalThis as BlengRuntime
   const central = runtime.__blengCentral
   if (central === undefined) {
-    return { closed: true }
+    return
   }
-  const result = await central.close()
-  if (result.closed && runtime.__blengCentral === central) {
-    delete runtime.__blengCentral
+  try {
+    await central.close()
+  } finally {
+    if (central.isClosed && runtime.__blengCentral === central) {
+      delete runtime.__blengCentral
+    }
   }
-  return result
 }

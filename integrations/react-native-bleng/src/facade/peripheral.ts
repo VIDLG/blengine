@@ -1,17 +1,11 @@
-import type { BlengReceipt } from '../../specs/BlengFailure'
-import type { BlengPeripheral } from '../../specs/BlengScan'
-import type {
-  BlengConnect,
-  BlengConnectResult,
-  BlengConnectSubmission,
-} from '../../specs/BlengConnection'
-import type {
-  CentralConnectLike,
-  CentralPeripheralLike,
-} from '../generated/bleng_ffi'
+import type { BlengConnection } from '../types/BlengConnection'
+import type { BlengOperation } from '../types/BlengOperation'
+import type { BlengPeripheral } from '../types/BlengScan'
+import type { CentralPeripheralLike } from '../generated/bleng_ffi'
+import { BlengOperationError } from '../operation'
 import { wrapConnection } from './connection'
-import { toCancelReceipt, toFfiFailure } from './errors'
-import { FacadeObject } from './facadeObject'
+import { toFfiFailure } from './errors'
+import { wrapOperation } from './operation'
 
 const CONNECTION_BRIDGE_MESSAGE = 'Native connection bridge failed.'
 
@@ -23,17 +17,13 @@ export function wrapPeripheral(
   return new CentralPeripheralFacade(peripheral, isOwnerAvailable)
 }
 
-class CentralPeripheralFacade extends FacadeObject implements BlengPeripheral {
-  readonly name = 'CentralPeripheral'
-
+class CentralPeripheralFacade implements BlengPeripheral {
   constructor(
     private readonly peripheral: CentralPeripheralLike,
     private readonly isOwnerAvailable: () => boolean = () => true,
-  ) {
-    super()
-  }
+  ) {}
 
-  key(): string {
+  get key(): string {
     try {
       return this.peripheral.key()
     } catch {
@@ -41,7 +31,7 @@ class CentralPeripheralFacade extends FacadeObject implements BlengPeripheral {
     }
   }
 
-  localName(): string | undefined {
+  get localName(): string | undefined {
     try {
       return this.peripheral.localName()
     } catch {
@@ -49,52 +39,34 @@ class CentralPeripheralFacade extends FacadeObject implements BlengPeripheral {
     }
   }
 
-  beginConnect(): BlengConnectSubmission {
+  samePeripheral(other: BlengPeripheral): boolean {
+    if (other instanceof CentralPeripheralFacade) {
+      try {
+        return this.peripheral.samePeripheral(other.peripheral)
+      } catch {
+        return false
+      }
+    }
+    return other === this
+  }
+
+  beginConnect(): BlengOperation<BlengConnection> {
     return this.submit(false)
   }
 
-  beginAutoConnect(): BlengConnectSubmission {
+  beginAutoConnect(): BlengOperation<BlengConnection> {
     return this.submit(true)
   }
 
-  private submit(autoConnect: boolean): BlengConnectSubmission {
+  private submit(autoConnect: boolean): BlengOperation<BlengConnection> {
     try {
-      return {
-        connect: new CentralConnectFacade(
-          this.peripheral.beginConnect(autoConnect),
-          this.isOwnerAvailable,
-        ),
-      }
+      return wrapOperation(
+        this.peripheral.beginConnect(autoConnect),
+        CONNECTION_BRIDGE_MESSAGE,
+        (connection) => wrapConnection(connection, this.isOwnerAvailable),
+      )
     } catch (error) {
-      return { failure: toFfiFailure(error, CONNECTION_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralConnectFacade extends FacadeObject implements BlengConnect {
-  readonly name = 'BlengConnect'
-
-  constructor(
-    private readonly connect: CentralConnectLike,
-    private readonly isOwnerAvailable: () => boolean = () => true,
-  ) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengConnectResult> {
-    try {
-      const connection = await this.connect.wait(timeoutMs)
-      return { connection: wrapConnection(connection, this.isOwnerAvailable) }
-    } catch (error) {
-      return { failure: toFfiFailure(error, CONNECTION_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.connect.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, CONNECTION_BRIDGE_MESSAGE) }
+      throw new BlengOperationError(toFfiFailure(error, CONNECTION_BRIDGE_MESSAGE))
     }
   }
 }

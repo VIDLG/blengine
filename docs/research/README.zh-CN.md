@@ -12,6 +12,6 @@
 - [`integrations/`](integrations/)：跨端包形态设计、包命名规范、预编译原生分发通道、React Native / Flutter / Tauri 适配器边界与 FFI 生命周期并发安全。
 - [`peripheral/`](peripheral/)：独立 nRF52840 Multifunction Fault v2 固件契约、BTP 控制隔离与测试外设所有权。
 - [`platform/`](platform/)：跨平台抽象与兼容性策略、规范命令/事件契约、CoreBluetooth 状态恢复评估、纯 Rust Android 后端选型及行业库对比分析。
-- [`react-native/`](react-native/)：`ubrn` JSI 桥接架构、iOS 批量场景会话、宿主工具链架构、有界扫描契约、`pendingOperation` 异步派生层与 TypeDoc 文档站点。
+- [`react-native/`](react-native/)：`ubrn` JSI 桥接架构、iOS 批量场景会话、宿主工具链架构、有界扫描契约、异步操作层（`BlengOperation` / `run`）与 TypeDoc 文档站点。
 
 单次实测的通过/失败数据与环境边界统一记录在 [`../testing/reports/`](../testing/reports/README.zh-CN.md)，当前活跃文档入口也可参见 [`AGENTS.md`](../../AGENTS.md)。

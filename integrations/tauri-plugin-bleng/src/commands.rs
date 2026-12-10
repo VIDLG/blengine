@@ -42,7 +42,7 @@ use crate::error::{CommandResult, Failure, FailureExt};
 use crate::host::{HostState, SubmissionReservation, SubscriptionEntry};
 use crate::pending::{ScanStartSubmission, Submitted, SubscriptionEnable, SubscriptionTarget};
 use crate::views::{
-    AdapterNextView, BondStateView, CancelView, ConnectionEndedView, ConnectionView,
+    AdapterNextView, BondProgressView, CancelView, ConnectionEndedView, ConnectionView,
     NotificationView, OperationView, PeripheralView, PermissionsView, Project, ScanEventView,
     ScanStartedView, ShutdownView, StartView, SubscriptionView,
 };
@@ -62,9 +62,10 @@ pub fn commands() -> impl Iterator<Item = &'static str> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
-/// Default deadline for one BLE operation. A caller that needs a different one passes
-/// `timeoutMs`; the host applies it on its own runtime, so a dropped caller never cancels work.
-pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// Default deadline for one BLE operation (10 s, matching React Native and Flutter). A caller that
+/// needs a different one passes `timeoutMs`; the host applies it on its own runtime, so a dropped
+/// caller never cancels work.
+pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 
 /// Maximum caller-supplied timeout (24 hours), matching `bleng::facade::validate_timeout` and
 /// preventing `Instant::now() + Duration` overflow.
@@ -934,7 +935,7 @@ pub async fn bond_next(
     state: State<'_, Arc<HostState>>,
     operation: u64,
     timeout_ms: Option<u64>,
-) -> CommandResult<BondStateView> {
+) -> CommandResult<BondProgressView> {
     if state.is_retired() {
         return Err(Failure::shutting_down());
     }
@@ -960,13 +961,14 @@ pub async fn bond_next(
             if ended {
                 state.retire_bond_lane(operation);
             }
-            Ok(BondStateView { state: bond, ended })
+            Ok(BondProgressView::State { state: bond, ended })
         }
         BondProgressStep::End(end) => {
             state.retire_bond_lane(operation);
-            let failure = bleng::failure::bond_progress_end_failure(end)
-                .unwrap_or_else(|| Failure::operation("bond.ended", format!("{end:?}")));
-            Err(failure)
+            match bleng::failure::bond_progress_end_failure(end) {
+                Some(failure) => Err(failure),
+                None => Ok(BondProgressView::Ended),
+            }
         }
         BondProgressStep::Failed(error) => {
             state.retire_bond_lane(operation);
@@ -1020,7 +1022,7 @@ pub async fn adopt_peripheral(
 /// settles asynchronously through `wait_operation` with `{ peripheral }` or a typed failure. Nothing
 /// is connected; the returned id submits a normal `begin_connect`.
 #[tauri::command]
-pub async fn adopt_platform(
+pub async fn begin_adopt_platform(
     state: State<'_, Arc<HostState>>,
     platform_id: String,
 ) -> CommandResult<OperationView> {

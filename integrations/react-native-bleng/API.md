@@ -3,19 +3,22 @@
 [English](API.md) · [简体中文](API.zh.md)
 
 Typed BLE Central for React Native. One Rust engine owns every operation; this package is the
-ubrn (uniffi-bindgen-react-native) JSI bridge to it, plus a small await layer.
+ubrn (`uniffi-bindgen-react-native`) JSI bridge to it, sharing the exact same direct-return +
+throwing mental model as `flutter_bleng` and `@blengine/tauri-bleng`.
 
 > This is the English mirror of [`API.zh.md`](API.zh.md). Both files are pinned by
 > `tools/tests/react_native/test_api_docs.py`: a capability missing from either copy fails the
 > suite, so neither can rot silently.
 >
-> This page owns behaviour. For signatures and every union arm, generate the TypeDoc site with
+> This page owns behaviour. For full TypeScript signatures, generate the TypeDoc site with
 > `pixi run just react-native::api-site` (see
 > [`typedoc-site.md`](../../docs/research/react-native/typedoc-site.md)); it is derived from the specs
 > and never hand-edited.
 
-**TL;DR** — three shapes: **lane** (a stream), **operation** (one bounded wait), **retained end**.
-`begin*()` submits; `wait`/`nextEvent` settles; a `failure` is data; a lane has one pending pull.
+**TL;DR** — three shapes: **operation** (`BlengOperation<T>` with `.wait(timeoutMs?)` & `.cancel()`),
+**lane** (a pull stream with `nextEvent(timeoutMs?)`), and **retained end** (`awaitEnd(timeoutMs?)`).
+`begin*()` returns the capability directly (or throws `BlengOperationError`); `wait()`/`nextEvent()`
+resolves with the clean value/event (or rejects with `BlengOperationError`).
 
 ## Contents
 
@@ -37,7 +40,7 @@ ubrn (uniffi-bindgen-react-native) JSI bridge to it, plus a small await layer.
 - [Bonding](#bonding)
 - [GATT cache refresh](#gatt-cache-refresh)
 - [Notifications](#notifications)
-- [Await layer (optional, derived)](#await-layer-optional-derived)
+- [Operations, `run()`, and cancellation](#operations-run-and-cancellation)
 - [Sharing one lane](#sharing-one-lane)
 - [Push-style helpers](#push-style-helpers)
 - [Failures](#failures)
@@ -48,84 +51,78 @@ ubrn (uniffi-bindgen-react-native) JSI bridge to it, plus a small await layer.
 
 ## Quick start
 
-Six steps, no hidden state. Each line maps to a section below.
+Six steps, zero wrapper boilerplate, no hidden state. Each line maps to a section below.
 
 ```ts
-import {
-  createBlengCentral,
-  requireAccepted,
-  requireOutcome,
-  run,
-} from '@blengine/react-native-bleng'
+import { createBlengCentral, isBlengError, isBlengTimeout } from '@blengine/react-native-bleng'
 
 const HEART_RATE = '180d' // 16-bit, 32-bit and full 128-bit UUIDs are all accepted
 
 // 1. Construct. Cheap: no radio access, no permission prompt.
 const central = createBlengCentral()
 
-// 2. Snapshot the adapter: state + authorizations, even when the radio is off.
-//    initialize() reports failure as data; requireOutcome turns it into a throw.
-const adapter = requireOutcome(await central.initialize()).snapshot
+try {
+  // 2. Snapshot the adapter: state + authorizations, even when the radio is off.
+  const adapter = await central.initialize()
 
-// 3. Scan. `beginScan` yields a *lane* (named controls + a stream), so `requireAccepted`
-//    unwraps it. Your pull timeout never stops the native scan, so stop explicitly once done.
-const scan = requireAccepted(central.beginScan({ serviceUuids: [HEART_RATE] }))
-const { advertisement } = await scan.nextEvent(10_000)
-await run(scan.beginStop(), 10_000)
+  // 3. Scan. `beginScan` returns a live scan lane. Your pull timeout never stops
+  //    the native scan, so stop explicitly once done.
+  const scan = central.beginScan({ serviceUuids: [HEART_RATE] })
+  await scan.waitUntilStarted(5_000)
+  const event = await scan.nextEvent(10_000)
+  await scan.beginStop().wait(5_000)
 
-// 4. Connect. `beginConnect` is an *operation* (one capability with wait/cancel), so `run`
-//    waits once with your budget and throws on failure. `connection` is the capability you keep.
-const { connection } = await run(advertisement.peripheral.beginConnect(), 10_000)
+  if (event.kind === 'advertisement') {
+    // 4. Connect. `beginConnect` returns `BlengOperation<BlengConnection>`.
+    const connection = await event.advertisement.peripheral.beginConnect().wait(10_000)
 
-// 5. Use it. Discovery is an operation too; it returns a fresh topology every call.
-const { session } = await run(connection.beginDiscoverGatt(), 10_000)
-const characteristic = session.services()[0].characteristics()[0]
-const { value } = await run(characteristic.beginRead(), 5_000)
+    // 5. Discover GATT and read a characteristic.
+    const session = await connection.beginDiscoverGatt().wait(10_000)
+    const characteristic = session.services[0].characteristics[0]
+    const value = await characteristic.beginRead().wait(5_000) // Uint8Array
 
-// 6. Subscribe and "keep listening": the lane is pulled, so the loop *is* the listener.
-const notifications = requireAccepted(characteristic.beginSubscription('requireNotification'))
-requireOutcome(await notifications.waitUntilEnabled(5_000))
-const first = await notifications.nextEvent(10_000)   // { value } | { ended } | { failure }
-if ('value' in first) console.log(first.value)
-await run(notifications.beginDisable(), 5_000)
+    // 6. Subscribe and pull values.
+    const notifications = characteristic.beginSubscription('requireNotification')
+    await notifications.waitUntilEnabled(5_000)
+    const first = await notifications.nextEvent(10_000) // { kind: 'value', value } | { kind: 'ended', ended }
+    if (first.kind === 'value') console.log(first.value)
+    await notifications.beginDisable().wait(5_000)
 
-// Cleanup is explicit and independent of closing the central.
-await run(connection.beginDisconnect(), 5_000)
-await central.close()
+    // Cleanup is explicit and independent of closing the central.
+    await connection.beginDisconnect().wait(5_000)
+  }
+} catch (error) {
+  if (isBlengTimeout(error)) {
+    // Caller wait budget expired — not a link failure.
+  } else if (isBlengError(error)) {
+    // Branch strictly on `error.code`, never on `error.message`.
+    console.warn(error.code, error.reason)
+  }
+} finally {
+  await central.close()
+}
 ```
 
-`run` is the one-liner: exactly `pendingOperation(submission, ms).result`. When you may need to
-cancel mid-flight, call `pendingOperation` instead and keep its `cancel()` (or pass an
-`AbortSignal`) — see [Await layer](#await-layer-optional-derived).
-
-If any of those steps cannot be done, it fails **with a typed `failure`**, never by silently
-doing something else. That is the whole point of the shape below.
+When you also want to bind an `AbortSignal`, pass the operation to `run(op, { timeoutMs, signal })`
+— see [Operations, `run()`, and cancellation](#operations-run-and-cancellation).
 
 ## Beyond the quick start
 
-Those six steps are the happy path for one peer. A real app also needs the flows below; each has
-its own section.
-
 | flow | what the quick start does not show | read |
 |---|---|---|
-| Adapter readiness and permissions | `initialize()` resolves even with the radio off or access denied. Check `snapshot.state` and both authorizations; a later scan/connect can fail with the `adapter_unavailable` or `permission` code. | [Adapter state](#adapter-state) |
-| Adapter changes | The radio can change after initialize (including `'resetting'`). `beginAdapterObservation()` streams the platform's report. | [Adapter state](#adapter-state) |
-| Connection end and reconnect | A link can end unrequested. `connection.awaitEnd(ms)` is retained and re-readable; `isConnected()` is this lane's observation; `beginAutoConnect()` asks for a standing link (both platforms; neither reconnects after a link ends). | [Connect](#connect) |
-| Writing and descriptors | The quick start only reads. Use `beginWrite()` (with/without response) and a descriptor's own `beginRead()` / `beginWrite()`. | [GATT](#gatt) |
-| Notifications | Most peers push values. `beginSubscription(mode)` is a lane; pull with `nextEvent(ms)` and stop it with `beginDisable()`. | [Notifications](#notifications) |
-| Failure handling | Failures are data. Branch on `failure.code` (and closed `domain`), or use `isBlengFailure`, `BlengOperationError` and `failureReason`; never parse `message`. | [Failures](#failures) |
-| Cancellation and your deadline | `pendingOperation(...).cancel()` and an optional `AbortSignalLike` bind to the same native cancel; its receipt's `outcome` says whether the request was delivered, and `bleng.timeout` is your bound, not a link-state claim. | [Which `cancel()` is real](#which-cancel-is-real), [Bounds and lifecycle](#bounds-and-lifecycle) |
+| Adapter readiness and permissions | `initialize()` resolves even with the radio off or access denied. Check `snapshot.state` and both authorizations; a later scan/connect rejects with `adapter_unavailable` or `permission`. | [Adapter state](#adapter-state) |
+| Adapter changes | The radio can change after initialize (including `'resetting'`). `beginAdapterObservation()` streams `{ kind: 'snapshot' }` / `{ kind: 'ended' }`. | [Adapter state](#adapter-state) |
+| Connection end and reconnect | A link can end unrequested. `connection.awaitEnd(ms?)` is retained and re-readable; `connection.isConnected` is this lane's observation; `beginAutoConnect()` asks for a standing link (both platforms; neither reconnects after a link ends). | [Connect](#connect) |
+| Writing and descriptors | Use `beginWrite(value, writeType)` and a descriptor's own `beginRead()` / `beginWrite(value)`. | [GATT](#gatt) |
+| Notifications | `beginSubscription(mode?)` returns a pull lane; pull with `nextEvent(ms?)` or iterate with `for await (const e of lane.events())`, and stop with `beginDisable().wait(ms?)`. | [Notifications](#notifications) |
+| Failure handling | All refusals and async failures raise `BlengOperationError`. Branch on `error.code` (or `isBlengError` / `isBlengTimeout`); never parse `message`. | [Failures](#failures) |
+| Cancellation and deadlines | `op.cancel()` and `run(op, { timeoutMs?, signal? })` submit the same native cancel and return `BlengCancelOutcome`; `bleng.timeout` is your bound, not a link-state claim. | [Which `cancel()` is real](#which-cancel-is-real) |
 | Sharing one lane | A lane allows one pending pull. Several consumers use `shareLane` instead of racing two pulls. | [Sharing one lane](#sharing-one-lane) |
 | Push-style helpers | `watchAdapter` / `watchEnd` are JavaScript loops over the existing pulls, for one consumer that wants a callback. | [Push-style helpers](#push-style-helpers) |
-| Multiple links and operations | One owner can hold several connections; every capability is an opaque handle, not a device id. | [The model](#the-model-three-shapes-one-contract) |
-| App wiring | `getBlengCentral()` / `closeBlengCentral()` / `useBlengCentral()`; mount/unmount never starts or closes BLE, and Fast Refresh keeps the owner. | [Session and app wiring](#session-and-app-wiring) |
-| Close semantics | `close()` reports `closed` independently of a cleanup `failure`; a nonterminal busy keeps the owner; a terminal cleanup failure is not resource-zero. | [Bounds and lifecycle](#bounds-and-lifecycle) |
-| MTU and priority | Android can query/request MTU and set connection priority; Apple exposes neither. | [MTU](#mtu), [Connection priority](#connection-priority) |
-| Bond and cache refresh | Android `beginBond(pin)` / `beginRemoveBond()` and `beginGattCacheRefresh()`; Apple refuses both. | [Bonding](#bonding), [GATT cache refresh](#gatt-cache-refresh) |
-| Inventories and adoption | `beginDeviceQuery(kind, serviceUuids)` is a read-only inventory (Apple supports only `connected`); `adoptPeripheral(key)` re-addresses an iOS-restored link. | [Device inventory and adopt](#device-inventory-and-adopt) |
-| Companion presence | Android-only: `beginCompanionPresence()` streams presence for associated peers; Apple refuses with `not_supported`. | [Companion presence](#companion-presence) |
-| Background and restoration | iOS needs the `bluetooth-central` background mode and a restore identifier; Android has its own foreground/background constraints. | [Platform notes](#platform-notes) |
-| Host-declared permissions | The host app declares Bluetooth (and companion) permissions; this package declares no companion permission. | [Platform notes](#platform-notes) |
+| App wiring | `getBlengCentral()` / `closeBlengCentral()` / `BlengProvider` / `useBlengCentral()`; mount/unmount never starts or closes BLE, and Fast Refresh keeps the owner. | [Session and app wiring](#session-and-app-wiring) |
+| MTU, priority, bond, cache refresh | Android supports MTU request, connection priority, bonding, and cache refresh; Apple refuses unsupported controls with `bleng.dispatch_rejected.not_supported`. | [MTU](#mtu), [Bonding](#bonding) |
+| Inventories and adoption | `beginDeviceQuery(kind, serviceUuids?)` is a read-only inventory; `adoptPeripheral(key)` and `beginAdoptPlatform(platformId)` re-address peers without scanning. | [Device inventory and adopt](#device-inventory-and-adopt) |
+| Companion presence | Android-only: `beginCompanionPresence()` streams `{ kind: 'presence' }` / `{ kind: 'ended' }`; Apple refuses with `not_supported`. | [Companion presence](#companion-presence) |
 
 ## Common tasks
 
@@ -134,136 +131,244 @@ Copy these; each one has a scene plan in `tests/scenes/` that every lane execute
 **Keep listening to notifications**
 
 ```ts
-const notifications = requireAccepted(characteristic.beginSubscription('requireNotification'))
-requireOutcome(await notifications.waitUntilEnabled(5_000))
+const notifications = characteristic.beginSubscription('requireNotification')
+await notifications.waitUntilEnabled(5_000)
 
 for (;;) {
-  const next = await notifications.nextEvent(10_000)
-  if (isBlengFailure(next)) {
-    if (next.failure.code === 'bleng.timeout') continue   // peer is quiet; keep waiting
-    break                                                // overflowed / ownerClosed / …
+  try {
+    const next = await notifications.nextEvent(10_000)
+    if (next.kind === 'ended') break // normal terminal (requested / connectionClosed / overflowed / …)
+    render(next.value)
+  } catch (error) {
+    if (isBlengTimeout(error)) continue // peer is quiet; keep waiting
+    throw error
   }
-  if ('value' in next) { render(next.value); continue }
-  break                                                  // { ended }: normal terminal
 }
 
-await run(notifications.beginDisable(), 5_000)
+await notifications.beginDisable().wait(5_000)
 ```
 
 The loop **is** the listener: there is no callback registration and no queue of your own — the
-native lane is already bounded, `bleng.timeout` means "nothing yet", and
+native lane is already bounded, `isBlengTimeout(error)` (`bleng.timeout`) means "nothing yet", and
 `ended.reason === 'overflowed'` means "you fell behind". One lane still has one consumer; when
 several components need the same values, share it with `shareLane`.
 
 **Notice a link that ended without you**
 
 ```ts
-const end = await connection.awaitEnd(30_000)   // retained: readable more than once
-if ('ended' in end && end.ended.reason === 'unrequested') {
-  showLostLink(connection, end.ended.failure)
+try {
+  const ended = await connection.awaitEnd(30_000) // retained: readable more than once
+  if (ended.reason === 'unrequested') {
+    showLostLink(connection, ended.failure)
+  }
+} catch (error) {
+  if (!isBlengTimeout(error)) throw error
 }
-if (connection.isConnected() === false) {
+if (!connection.isConnected) {
   // this lane's observation, not a fresh probe of the peer
 }
 ```
 
-`reason` is `'requested'` (this capability submitted the disconnect), `'unrequested'` (peer, stack
-or adapter reset) or `'ownerClosed'` (observation ended because the engine retired — not a claim
+`reason` is `'requested'` (this capability submitted the disconnect), `'unrequested'` (peer, stack,
+or adapter reset), or `'ownerClosed'` (observation ended because the engine retired — not a claim
 that the link is down).
 
-**Reconnect after a passive loss**
+**Deduplicate repeated scan advertisements from the same device**
 
-There is no implicit retry, because a retry while the peer is gone must not spin.
+Even with the default `allowDuplicates: false`, the scan lane can legitimately deliver more than one
+advertisement for the same physical peer: the engine coalesces identical, RSSI-only, and subset
+repeats (up to 4,096 seen peers per session), while still forwarding `SCAN_RSP` enrichments (such as
+a newly observed `localName`, `serviceData`, or `manufacturerData`), dynamic beacon payloads, or
+observations from a new scan session. With `allowDuplicates: true`, every radio packet is delivered
+(useful for live RSSI meters or dynamic beacons).
+
+Always key your device table by `advertisement.peripheral.key` (stable across the lifetime of one
+`BlengCentral`) rather than `localName`, merge newly populated fields non-destructively, and guard
+auto-connect so a follow-up `SCAN_RSP` packet does not submit a second concurrent `beginConnect()`:
 
 ```ts
-const end = await connection.awaitEnd(30_000)
-if ('ended' in end && end.ended.reason === 'unrequested') {
-  const scan = requireAccepted(central.beginScan({ serviceUuids: [HEART_RATE] }))
-  for (;;) {
-    const next = await scan.nextEvent(10_000)
-    if (isBlengFailure(next)) {
-      if (next.failure.code === 'bleng.timeout') continue
-      break
-    }
-    if ('advertisement' in next) {
-      await run(next.advertisement.peripheral.beginConnect(), 10_000)
-      break
-    }
-    break
-  }
-  await run(scan.beginStop(), 10_000)
+type DiscoveredPeer = {
+  peripheral: BlengPeripheral
+  localName?: string
+  advertisedServices: string[]
+  manufacturerData: BlengManufacturerData[]
+  serviceData: BlengServiceData[]
+  rssi?: number
+  connectable?: boolean
+  lastSeenAt: number
+}
+
+const peers = new Map<string, DiscoveredPeer>()
+
+function upsertAdvertisement(ad: BlengScanAdvertisement) {
+  const key = ad.peripheral.key
+  const prev = peers.get(key)
+  peers.set(key, {
+    peripheral: ad.peripheral,
+    localName: ad.localName ?? prev?.localName,
+    advertisedServices:
+      ad.advertisedServices.length > 0 ? ad.advertisedServices : (prev?.advertisedServices ?? []),
+    manufacturerData:
+      ad.manufacturerData.length > 0 ? ad.manufacturerData : (prev?.manufacturerData ?? []),
+    serviceData: ad.serviceData.length > 0 ? ad.serviceData : (prev?.serviceData ?? []),
+    rssi: ad.rssi ?? prev?.rssi,
+    connectable: ad.connectable ?? prev?.connectable,
+    lastSeenAt: Date.now(),
+  })
 }
 ```
 
-Both platforms can ask for a standing link with `beginAutoConnect()` — Android's
-`connectGatt(autoConnect = true)` and CoreBluetooth's `connect`, which stays pending until the peer is
-connectable. Neither reconnects *after* an established link ends, which is why the loop above
-re-addresses the peer with a fresh connect. The name comes from the Android flag it maps to; it is
-not a persistent keep-alive, and retrying or persisting a link across app launches is your policy.
+If you auto-connect upon finding a target peer, set a guard flag and call `await scan.beginStop().wait(5_000)`
+before submitting `beginConnect()` so a follow-up packet for the same peer cannot trigger a duplicate
+connect (`busy`).
+
+**Unstable signal (out of range & back) and peer power-off**
+
+At the BLE Link Layer, moving out of range and pulling power (hard power-off) look identical to the
+host: the OS stack waits until the negotiated **Link Supervision Timeout** (typically a few seconds)
+expires before reporting the drop. A graceful software power-off sends `LL_TERMINATE_IND` and drops
+within milliseconds. In both cases, BLEngine reacts across all three host surfaces consistently:
+
+1. **`connection.awaitEnd()`** settles with `ended.reason === 'unrequested'` (retained and
+   re-readable; `ended.failure?.platform` carries diagnostic OS codes such as Android GATT status
+   `8` timeout / `19` peer terminate or Apple `CBError` `6` / `7` — always branch on `reason`, never
+   on numeric platform codes).
+2. **Every active `BlengSubscription`** ends cleanly with `{ kind: 'ended', ended: { reason: 'connectionClosed' } }`.
+3. **In-flight GATT reads, writes, or discoveries** reject with `BlengOperationError` instead of
+   hanging, and the old `BlengConnection` + `BlengGattSession` become permanently unusable.
+
+Keep `bleng.timeout` distinct from link loss: a `nextEvent()` timeout only means the peer sent no
+data during your poll window. To warn about weak signal early, poll `connection.beginReadRssi().wait()`
+explicitly. When the link actually drops (`unrequested`), use a single-flight reconnect loop with
+exponential backoff and `peripheral.beginAutoConnect()` (letting the OS wait in low power until the
+peer walks back into range or powers back on), and **always re-run `beginDiscoverGatt()` and
+`beginSubscription()`** on the new connection:
+
+```ts
+import { isBlengTimeout, run } from '@blengine/react-native-bleng'
+
+async function maintainLink(
+  peripheral: BlengPeripheral,
+  signal: AbortSignal,
+  onStatus: (state: 'connected' | 'waiting_for_peer') => void,
+) {
+  let backoffMs = 1_000
+  while (!signal.aborted) {
+    // 1. Wait for the peer to return in range or power back on; AbortSignal submits native cancel().
+    onStatus('waiting_for_peer')
+    const connection = await run(peripheral.beginAutoConnect(), { timeoutMs: 60_000, signal })
+    backoffMs = 1_000
+    onStatus('connected')
+
+    // 2. Always build a fresh GATT topology and re-enable subscriptions on the new connection.
+    const session = await run(connection.beginDiscoverGatt(), { timeoutMs: 10_000, signal })
+    const notifications = session.services[0].characteristics[0].beginSubscription()
+    await notifications.waitUntilEnabled(5_000)
+
+    // 3. Observe until the link drops (supervision timeout, power-off, or local disconnect).
+    for (;;) {
+      try {
+        const ended = await connection.awaitEnd(30_000)
+        if (ended.reason !== 'unrequested') return // requested disconnect or ownerClosed
+        break
+      } catch (error) {
+        if (!isBlengTimeout(error)) throw error
+      }
+    }
+
+    // 4. Debounce/backoff before the next auto-connect to avoid thrashing at signal edge.
+    await new Promise((resolve) => setTimeout(resolve, backoffMs))
+    backoffMs = Math.min(backoffMs * 2, 30_000)
+  }
+}
+```
+
+If the peer stays powered off, either let `beginAutoConnect()` wait with a UI Cancel button wired to
+`controller.abort()`, or enforce an upper deadline (such as `60_000` ms above) and fall back to
+manual reconnect when `isBlengTimeout(error)` triggers.
+
+**Reconnect after a passive loss**
+
+```ts
+const ended = await connection.awaitEnd(30_000)
+if (ended.reason === 'unrequested') {
+  const scan = central.beginScan({ serviceUuids: [HEART_RATE] })
+  await scan.waitUntilStarted(5_000)
+  for (;;) {
+    try {
+      const next = await scan.nextEvent(10_000)
+      if (next.kind === 'ended') break
+      await next.advertisement.peripheral.beginConnect().wait(10_000)
+      break
+    } catch (error) {
+      if (isBlengTimeout(error)) continue
+      throw error
+    }
+  }
+  await scan.beginStop().wait(10_000)
+}
+```
 
 **Cancel an operation you may no longer need**
 
 ```ts
-const pending = pendingOperation(connection.beginDiscoverGatt(), 30_000)
-screenTimeout.then(() => void pending.cancel())   // a request; the operation still settles
-const outcome = await pending.result             // success, or failure.code === 'bleng.cancelled'
+const discovery = connection.beginDiscoverGatt()
+screenTimeout.then(() => void discovery.cancel()) // a request; the operation still settles
+const session = await discovery.wait(30_000)      // success, or rejects with code === 'bleng.cancelled'
 ```
 
-Only operations the platform can withdraw accept a cancel; the rest resolve with
-`outcome: 'notCancellable'` and settle normally.
+Or bind an `AbortSignal`:
+
+```ts
+const controller = new AbortController()
+const session = await run(connection.beginDiscoverGatt(), {
+  timeoutMs: 30_000,
+  signal: controller.signal,
+})
+```
+
+Only operations the platform can withdraw accept a cancel; the rest resolve with `'notCancellable'`
+and settle normally.
 
 **Watch the adapter in real time**
 
-The adapter lane delivers changes offered **after** you registered, so seed the screen from
-`initialize()` and merge what the lane reports.
-
 ```ts
-let snapshot = requireOutcome(await central.initialize()).snapshot
+let snapshot = await central.initialize()
 render(snapshot)
 
-const lane = requireAccepted(central.beginAdapterObservation())
+const lane = central.beginAdapterObservation()
 for (;;) {
-  const next = await lane.nextEvent(30_000)
-  if (isBlengFailure(next)) {
-    if (next.failure.code === 'bleng.timeout') continue   // idle; the radio said nothing
-    break                                                // { failure } that ends observation
+  try {
+    const next = await lane.nextEvent(30_000)
+    if (next.kind === 'ended') break
+    snapshot = next.snapshot
+    render(snapshot)
+  } catch (error) {
+    if (isBlengTimeout(error)) continue // idle; the radio said nothing
+    throw error
   }
-  if ('snapshot' in next) { snapshot = next.snapshot; render(snapshot); continue }
-  break                                                  // { ended }
 }
 ```
 
-- `snapshot` is the platform's report (`state` + both authorizations), never an App inference.
-- It replays nothing; `bleng.timeout` means “no change”, not “no radio”.
-- Several observers coexist and each receives every later snapshot (bounded, overflow fails closed).
-
 **Two links at once**
 
-Every capability is a handle, so two connections never share an id or a session:
-
 ```ts
-const a = requireOutcome(await run(peerA.beginConnect(), 10_000)).connection
-const b = requireOutcome(await run(peerB.beginConnect(), 10_000)).connection
-const sessionA = requireOutcome(await run(a.beginDiscoverGatt(), 10_000)).session
-const sessionB = requireOutcome(await run(b.beginDiscoverGatt(), 10_000)).session
-// `sessionA.services()[0]` belongs to A only; reads name their own characteristic capability.
+const a = await peerA.beginConnect().wait(10_000)
+const b = await peerB.beginConnect().wait(10_000)
+const sessionA = await a.beginDiscoverGatt().wait(10_000)
+const sessionB = await b.beginDiscoverGatt().wait(10_000)
+// `sessionA.services[0]` belongs to A only; reads name their own characteristic capability.
 ```
-
-**Drive a lane from React**
-
-Lanes are pulled, so a screen runs the loop in an effect and stops it on unmount; the full
-`ScanScreen` example is in
-[Driving a lane from React](#driving-a-lane-from-react).
 
 ## Five rules worth reading first
 
 | # | rule | what it means in practice |
 |---|---|---|
-| 1 | **`begin*()` does not do the work — it submits it** | The call returns either one capability or a `failure`. A refusal is synchronous; the outcome arrives through that capability's own `wait(ms)`. |
-| 2 | **Every wait has *your* deadline** | `timeoutMs` is an argument, not a setting. `bleng.timeout` says your bound expired — never that the link is down, the device is gone or the operation failed. |
-| 3 | **A receipt is not delivery; a cancel is not rollback** | "Accepted" means the platform took the request. A cancel records a request — the peer may still finish the write, read or pairing. Only operations the platform can withdraw accept one; the rest answer `outcome: 'notCancellable'`. |
-| 4 | **One pending pull per lane** | A second concurrent `nextEvent` is a contract violation, not a queue. Several consumers share one lane through `shareLane`. |
-| 5 | **Unsupported is a typed refusal** | When a platform has no equivalent, the result is `bleng.dispatch_rejected.not_supported`. It is never emulated or silently ignored. |
+| 1 | **`begin*()` submits immediately and returns a handle** | A refused submission throws `BlengOperationError` synchronously; an accepted submission returns a `BlengOperation<T>` or lane whose `wait(ms?)` / `nextEvent(ms?)` settles asynchronously. |
+| 2 | **Every wait has *your* deadline** | `timeoutMs` defaults to `DEFAULT_OPERATION_TIMEOUT_MS` (`10_000` ms) and can be passed per call. `bleng.timeout` says your bound expired — never that the link is down or the peer is gone. |
+| 3 | **A receipt is not delivery; a cancel is not rollback** | "Accepted" means the platform took the request. `cancel()` returns a `BlengCancelOutcome` receipt — the peer may still finish the write, read, or pairing. |
+| 4 | **One pending pull per lane** | A second concurrent `nextEvent` rejects with `delivery.pull_busy`. Several consumers share one lane through `shareLane`. |
+| 5 | **Unsupported is a typed refusal** | When a platform has no equivalent, the call throws/rejects with `bleng.dispatch_rejected.not_supported`. It is never emulated or silently ignored. |
 
 ## The model: three shapes, one contract
 
@@ -273,7 +378,7 @@ flowchart TD
     adapterLane["BlengAdapterObservation lane"]
     scanLane["BlengScan lane"]
     advertisement["advertisement"]
-    connectOp["BlengConnect operation"]
+    connectOp["BlengOperation&lt;BlengConnection&gt;"]
     connection["BlengConnection"]
     session["BlengGattSession"]
     characteristic["BlengGattCharacteristic"]
@@ -293,132 +398,88 @@ Three shapes, and only three:
 
 | shape | examples | lifetime | how you wait |
 |---|---|---|---|
-| **lane** | `BlengScan`, `BlengSubscription`, `BlengAdapterObservation`, `BlengCompanionPresence` | long-lived, streams events | `nextEvent(ms)`, one pending pull at a time |
-| **operation** | `BlengRead`, `BlengWrite`, `BlengConnect`, `BlengMtu`, … | one bounded request/response | `wait(ms)`, once |
-| **retained end** | `BlengConnection` | long-lived link, terminal stays readable | `awaitEnd(ms)`, re-readable |
-
-Every `begin*()` returns **either** one capability under a named key, **or** a failure:
-
-```ts
-const submission = characteristic.beginRead()
-if ('failure' in submission) {
-  // refused before anything was submitted; nothing is pending
-} else {
-  const result = await submission.read.wait(5_000)
-  // result is { value: Uint8Array } | { failure }
-}
-```
-
-That union is the contract: absence of failure is success, a deadline is **your** bound (not a
-statement about the link), and a cancel receipt records a request, not rollback.
+| **operation** | `BlengOperation<T>`, `BlengBond` | one bounded request/response | `wait(timeoutMs?)`, once (or `run(op, { timeoutMs?, signal? })`) |
+| **lane** | `BlengScan`, `BlengSubscription`, `BlengAdapterObservation`, `BlengCompanionPresence` | long-lived, streams discriminated `kind` events | `nextEvent(timeoutMs?)` or `for await (const e of lane.events())` |
+| **retained end** | `BlengConnection` | long-lived link, terminal stays readable | `awaitEnd(timeoutMs?)`, re-readable |
 
 ## Capabilities at a glance
 
-Each capability is a native handle. `controls` are the methods you call on it; `produced by` is the
-call that returns it. Every one-shot capability exposes `wait`/`cancel` so the shape stays uniform,
-but only an operation the platform can still withdraw accepts a cancel — see
-[Which `cancel()` is real](#which-cancel-is-real).
+Each capability is an owner-scoped handle backed by Rust (`bleng-ffi`). Every single-shot
+`begin*()` returns `BlengOperation<T>` with `wait(timeoutMs?)` and `cancel()`. Read-only facts are
+plain `readonly` properties, and all four pull lanes also expose `events(options?)` as a standard
+`AsyncIterable` for `for await` loops.
 
 **Session, adapter and inventory**
 
-- `BlengCentral` — `createBlengCentral()` — `initialize`, `close`, `beginScan`,
-  `beginAdapterObservation`, `beginCompanionPresence`, `beginDeviceQuery`, `adoptPeripheral`,
-  `adoptPlatform`
-- `BlengAdapterObservation` — `central.beginAdapterObservation()` — `nextEvent`, `detach`
-- `BlengCompanionPresence` — `central.beginCompanionPresence()` — `nextEvent`, `detach`
-- `BlengDeviceQuery` — `central.beginDeviceQuery(kind, serviceUuids)` — `wait`, `cancel`
-- `BlengPlatformAdopt` — `central.adoptPlatform(platformId)` — `wait`, `cancel`
+- `BlengCentral` — `createBlengCentral()` / `getBlengCentral()` — `isClosed`, `initialize`, `close`,
+  `beginScan`, `beginAdapterObservation`, `beginCompanionPresence`, `beginDeviceQuery`,
+  `adoptPeripheral`, `beginAdoptPlatform`
+- `BlengAdapterObservation` — `central.beginAdapterObservation()` — `nextEvent`, `events`, `detach`
+- `BlengCompanionPresence` — `central.beginCompanionPresence()` — `nextEvent`, `events`, `detach`
 
 **Scanning and connecting**
 
-- `BlengScan` — `central.beginScan()` — `waitUntilStarted`, `nextEvent`, `beginStop`,
-  `cancelStart`, `isScanning`, `detach`
-- `BlengScanStop` — `scan.beginStop()` — `wait`, `cancel`
-- `BlengPeripheral` — a scan advertisement — `key`, `localName`, `beginConnect`, `beginAutoConnect`
-- `BlengConnect` — `peripheral.beginConnect()` — `wait`, `cancel`
-- `BlengConnection` — `connect.wait()` — `awaitEnd`, `isConnected`, `localName`,
-  `beginDiscoverGatt`, `beginDisconnect`, `beginReadRssi`, `beginQueryMtu`, `beginRequestMtu`,
-  `beginSetConnectionPriority`, `beginBond`, `beginRemoveBond`, `beginGattCacheRefresh`
-- `BlengDisconnect` — `connection.beginDisconnect()` — `wait`, `cancel`
+- `BlengScan` — `central.beginScan(options?)` — `isScanning`, `waitUntilStarted`, `cancelStart`,
+  `nextEvent`, `events`, `beginStop`, `detach`
+- `BlengPeripheral` — a scan advertisement or `adopt*()` — `key`, `localName`, `samePeripheral`,
+  `beginConnect`, `beginAutoConnect`
+- `BlengConnection` — `peripheral.beginConnect().wait()` — `isConnected`, `localName`,
+  `sameConnection`, `awaitEnd`, `beginDiscoverGatt`, `beginDisconnect`, `beginReadRssi`,
+  `beginQueryMtu`, `beginRequestMtu`, `beginSetConnectionPriority`, `beginBond`, `beginRemoveBond`,
+  `beginGattCacheRefresh`
+- `BlengBond` (`extends BlengOperation<BlengBondState>`) — `connection.beginBond(pin?)` /
+  `beginRemoveBond()` — `wait`, `cancel`, `nextState`
 
-**GATT**
+**GATT & Subscriptions**
 
-- `BlengGattDiscovery` — `connection.beginDiscoverGatt()` — `wait`, `cancel`
-- `BlengGattSession` — `discovery.wait()` — `services`
-- `BlengGattService` — `session.services()` — `uuid`, `kind`, `characteristics`
-- `BlengGattCharacteristic` — `service.characteristics()` — `uuid`, `properties`, `descriptors`,
+- `BlengGattSession` — `connection.beginDiscoverGatt().wait()` — `services`, `sameSession`
+- `BlengGattService` — `session.services` — `uuid`, `kind`, `characteristics`
+- `BlengGattCharacteristic` — `service.characteristics` — `uuid`, `properties`, `descriptors`,
   `beginRead`, `beginWrite`, `beginSubscription`
-- `BlengGattDescriptor` — `characteristic.descriptors()` — `uuid`, `beginRead`, `beginWrite`
-- `BlengRead` — `characteristic.beginRead()` — `wait`, `cancel`
-- `BlengWrite` — `characteristic.beginWrite()` — `wait`, `cancel`
-- `BlengDescriptorRead` — `descriptor.beginRead()` — `wait`, `cancel`
-- `BlengDescriptorWrite` — `descriptor.beginWrite(value)` — `wait`, `cancel`
-- `BlengRssi` — `connection.beginReadRssi()` — `wait`, `cancel`
+- `BlengGattDescriptor` — `characteristic.descriptors` — `uuid`, `beginRead`, `beginWrite`
+- `BlengSubscription` — `characteristic.beginSubscription(mode?)` — `waitUntilEnabled`,
+  `cancelEnable`, `nextEvent`, `events`, `beginDisable`, `detach`
+- `BlengOperation<T>` — returned by every single-shot `begin*()` — `wait`, `cancel`
 
-**Link tuning**
-
-- `BlengMtu` — `connection.beginQueryMtu()` / `connection.beginRequestMtu(mtu)` — `wait`, `cancel`
-- `BlengPriority` — `connection.beginSetConnectionPriority(priority)` — `wait`, `cancel`
-- `BlengBond` — `connection.beginBond()` / `connection.beginRemoveBond()` — `wait`, `cancel`,
-  `nextState`
-- `BlengGattCacheRefresh` — `connection.beginGattCacheRefresh()` — `wait`, `cancel`
-
-**Streams**
-
-- `BlengSubscription` — `characteristic.beginSubscription()` — `waitUntilEnabled`, `cancel`,
-  `nextEvent`, `beginDisable`, `detach`
-- `BlengSubscriptionDisable` — `notifications.beginDisable()` — `wait`, `cancel`
-
-The full list of exported types — including every union member — is the generated
-[`abi-freeze-inventory.md`](../../docs/research/abi-freeze/abi-freeze-inventory.md#2-js--规格面); this
-page documents behaviour, not the type inventory.
+The full list of exported types is the generated
+[`abi-freeze-inventory.md`](../../docs/research/abi-freeze/abi-freeze-inventory.md#2-js--规格面).
 
 ## Session and app wiring
 
 **Construct and look up**
 
-- `createBlengCentral()` → `BlengCentral` — always constructs a **new** central; construction does not
-  initialize BLE.
+- `createBlengCentral()` → `BlengCentral` — always constructs a **new** central; construction does
+  not initialize BLE.
 - `getBlengCentral()` → the one central for this JS runtime — the normal app entry point.
-- `closeBlengCentral()` — closes that runtime central explicitly.
+- `closeBlengCentral()` → `Promise<void>` — closes that runtime central explicitly (rejects with
+  `BlengOperationError` on retirement/cleanup failure).
 
 **Lifecycle**
 
-- `central.initialize()` → `Promise<BlengInitializeResult>` — `{ snapshot }` or `{ failure }`;
-  `snapshot` is `{ state, scanAuthorization, connectionAuthorization, name? }`. Resolves (does not
-  reject) even when the radio is off or access is denied. Unwrap with `requireOutcome(result).snapshot`.
-- `central.close()` → `Promise<BlengCloseResult>` — `{ closed, failure? }`; closure is independent of
-  cleanup success.
+- `central.initialize()` → `Promise<BlengAdapterSnapshot>` — resolves with
+  `{ state, scanAuthorization, connectionAuthorization, name? }` even when the radio is off or
+  access is denied; rejects with `BlengOperationError` on startup/assembly failure.
+- `central.close()` → `Promise<void>` — retires the owner and verifies native resource-zero
+  cleanup, rejecting with `BlengOperationError` if retirement fails or resources remain after
+  closure (`central.isClosed` reports whether logical closure completed).
 
 **Submissions**
 
-- `central.beginScan(options?)` → `BlengScanSubmission` — `{ serviceUuids?, namePrefix?, exactName?,
-  companyId?, minRssi?, manufacturerData?, android?, allowDuplicates? }` (omit `options` for an unfiltered scan).
-- `central.beginDeviceQuery(kind, serviceUuids)` → `BlengDeviceQuerySubmission` — `{ query }` or
-  failure; read-only inventory.
-- `central.beginCompanionPresence()` → `BlengCompanionPresenceSubmission` — `{ companionPresence }` or
-  failure; presence of opted-in associations.
-- `central.adoptPeripheral(key)` → `BlengPeripheralAdoptSubmission` — `{ peripheral }` or failure;
-  re-address an inventory record.
-- `central.adoptPlatform(platformId)` → `BlengPlatformAdoptSubmission` — `{ adoption }` or failure;
-  `adoption.wait(ms)` → `BlengPlatformAdoptResult` — `{ peripheral }` or failure. Resolve a saved
-  platform identity into a capability without scanning. (`BlengPlatformAdoptSubmission` =
-  `BlengPlatformAdoptAccepted` | `BlengFailure`; `BlengPlatformAdoptResult` = `BlengPlatformAdoptOutcome`
-  | `BlengFailure`.)
+- `central.beginScan(options?)` → `BlengScan`
+- `central.beginDeviceQuery(kind, serviceUuids?)` → `BlengOperation<BlengDeviceInfo[]>`
+- `central.beginCompanionPresence()` → `BlengCompanionPresence`
+- `central.adoptPeripheral(key)` → `BlengPeripheral`
+- `central.beginAdoptPlatform(platformId)` → `BlengOperation<BlengPeripheral>`
 
 `state` is `'unknown' | 'unavailable' | 'poweredOff' | 'poweredOn' | 'resetting'`; authorization is
 `'notRequired' | 'notDetermined' | 'denied' | 'restricted' | 'authorized'`.
 
-`initialize()` is bounded by the library (currently 30 s of owner assembly, including backend
-attach and the initialize operation). A bound hit is a `{ failure }` with `domain: 'lifecycle'` and
-`code: 'bleng.timeout'`; native work may still be running, so `close()` is the only meaningful next
-step. `close()` waits for native cleanup without an upper bound. Do not wrap either call in
-`Promise.race` to fake a timeout — that does not cancel the native work.
+`initialize()` is bounded by the library (currently 10 s of owner assembly). A bound hit rejects
+with `BlengOperationError` (`domain: 'lifecycle'`, `code: 'bleng.timeout'`); native work may still
+be running, so `close()` is the only meaningful next step.
 
 All UUID inputs accept 4, 8, 32 or 36 hexadecimal characters (with or without hyphens) and are
-canonicalized to lowercase hyphenated 128-bit form. Every UUID returned by the API (advertisements,
-services, characteristics, descriptors) is already in that canonical form, so string comparison is
-safe once you compare the API's own output.
+canonicalized to lowercase hyphenated 128-bit form.
 
 ### React and Fast Refresh
 
@@ -437,22 +498,20 @@ function Screen() {
 
 - `BlengProvider` resolves the runtime central unless you pass an explicit `central`.
 - The slot lives on `globalThis`, so **React Fast Refresh keeps the same central and live
-  capabilities**. Re-evaluating a module does not create a second engine.
-- A full reload or process restart is a new JS runtime. RN invalidates the old native engine;
-  owners and capabilities are gone by design, so the app reconnects. Nothing resurrects them.
+  capabilities**.
+- A full reload or process restart creates a new JS runtime; native retires the previous owner.
 - Mounting/unmounting `BlengProvider` never starts or closes BLE. Closing is explicit:
   `closeBlengCentral()`.
 
 ### Driving a lane from React
 
-Lanes are pull-based: `nextEvent(ms)` returns one event, so a screen drives the loop from an effect.
-Keep exactly one pull in flight, stop on `ended`, and treat `bleng.timeout` as "idle", not as an end.
-
 ```tsx
 import { useEffect, useState } from 'react'
 import {
-  isBlengFailure, requireAccepted, useBlengCentral,
-  type BlengScan, type BlengScanAdvertisement,
+  isBlengTimeout,
+  useBlengCentral,
+  type BlengScan,
+  type BlengScanAdvertisement,
 } from '@blengine/react-native-bleng'
 
 function ScanScreen() {
@@ -464,34 +523,31 @@ function ScanScreen() {
     let scan: BlengScan | undefined
 
     const loop = async () => {
-      const submission = central.beginScan({ serviceUuids: ['180d'] })
-      if (isBlengFailure(submission)) return // refused before submission; handle the failure
-      const accepted = requireAccepted(submission)
-      scan = accepted
-      // `waitUntilStarted` answers with a receipt: a failure is carried, not thrown.
-      if (isBlengFailure(await accepted.waitUntilStarted(5_000))) return
+      try {
+        scan = central.beginScan({ serviceUuids: ['180d'] })
+        await scan.waitUntilStarted(5_000)
 
-      while (active) {
-        const next = await accepted.nextEvent(5_000)
-        if (!active) break
-        if (isBlengFailure(next)) {
-          if (next.failure.code === 'bleng.timeout') continue // idle; not an end
-          break
+        while (active) {
+          try {
+            const next = await scan.nextEvent(5_000)
+            if (!active) break
+            if (next.kind === 'ended') break
+            setFound((previous) => [...previous.slice(-63), next.advertisement])
+          } catch (error) {
+            if (!active) break
+            if (isBlengTimeout(error)) continue // idle; not an end
+            break
+          }
         }
-        if ('advertisement' in next) {
-          setFound(previous => [...previous.slice(-63), next.advertisement])
-          continue
-        }
-        break // { ended }: normal terminal
+      } catch {
+        // Handle refused start or fatal lane error in your UI state.
       }
     }
 
     void loop()
     return () => {
       active = false
-      // Unmount stops scanning if we still own it. A pending nextEvent settles at its own timeout.
-      const stopping = scan?.beginStop()
-      if (stopping && !isBlengFailure(stopping)) void stopping.stop.wait(5_000)
+      if (scan) void scan.beginStop().wait(5_000).catch(() => {})
     }
   }, [central])
 
@@ -499,910 +555,366 @@ function ScanScreen() {
 }
 ```
 
-- Do not start a second pull before the previous `nextEvent` settles; a concurrent pull resolves
-  `delivery.pull_busy`.
-- `{ ended }` is a normal terminal, not a failure: leave the loop and update the UI.
-- Unmount is not `close()`: other screens and connections keep running. Close the central only when
-  the whole runtime is done.
-- If two components need the same stream, share one pull loop with `shareLane` instead of starting
-  two.
-
 ## Adapter state
 
 ```ts
-const lane = requireAccepted(central.beginAdapterObservation())
-const next = await lane.nextEvent(30_000) // { snapshot } | { ended } | { failure }
+const lane = central.beginAdapterObservation()
+const next = await lane.nextEvent(30_000) // { kind: 'snapshot', snapshot } | { kind: 'ended', ended }
 ```
 
-- This is the **only** surface that reports a radio change after `initialize()`. `snapshot` is what the
-  platform reported (`state` plus both authorizations), never an App inference.
-- A timeout is **your** bound (`bleng.timeout`); it neither ends observation nor says anything about
-  the radio.
-- `ended.reason` is `'ownerClosed'` (the engine retired — the end of *observation*) or `'detached'`
-  (this endpoint stopped observing; other observers are unaffected).
-- It is a coexisting lane: several observers on one central each receive every snapshot offered after
-  they registered. Storage is bounded (64) and overflow fails closed instead of dropping state.
-- Observing **never** triggers recovery and **never** changes the radio: when the radio really goes
-  away (or reports `'resetting'`, invalidating cached native handles), the operations are what fail,
-  not this stream.
+- This is the **only** surface that reports a radio change after `initialize()`.
+- A timeout rejects with `BlengOperationError` (`isBlengTimeout(error) === true`); it neither ends
+  observation nor says anything about the radio.
+- `ended.reason` is `'ownerClosed'` or `'detached'`.
+- Several observers on one central coexist (bounded 64-item buffer; overflow fails closed).
 
 ## Scan
 
 ```ts
-const scan = requireAccepted(central.beginScan())
-const started = await scan.waitUntilStarted(5_000) // { failure? }; absence of failure is the start
-const next = await scan.nextEvent(5_000)          // one pending pull at a time
+const scan = central.beginScan()
+await scan.waitUntilStarted(5_000)
+const next = await scan.nextEvent(5_000) // { kind: 'advertisement', advertisement } | { kind: 'ended', ended }
 ```
 
-**Options.** `serviceUuids` (any-match), `namePrefix` / `exactName` (local-name filters), `companyId`
-(manufacturer id presence), `minRssi` (advertisement RSSI at or above the threshold; an absent RSSI
-does not match), `manufacturerData` (a `BlengManufacturerDataFilter`: `{ companyId, data, mask? }`,
-where the payload must start with `data`, or match it byte-for-byte under `mask`) and `android`.
-`allowDuplicates` is a reporting hint, not a filter. All of these are applied by the engine's fixed
-predicate on both platforms; they are not a promise about native scan filter offload.
-
-**Android-only tuning.** `android` is `BlengAndroidScanOptions`: `scanMode`
-(`BlengAndroidScanMode`), `phy` (`BlengAndroidScanPhy`, requires API 26), `reportDelayMs` (0–5000)
-and `legacy` (requires API 27). They change how Android scans, never what matches. Apple has no
-equivalent, so a scan that sets `android` is refused with
-`bleng.dispatch_rejected.not_supported` instead of scanning with different behaviour.
-
-**Events.**
-
-- `nextEvent` resolves to `{ advertisement }`, `{ ended }` or `{ failure }`. A timeout does **not**
-  stop native scanning; it is your bound.
-- `ended.reason` is `'requested'` (a stop), `'systemSuspended'`, `'failed'`, `'ownerClosed'` or
-  `'overflowed'`; `failure` is present only when the platform reported one. `'overflowed'` ends only
-  this observation lane: the native scan and every operation keep running.
-- `advertisement` carries `peripheral` (opaque, owner-bound), `localName?`, `advertisedServices`,
-  `manufacturerData[]`, `serviceData[]`, `rssi?`, `connectable?`. No device identities cross in.
-
-**Identity.** `peripheral.key()` is an opaque, owner-scoped key that is stable across advertisements
-of the same peer. Use it as a map key to deduplicate a scan list; it is **not** a platform device id
-and cannot address native state. The same key in another owner means nothing.
-
-**State and control.**
-
-- `scan.isScanning()` is this lane's own knowledge: `true` only between a confirmed start and a
-  terminal it observed. Before the platform confirms the start it is `false`, and so is an ended or
-  overflowed lane; `false` never claims the native scan is stopped.
-- **Scanning runs until it ends.** `scan.beginStop()` → `{ stop }` → `stop.wait(ms)` (or
-  `run(scan.beginStop(), ms)`); once processed, the lane reports `ended.reason='requested'`. A
-  `nextEvent` timeout is only *your* bound and never stops the native scan, so stop explicitly when
-  you have what you need. `cancelStart()` can really withdraw a start that has not settled; a stop
-  is the teardown authority, so `stop.cancel()` answers `outcome: 'notCancellable'`
-  ([which cancels are real](#which-cancel-is-real)).
-- **One pending pull.** A second concurrent `nextEvent` resolves `{ failure }` with
-  `domain: 'delivery'`, `code: 'delivery.pull_busy'`; it does **not** throw, and it leaves the
-  pending pull and the native scan untouched. Several consumers should use `shareLane` (see below)
-  instead of racing two pulls.
-- `scan.detach()` ends local observation only; native scanning stays independent until stopped.
-- Observation delivery is a bounded FIFO (64 events, oldest retained); overflow ends this lane as
-  `ended.reason='overflowed'` instead of dropping an advertisement silently. Pull continuously: a
-  consumer that stops pulling is what fills it.
+- **Options.** `serviceUuids`, `namePrefix`, `exactName`, `companyId`, `minRssi`,
+  `manufacturerData` (`{ companyId, data, mask? }`), `android` (`scanMode`, `phy`, `reportDelayMs`,
+  `legacy`), and `allowDuplicates` (default `false`). Apple refuses scans that set `android` with
+  `bleng.dispatch_rejected.not_supported`.
+- **Events.** `nextEvent(timeoutMs?)` resolves to `{ kind: 'advertisement', advertisement }` or
+  `{ kind: 'ended', ended }`, or rejects with `BlengOperationError` on timeout/fault.
+  For ergonomic iteration, `for await (const event of scan.events())` transparently skips
+  `bleng.timeout` and calls `detach()` on early exit (without stopping the radio scan).
+  `ended.reason` is `'requested'`, `'systemSuspended'`, `'failed'`, `'ownerClosed'`, or
+  `'overflowed'`.
+- **Identity.** `peripheral.key` is an opaque, owner-scoped key stable across advertisements of
+  the same peer (`peripheral.samePeripheral(other)` checks native identity).
+- **State and control.** `scan.isScanning` reflects this lane's confirmed start; `scan.beginStop()`
+  returns `BlengOperation<void>`; `scan.cancelStart()` returns `Promise<BlengCancelOutcome>`;
+  `scan.detach()` ends local observation only.
+- **One pending pull.** A concurrent `nextEvent` rejects with `delivery.pull_busy`. Buffer is 64
+  events FIFO; overflow ends the lane with `ended.reason === 'overflowed'`.
 
 ## Connect
 
 ```ts
-const connect = requireAccepted(advertisement.peripheral.beginConnect())
-const { connection } = await connect.wait(5_000)     // or pendingOperation(...)
-const next = await connection.awaitEnd(10_000)       // retained: readable more than once
+const connection = await advertisement.peripheral.beginConnect().wait(5_000)
+const ended = await connection.awaitEnd(10_000) // BlengEnd { reason, failure? } — retained
 ```
 
-**Link end.** `awaitEnd` resolves to `{ ended: { reason, failure? } }` or `{ failure }`. `reason` is
-`'requested'` (this capability submitted the disconnect), `'unrequested'` (peer/stack/adapter reset),
-or `'ownerClosed'` (observation ended because the engine retired — not a claim that the link is down).
-
-**Observations, not probes.**
-
-- `connection.isConnected()` is `true` only while this connection's own lane sees the link up. A
-  connect still awaiting platform confirmation reports `false`, as does an ended lane; it is not a
-  fresh probe of the peer.
-- `connection.localName()` is the peer's self-reported advertisement name carried by the peripheral
-  that submitted the connect. It is the name observed in the advertisement, not a fresh platform
-  read and not a claim about the live link; it is `undefined` when the peer advertised no name and
-  for a capability adopted from an inventory key.
-
-**Auto-connect and disconnect.**
-
-- `advertisement.peripheral.beginAutoConnect()` asks for a standing link: establish it whenever the
-  peer becomes available. Both platforms express this by **waiting** — Android passes `autoConnect =`
-  `true` to `connectGatt`, and CoreBluetooth's `connect` stays pending until the peripheral is
-  connectable. Neither reconnects *after* an established link ends (a connection id is terminal), so a
-  peer that returns later needs a new connect.
-- `connection.beginDisconnect()` → `{ disconnect }` → `disconnect.wait(ms)`. A disconnect is the
-  teardown authority, so `disconnect.cancel()` answers `outcome: 'notCancellable'`
-  ([which cancels are real](#which-cancel-is-real)).
+- `awaitEnd(timeoutMs?)` resolves with `BlengEnd` (`reason`: `'requested' | 'unrequested' | 'ownerClosed'`,
+  optional `failure`), or rejects with `BlengOperationError` on timeout/fault.
+- `connection.isConnected` reflects this connection lane's observation (not a probe).
+- `connection.localName` returns the self-reported advertisement name carried by the peripheral.
+- `connection.sameConnection(other)` checks whether two handles refer to the same native connection
+  generation.
+- `peripheral.beginAutoConnect()` returns `BlengOperation<BlengConnection>` (standing connect on
+  both Android and iOS; neither reconnects after an established link ends).
+- `connection.beginDisconnect()` returns `BlengOperation<void>` (teardown authority;
+  `cancel()` resolves `'notCancellable'`).
 
 ## Device inventory and adopt
 
-`central.beginDeviceQuery(kind, serviceUuids)` reads a **read-only inventory**, where `kind` is a
-`BlengDeviceQueryKind` (`'connected' | 'bonded' | 'companion'`). `query.wait(ms)` resolves to a
-`BlengDeviceQueryResult` (`BlengDeviceQueryOutcome` with `BlengDeviceInfo[]`, or
-`BlengFailure`).
-
 ```ts
-const query = requireAccepted(central.beginDeviceQuery('connected', [HEART_RATE]))
-const { devices } = await query.wait(5_000)   // BlengDeviceInfo[]
-const { peripheral } = requireAccepted(central.adoptPeripheral(devices[0].key))
+const devices = await central.beginDeviceQuery('connected', [HEART_RATE]).wait(5_000)
+const peripheral = central.adoptPeripheral(devices[0].key)
+
+// Persistent-identity path (no scan required):
+const restored = await central.beginAdoptPlatform(savedPlatformId).wait(5_000)
+const connection = await restored.beginConnect().wait(10_000)
 ```
 
-- Each `BlengDeviceInfo` is `{ key, platformId?, localName?, connected, bonded }`; `key` is opaque
-  and comparable with `peripheral.key()`.
-- `platformId` is the platform's own identity for the same peer, when the platform exposes one:
-  Android reports the device address, Apple the `CBPeripheral` identifier. Treat it as **opaque** —
-  store it and compare it, never parse it, never log it. It is not promised stable across platforms,
-  OS versions or app reinstalls, and it can be absent (a privacy address the platform withholds).
-  Save it to match a record later, and pass it to `central.adoptPlatform(platformId)` to re-address
-  the peer without scanning (see below).
-- An inventory record is data, not a capability. To operate on one, adopt the key explicitly with
-  `central.adoptPeripheral(key)` → a `BlengPeripheral` (nothing is connected until you call
-  `beginConnect()`). This is how an iOS state-restored connection is re-addressed after a relaunch.
-- A backend that did not allocate the key refuses the later `connect` with a typed failure
-  (`BlengDeviceQuery` is reached through a `BlengDeviceQuerySubmission` =
-  `BlengDeviceQueryAccepted` | `BlengFailure`).
-
-**What `adoptPeripheral(key)` is.** A local capability constructor, not a platform call:
-
-- It sends nothing to the radio: no scan, no connect, no state change. The call answers
-  synchronously with `{ peripheral }` or `{ failure }`, and only a malformed key can fail *here*.
-- It mints a `BlengPeripheral` for a key **this owner already allocated** (a pulled advertisement or
-  an inventory record). Records are data on purpose — "listed" is not "addressable" — and adoption
-  is the explicit step between the two.
-- The handle's `key()` is that key; `localName()` is `undefined`, because this App never observed the
-  advertisement that named the peer (the inventory record carries the platform's display name).
-- Keys are **owner-scoped and not durable**: valid for this `BlengCentral` session only, so never
-  persist one across launches. Come back by querying the inventory again and adopting the new key —
-  that is the supported path for an iOS state-restored link.
-- Validation happens at the first command you submit through the handle, and the **backend** answers
-  it. A key this backend never allocated makes `beginConnect()`'s *operation terminal* fail with
-  `bleng.dispatch_rejected.invalid_request` (the message names the key); the submission itself is
-  accepted, so this is a command answer, not a constructor error. `adoptPeripheral` cannot ask the
-  radio whether the key exists — that is the whole point of keeping it local.
-- Two handles for one key are legal (both name the same peer), but only one link can exist at a
-  time: a second `beginConnect()` while that peripheral is linked is refused as busy.
-- `connected`/`bonded` are the platform's report. Android supports all three kinds; Apple supports
-  `connected` (requires at least one service UUID and returns the system-connected peripherals
-  advertising those services) and refuses `bonded` and `companion` with
-  `bleng.dispatch_rejected.not_supported`.
-
-**What `adoptPlatform(platformId)` is.** The persistent-identity path, for when the peer is not in
-any inventory this session pulled:
-
-```ts
-const { adoption } = requireAccepted(central.adoptPlatform(savedPlatformId))
-const { peripheral } = await adoption.wait(5_000)   // BlengPlatformAdoptResult
-const { connection } = await requireAccepted(peripheral.beginConnect()).wait(5_000)
-```
-
-- Unlike `adoptPeripheral`, this **is** a backend command: the platform has to answer whether it
-  knows the identity, so `wait(ms)` settles asynchronously. It never touches the radio for scanning
-  or connecting; it resolves identity only. Connect separately, or use `beginAutoConnect()` on
-  Android.
-- On success you get `{ peripheral }` — a normal capability; nothing is connected.
-- On failure you get a typed `BlengFailure`: `not_found` when the platform does not know the
-  identity (iOS `retrievePeripherals(withIdentifiers:)` returned nothing, or Android has never seen
-  that address), and `bleng.dispatch_rejected.not_supported` on a backend that cannot resolve
-  identities at all. Neither case registers a capability.
-- Android resolves only among devices the platform or this backend already knows (a cached peer, a
-  bonded device, a `connected` device). It never connects to an arbitrary address: a mistyped
-  address is a `not_found`, not a real connection attempt.
-- `platformId` is what an inventory record's `platformId` reported (or a value your own storage
-  kept). It is opaque: do not build it from a MAC/UUID yourself, do not log it.
-
-**Rebuilding previously connected devices after a restart.** This is the intended use case for
-`platformId` + `adoptPlatform`:
-
-1. On first success, save each peer's `platformId` in **your** storage (the library persists no
-   device table).
-2. After a cold start, first try the cheapest path: `beginDeviceQuery('connected', …)` then
-   `beginDeviceQuery('bonded', …)` (Android), looking for a record whose `platformId` matches a saved
-   id; adopt that record's `key` with `adoptPeripheral`.
-3. If no inventory reports it, call `adoptPlatform(savedId)` to re-address the platform's own known
-   peer and then `beginConnect()` or `beginAutoConnect()` (both platforms; `beginAutoConnect()` waits
-   for the peer instead of retrying). Neither reconnects after an established link ends.
-4. If that fails too, fall back to scanning.
-
-What each platform actually persists is the platform's: Android keeps a **bonded** table across a
-reboot (and auto-connect works once your app runs), iOS keeps the system's known peripherals by
-UUID (and state restoration can relaunch your app). "Which peers are mine, and should I reconnect"
-stays your data. The library does not auto-reconnect on boot; starting your app (boot receiver, foreground
-service, or iOS restore callback) is your lifecycle.
-
-`companion` is Android's companion-device association list (`CompanionDeviceManager`, API 26+). It
-is a system association, not a link: an associated device may be absent, so those records report
-`connected: false` and `bonded: false`, and `localName` is the association's display name when the
-platform has one. The query needs no runtime permission and does not bind or wake the device.
+- `beginDeviceQuery(kind, serviceUuids = [])` queries `'connected' | 'bonded' | 'companion'`
+  (Android supports all three; Apple supports `'connected'` with at least one service UUID and
+  refuses `'bonded'`/`'companion'` with `bleng.dispatch_rejected.not_supported`).
+- Each `BlengDeviceInfo` carries `{ key, platformId?, localName?, connected, bonded }`.
+- `adoptPeripheral(key)` synchronously mints a `BlengPeripheral` for an owner-scoped key (throws
+  `BlengOperationError` on refusal).
+- `beginAdoptPlatform(platformId)` returns `BlengOperation<BlengPeripheral>` that resolves
+  asynchronously through the platform (rejects with `not_found` when unknown or `not_supported` when
+  unsupported).
 
 ## Companion presence
 
 ```ts
-const lane = requireAccepted(central.beginCompanionPresence())
-const next = await lane.nextEvent(30_000) // { present, key, localName? } | { ended } | { failure }
+const lane = central.beginCompanionPresence()
+for await (const next of lane.events()) {
+  // { kind: 'presence', present, key, localName? } | { kind: 'ended', ended }
+}
 ```
 
-- Android reports a transition each time an **opted-in** associated peer appears or disappears.
-  Presence is an association fact, not a link: `present` never means connected. `key` is the same
-  owner-scoped inventory key as `BlengDeviceInfo.key`, so `adoptPeripheral(key)` is still how you
-  obtain a connectable capability.
-- It is edge-triggered: a lane reports transitions after it was installed, never a replayed current
-  state. Associating a device and declaring `REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE` remain the
-  host App's responsibility (the library ships the platform-bound `CompanionDeviceService` to
-  receive system callbacks, but asks for no permission and shows no chooser).
-- One pending pull, bounded storage (64), and the same retained terminal as the adapter lane:
-  `ended.reason` is `'ownerClosed'` or `'detached'`. A timeout is your bound and never ends
-  observation.
-- Apple refuses with a `not_supported` failure (`BlengFailure.code`), because CoreBluetooth has no
-  association model. A lane with no opted-in association stays silent by design.
-- Types: `BlengCompanionPresenceSubmission` = `BlengCompanionPresenceAccepted` | `BlengFailure`;
-  each `nextEvent` arm is `BlengCompanionPresenceNext` = `BlengCompanionPresenceEvent` |
-  `BlengCompanionPresenceEndedEvent` | `BlengFailure`, and `ended` is the shared
-  `BlengEnd` (`BlengEndReason` plus optional `BlengFailureInfo`).
+- Android-only edge-triggered transitions for opted-in associated peers (`present` is an association
+  fact, never a link). Apple throws `bleng.dispatch_rejected.not_supported`.
 
 ## GATT
 
 ```ts
-const discovery = requireAccepted(connection.beginDiscoverGatt())
-const { session } = await discovery.wait(10_000)     // one discovery per call, new identity each time
-for (const service of session.services()) {
-  for (const characteristic of service.characteristics()) {
-    characteristic.uuid(); characteristic.properties(); characteristic.descriptors()
+const session = await connection.beginDiscoverGatt().wait(10_000)
+for (const service of session.services) {
+  for (const characteristic of service.characteristics) {
+    characteristic.uuid
+    characteristic.properties
+    characteristic.descriptors
   }
 }
 ```
 
-- `properties()` is `{ readable, writableWithResponse, writableWithoutResponse, notifiable,
-  indicatable }` — ask exactly what the peer reported; the engine refuses what the peer cannot serve.
-- `service.kind()` is `'primary' | 'secondary'`; both platforms answer it for every service.
-- `descriptors()` returns capability objects, not plain data: each `{ uuid(), beginRead(),
-  beginWrite(value) }` keeps its native handle so descriptor I/O stays a bounded operation.
-
-| call | result |
+| call | `wait(timeoutMs?)` resolves to |
 |---|---|
-| `characteristic.beginRead()` | `{ value: Uint8Array }` (`undefined` is distinct from an empty value) |
-| `characteristic.beginWrite(value, 'withResponse' \| 'withoutResponse')` | empty receipt; a receipt is **not** a read-back |
-| `connection.beginReadRssi()` | `{ rssi: number }` (0 and negative are real readings) |
-| `discovery.wait`, `read.cancel()`, … | each operation has its own wait and cancel |
+| `connection.beginDiscoverGatt()` | `BlengGattSession` |
+| `characteristic.beginRead()` | `Uint8Array` |
+| `characteristic.beginWrite(value, 'withResponse' \| 'withoutResponse')` | `void` (not a read-back) |
+| `descriptor.beginRead()` | `Uint8Array` |
+| `descriptor.beginWrite(value)` | `void` (always with response) |
+| `connection.beginReadRssi()` | `number` (dBm; `0` and negatives are real readings) |
 
-### Write semantics
-
-```ts
-const { write } = requireAccepted(characteristic.beginWrite(value, 'withResponse'))
-await write.wait(5_000) // empty receipt
-```
-
-- The second argument is `'withResponse' | 'withoutResponse'`; the engine refuses a write the peer's
-  properties do not support instead of silently downgrading. These are the ATT write types:
-  `withResponse` is a Write Request whose ATT layer answers `ATT_WRITE_RESPONSE` after the write;
-  `withoutResponse` is a Write Command with no answer at all.
-- `withResponse` waits for the peer/stack acknowledgement; `withoutResponse` only reports that the
-  stack accepted the payload. Neither is a read-back, and neither promises the peer applied it —
-  read the value back when that matters. Reads have no such choice: an ATT read is always a
-  request with its own response.
-- The API **does not chunk**. A payload longer than the negotiated write limit must be split by your
-  App (see [MTU](#mtu)); the engine does not silently fragment.
-- Descriptors always write **with** response and take only the value
-  (`descriptor.beginWrite(value)`).
-
-### Descriptors
-
-```ts
-for (const descriptor of characteristic.descriptors()) {
-  const { value } = await run(descriptor.beginRead(), 5_000)   // { value: Uint8Array }
-}
-
-await run(
-  descriptor.beginWrite(new Uint8Array([0x01, 0x00])), // Uint8Array
-  5_000,
-)                                            // empty receipt, not a read-back
-```
-
-- A descriptor can only be reached through the `BlengGattCharacteristic` that discovered it; the
-  characteristic owns the native handle.
-- `beginWrite(value)` is **always** with-response. Descriptors have no write type on the wire, so
-  the call takes only the value and never accepts a write-type argument.
-- The same bounded-operation contract applies: an accepted submission is not a radio delivery, the
-  receipt is not a read-back, and a cancel records a request rather than rollback.
-- Both CoreBluetooth and the Android Framework BLE APIs support generic descriptor read/write, so
-  neither platform refuses these operations; a platform error arrives typed like any other GATT
-  failure.
+- The API **does not chunk**: split payloads larger than the negotiated write limit yourself.
+- Re-running `beginDiscoverGatt()` yields a new `BlengGattSession` generation; stale capabilities
+  reject with `bleng.not_ready.gatt_not_ready`.
 
 ## MTU
 
 ```ts
-const { info } = await run(connection.beginQueryMtu(), 5_000)
+const info = await connection.beginQueryMtu().wait(5_000)
 // { mtu?, maximumWriteWithResponse?, maximumWriteWithoutResponse? }
 
-const negotiated = await run(connection.beginRequestMtu(247), 5_000)
+const negotiated = await connection.beginRequestMtu(247).wait(5_000)
 ```
 
-- `beginQueryMtu()` asks for the current link limits; `beginRequestMtu(mtu)` also asks the peer to
-  negotiate. Both accept `23…517`.
-- An accepted submission is not a negotiated MTU, and the receipt is the platform's own report — it
-  may differ from the value you requested.
-- `info.mtu` is absent when the platform does not expose the negotiated value, and a payload limit is
-  absent when the platform cannot report it. Absent means unknown, never `0`.
-- Android reports the negotiated MTU and payload limits, and negotiates on request.
-- Apple (CoreBluetooth) negotiates on its own: a query returns only the maximum write lengths
-  (`info.mtu` is absent), and `beginRequestMtu` is refused with
-  `bleng.dispatch_rejected.not_supported` instead of being silently ignored.
+- `mtu` accepts `23…517`. Android reports negotiated MTU and payload limits; Apple reports only
+  write limits (`mtu` is `undefined`) and refuses `beginRequestMtu` with
+  `bleng.dispatch_rejected.not_supported`.
 
 ## Connection priority
 
 ```ts
-await run(connection.beginSetConnectionPriority('high'), 5_000)   // empty receipt
+await connection.beginSetConnectionPriority('high').wait(5_000)
 ```
 
-- `priority` is `'balanced' | 'high' | 'lowPower'`.
-- The receipt means the platform **accepted the request**. No platform reports the effective link
-  scheduling back, so this is not a measurement of the current mode.
-- Android applies it with `requestConnectionPriority`.
-- Apple (CoreBluetooth) exposes no equivalent control, so the request is refused with
-  `bleng.dispatch_rejected.not_supported`.
+- `'balanced' | 'high' | 'lowPower'`. Android applies via `requestConnectionPriority`; Apple refuses
+  with `bleng.dispatch_rejected.not_supported`.
 
 ## Bonding
 
 ```ts
-const submission = connection.beginBond()
-// Numeric PIN pairing (Android only): `connection.beginBond('123456')`. Omitting `pin` leaves the
-// system pairing UI in charge.
-const bond = requireAccepted(submission)
+const bond = connection.beginBond() // optional Android numeric PIN: connection.beginBond('123456')
+const step = await bond.nextState(60_000) // { kind: 'state', state: BlengBondState, ended: boolean } | { kind: 'ended' }
+const finalState = await bond.wait(60_000) // 'bonded'
 
-// Progress is observation only; the terminal receipt stays on `wait`.
-const step = await bond.nextState(60_000)   // { state: 'bonding', ended: false }
-
-const { state } = await bond.wait(60_000)   // 'bonded' on success
-
-// Refusals and failures are typed like every other operation:
-await run(connection.beginBond(), 60_000)
+const removedState = await connection.beginRemoveBond().wait(60_000) // 'none'
 ```
 
-- `state` is `'none' | 'bonding' | 'bonded'`. Success means the platform reported `bonded`; it is
-  not a promise that the link is encrypted or that a later reconnect skips the pairing prompt.
-- `bonding` is progress, not a terminal: the operation keeps waiting until it reports `bonded` or
-  fails. A failure arrives as a `BlengFailure` (for example, the peer rejected pairing).
-- `nextState(ms)` pulls the platform's reported progress without consuming the terminal receipt.
-  Each record carries `state` and `ended`; `ended` is true only on the terminal state, or on the
-  retained end when there is no further state. Stop pulling after `ended`. The lane is bounded (8
-  states) and fails closed: overflow, owner retirement or a lost link ends it with a typed failure.
-  A timeout is your deadline, not a cancellation.
-- Android initiates pairing with `createBond()` and follows the platform's bond-state broadcast. If
-  the peer is already bonded, the request returns `bonded` immediately instead of pretending to
-  pair again.
-- `beginBond(pin?)`: `pin` is only Android's **numeric PIN pairing** input (1–16 ASCII digits)
-  and is never logged. Omit it to leave the platform's pairing UI in charge. Passkey /
-  numeric-comparison confirmation stays with the system UI: a library must not auto-confirm a peer
-  the user has not seen, and Android's privileged confirmation API is unavailable to ordinary Apps.
-  The PIN is dropped as soon as the platform consumes it.
-- `beginRemoveBond()` is the reverse direction: success is the platform-reported `none` state, and
-  an already-unpaired peer returns `none` immediately.
-- Apple (CoreBluetooth) has no public API to initiate bonding, so the request is refused with
-  `bleng.dispatch_rejected.not_supported` instead of silently succeeding. OS-managed pairing during
-  a protected access is not a programmatic equivalent.
-- A cancel records a request, not rollback: the peer may still finish pairing.
+- `BlengBond extends BlengOperation<BlengBondState>`. Android initiates/removes bonds; Apple refuses
+  with `bleng.dispatch_rejected.not_supported`.
 
 ## GATT cache refresh
 
 ```ts
-const submission = connection.beginGattCacheRefresh()
-const refresh = requireAccepted(submission)   // BlengGattCacheRefreshSubmission
-await refresh.wait(5_000)
+await connection.beginGattCacheRefresh().wait(5_000)
 ```
 
-`beginGattCacheRefresh()` asks the platform to invalidate its cached GATT topology. On success the
-engine also drops this connection's previously discovered topology: earlier GATT sessions and
-subscriptions are stale and fail, so rediscover before addressing attributes again. A `BlengGattCacheRefresh`
-is reached through a `BlengGattCacheRefreshSubmission` (`BlengGattCacheRefreshAccepted` or `BlengFailure`).
-
-- Android calls the platform cache control; if the platform does not expose or permit it, the
-  request fails with `not_supported` rather than pretending a refresh.
-- Apple (CoreBluetooth) manages its own attribute cache and exposes no refresh control, so the
-  request is refused with `bleng.dispatch_rejected.not_supported`.
-- A refresh is accepted only on a quiescent connection: a pending discovery or I/O is rejected as
-  `invalid_state` instead of clearing state under an in-flight operation.
+- Android invalidates the platform GATT cache and retires earlier sessions on this connection
+  (rediscover before further I/O); Apple refuses with `bleng.dispatch_rejected.not_supported`.
 
 ## Notifications
 
 ```ts
-const notifications = requireAccepted(
-  characteristic.beginSubscription('requireNotification'),
-)
-const { mode } = requireOutcome(await notifications.waitUntilEnabled(5_000)) // 'notification' | 'indication' | undefined
+const notifications = characteristic.beginSubscription('requireNotification')
+const mode = await notifications.waitUntilEnabled(5_000) // 'notification' | 'indication' | undefined
 
-const next = await notifications.nextEvent(5_000)        // { value: Uint8Array } | { ended } | { failure }
-const disable = requireAccepted(notifications.beginDisable())
-await disable.wait(5_000)                                // also the stream's terminal
+const next = await notifications.nextEvent(5_000) // { kind: 'value', value: Uint8Array } | { kind: 'ended', ended }
+await notifications.beginDisable().wait(5_000)    // also the stream's terminal
 ```
 
-- The request `mode` is `platformDefault` | `requireNotification` | `requireIndication`; the result's
-  `mode` is `notification` | `indication`, and is absent when the platform did not report what it
-  selected.
-- `ended.reason` is `'requested'` (this or another disable), `'connectionClosed'`, `'ownerClosed'` or
-  `'overflowed'`. `'overflowed'` ends only this observation lane; the native subscription keeps
-  running until an explicit disable.
-- `nextEvent` must be pulled to keep the stream readable; a slow consumer ends only its own lane
-  with `overflowed` instead of losing a value silently.
-- `cancel()` requests cancellation of the enable operation; like every cancel, it is a request, not
-  a rollback of an already-established subscription.
-- `detach()` ends observation only. The native subscription stays until an explicit disable.
-- An accepted enable is not an established subscription, and a disable receipt is not proof the
-  peer stopped sending.
+- `mode` defaults to `'platformDefault'` (`'platformDefault' | 'requireNotification' | 'requireIndication'`).
+- `ended.reason` is `'requested'`, `'connectionClosed'`, `'ownerClosed'`, `'overflowed'`, or
+  `'gattInvalidated'`.
+- `detach()` ends local observation only; the native subscription stays until `beginDisable()`.
 
-## Await layer (optional, derived)
+## Operations, `run()`, and cancellation
 
-`pendingOperation()` wraps the union for the operations that have exactly one bounded wait. It
-adds **no** new semantics: it settles through the operation's own `wait`, and cancel still only
-happens when you call it.
+Every single-shot `begin*()` returns `BlengOperation<T>` directly. `run()` is an optional, derived
+`AbortSignal` adapter over `BlengOperation<T>` — it adds **no** new semantics: it settles through
+the operation's own `wait()`, and cancellation only happens when `cancel()` is called or `signal`
+aborts. Dropping a promise never cancels native work.
 
 ```ts
-import { pendingOperation, BlengOperationError } from '@blengine/react-native-bleng'
+import { BlengOperationError, isBlengError, isBlengTimeout, run } from '@blengine/react-native-bleng'
 
-const pending = pendingOperation(characteristic.beginRead(), 5_000) // throws here if refused
-try {
-  const { value } = await pending.result
-} catch (error) {
-  if (error instanceof BlengOperationError && error.code === 'bleng.cancelled') {
-    // `code` is the only field safe for control flow; `message` is display only.
+// 1. Simple case — await directly:
+const value = await characteristic.beginRead().wait(5_000)
+
+// 2. Manual cancel handle:
+const op = connection.beginDiscoverGatt()
+setTimeout(() => void op.cancel(), 3_000)
+const session = await op.wait(10_000)
+
+// 3. AbortSignal binding (identical to `@blengine/tauri-bleng`):
+const controller = new AbortController()
+const conn = await run(peripheral.beginConnect(), {
+  timeoutMs: 10_000,
+  signal: controller.signal,
+})
+```
+
+### Under the hood: `BlengOperation<T>`, `run()`, and object shapes
+
+There is zero magic in `src/operation.ts`. The entire `run()` helper is 15 lines:
+
+```ts
+export async function run<T>(
+  operation: BlengOperation<T>,
+  options: BlengRunOptions = {},
+): Promise<T> {
+  const { timeoutMs, signal } = options
+  const onAbort = (): void => {
+    void operation.cancel().catch(() => {})
+  }
+  if (signal !== undefined) {
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  }
+  try {
+    return await operation.wait(timeoutMs)
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
   }
 }
-// Dropping `result` never cancels.
-const receipt = await pending.cancel()
 ```
 
-| helper | use |
+| Object | Shape & fields |
 |---|---|
-| `pendingOperation(submission, timeoutMs, signal?)` | one operation + its cancel control; an optional `AbortSignalLike` binds to `cancel()` |
-| `run(submission, timeoutMs, signal?)` | the one-liner: `pendingOperation(...).result`; returns the outcome or throws, no cancel handle |
-| `requireAccepted(submission)` | unwrap a **lane**-yielding submission (`beginScan`, `beginSubscription`) without a union check |
-| `requireOutcome(result)` | return the result's outcome arm (e.g. `{ snapshot }`) or throw `BlengOperationError` |
-| `isBlengFailure(value)` | narrow on the closed `failure.domain` discriminant, not mere key presence |
-| `BlengOperationError` | thrown failure carrying the native `BlengFailureInfo` |
-
-The convenience layer is **two axes**, not three competing helpers: *where you are* (a submission vs
-a settled result) and *what you want* (just unwrap, or run the bounded wait + cancel).
-
-| | sync unwrap | async settle |
-|---|---|---|
-| submission (`begin*`) | `requireAccepted` → capability | `pendingOperation` → `{ result, cancel }` |
-| settled result (`wait` / `initialize`) | `requireOutcome` → outcome arm | — (already settled) |
-
-- `pendingOperation` is the operation path: unwrap the submission, start the bounded wait
-  immediately, keep the cancel handle, and accept an optional `AbortSignalLike`.
-- `run` is the one-liner alias of `pendingOperation(...).result`: it returns the outcome or throws
-  `BlengOperationError`, and deliberately keeps no cancel handle.
-- `requireAccepted` is the explicit unwrap. It is **required** for the two lanes (`beginScan`,
-  `beginSubscription`), which name their own controls and have no plain `wait`/`cancel`. For an
-  operation it is also valid — you then call the capability's own `wait()`/`cancel()` — but
-  `pendingOperation` is the bundled convenience that starts the bounded wait immediately.
-- `requireOutcome` is for an already-settled two-arm result union (`initialize()`, or any operation's
-  `wait` value); use `isBlengFailure` directly when you want to branch rather than throw.
-
-`{ result, cancel }` is the return shape. `result` settles to that operation's **outcome or receipt**
-(e.g. `{ connection }`, `{ value }`, or `{}` for a write receipt), or rejects with
-`BlengOperationError`. It is deliberately not a bare payload: cancel must stay a first-class control,
-and a receipt is legitimately an empty object ("no failure means success").
-
-Pass an optional third `signal` (any `AbortSignalLike`, e.g. `new AbortController().signal`) to bind
-idiomatic cancellation:
-
-```ts
-const controller = new AbortController()
-const { connection } = await pendingOperation(
-  advertisement.peripheral.beginConnect(), 10_000, controller.signal,
-).result
-// controller.abort() submits this operation's cancel(); it is a *request*, not rollback, so
-// `result` still settles from the native outcome (cancellation usually rejects with a BlengOperationError).
-// If this operation cannot be cancelled at all, aborting is a no-op (the refusal is not surfaced).
-```
-
-Deliberately **not** covered: `beginScan()` / `beginSubscription()` — they return a lane
-whose controls are named per lane, so they use `requireAccepted` instead.
-
-`scan.beginStop()` *is* accepted (it exposes a plain `wait`), but a stop can be re-waited: when a
-wait reports the input-level `invalid_timeout` the handle is still usable, which one promise cannot
-keep. Use the explicit `wait` when you retry a stop.
+| `BlengOperation<T>` | `{ wait(timeoutMs?: number): Promise<T>, cancel(): Promise<BlengCancelOutcome> }` (default `timeoutMs = 10_000`) |
+| `BlengBond` | `extends BlengOperation<BlengBondState>` + `nextState(timeoutMs?: number): Promise<BlengBondProgress>` |
+| `BlengBondProgress` | `{ kind: 'state', state: BlengBondState, ended: boolean } \| { kind: 'ended' }` |
+| `BlengScanEvent` | `{ kind: 'advertisement', advertisement: BlengScanAdvertisement } \| { kind: 'ended', ended: BlengEnd }` |
+| `BlengSubscriptionEvent` | `{ kind: 'value', value: Uint8Array } \| { kind: 'ended', ended: BlengEnd }` |
+| `BlengAdapterEvent` | `{ kind: 'snapshot', snapshot: BlengAdapterSnapshot } \| { kind: 'ended', ended: BlengEnd }` |
+| `BlengCompanionPresenceEvent` | `{ kind: 'presence', present: boolean, key: string, localName?: string } \| { kind: 'ended', ended: BlengEnd }` |
+| `BlengEnd` | `{ reason: BlengEndReason, failure?: BlengFailureInfo }` |
+| `BlengOperationError` | `extends Error` with `.failure: BlengFailureInfo`, `.domain`, `.code`, `.reason`, `.platform`, `.isTimeout` |
 
 ### Which `cancel()` is real
 
-Every one-shot capability carries `cancel()`. Its receipt answers with `outcome`, and always
-resolves rather than throwing for an ordinary "no":
+Every `BlengOperation<T>` (plus `scan.cancelStart()` and `subscription.cancelEnable()`) resolves to a
+`BlengCancelOutcome` receipt (or rejects with `BlengOperationError` only on a real bridge fault):
 
-| `outcome` | meaning | what to do |
+| `BlengCancelOutcome` | meaning | what to do |
 |---|---|---|
-| `requested` | a controller accepted the request; the operation's own terminal still follows | keep awaiting `wait()` — the peer may still finish |
-| `alreadyTerminal` | the operation already finished, so there was nothing to interrupt | stop retrying; read the terminal |
-| `notInFlight` | no operation of that kind is in flight for this owner | nothing was withdrawn |
-| `notCancellable` | this capability is the authority over its own end | let it settle (below) |
-| `ownerUnavailable` | the owner is closing, so the request could not be delivered | expect the terminal from shutdown |
-
-`requested` is the only arm that means the request reached a controller. A cancel is a request, not
-rollback: the original callback may still arrive. A real fault (for example the owner is gone)
-arrives as `failure` instead of an `outcome`, so `failure === undefined` is not enough on its own —
-use the shipped predicate:
+| `'requested'` | a controller accepted the request; the operation's own terminal still follows | keep awaiting `wait()` — the peer may still finish |
+| `'alreadyTerminal'` | the operation already finished | read the terminal |
+| `'notInFlight'` | no operation of that kind is in flight | nothing was withdrawn |
+| `'notCancellable'` | this capability is the authority over its own end | let it settle (`beginStop`, `beginDisconnect`, `beginDeviceQuery`) |
+| `'ownerUnavailable'` | the owner is closing | expect the terminal from shutdown |
 
 ```ts
-import { wasCancelRequested } from '@blengine/react-native-bleng'
-
-const receipt = await pending.cancel()
-if (wasCancelRequested(receipt)) {
-  // delivered; pending.result still tells you how the operation itself ended
+const outcome = await op.cancel()
+if (outcome === 'requested') {
+  // delivered; op.wait() still tells you how the operation itself settled
 }
 ```
 
-Refusal is not a defect: a teardown (stop, disconnect) is the authority over its own end, so a
-caller cannot supersede it. `BlengOperationError` never carries a cancellation outcome — there is
-nothing to `catch`.
-
-The Tauri adapter answers with the same five camelCase arms, so a `requested` check or a switch
-over `outcome` is identical on both JavaScript surfaces; the canonical `strum` label (snake_case) is
-what the daemon logs, not what the JS enum spells.
-
-| `cancel()` can be `requested` | answers `notCancellable` |
-|---|---|
-| GATT read / write, descriptor read / write, RSSI, MTU query / request, connection priority, bond / remove bond, GATT cache refresh, connect, subscription enable / disable, scan start | `initialize()`, `scan.beginStop()`, `connection.beginDisconnect()`, `beginDeviceQuery()` |
-
 ## Sharing one lane
-
-A lane allows one pending pull. When several components need the same stream, share it instead of
-racing two pulls:
 
 ```ts
 import { shareLane } from '@blengine/react-native-bleng'
 
-const shared = shareLane(scan, { timeoutMs: 5_000 })
-const unsubscribe = shared.subscribe((next) => {
-  // the same advertisements, fanned out in order
+const shared = shareLane(scan, {
+  timeoutMs: 5_000,
+  onError: (err) => console.warn(err),
+})
+const unsubscribe = shared.subscribe((event) => {
+  if (event.kind === 'advertisement') {
+    // fanned out in order to every subscriber
+  }
 })
 ```
 
-`shareLane` keeps one pull loop, keeps draining even when no listener is attached, does not deliver
-`bleng.timeout` as an event, and delivers/replays a terminal (`ended` or `failure`) to late
-subscribers. `close()` stops pulling and detaches the underlying observation cursor (`lane.detach?.()`);
-it does not cancel native work. `unsubscribe()` only removes a listener. The native lane stays
-single-puller by design, so there is still exactly one backpressure budget.
+`shareLane` keeps one pull loop, keeps draining even when no listener is attached, retries
+`bleng.timeout` silently, replays `{ kind: 'ended', ended }` to late subscribers, and forwards any
+non-timeout error to `onError`. `close()` stops pulling and calls `lane.detach?.()`; it never
+cancels native work.
 
 ## Push-style helpers
 
-Two facts are easier to consume as callbacks than as a loop. `watchAdapter` and `watchEnd` are
-**JavaScript sugar**: each owns one pull loop over the lane you already have, so the native surface
-and the backpressure budget are unchanged.
-
 ```ts
-import { isBlengFailure, watchAdapter, watchEnd } from '@blengine/react-native-bleng'
+import { watchAdapter, watchEnd } from '@blengine/react-native-bleng'
 
-// Seed once, then receive changes. `bleng.timeout` is filtered; the loop stops on `ended`.
-render(requireOutcome(await central.initialize()).snapshot)
-const stopAdapter = watchAdapter(central, (next) => {
-  if (isBlengFailure(next)) return showFailure(next.failure)
-  if ('ended' in next) return showEnded(next.ended)
-  render(next.snapshot)
-})
+render(await central.initialize())
+const stopAdapter = watchAdapter(
+  central,
+  (event) => {
+    if (event.kind === 'ended') showEnded(event.ended)
+    else render(event.snapshot)
+  },
+  (error) => showError(error),
+)
 
-// A link's end is retained, so this fires even if the link already ended.
-const stopEnd = watchEnd(connection, (next) => {
-  if (isBlengFailure(next)) showFailure(next.failure)
-  else showEnded(next.ended)
-})
+const stopEnd = watchEnd(
+  connection,
+  (ended) => showEnded(ended),
+  (error) => showError(error),
+)
 ```
 
-- `watchAdapter(central, listener)` subscribes with `beginAdapterObservation()` and delivers every
-  change after the call. It never replays the current snapshot; seed from `initialize()`.
-- `watchEnd(connection, listener)` is a single retained read: the end is delivered once, even when
-  it happened before the call.
-- Both return a `StopWatching` (an unsubscribe function) that ends only the local loop; the native
-  lane is unaffected. Neither cancels work, invents an end, nor turns a timeout into a link-state
-  claim.
-- A lane still has one pending pull. Two consumers of the same stream use `shareLane`; the watchers
-  are for one consumer that wants a callback.
+Both return `StopWatching` (unsubscribe ends only the local pull loop; it never cancels native work).
 
 ## Failures
 
-One projection for every view: `{ failure: { domain, code, message, platform? } }`.
+Every refused submission or failed wait throws/rejects with `BlengOperationError`, wrapping the
+canonical Rust `BlengFailureInfo` (`{ domain, code, message, platform? }`):
 
-- `domain` — `input | submission | operation | observation | delivery | lifecycle`.
-- `code` — **the only field safe for control flow** (e.g. `bleng.cancelled`, `bleng.timeout`).
-- `message` — raw native display text; wording may change.
-- `reason` — stable English sentence for logs/UI, derived from `code`; never control flow.
-- `platform` — diagnostic details `{ platform, code?, name?, message?, status?, attCode? }`.
-
-`reason` is available as `BlengOperationError.reason` and as the standalone
-`failureReason(failure)` helper (exported from the package). It falls back to `message` for an
-unknown code, so a newly added `code` stays displayable without a package release.
-
-New `code` values may be added; renaming or removing one is a breaking change. The full current
-space is in [`abi-freeze-inventory.md`](../../docs/research/abi-freeze/abi-freeze-inventory.md).
-
-`platform.status` carries the platform's numeric status when it reports one (Android GATT status,
-Apple `CBError` code); `platform.attCode` is the numeric ATT code when the failure came from an ATT
-response. Keep using `code` for control flow; the numeric fields are for diagnostics and
-platform-specific handling.
+- `error.domain` — `'input' | 'submission' | 'operation' | 'observation' | 'delivery' | 'lifecycle'`.
+- `error.code` — **the only field safe for control flow** (e.g. `'bleng.timeout'`, `'bleng.cancelled'`).
+- `error.isTimeout` — shorthand for `error.code === 'bleng.timeout'` (also `isBlengTimeout(error)`).
+- `error.reason` / `failureReason(error)` — stable English display sentence derived from `code`.
+- `error.platform` — diagnostic platform details `{ platform, code?, name?, message?, status?, attCode? }`.
 
 ### Codes you will actually branch on
 
-Full codes are dotted and stable; the list below is the common subset (the complete set is in
-[`abi-freeze-inventory.md`](../../docs/research/abi-freeze/abi-freeze-inventory.md)).
-
 | code | domain | meaning | typical response |
 |---|---|---|---|
-| `bleng.timeout` | operation / lifecycle | your deadline expired (owner assembly reports `lifecycle`) | not a link failure; pull again or widen the budget |
+| `bleng.timeout` | operation / observation / lifecycle | your deadline expired | not a link failure; pull again or widen the budget |
 | `bleng.cancelled` | operation | the request was cancelled | usually terminal for that operation |
 | `bleng.operation.adapter_unavailable` | operation | radio off or unavailable | observe the adapter lane; retry when it returns |
-| `bleng.operation.permission` | operation | permission missing or denied | ask the host UI/permissions, then retry |
+| `bleng.operation.permission` | operation | permission missing or denied | request host permissions, then retry |
 | `bleng.dispatch_rejected.not_supported` | submission | the platform has no equivalent | do not retry; change strategy |
-| `bleng.dispatch_rejected.invalid_state` | submission | not valid in the current state | fix the sequence (e.g. start before stop) |
+| `bleng.dispatch_rejected.invalid_state` | submission | not valid in the current state | fix the sequence |
 | `bleng.dispatch_rejected.invalid_request` / `invalid_timeout` | submission / input | caller bug | fix the argument |
-| `invalid_scan_options` | input | a scan filter cannot be represented, or breaks the canonical filter rule | fix the filter — the message names the field; nothing was submitted |
-
 | `bleng.operation_result_consumed` | operation | the single wait was already consumed | submit a new operation |
-| `central.busy` | lifecycle | another lifecycle call is in flight (`initialize`, `close`) | nothing was dispatched; retry after it finishes |
+| `central.busy` | lifecycle | another lifecycle call is in flight | retry after it finishes |
 | `delivery.pull_busy` | delivery | a second concurrent pull | one pull at a time, or `shareLane` |
-
-### Telling success from failure
-
-Most results are a union of a success arm and `{ failure }`, and the two arms carry no shared
-discriminant, so TypeScript will not let you read `.failure` before you narrow. Use the shipped
-guard, which works for every view:
-
-```ts
-const enabled = await notifications.waitUntilEnabled(5_000)
-const refusal = isBlengFailure(enabled) ? new BlengOperationError(enabled.failure) : undefined
-```
-
-`'failure' in value` narrows identically; `value.failure` on the union does not compile, on purpose.
-`BlengReceipt` (scan stop, disconnect, cancel receipts) is the exception: there `failure` is
-optional on one interface, so `if (result.failure)` is enough. A cancel receipt additionally carries
-`outcome` (see [Which `cancel()` is real](#which-cancel-is-real)), and `wasCancelRequested(receipt)`
-is the one predicate for "the request was delivered".
 
 ## Bounds and lifecycle
 
-- Every wait takes an explicit `timeoutMs`; there is no global deadline object and no implicit
-  retry.
-- At most **one** pending pull per stream. A second pull is a contract violation, not a queue. Use
-  `shareLane` when several consumers need one stream.
-- Both waits and cancels are independent receipts. Cancelling does not roll back BLE state.
-- A delivery overflow ends only that observation lane (`overflowed`); it does not stop native
-  scanning, tear down a subscription or retire the owner.
-- `central.close()` retires observation; it does not prove the backend released its resources, and it
-  is not a substitute for `disconnect`/`beginDisable`. `BlengProvider` unmount is deliberately not
-  `close()`; navigation and Fast Refresh must not tear down live BLE work.
-- Process death is not resource-zero. Nothing here promises recovery across a cold start.
-
-### Concurrency and ordering
-
-- One `BlengCentral` can hold several connections; each is an independent capability with its own
-  operations.
-- Native I/O is serialized **FIFO per connection**: submissions are queued and executed in order,
-  but each operation still has its own `wait`/`cancel` and its own receipt.
-- Lanes are independent: one pending pull per lane; `shareLane` is the multi-consumer adapter.
-- Cancelling one operation never cancels another; closing the central is not a substitute for
-  per-operation cancel/disconnect.
+- Every wait has a bounded `timeoutMs` (default `10_000` ms, range `1..86_400_000` ms); no global
+  deadline object and no implicit retry.
+- At most **one** pending pull per stream; use `shareLane` for multiple consumers.
+- Cancelling returns a receipt (`BlengCancelOutcome`) and never rolls back BLE state.
+- Delivery overflow ends only that observation lane (`ended.reason === 'overflowed'`).
+- `central.close()` retires observation; it is not a substitute for `beginDisconnect()` / `beginDisable()`.
+- Process death is not resource-zero.
 
 ## Platform notes
 
-- iOS: the App needs `NSBluetoothAlwaysUsageDescription`; a background subscription needs
+- **iOS**: declare `NSBluetoothAlwaysUsageDescription`; background central mode requires
   `UIBackgroundModes: bluetooth-central`.
-- Android: `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` (API 31+) or location permission on older
-  releases; a background subscription needs a `connectedDevice` foreground service.
-- Construction and `initialize()` are cheap and safe to call on mount; they do not prompt or scan.
-
-### Permissions and first run
-
-- This package owns no permission UI. The host declares and requests the platform permissions listed
-  above; the usage string, chooser copy and "open settings" flow are yours.
-- `initialize()` reports what the platform currently allows in `snapshot.scanAuthorization` and
-  `snapshot.connectionAuthorization`; it grants nothing.
-- A denial is data: scan/connect fail with the `permission` code, and `beginAdapterObservation()`
-  reports authorization changes, so the App can send the user to settings and retry.
+- **Android**: declare `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` (API 31+); background work requires a
+  `connectedDevice` foreground service.
+- Construction and `initialize()` are cheap and safe on mount; they never prompt or scan.
 
 ## Coming from other React Native BLE libraries
 
-The strongest difference is not the call names; it is the model. Keep these three mappings in mind:
-
-| elsewhere | here |
-|---|---|
-| `device.id` / `peripheral.id` string | an opaque owner-scoped capability (`BlengPeripheral`); adopt an inventory key explicitly |
-| `await connect()` means done | `begin*()` returns a receipt/lane; `wait(ms)` settles once, `cancel()` is only a request |
-| event emitter / notification callback | one lane object with a single pending `nextEvent(ms)`, shared through `shareLane` |
-
-### Same task, four APIs
-
-Scan → connect → discover → read, written the way each library expects.
-
-**react-native-ble-plx** — callback scan, promise commands, rejections:
-
-```ts
-import { BleManager } from 'react-native-ble-plx'
-
-const manager = new BleManager()
-manager.startDeviceScan([HEART_RATE], null, async (error, device) => {
-  if (error || !device) return
-  manager.stopDeviceScan()
-  const connected = await manager.connectToDevice(device.id)
-  await connected.discoverAllServicesAndCharacteristics()
-  const characteristic = await connected.readCharacteristicForService(SERVICE, CHAR)
-  console.log(characteristic.value) // base64
-  await connected.cancelConnection()
-})
-```
-
-**react-native-ble-manager** — event scan, promise commands, string rejections:
-
-```ts
-import { BleManager } from 'react-native-ble-manager'
-
-await BleManager.start({ showAlert: false })
-const subscription = BleManager.addListener('BleManagerDiscoverPeripheral', async device => {
-  await BleManager.stopScan()
-  await BleManager.connect(device.id)
-  await BleManager.retrieveServices(device.id)
-  const data = await BleManager.read(device.id, SERVICE, CHAR)
-  console.log(data) // number[]
-  await BleManager.disconnect(device.id)
-  subscription.remove()
-})
-await BleManager.scan({ serviceUUIDs: [HEART_RATE], seconds: 5 })
-```
-
-**react-native-ble-nitro** — callback scan, device-id keyed:
-
-```ts
-import { BleNitro } from 'react-native-ble-nitro'
-
-const ble = BleNitro.instance()
-ble.startScan({ serviceUUIDs: [HEART_RATE] }, async device => {
-  ble.stopScan()
-  await ble.connect(device.id, (_id, interrupted) => {
-    // link ended; `interrupted` is true when it was not requested
-  })
-  const data = await ble.readCharacteristic(device.id, SERVICE, CHAR)
-  console.log(data) // ArrayBuffer
-  await ble.disconnect(device.id)
-}, error => {
-  // scan error
-})
-```
-
-**this package** — pull lane, explicit `wait(ms)`, typed `failure` data:
-
-```ts
-import {
-  getBlengCentral, requireAccepted, requireOutcome, run,
-} from '@blengine/react-native-bleng'
-
-const central = getBlengCentral()
-const { snapshot } = requireOutcome(await central.initialize()) // radio + authorizations
-
-const scan = requireAccepted(central.beginScan({ serviceUuids: [HEART_RATE] }))
-const { advertisement } = await scan.nextEvent(10_000)
-await run(scan.beginStop(), 5_000)
-
-const { connection } = await run(advertisement.peripheral.beginConnect(), 10_000)
-const { session } = await run(connection.beginDiscoverGatt(), 10_000)
-const characteristic = session.services()[0].characteristics()[0]
-const { value } = await run(characteristic.beginRead(), 5_000)
-
-await run(connection.beginDisconnect(), 5_000)
-```
-
-### What to compare
-
-| aspect | ble-plx | ble-manager | ble-nitro | this package |
-|---|---|---|---|---|
-| scan results | callback | events | callback | pull lane (`nextEvent`) |
-| command result | Promise, rejected on error | Promise, rejected on error | Promise, rejected on error | `{ outcome }` or `{ failure }` data |
-| error shape | `BleError` | string | thrown error | `{ domain, code, message, platform? }` |
-| wait budget | implicit | implicit | implicit | explicit `wait(ms)` |
-| cancel | `cancelConnection` | `disconnect` | `disconnect` | per-operation `cancel()` and `AbortSignalLike`, only where the platform can withdraw |
-| identity | `deviceId` string | `peripheralId` string | `deviceId` string | opaque owner-scoped handle |
-| adapter/link state | events / polling | events | callbacks | edge-triggered lanes |
-
-### Is this React Native-friendly? And how "real-time" is the state?
-
-Yes. The details, plus the tradeoffs to keep in mind:
-
-- **Promises and lanes, no native callbacks in JS.** Everything composes with `await`, `useEffect`
-  and `try`/`catch`; failures are also available as `{ failure }` when you prefer branching.
-- **System state is streamed where it changes**, not polled: `beginAdapterObservation()` (radio +
-  authorizations), `connection.awaitEnd()` (link), `scan.nextEvent()` (advertisements) and
-  `beginSubscription().nextEvent()` (values). Each is edge-triggered, bounded and owner-scoped.
-- **`BlengProvider` + `useBlengCentral()`** give one runtime central; its slot is `globalThis`, so
-  Fast Refresh keeps the same engine. Unmounting does not close it, and navigation does not tear
-  down live BLE work.
-- **"Real-time" is bounded by your pull loop**, not a push callback: keep a loop (or use
-  `shareLane`) and the lane's 64-event buffer drains; a consumer that stops pulling is what
-  overflows. One pending pull per lane is the backpressure contract.
-- **Opaque handles, not device ids.** You do not persist a `device.id`; after a cold start use
-  `beginDeviceQuery()` + `adoptPeripheral()` (iOS restore) to re-address a peer.
-- **No automatic reconnect/retry.** That policy belongs to your App, or to the engine's own
-  recovery, never to a hidden helper.
-
-### Where this design trades off
-
-**Where it is stronger than the manager-style libraries**
-
-- **Programmatic failures.** A closed `domain` plus a stable `code` replace rejection introspection
-  (`BleError`, strings).
-- **Honest cancellation.** `cancel()` is per operation and documented as a request, not rollback;
-  its receipt says what happened (`requested`, `alreadyTerminal`, `notInFlight`, `notCancellable`,
-  `ownerUnavailable`) instead of pretending, so there is no "did the cancel beat the promise?"
-  ambiguity.
-- **No silent hangs.** Every wait takes an explicit `timeoutMs`; a deadline is never mistaken for a
-  link-state claim.
-- **Visible backpressure.** One pending pull, a bounded 64-event buffer, and a typed `overflowed` end
-  instead of dropped events.
-- **Identity safety.** Opaque, owner-scoped handles make "a stale id points at the wrong or
-  rediscovered peer" far harder than string device ids.
-- **Platform honesty.** A missing platform feature is a typed `not_supported`, never an emulation.
-
-**What it costs you**
-
-- **More concepts up front.** Three shapes plus submit/settle and handles take longer to learn than
-  `await connect(id)`.
-- **Longer happy path.** `begin* + wait` is more verbose (one line with `run`, two if you keep a
-  cancel handle).
-- **Pull-based streams.** You must drive a loop and respect one pending pull; developers used to
-  callbacks feel this.
-- **Ecosystem.** ble-plx / ble-manager are mature and familiar; this package is new.
-- **No persisted device ids.** "Remember this peer across launches" needs an inventory query plus
-  `adoptPeripheral`, by design.
-
-### Why there is no promise-only API
-
-A **one-liner** here means a single expression like `await connect(id)` that submits, waits and
-throws, hiding the cancel handle. Many libraries offer exactly that. We deliberately do not add a
-parallel promise-only surface, because it would:
-
-- **hide cancellation** — a bare promise cannot also be `{ result, cancel }`; dropping it is not a
-  cancel, and hiding the handle makes that easier to forget;
-- **re-introduce "resolve means done"** — a receipt is not delivery, a deadline is not a failure,
-  and a cancel is not rollback; a promise-only API erases those distinctions;
-- **lose lane terminals** — `nextEvent` has both `ended` (normal) and `failure` (error), which a
-  promise cannot represent without lying;
-- **drift** — every capability would need two maintained shapes.
-
-The honest one-liner exists as `run(...)`, a thin alias of `pendingOperation(...).result`:
-
-```ts
-const { connection } = await run(peripheral.beginConnect(), 10_000)
-```
-
-It returns the outcome or throws `BlengOperationError`, and **deliberately keeps no cancel handle**:
-if you may need to cancel, use `pendingOperation` and keep its `cancel()`. There is still no
-per-capability mirror (`connect()`, `read()`, ...); that is the surface we refuse to duplicate.
-
-Common translations:
-
-- **Scan**: `startDeviceScan(serviceUUIDs, options, cb)` → `beginScan({ serviceUuids, ... })`, then
-  `scan.nextEvent(ms)`; each advertisement carries `peripheral`, `localName`, services and
-  manufacturer data.
-- **Connect**: `connectToDevice(id)` → `peripheral.beginConnect()` then `connect.wait(ms)`; a failed
-  connect is a typed `BlengFailure`, never a `null` device.
-- **Read/write**: `readCharacteristicForDevice(...)` → `connection.beginDiscoverGatt()` →
-  `characteristic.beginRead()` / `beginWrite(value)`; descriptors use the same shape.
-- **Notify**: `startNotification(...)` → `characteristic.beginSubscription()`, then
-  `notifications.nextEvent(ms)`; disable is its own bounded receipt.
-- **Disconnect**: `cancelDeviceConnection(id)` → `connection.beginDisconnect()`; the link's end is
-  also observed through `connection.awaitEnd(ms)`.
-- **Platform gaps**: MTU request, connection priority, bond/unbond, GATT cache refresh, and
-  companion inventory/presence are Android-only; Apple returns
-  `bleng.dispatch_rejected.not_supported` instead of pretending.
-
-If all you have is another library's ID, use `beginDeviceQuery(kind, serviceUuids)` to find the
-owner-scoped `key`, then `adoptPeripheral(key)`. That explicit adoption is what makes an inventory
-record connectable without turning raw platform IDs into implicit handles.
+| aspect | ble-plx / ble-manager / ble-nitro | `@blengine/react-native-bleng` |
+|---|---|---|
+| scan results | callback / event emitter | pull lane (`nextEvent`, discriminated `kind`) |
+| single-shot commands | bare Promise (cancel hidden) | `BlengOperation<T>` (`wait(ms?)` + `cancel()` + optional `run(op, { signal })`) |
+| error shape | ad-hoc / string | `BlengOperationError` (`domain`, stable `code`, `platform?`) |
+| wait budget | implicit | bounded per-call `timeoutMs` (default 10 s) |
+| identity | `device.id` string | opaque owner-scoped capability (`BlengPeripheral`) |
+| cross-platform parity | RN-only | 100% aligned with `flutter_bleng` and `@blengine/tauri-bleng` |
 
 ## Not in this API
 
-No *local* cancellation: an `AbortSignalLike` only submits the operation's explicit `cancel()`,
-which only the operations the platform can withdraw accept. There is no promise-only convenience for
-the two lane-yielding submissions, no automatic
-reconnect, no retry/backoff, no caching of advertisements, no platform device ids, and no "wait for
-the radio to come back" retry. `peripheral.key()` is an opaque map key, not a device id.
-
-Also not exposed: automatic state restoration/reattach. A host that restored the platform link can
-re-address the peer with `adoptPeripheral(key)`; the package does not silently emulate the restore.
-MTU, connection priority and bonding are platform-split on purpose: Android negotiates, applies or
-pairs, Apple reports or refuses, and every refusal is typed.
-Those are policy: they belong to your App, or — for reconnect/retry — to the engine's own recovery,
-never to a JS helper.
+No implicit local cancellation, no automatic reconnect or retry/backoff, no hidden advertisement
+cache, no raw platform device IDs as command keys, and no emulated platform controls. Policy belongs
+in your app, while the Rust engine enforces deterministic bounds and honest failure classification.

@@ -98,7 +98,7 @@ jest.mock('../src/generated/bleng_ffi', () => {
       if (mockControl.constructError !== undefined) {
         throw mockControl.constructError
       }
-      return mockControl.supervisor
+      return mockControl.central
     }
 
     // The facade picks the platform constructor; both assemble the same owner shape.
@@ -160,17 +160,22 @@ jest.mock('../src/generated/bleng_ffi', () => {
 const mockControl = {
   configs: [],
   constructError: undefined,
-  supervisor: undefined,
+  central: undefined,
 }
 
 const { NativeModules } = require('react-native')
-const { createCentral } = require('../src/facade/central')
 const {
   createBlengCentral,
   getBlengCentral,
   closeBlengCentral,
 } = require('@blengine/react-native-bleng')
-const { BlengOperationError } = require('../src/pending')
+const { BlengOperationError } = require('../src/operation')
+
+async function createStartedCentral() {
+  const central = createBlengCentral()
+  const adapter = await central.initialize()
+  return { central, adapter }
+}
 
 const FAILURE = {
   domain: 1,
@@ -198,7 +203,7 @@ function makeScan(overrides = {}) {
   return scan
 }
 
-function makeSupervisor(started, overrides = {}) {
+function makeCentral(started, overrides = {}) {
   return {
     ownerId: jest.fn(() => 42n),
     start: jest.fn(async () => started),
@@ -222,7 +227,7 @@ function startedOwner(state = 4) {
 beforeEach(() => {
   mockControl.configs = []
   mockControl.constructError = undefined
-  mockControl.supervisor = makeSupervisor(startedOwner())
+  mockControl.central = makeCentral(startedOwner())
   NativeModules.NativeBlengBridge = {
     install: jest.fn(() => {
       global.NativeBlengCore = {}
@@ -236,14 +241,14 @@ beforeEach(() => {
   jest.clearAllMocks()
 })
 
-describe('createCentral', () => {
+describe('createBlengCentral & initialize', () => {
   it('assembles a fresh owner, starts it, and exposes the adapter snapshot', async () => {
-    const central = await createCentral()
+    const { adapter } = await createStartedCentral()
 
     expect(mockControl.configs).toHaveLength(1)
 
-    expect(mockControl.supervisor.start).toHaveBeenCalledTimes(1)
-    expect(central.adapter).toEqual({
+    expect(mockControl.central.start).toHaveBeenCalledTimes(1)
+    expect(adapter).toEqual({
       state: 'poweredOn',
       scanAuthorization: 'authorized',
       connectionAuthorization: 'authorized',
@@ -252,16 +257,16 @@ describe('createCentral', () => {
   })
 
   it('projects the resetting adapter state from the initial snapshot', async () => {
-    mockControl.supervisor = makeSupervisor(startedOwner(1))
-    const central = await createCentral()
+    mockControl.central = makeCentral(startedOwner(1))
+    const { adapter } = await createStartedCentral()
 
-    expect(central.adapter.state).toBe('resetting')
+    expect(adapter.state).toBe('resetting')
   })
 
   it('maps a startup refusal to the native central classification', async () => {
     mockControl.constructError = { tag: 'Busy' }
 
-    await expect(createCentral()).rejects.toMatchObject({
+    await expect(createBlengCentral().initialize()).rejects.toMatchObject({
       failure: {
         domain: 'lifecycle',
         code: 'central.busy',
@@ -270,11 +275,15 @@ describe('createCentral', () => {
     })
   })
 
-  it('retains the supervisor through the bridge retirement hook with a decimal owner id', async () => {
+  it('retains the central through the bridge retirement hook with a decimal owner id', async () => {
     const hold = jest.fn(() => true)
-    NativeModules.NativeBlengBridge = { hold, retire: jest.fn() }
+    NativeModules.NativeBlengBridge = {
+      ...NativeModules.NativeBlengBridge,
+      hold,
+      retire: jest.fn(),
+    }
 
-    await createCentral()
+    await createStartedCentral()
 
     expect(hold).toHaveBeenCalledTimes(1)
     expect(hold).toHaveBeenCalledWith('42')
@@ -290,15 +299,15 @@ describe('createCentral', () => {
       retire,
     }
 
-    await expect(createCentral()).rejects.toMatchObject({
+    await expect(createBlengCentral().initialize()).rejects.toMatchObject({
       failure: {
         domain: 'lifecycle',
-        code: 'bridgeFailure',
+        code: 'bridge_failure',
       },
     })
     expect(hold).toHaveBeenCalledWith('42')
-    expect(mockControl.supervisor.start).not.toHaveBeenCalled()
-    expect(mockControl.supervisor.shutdownReceipt).toHaveBeenCalledTimes(1)
+    expect(mockControl.central.start).not.toHaveBeenCalled()
+    expect(mockControl.central.shutdownReceipt).toHaveBeenCalledTimes(1)
     // Because hold() returned false, no token was recorded in JS and retire() must not be called.
     expect(retire).not.toHaveBeenCalled()
   })
@@ -323,19 +332,19 @@ describe('createCentral', () => {
   })
 
   it('cleans up the allocated owner when its handle cannot be retained', async () => {
-    mockControl.supervisor.ownerId = jest.fn(() => 0n)
-    await expect(createBlengCentral().initialize()).resolves.toHaveProperty('failure')
-    expect(mockControl.supervisor.shutdownReceipt).toHaveBeenCalledTimes(1)
+    mockControl.central.ownerId = jest.fn(() => 0n)
+    await expect(createBlengCentral().initialize()).rejects.toBeInstanceOf(BlengOperationError)
+    expect(mockControl.central.shutdownReceipt).toHaveBeenCalledTimes(1)
     expect(NativeModules.NativeBlengBridge.hold).not.toHaveBeenCalled()
   })
 })
 
 describe('scan submission', () => {
   it('rejects a refused submission with the typed failure info', async () => {
-    mockControl.supervisor.beginScan = jest.fn(() => {
+    mockControl.central.beginScan = jest.fn(() => {
       throw ffiError(FAILURE)
     })
-    const central = await createCentral()
+    const { central } = await createStartedCentral()
 
     let caught
     try {
@@ -354,7 +363,7 @@ describe('scan submission', () => {
   })
 
   it('forwards scan options to the generated DTO without aliasing caller bytes', async () => {
-    const central = await createCentral()
+    const { central } = await createStartedCentral()
     const data = new Uint8Array([1, 2, 3]).buffer
     const mask = new Uint8Array([0xff, 0x00, 0xff]).buffer
 
@@ -367,7 +376,7 @@ describe('scan submission', () => {
       allowDuplicates: true,
     })
 
-    const options = mockControl.supervisor.beginScan.mock.calls[0][0]
+    const options = mockControl.central.beginScan.mock.calls[0][0]
     expect(options.serviceUuids).toEqual([{ value: 'fff00000' }])
     expect(options.companyId).toBe(89)
     expect(options.allowDuplicates).toBe(true)
@@ -384,7 +393,7 @@ describe('scan submission', () => {
 })
 
 describe('scan observations', () => {
-  it('projects an advertisement with owned ArrayBuffer payloads and an owner-bound peripheral', async () => {
+  it('projects an advertisement with owned Uint8Array payloads and an owner-bound peripheral', async () => {
     const started = startedOwner()
     const sourceManufacturer = new Uint8Array([0x48, 0x75, 0x62]).buffer
     const sourceService = new Uint8Array([9, 8, 7])
@@ -416,16 +425,16 @@ describe('scan observations', () => {
         ],
       })),
     })
-    mockControl.supervisor = makeSupervisor(started, {
+    mockControl.central = makeCentral(started, {
       beginScan: jest.fn(() => scan),
     })
 
-    const central = await createCentral()
+    const { central } = await createStartedCentral()
     const result = central.beginScan({ serviceUuids: [], allowDuplicates: false })
     const observation = await result.nextEvent(1_000)
 
     expect(scan.nextObservations).toHaveBeenCalledWith(64, 1_000)
-    expect(observation.advertisement).toBeDefined()
+    expect(observation.kind).toBe('advertisement')
     const advertisement = observation.advertisement
     expect(advertisement.localName).toBe('Fixture')
     expect(advertisement.rssi).toBe(-47)
@@ -449,12 +458,11 @@ describe('scan observations', () => {
     expect(manufacturer.payload).toEqual(new Uint8Array([0x48, 0x75, 0x62]))
     expect(service.payload).toEqual(new Uint8Array([9, 8, 7]))
 
-    expect(advertisement.peripheral.key()).toBe('peer-key')
-    expect(advertisement.peripheral.beginConnect()).toMatchObject({ connect: expect.anything() })
+    expect(advertisement.peripheral.key).toBe('peer-key')
+    expect(advertisement.peripheral.localName).toBe('Fixture')
+    expect(typeof advertisement.peripheral.beginConnect().wait).toBe('function')
     expect(generatedPeripheral.beginConnect).toHaveBeenLastCalledWith(false)
-    expect(advertisement.peripheral.beginAutoConnect()).toMatchObject({
-      connect: expect.anything(),
-    })
+    expect(typeof advertisement.peripheral.beginAutoConnect().wait).toBe('function')
     expect(generatedPeripheral.beginConnect).toHaveBeenLastCalledWith(true)
   })
 
@@ -485,25 +493,28 @@ describe('scan observations', () => {
         ended: { reason: 0 },
       })),
     })
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginScan: jest.fn(() => scan),
     })
 
-    const central = await createCentral()
+    const { central } = await createStartedCentral()
     const lane = central.beginScan({ serviceUuids: [], allowDuplicates: false })
 
     const first = await lane.nextEvent(1_000)
+    expect(first.kind).toBe('advertisement')
     expect(first.advertisement.localName).toBe('One')
     const second = await lane.nextEvent(1_000)
+    expect(second.kind).toBe('advertisement')
     expect(second.advertisement.localName).toBe('Two')
     await expect(lane.nextEvent(1_000)).resolves.toEqual({
+      kind: 'ended',
       ended: { reason: 'requested', failure: undefined },
     })
     expect(scan.nextObservations).toHaveBeenCalledTimes(1)
 
     lane.detach()
     expect(scan.detach).toHaveBeenCalledTimes(1)
-    await expect(lane.nextEvent(1_000)).resolves.toEqual({
+    await expect(lane.nextEvent(1_000)).rejects.toMatchObject({
       failure: {
         domain: 'delivery',
         code: 'delivery.detached',
@@ -519,16 +530,17 @@ describe('scan observations', () => {
         ended: { reason: 2, failure: FAILURE },
       })),
     })
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginScan: jest.fn(() => scan),
     })
 
-    const central = await createCentral()
+    const { central } = await createStartedCentral()
     const observation = await central
       .beginScan({ serviceUuids: [], allowDuplicates: false })
       .nextEvent(1_000)
 
     expect(observation).toEqual({
+      kind: 'ended',
       ended: {
         reason: 'failed',
         failure: {
@@ -541,22 +553,20 @@ describe('scan observations', () => {
     })
   })
 
-  it('reports the failure arm as data', async () => {
+  it('rejects observation failures with BlengOperationError', async () => {
     const scan = makeScan({
       nextObservations: jest.fn(async () => {
         throw ffiError(FAILURE)
       }),
     })
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginScan: jest.fn(() => scan),
     })
 
-    const central = await createCentral()
-    const observation = await central
-      .beginScan({ serviceUuids: [], allowDuplicates: false })
-      .nextEvent(1_000)
-
-    expect(observation).toEqual({
+    const { central } = await createStartedCentral()
+    await expect(
+      central.beginScan({ serviceUuids: [], allowDuplicates: false }).nextEvent(1_000),
+    ).rejects.toMatchObject({
       failure: {
         domain: 'submission',
         code: 'bleng.dispatch_rejected.not_supported',
@@ -570,19 +580,17 @@ describe('scan observations', () => {
     const scan = makeScan({
       nextObservations: jest.fn(async () => ({ advertisements: [] })),
     })
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginScan: jest.fn(() => scan),
     })
 
-    const central = await createCentral()
-    const observation = await central
-      .beginScan({ serviceUuids: [], allowDuplicates: false })
-      .nextEvent(1_000)
-
-    expect(observation).toEqual({
+    const { central } = await createStartedCentral()
+    await expect(
+      central.beginScan({ serviceUuids: [], allowDuplicates: false }).nextEvent(1_000),
+    ).rejects.toMatchObject({
       failure: {
         domain: 'delivery',
-        code: 'bridgeFailure',
+        code: 'bridge_failure',
         message: 'Native scan bridge failed.',
       },
     })
@@ -621,19 +629,19 @@ describe('scan observations', () => {
         ],
       })),
     })
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginScan: jest.fn(() => scan),
     })
 
-    const central = await createCentral()
+    const { central } = await createStartedCentral()
     const lane = central.beginScan({ serviceUuids: [], allowDuplicates: false })
 
     // Pull first item so Two and Three sit in the JS batch buffer.
     expect((await lane.nextEvent(1_000)).advertisement.localName).toBe('One')
 
-    // Invalid timeout must fail synchronously/cleanly BEFORE popping buffered item Two.
+    // Invalid timeout must fail cleanly BEFORE popping buffered item Two.
     for (const badTimeout of [0, -1, 1.5, Number.NaN, 86_400_001]) {
-      await expect(lane.nextEvent(badTimeout)).resolves.toMatchObject({
+      await expect(lane.nextEvent(badTimeout)).rejects.toMatchObject({
         failure: { domain: 'input', code: 'invalid_timeout' },
       })
     }
@@ -643,9 +651,64 @@ describe('scan observations', () => {
     // Closing the owner must clear buffered item Three and return ownerClosed immediately.
     await central.close()
     await expect(lane.nextEvent(1_000)).resolves.toEqual({
+      kind: 'ended',
       ended: { reason: 'ownerClosed', failure: undefined },
     })
     expect(scan.nextObservations).toHaveBeenCalledTimes(1)
+  })
+
+  it('streams scan events via events() AsyncIterable, skipping bleng.timeout and detaching on early break', async () => {
+    const peripheral = (key) => ({
+      key: () => key,
+      localName: () => key,
+      samePeripheral: () => true,
+      beginConnect: jest.fn(() => ({ wait: async () => ({}), cancel: async () => 0 })),
+    })
+    const timeoutErr = ffiError({
+      domain: 3,
+      code: 'bleng.timeout',
+      message: 'idle timeout',
+    })
+    const scan = makeScan({
+      nextObservations: jest
+        .fn()
+        .mockRejectedValueOnce(timeoutErr)
+        .mockResolvedValueOnce({
+          advertisements: [
+            {
+              peripheral: peripheral('p1'),
+              localName: 'First',
+              advertisedServices: [],
+              manufacturerData: [],
+              serviceData: [],
+            },
+            {
+              peripheral: peripheral('p2'),
+              localName: 'Second',
+              advertisedServices: [],
+              manufacturerData: [],
+              serviceData: [],
+            },
+          ],
+        }),
+    })
+    mockControl.central = makeCentral(startedOwner(), {
+      beginScan: jest.fn(() => scan),
+    })
+
+    const { central } = await createStartedCentral()
+    const lane = central.beginScan()
+    const seen = []
+    for await (const event of lane.events({ timeoutMs: 2_000 })) {
+      seen.push(event)
+      break
+    }
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0].kind).toBe('advertisement')
+    expect(seen[0].advertisement.localName).toBe('First')
+    expect(scan.nextObservations).toHaveBeenCalledWith(64, 2_000)
+    expect(scan.detach).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -654,35 +717,40 @@ describe('public central lifecycle', () => {
     const central = createBlengCentral()
     const started = startedOwner()
     let finishStart
-    mockControl.supervisor.start.mockImplementation(
+    mockControl.central.start.mockImplementation(
       () => new Promise((resolve) => { finishStart = resolve }),
     )
     const first = central.initialize()
     const second = central.initialize()
     const closing = central.close()
     expect(central.close()).toBe(closing)
-    expect(central.beginAdapterObservation().failure.code).toBe('owner_closed')
-    expect(mockControl.supervisor.start).toHaveBeenCalledTimes(1)
-    expect(mockControl.supervisor.shutdownReceipt).not.toHaveBeenCalled()
+    expect(() => central.beginAdapterObservation()).toThrow(BlengOperationError)
+    try {
+      central.beginAdapterObservation()
+    } catch (error) {
+      expect(error.code).toBe('central.closed')
+    }
+    expect(mockControl.central.start).toHaveBeenCalledTimes(1)
+    expect(mockControl.central.shutdownReceipt).not.toHaveBeenCalled()
     finishStart(started)
     for (const pending of [first, second, central.initialize()]) {
-      await expect(pending).resolves.toMatchObject({ failure: { code: 'owner_closed' } })
+      await expect(pending).rejects.toMatchObject({ code: 'central.closed' })
     }
-    await expect(closing).resolves.toEqual({ closed: true })
-    expect(mockControl.supervisor.shutdownReceipt).toHaveBeenCalledTimes(1)
+    await expect(closing).resolves.toBeUndefined()
+    expect(central.isClosed).toBe(true)
+    expect(mockControl.central.shutdownReceipt).toHaveBeenCalledTimes(1)
     expect(NativeModules.NativeBlengBridge.retire).toHaveBeenCalledTimes(1)
   })
 
-  it('returns the cleanup receipt when a pending start fails during close', async () => {
+  it('rejects close() with the cleanup error when a pending start fails during close', async () => {
     const central = createBlengCentral()
     const failure = { domain: 5, code: 'retirement_cleanup', message: 'retirement cleanup failed' }
-    mockControl.supervisor.start.mockRejectedValueOnce({ tag: 'Busy' })
-    mockControl.supervisor.shutdownReceipt.mockResolvedValueOnce({ ownerClosed: true, failure })
+    mockControl.central.start.mockRejectedValueOnce({ tag: 'Busy' })
+    mockControl.central.shutdownReceipt.mockResolvedValueOnce({ ownerClosed: true, failure })
     const initializing = central.initialize()
     const closing = central.close()
-    await expect(initializing).resolves.toMatchObject({ failure: { code: 'central.busy' } })
-    await expect(closing).resolves.toEqual({
-      closed: true,
+    await expect(initializing).rejects.toMatchObject({ code: 'central.busy' })
+    await expect(closing).rejects.toMatchObject({
       failure: {
         domain: 'lifecycle',
         code: 'retirement_cleanup',
@@ -690,13 +758,14 @@ describe('public central lifecycle', () => {
         platform: undefined,
       },
     })
-    expect(central.close()).toBe(closing)
-    expect(mockControl.supervisor.shutdownReceipt).toHaveBeenCalledTimes(1)
+    expect(central.isClosed).toBe(true)
+    await expect(central.close()).resolves.toBeUndefined()
+    expect(mockControl.central.shutdownReceipt).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps a refused owner for retry and preserves terminal cleanup evidence', async () => {
+  it('keeps a refused owner for retry and clears the runtime slot once closed even with cleanup failure', async () => {
     const central = getBlengCentral()
-    await expect(central.initialize()).resolves.toHaveProperty('snapshot')
+    await expect(central.initialize()).resolves.toMatchObject({ state: 'poweredOn' })
     const failure = {
       domain: 5,
       code: 'central_busy',
@@ -707,11 +776,10 @@ describe('public central lifecycle', () => {
       code: 'retirement_cleanup',
       message: 'retirement cleanup failed',
     }
-    mockControl.supervisor.shutdownReceipt
+    mockControl.central.shutdownReceipt
       .mockResolvedValueOnce({ ownerClosed: false, failure })
       .mockResolvedValueOnce({ ownerClosed: true, failure: cleanup })
-    await expect(closeBlengCentral()).resolves.toEqual({
-      closed: false,
+    await expect(closeBlengCentral()).rejects.toMatchObject({
       failure: {
         domain: 'lifecycle',
         code: 'central_busy',
@@ -719,21 +787,21 @@ describe('public central lifecycle', () => {
         platform: undefined,
       },
     })
+    expect(central.isClosed).toBe(false)
     expect(getBlengCentral()).toBe(central)
     expect(NativeModules.NativeBlengBridge.retire).not.toHaveBeenCalled()
-    await expect(central.initialize()).resolves.toMatchObject({ failure: { code: 'owner_closed' } })
-    const terminal = {
-      closed: true,
+    await expect(central.initialize()).rejects.toMatchObject({ code: 'central.closed' })
+    await expect(closeBlengCentral()).rejects.toMatchObject({
       failure: {
         domain: 'lifecycle',
         code: 'retirement_cleanup',
         message: 'retirement cleanup failed',
         platform: undefined,
       },
-    }
-    await expect(closeBlengCentral()).resolves.toEqual(terminal)
-    await expect(central.close()).resolves.toEqual(terminal)
-    expect(mockControl.supervisor.shutdownReceipt).toHaveBeenCalledTimes(2)
+    })
+    expect(central.isClosed).toBe(true)
+    await expect(central.close()).resolves.toBeUndefined()
+    expect(mockControl.central.shutdownReceipt).toHaveBeenCalledTimes(2)
     expect(NativeModules.NativeBlengBridge.retire).toHaveBeenCalledTimes(1)
     expect(getBlengCentral()).not.toBe(central)
     await closeBlengCentral()
@@ -745,16 +813,16 @@ describe('public central lifecycle', () => {
       throw new Error('checksum mismatch')
     })
     const older = createBlengCentral()
-    await expect(older.initialize()).resolves.toMatchObject({
+    await expect(older.initialize()).rejects.toMatchObject({
       failure: { message: 'checksum mismatch' },
     })
     expect(mockControl.configs).toHaveLength(0)
-    await expect(older.initialize()).resolves.toHaveProperty('snapshot')
+    await expect(older.initialize()).resolves.toMatchObject({ state: 'poweredOn' })
     const newer = createBlengCentral()
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       ownerId: jest.fn(() => 18446744073709551615n),
     })
-    await expect(newer.initialize()).resolves.toHaveProperty('snapshot')
+    await expect(newer.initialize()).resolves.toMatchObject({ state: 'poweredOn' })
     expect(validate).toHaveBeenCalledTimes(2)
     expect(NativeModules.NativeBlengBridge.install).toHaveBeenCalledTimes(2)
     expect(NativeModules.NativeBlengBridge.hold.mock.calls).toEqual([
@@ -778,25 +846,26 @@ describe('close', () => {
       resolveShutdown = resolve
     })
     const shutdown = jest.fn(() => shutdownGate)
-    mockControl.supervisor = makeSupervisor(startedOwner(), { shutdownReceipt: shutdown })
+    mockControl.central = makeCentral(startedOwner(), { shutdownReceipt: shutdown })
 
-    const central = await createCentral()
+    const { central } = await createStartedCentral()
     const first = central.close()
     const second = central.close()
 
     expect(second).toBe(first)
     expect(shutdown).toHaveBeenCalledTimes(1)
     expect(() => central.beginScan({ serviceUuids: [], allowDuplicates: false })).toThrow(
-      /No started session is available/,
+      /Central is closed/,
     )
 
     resolveShutdown({ ownerClosed: true })
-    await expect(first).resolves.toEqual({ closed: true })
+    await expect(first).resolves.toBeUndefined()
+    expect(central.isClosed).toBe(true)
 
     expect(() => central.beginScan({ serviceUuids: [], allowDuplicates: false })).toThrow(
-      /No started session is available/,
+      /Central is closed/,
     )
-    await expect(central.close()).resolves.toEqual({ closed: true })
+    await expect(central.close()).resolves.toBeUndefined()
     expect(shutdown).toHaveBeenCalledTimes(1)
   })
 
@@ -804,27 +873,26 @@ describe('close', () => {
     const shutdown = jest.fn(async () => {
       throw { tag: 'Busy' }
     })
-    mockControl.supervisor = makeSupervisor(startedOwner(), { shutdownReceipt: shutdown })
+    mockControl.central = makeCentral(startedOwner(), { shutdownReceipt: shutdown })
 
-    const central = await createCentral()
-    const refused = await central.close()
-
-    expect(refused).toEqual({
-      closed: false,
+    const { central } = await createStartedCentral()
+    await expect(central.close()).rejects.toMatchObject({
       failure: {
         domain: 'lifecycle',
         code: 'central.busy',
         message: 'Central operation is already in progress.',
       },
     })
+    expect(central.isClosed).toBe(false)
 
     // A close request keeps admission closed even when the shutdown itself is retryable.
     expect(() => central.beginScan({ serviceUuids: [], allowDuplicates: false })).toThrow(
-      /No started session is available/,
+      /Central is closed/,
     )
 
     shutdown.mockResolvedValue({ ownerClosed: true })
-    await expect(central.close()).resolves.toEqual({ closed: true })
+    await expect(central.close()).resolves.toBeUndefined()
+    expect(central.isClosed).toBe(true)
     expect(shutdown).toHaveBeenCalledTimes(2)
   })
 })

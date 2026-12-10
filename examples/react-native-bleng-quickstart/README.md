@@ -12,11 +12,12 @@ custom retry, caching, or auto-reconnect policy.
 1. **Capabilities are not React render state**: `central`, the scan cursor, `connection`, and
    `subscription` live inside the imperative `src/screen.ts` closure; React state holds only plain
    rendered observations so re-renders never duplicate or drop native handles.
-2. **Two clean async shapes**: streams use `nextEvent(ms)` / `awaitEnd(ms)` (single pending pull);
-   one-shot operations use `run(...)` (`pendingOperation(sub, ms).result`), switching to raw
-   `pendingOperation(...)` whenever an explicit cancel handle or `AbortSignal` is needed.
-3. **Branch on `failure.code`, never on `message`**: `'bleng.timeout'` on `nextEvent` simply means
-   a quiet observation window; all other codes represent actionable failures.
+2. **Two clean async shapes**: pull lanes use `nextEvent(ms)` / `awaitEnd(ms)` (single pending
+   pull); single-shot operations return `BlengOperation<T>` (`await op.wait(ms)` directly, or
+   `await run(op, { timeoutMs, signal })` when binding an `AbortSignal`).
+3. **Branch on `error.code`, never on `message`**: `isBlengTimeout(error)` (`'bleng.timeout'`) on
+   `nextEvent` / `awaitEnd` simply means a quiet observation window; all other codes represent
+   actionable failures.
 4. **Explicit cancel and close**: cancellation returns a request receipt (`CancelOutcome`), never a
    state rollback; `central.close()` retires observation and drains the owner rather than replacing
    `beginDisconnect()`.

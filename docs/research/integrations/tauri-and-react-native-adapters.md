@@ -1,5 +1,7 @@
 # Tauri and React Native adapters: one runtime, two bindings
 
+> **2026-12 architecture update:** Both adapters (plus Flutter) now converge on the same pull-lane + `events()` `AsyncIterable` / `Stream` + throwing `BlengOperation` / `Capability` model (`isBlengError` / `isBlengTimeout`, `beginAdoptPlatform` / `begin_adopt_platform`, `10 s` default timeout) over `crates/bleng`, `backends/{apple,android}`, and `BlengSeam`. The historical sections below preserve the original 2026-11 design comparison; see [`integrations/tauri-plugin-bleng/API.md`](../../../integrations/tauri-plugin-bleng/API.md) and [`integrations/react-native-bleng/API.md`](../../../integrations/react-native-bleng/API.md) for current contracts.
+
 Two framework adapters expose the same BLE owner. This page records what they share, what they
 deliberately do differently, where the local `session` belongs, and why UniFFI appears on one side
 of the boundary and not the other. It exists so the Tauri plugin can be judged against the right

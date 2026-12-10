@@ -3,9 +3,9 @@
 本文件回答一个问题：**RN 包新增的能力里，哪些已经有真机证据，哪些只有单元测试，哪些完全没有。**
 它记录职责与缺口，不改变任何 gate：一个场景在真机上通过仍然只是候选事实（`host_gate=pending`）。
 
-权威来源：`integrations/react-native-bleng/specs/*.ts`（能力集由 `tools/tests/react_native/test_api_docs.py`
-从 spec 派生）。平台事实来源：`platforms/android/src` (+ `java/.../BleHubSeam.java`) 与
-`platforms/apple/Sources/BleHubApple/AppleBleBackend.swift`（逐条读过，见下表引注）。
+权威来源：`integrations/react-native-bleng/src/types/*.ts`（能力集由 `tools/tests/react_native/test_api_docs.py`
+从类型定义派生）。平台事实来源：`backends/android/src` (+ `java/.../BlengSeam.java`) 与
+`backends/apple/src`（纯 Rust `objc2` CoreBluetooth）。
 
 ## 四档证据
 
@@ -37,7 +37,7 @@
 | 多链路隔离 | — | — | ✅ multi-link | |
 | 通知背压 overflow | ✅ | — | ✅ notification overflow | |
 | 引擎 reload / 进程内 invalidate | — | — | ✅ engine-reload | |
-| JS 派生层（`pendingOperation` / `requireAccepted` / `isBlengFailure` / `BlengOperationError`） | ✅ | n/a | n/a | 不新增语义，只该由 jest 证明 |
+| JS 派生层（`BlengOperation<T>` / `run` / `isBlengError` / `isBlengTimeout` / `BlengOperationError`） | ✅ | n/a | n/a | 不新增语义，只该由 jest 证明 |
 | JS 便利层（`failureReason` / `shareLane` / `BlengProvider` / `getBlengCentral` / `closeBlengCentral`） | ✅ | n/a | n/a | 同上 |
 
 `*` 每条连接类场景都覆盖 `beginConnect`；`connect-failure` 另外覆盖"连不上时如实报告"。

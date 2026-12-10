@@ -1,207 +1,271 @@
 import { Platform } from 'react-native'
-import { holdUbrnCentral, releaseRetirementHold } from '../ubrn/bridge'
 
+import type { BlengAdapterObservation } from '../types/BlengAdapterObservation'
 import type {
   BlengAdapterSnapshot,
-  BlengCloseResult,
+  BlengCentral,
+  BlengDeviceInfo,
   BlengDeviceQueryKind,
-  BlengDeviceQuerySubmission,
-  BlengInitializeResult,
-  BlengPeripheralAdoptSubmission,
-  BlengPlatformAdoptSubmission,
-} from '../../specs/BlengCentral'
-import type { BlengAdapterObservationSubmission } from '../../specs/BlengAdapterObservation'
-import type { BlengCompanionPresenceSubmission } from '../../specs/BlengCompanionPresence'
-import type { BlengFailureInfo } from '../../specs/BlengFailure'
-import type { BlengScan, BlengScanOptions } from '../../specs/BlengScan'
-import { BlengOperationError } from '../pending'
+} from '../types/BlengCentral'
+import type { BlengCompanionPresence } from '../types/BlengCompanionPresence'
+import type { BlengFailureInfo } from '../types/BlengFailure'
+import type { BlengOperation } from '../types/BlengOperation'
+import type { BlengPeripheral, BlengScan, BlengScanOptions } from '../types/BlengScan'
 import { Central } from '../generated/bleng_ffi'
 import type { CentralLike, ForeignOwnerStart } from '../generated/bleng_ffi'
+import { BlengOperationError } from '../operation'
+import { initializeUbrnBindings } from '../ubrn/bootstrap'
+import { holdUbrnCentral, releaseRetirementHold } from '../ubrn/bridge'
 import {
   beginAdapterObservation as submitAdapterObservation,
   toAdapterSnapshot,
   type LaneOwner,
 } from './adapter'
-import {
-  adoptPeripheral as submitAdoptPeripheral,
-  adoptPlatform as submitAdoptPlatform,
-  beginDeviceQuery as submitDeviceQuery,
-} from './inventory'
 import { beginCompanionPresence as submitCompanionPresence } from './companion'
 import {
-  laneUnavailable,
-  submissionUnavailable,
+  bridgeFailure,
+  centralClosedFailure,
   toBlengFailureInfo,
   toCentralFailure,
 } from './errors'
+import {
+  adoptPeripheral as submitAdoptPeripheral,
+  beginAdoptPlatform as submitAdoptPlatform,
+  beginDeviceQuery as submitDeviceQuery,
+} from './inventory'
 import { beginScan, type ScanOwner } from './scan'
 
+interface ShutdownOutcome {
+  closed: boolean
+  failure?: BlengFailureInfo
+}
+
 /**
- * Assembles one Rust `Central` through the image's own constructor and returns its JS facade.
+ * Constructs one React Native BLE central owner backed by the Rust `bleng-ffi` image.
+ *
+ * Construction is synchronous and performs no native work; call `await central.initialize()` to
+ * install the JSI bindings, assemble the platform backend (`Central.nativeApple` or
+ * `Central.nativeAndroid`), and read the initial adapter snapshot.
  */
-export async function createCentral(): Promise<FacadeCentral> {
-  let central: CentralLike
-  try {
-    if (Platform.OS === 'ios') {
-      central = Central.nativeApple()
-    } else if (Platform.OS === 'android') {
-      central = Central.nativeAndroid()
-    } else {
-      throw new BlengOperationError({
-        domain: 'lifecycle',
-        code: 'unsupported_platform',
-        message: `unsupported React Native platform: ${String(Platform.OS)}`,
+export function createBlengCentral(): BlengCentral {
+  return new CentralOwner()
+}
+
+/**
+ * Single lifecycle state machine for a React Native `BlengCentral`:
+ *
+ * `idle` → `starting` → `running` → `closing` → `closed`.
+ *
+ * - Submissions before a successful `initialize()` throw `BlengOperationError` with
+ *   `owner_uninitialized` (or the prior startup failure).
+ * - Submissions once `close()` has been requested throw `BlengOperationError` with
+ *   `central.closed`.
+ * - A retryable shutdown failure keeps admission closed (`central.closed`) and keeps `isClosed`
+ *   false so the caller may retry `close()`.
+ */
+class CentralOwner implements BlengCentral {
+  private native: CentralLike | undefined
+  private adapter: BlengAdapterSnapshot | undefined
+  private starting: Promise<BlengAdapterSnapshot> | undefined
+  private closeRequested = false
+  private closed = false
+  private closing: Promise<void> | undefined
+  private startupCleanup: (() => Promise<ShutdownOutcome>) | undefined
+  private startupFailure: BlengFailureInfo | undefined
+
+  get isClosed(): boolean {
+    return this.closed
+  }
+
+  initialize(): Promise<BlengAdapterSnapshot> {
+    if (this.closeRequested) {
+      return Promise.reject(new BlengOperationError(centralClosedFailure()))
+    }
+    if (this.adapter !== undefined) {
+      return Promise.resolve(this.adapter)
+    }
+    if (this.starting === undefined) {
+      this.starting = this.startNative().finally(() => {
+        this.starting = undefined
       })
     }
-  } catch (error) {
-    if (error instanceof BlengOperationError) {
-      throw error
+    return this.starting.then((snapshot) => {
+      if (this.closeRequested) {
+        throw new BlengOperationError(centralClosedFailure())
+      }
+      return snapshot
+    })
+  }
+
+  private async startNative(): Promise<BlengAdapterSnapshot> {
+    try {
+      // The generated modules are JSI globals, not TurboModules: install them into this engine
+      // before the first native call. Idempotent per engine.
+      initializeUbrnBindings()
+    } catch (error) {
+      const failure = startupFailureFrom(error)
+      this.startupFailure = failure
+      throw new BlengOperationError(failure)
     }
-    throw new BlengOperationError(toCentralFailure(error))
-  }
 
-  try {
-    // Establish the hold before yielding. A late start must never replace a newer owner's token.
-    holdUbrnCentral(central)
-    const started: ForeignOwnerStart = await central.start()
-    return new CentralFacade(central, toAdapterSnapshot(started.adapterSnapshot))
-  } catch (error) {
-    const failure =
-      error instanceof BlengOperationError ? error.failure : toCentralFailure(error)
-    const cleanup = await shutdownCentral(central)
-    if (!cleanup.closed || cleanup.failure !== undefined) {
-      throw new StartupCleanupError(
-        failure,
-        cleanup.closed ? () => Promise.resolve(cleanup) : () => shutdownCentral(central),
-      )
+    let native: CentralLike
+    try {
+      if (Platform.OS === 'ios') {
+        native = Central.nativeApple()
+      } else if (Platform.OS === 'android') {
+        native = Central.nativeAndroid()
+      } else {
+        throw new BlengOperationError({
+          domain: 'lifecycle',
+          code: 'unsupported_platform',
+          message: `unsupported React Native platform: ${String(Platform.OS)}`,
+        })
+      }
+    } catch (error) {
+      const failure =
+        error instanceof BlengOperationError ? error.failure : toCentralFailure(error)
+      this.startupFailure = failure
+      throw new BlengOperationError(failure)
     }
-    throw new BlengOperationError(failure)
-  }
-}
 
-/** One started owner: the initialization snapshot plus owner-scoped submissions and close. */
-export interface FacadeCentral {
-  readonly adapter: BlengAdapterSnapshot
-  initialize(): Promise<BlengInitializeResult>
-  beginScan(options?: BlengScanOptions): BlengScan
-  beginAdapterObservation(): BlengAdapterObservationSubmission
-  beginDeviceQuery(
-    kind: BlengDeviceQueryKind,
-    serviceUuids: string[],
-  ): BlengDeviceQuerySubmission
-  adoptPeripheral(key: string): BlengPeripheralAdoptSubmission
-  adoptPlatform(platformId: string): BlengPlatformAdoptSubmission
-  beginCompanionPresence(): BlengCompanionPresenceSubmission
-  close(): Promise<BlengCloseResult>
-}
-
-class CentralFacade implements FacadeCentral {
-  readonly adapter: BlengAdapterSnapshot
-  private central: CentralLike | undefined
-  private closing: Promise<BlengCloseResult> | undefined
-  private closingRequested = false
-
-  constructor(central: CentralLike, adapter: BlengAdapterSnapshot) {
-    this.central = central
-    this.adapter = adapter
-  }
-
-  initialize(): Promise<BlengInitializeResult> {
-    return Promise.resolve({ snapshot: this.adapter })
+    try {
+      // Establish the hold before yielding. A late start must never replace a newer owner's token.
+      holdUbrnCentral(native)
+      const started: ForeignOwnerStart = await native.start()
+      const snapshot = toAdapterSnapshot(started.adapterSnapshot)
+      this.native = native
+      this.adapter = snapshot
+      this.startupFailure = undefined
+      return snapshot
+    } catch (error) {
+      const failure =
+        error instanceof BlengOperationError ? error.failure : toCentralFailure(error)
+      this.startupFailure = failure
+      const cleanup = await shutdownCentral(native)
+      if (!cleanup.closed || cleanup.failure !== undefined) {
+        this.closeRequested = true
+        this.startupCleanup = cleanup.closed
+          ? () => Promise.resolve(cleanup)
+          : () => shutdownCentral(native)
+      }
+      throw new BlengOperationError(failure)
+    }
   }
 
   beginScan(options: BlengScanOptions = {}): BlengScan {
-    const central = this.central
-    if (central === undefined) {
-      throw new BlengOperationError(
-        submissionUnavailable('No started session is available for scan submission.'),
-      )
-    }
     const owner: ScanOwner = {
-      central,
+      central: this.requireNative(),
       isAvailable: () => this.isAvailable(),
     }
     return beginScan(owner, options)
   }
 
-  beginAdapterObservation(): BlengAdapterObservationSubmission {
-    const owner = this.laneOwner()
-    return owner === undefined ? { failure: laneUnavailable() } : submitAdapterObservation(owner)
+  beginAdapterObservation(): BlengAdapterObservation {
+    return submitAdapterObservation(this.requireLaneOwner())
   }
 
   beginDeviceQuery(
     kind: BlengDeviceQueryKind,
-    serviceUuids: string[],
-  ): BlengDeviceQuerySubmission {
-    const owner = this.laneOwner()
-    return owner === undefined
-      ? { failure: laneUnavailable() }
-      : submitDeviceQuery(owner, kind, serviceUuids)
+    serviceUuids: string[] = [],
+  ): BlengOperation<BlengDeviceInfo[]> {
+    return submitDeviceQuery(this.requireLaneOwner(), kind, serviceUuids)
   }
 
-  adoptPeripheral(key: string): BlengPeripheralAdoptSubmission {
-    const owner = this.laneOwner()
-    return owner === undefined ? { failure: laneUnavailable() } : submitAdoptPeripheral(owner, key)
+  adoptPeripheral(key: string): BlengPeripheral {
+    return submitAdoptPeripheral(this.requireLaneOwner(), key)
   }
 
-  adoptPlatform(platformId: string): BlengPlatformAdoptSubmission {
-    const owner = this.laneOwner()
-    return owner === undefined
-      ? { failure: laneUnavailable() }
-      : submitAdoptPlatform(owner, platformId)
+  beginAdoptPlatform(platformId: string): BlengOperation<BlengPeripheral> {
+    return submitAdoptPlatform(this.requireLaneOwner(), platformId)
   }
 
-  beginCompanionPresence(): BlengCompanionPresenceSubmission {
-    const owner = this.laneOwner()
-    return owner === undefined ? { failure: laneUnavailable() } : submitCompanionPresence(owner)
+  beginCompanionPresence(): BlengCompanionPresence {
+    return submitCompanionPresence(this.requireLaneOwner())
   }
 
-  close(): Promise<BlengCloseResult> {
-    this.closingRequested = true
-    if (this.closing !== undefined) {
-      return this.closing
+  close(): Promise<void> {
+    this.closeRequested = true
+    if (this.closed) {
+      return Promise.resolve()
     }
-    const central = this.central
-    if (central === undefined) {
-      return Promise.resolve({ closed: true })
-    }
-    this.closing = shutdownCentral(central).then((receipt) => {
-      if (receipt.closed) {
-        this.central = undefined
-      } else {
+    if (this.closing === undefined) {
+      this.closing = this.closeOwner().finally(() => {
         this.closing = undefined
-      }
-      return receipt
-    })
+      })
+    }
     return this.closing
   }
 
-  private isAvailable(): boolean {
-    return this.central !== undefined && !this.closingRequested
+  private async closeOwner(): Promise<void> {
+    if (this.starting !== undefined) {
+      try {
+        await this.starting
+      } catch {
+        // initialize() reports the start failure. close() answers for the allocated owner's cleanup.
+      }
+    }
+    if (this.native !== undefined) {
+      const receipt = await shutdownCentral(this.native)
+      if (receipt.closed) {
+        this.native = undefined
+        this.adapter = undefined
+        this.closed = true
+      }
+      if (!receipt.closed || receipt.failure !== undefined) {
+        throw new BlengOperationError(
+          receipt.failure ?? bridgeFailure('lifecycle', 'Owner retirement did not complete.'),
+        )
+      }
+      return
+    }
+    if (this.startupCleanup !== undefined) {
+      const receipt = await this.startupCleanup()
+      if (receipt.closed) {
+        this.startupCleanup = undefined
+        this.closed = true
+      }
+      if (!receipt.closed || receipt.failure !== undefined) {
+        throw new BlengOperationError(
+          receipt.failure ?? bridgeFailure('lifecycle', 'Owner retirement did not complete.'),
+        )
+      }
+      return
+    }
+    this.closed = true
   }
 
-  private laneOwner(): LaneOwner | undefined {
-    const central = this.central
-    if (central === undefined) {
-      return undefined
+  private isAvailable(): boolean {
+    return this.native !== undefined && !this.closeRequested
+  }
+
+  private requireNative(): CentralLike {
+    if (this.closeRequested) {
+      throw new BlengOperationError(centralClosedFailure())
     }
+    if (this.native === undefined) {
+      throw new BlengOperationError(
+        this.startupFailure ?? {
+          domain: 'lifecycle',
+          code: 'owner_uninitialized',
+          message: 'The BLEngine owner has not been started; await initialize() first.',
+        },
+      )
+    }
+    return this.native
+  }
+
+  private requireLaneOwner(): LaneOwner {
     return {
-      central,
+      central: this.requireNative(),
       isAvailable: () => this.isAvailable(),
     }
   }
 }
 
-export class StartupCleanupError extends BlengOperationError {
-  constructor(failure: BlengFailureInfo, readonly close: () => Promise<BlengCloseResult>) {
-    super(failure)
-  }
-}
-
-async function shutdownCentral(central: CentralLike): Promise<BlengCloseResult> {
+async function shutdownCentral(central: CentralLike): Promise<ShutdownOutcome> {
   try {
     const { ownerClosed, failure } = await central.shutdownReceipt()
-    const receipt: BlengCloseResult = { closed: ownerClosed }
+    const receipt: ShutdownOutcome = { closed: ownerClosed }
     if (failure !== undefined) {
       receipt.failure = toBlengFailureInfo(failure)
     }
@@ -215,5 +279,16 @@ async function shutdownCentral(central: CentralLike): Promise<BlengCloseResult> 
     return receipt
   } catch (error) {
     return { closed: false, failure: toCentralFailure(error) }
+  }
+}
+
+function startupFailureFrom(error: unknown): BlengFailureInfo {
+  if (error instanceof BlengOperationError) {
+    return error.failure
+  }
+  return {
+    domain: 'lifecycle',
+    code: 'owner_start_failed',
+    message: error instanceof Error ? error.message : 'The BLEngine owner did not start.',
   }
 }

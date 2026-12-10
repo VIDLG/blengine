@@ -1,5 +1,5 @@
-//! Connect/disconnect projection over the same fixture as the scan view: one supervisor, one
-//! owner, one fake backend.
+//! Connect/disconnect projection over the same fixture as the scan view: one central owner,
+//! one fake backend.
 
 use super::*;
 
@@ -25,7 +25,7 @@ fn disconnected(command: u64, connection: u64) -> BleEvent {
     }
 }
 
-/// One observed advertisement's peripheral capability, from the fixture's started supervisor.
+/// One observed advertisement's peripheral capability, from the fixture's started central.
 async fn begin_peripheral(fixture: &mut Fixture) -> Arc<CentralPeripheral> {
     let scan = Arc::clone(fixture.central())
         .begin_scan(scan_options())

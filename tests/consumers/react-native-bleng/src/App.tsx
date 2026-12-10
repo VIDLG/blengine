@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Ids } from './ids'
 import { Button, Keyboard, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { initialWindowMetrics, SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
-import { createBlengCentral, requireOutcome } from '@blengine/react-native-bleng'
+import { createBlengCentral, isBlengError } from '@blengine/react-native-bleng'
 import type { BlengAdapterSnapshot, BlengCentral } from '@blengine/react-native-bleng'
 import {
   GattPanel, ManualScanDetails, NotifyPanel, ScanConfiguration, ScanSummary,
@@ -178,8 +178,7 @@ function Workbench({ epoch }: { epoch: number }): React.JSX.Element {
     try {
       const central = centralRef.current ?? createBlengCentral()
       centralRef.current = central
-      const observed = await central.initialize()
-      const initialized = requireOutcome(observed).snapshot
+      const initialized = await central.initialize()
       setSnapshot(initialized)
       setEvidence(current => current && { ...current, snapshot: { ...initialized } })
       settle(sequence, 'succeeded')
@@ -210,27 +209,28 @@ function Workbench({ epoch }: { epoch: number }): React.JSX.Element {
       traceClosePhase('js.close.call')
       const pendingClose = central.close()
       traceClosePhase('js.close.promise')
-      const result = await pendingClose
+      await pendingClose
       traceClosePhase('js.close.receipt')
-      const detail = result.failure && `${result.failure.code}: ${result.failure.message}`
-      if (result.closed) {
-        // Logical closure retires controls even when cleanup failed; keep that failure visible.
-        scan.ownerClosed()
-        centralRef.current = undefined
-        setSnapshot(undefined)
-      }
-      if (detail || !result.closed) {
-        const failure = detail ?? 'Close did not confirm owner closure.'
-        settle(sequence, 'failed', failure)
-        setError(failure)
-        setState(result.closed ? 'closedWithError' : 'failed')
-        return
-      }
+      scan.ownerClosed()
+      centralRef.current = undefined
+      setSnapshot(undefined)
       settle(sequence, 'succeeded')
       setState('closed')
     } catch (cause) {
       traceClosePhase('js.close.rejected')
-      const detail = cause instanceof Error ? cause.message : String(cause)
+      const detail = isBlengError(cause)
+        ? `${cause.code}: ${cause.message}`
+        : cause instanceof Error ? cause.message : String(cause)
+      if (central.isClosed) {
+        // Logical closure retires controls even when cleanup failed; keep that failure visible.
+        scan.ownerClosed()
+        centralRef.current = undefined
+        setSnapshot(undefined)
+        settle(sequence, 'failed', detail)
+        setError(detail)
+        setState('closedWithError')
+        return
+      }
       settle(sequence, 'failed', detail)
       setError(detail)
       setState('failed')

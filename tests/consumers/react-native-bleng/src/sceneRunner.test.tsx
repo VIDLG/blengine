@@ -51,8 +51,9 @@ beforeEach(() => {
   jest.spyOn(console, 'info').mockImplementation(() => {})
   jest.spyOn(console, 'error').mockImplementation(() => {})
   createCentral.mockReturnValue({
-    initialize: jest.fn().mockResolvedValue({ snapshot }),
-    close: jest.fn().mockResolvedValue({ closed: true }),
+    isClosed: false,
+    initialize: jest.fn().mockResolvedValue(snapshot),
+    close: jest.fn().mockResolvedValue(undefined),
   } as unknown as BlengCentral)
 })
 

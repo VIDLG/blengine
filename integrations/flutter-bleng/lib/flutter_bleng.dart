@@ -61,7 +61,9 @@ export 'src/facade/errors.dart'
 export 'src/facade/gatt.dart'
     show
         BlengBond,
+        BlengBondEndedProgress,
         BlengBondProgress,
+        BlengBondStateProgress,
         BlengGattCharacteristic,
         BlengGattDescriptor,
         BlengGattService,

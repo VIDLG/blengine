@@ -1,7 +1,5 @@
-import type { BlengObject } from './BlengObject'
-
 /**
- * One failure projection for every BLeng operation view.
+ * One failure projection for every BLEngine operation view.
  *
  * The domain is fixed by Rust and describes where in the operation path the failure was observed;
  * it is not a second BLE taxonomy. `code` is stable and is the only field safe for control flow.
@@ -14,9 +12,15 @@ export type BlengFailureDomain =
   | 'delivery'
   | 'lifecycle'
 
-// Diagnostic platform names are data, not control-state enums. A string also avoids the NDK's
-// ANDROID macro colliding with the generated C++ enum member.
-export type BlengPlatform = string
+/** Diagnostic platform identifier reported inside {@link BlengPlatformDetails}. */
+export type BlengPlatform =
+  | 'apple'
+  | 'android'
+  | 'windows'
+  | 'linux'
+  | 'test'
+  | 'unknown'
+  | (string & {})
 
 export interface BlengPlatformDetails {
   platform: BlengPlatform
@@ -38,22 +42,12 @@ export interface BlengFailureInfo {
 }
 
 /**
- * Union member used by every operation view.
- *
- * `failure.domain` is a closed literal union, so `isBlengFailure` narrows on that discriminant rather
- * than on mere key presence. Success arms carry their own keys (`scan`, `value`, ...) and no tag.
- */
-export interface BlengFailure {
-  failure: BlengFailureInfo
-}
-
-/**
  * The typed answer to one cancellation request.
  *
  * `requested` is the only value where a controller accepted the request (and the operation's own
  * terminal still follows). The other arms are answers, not failures: the operation was already
  * terminal, nothing of that kind was in flight, the capability cannot be cancelled, or the owner is
- * closing. A real fault arrives as `failure` instead.
+ * closing. A real fault rejects with `BlengOperationError` instead.
  */
 export type BlengCancelOutcome =
   | 'requested'
@@ -61,13 +55,3 @@ export type BlengCancelOutcome =
   | 'notInFlight'
   | 'notCancellable'
   | 'ownerUnavailable'
-
-/**
- * Absence of failure means this call succeeded; cancel is a receipt, not remote rollback.
- *
- * `outcome` is present only on a cancel receipt; `wait` and other claims leave it undefined.
- */
-export interface BlengReceipt {
-  failure?: BlengFailureInfo
-  outcome?: BlengCancelOutcome
-}

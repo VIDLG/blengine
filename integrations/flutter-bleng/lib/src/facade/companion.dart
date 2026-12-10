@@ -78,7 +78,7 @@ class BlengCompanionPresence {
 
 BlengCompanionPresence submitCompanionPresence(LaneOwner owner) {
   if (!owner.isAvailable()) {
-    throw BlengOperationException(laneUnavailable());
+    throw BlengOperationException(centralClosedFailure());
   }
   try {
     return BlengCompanionPresence(

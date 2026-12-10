@@ -1,4 +1,4 @@
-import type { BlengFailureInfo } from '../specs/BlengFailure'
+import type { BlengFailureInfo } from './types/BlengFailure'
 
 /**
  * Canonical, display-oriented reason for a stable failure `code`.
@@ -12,9 +12,8 @@ import type { BlengFailureInfo } from '../specs/BlengFailure'
  * `delivery.byte_overflow`). A full code is looked up first, then its last segment. The full-code
  * tier exists because two families can share a last segment with different meanings
  * (`central.busy` is not `delivery.busy`); the suffix tier keeps older and newly added family
- * members displayable without a release of this package. Both store the exact spelling the Rust
- * central emits (snake_case there, `bridgeFailure` from the platform bridges), because a
- * near-miss key would silently fall back to the native message.
+ * members displayable without a release of this package. Every code uses snake_case across Rust
+ * and the platform bridges.
  */
 const REASONS: Readonly<Record<string, string>> = {
   // Dispatch / backend failures (`bleng.*`).
@@ -46,6 +45,7 @@ const REASONS: Readonly<Record<string, string>> = {
   // Owner-level conditions share their last segment with another family, so they are keyed by the
   // full code: a suffix lookup would hand `central.busy` the delivery lane's sentence.
   'central.busy': 'Another lifecycle operation is already in progress on this central.',
+  'central.closed': 'The central is closed; create and initialize a new owner to use Bluetooth again.',
   'central.unavailable':
     'The central is unavailable after an interrupted lifecycle operation.',
   // Admission (`bleng.busy.*`) is the only family whose last segment collides with the BLE
@@ -53,9 +53,8 @@ const REASONS: Readonly<Record<string, string>> = {
   // busy resource.
   'bleng.busy.gatt': 'GATT discovery conflicts with pending work or an active subscription.',
 
-  // Bridge-level codes are spelled by the platform bridges, so they are not snake_case.
-  bridgeFailure: 'The native bridge failed.',
-  submissionUnavailable: 'No owner is active, so nothing can be submitted.',
+  // Bridge-level codes.
+  bridge_failure: 'The native bridge failed.',
 
   // Observation delivery failures (`delivery.*`). These are the codes the central emits
   // today, as the last segment of the stable dotted code; a lane cannot have two consumers, so
@@ -85,16 +84,20 @@ function suffix(code: string): string {
 }
 
 /**
- * A stable English sentence for a failure, or the native `message` when the code is unknown.
+ * A stable English sentence for a failure (accepting either {@link BlengFailureInfo} or a
+ * `BlengOperationError`), or the native `message` when the code is unknown.
  *
  * ```ts
  * try {
- *   await pendingOperation(connection.beginRequestMtu(247), 5_000).result
+ *   await connection.beginRequestMtu(247).wait(5_000)
  * } catch (error) {
- *   if (error instanceof BlengOperationError) console.log(error.code, error.reason)
+ *   if (isBlengError(error)) console.log(error.code, error.reason)
  * }
  * ```
  */
-export function failureReason(info: BlengFailureInfo): string {
-  return REASONS[info.code] ?? REASONS[suffix(info.code)] ?? info.message
+export function failureReason(
+  info: BlengFailureInfo | { readonly failure: BlengFailureInfo },
+): string {
+  const target = 'failure' in info ? info.failure : info
+  return REASONS[target.code] ?? REASONS[suffix(target.code)] ?? target.message
 }

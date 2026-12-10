@@ -1,14 +1,14 @@
 import React from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
-import { createBlengCentral } from '@blengine/react-native-bleng'
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
-  BlengAdapterSnapshot, BlengConnectResult, BlengConnection, BlengFailureInfo,
-  BlengPeripheral, BlengScan, BlengScanAdvertisement, BlengScanNext, BlengCentral,
+  BlengAdapterSnapshot, BlengConnection, BlengFailureInfo,
+  BlengPeripheral, BlengScan, BlengScanAdvertisement, BlengScanEvent, BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
 
-// Only the native factory is replaced: the package's own await layer is the real one, so the
-// App's dispatch, ledger and projection are exercised exactly as they ship.
+// Only the native factory is replaced: the package's own error/helper layer is the real one, so
+// the App's dispatch, ledger and projection are exercised exactly as they ship.
 jest.mock('@blengine/react-native-bleng', () => ({
   ...jest.requireActual('@blengine/react-native-bleng'),
   createBlengCentral: jest.fn(),
@@ -27,23 +27,25 @@ const unsupported: BlengFailureInfo = {
 function fixture() {
   const beginAutoConnect = jest.fn()
   const beginConnect = jest.fn()
-  const peripheral = { beginAutoConnect, beginConnect, key: () => 'peer-1' } as unknown as BlengPeripheral
+  const peripheral = { beginAutoConnect, beginConnect, key: 'peer-1' } as unknown as BlengPeripheral
   const scan = {
-    waitUntilStarted: jest.fn<Promise<object>, [number]>().mockResolvedValue({}),
-    cancelStart: jest.fn<Promise<object>, []>().mockResolvedValue({}),
-    nextEvent: jest.fn<Promise<BlengScanNext>, [number]>().mockResolvedValue({
+    waitUntilStarted: jest.fn<Promise<void>, [number?]>().mockResolvedValue(undefined),
+    cancelStart: jest.fn<Promise<string>, []>().mockResolvedValue('requested'),
+    nextEvent: jest.fn<Promise<BlengScanEvent>, [number?]>().mockResolvedValue({
+      kind: 'advertisement',
       advertisement: {
         peripheral, localName: 'auto-target', advertisedServices: [], manufacturerData: [],
         serviceData: [], connectable: true,
       } as BlengScanAdvertisement,
     }),
-    beginStop: jest.fn().mockReturnValue({ stop: { wait: jest.fn(), cancel: jest.fn() } }),
+    beginStop: jest.fn().mockReturnValue({ wait: jest.fn(), cancel: jest.fn() }),
     detach: jest.fn(),
   }
   const central = {
-    initialize: jest.fn().mockResolvedValue({ snapshot }),
-    close: jest.fn().mockResolvedValue({ closed: true }),
-    beginScan: jest.fn().mockReturnValue({ scan: scan as unknown as BlengScan }),
+    isClosed: false,
+    initialize: jest.fn().mockResolvedValue(snapshot),
+    close: jest.fn().mockResolvedValue(undefined),
+    beginScan: jest.fn().mockReturnValue(scan as unknown as BlengScan),
   }
   return { central, scan, beginAutoConnect }
 }
@@ -78,17 +80,21 @@ async function probed() {
 }
 
 const connection = (): BlengConnection =>
-  ({ beginDisconnect: jest.fn(), beginDiscoverGatt: jest.fn() }) as unknown as BlengConnection
+  ({
+    beginDisconnect: jest.fn(),
+    beginDiscoverGatt: jest.fn(),
+    awaitEnd: jest.fn(() => new Promise(() => {})),
+  }) as unknown as BlengConnection
 
 it('runs a standing auto-connect from the Probe page, not the observation console', async () => {
-  const wait = jest.fn<Promise<BlengConnectResult>, [number]>()
-  current.beginAutoConnect.mockReturnValue({ connect: { wait, cancel: jest.fn() } })
+  const wait = jest.fn<Promise<BlengConnection>, [number?]>()
+  current.beginAutoConnect.mockReturnValue({ wait, cancel: jest.fn() })
   await probed()
   // The probe surface is pinned on its own page; the observation console is not rendered here.
   expect(screen.getByTestId('probe-console')).toBeVisible()
   expect(screen.queryByTestId('command-console')).toBeNull()
   expect(fact('auto')).toBe('none')
-  wait.mockResolvedValue({ connection: connection() } as unknown as BlengConnectResult)
+  wait.mockResolvedValue(connection())
   await press('auto-connect')
   expect(fact('auto')).toBe('done')
   expect(fact('link')).toBe('connected')
@@ -99,7 +105,9 @@ it('runs a standing auto-connect from the Probe page, not the observation consol
 })
 
 it("reports a platform's refusal as unsupported, never as a failure or a timeout", async () => {
-  current.beginAutoConnect.mockReturnValue({ failure: unsupported })
+  current.beginAutoConnect.mockImplementation(() => {
+    throw new BlengOperationError(unsupported)
+  })
   await probed()
   await press('auto-connect')
   expect(fact('auto')).toBe('unsupported')

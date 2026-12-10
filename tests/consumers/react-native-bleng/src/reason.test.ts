@@ -1,6 +1,6 @@
 import type { BlengFailureInfo } from '@blengine/react-native-bleng'
 
-// Same pure-JS boundary stubs as `pending.test.ts`: load the real source, no native module.
+// Same pure-JS boundary stubs as `operation.test.ts`: load the real source, no native module.
 const reactNativeMock = {
   Platform: { OS: 'ios' },
   TurboModuleRegistry: { getEnforcing: jest.fn() },
@@ -25,7 +25,7 @@ it('maps the stable code suffix, not the full path', () => {
   expect(failureReason(failure('bleng.dispatch_rejected.not_supported'))).toBe(
     'The platform does not support this operation.',
   )
-  // Delivery codes are emitted by the supervisor as `delivery.<snake_case>`; the table must use
+  // Delivery codes are emitted by the Rust engine as `delivery.<snake_case>`; the table must use
   // that spelling or every lane failure silently falls back to the native message.
   expect(failureReason(failure('delivery.byte_overflow'))).toBe(
     'The bounded byte buffer overflowed and ended the lane.',

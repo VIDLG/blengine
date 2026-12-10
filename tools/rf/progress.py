@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TextIO, final
 
-RUNTIME_PREFIX = "BLEHUB_NITRO_RUNTIME"
+RUNTIME_PREFIX = "BLENG_RF_RUNTIME"
 DEFAULT_HEARTBEAT_SECONDS = 15.0
 DEFAULT_MULTI_RF_TIMEOUT_SECONDS = 180.0
 MULTI_RF_SOAK_SECONDS_PER_CYCLE = 30.0

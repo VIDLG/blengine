@@ -1,17 +1,16 @@
 import React from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
-import { createBlengCentral } from '@blengine/react-native-bleng'
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
-  BlengAdapterSnapshot, BlengCharacteristicProperties, BlengReceipt, BlengConnect,
-  BlengConnectOutcome, BlengConnectResult, BlengConnection, BlengFailureInfo,
-  BlengGattCharacteristic, BlengGattDiscovery, BlengGattDiscoveryResult, BlengGattService,
-  BlengGattSession, BlengMtuOutcome, BlengPeripheral,
-  BlengScan, BlengScanAdvertisement, BlengScanNext, BlengCentral,
+  BlengAdapterSnapshot, BlengCancelOutcome, BlengCharacteristicProperties, BlengConnection,
+  BlengFailureInfo, BlengGattCharacteristic, BlengGattService, BlengGattSession, BlengMtuInfo,
+  BlengOperation, BlengPeripheral, BlengScan, BlengScanAdvertisement, BlengScanEvent,
+  BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
 
-// Only the native factory is replaced: the package's own await layer is the real one, so the
-// App's dispatch, ledger and projection are exercised exactly as they ship.
+// Only the native factory is replaced: the package's own error/helper layer is the real one, so
+// the App's dispatch, ledger and projection are exercised exactly as they ship.
 jest.mock('@blengine/react-native-bleng', () => ({
   ...jest.requireActual('@blengine/react-native-bleng'),
   createBlengCentral: jest.fn(),
@@ -41,26 +40,28 @@ function properties(flags: Partial<BlengCharacteristicProperties>): BlengCharact
 
 function fixture() {
   const beginDiscoverGatt = jest.fn()
-  const discoveryWait = jest.fn<Promise<BlengGattDiscoveryResult>, [number]>()
+  const discoveryWait = jest.fn<Promise<BlengGattSession>, [number?]>()
   const beginConnect = jest.fn()
-  const waitUntilStarted = jest.fn<Promise<BlengReceipt>, [number]>().mockResolvedValue({})
+  const waitUntilStarted = jest.fn<Promise<void>, [number?]>().mockResolvedValue(undefined)
   const peripheral = { beginConnect } as unknown as BlengPeripheral
   const scan = {
     waitUntilStarted,
-    cancelStart: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
-    nextEvent: jest.fn<Promise<BlengScanNext>, [number]>().mockResolvedValue({
+    cancelStart: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
+    nextEvent: jest.fn<Promise<BlengScanEvent>, [number?]>().mockResolvedValue({
+      kind: 'advertisement',
       advertisement: {
         peripheral, localName: 'facts-target', advertisedServices: [], manufacturerData: [],
         serviceData: [], connectable: true,
       } as BlengScanAdvertisement,
     }),
-    beginStop: jest.fn().mockReturnValue({ stop: { wait: jest.fn(), cancel: jest.fn() } }),
+    beginStop: jest.fn().mockReturnValue({ wait: jest.fn(), cancel: jest.fn() }),
     detach: jest.fn(),
   }
   const central = {
-    initialize: jest.fn().mockResolvedValue({ snapshot }),
-    close: jest.fn().mockResolvedValue({ closed: true }),
-    beginScan: jest.fn().mockReturnValue({ scan: scan as unknown as BlengScan }),
+    isClosed: false,
+    initialize: jest.fn().mockResolvedValue(snapshot),
+    close: jest.fn().mockResolvedValue(undefined),
+    beginScan: jest.fn().mockReturnValue(scan as unknown as BlengScan),
   }
   return { central, scan, beginConnect, beginDiscoverGatt, discoveryWait }
 }
@@ -92,43 +93,40 @@ async function linked(linkFacts: Record<string, unknown>) {
   await press('start-scan')
   await press('next-scan-event')
   const connection = {
-    beginDisconnect: jest.fn(), beginDiscoverGatt: current.beginDiscoverGatt,
-    beginReadRssi: jest.fn(), ...linkFacts,
+    beginDisconnect: jest.fn(),
+    beginDiscoverGatt: current.beginDiscoverGatt,
+    beginReadRssi: jest.fn(),
+    awaitEnd: jest.fn(() => new Promise(() => {})),
+    ...linkFacts,
   } as unknown as BlengConnection
   current.beginConnect.mockReturnValue({
-    connect: {
-      wait: jest.fn().mockResolvedValue({ connection } as BlengConnectResult),
-      cancel: jest.fn().mockResolvedValue({}),
-    } as unknown as BlengConnect,
-  })
+    wait: jest.fn().mockResolvedValue(connection),
+    cancel: jest.fn().mockResolvedValue('requested'),
+  } as unknown as BlengOperation<BlengConnection>)
   await press('connect-peripheral')
   const service = {
-    uuid: () => '0000180d-0000-1000-8000-00805f9b34fb',
-    kind: () => 'primary',
-    characteristics: () => [{
-      uuid: () => TARGET, properties: () => properties({ notifiable: true }), descriptors: () => [],
+    uuid: '0000180d-0000-1000-8000-00805f9b34fb',
+    kind: 'primary',
+    characteristics: [{
+      uuid: TARGET, properties: properties({ notifiable: true }), descriptors: [],
       beginRead: jest.fn(), beginWrite: jest.fn(), beginSubscription: jest.fn(),
     } as unknown as BlengGattCharacteristic],
   } as unknown as BlengGattService
-  const session = { services: () => [service] } as unknown as BlengGattSession
+  const session = { services: [service] } as unknown as BlengGattSession
   current.beginDiscoverGatt.mockReturnValue({
-    discovery: {
-      wait: current.discoveryWait, cancel: jest.fn().mockResolvedValue({}),
-    } as unknown as BlengGattDiscovery,
-  })
-  current.discoveryWait.mockResolvedValue({ session })
+    wait: current.discoveryWait, cancel: jest.fn().mockResolvedValue('requested'),
+  } as unknown as BlengOperation<BlengGattSession>)
+  current.discoveryWait.mockResolvedValue(session)
   await press('discover-gatt')
   fireEvent.changeText(screen.getByTestId('gatt-target'), TARGET)
 }
 
-const acceptedMtu = (info: object): BlengMtuOutcome => ({ info } as BlengMtuOutcome)
-
 it('reports the queried MTU as the platform declares it, without inventing one', async () => {
-  const wait = jest.fn<Promise<BlengMtuOutcome>, [number]>()
+  const wait = jest.fn<Promise<BlengMtuInfo>, [number?]>()
   await linked({
-    beginQueryMtu: () => ({ mtu: { wait, cancel: jest.fn() } }),
+    beginQueryMtu: () => ({ wait, cancel: jest.fn() }),
   })
-  wait.mockResolvedValue(acceptedMtu({ mtu: 247, maximumWriteWithResponse: 244, maximumWriteWithoutResponse: 241 }))
+  wait.mockResolvedValue({ mtu: 247, maximumWriteWithResponse: 244, maximumWriteWithoutResponse: 241 })
   expect(fact('mtu')).toBe('none')
   await press('mtu-query')
   expect(fact('mtu')).toBe('done')
@@ -143,33 +141,33 @@ it('reports the queried MTU as the platform declares it, without inventing one',
 it('reports a platform refusal as unsupported instead of as a failure', async () => {
   // CoreBluetooth cannot request an MTU. The App must say so, and a scene must be able to
   // tell that answer apart from a command that simply failed.
-  const wait = jest.fn<Promise<{ failure: BlengFailureInfo }>, [number]>()
+  const wait = jest.fn<Promise<BlengMtuInfo>, [number?]>()
   await linked({
-    beginRequestMtu: () => ({ mtu: { wait, cancel: jest.fn() } }),
+    beginRequestMtu: () => ({ wait, cancel: jest.fn() }),
   })
-  wait.mockResolvedValue({ failure: unsupported })
+  wait.mockRejectedValue(new BlengOperationError(unsupported))
   await press('mtu-request')
   expect(fact('mtuRequest')).toBe('unsupported')
   expect(fact('failure')).toBe('submission/bleng.dispatch_rejected.not_supported')
 })
 
 it('reports a request that really failed as failed, not as unsupported', async () => {
-  const wait = jest.fn<Promise<{ failure: BlengFailureInfo }>, [number]>()
+  const wait = jest.fn<Promise<BlengMtuInfo>, [number?]>()
   await linked({
-    beginRequestMtu: () => ({ mtu: { wait, cancel: jest.fn() } }),
+    beginRequestMtu: () => ({ wait, cancel: jest.fn() }),
   })
-  wait.mockResolvedValue({ failure: deadline })
+  wait.mockRejectedValue(new BlengOperationError(deadline))
   await press('mtu-request')
   expect(fact('mtuRequest')).toBe('failed')
 })
 
 it('keeps the priority and refresh terminals apart from each other', async () => {
-  const priorityWait = jest.fn<Promise<BlengReceipt>, [number]>().mockResolvedValue({})
-  const refreshWait = jest.fn<Promise<BlengReceipt>, [number]>()
-    .mockResolvedValue({ failure: unsupported })
+  const priorityWait = jest.fn<Promise<void>, [number?]>().mockResolvedValue(undefined)
+  const refreshWait = jest.fn<Promise<void>, [number?]>()
+    .mockRejectedValue(new BlengOperationError(unsupported))
   await linked({
-    beginSetConnectionPriority: () => ({ priority: { wait: priorityWait, cancel: jest.fn() } }),
-    beginGattCacheRefresh: () => ({ refresh: { wait: refreshWait, cancel: jest.fn() } }),
+    beginSetConnectionPriority: () => ({ wait: priorityWait, cancel: jest.fn() }),
+    beginGattCacheRefresh: () => ({ wait: refreshWait, cancel: jest.fn() }),
   })
   await press('priority-high')
   expect(fact('priority')).toBe('done')
@@ -191,9 +189,9 @@ it('offers no link fact before a link exists', async () => {
 it('keeps an accepted submission visible when its wait never settles', async () => {
   // A submission is not a fact about the link: the phase stays `pending`, and the ledger says
   // the submission was accepted while its wait is still outstanding.
-  const wait = jest.fn<Promise<BlengMtuOutcome>, [number]>(() => new Promise(() => {}))
+  const wait = jest.fn<Promise<BlengMtuInfo>, [number?]>(() => new Promise(() => {}))
   await linked({
-    beginQueryMtu: () => ({ mtu: { wait, cancel: jest.fn() } }),
+    beginQueryMtu: () => ({ wait, cancel: jest.fn() }),
   })
   await act(async () => { fireEvent.press(screen.getByTestId('mtu-query')) })
   expect(fact('mtu')).toBe('pending')
@@ -201,6 +199,3 @@ it('keeps an accepted submission visible when its wait never settles', async () 
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/mtu-query: succeeded/)
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/mtu-query-wait: pending/)
 })
-
-/** Unused in assertions; keeps the import of the connect type honest for type-checking. */
-export type AcceptedConnect = BlengConnectOutcome

@@ -28,7 +28,7 @@ export interface TauriBlengClient {
   beginRemoveBond: typeof bleng.beginRemoveBond;
   beginDeviceQuery: typeof bleng.beginDeviceQuery;
   adoptPeripheral: typeof bleng.adoptPeripheral;
-  adoptPlatform: typeof bleng.adoptPlatform;
+  beginAdoptPlatform: typeof bleng.beginAdoptPlatform;
   beginSubscription: typeof bleng.beginSubscription;
 }
 
@@ -54,6 +54,6 @@ export const liveTauriBlengClient: TauriBlengClient = {
   beginRemoveBond: bleng.beginRemoveBond,
   beginDeviceQuery: bleng.beginDeviceQuery,
   adoptPeripheral: bleng.adoptPeripheral,
-  adoptPlatform: bleng.adoptPlatform,
+  beginAdoptPlatform: bleng.beginAdoptPlatform,
   beginSubscription: bleng.beginSubscription,
 };

@@ -1,13 +1,11 @@
 import React from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
-import { createBlengCentral } from '@blengine/react-native-bleng'
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
-  BlengAdapterSnapshot, BlengCharacteristicProperties, BlengReceipt, BlengConnect,
-  BlengConnectResult, BlengConnection, BlengDescriptorRead, BlengDescriptorWrite,
-  BlengFailureInfo,
-  BlengGattCharacteristic, BlengGattDescriptor, BlengGattDiscovery, BlengGattDiscoveryResult,
-  BlengGattService, BlengGattSession, BlengPeripheral, BlengScan, BlengScanAdvertisement,
-  BlengScanNext, BlengCentral,
+  BlengAdapterSnapshot, BlengCancelOutcome, BlengCharacteristicProperties, BlengConnection,
+  BlengFailureInfo, BlengGattCharacteristic, BlengGattDescriptor, BlengGattService,
+  BlengGattSession, BlengOperation, BlengPeripheral, BlengScan, BlengScanAdvertisement,
+  BlengScanEvent, BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
 
@@ -21,9 +19,6 @@ afterEach(() => { closeTrace.mockRestore() })
 const snapshot: BlengAdapterSnapshot = {
   state: 'poweredOn', scanAuthorization: 'authorized', connectionAuthorization: 'authorized',
 }
-const deadline: BlengFailureInfo = {
-  domain: 'observation', code: 'bleng.timeout', message: 'BLeng operation timed out',
-}
 const TARGET = '00002a37-0000-1000-8000-00805f9b34fb'
 const CCCD = '00002902-0000-1000-8000-00805f9b34fb'
 
@@ -35,17 +30,17 @@ function properties(flags: Partial<BlengCharacteristicProperties>): BlengCharact
 }
 
 function descriptorFixture() {
-  const readWait = jest.fn<Promise<{ value?: Uint8Array }>, [number]>()
-  const writeWait = jest.fn<Promise<BlengReceipt>, [number]>()
+  const readWait = jest.fn<Promise<Uint8Array>, [number?]>()
+  const writeWait = jest.fn<Promise<void>, [number?]>()
   const beginWrite = jest.fn()
   const descriptor = {
-    uuid: () => CCCD,
-    beginRead: () => ({ read: { wait: readWait, cancel: jest.fn() } } as unknown as BlengDescriptorRead),
+    uuid: CCCD,
+    beginRead: () => ({ wait: readWait, cancel: jest.fn() } as unknown as BlengOperation<Uint8Array>),
     beginWrite: (value: Uint8Array) => {
       // A platform may refuse the submission before anything is queued (CoreBluetooth refuses
-      // a direct CCCD write), so the fixture lets a test return that refusal itself.
+      // a direct CCCD write), so the fixture lets a test throw that refusal itself.
       return beginWrite(value)
-        ?? ({ write: { wait: writeWait, cancel: jest.fn() } } as unknown as BlengDescriptorWrite)
+        ?? ({ wait: writeWait, cancel: jest.fn() } as unknown as BlengOperation<void>)
     },
   } as unknown as BlengGattDescriptor
   return { descriptor, readWait, writeWait, beginWrite }
@@ -53,25 +48,27 @@ function descriptorFixture() {
 
 function fixture() {
   const beginDiscoverGatt = jest.fn()
-  const discoveryWait = jest.fn<Promise<BlengGattDiscoveryResult>, [number]>()
+  const discoveryWait = jest.fn<Promise<BlengGattSession>, [number?]>()
   const beginConnect = jest.fn()
   const peripheral = { beginConnect } as unknown as BlengPeripheral
   const scan = {
-    waitUntilStarted: jest.fn<Promise<BlengReceipt>, [number]>().mockResolvedValue({}),
-    cancelStart: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
-    nextEvent: jest.fn<Promise<BlengScanNext>, [number]>().mockResolvedValue({
+    waitUntilStarted: jest.fn<Promise<void>, [number?]>().mockResolvedValue(undefined),
+    cancelStart: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
+    nextEvent: jest.fn<Promise<BlengScanEvent>, [number?]>().mockResolvedValue({
+      kind: 'advertisement',
       advertisement: {
         peripheral, localName: 'cccd-target', advertisedServices: [], manufacturerData: [],
         serviceData: [], connectable: true,
       } as BlengScanAdvertisement,
     }),
-    beginStop: jest.fn().mockReturnValue({ stop: { wait: jest.fn(), cancel: jest.fn() } }),
+    beginStop: jest.fn().mockReturnValue({ wait: jest.fn(), cancel: jest.fn() }),
     detach: jest.fn(),
   }
   const central = {
-    initialize: jest.fn().mockResolvedValue({ snapshot }),
-    close: jest.fn().mockResolvedValue({ closed: true }),
-    beginScan: jest.fn().mockReturnValue({ scan: scan as unknown as BlengScan }),
+    isClosed: false,
+    initialize: jest.fn().mockResolvedValue(snapshot),
+    close: jest.fn().mockResolvedValue(undefined),
+    beginScan: jest.fn().mockReturnValue(scan as unknown as BlengScan),
   }
   return { central, beginConnect, beginDiscoverGatt, discoveryWait }
 }
@@ -102,31 +99,31 @@ async function linked(descriptors: BlengGattDescriptor[]) {
   await press('workbench-current')
   await press('start-scan')
   await press('next-scan-event')
-  const connection = { beginDisconnect: jest.fn(), beginDiscoverGatt: current.beginDiscoverGatt,
-    beginReadRssi: jest.fn() } as unknown as BlengConnection
+  const connection = {
+    beginDisconnect: jest.fn(),
+    beginDiscoverGatt: current.beginDiscoverGatt,
+    beginReadRssi: jest.fn(),
+    awaitEnd: jest.fn(() => new Promise(() => {})),
+  } as unknown as BlengConnection
   current.beginConnect.mockReturnValue({
-    connect: {
-      wait: jest.fn().mockResolvedValue({ connection } as BlengConnectResult),
-      cancel: jest.fn().mockResolvedValue({}),
-    } as unknown as BlengConnect,
-  })
+    wait: jest.fn().mockResolvedValue(connection),
+    cancel: jest.fn().mockResolvedValue('requested'),
+  } as unknown as BlengOperation<BlengConnection>)
   await press('connect-peripheral')
   const service = {
-    uuid: () => '0000180d-0000-1000-8000-00805f9b34fb',
-    kind: () => 'primary',
-    characteristics: () => [{
-      uuid: () => TARGET, properties: () => properties({ notifiable: true }),
-      descriptors: () => descriptors,
+    uuid: '0000180d-0000-1000-8000-00805f9b34fb',
+    kind: 'primary',
+    characteristics: [{
+      uuid: TARGET, properties: properties({ notifiable: true }),
+      descriptors,
       beginRead: jest.fn(), beginWrite: jest.fn(), beginSubscription: jest.fn(),
     } as unknown as BlengGattCharacteristic],
   } as unknown as BlengGattService
-  const session = { services: () => [service] } as unknown as BlengGattSession
+  const session = { services: [service] } as unknown as BlengGattSession
   current.beginDiscoverGatt.mockReturnValue({
-    discovery: {
-      wait: current.discoveryWait, cancel: jest.fn().mockResolvedValue({}),
-    } as unknown as BlengGattDiscovery,
-  })
-  current.discoveryWait.mockResolvedValue({ session })
+    wait: current.discoveryWait, cancel: jest.fn().mockResolvedValue('requested'),
+  } as unknown as BlengOperation<BlengGattSession>)
+  current.discoveryWait.mockResolvedValue(session)
   await press('discover-gatt')
   fireEvent.changeText(screen.getByTestId('gatt-target'), TARGET)
 }
@@ -135,7 +132,7 @@ it('reads the peer\u2019s own CCCD value as a separate fact', async () => {
   const cccd = descriptorFixture()
   await linked([cccd.descriptor])
   expect(fact('descriptor')).toBe('none')
-  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x00, 0x00]) })
+  cccd.readWait.mockResolvedValue(new Uint8Array([0x00, 0x00]))
   await press('descriptor-read')
   expect(fact('descriptor')).toBe('done')
   expect(fact('descriptorValue')).toBe('0000')
@@ -149,7 +146,7 @@ it('counts settled reads, so a same-value re-read is still a new fact', async ()
   const cccd = descriptorFixture()
   await linked([cccd.descriptor])
   expect(fact('descriptorReadTotal')).toBe('0')
-  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x00, 0x00]) })
+  cccd.readWait.mockResolvedValue(new Uint8Array([0x00, 0x00]))
   await press('descriptor-read')
   expect(fact('descriptorValue')).toBe('0000')
   expect(fact('descriptorReadTotal')).toBe('1')
@@ -173,10 +170,10 @@ it('writes back exactly the bytes the peer reported, and only after a read', asy
   await linked([cccd.descriptor])
   // Nothing was read yet, so there is nothing honest to write.
   expect(screen.getByTestId('descriptor-write')).toBeDisabled()
-  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x01, 0x00]) })
+  cccd.readWait.mockResolvedValue(new Uint8Array([0x01, 0x00]))
   await press('descriptor-read')
   expect(fact('descriptorValue')).toBe('0100')
-  cccd.writeWait.mockResolvedValue({})
+  cccd.writeWait.mockResolvedValue(undefined)
   await press('descriptor-write')
   expect(fact('descriptorWrite')).toBe('done')
   expect(cccd.beginWrite).toHaveBeenCalledTimes(1)
@@ -201,15 +198,15 @@ it('reports a platform that refuses the write as itself, not as a failed write',
   // `unsupported` rather than blur it into `failed`, and the bytes it read stay on screen.
   const cccd = descriptorFixture()
   await linked([cccd.descriptor])
-  cccd.readWait.mockResolvedValue({ value: new Uint8Array([0x00, 0x00]) })
+  cccd.readWait.mockResolvedValue(new Uint8Array([0x00, 0x00]))
   await press('descriptor-read')
   expect(fact('descriptorValue')).toBe('0000')
-  cccd.beginWrite.mockReturnValue({
-    failure: {
+  cccd.beginWrite.mockImplementation(() => {
+    throw new BlengOperationError({
       domain: 'submission',
       code: 'bleng.dispatch_rejected.not_supported',
       message: 'CoreBluetooth configures a CCCD through setNotifyValue(_:for:)',
-    } as BlengFailureInfo,
+    } as BlengFailureInfo)
   })
   await press('descriptor-write')
   expect(fact('descriptorWrite')).toBe('unsupported')

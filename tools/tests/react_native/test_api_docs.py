@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 PACKAGE = ROOT / "integrations" / "react-native-bleng"
-SPEC_ROOT = PACKAGE / "specs"
+SPEC_ROOT = PACKAGE / "src" / "types"
 # Every language the reference ships in. A new one joins this mapping, not a new test.
 REFERENCES = {
     "zh": PACKAGE / "API.zh.md",
@@ -36,40 +36,38 @@ INDEX = PACKAGE / "src" / "index.ts"
 # The derived-layer claim, stated in each language's own words. Keep these aligned with the text:
 # if a translation stops saying "no new semantics" or "dropping never cancels", the guard is gone.
 DERIVED_CLAIMS = {
-    "zh": ("不新增任何语义", "丢弃 `result` 不会取消"),
-    "en": ("adds **no** new semantics", "Dropping `result` never cancels"),
+    "zh": ("不新增任何语义", "丢弃 Promise 不会取消"),
+    "en": ("adds **no** new semantics", "Dropping a promise never cancels"),
 }
 HELPERS = (
-    "pendingOperation",
-    "requireAccepted",
+    "BlengOperation",
     "BlengOperationError",
-    "isBlengFailure",
+    "isBlengError",
+    "isBlengTimeout",
+    "run",
 )
 
 _INTERFACE = re.compile(r"^export interface (\w+)")
-_METHOD = re.compile(r"^  \w+\(")
+_METHOD = re.compile(r"^  (?:readonly \w+:|(\w+)\()")
 _EXPORT_BLOCK = re.compile(r"export (?:type )?\{([^}]*)\}", re.DOTALL)
 
 
 def capabilities() -> list[str]:
-    """Interfaces that declare at least one method: the things a caller invokes."""
+    """Interfaces that declare at least one method or readonly accessor: the things a caller uses."""
     names: list[str] = []
     for path in sorted(SPEC_ROOT.glob("*.ts")):
-        # The bridge install surface and the base object are not capabilities.
-        if path.name in {"BlengObject.ts", "NativeBlengBridge.ts"}:
-            continue
         current: str | None = None
-        has_method = False
+        has_member = False
         for line in path.read_text(encoding="utf-8").splitlines():
             found = _INTERFACE.match(line)
             if found is not None:
-                if current is not None and has_method:
+                if current is not None and has_member:
                     names.append(current)
-                current, has_method = found.group(1), False
+                current, has_member = found.group(1), False
                 continue
             if _METHOD.match(line):
-                has_method = True
-        if current is not None and has_method:
+                has_member = True
+        if current is not None and has_member:
             names.append(current)
     return names
 

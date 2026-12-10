@@ -312,13 +312,14 @@ pub type ShutdownView = BTreeMap<String, u64>;
 
 /// One bond progress step, pulled with `bond_next`.
 ///
-/// `state` is what the platform reported; `ended` is true only on the terminal state. A step is
-/// observation, never the receipt: the receipt is the bond's own `wait`.
+/// Branch on `kind`: `state` carries the platform-reported `BondState` (with `ended: true` on the
+/// final transition); `ended` marks the retained end of the progress lane. A step is observation,
+/// never the receipt: the receipt is the bond's own `wait`.
 #[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BondStateView {
-    pub state: BondState,
-    pub ended: bool,
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BondProgressView {
+    State { state: BondState, ended: bool },
+    Ended,
 }
 
 /// One adopted inventory key.

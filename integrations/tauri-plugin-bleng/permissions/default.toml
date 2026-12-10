@@ -35,7 +35,7 @@ permissions = [
   "allow-bond-next",
   "allow-begin-device-query",
   "allow-adopt-peripheral",
-  "allow-adopt-platform",
+  "allow-begin-adopt-platform",
   "allow-begin-companion-presence",
   "allow-companion-presence-next",
   "allow-detach-companion-presence",

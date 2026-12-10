@@ -15,7 +15,7 @@ React Native BLE Central package for the formal BLEngine package line, targeting
 flowchart TD
     subgraph JS["Hermes JS Runtime"]
         FAC["BlengCentral Facade"]
-        AWT["pendingOperation"]
+        AWT["BlengOperation & run()"]
         GEN["ubrn JSI Host Objects"]
     end
 
@@ -102,8 +102,8 @@ sequenceDiagram
   `owner_id = 1` under a bounded 10 s shutdown budget; a late duplicate teardown from the old engine
   cannot close `owner_id = 2`.
 - **Point-in-time startup & honest close**:
-  - `central.initialize()` resolves to `{ snapshot }` or `{ failure }` (native refusal is structured
-    data, never an untyped rejection). `snapshot` reports initial `state`, independent
+  - `central.initialize()` resolves with the initial `BlengAdapterSnapshot` (or rejects with
+    `BlengOperationError`). `snapshot` reports initial `state`, independent
     `scanAuthorization` and `connectionAuthorization`, and optional `name`; subsequent adapter
     transitions arrive exclusively on `central.beginAdapterObservation()`.
   - `central.close()` reports logical `ownerClosed` separately from optional `{ failure }` so a
@@ -115,8 +115,8 @@ Full signatures, usage recipes, and error codes live in [`API.md`](API.md). Key 
 
 | Surface | Contract |
 |---|---|
-| **Two-phase operations (`begin*` + `wait`)** | `begin*` validates inputs and reserves a command synchronously; `.wait(timeoutMs)` consumes the terminal result once; `.cancel()` returns an independent request receipt and never rolls back native state. |
-| **Derived `await` helper (`pendingOperation`)** | `pendingOperation(sub, timeoutMs)` wraps `begin*` + `wait(timeoutMs)` into `{ result, cancel }` without adding a second execution model; dropping `result` never cancels in-flight BLE work. |
+| **Two-phase operations (`begin*` → `BlengOperation<T>`)** | `begin*` validates inputs and reserves a command synchronously (throwing `BlengOperationError` on refusal); `.wait(timeoutMs?)` consumes the terminal result `T` once; `.cancel()` returns an independent `BlengCancelOutcome` receipt and never rolls back native state. |
+| **Thin `AbortSignal` helper (`run`)** | `run(op, { timeoutMs?, signal? })` forwards an `AbortSignal` to `op.cancel()` and awaits `op.wait(timeoutMs)` without adding a second execution model; dropping the promise never cancels in-flight BLE work. |
 | **Bounded scan lane (`BlengScan`)** | Pull cursor (`nextEvent(timeoutMs)`) backed by a 64-advertisement / 256-KiB Rust buffer. Overflow ends the lane explicitly with `reason: 'overflowed'` without stopping the radio or closing the owner. |
 | **Capabilities, not raw IDs** | `BlengPeripheral` → `BlengConnection` → `BlengGattSession` → `BlengGattService` → `BlengGattCharacteristic` / `BlengGattDescriptor` carry exact owner + session context in Rust. Re-running `beginDiscoverGatt()` mints a new session generation; stale capabilities fail closed with `bleng.not_ready.gatt_not_ready`. |
 | **Bounded notification lane (`BlengSubscription`)** | Registered atomically before enable submission so early packets cannot race enable completion. `waitUntilEnabled` returns actual negotiated `{ mode? }`; `nextEvent` pulls from a 64-item / 16-KiB fail-closed lane with retained terminals (`disabled`, `connectionClosed`, `gattInvalidated`, `overflowed`, `ownerClosed`). |

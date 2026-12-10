@@ -1,11 +1,11 @@
+import type { BlengEnd, BlengEndReason } from '../types/BlengEnd'
 import type {
   BlengCancelOutcome,
   BlengFailureDomain,
   BlengFailureInfo,
+  BlengPlatform,
   BlengPlatformDetails,
-  BlengReceipt,
-} from '../../specs/BlengFailure'
-import type { BlengEnd, BlengEndReason } from '../../specs/BlengEnd'
+} from '../types/BlengFailure'
 import {
   CancelOutcome,
   ConnectionEndReason,
@@ -25,9 +25,10 @@ import type {
   ForeignConnectionEnd,
   ForeignScanEnd,
 } from '../generated/bleng_ffi'
+import { BlengOperationError, DEFAULT_OPERATION_TIMEOUT_MS } from '../operation'
 
 /**
- * Mechanical projection of the generated ubrn error surface onto the public `specs/` shapes.
+ * Mechanical projection of the generated ubrn error surface onto the public `src/types/` shapes.
  *
  * Every enum is imported directly from `bleng_core` / `bleng_ffi` — zero hand-coded numeric
  * discriminant tables.
@@ -52,7 +53,7 @@ function domainOf(value: FailureDomain): BlengFailureDomain {
   }
 }
 
-function platformNameOf(value: Platform): string {
+function platformNameOf(value: Platform): BlengPlatform {
   switch (value) {
     case Platform.Windows:
       return 'windows'
@@ -69,7 +70,7 @@ function platformNameOf(value: Platform): string {
   }
 }
 
-function cancelOutcomeOf(value: CancelOutcome): BlengCancelOutcome {
+export function toCancelOutcome(value: CancelOutcome): BlengCancelOutcome {
   switch (value) {
     case CancelOutcome.Requested:
       return 'requested'
@@ -109,27 +110,26 @@ const CENTRAL_TAGS: ReadonlySet<string> = new Set<string>(
 
 const MAX_TIMEOUT_MS = 86_400_000
 
-export function validateTimeoutMs(timeoutMs: number): BlengFailureInfo | undefined {
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
-    return {
+export function resolveTimeoutMs(timeoutMs?: number): number {
+  const resolved = timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS
+  if (!Number.isInteger(resolved) || resolved < 1 || resolved > MAX_TIMEOUT_MS) {
+    throw new BlengOperationError({
       domain: 'input',
       code: 'invalid_timeout',
       message: 'timeout must be an integer between 1 ms and 24 hours',
-    }
+    })
   }
-  return undefined
+  return resolved
 }
 
 export function bridgeFailure(domain: BlengFailureDomain, message: string): BlengFailureInfo {
-  return { domain, code: 'bridgeFailure', message }
+  return { domain, code: 'bridge_failure', message }
 }
 
-export function submissionUnavailable(message: string): BlengFailureInfo {
-  return { domain: 'lifecycle', code: 'submissionUnavailable', message }
-}
-
-export function laneUnavailable(): BlengFailureInfo {
-  return submissionUnavailable('No started session is available.')
+export function centralClosedFailure(
+  message = 'Central is closed; create and initialize a new owner to use the radio again.',
+): BlengFailureInfo {
+  return { domain: 'lifecycle', code: 'central.closed', message }
 }
 
 export function adapterBridgeFailure(): BlengFailureInfo {
@@ -157,10 +157,6 @@ function toPlatformDetails(
     status: value.status,
     attCode: value.attCode,
   }
-}
-
-export function toCancelReceipt(outcome: CancelOutcome): BlengReceipt {
-  return { outcome: cancelOutcomeOf(outcome) }
 }
 
 export function toScanEnd(value: ForeignScanEnd): BlengEnd {

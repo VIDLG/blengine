@@ -2,94 +2,94 @@ export type {
   BlengAdapterSnapshot,
   BlengAdapterState,
   BlengAuthorizationState,
-  BlengCloseResult,
+  BlengCentral,
   BlengDeviceInfo,
   BlengDeviceQueryKind,
-  BlengDeviceQuery,
-  BlengDeviceQueryAccepted,
-  BlengDeviceQueryOutcome,
-  BlengDeviceQueryResult,
-  BlengDeviceQuerySubmission,
-  BlengInitializeOutcome,
-  BlengInitializeResult,
-  BlengPeripheralAdoptAccepted,
-  BlengPeripheralAdoptSubmission,
-  BlengPlatformAdopt,
-  BlengPlatformAdoptAccepted,
-  BlengPlatformAdoptOutcome,
-  BlengPlatformAdoptResult,
-  BlengPlatformAdoptSubmission,
-  BlengCentral,
-} from '../specs/BlengCentral'
+} from './types/BlengCentral'
 
 export type {
-  BlengCancelOutcome, BlengFailure, BlengFailureDomain, BlengFailureInfo, BlengReceipt,
-  BlengPlatform, BlengPlatformDetails,
-} from '../specs/BlengFailure'
+  BlengCancelOutcome,
+  BlengFailureDomain,
+  BlengFailureInfo,
+  BlengPlatform,
+  BlengPlatformDetails,
+} from './types/BlengFailure'
 
-export type { BlengEnd, BlengEndReason } from '../specs/BlengEnd'
+export type { BlengEventsOptions, BlengOperation } from './types/BlengOperation'
+export type { BlengEnd, BlengEndReason } from './types/BlengEnd'
 
 export type {
   BlengAdapterEndedEvent,
-  BlengAdapterNext, BlengAdapterObservation, BlengAdapterObservationAccepted,
-  BlengAdapterObservationSubmission, BlengAdapterSnapshotEvent,
-} from '../specs/BlengAdapterObservation'
+  BlengAdapterEvent,
+  BlengAdapterObservation,
+  BlengAdapterSnapshotEvent,
+} from './types/BlengAdapterObservation'
 
 export type {
-  BlengCompanionPresence, BlengCompanionPresenceAccepted,
+  BlengCompanionPresence,
   BlengCompanionPresenceEndedEvent,
-  BlengCompanionPresenceEvent, BlengCompanionPresenceNext, BlengCompanionPresenceSubmission,
-} from '../specs/BlengCompanionPresence'
+  BlengCompanionPresenceEvent,
+  BlengCompanionPresenceTransitionEvent,
+} from './types/BlengCompanionPresence'
 
 export type {
-  BlengScan, BlengScanOptions, BlengScanSubmission, BlengScanStop, BlengScanStopSubmission,
-  BlengScanNext, BlengScanAdvertisement, BlengScanAdvertisementEvent,
-  BlengScanEndedEvent, BlengPeripheral,
-  BlengManufacturerData, BlengServiceData, BlengScanAccepted, BlengScanStopAccepted,
-  BlengManufacturerDataFilter, BlengAndroidScanOptions, BlengAndroidScanMode, BlengAndroidScanPhy,
-} from '../specs/BlengScan'
+  BlengAndroidScanMode,
+  BlengAndroidScanOptions,
+  BlengAndroidScanPhy,
+  BlengManufacturerData,
+  BlengManufacturerDataFilter,
+  BlengPeripheral,
+  BlengScan,
+  BlengScanAdvertisement,
+  BlengScanAdvertisementEvent,
+  BlengScanEndedEvent,
+  BlengScanEvent,
+  BlengScanOptions,
+  BlengServiceData,
+} from './types/BlengScan'
 
 export type {
-  BlengCharacteristicProperties, BlengDescriptorRead, BlengDescriptorReadAccepted,
-  BlengDescriptorReadOutcome, BlengDescriptorReadResult, BlengDescriptorReadSubmission,
-  BlengDescriptorWrite, BlengDescriptorWriteAccepted, BlengDescriptorWriteSubmission,
-  BlengGattCharacteristic, BlengGattDescriptor,
-  BlengGattDiscovery, BlengGattDiscoveryAccepted, BlengGattDiscoveryResult,
-  BlengGattDiscoverySubmission, BlengGattService, BlengGattSession,
-  BlengGattSessionOutcome, BlengMtu, BlengMtuAccepted, BlengMtuOutcome,
-  BlengMtuInfo, BlengMtuResult, BlengMtuSubmission, BlengRead, BlengReadAccepted,
-  BlengReadOutcome, BlengReadResult, BlengReadSubmission, BlengRssi, BlengRssiAccepted,
-  BlengRssiOutcome, BlengRssiResult, BlengRssiSubmission, BlengServiceKind, BlengWrite,
-  BlengWriteAccepted, BlengWriteSubmission, BlengWriteType,
-} from '../specs/BlengGatt'
+  BlengCharacteristicProperties,
+  BlengGattCharacteristic,
+  BlengGattDescriptor,
+  BlengGattService,
+  BlengGattSession,
+  BlengMtuInfo,
+  BlengServiceKind,
+  BlengWriteType,
+} from './types/BlengGatt'
 
 export type {
-  BlengSubscriptionDisable, BlengSubscriptionDisableAccepted,
-  BlengSubscriptionDisableSubmission, BlengSubscriptionEndedEvent,
-  BlengNotificationMode, BlengNotificationModeRequest,
-  BlengSubscriptionNext, BlengSubscription, BlengSubscriptionAccepted,
-  BlengSubscriptionOutcome, BlengSubscriptionResult,
-  BlengSubscriptionSubmission, BlengSubscriptionValueEvent,
-} from '../specs/BlengSubscription'
+  BlengNotificationMode,
+  BlengNotificationModeRequest,
+  BlengSubscription,
+  BlengSubscriptionEndedEvent,
+  BlengSubscriptionEvent,
+  BlengSubscriptionValueEvent,
+} from './types/BlengSubscription'
 
 export type {
-  BlengConnect, BlengConnection, BlengConnectionPriority, BlengDisconnect, BlengPriority,
-  BlengPriorityAccepted, BlengPrioritySubmission,
-  BlengBond, BlengBondAccepted, BlengBondOutcome, BlengBondProgress,
-  BlengBondProgressResult, BlengBondResult, BlengBondState, BlengBondSubmission,
-  BlengConnectSubmission, BlengConnectResult, BlengDisconnectSubmission,
-  BlengConnectAccepted, BlengConnectOutcome, BlengDisconnectAccepted,
-  BlengConnectionEndedEvent, BlengConnectionNext,
-  BlengGattCacheRefresh, BlengGattCacheRefreshAccepted, BlengGattCacheRefreshSubmission,
-} from '../specs/BlengConnection'
+  BlengBond,
+  BlengBondEndedProgress,
+  BlengBondProgress,
+  BlengBondState,
+  BlengBondStateProgress,
+  BlengConnection,
+  BlengConnectionPriority,
+} from './types/BlengConnection'
 
-export { BlengOperationError, pendingOperation, run, isBlengFailure, wasCancelRequested, requireAccepted, requireOutcome } from './pending'
-export type { AbortSignalLike, Operation, OperationSubmission, PendingOperation } from './pending'
+export {
+  BlengOperationError,
+  DEFAULT_OPERATION_TIMEOUT_MS,
+  isBlengError,
+  isBlengTimeout,
+  run,
+} from './operation'
+export type { AbortSignalLike, BlengRunOptions } from './operation'
 export { failureReason } from './reason'
 export { BlengProvider, useBlengCentral } from './provider'
 export { closeBlengCentral, createBlengCentral, getBlengCentral } from './central'
 export { shareLane } from './share'
+export type { ShareableLane, SharedLane, ShareLaneOptions } from './share'
 export { watchAdapter, watchEnd } from './watch'
 export type { StopWatching } from './watch'
-
-

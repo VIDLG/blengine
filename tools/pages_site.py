@@ -529,22 +529,22 @@ APP_JS = """\
 """
 
 RN_SNIPPET = """\
-import { createBlengCentral, requireAccepted, requireOutcome, run } from '@blengine/react-native-bleng'
+import { createBlengCentral } from '@blengine/react-native-bleng'
 
 const central = createBlengCentral()
-const { snapshot } = requireOutcome(await central.initialize())
+const snapshot = await central.initialize()
 
-const scan = requireAccepted(central.beginScan({ serviceUuids: ['180d'] }))
-await run(scan.waitUntilStarted, 5_000)
+const scan = central.beginScan({ serviceUuids: ['180d'] })
+await scan.waitUntilStarted(5_000)
 const event = await scan.nextEvent(10_000)
-await run(scan.beginStop(), 5_000)
+await scan.beginStop().wait(5_000)
 
-if ('advertisement' in event) {
-  const { connection } = await run(event.advertisement.peripheral.beginConnect(), 10_000)
-  const { session } = await run(connection.beginDiscoverGatt(), 10_000)
-  const ch = session.services()[0].characteristics()[0]
-  const { value } = await run(ch.beginRead(), 5_000) // Uint8Array
-  await run(connection.beginDisconnect(), 5_000)
+if (event.kind === 'advertisement') {
+  const conn = await event.advertisement.peripheral.beginConnect().wait(10_000)
+  const session = await conn.beginDiscoverGatt().wait(10_000)
+  const ch = session.services[0].characteristics[0]
+  const value = await ch.beginRead().wait(5_000) // Uint8Array
+  await conn.beginDisconnect().wait(5_000)
 }
 await central.close()"""
 

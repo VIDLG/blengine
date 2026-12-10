@@ -4,11 +4,10 @@
 
 状态：**设计与测试分层已获用户批准；Rust delivery、产品 DTO/error 投影、App 手动扫描已接通；2026-12-03 起两端均走 ubrn JSI，正式 App/native-test 编译通过；移动平台 runtime 与 RF 仍按各 lane 另行验证，ABI 未冻结。** 唯一计划仍是
 [`.plan/PLAN.md` §1.5](../../../.plan/PLAN.md)。本文不是第二份实施计划；批准记录本身不改变正式
-[`BlengCentral.ts`](../../../integrations/react-native-bleng/specs/BlengCentral.ts)
+[`BlengCentral.ts`](../../../integrations/react-native-bleng/src/types/BlengCentral.ts)
 或 package exports，不将代码生成成功当作实现、runtime 或 RF 通过。
 
-> 2026-12-03 更新：文中提到的 Nitro/Nitrogen 运行时细节是历史实现说明；ubrn 下这些层已不存在，
-> 但本文的扫描契约、单 reader/单 lane 和有界投递约束仍然有效。
+> 2026-12 更新：文中提到的 Nitro/Nitrogen 运行时细节以及早期 `{ cap } | { failure }` / `BlengCloseResult` 联合形态均属历史设计阶段；ubrn 全面统一后，公开类型位于 `src/types/*.ts`，关闭改用 `close(): Promise<void>` + `isClosed`，但本文的扫描契约、单 reader/单 lane 和有界投递约束仍然有效。现行 API 见 [`integrations/react-native-bleng/API.zh.md`](../../../integrations/react-native-bleng/API.zh.md)。
 
 ## 要解决的问题
 
@@ -157,7 +156,7 @@ manufacturer company ID/payload、service data UUID/payload。
 候选将预期的 submission/operation/delivery/lifecycle failure 显式投影为 record，并保留平台
 `platform/code/name/message` 字段；不暴露原 command identity。
 
-正式 [`BlengScan.ts`](../../../integrations/react-native-bleng/specs/BlengScan.ts) 已导出
+正式 [`BlengScan.ts`](../../../integrations/react-native-bleng/src/types/BlengScan.ts) 已导出
 keyed result、opaque peripheral 与 `ArrayBuffer`；产品错误由 Rust
 [`scan_view.rs`](../../../crates/bleng-ffi/src/views/scan.rs) 集中映射。Swift/Kotlin 仅转换
 DTO、union 和 owned bytes，不重新解释错误或从异常文本提取身份。本地 busy/timeout 不混成

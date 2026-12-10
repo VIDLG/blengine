@@ -571,14 +571,14 @@ AUTO_CONNECT_LEDGER = (
     "auto-connect-wait",
     "close",
 )
-# A platform's own "this capability does not exist here", as the supervisor composes it.
+# A platform's own "this capability does not exist here", as the Rust engine composes it.
 UNSUPPORTED_CODE = "bleng.dispatch_rejected.not_supported"
 
 
 def is_not_supported(value: str) -> bool:
     """Whether a failure identity or ledger detail names the platform's own `not_supported`.
 
-    The supervisor composes the code as `<path>.not_supported`: `bleng.dispatch_rejected.…` when
+    The Rust engine composes the code as `<path>.not_supported`: `bleng.dispatch_rejected.…` when
     the engine refuses a submission, and `bleng.operation.…` when the backend reports the refusal
     as the operation's own terminal (Android's adapter power request takes that path). One answer,
     two shapes — so this checks the terminal segment of the *code*, never the message, and never

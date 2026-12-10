@@ -1,37 +1,42 @@
 // The public factory is the ubrn facade on every platform now. Construction must stay synchronous
 // and native-free: the owner (and its JSI install) is assembled by `initialize()`, so a facade that
-// has not started answers the lifecycle failure arm instead of throwing or touching native state.
-import { createBlengCentral } from '@blengine/react-native-bleng'
+// has not started throws `BlengOperationError` with `owner_uninitialized` without touching native state.
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 
 const scanOptions = { serviceUuids: [] } as never
 
 it('builds the facade without assembling a native owner', () => {
   const central = createBlengCentral()
 
-  expect(central.name).toBe('BlengCentral')
-  expect(String(central)).toBe('BlengCentral')
-  expect(central.equals(central)).toBe(true)
+  expect(central.isClosed).toBe(false)
 })
 
-it('answers the lifecycle failure arm before initialize() instead of throwing', () => {
+it('throws lifecycle owner_uninitialized before initialize()', () => {
   const central = createBlengCentral()
 
-  const submission = central.beginScan(scanOptions)
-  expect('failure' in submission).toBe(true)
-  if ('failure' in submission) {
-    expect(submission.failure.domain).toBe('lifecycle')
-    expect(submission.failure.code).toBe('owner_uninitialized')
+  let caught: unknown
+  try {
+    central.beginScan(scanOptions)
+  } catch (error) {
+    caught = error
   }
+  expect(caught).toBeInstanceOf(BlengOperationError)
+  expect((caught as BlengOperationError).domain).toBe('lifecycle')
+  expect((caught as BlengOperationError).code).toBe('owner_uninitialized')
 })
 
 it('stays closed after close() even when it never assembled an owner', async () => {
   const central = createBlengCentral()
 
-  expect(await central.close()).toEqual({ closed: true })
+  await expect(central.close()).resolves.toBeUndefined()
+  expect(central.isClosed).toBe(true)
 
-  const submission = central.beginScan(scanOptions)
-  expect('failure' in submission).toBe(true)
-  if ('failure' in submission) {
-    expect(submission.failure.code).toBe('owner_closed')
+  let caught: unknown
+  try {
+    central.beginScan(scanOptions)
+  } catch (error) {
+    caught = error
   }
+  expect(caught).toBeInstanceOf(BlengOperationError)
+  expect((caught as BlengOperationError).code).toBe('central.closed')
 })

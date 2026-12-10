@@ -1656,7 +1656,7 @@ export class SceneHarnessController {
     try {
       let capability: Capability<{ peripheral: string }>;
       try {
-        capability = await this.client.adoptPlatform(platformId);
+        capability = await this.client.beginAdoptPlatform(platformId);
         this.settle(submission, "succeeded");
       } catch (cause) {
         const detail = errorMessage(cause);

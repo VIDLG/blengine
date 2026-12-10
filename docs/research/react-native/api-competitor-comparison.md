@@ -1,5 +1,7 @@
 # `@blengine/react-native-bleng` 与竞品 BLE 库的 API 对比
 
+> **历史调研基线（2026-11 / Nitro 时代）：** 文中关于 `HybridObject`、`pendingOperation`、`BlengFailureInfo` 联合等对标细节对应早期 Nitro 架构阶段。2026-12 起 `@blengine/react-native-bleng` 已收口为 `ubrn` JSI + 统一 `BlengOperation<T>` / `readonly` 属性 / `events()` `AsyncIterable` / 异常抛错模型；现行 API 请以 [`integrations/react-native-bleng/API.zh.md`](../../../integrations/react-native-bleng/API.zh.md) 为准。
+
 本文对比本仓库的 React Native BLE API 与 workspace 内三个主流/新兴竞品的**公开 API 设计**，回答三个问题：
 
 1. 我们做得好的地方是什么；

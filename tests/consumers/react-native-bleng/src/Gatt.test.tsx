@@ -1,16 +1,15 @@
 import React from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
-import { createBlengCentral } from '@blengine/react-native-bleng'
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
-  BlengAdapterSnapshot, BlengReceipt, BlengConnect, BlengConnectResult, BlengConnection,
-  BlengFailureInfo, BlengGattCharacteristic, BlengGattDiscovery, BlengGattDiscoveryResult,
-  BlengGattService, BlengGattSession, BlengPeripheral, BlengRead, BlengReadResult, BlengRssi,
-  BlengRssiResult, BlengScan, BlengScanAdvertisement, BlengScanNext, BlengCentral, BlengWrite,
+  BlengAdapterSnapshot, BlengCancelOutcome, BlengConnection, BlengFailureInfo,
+  BlengGattCharacteristic, BlengGattService, BlengGattSession, BlengOperation,
+  BlengPeripheral, BlengScan, BlengScanAdvertisement, BlengScanEvent, BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
 
-// Only the native factory is replaced: the pure-JS layer (`pendingOperation`) is the real one,
-// so the App's own error and ledger text is exercised exactly as it ships.
+// Only the native factory is replaced: the package's own error/helper layer is the real one, so
+// the App's own error and ledger text is exercised exactly as it ships.
 jest.mock('@blengine/react-native-bleng', () => ({
   ...jest.requireActual('@blengine/react-native-bleng'),
   createBlengCentral: jest.fn(),
@@ -38,47 +37,49 @@ function characteristic(
     indicatable: false,
   }
   return {
-    uuid: () => uuid,
-    properties: () => properties,
-    descriptors: () => [{ uuid: () => '00002902-0000-1000-8000-00805f9b34fb' }],
+    uuid,
+    properties,
+    descriptors: [{ uuid: '00002902-0000-1000-8000-00805f9b34fb' }],
     beginRead: capability.beginRead,
     beginWrite: capability.beginWrite,
   } as unknown as BlengGattCharacteristic
 }
 
 function fixture() {
-  const readWait = jest.fn<Promise<BlengReadResult>, [number]>()
-  const readCancel = jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({})
-  const writeWait = jest.fn<Promise<BlengReceipt>, [number]>()
-  const writeCancel = jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({})
+  const readWait = jest.fn<Promise<Uint8Array>, [number?]>()
+  const readCancel = jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested')
+  const writeWait = jest.fn<Promise<void>, [number?]>()
+  const writeCancel = jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested')
   const beginRead = jest.fn()
   const beginWrite = jest.fn()
   const beginDiscoverGatt = jest.fn()
   const beginReadRssi = jest.fn()
-  const discoveryWait = jest.fn<Promise<BlengGattDiscoveryResult>, [number]>()
-  const discoveryCancel = jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({})
-  const rssiWait = jest.fn<Promise<BlengRssiResult>, [number]>()
-  const rssiCancel = jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({})
+  const discoveryWait = jest.fn<Promise<BlengGattSession>, [number?]>()
+  const discoveryCancel = jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested')
+  const rssiWait = jest.fn<Promise<number>, [number?]>()
+  const rssiCancel = jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested')
 
   const peripheral = {
     beginConnect: jest.fn(),
   } as unknown as BlengPeripheral
   const scan = {
-    waitUntilStarted: jest.fn<Promise<BlengReceipt>, [number]>().mockResolvedValue({}),
-    cancelStart: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
-    nextEvent: jest.fn<Promise<BlengScanNext>, [number]>().mockResolvedValue({
+    waitUntilStarted: jest.fn<Promise<void>, [number?]>().mockResolvedValue(undefined),
+    cancelStart: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
+    nextEvent: jest.fn<Promise<BlengScanEvent>, [number?]>().mockResolvedValue({
+      kind: 'advertisement',
       advertisement: {
         peripheral, localName: 'gatt-target', advertisedServices: [], manufacturerData: [],
         serviceData: [], connectable: true,
       } as BlengScanAdvertisement,
     }),
-    beginStop: jest.fn().mockReturnValue({ stop: { wait: jest.fn(), cancel: jest.fn() } }),
+    beginStop: jest.fn().mockReturnValue({ wait: jest.fn(), cancel: jest.fn() }),
     detach: jest.fn(),
   }
   const central = {
-    initialize: jest.fn().mockResolvedValue({ snapshot }),
-    close: jest.fn().mockResolvedValue({ closed: true }),
-    beginScan: jest.fn().mockReturnValue({ scan: scan as unknown as BlengScan }),
+    isClosed: false,
+    initialize: jest.fn().mockResolvedValue(snapshot),
+    close: jest.fn().mockResolvedValue(undefined),
+    beginScan: jest.fn().mockReturnValue(scan as unknown as BlengScan),
   }
   return {
     central, scan, peripheral, beginRead, beginWrite, readWait, readCancel, writeWait, writeCancel,
@@ -114,25 +115,27 @@ async function connected() {
   await press('workbench-current')
   await press('start-scan')
   await press('next-scan-event')
-  const connection = { beginDisconnect: jest.fn(), beginDiscoverGatt: current.beginDiscoverGatt,
-    beginReadRssi: current.beginReadRssi } as unknown as BlengConnection
+  const connection = {
+    beginDisconnect: jest.fn(),
+    beginDiscoverGatt: current.beginDiscoverGatt,
+    beginReadRssi: current.beginReadRssi,
+    awaitEnd: jest.fn(() => new Promise(() => {})),
+  } as unknown as BlengConnection
   current.peripheral.beginConnect = jest.fn().mockReturnValue({
-    connect: {
-      wait: jest.fn().mockResolvedValue({ connection } as BlengConnectResult),
-      cancel: jest.fn().mockResolvedValue({}),
-    } as unknown as BlengConnect,
-  })
+    wait: jest.fn().mockResolvedValue(connection),
+    cancel: jest.fn().mockResolvedValue('requested'),
+  } as unknown as BlengOperation<BlengConnection>)
   await press('connect-peripheral')
 }
 
 /** Discovers a two-characteristic service: one readable+writable, one write-only. */
 function acceptDiscovery(services?: BlengGattService[]) {
-  const read = { wait: current.readWait, cancel: current.readCancel } as unknown as BlengRead
-  const write = { wait: current.writeWait, cancel: current.writeCancel } as unknown as BlengWrite
-  current.beginRead.mockReturnValue({ read })
-  current.beginWrite.mockReturnValue({ write })
-  current.readWait.mockResolvedValue({ value: new Uint8Array([0x10, 0x11]) })
-  current.writeWait.mockResolvedValue({})
+  const read = { wait: current.readWait, cancel: current.readCancel } as unknown as BlengOperation<Uint8Array>
+  const write = { wait: current.writeWait, cancel: current.writeCancel } as unknown as BlengOperation<void>
+  current.beginRead.mockReturnValue(read)
+  current.beginWrite.mockReturnValue(write)
+  current.readWait.mockResolvedValue(new Uint8Array([0x10, 0x11]))
+  current.writeWait.mockResolvedValue(undefined)
 
   const readable = characteristic(
     '00002a37-0000-1000-8000-00805f9b34fb',
@@ -145,29 +148,29 @@ function acceptDiscovery(services?: BlengGattService[]) {
     { beginRead: current.beginRead, beginWrite: current.beginWrite } as unknown as BlengGattCharacteristic,
   )
   const service = {
-    uuid: () => '0000180d-0000-1000-8000-00805f9b34fb',
-    kind: () => 'primary',
-    characteristics: () => [readable, writeOnly],
+    uuid: '0000180d-0000-1000-8000-00805f9b34fb',
+    kind: 'primary',
+    characteristics: [readable, writeOnly],
   } as unknown as BlengGattService
   acceptTopology(services ?? [service])
 }
 
 /** Discovers exactly these services; the discovery capability itself always succeeds. */
 function acceptTopology(services: BlengGattService[]) {
-  const session = { services: () => services } as unknown as BlengGattSession
+  const session = { services } as unknown as BlengGattSession
   const discovery = {
     wait: current.discoveryWait, cancel: current.discoveryCancel,
-  } as unknown as BlengGattDiscovery
-  current.beginDiscoverGatt.mockReturnValue({ discovery })
-  current.discoveryWait.mockResolvedValue({ session })
+  } as unknown as BlengOperation<BlengGattSession>
+  current.beginDiscoverGatt.mockReturnValue(discovery)
+  current.discoveryWait.mockResolvedValue(session)
 }
 
 /** A primary service holding one read-only characteristic per supplied UUID. */
 function service(uuid: string, characteristicUuids: string[]): BlengGattService {
   return {
-    uuid: () => uuid,
-    kind: () => 'primary',
-    characteristics: () => characteristicUuids.map(entry => characteristic(
+    uuid,
+    kind: 'primary',
+    characteristics: characteristicUuids.map(entry => characteristic(
       entry, { readable: true }, {} as unknown as BlengGattCharacteristic,
     )),
   } as unknown as BlengGattService
@@ -252,11 +255,12 @@ it('reads only from a readable characteristic and shows the raw bytes', async ()
  */
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(settle => { resolve = settle })
-  return { promise, resolve }
+  let reject!: (cause: Error) => void
+  const promise = new Promise<T>((settle, fail) => { resolve = settle; reject = fail })
+  return { promise, resolve, reject }
 }
 
-// The exact vocabulary the supervisor projects for `BlengError::Cancelled`.
+// The exact vocabulary the Rust engine projects for `BlengError::Cancelled`.
 const CANCELLED = {
   domain: 'operation', code: 'bleng.cancelled', message: 'BLeng operation was cancelled',
 } as unknown as BlengFailureInfo
@@ -266,7 +270,7 @@ it('cancels an outstanding read, reports the cancelled terminal, and reads again
   await connected()
   await press('discover-gatt')
   declare(READABLE)
-  const pending = deferred<BlengReadResult>()
+  const pending = deferred<Uint8Array>()
   current.readWait.mockReturnValueOnce(pending.promise)
   // The read is submitted and its wait is outstanding: no value, no failure yet.
   await press('gatt-read')
@@ -275,7 +279,7 @@ it('cancels an outstanding read, reports the cancelled terminal, and reads again
   expect(screen.getByTestId('cancel-gatt-read')).toBeEnabled()
   await press('cancel-gatt-read')
   expect(current.readCancel).toHaveBeenCalledTimes(1)
-  await act(async () => { pending.resolve({ failure: CANCELLED }) })
+  await act(async () => { pending.reject(new BlengOperationError(CANCELLED)) })
   // A cancellation the operator asked for is a terminal, not a peer fault.
   expect(screen.getByTestId('run-status')).toHaveTextContent(/gattRead=cancelled(;|$)/)
   // A settled count is what tells two sequential reads apart: the queue is empty again and
@@ -286,7 +290,7 @@ it('cancels an outstanding read, reports the cancelled terminal, and reads again
   expect(screen.queryByTestId('gatt-result')).toBeNull()
   expect(screen.queryByTestId('gatt-error')).toBeNull()
   // The cancelled read is not the last word: the same characteristic reads normally after.
-  current.readWait.mockResolvedValue({ value: new Uint8Array([0x10, 0x11]) })
+  current.readWait.mockResolvedValue(new Uint8Array([0x10, 0x11]))
   await press('gatt-read')
   expect(screen.getByTestId('run-status')).toHaveTextContent(/gattRead=done(;|$)/)
   expect(screen.getByTestId('run-status')).toHaveTextContent(/gattReadTotal=2(;|$)/)
@@ -299,21 +303,21 @@ it('cancels the queued read while the active one still completes', async () => {
   await connected()
   await press('discover-gatt')
   declare(READABLE)
-  const active = deferred<BlengReadResult>()
-  const queued = deferred<BlengReadResult>()
-  const activeCancel = jest.fn().mockResolvedValue({})
-  const queuedCancel = jest.fn().mockResolvedValue({})
+  const active = deferred<Uint8Array>()
+  const queued = deferred<Uint8Array>()
+  const activeCancel = jest.fn().mockResolvedValue('requested')
+  const queuedCancel = jest.fn().mockResolvedValue('requested')
   // Two submissions: the native lane is a FIFO, so the second one is queued behind the first.
   current.beginRead
-    .mockReturnValueOnce({ read: { wait: () => active.promise, cancel: activeCancel } })
-    .mockReturnValueOnce({ read: { wait: () => queued.promise, cancel: queuedCancel } })
+    .mockReturnValueOnce({ wait: () => active.promise, cancel: activeCancel })
+    .mockReturnValueOnce({ wait: () => queued.promise, cancel: queuedCancel })
   await press('gatt-read')
   await press('gatt-read')
   await press('cancel-gatt-read')
   // The newest outstanding read is the cancellable one; the active read is left alone.
   expect(queuedCancel).toHaveBeenCalledTimes(1)
   expect(activeCancel).not.toHaveBeenCalled()
-  await act(async () => { queued.resolve({ failure: CANCELLED }) })
+  await act(async () => { queued.reject(new BlengOperationError(CANCELLED)) })
   expect(screen.getByTestId('run-status')).toHaveTextContent(/gattRead=cancelled(;|$)/)
   // Both submissions settled as accepted; only the queued *wait* failed.
   await press('workbench-evidence')
@@ -322,7 +326,7 @@ it('cancels the queued read while the active one still completes', async () => {
   expect(evidence.match(/gatt-read-wait: failed/g)).toHaveLength(1)
   expect(evidence.match(/gatt-read: pending/g)).toBeNull()
   await press('workbench-current')
-  await act(async () => { active.resolve({ value: new Uint8Array([0x2a, 0x2b]) }) })
+  await act(async () => { active.resolve(new Uint8Array([0x2a, 0x2b])) })
   // The active read was never cancelled: it completes normally and is what the UI shows.
   expect(screen.getByTestId('run-status')).toHaveTextContent(/gattRead=done(;|$)/)
   expect(screen.getByTestId('gatt-result')).toHaveTextContent(/2 bytes \[2a 2b\]/)
@@ -333,7 +337,7 @@ it('reports a cancellation this run did not request as a failure', async () => {
   await connected()
   await press('discover-gatt')
   declare(READABLE)
-  current.readWait.mockResolvedValueOnce({ failure: CANCELLED })
+  current.readWait.mockRejectedValueOnce(new BlengOperationError(CANCELLED))
   await press('gatt-read')
   // Nothing was cancelled from the UI, so the same native code is an unexplained failure.
   expect(screen.getByTestId('run-status')).toHaveTextContent(/gattRead=failed(;|$)/)
@@ -359,9 +363,9 @@ it('pins every outcome a scene reads outside the scrolled content', async () => 
   declare(READABLE)
   await press('gatt-read')
   current.beginReadRssi.mockReturnValue({
-    rssi: { wait: current.rssiWait, cancel: current.rssiCancel } as unknown as BlengRssi,
-  })
-  current.rssiWait.mockResolvedValue({ rssi: -47 })
+    wait: current.rssiWait, cancel: current.rssiCancel,
+  } as unknown as BlengOperation<number>)
+  current.rssiWait.mockResolvedValue(-47)
   await press('read-rssi')
   const console_ = within(screen.getByTestId('command-console'))
   const content = within(screen.getByTestId('workbench-content'))
@@ -412,7 +416,9 @@ it('uses the declared write mode and never claims a read-back', async () => {
 
 it('keeps a refused discovery visible without claiming a topology', async () => {
   await connected()
-  current.beginDiscoverGatt.mockReturnValue({ failure: refused })
+  current.beginDiscoverGatt.mockImplementation(() => {
+    throw new BlengOperationError(refused)
+  })
   await press('discover-gatt')
   expect(current.discoveryWait).not.toHaveBeenCalled()
   expect(screen.getByTestId('gatt-state')).toHaveTextContent(/^failed$/)
@@ -425,15 +431,15 @@ it('keeps a refused discovery visible without claiming a topology', async () => 
 it('distinguishes a zero and a negative RSSI reading from no reading', async () => {
   await connected()
   current.beginReadRssi.mockReturnValue({
-    rssi: { wait: current.rssiWait, cancel: current.rssiCancel } as unknown as BlengRssi,
-  })
-  current.rssiWait.mockResolvedValue({ rssi: 0 })
+    wait: current.rssiWait, cancel: current.rssiCancel,
+  } as unknown as BlengOperation<number>)
+  current.rssiWait.mockResolvedValue(0)
   await press('read-rssi')
   expect(screen.getByTestId('rssi-value')).toHaveTextContent(/^0 dBm$/)
   current.beginReadRssi.mockReturnValue({
-    rssi: { wait: current.rssiWait, cancel: current.rssiCancel } as unknown as BlengRssi,
-  })
-  current.rssiWait.mockResolvedValue({ rssi: -71 })
+    wait: current.rssiWait, cancel: current.rssiCancel,
+  } as unknown as BlengOperation<number>)
+  current.rssiWait.mockResolvedValue(-71)
   await press('read-rssi')
   expect(screen.getByTestId('rssi-value')).toHaveTextContent(/^-71 dBm$/)
 })

@@ -4,7 +4,7 @@ description = "Least-privilege preset: observe, connect, discover GATT, read val
 permissions = [
   "observe-only",
   "allow-adopt-peripheral",
-  "allow-adopt-platform",
+  "allow-begin-adopt-platform",
   "allow-begin-connect",
   "allow-begin-auto-connect",
   "allow-wait-connect",

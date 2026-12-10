@@ -1,11 +1,11 @@
 import React from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
 import * as safeAreaContext from 'react-native-safe-area-context'
-import { createBlengCentral } from '@blengine/react-native-bleng'
-import type { BlengAdapterSnapshot, BlengCloseResult, BlengCentral, BlengInitializeResult } from '@blengine/react-native-bleng'
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
+import type { BlengAdapterSnapshot, BlengCentral } from '@blengine/react-native-bleng'
 import App from './App'
 
-// Only the native factory is replaced: the pure-JS layer (`pendingOperation`) is the real one,
+// Only the native factory is replaced: the pure-JS operation/error layer is the real one,
 // so the App's own error and ledger text is exercised exactly as it ships.
 jest.mock('@blengine/react-native-bleng', () => ({
   ...jest.requireActual('@blengine/react-native-bleng'),
@@ -13,8 +13,9 @@ jest.mock('@blengine/react-native-bleng', () => ({
 }))
 
 const createCentral = jest.mocked(createBlengCentral)
-let initialize: jest.Mock<Promise<BlengInitializeResult>, []>
-let close: jest.Mock<Promise<BlengCloseResult>, []>
+let initialize: jest.Mock<Promise<BlengAdapterSnapshot>, []>
+let close: jest.Mock<Promise<void>, []>
+let isClosed = false
 let closeTrace: jest.SpyInstance
 
 const snapshot: BlengAdapterSnapshot = {
@@ -27,9 +28,14 @@ const snapshot: BlengAdapterSnapshot = {
 beforeEach(() => {
   jest.clearAllMocks()
   closeTrace = jest.spyOn(console, 'info').mockImplementation(() => {})
-  initialize = jest.fn().mockResolvedValue({ snapshot })
-  close = jest.fn().mockResolvedValue({ closed: true })
-  createCentral.mockReturnValue({ initialize, close } as unknown as BlengCentral)
+  initialize = jest.fn().mockResolvedValue(snapshot)
+  isClosed = false
+  close = jest.fn(async () => { isClosed = true })
+  createCentral.mockReturnValue({
+    get isClosed() { return isClosed },
+    initialize,
+    close,
+  } as unknown as BlengCentral)
 })
 
 afterEach(() => { closeTrace.mockRestore() })
@@ -47,7 +53,7 @@ it.each([
   const initialMetrics = safeAreaContext.initialWindowMetrics!
   const frameReplacement = jest.replaceProperty(initialMetrics, 'frame', metrics.frame)
   const insetsReplacement = jest.replaceProperty(initialMetrics, 'insets', metrics.insets)
-  let finish!: (value: BlengInitializeResult) => void
+  let finish!: (value: BlengAdapterSnapshot) => void
   initialize.mockReturnValue(new Promise(resolve => { finish = resolve }))
   try {
     render(<App />)
@@ -72,7 +78,7 @@ it.each([
     fireEvent.press(screen.getByTestId('start-session'))
     await press('workbench-evidence')
     await press('workbench-tests')
-    await act(async () => { finish({ snapshot }) })
+    await act(async () => { finish(snapshot) })
     expect(screen.UNSAFE_getByType(safeAreaContext.SafeAreaProvider)).toBe(provider)
     expect(screen.UNSAFE_getByType(safeAreaContext.SafeAreaView)).toBe(safeArea)
     expect(within(safeArea).getByTestId('formal-host-title')).toBeVisible()
@@ -111,7 +117,12 @@ it('a new session starts from the declared input defaults, not the previous run'
 
 it('distinguishes navigation handler entry from page commit without creating a run', async () => {
   const beginScan = jest.fn()
-  createCentral.mockReturnValue({ initialize, close, beginScan } as unknown as BlengCentral)
+  createCentral.mockReturnValue({
+    get isClosed() { return isClosed },
+    initialize,
+    close,
+    beginScan,
+  } as unknown as BlengCentral)
   const navigationTrace = (): string[] => closeTrace.mock.calls
     .map(([message]) => String(message))
     .filter(message => message.startsWith('BLEHUB_FORMAL_NAV '))
@@ -152,8 +163,13 @@ it.each(['request', 'commit'] as const)('keeps navigation and pending ownership 
     }
   })
   const beginScan = jest.fn()
-  createCentral.mockReturnValue({ initialize, close, beginScan } as unknown as BlengCentral)
-  let finish!: (value: BlengInitializeResult) => void
+  createCentral.mockReturnValue({
+    get isClosed() { return isClosed },
+    initialize,
+    close,
+    beginScan,
+  } as unknown as BlengCentral)
+  let finish!: (value: BlengAdapterSnapshot) => void
   initialize.mockReturnValue(new Promise(resolve => { finish = resolve }))
   render(<App />)
   await press('workbench-evidence')
@@ -164,7 +180,7 @@ it.each(['request', 'commit'] as const)('keeps navigation and pending ownership 
   expect(screen.getByTestId('session-state')).toHaveTextContent(/^starting$/)
   await press('workbench-evidence')
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/start: pending/)
-  await act(async () => { finish({ snapshot }) })
+  await act(async () => { finish(snapshot) })
   expect(screen.getByTestId('workbench-page')).toHaveTextContent(/^Evidence$/)
   expect(screen.getByTestId('session-state')).toHaveTextContent(/^started$/)
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/start: succeeded/)
@@ -209,7 +225,12 @@ it('publishes one pinned status projection that tracks state and page together',
 
 it('browsing creates no native owner, and initialization facts do not imply radio readiness', async () => {
   const beginScan = jest.fn()
-  createCentral.mockReturnValue({ initialize, close, beginScan } as unknown as BlengCentral)
+  createCentral.mockReturnValue({
+    get isClosed() { return isClosed },
+    initialize,
+    close,
+    beginScan,
+  } as unknown as BlengCentral)
   render(<App />)
   const navigation = [
     ['tests', 'Tests'], ['current', 'Current run'], ['evidence', 'Evidence'],
@@ -287,11 +308,9 @@ it.each(['unknown', 'unavailable', 'poweredOn'] as const)(
   'renders %s and independent authorization facts without synthesizing a ready state',
   async state => {
     initialize.mockResolvedValue({
-      snapshot: {
-        state,
-        scanAuthorization: 'notRequired',
-        connectionAuthorization: 'notDetermined',
-      },
+      state,
+      scanAuthorization: 'notRequired',
+      connectionAuthorization: 'notDetermined',
     })
     render(<App />)
     await press('start-session')
@@ -304,8 +323,8 @@ it.each(['unknown', 'unavailable', 'poweredOn'] as const)(
 )
 
 it('preserves a missing versus empty name and does not reuse a retired snapshot on restart', async () => {
-  initialize.mockResolvedValueOnce({ snapshot: { ...snapshot, name: '' } }).mockResolvedValueOnce({
-    snapshot: { state: 'poweredOn', scanAuthorization: 'authorized', connectionAuthorization: 'denied' },
+  initialize.mockResolvedValueOnce({ ...snapshot, name: '' }).mockResolvedValueOnce({
+    state: 'poweredOn', scanAuthorization: 'authorized', connectionAuthorization: 'denied',
   })
   render(<App />)
   await press('start-session')
@@ -319,7 +338,7 @@ it('preserves a missing versus empty name and does not reuse a retired snapshot 
 })
 
 it('serializes UI actions while initialization is pending, without a late start overriding close', async () => {
-  let finish!: (value: BlengInitializeResult) => void
+  let finish!: (value: BlengAdapterSnapshot) => void
   initialize.mockReturnValue(new Promise(resolve => { finish = resolve }))
   render(<App />)
   fireEvent.press(screen.getByTestId('start-session'))
@@ -330,14 +349,16 @@ it('serializes UI actions while initialization is pending, without a late start 
   fireEvent.press(screen.getByTestId('close-session'))
   expect(initialize).toHaveBeenCalledTimes(1)
   expect(close).not.toHaveBeenCalled()
-  await act(async () => { finish({ snapshot }) })
+  await act(async () => { finish(snapshot) })
   await press('close-session')
   expect(screen.getByTestId('session-state')).toHaveTextContent('closed')
   expect(screen.queryByTestId('adapter-state')).toBeNull()
 })
 
 it('preserves errors and retains the owner for explicit cleanup instead of manufacturing a snapshot', async () => {
-  initialize.mockResolvedValue({ failure: { domain: 'lifecycle', code: 'bleng.timeout', message: 'startup failed' } })
+  initialize.mockRejectedValue(
+    new BlengOperationError({ domain: 'lifecycle', code: 'bleng.timeout', message: 'startup failed' }),
+  )
   render(<App />)
   await press('start-session')
   expect(screen.getByTestId('session-state')).toHaveTextContent('failed')
@@ -349,8 +370,10 @@ it('preserves errors and retains the owner for explicit cleanup instead of manuf
   expect(screen.getByTestId('session-state')).toHaveTextContent('closed')
 })
 
-it('keeps the same owner after a nonterminal close receipt and permits explicit retry', async () => {
-  close.mockResolvedValueOnce({ closed: false, failure: { domain: 'lifecycle', code: 'central_busy', message: 'Close has not run.' } })
+it('keeps the same owner after a nonterminal close failure and permits explicit retry', async () => {
+  close.mockImplementationOnce(async () => {
+    throw new BlengOperationError({ domain: 'lifecycle', code: 'central_busy', message: 'Close has not run.' })
+  })
   render(<App />)
   await press('start-session')
   await press('close-session')
@@ -365,9 +388,14 @@ it('keeps the same owner after a nonterminal close receipt and permits explicit 
 })
 
 it('retires controls on a terminal cleanup failure without calling it successful or retrying cleanup', async () => {
-  close.mockResolvedValue({ closed: true, failure: {
-    domain: 'lifecycle', code: 'native_resources_not_zero', message: 'Native resources remained after retirement.',
-  } })
+  close.mockImplementation(async () => {
+    isClosed = true
+    throw new BlengOperationError({
+      domain: 'lifecycle',
+      code: 'native_resources_not_zero',
+      message: 'Native resources remained after retirement.',
+    })
+  })
   render(<App />)
   await press('start-session')
   await press('close-session')
@@ -393,9 +421,14 @@ it('retires controls on a terminal cleanup failure without calling it successful
 
 it('can explicitly create a fresh owner after failed initialization and terminal close, preserving both failures until then', async () => {
   initialize.mockRejectedValueOnce(new Error('initialization failed'))
-  close.mockResolvedValueOnce({ closed: true, failure: {
-    domain: 'lifecycle', code: 'no_active_session', message: 'Supervisor had no active session to close.',
-  } })
+  close.mockImplementationOnce(async () => {
+    isClosed = true
+    throw new BlengOperationError({
+      domain: 'lifecycle',
+      code: 'no_active_session',
+      message: 'Central had no active session to close.',
+    })
+  })
   render(<App />)
   await press('start-session')
   await press('close-session')
@@ -409,13 +442,19 @@ it('can explicitly create a fresh owner after failed initialization and terminal
   expect(screen.getByTestId('session-state')).toHaveTextContent(/^started$/)
 })
 
-it('does not treat an unconfirmed close without failure details as success', async () => {
-  close.mockResolvedValueOnce({ closed: false })
+it('does not treat an unconfirmed close rejection as logical closure', async () => {
+  close.mockImplementationOnce(async () => {
+    throw new BlengOperationError({
+      domain: 'lifecycle',
+      code: 'bridge_failure',
+      message: 'Owner retirement did not complete.',
+    })
+  })
   render(<App />)
   await press('start-session')
   await press('close-session')
   expect(screen.getByTestId('session-state')).toHaveTextContent(/^failed$/)
-  expect(screen.getByTestId('session-error')).toHaveTextContent(/did not confirm owner closure/)
+  expect(screen.getByTestId('session-error')).toHaveTextContent(/Owner retirement did not complete/)
   expect(screen.getByTestId('adapter-state')).toHaveTextContent('poweredOff')
   await press('close-session')
   expect(close).toHaveBeenCalledTimes(2)
@@ -423,7 +462,7 @@ it('does not treat an unconfirmed close without failure details as success', asy
 })
 
 it('keeps a pending start alive across views and records its result without stealing navigation', async () => {
-  let finish!: (value: BlengInitializeResult) => void
+  let finish!: (value: BlengAdapterSnapshot) => void
   initialize.mockReturnValue(new Promise(resolve => { finish = resolve }))
   render(<App />)
   fireEvent.press(screen.getByTestId('start-session'))
@@ -435,7 +474,7 @@ it('keeps a pending start alive across views and records its result without stea
   expect(screen.getByTestId('start-session')).toBeDisabled()
   fireEvent.press(screen.getByTestId('start-session'))
   await press('workbench-evidence')
-  await act(async () => { finish({ snapshot }) })
+  await act(async () => { finish(snapshot) })
 
   expect(screen.getByTestId('workbench-page')).toHaveTextContent(/^Evidence$/)
   expect(screen.getByTestId('session-state')).toHaveTextContent('started')
@@ -454,8 +493,8 @@ it('keeps a pending start alive across views and records its result without stea
 })
 
 it('keeps a pending close alive across views and never creates a replacement owner by browsing', async () => {
-  let finish!: (result: BlengCloseResult) => void
-  close.mockReturnValue(new Promise(resolve => { finish = resolve }))
+  let finish!: () => void
+  close.mockReturnValue(new Promise<void>(resolve => { finish = () => { isClosed = true; resolve() } }))
   render(<App />)
   await press('start-session')
   fireEvent.press(screen.getByTestId('close-session'))
@@ -467,7 +506,7 @@ it('keeps a pending close alive across views and never creates a replacement own
     .map(([message]) => String(message).split(' ')[1])).toEqual([
     'phase=js.close.call', 'phase=js.close.promise',
   ])
-  await act(async () => { finish({ closed: true }) })
+  await act(async () => { finish() })
   expect(closeTrace.mock.calls.filter(([message]) => String(message).startsWith('BLEHUB_FORMAL_CLOSE '))
     .map(([message]) => String(message).split(' ')[1])).toEqual([
     'phase=js.close.call', 'phase=js.close.promise', 'phase=js.close.receipt', 'phase=js.close.finally',
@@ -524,7 +563,7 @@ it('keeps the completed run until the next explicit start, without reusing its s
   await press('workbench-tests')
   expect(createCentral).toHaveBeenCalledTimes(1)
 
-  initialize.mockResolvedValue({ snapshot: { ...snapshot, state: 'poweredOn', name: undefined } })
+  initialize.mockResolvedValue({ ...snapshot, state: 'poweredOn', name: undefined })
   await press('start-session')
   await press('workbench-evidence')
   expect(screen.getByTestId('evidence-run')).toHaveTextContent(/^Run 2$/)

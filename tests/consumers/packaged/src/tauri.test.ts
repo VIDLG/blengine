@@ -1,11 +1,23 @@
 // The *packed* Tauri guest package, loaded as a downstream window would load it: identity
 // constants, the command list and the failure guard must be there, and the wire types must still be
 // reachable through `@blengine/bleng-core` (which the install resolved from `dist/`).
-import { BlengError, COMMANDS, PLUGIN_NAME, adapterNext, isFailure, isIdle, run } from '@blengine/tauri-bleng'
+import {
+  BlengError,
+  COMMANDS,
+  DEFAULT_OPERATION_TIMEOUT_MS,
+  PLUGIN_NAME,
+  adapterNext,
+  isBlengError,
+  isBlengTimeout,
+  isFailure,
+  isIdle,
+  run,
+} from '@blengine/tauri-bleng'
 import type { Capability, Failure, ScanFiltersInput } from '@blengine/tauri-bleng'
 
 it('pins the plugin identity a window and its ACL both use', () => {
   expect(PLUGIN_NAME).toBe('bleng')
+  expect(DEFAULT_OPERATION_TIMEOUT_MS).toBe(10_000)
 })
 
 it('exposes the command list without duplicates', () => {
@@ -22,6 +34,7 @@ it('narrows a failure by its stable domain and code', () => {
   expect(isFailure(failure)).toBe(true)
   expect(isFailure({ code: 'delivery.pull_busy' })).toBe(false)
   expect(isIdle({ domain: 'operation', code: 'bleng.timeout', message: 'idle' })).toBe(true)
+  expect(isBlengTimeout({ domain: 'operation', code: 'bleng.timeout', message: 'idle' })).toBe(true)
   expect(isIdle({ domain: 'operation', code: 'operation.timeout', message: 'not idle' })).toBe(
     false,
   )
@@ -31,6 +44,9 @@ it('wraps failures in BlengError extending Error and supports run() with AbortSi
   const err = new BlengError({ domain: 'operation', code: 'bleng.timeout', message: 'timed out' })
   expect(err).toBeInstanceOf(Error)
   expect(err).toBeInstanceOf(BlengError)
+  expect(err.isTimeout).toBe(true)
+  expect(isBlengError(err)).toBe(true)
+  expect(isBlengTimeout(err)).toBe(true)
   expect(isFailure(err)).toBe(true)
   expect(isIdle(err)).toBe(true)
 
@@ -44,7 +60,7 @@ it('wraps failures in BlengError extending Error and supports run() with AbortSi
     },
     cancel: async () => {
       cancelled = true
-      return { outcome: 'requested' }
+      return 'requested'
     },
   }
   await expect(run(cap, { signal: controller.signal })).resolves.toBe('ok')

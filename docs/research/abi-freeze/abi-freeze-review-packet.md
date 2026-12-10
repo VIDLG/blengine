@@ -9,7 +9,7 @@
 | 层 | 冻结内容 | 位置 |
 |---|---|---|
 | Rust Stable UniFFI | 导出的函数/方法、record/enum/object/error 的字段与变体 | `crates/bleng-core` + `crates/bleng-ffi` 汇总成唯一两组件镜像（`bleng_core` + `bleng_ffi`）；历史评审名 `blehub` / `bleng-supervisor` 已于 2026-12-05 收敛合并 |
-| JS/ubrn JSI | TypeScript 接口、方法签名、union 字面量 | `integrations/react-native-bleng/specs/*.ts`、`src/index.ts`（唯一入口） |
+| JS/ubrn JSI | TypeScript 接口、方法签名、union 字面量 | `integrations/react-native-bleng/src/types/*.ts`、`src/index.ts`（唯一入口） |
 | 入口标识 | JS 可见的入口与 TurboModule 桥名 | `createBlengCentral()`、`NativeBlengBridge` |
 
 **不冻结**（可随时改，不构成 ABI）：marker 字符串、evidence JSON schema、fixture contract/profile、`tools/` 与 recipe、任何 `*_ledger`。
@@ -25,16 +25,12 @@
 | D3 | 按推荐：显式 `timeoutMs` 参数，不引入全局 deadline 对象 |
 | D4 | 按推荐：冻结字段形状；`code` 只允许追加；`message` 仅展示 |
 | D5 | 按推荐：缺省字段即该分支 |
-| D6 | 按推荐：`BlengPlatform = string` |
+| D6 | 2026-12 收敛为封闭字面量联合 `BlengPlatform = 'apple' | 'android' | 'inMemory'`（移除 Nitro 时代 NDK 宏妥协） |
 | D7 | **改**：`begin*` + `wait` + `cancel` 仍是唯一提交原语；**允许在其上加一层可移植 async/await 便捷接口**，该层内部只调用这三个原语，不新增提交语义。promise-only / callback 风格仍不新增 |
 | D8 | **改**：当前处于开发阶段，**不承诺版本兼容性**；0.x 期间允许直接破坏形状，重建产物即可，不设弃用期 |
 | D9 | 按推荐：冻结包名与 `createBlengCentral()`；native 标识（bundle id / package 名）留到真正对外发布时再核对 |
 
-**D7 已实现**：`integrations/react-native-bleng/src/pending.ts`（`pendingOperation` / `requireAccepted` /
-`requireOutcome` / `AbortSignalLike` / `BlengOperationError` / `Operation` / `OperationSubmission` /
-`PendingOperation`），契约见
-[`pending-operation-layer.md`](../../research/react-native/pending-operation-layer.md)，纯 JS 守卫见
-`pending.test.ts`。冻结清单需要包含这些 JS 签名。
+**D7 当前实现（2026-12 收口）**：`integrations/react-native-bleng/src/operation.ts`（`BlengOperationError` / `DEFAULT_OPERATION_TIMEOUT_MS` / `isBlengError` / `isBlengTimeout` / `run` / `AbortSignalLike` / `BlengRunOptions`，与 `src/types/BlengOperation.ts` 的统一 `BlengOperation<T>` 对齐；早期 `src/pending.ts` 中的 `pendingOperation`/`requireAccepted`/`requireOutcome` 已退休），纯 JS 守卫见 `tests/consumers/react-native-bleng/src/operation.test.ts`。冻结清单包含这些现行 JS 签名。
 
 D7 的 async/await 层是一条**派生**面，不是第二套操作模型：它只能由 `begin*` 得到的 receipt 驱动，
 取消必须仍然是显式 `cancel()`（不允许“丢弃 Promise 就算取消”），并且它自己的错误必须仍是
@@ -47,7 +43,7 @@ D7 的 async/await 层是一条**派生**面，不是第二套操作模型：它
 
 ### D1. 跨语言关闭命名
 
-- 现状：JS 是 `close(): Promise<BlengCloseResult>`，Rust 是 `shutdown()`。
+- 现状：JS 是 `close(): Promise<void>`（失败抛 `BlengOperationError`，关闭状态可读 `central.isClosed`），Rust 是 `shutdown()`。
 - 要决定：**保持不一致**（各语言用本地惯用名），还是统一成一个名字。
 - 推荐：保持现状。理由：Rust 的 `shutdown` 与 UniFFI Kotlin wrapper 自带的同步 `close()` 会混淆，这一点 PLAN 已记录；JS 侧 `close` 是宿主生命周期语汇。
 
@@ -68,8 +64,8 @@ D7 的 async/await 层是一条**派生**面，不是第二套操作模型：它
 - 现状：`BlengFailureInfo { domain, code, message, platform? }`；`domain` 是 6 值封闭集（`input`/`submission`/`operation`/`observation`/`delivery`/`lifecycle`）；**`code: string` 是唯一允许做控制流的稳定字段**；`message` 仅展示。
 - 要决定：是否把 `code` 的取值集合也纳入冻结（即"新增 code 需要评审"），还是只冻结字段形状。
 - 推荐：冻结字段形状 + **code 集合只允许追加**。
-- code 的来源已确认：native 桥只透传 Rust 的 `ForeignOperationFailure.code`（`crates/bleng-supervisor/src/ffi/failure.rs`）并额外产生一个桥级 `bridgeFailure`；两端 `BlengFailureMapping` 都不做二次命名。
-- 当前可见值（示例，非完整清单）：`operation_result_consumed` / `operation_aborted` / `invalid_configuration` / `invalid_request` / `invalid_state` / `invalid_timeout` / `not_found` / `not_supported` / `resource_busy` / `resource_exhausted` / `timeout` / `transport_fault` / `worker_stopped` / `adapter_unavailable` / `backend_unavailable` / `backend_assembly` / `backend_cleanup` / `ffi_contract` / `cancelled` / `closed` / `disconnected` / `protocol` / `permission` / `internal` + 桥级 `bridgeFailure`。
+- code 的来源已确认：native 桥只透传 Rust 的 `OperationFailure.code`（`crates/bleng/src/failure.rs` + `crates/bleng-ffi/src/failure.rs`）并额外产生一个桥级 `bridge_failure`；两端不做二次命名。
+- 当前可见值（示例，非完整清单）：`operation_result_consumed` / `operation_aborted` / `invalid_configuration` / `invalid_request` / `invalid_state` / `invalid_timeout` / `not_found` / `not_supported` / `resource_busy` / `resource_exhausted` / `timeout` / `transport_fault` / `worker_stopped` / `adapter_unavailable` / `backend_unavailable` / `backend_assembly` / `backend_cleanup` / `ffi_contract` / `cancelled` / `closed` / `disconnected` / `protocol` / `permission` / `internal` + 桥级 `bridge_failure`。
   （2026-11-29：`operation_not_found` / `operation_already_completed` / `operation_not_cancellable`
   已从失败词表中删除 —— 它们是 `blehub::CancelOutcome` 的答案，不再是 failure。）
   冻结前我会用脚本从该映射生成完整清单并附在签名页。
@@ -82,7 +78,7 @@ D7 的 async/await 层是一条**派生**面，不是第二套操作模型：它
 
 ### D6. 平台名类型
 
-- 现状：`BlengPlatform = string`（诊断数据，注释说明是为避开 NDK 的 `ANDROID` 宏与 Nitrogen 生成 enum 冲突）。
+- 现状（2026-12）：Nitrogen 已移除，`BlengPlatform` 已收敛为封闭联合 `'apple' | 'android' | 'inMemory'`（与 `bleng_core::Platform` 对齐）。
 - 要决定：永久保持字符串，还是冻结成一个 union。
 - 推荐：保持字符串。它是数据而非控制状态。
 

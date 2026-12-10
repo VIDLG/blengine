@@ -13,10 +13,10 @@
 1. **能力不是渲染状态**：`central` / scan lane / `connection` / subscription 都活在 `screen.ts` 的
    闭包里，React 渲染状态只放“引擎报了什么”；组件重渲染不会丢掉或复制任何一个原生句柄。
 2. **两种标准异步形状**：持续流用 `nextEvent(ms)` / `awaitEnd(ms)`（同时只有一个挂起 pull），
-   一次性操作走 `run(...)`（即 `pendingOperation(sub, ms).result`）；需要显式取消句柄或
-   `AbortSignal` 时直接使用 `pendingOperation(...)`。
-3. **失败按 `code` 决策**：`bleng.timeout` 在拉取流上仅表示“这段时间没有新事件”（安静期不是故障），
-   其它 `code` 才是需处理的失败；`message` 仅用于界面展示。
+   一次性操作直接返回 `BlengOperation<T>`（`await op.wait(ms)`，或用
+   `await run(op, { timeoutMs, signal })` 绑定 `AbortSignal`）。
+3. **失败按 `error.code` 决策**：`isBlengTimeout(error)`（`bleng.timeout`）在拉取流上仅表示
+   “这段时间没有新事件”（安静期不是故障），其它 `code` 才是需处理的失败；`message` 仅用于界面展示。
 4. **取消与关闭保持显式**：取消回执只代表控制器是否受理了取消请求，不等于状态回滚；`central.close()`
    负责结束观察并回收 Owner，不能代替显式的 `beginDisconnect()`。
 5. **组件保持 React Compiler 干净**：命令编排放在 `src/screen.ts` 普通函数中，`src/App.tsx` 只负责

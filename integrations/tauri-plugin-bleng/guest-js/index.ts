@@ -110,7 +110,7 @@ export const COMMANDS = [
   "bond_next",
   "begin_device_query",
   "adopt_peripheral",
-  "adopt_platform",
+  "begin_adopt_platform",
   "begin_companion_presence",
   "companion_presence_next",
   "detach_companion_presence",
@@ -161,6 +161,25 @@ export class BlengError extends Error implements Failure {
     }
     Object.setPrototypeOf(this, new.target.prototype);
   }
+
+  /** True when this error is a caller wait deadline (`bleng.timeout`). */
+  get isTimeout(): boolean {
+    return this.code === "bleng.timeout";
+  }
+}
+
+/** True when `error` is a {@link BlengError} raised by this package. */
+export function isBlengError(error: unknown): error is BlengError {
+  return error instanceof BlengError;
+}
+
+/**
+ * True when `error` reports a caller wait deadline (`bleng.timeout`).
+ *
+ * Matches both {@link BlengError} instances and plain serialized {@link Failure} objects.
+ */
+export function isBlengTimeout(error: unknown): boolean {
+  return isFailure(error) && error.code === "bleng.timeout";
 }
 
 /**
@@ -178,9 +197,9 @@ export function isFailure(error: unknown): error is Failure {
   );
 }
 
-/** `bleng.timeout` is the caller's own idle bound, never a statement about the link. */
+/** Alias for {@link isBlengTimeout}: `bleng.timeout` is the caller's own idle bound, never a statement about the link. */
 export function isIdle(error: unknown): boolean {
-  return isFailure(error) && error.code === "bleng.timeout";
+  return isBlengTimeout(error);
 }
 
 /** One live link. */
@@ -228,21 +247,11 @@ export interface Operation {
  */
 export interface Capability<T> extends Operation {
   wait(timeoutMs?: number): Promise<T>;
-  cancel(): Promise<CancelView>;
+  cancel(): Promise<CancelOutcome>;
 }
 
-/**
- * The typed answer to one cancellation request.
- *
- * `requested` is the only outcome that means a controller accepted the request (the operation's
- * own terminal still follows). The other values are answers, not failures: the operation was
- * already terminal, nothing of that kind was in flight, the capability cannot be cancelled, or the
- * owner is closing. This is the client protocol's own `CancelOutcome`, shared with the daemon
- * and React Native, so there is no second spelling on this surface.
- */
-
-/** One cancellation receipt; a rejection is still a {@link Failure}, never an outcome. */
-export interface CancelView {
+/** Raw IPC envelope returned by `cancel_operation`; guest wrappers unwrap to {@link CancelOutcome}. */
+interface CancelView {
   outcome: CancelOutcome;
 }
 
@@ -302,6 +311,15 @@ export type ScanEvent =
     }
   | { kind: "ended"; session: string; reason: ScanEndReason; error: string | null };
 
+/** Default bounded wait budget (10 seconds), matching React Native and Flutter. */
+export const DEFAULT_OPERATION_TIMEOUT_MS = 10_000;
+
+/** Options for pull-lane `events()` async iterables. */
+export interface EventsOptions {
+  /** Per-pull idle poll budget in milliseconds (defaults to 30 000 ms). */
+  timeoutMs?: number;
+}
+
 /**
  * A running scan: the submission, its start receipt, and the advertisement cursor.
  *
@@ -310,33 +328,35 @@ export type ScanEvent =
  * when a second pull is already outstanding (`code: "delivery.pull_busy"`). Dropping a pending pull
  * never stops the scan; `beginStop` is the teardown authority.
  *
- * `isScanning()` is this lane's own knowledge: `true` only between the start it confirmed and a
- * terminal it observed — the same rule the React Native surface states.
+ * `isScanning` is this lane's own knowledge: `true` only between the start it confirmed and a
+ * terminal it observed — the same rule the React Native and Flutter surfaces state.
  */
 export interface ScanLane extends Operation {
+  readonly isScanning: boolean;
   waitUntilStarted(timeoutMs?: number): Promise<ScanStartedView>;
-  cancelStart(): Promise<CancelView>;
+  cancelStart(): Promise<CancelOutcome>;
   nextEvent(timeoutMs?: number): Promise<ScanEvent>;
   nextEvents(maxItems?: number, timeoutMs?: number): Promise<ScanEvent[]>;
+  events(options?: EventsOptions): AsyncIterable<ScanEvent>;
   beginStop(): Promise<Capability<void>>;
   detach(): Promise<void>;
-  isScanning(): boolean;
 }
 
 /** A confirmed subscription: its mode, its disable, and the value cursor. */
 export interface SubscriptionLane extends Operation {
   waitUntilEnabled(timeoutMs?: number): Promise<SubscriptionView>;
-  cancel(): Promise<CancelView>;
+  cancelEnable(): Promise<CancelOutcome>;
   nextEvent(timeoutMs?: number): Promise<NotificationEvent>;
   nextEvents(maxValues?: number, timeoutMs?: number): Promise<NotificationEvent[]>;
+  events(options?: EventsOptions): AsyncIterable<NotificationEvent>;
   beginDisable(): Promise<Capability<void>>;
   detach(): Promise<void>;
 }
 
 /** A submitted bond: its receipt, and the platform's interim states. */
 export interface BondCapability extends Capability<BondView> {
-  /** One progress step; `ended` is true only on the terminal state. */
-  nextState(timeoutMs?: number): Promise<BondStateView>;
+  /** One progress step; branch on `kind` (`"state"` or `"ended"`). */
+  nextState(timeoutMs?: number): Promise<BondProgress>;
 }
 
 /** A discovery's topology. The session id is new on every discovery. */
@@ -350,11 +370,10 @@ export interface BondView {
   state: BondState;
 }
 
-/** One bond progress step. */
-export interface BondStateView {
-  state: BondState;
-  ended: boolean;
-}
+/** One bond progress step, discriminated by `kind`. */
+export type BondProgress =
+  | { kind: "state"; state: BondState; ended: boolean }
+  | { kind: "ended" };
 
 /** One item on a subscription lane. */
 type RawNotificationEvent =
@@ -394,6 +413,7 @@ export type NotificationEvent =
 /** Edge-triggered companion-presence observation cursor. */
 export interface CompanionPresenceLane {
   nextEvent(timeoutMs?: number): Promise<CompanionPresence>;
+  events(options?: EventsOptions): AsyncIterable<CompanionPresence>;
   detach(): Promise<void>;
 }
 
@@ -556,7 +576,7 @@ async function call<T>(
     return await invoke<T>(`plugin:${PLUGIN_NAME}|${command}`, args);
   } catch (error) {
     if (error instanceof BlengError) throw error;
-    if (isFailure(error)) throw new BlengError(error);
+    if (isBlengError(error)) throw new BlengError(error);
     throw error;
   }
 }
@@ -587,6 +607,10 @@ export async function run<T>(
   }
 }
 
+function cancelOperation(operation: number): Promise<CancelOutcome> {
+  return call<CancelView>("cancel_operation", { operation }).then((view) => view.outcome);
+}
+
 /**
  * The guest half of a submission: the numeric id becomes `{ wait, cancel }`.
  *
@@ -601,7 +625,7 @@ function capability<T>(
     operation,
     wait: (timeoutMs?: number) =>
       call<unknown>("wait_operation", { operation, timeoutMs }).then(project),
-    cancel: () => call<CancelView>("cancel_operation", { operation }),
+    cancel: () => cancelOperation(operation),
   };
 }
 
@@ -658,6 +682,45 @@ export function close(): Promise<CloseView> {
 
 // Scan.
 
+function pullLaneEvents<TEvent>(
+  nextEvent: (timeoutMs?: number) => Promise<TEvent>,
+  isTerminal: (event: TEvent) => boolean,
+  detach: () => Promise<void>,
+  options: EventsOptions = {},
+): AsyncIterable<TEvent> {
+  const pollTimeoutMs = validateOptionalDuration(options.timeoutMs, "timeoutMs") ?? WATCH_TIMEOUT_MS;
+  return {
+    async *[Symbol.asyncIterator](): AsyncIterator<TEvent> {
+      let ended = false;
+      try {
+        while (true) {
+          let event: TEvent;
+          try {
+            event = await nextEvent(pollTimeoutMs);
+          } catch (error) {
+            if (isIdle(error)) continue;
+            if (isFailure(error) && error.code === "delivery.detached") {
+              ended = true;
+              return;
+            }
+            throw error;
+          }
+          if (isTerminal(event)) {
+            ended = true;
+            yield event;
+            return;
+          }
+          yield event;
+        }
+      } finally {
+        if (!ended) {
+          await detach().catch(() => undefined);
+        }
+      }
+    },
+  };
+}
+
 /**
  * Submits a scan and resolves with its cursor.
  *
@@ -686,8 +749,11 @@ export async function beginScan(
     }
     return session;
   };
-  return {
+  const lane: ScanLane = {
     operation,
+    get isScanning() {
+      return scanning;
+    },
     async waitUntilStarted(timeoutMs?: number) {
       const started = await call<ScanStartedView>("wait_scan_started", {
         operation,
@@ -697,7 +763,7 @@ export async function beginScan(
       scanning = true;
       return started;
     },
-    cancelStart: () => call<CancelView>("cancel_operation", { operation }),
+    cancelStart: () => cancelOperation(operation),
     async nextEvent(timeoutMs?: number) {
       const activeSession = requireSession();
       try {
@@ -745,6 +811,14 @@ export async function beginScan(
         throw error;
       }
     },
+    events(options?: EventsOptions) {
+      return pullLaneEvents(
+        (timeoutMs) => lane.nextEvent(timeoutMs),
+        (item) => item.kind === "ended",
+        () => lane.detach(),
+        options,
+      );
+    },
     async beginStop() {
       const stop = await call<Operation>("begin_scan_stop", {
         session: requireSession(),
@@ -755,8 +829,8 @@ export async function beginScan(
       await call<void>("detach_scan", { session: requireSession() });
       scanning = false;
     },
-    isScanning: () => scanning,
   };
+  return lane;
 }
 
 // Connections.
@@ -768,7 +842,7 @@ async function submitConnect(peripheral: string, autoConnect: boolean): Promise<
     operation: submitted.operation,
     wait: (timeoutMs?: number) =>
       call<ConnectionView>("wait_connect", { operation: submitted.operation, timeoutMs }),
-    cancel: () => call<CancelView>("cancel_operation", { operation: submitted.operation }),
+    cancel: () => cancelOperation(submitted.operation),
   };
 }
 
@@ -910,8 +984,8 @@ async function submitBond(
   return {
     operation,
     wait: (timeoutMs?: number) => call<BondView>("wait_operation", { operation, timeoutMs }),
-    cancel: () => call<CancelView>("cancel_operation", { operation }),
-    nextState: (timeoutMs?: number) => call<BondStateView>("bond_next", { operation, timeoutMs }),
+    cancel: () => cancelOperation(operation),
+    nextState: (timeoutMs?: number) => call<BondProgress>("bond_next", { operation, timeoutMs }),
   };
 }
 
@@ -956,18 +1030,26 @@ export function adoptPeripheral(key: string): Promise<PeripheralView> {
  * Unlike {@link adoptPeripheral}, the backend has to ask the platform whether it knows the identity,
  * so `wait` answers `{ peripheral }` or a typed failure (`not_found` when the platform does not).
  */
-export async function adoptPlatform(platformId: string): Promise<Capability<PeripheralView>> {
-  const submitted = await call<Operation>("adopt_platform", { platformId });
+export async function beginAdoptPlatform(platformId: string): Promise<Capability<PeripheralView>> {
+  const submitted = await call<Operation>("begin_adopt_platform", { platformId });
   return capability(submitted.operation);
 }
 
 /** Opens the window's companion-presence lane. Presence is an association fact, not a link. */
 export async function beginCompanionPresence(): Promise<CompanionPresenceLane> {
   await call<void>("begin_companion_presence");
-  return {
+  const lane: CompanionPresenceLane = {
     nextEvent: (timeoutMs?: number) => companionPresenceNext(timeoutMs),
+    events: (options?: EventsOptions) =>
+      pullLaneEvents(
+        (timeoutMs) => lane.nextEvent(timeoutMs),
+        () => false,
+        () => lane.detach(),
+        options,
+      ),
     detach: () => detachCompanionPresence(),
   };
+  return lane;
 }
 
 /** The next companion-presence transition. */
@@ -991,7 +1073,7 @@ export function detachCompanionPresence(): Promise<void> {
  */
 export async function beginSubscription(
   where: { connection: string; session: string; characteristic: string },
-  mode: NotificationModeRequest,
+  mode: NotificationModeRequest = "platformDefault",
 ): Promise<SubscriptionLane> {
   const submitted = await call<Operation>("begin_subscription", { ...where, mode });
   const operation = submitted.operation;
@@ -1008,7 +1090,7 @@ export async function beginSubscription(
     }
     return subscription;
   };
-  return {
+  const lane: SubscriptionLane = {
     operation,
     async waitUntilEnabled(timeoutMs?: number) {
       const confirmed = await call<SubscriptionView>("wait_subscription_enabled", {
@@ -1018,7 +1100,7 @@ export async function beginSubscription(
       subscription = confirmed.subscription;
       return confirmed;
     },
-    cancel: () => call<CancelView>("cancel_operation", { operation }),
+    cancelEnable: () => cancelOperation(operation),
     async nextEvent(timeoutMs?: number) {
       return decodeNotificationEvent(
         await call<RawNotificationEvent>("subscription_next", {
@@ -1035,6 +1117,14 @@ export async function beginSubscription(
       });
       return rawItems.map(decodeNotificationEvent);
     },
+    events(options?: EventsOptions) {
+      return pullLaneEvents(
+        (timeoutMs) => lane.nextEvent(timeoutMs),
+        (item) => item.kind === "ended",
+        () => lane.detach(),
+        options,
+      );
+    },
     async beginDisable() {
       const disabled = await call<Operation>("begin_disable_subscription", {
         subscription: requireId(),
@@ -1047,6 +1137,7 @@ export async function beginSubscription(
       });
     },
   };
+  return lane;
 }
 
 /** The plugin's own idle bound for a watcher pull; a timeout is not a terminal. */
@@ -1061,6 +1152,7 @@ const WATCH_TIMEOUT_MS = 30_000;
 export async function watchAdapter(
   onEvent: (adapter: AdapterView) => void,
   fromVersion?: number,
+  onError?: (error: unknown) => void,
 ): Promise<StopListening> {
   let version = fromVersion ?? (await status()).adapterVersion;
   let stopped = false;
@@ -1070,8 +1162,15 @@ export async function watchAdapter(
       try {
         next = await adapterNext(version, WATCH_TIMEOUT_MS);
       } catch (error) {
-        if (!isIdle(error)) stopped = true;
-        continue;
+        if (stopped) return;
+        if (isBlengTimeout(error)) continue;
+        stopped = true;
+        try {
+          onError?.(error);
+        } catch {
+          // Isolate error-handler exceptions.
+        }
+        return;
       }
       version = next.version;
       if (!stopped) {
@@ -1092,11 +1191,13 @@ export async function watchAdapter(
  * A link's end, as JavaScript sugar over {@link connectionEnd}.
  *
  * The end is a retained fact: this resolves with it once, even when it happened before the watcher
- * started. A timeout is idle and retried; retirement or an unknown link stops the watcher.
+ * started. A timeout is idle and retried; retirement or an unknown link stops the watcher and
+ * forwards the error to `onError` when supplied.
  */
 export async function watchEnd(
   connection: string,
   onEvent: (event: ConnectionEndedView) => void,
+  onError?: (error: unknown) => void,
 ): Promise<StopListening> {
   let stopped = false;
   void (async () => {
@@ -1105,8 +1206,15 @@ export async function watchEnd(
       try {
         end = await connectionEnd(connection, WATCH_TIMEOUT_MS);
       } catch (error) {
-        if (!isIdle(error)) stopped = true;
-        continue;
+        if (stopped) return;
+        if (isBlengTimeout(error)) continue;
+        stopped = true;
+        try {
+          onError?.(error);
+        } catch {
+          // Isolate error-handler exceptions.
+        }
+        return;
       }
       if (!stopped) {
         try {

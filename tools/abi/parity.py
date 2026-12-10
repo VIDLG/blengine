@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-RN_SPECS = ROOT / "integrations" / "react-native-bleng" / "specs"
+RN_SPECS = ROOT / "integrations" / "react-native-bleng" / "src" / "types"
 TAURI_COMMANDS = ROOT / "integrations" / "tauri-plugin-bleng" / "commands.txt"
 FLUTTER_FACADE = ROOT / "integrations" / "flutter-bleng" / "lib" / "src" / "facade"
 
@@ -28,7 +28,7 @@ ALIGNED = {
     "BlengCentral.beginCompanionPresence": "begin_companion_presence",
     "BlengCentral.beginDeviceQuery": "begin_device_query",
     "BlengCentral.adoptPeripheral": "adopt_peripheral",
-    "BlengCentral.adoptPlatform": "adopt_platform",
+    "BlengCentral.beginAdoptPlatform": "begin_adopt_platform",
     "BlengConnection.beginDisconnect": "begin_disconnect",
     "BlengConnection.beginDiscoverGatt": "begin_discover_gatt",
     "BlengConnection.beginReadRssi": "begin_read_rssi",
@@ -75,11 +75,11 @@ RENAMED = {
         "a link's retained end is a pull the webview can take late (a reload still learns it)",
     ),
     "BlengBond.nextState": ("bond_next", "bond progress is a lane pull"),
-    "BlengConnect.wait": (
-        "wait_connect",
-        "the connect lane must be installed by the same call",
+    "BlengOperation.wait": (
+        "wait_operation",
+        "one shared terminal for single-shot operations (connect installs its lane via wait_connect on Tauri)",
     ),
-    "BlengConnect.cancel": (
+    "BlengOperation.cancel": (
         "cancel_operation",
         "one shared cancel for every submission",
     ),
@@ -95,7 +95,7 @@ RENAMED = {
         "begin_disable_subscription",
         "the command names the capability it disables; the RN capability already is the subscription",
     ),
-    "BlengSubscription.cancel": (
+    "BlengSubscription.cancelEnable": (
         "cancel_operation",
         "one shared cancel for every submission",
     ),
@@ -135,109 +135,27 @@ RENAMED = {
         "begin_write_descriptor",
         "a characteristic and a descriptor write are different commands",
     ),
-    "BlengDeviceQuery.wait": (
-        "wait_operation",
-        "one shared terminal for plain submissions",
-    ),
-    "BlengDeviceQuery.cancel": (
-        "cancel_operation",
-        "one shared cancel for every submission",
-    ),
-    "BlengPlatformAdopt.wait": (
-        "wait_operation",
-        "one shared terminal for plain submissions",
-    ),
-    "BlengPlatformAdopt.cancel": (
-        "cancel_operation",
-        "one shared cancel for every submission",
-    ),
-    "BlengDisconnect.wait": (
-        "wait_operation",
-        "one shared terminal for plain submissions",
-    ),
-    "BlengDisconnect.cancel": (
-        "cancel_operation",
-        "one shared cancel for every submission",
-    ),
-    "BlengPriority.wait": (
-        "wait_operation",
-        "one shared terminal for plain submissions",
-    ),
-    "BlengPriority.cancel": (
-        "cancel_operation",
-        "one shared cancel for every submission",
-    ),
-    "BlengBond.wait": ("wait_operation", "one shared terminal for plain submissions"),
-    "BlengBond.cancel": ("cancel_operation", "one shared cancel for every submission"),
-    "BlengGattCacheRefresh.wait": (
-        "wait_operation",
-        "one shared terminal for plain submissions",
-    ),
-    "BlengGattCacheRefresh.cancel": (
-        "cancel_operation",
-        "one shared cancel for every submission",
-    ),
-    "BlengDescriptorRead.wait": (
-        "wait_operation",
-        "one shared terminal for plain submissions",
-    ),
-    "BlengDescriptorRead.cancel": (
-        "cancel_operation",
-        "one shared cancel for every submission",
-    ),
-    "BlengDescriptorWrite.wait": (
-        "wait_operation",
-        "one shared terminal for plain submissions",
-    ),
-    "BlengDescriptorWrite.cancel": (
-        "cancel_operation",
-        "one shared cancel for every submission",
-    ),
-    "BlengGattDiscovery.wait": (
-        "wait_operation",
-        "one shared terminal for plain submissions",
-    ),
-    "BlengGattDiscovery.cancel": (
-        "cancel_operation",
-        "one shared cancel for every submission",
-    ),
-    "BlengRead.wait": ("wait_operation", "one shared terminal for plain submissions"),
-    "BlengRead.cancel": ("cancel_operation", "one shared cancel for every submission"),
-    "BlengWrite.wait": ("wait_operation", "one shared terminal for plain submissions"),
-    "BlengWrite.cancel": ("cancel_operation", "one shared cancel for every submission"),
-    "BlengRssi.wait": ("wait_operation", "one shared terminal for plain submissions"),
-    "BlengRssi.cancel": ("cancel_operation", "one shared cancel for every submission"),
-    "BlengMtu.wait": ("wait_operation", "one shared terminal for plain submissions"),
-    "BlengMtu.cancel": ("cancel_operation", "one shared cancel for every submission"),
-    "BlengScanStop.wait": (
-        "wait_operation",
-        "one shared terminal for plain submissions",
-    ),
-    "BlengScanStop.cancel": (
-        "cancel_operation",
-        "one shared cancel for every submission",
-    ),
-    "BlengSubscriptionDisable.wait": (
-        "wait_operation",
-        "one shared terminal for plain submissions",
-    ),
-    "BlengSubscriptionDisable.cancel": (
-        "cancel_operation",
-        "one shared cancel for every submission",
-    ),
 }
 
-#: `Interface.method` → why it is model data, not a command.
+#: `Interface.member` → why it is model data, identity, or local sugar rather than a command.
 NO_COMMAND = {
+    "BlengCentral.isClosed": "reads the central capability's own retirement state",
     "BlengConnection.isConnected": "reads the connection capability's own cached state",
     "BlengConnection.localName": "reads the advertisement the capability was adopted with",
+    "BlengConnection.sameConnection": "owner-scoped native generation equality check",
     "BlengPeripheral.key": "the native id the capability already carries",
     "BlengPeripheral.localName": "the advertisement the capability was adopted with",
+    "BlengPeripheral.samePeripheral": "owner-scoped native identity equality check",
     "BlengScan.isScanning": "the capability's own cached state",
+    "BlengScan.events": "local AsyncIterable sugar over nextEvent + detach",
+    "BlengSubscription.events": "local AsyncIterable sugar over nextEvent + detach",
+    "BlengAdapterObservation.events": "local AsyncIterable sugar over nextEvent + detach",
     "BlengAdapterObservation.detach": (
         "a webview ends adapter observation by not pulling it; the adapter stream stays owner-scoped"
     ),
+    "BlengCompanionPresence.events": "local AsyncIterable sugar over nextEvent + detach",
     "BlengGattSession.services": "the discovered topology the GATT session returned",
+    "BlengGattSession.sameSession": "owner-scoped GATT discovery generation equality check",
     "BlengGattService.uuid": "model accessor",
     "BlengGattService.kind": "model accessor",
     "BlengGattService.characteristics": "model accessor",
@@ -264,6 +182,9 @@ ADAPTER_ONLY = {
     "subscription_next_batch": (
         "batched IPC pull for webviews; RN drains notification bursts internally inside nextEvent via nextObservations"
     ),
+    "wait_connect": (
+        "Tauri installs the connect lane via wait_connect; RN and Flutter unify connect under BlengOperation.wait"
+    ),
 }
 
 
@@ -273,23 +194,22 @@ def snake_case(name: str) -> str:
 
 
 def rn_methods(specs: Path = RN_SPECS) -> dict[str, set[str]]:
-    """Every capability method the RN package declares, grouped by interface name."""
+    """Every capability method and readonly accessor the RN package declares, grouped by interface."""
     found: dict[str, set[str]] = {}
     for path in sorted(specs.glob("*.ts")):
-        # `BlengObject` is the base interface and the bridge install surface is not a capability
-        # the Tauri guest mirrors.
-        if path.name in {"BlengObject.ts", "NativeBlengBridge.ts"}:
-            continue
         text = path.read_text(encoding="utf-8")
         for match in re.finditer(
             r"export\s+interface\s+(\w+)[^{]*\{(.*?)\n\}", text, re.DOTALL
         ):
             name, body = match.group(1), match.group(2)
-            methods = set(
+            members = set(
                 re.findall(r"^\s{2}(\w+)\s*(?:<[^>]*>)?\s*\(", body, re.MULTILINE)
             )
-            if methods:
-                found[name] = methods
+            members |= set(
+                re.findall(r"^\s{2}readonly\s+(\w+)\s*:", body, re.MULTILINE)
+            )
+            if members:
+                found[name] = members
     return found
 
 
@@ -370,28 +290,6 @@ def verify(
     return problems
 
 
-#: RN single-operation capability interfaces unified under generic `BlengOperation<T>` in Dart.
-FLUTTER_GENERIC_OPERATIONS = frozenset(
-    {
-        "BlengConnect",
-        "BlengDisconnect",
-        "BlengDeviceQuery",
-        "BlengPlatformAdopt",
-        "BlengGattDiscovery",
-        "BlengRead",
-        "BlengWrite",
-        "BlengDescriptorRead",
-        "BlengDescriptorWrite",
-        "BlengRssi",
-        "BlengMtu",
-        "BlengPriority",
-        "BlengGattCacheRefresh",
-        "BlengScanStop",
-        "BlengSubscriptionDisable",
-    }
-)
-
-
 def flutter_methods(facade_dir: Path = FLUTTER_FACADE) -> dict[str, set[str]]:
     """Every public method and getter declared on Dart facade capability classes."""
     found: dict[str, set[str]] = {}
@@ -468,12 +366,9 @@ def verify_flutter(facade_dir: Path = FLUTTER_FACADE) -> list[str]:
                 )
             continue
         cls_name, _, method_name = key.partition(".")
-        dart_cls = (
-            "BlengOperation" if cls_name in FLUTTER_GENERIC_OPERATIONS else cls_name
-        )
-        if method_name not in methods.get(dart_cls, set()):
+        if method_name not in methods.get(cls_name, set()):
             problems.append(
-                f"{key}: Flutter facade is missing `{dart_cls}.{method_name}` "
+                f"{key}: Flutter facade is missing `{cls_name}.{method_name}` "
                 f"(expected semantic parity with RN/Tauri capability surface)"
             )
     return problems

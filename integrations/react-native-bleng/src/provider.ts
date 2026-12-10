@@ -1,5 +1,5 @@
 import { createContext, createElement, useContext, useMemo, type ReactNode } from 'react'
-import type { BlengCentral } from '../specs/BlengCentral'
+import type { BlengCentral } from './types/BlengCentral'
 import { getBlengCentral } from './central'
 
 const BlengCentralContext = createContext<BlengCentral | null>(null)

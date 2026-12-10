@@ -1,29 +1,16 @@
 import type {
   BlengDeviceInfo,
-  BlengDeviceQuery,
   BlengDeviceQueryKind,
-  BlengDeviceQueryResult,
-  BlengDeviceQuerySubmission,
-  BlengPeripheralAdoptSubmission,
-  BlengPlatformAdopt,
-  BlengPlatformAdoptResult,
-  BlengPlatformAdoptSubmission,
-} from '../../specs/BlengCentral'
-import type { BlengReceipt } from '../../specs/BlengFailure'
+} from '../types/BlengCentral'
+import type { BlengOperation } from '../types/BlengOperation'
+import type { BlengPeripheral } from '../types/BlengScan'
 import { DeviceQueryKind } from '../generated/bleng_core'
 import type { DeviceRecord } from '../generated/bleng_core'
-import type {
-  CentralDeviceQueryLike,
-  CentralPlatformAdoptionLike,
-} from '../generated/bleng_ffi'
-import { wrapPeripheral } from './peripheral'
+import { BlengOperationError } from '../operation'
 import type { LaneOwner } from './adapter'
-import {
-  laneUnavailable,
-  toCancelReceipt,
-  toFfiFailure,
-} from './errors'
-import { FacadeObject } from './facadeObject'
+import { centralClosedFailure, toFfiFailure } from './errors'
+import { wrapOperation } from './operation'
+import { wrapPeripheral } from './peripheral'
 
 /**
  * Inventory/adoption lane over the generated `CentralDeviceQuery`, `CentralPeripheral`,
@@ -46,10 +33,10 @@ function deviceQueryKindOf(kind: BlengDeviceQueryKind): DeviceQueryKind {
 export function beginDeviceQuery(
   owner: LaneOwner,
   kind: BlengDeviceQueryKind,
-  serviceUuids: string[],
-): BlengDeviceQuerySubmission {
+  serviceUuids: string[] = [],
+): BlengOperation<BlengDeviceInfo[]> {
   if (!owner.isAvailable()) {
-    return { failure: laneUnavailable() }
+    throw new BlengOperationError(centralClosedFailure())
   }
 
   try {
@@ -57,87 +44,41 @@ export function beginDeviceQuery(
       deviceQueryKindOf(kind),
       serviceUuids.map((value) => ({ value })),
     )
-    return { query: new CentralDeviceQueryFacade(query) }
+    return wrapOperation(query, ADAPTER_BRIDGE_MESSAGE, (devices) =>
+      devices.map(toDeviceInfo),
+    )
   } catch (error) {
-    return { failure: toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE) }
+    throw new BlengOperationError(toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE))
   }
 }
 
-export function adoptPeripheral(owner: LaneOwner, key: string): BlengPeripheralAdoptSubmission {
+export function adoptPeripheral(owner: LaneOwner, key: string): BlengPeripheral {
   if (!owner.isAvailable()) {
-    return { failure: laneUnavailable() }
+    throw new BlengOperationError(centralClosedFailure())
   }
 
   try {
-    return { peripheral: wrapPeripheral(owner.central.adoptPeripheral(key), owner.isAvailable) }
+    return wrapPeripheral(owner.central.adoptPeripheral(key), owner.isAvailable)
   } catch (error) {
-    return { failure: toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE) }
+    throw new BlengOperationError(toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE))
   }
 }
 
-export function adoptPlatform(owner: LaneOwner, platformId: string): BlengPlatformAdoptSubmission {
+export function beginAdoptPlatform(
+  owner: LaneOwner,
+  platformId: string,
+): BlengOperation<BlengPeripheral> {
   if (!owner.isAvailable()) {
-    return { failure: laneUnavailable() }
+    throw new BlengOperationError(centralClosedFailure())
   }
 
   try {
     const adoption = owner.central.beginAdoptPlatform(platformId)
-    return { adoption: new CentralPlatformAdoptFacade(adoption, owner.isAvailable) }
+    return wrapOperation(adoption, ADAPTER_BRIDGE_MESSAGE, (peripheral) =>
+      wrapPeripheral(peripheral, owner.isAvailable),
+    )
   } catch (error) {
-    return { failure: toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE) }
-  }
-}
-
-class CentralDeviceQueryFacade extends FacadeObject implements BlengDeviceQuery {
-  readonly name = 'CentralDeviceQuery'
-
-  constructor(private readonly query: CentralDeviceQueryLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengDeviceQueryResult> {
-    try {
-      const devices = await this.query.wait(timeoutMs)
-      return { devices: devices.map(toDeviceInfo) }
-    } catch (error) {
-      return { failure: toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.query.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralPlatformAdoptFacade extends FacadeObject implements BlengPlatformAdopt {
-  readonly name = 'CentralPlatformAdopt'
-
-  constructor(
-    private readonly adoption: CentralPlatformAdoptionLike,
-    private readonly isOwnerAvailable: () => boolean = () => true,
-  ) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengPlatformAdoptResult> {
-    try {
-      const peripheral = await this.adoption.wait(timeoutMs)
-      return { peripheral: wrapPeripheral(peripheral, this.isOwnerAvailable) }
-    } catch (error) {
-      return { failure: toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.adoption.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE) }
-    }
+    throw new BlengOperationError(toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE))
   }
 }
 

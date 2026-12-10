@@ -3,8 +3,8 @@
  * Pure-JS coverage of the ubrn facade's adapter, inventory and companion lanes.
  *
  * The generated modules are faked in full, so this file never loads the ubrn native image and
- * never requires a device. What is checked is the facade's projection, its union-arm answers and
- * its lifecycle behaviour.
+ * never requires a device. What is checked is the facade's projection, its throwing error model,
+ * and its lifecycle behaviour.
  */
 
 jest.mock('../src/generated/bleng_core', () => ({
@@ -65,7 +65,7 @@ jest.mock('../src/generated/bleng_ffi', () => {
       if (mockControl.constructError !== undefined) {
         throw mockControl.constructError
       }
-      return mockControl.supervisor
+      return mockControl.central
     }
 
     // The facade picks the platform constructor; both assemble the same owner shape.
@@ -76,6 +76,7 @@ jest.mock('../src/generated/bleng_ffi', () => {
 
   return {
     __esModule: true,
+    default: { initialize: jest.fn() },
     Central,
     BlengFfiError_Tags: { Operation: 'Operation' },
     ForeignScanEndReason: {
@@ -115,11 +116,18 @@ jest.mock('../src/generated/bleng_ffi', () => {
 const mockControl = {
   configs: [],
   constructError: undefined,
-  supervisor: undefined,
+  central: undefined,
 }
 
 const { NativeModules } = require('react-native')
-const { createCentral } = require('../src/facade/central')
+const { createBlengCentral } = require('../src/facade/central')
+const { BlengOperationError } = require('../src/operation')
+
+async function createStartedCentral() {
+  const central = createBlengCentral()
+  await central.initialize()
+  return central
+}
 
 const FAILURE = {
   domain: 1,
@@ -149,20 +157,29 @@ const PROJECTED_NOT_FOUND = {
 
 const BRIDGE_FAILURE = {
   domain: 'delivery',
-  code: 'bridgeFailure',
+  code: 'bridge_failure',
   message: 'Native adapter bridge failed.',
 }
 
-const UNAVAILABLE = {
-  failure: {
-    domain: 'lifecycle',
-    code: 'submissionUnavailable',
-    message: 'No started session is available.',
-  },
+const CENTRAL_CLOSED = {
+  domain: 'lifecycle',
+  code: 'central.closed',
+  message: 'Central is closed; create and initialize a new owner to use the radio again.',
 }
 
 function ffiError(failure) {
   return { tag: 'Operation', inner: { failure } }
+}
+
+function expectBlengThrow(fn, failure) {
+  let caught
+  try {
+    fn()
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBeInstanceOf(BlengOperationError)
+  expect(caught.failure).toEqual(failure)
 }
 
 const CANCEL_REQUESTED = 0
@@ -178,7 +195,7 @@ function makePeripheral() {
   }
 }
 
-function makeSupervisor(started, overrides = {}) {
+function makeCentral(started, overrides = {}) {
   return {
     ownerId: jest.fn(() => 42n),
     start: jest.fn(async () => started),
@@ -201,21 +218,28 @@ function startedOwner() {
 beforeEach(() => {
   mockControl.configs = []
   mockControl.constructError = undefined
-  mockControl.supervisor = makeSupervisor(startedOwner())
-  NativeModules.NativeBlengBridge = { hold: jest.fn(() => true), retire: jest.fn() }
+  mockControl.central = makeCentral(startedOwner())
+  NativeModules.NativeBlengBridge = {
+    install: jest.fn(() => {
+      global.NativeBlengCore = {}
+      global.NativeBlengFfi = {}
+      return 30
+    }),
+    hold: jest.fn(() => true),
+    retire: jest.fn(),
+  }
+  delete global.__blengValidatedContract
 })
 
 describe('initialize', () => {
   it('answers with the snapshot the owner was started with', async () => {
-    const central = await createCentral()
+    const central = await createStartedCentral()
 
     await expect(central.initialize()).resolves.toEqual({
-      snapshot: {
-        state: 'poweredOn',
-        scanAuthorization: 'authorized',
-        connectionAuthorization: 'authorized',
-        name: 'LabPhone',
-      },
+      state: 'poweredOn',
+      scanAuthorization: 'authorized',
+      connectionAuthorization: 'authorized',
+      name: 'LabPhone',
     })
   })
 })
@@ -249,15 +273,15 @@ describe('adapter observation', () => {
         }),
       detach: jest.fn(),
     }
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginObserveAdapter: jest.fn(() => observation),
     })
 
-    const central = await createCentral()
-    const submission = central.beginAdapterObservation()
+    const central = await createStartedCentral()
+    const lane = central.beginAdapterObservation()
 
-    expect(submission.failure).toBeUndefined()
-    await expect(submission.adapterObservation.nextEvent(1_000)).resolves.toEqual({
+    await expect(lane.nextEvent(1_000)).resolves.toEqual({
+      kind: 'snapshot',
       snapshot: {
         state: 'poweredOff',
         scanAuthorization: 'denied',
@@ -265,7 +289,8 @@ describe('adapter observation', () => {
         name: 'LabPhone',
       },
     })
-    await expect(submission.adapterObservation.nextEvent(1_000)).resolves.toEqual({
+    await expect(lane.nextEvent(1_000)).resolves.toEqual({
+      kind: 'snapshot',
       snapshot: {
         state: 'resetting',
         scanAuthorization: 'authorized',
@@ -283,18 +308,24 @@ describe('adapter observation', () => {
         .mockResolvedValueOnce({ tag: 'Ended', inner: { reason: 1 } }),
       detach: jest.fn(),
     }
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginObserveAdapter: jest.fn(() => observation),
     })
 
-    const central = await createCentral()
-    const lane = central.beginAdapterObservation().adapterObservation
+    const central = await createStartedCentral()
+    const lane = central.beginAdapterObservation()
 
-    await expect(lane.nextEvent(1_000)).resolves.toEqual({ ended: { reason: 'ownerClosed' } })
-    await expect(lane.nextEvent(1_000)).resolves.toEqual({ ended: { reason: 'detached' } })
+    await expect(lane.nextEvent(1_000)).resolves.toEqual({
+      kind: 'ended',
+      ended: { reason: 'ownerClosed' },
+    })
+    await expect(lane.nextEvent(1_000)).resolves.toEqual({
+      kind: 'ended',
+      ended: { reason: 'detached' },
+    })
   })
 
-  it('projects the failure arm and fails closed on an unknown observation tag', async () => {
+  it('rejects with BlengOperationError on failure and fails closed on an unknown observation tag', async () => {
     const observation = {
       nextObservation: jest
         .fn()
@@ -302,28 +333,27 @@ describe('adapter observation', () => {
         .mockResolvedValueOnce({ tag: 'Unexpected' }),
       detach: jest.fn(),
     }
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginObserveAdapter: jest.fn(() => observation),
     })
 
-    const central = await createCentral()
-    const lane = central.beginAdapterObservation().adapterObservation
+    const central = await createStartedCentral()
+    const lane = central.beginAdapterObservation()
 
-    await expect(lane.nextEvent(1_000)).resolves.toEqual({ failure: PROJECTED_FAILURE })
-    await expect(lane.nextEvent(1_000)).resolves.toEqual({ failure: BRIDGE_FAILURE })
+    await expect(lane.nextEvent(1_000)).rejects.toMatchObject({ failure: PROJECTED_FAILURE })
+    await expect(lane.nextEvent(1_000)).rejects.toMatchObject({ failure: BRIDGE_FAILURE })
   })
 
-  it('returns the failure arm for a refused submission instead of throwing', async () => {
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+  it('throws BlengOperationError for a refused submission', async () => {
+    mockControl.central = makeCentral(startedOwner(), {
       beginObserveAdapter: jest.fn(() => {
         throw ffiError(FAILURE)
       }),
     })
 
-    const central = await createCentral()
+    const central = await createStartedCentral()
 
-    expect(() => central.beginAdapterObservation()).not.toThrow()
-    expect(central.beginAdapterObservation()).toEqual({ failure: PROJECTED_FAILURE })
+    expectBlengThrow(() => central.beginAdapterObservation(), PROJECTED_FAILURE)
   })
 })
 
@@ -343,31 +373,28 @@ describe('device query', () => {
       wait: jest.fn(async () => devices),
       cancel: jest.fn(async () => CANCEL_REQUESTED),
     }
-    const supervisor = makeSupervisor(startedOwner(), {
+    const nativeCentral = makeCentral(startedOwner(), {
       beginQueryDevices: jest.fn(() => query),
     })
-    mockControl.supervisor = supervisor
+    mockControl.central = nativeCentral
 
-    const central = await createCentral()
+    const central = await createStartedCentral()
 
     for (const kind of ['connected', 'bonded', 'companion']) {
-      const submission = central.beginDeviceQuery(kind, ['fff00000'])
-      expect(submission.failure).toBeUndefined()
-      await expect(submission.query.wait(1_000)).resolves.toEqual({
-        devices: [
-          {
-            key: 'key-connected',
-            platformId: 'AA:BB:CC:DD:EE:FF',
-            localName: 'Fixture',
-            connected: true,
-            bonded: false,
-          },
-        ],
-      })
-      await expect(submission.query.cancel()).resolves.toEqual({ outcome: 'requested' })
+      const op = central.beginDeviceQuery(kind, ['fff00000'])
+      await expect(op.wait(1_000)).resolves.toEqual([
+        {
+          key: 'key-connected',
+          platformId: 'AA:BB:CC:DD:EE:FF',
+          localName: 'Fixture',
+          connected: true,
+          bonded: false,
+        },
+      ])
+      await expect(op.cancel()).resolves.toBe('requested')
     }
 
-    const calls = supervisor.beginQueryDevices.mock.calls
+    const calls = nativeCentral.beginQueryDevices.mock.calls
     expect(calls.map((call) => call[0])).toEqual([0, 1, 2])
     expect(calls.map((call) => call[1])).toEqual([
       [{ value: 'fff00000' }],
@@ -378,33 +405,33 @@ describe('device query', () => {
     expect(calls[0][1]).not.toBe(calls[1][1])
   })
 
-  it('returns the failure arm for a refused query', async () => {
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+  it('throws BlengOperationError for a refused query', async () => {
+    mockControl.central = makeCentral(startedOwner(), {
       beginQueryDevices: jest.fn(() => {
         throw ffiError(FAILURE)
       }),
     })
 
-    const central = await createCentral()
+    const central = await createStartedCentral()
 
-    expect(central.beginDeviceQuery('companion', [])).toEqual({ failure: PROJECTED_FAILURE })
+    expectBlengThrow(() => central.beginDeviceQuery('companion', []), PROJECTED_FAILURE)
   })
 
-  it('projects a wait failure as data', async () => {
+  it('rejects wait with BlengOperationError on failure', async () => {
     const query = {
       wait: jest.fn(async () => {
         throw ffiError(FAILURE)
       }),
       cancel: jest.fn(async () => CANCEL_REQUESTED),
     }
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginQueryDevices: jest.fn(() => query),
     })
 
-    const central = await createCentral()
-    const lane = central.beginDeviceQuery('bonded', []).query
+    const central = await createStartedCentral()
+    const op = central.beginDeviceQuery('bonded', [])
 
-    await expect(lane.wait(1_000)).resolves.toEqual({ failure: PROJECTED_FAILURE })
+    await expect(op.wait(1_000)).rejects.toMatchObject({ failure: PROJECTED_FAILURE })
   })
 })
 
@@ -412,31 +439,30 @@ describe('adoption', () => {
   it('adopts an inventory key as an owner-bound peripheral capability', async () => {
     const started = startedOwner()
     const peripheral = makePeripheral()
-    const supervisor = makeSupervisor(started, {
+    const nativeCentral = makeCentral(started, {
       adoptPeripheral: jest.fn(() => peripheral),
     })
-    mockControl.supervisor = supervisor
+    mockControl.central = nativeCentral
 
-    const central = await createCentral()
-    const submission = central.adoptPeripheral('peer-key')
+    const central = await createStartedCentral()
+    const adopted = central.adoptPeripheral('peer-key')
 
-    expect(submission.failure).toBeUndefined()
-    expect(submission.peripheral.key()).toBe('peer-key')
-    expect(submission.peripheral.localName()).toBe('Fixture')
-    expect(supervisor.adoptPeripheral.mock.calls[0][0]).toBe('peer-key')
+    expect(adopted.key).toBe('peer-key')
+    expect(adopted.localName).toBe('Fixture')
+    expect(nativeCentral.adoptPeripheral.mock.calls[0][0]).toBe('peer-key')
   })
 
-  it('returns the failure arm for an unknown inventory key', async () => {
-    const supervisor = makeSupervisor(startedOwner(), {
+  it('throws BlengOperationError for an unknown inventory key', async () => {
+    const nativeCentral = makeCentral(startedOwner(), {
       adoptPeripheral: jest.fn(() => {
         throw ffiError(NOT_FOUND)
       }),
     })
-    mockControl.supervisor = supervisor
+    mockControl.central = nativeCentral
 
-    const central = await createCentral()
+    const central = await createStartedCentral()
 
-    expect(central.adoptPeripheral('missing')).toEqual({ failure: PROJECTED_NOT_FOUND })
+    expectBlengThrow(() => central.adoptPeripheral('missing'), PROJECTED_NOT_FOUND)
   })
 
   it('resolves a platform identity through wait and wraps the peripheral', async () => {
@@ -446,50 +472,48 @@ describe('adoption', () => {
       wait: jest.fn(async () => peripheral),
       cancel: jest.fn(async () => CANCEL_REQUESTED),
     }
-    const supervisor = makeSupervisor(started, {
+    const nativeCentral = makeCentral(started, {
       beginAdoptPlatform: jest.fn(() => adoption),
     })
-    mockControl.supervisor = supervisor
+    mockControl.central = nativeCentral
 
-    const central = await createCentral()
-    const submission = central.adoptPlatform('AA:BB:CC:DD:EE:FF')
+    const central = await createStartedCentral()
+    const op = central.beginAdoptPlatform('AA:BB:CC:DD:EE:FF')
 
-    expect(submission.failure).toBeUndefined()
-    const result = await submission.adoption.wait(1_000)
-    expect(result.failure).toBeUndefined()
-    expect(result.peripheral.key()).toBe('peer-key')
+    const resolved = await op.wait(1_000)
+    expect(resolved.key).toBe('peer-key')
 
-    await expect(submission.adoption.cancel()).resolves.toEqual({ outcome: 'requested' })
-    expect(supervisor.beginAdoptPlatform.mock.calls[0][0]).toBe('AA:BB:CC:DD:EE:FF')
+    await expect(op.cancel()).resolves.toBe('requested')
+    expect(nativeCentral.beginAdoptPlatform.mock.calls[0][0]).toBe('AA:BB:CC:DD:EE:FF')
   })
 
-  it('projects an unresolved platform identity as not_found', async () => {
+  it('rejects an unresolved platform identity as not_found', async () => {
     const adoption = {
       wait: jest.fn(async () => {
         throw ffiError(NOT_FOUND)
       }),
       cancel: jest.fn(async () => CANCEL_REQUESTED),
     }
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginAdoptPlatform: jest.fn(() => adoption),
     })
 
-    const central = await createCentral()
-    const lane = central.adoptPlatform('missing').adoption
+    const central = await createStartedCentral()
+    const op = central.beginAdoptPlatform('missing')
 
-    await expect(lane.wait(1_000)).resolves.toEqual({ failure: PROJECTED_NOT_FOUND })
+    await expect(op.wait(1_000)).rejects.toMatchObject({ failure: PROJECTED_NOT_FOUND })
   })
 
-  it('returns the failure arm for a refused platform-adopt submission', async () => {
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+  it('throws BlengOperationError for a refused platform-adopt submission', async () => {
+    mockControl.central = makeCentral(startedOwner(), {
       beginAdoptPlatform: jest.fn(() => {
         throw ffiError(FAILURE)
       }),
     })
 
-    const central = await createCentral()
+    const central = await createStartedCentral()
 
-    expect(central.adoptPlatform('AA:BB')).toEqual({ failure: PROJECTED_FAILURE })
+    expectBlengThrow(() => central.beginAdoptPlatform('AA:BB'), PROJECTED_FAILURE)
   })
 })
 
@@ -512,59 +536,67 @@ describe('companion presence', () => {
         .mockResolvedValueOnce({ tag: 'Unexpected' }),
       detach: jest.fn(),
     }
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginObserveCompanionPresence: jest.fn(() => presenceObservation),
     })
 
-    const central = await createCentral()
-    const submission = central.beginCompanionPresence()
-
-    expect(submission.failure).toBeUndefined()
-    const lane = submission.companionPresence
+    const central = await createStartedCentral()
+    const lane = central.beginCompanionPresence()
 
     await expect(lane.nextEvent(1_000)).resolves.toEqual({
+      kind: 'presence',
       present: true,
       key: 'key-1',
       localName: 'Fixture',
     })
-    await expect(lane.nextEvent(1_000)).resolves.toEqual({ present: false, key: 'key-1' })
-    await expect(lane.nextEvent(1_000)).resolves.toEqual({ ended: { reason: 'ownerClosed' } })
-    await expect(lane.nextEvent(1_000)).resolves.toEqual({ ended: { reason: 'detached' } })
-    await expect(lane.nextEvent(1_000)).resolves.toEqual({ failure: PROJECTED_FAILURE })
-    await expect(lane.nextEvent(1_000)).resolves.toEqual({ failure: BRIDGE_FAILURE })
+    await expect(lane.nextEvent(1_000)).resolves.toEqual({
+      kind: 'presence',
+      present: false,
+      key: 'key-1',
+    })
+    await expect(lane.nextEvent(1_000)).resolves.toEqual({
+      kind: 'ended',
+      ended: { reason: 'ownerClosed' },
+    })
+    await expect(lane.nextEvent(1_000)).resolves.toEqual({
+      kind: 'ended',
+      ended: { reason: 'detached' },
+    })
+    await expect(lane.nextEvent(1_000)).rejects.toMatchObject({ failure: PROJECTED_FAILURE })
+    await expect(lane.nextEvent(1_000)).rejects.toMatchObject({ failure: BRIDGE_FAILURE })
   })
 
-  it('returns the failure arm for a refused submission', async () => {
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+  it('throws BlengOperationError for a refused submission', async () => {
+    mockControl.central = makeCentral(startedOwner(), {
       beginObserveCompanionPresence: jest.fn(() => {
         throw ffiError(FAILURE)
       }),
     })
 
-    const central = await createCentral()
+    const central = await createStartedCentral()
 
-    expect(central.beginCompanionPresence()).toEqual({ failure: PROJECTED_FAILURE })
+    expectBlengThrow(() => central.beginCompanionPresence(), PROJECTED_FAILURE)
   })
 })
 
-describe('submission union arms', () => {
-  it('returns the failure arm for every lane after close instead of throwing', async () => {
-    const central = await createCentral()
-    await expect(central.close()).resolves.toEqual({ closed: true })
+describe('submission errors', () => {
+  it('throws central.closed for every lane after close', async () => {
+    const central = await createStartedCentral()
+    await expect(central.close()).resolves.toBeUndefined()
 
-    expect(central.beginAdapterObservation()).toEqual(UNAVAILABLE)
-    expect(central.beginDeviceQuery('connected', [])).toEqual(UNAVAILABLE)
-    expect(central.adoptPeripheral('key')).toEqual(UNAVAILABLE)
-    expect(central.adoptPlatform('platform')).toEqual(UNAVAILABLE)
-    expect(central.beginCompanionPresence()).toEqual(UNAVAILABLE)
+    expectBlengThrow(() => central.beginAdapterObservation(), CENTRAL_CLOSED)
+    expectBlengThrow(() => central.beginDeviceQuery('connected', []), CENTRAL_CLOSED)
+    expectBlengThrow(() => central.adoptPeripheral('key'), CENTRAL_CLOSED)
+    expectBlengThrow(() => central.beginAdoptPlatform('platform'), CENTRAL_CLOSED)
+    expectBlengThrow(() => central.beginCompanionPresence(), CENTRAL_CLOSED)
   })
 
-  it('never throws when the generated submission itself throws', async () => {
+  it('translates generated submission errors into BlengOperationError', async () => {
     const thrown = { tag: 'Busy' }
     const fail = jest.fn(() => {
       throw thrown
     })
-    mockControl.supervisor = makeSupervisor(startedOwner(), {
+    mockControl.central = makeCentral(startedOwner(), {
       beginObserveAdapter: fail,
       beginQueryDevices: fail,
       adoptPeripheral: fail,
@@ -572,19 +604,17 @@ describe('submission union arms', () => {
       beginObserveCompanionPresence: fail,
     })
 
-    const central = await createCentral()
+    const central = await createStartedCentral()
     const busy = {
-      failure: {
-        domain: 'lifecycle',
-        code: 'central.busy',
-        message: 'Central operation is already in progress.',
-      },
+      domain: 'lifecycle',
+      code: 'central.busy',
+      message: 'Central operation is already in progress.',
     }
 
-    expect(central.beginAdapterObservation()).toEqual(busy)
-    expect(central.beginDeviceQuery('connected', [])).toEqual(busy)
-    expect(central.adoptPeripheral('key')).toEqual(busy)
-    expect(central.adoptPlatform('platform')).toEqual(busy)
-    expect(central.beginCompanionPresence()).toEqual(busy)
+    expectBlengThrow(() => central.beginAdapterObservation(), busy)
+    expectBlengThrow(() => central.beginDeviceQuery('connected', []), busy)
+    expectBlengThrow(() => central.adoptPeripheral('key'), busy)
+    expectBlengThrow(() => central.beginAdoptPlatform('platform'), busy)
+    expectBlengThrow(() => central.beginCompanionPresence(), busy)
   })
 })

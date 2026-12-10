@@ -102,11 +102,7 @@ final class BlengScanEnded extends BlengScanEvent {
 /// Submits one scan against the generated `Central`.
 BlengScan submitScan(ScanOwner owner, BlengScanOptions options) {
   if (!owner.isAvailable()) {
-    throw BlengOperationException(
-      submissionUnavailable(
-        'No started session is available for scan submission.',
-      ),
-    );
+    throw BlengOperationException(centralClosedFailure());
   }
   final invalidOptions = _validateScanOptions(options);
   if (invalidOptions != null) {

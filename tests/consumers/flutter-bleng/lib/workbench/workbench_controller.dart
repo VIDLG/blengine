@@ -1382,7 +1382,7 @@ class WorkbenchController extends ChangeNotifier {
     final submitSeq = _beginAction('adopt-platform');
     late final BlengOperation<BlengPeripheral> op;
     try {
-      op = central.adoptPlatform(platformId);
+      op = central.beginAdoptPlatform(platformId);
     } on BlengOperationException catch (error) {
       final formatted = formatFailureText(error.failure);
       platformAdoptPhase = isNotSupportedCode(error.failure.code)

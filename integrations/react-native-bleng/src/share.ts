@@ -1,3 +1,5 @@
+import { isBlengTimeout } from './operation'
+
 /**
  * Multicast one native lane without a second native pull.
  *
@@ -10,14 +12,16 @@
  * work, and never changes a timeout into a link-state claim.
  */
 
-interface LaneEventShape {
-  ended?: unknown
-  failure?: { code?: string }
+export interface ShareableLane<TEvent> {
+  nextEvent(timeoutMs?: number): Promise<TEvent>
+  detach?(): void
 }
 
-export interface ShareableLane<TEvent> {
-  nextEvent(timeoutMs: number): Promise<TEvent>
-  detach?(): void
+export interface ShareLaneOptions {
+  /** Idle pull budget in milliseconds (defaults to 30 000 ms). */
+  timeoutMs?: number
+  /** Invoked once if the pull loop terminates due to a non-timeout error. */
+  onError?: (error: unknown) => void
 }
 
 export interface SharedLane<TEvent> {
@@ -27,23 +31,32 @@ export interface SharedLane<TEvent> {
   close(): void
 }
 
+function isEndedEvent(event: unknown): boolean {
+  return (
+    event !== null
+    && typeof event === 'object'
+    && (event as { kind?: unknown }).kind === 'ended'
+  )
+}
+
 /**
  * Share a lane's events with several consumers.
  *
- * `bleng.timeout` is the caller's idle bound, not a terminal, so it is not delivered. Any other
- * `failure` or an `ended` event is terminal: it is delivered once, then replayed to late
- * subscribers because a stream's end is a retained fact.
+ * `bleng.timeout` is the caller's idle bound, not a terminal, so it is retried silently. An
+ * `{ kind: 'ended', ended }` event is terminal: it is delivered once, then replayed to late
+ * subscribers because a stream's end is a retained fact. Any non-timeout error stops the loop and
+ * is forwarded to `options.onError`.
  */
 export function shareLane<TEvent>(
   lane: ShareableLane<TEvent>,
-  options: { timeoutMs?: number } = {},
+  options: ShareLaneOptions = {},
 ): SharedLane<TEvent> {
   const listeners = new Set<(event: TEvent) => void>()
   const timeoutMs = options.timeoutMs ?? 30_000
   let stopped = false
   let terminal: TEvent | null = null
 
-  const emit = (event: TEvent) => {
+  const emit = (event: TEvent): void => {
     for (const listener of [...listeners]) {
       try {
         listener(event)
@@ -58,19 +71,26 @@ export function shareLane<TEvent>(
       let event: TEvent
       try {
         event = await lane.nextEvent(timeoutMs)
-      } catch {
-        // A rejected pull is not a BLE fact. Stop instead of manufacturing an event.
+      } catch (error) {
+        if (stopped) {
+          return
+        }
+        if (isBlengTimeout(error)) {
+          continue
+        }
+        // A non-timeout error stops the drain loop instead of manufacturing a synthetic event.
         stopped = true
+        try {
+          options.onError?.(error)
+        } catch {
+          // Isolate error-handler exceptions.
+        }
         return
       }
       if (stopped) {
         return
       }
-      const shaped = event as LaneEventShape
-      if (shaped.failure?.code === 'bleng.timeout') {
-        continue
-      }
-      const isTerminal = shaped.ended !== undefined || shaped.failure !== undefined
+      const isTerminal = isEndedEvent(event)
       if (isTerminal) {
         terminal = event
         stopped = true

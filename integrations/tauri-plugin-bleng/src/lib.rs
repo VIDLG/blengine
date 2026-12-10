@@ -48,7 +48,7 @@ pub use bleng_core::{AdapterSnapshot, CompanionPresence, FailureDomain, MtuInfo}
 pub use commands::{COMMAND_LIST, commands};
 pub use error::Failure;
 pub use views::{
-    AdapterNextView, BondStateView, BondView, CancelView, ConnectionEndedView, ConnectionView,
+    AdapterNextView, BondProgressView, BondView, CancelView, ConnectionEndedView, ConnectionView,
     GattView, NotificationView, OperationView, PeripheralView, PermissionsView, ScanEndReason,
     ScanEventView, ScanStartedView, ShutdownView, StartView, SubscriptionView, ValueView,
 };
@@ -173,7 +173,7 @@ pub fn init<R: Runtime>(choice: BackendChoice) -> TauriPlugin<R> {
             commands::bond_next,
             commands::begin_device_query,
             commands::adopt_peripheral,
-            commands::adopt_platform,
+            commands::begin_adopt_platform,
             commands::begin_companion_presence,
             commands::companion_presence_next,
             commands::detach_companion_presence,

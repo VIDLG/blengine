@@ -1,3 +1,5 @@
+import type { BlengAdapterEvent, BlengEnd } from '@blengine/react-native-bleng'
+
 // The package barrel imports react-native at module load. Only that boundary is
 // stubbed; `watchAdapter` / `watchEnd` are the real pure-JS loops.
 const reactNativeMock = {
@@ -13,41 +15,46 @@ const packageSourceDirectory = dirname(resolveModule('@blengine/react-native-ble
 for (const directory of [consumerDirectory, packageSourceDirectory]) {
   jest.doMock(resolveModule('react-native', { paths: [directory] }), () => reactNativeMock)
 }
-const { watchAdapter, watchEnd } = jest.requireActual<typeof import('@blengine/react-native-bleng')>(
-  '@blengine/react-native-bleng',
-)
+const { BlengOperationError, watchAdapter, watchEnd } = jest.requireActual<
+  typeof import('@blengine/react-native-bleng')
+>('@blengine/react-native-bleng')
 
-type FailureEvent = { failure: { domain: string; code: string; message: string } }
-type AdapterEvent =
-  | { snapshot: { state: string } }
-  | { ended: { reason: string } }
-  | FailureEvent
-type EndEvent = { ended: { reason: string } } | FailureEvent
+type Step<T> = { ok: T } | { err: Error }
 
-function adapterLane(events: AdapterEvent[], hangWhenExhausted = false) {
+function idle(): Error {
+  return new BlengOperationError({ domain: 'delivery', code: 'bleng.timeout', message: 'idle' })
+}
+
+function adapterLane(steps: Step<BlengAdapterEvent>[], hangWhenExhausted = false) {
   let index = 0
   return {
-    nextEvent: jest.fn(async (_timeoutMs: number): Promise<AdapterEvent> => {
-      const next = events[index]
+    nextEvent: jest.fn(async (_timeoutMs?: number): Promise<BlengAdapterEvent> => {
+      const next = steps[index]
       index += 1
       if (next !== undefined) {
-        return next
+        if ('err' in next) throw next.err
+        return next.ok
       }
       if (hangWhenExhausted) {
-        return new Promise<AdapterEvent>(() => {})
+        return new Promise<BlengAdapterEvent>(() => {})
       }
-      return { ended: { reason: 'exhausted' } }
+      return { kind: 'ended', ended: { reason: 'detached' } }
     }),
+    detach: jest.fn(),
   }
 }
 
-function endLane(events: EndEvent[]) {
+function endLane(steps: Step<BlengEnd>[]) {
   let index = 0
   return {
-    awaitEnd: jest.fn(async (_timeoutMs: number): Promise<EndEvent> => {
-      const next = events[index]
+    awaitEnd: jest.fn(async (_timeoutMs?: number): Promise<BlengEnd> => {
+      const next = steps[index]
       index += 1
-      return next ?? { ended: { reason: 'exhausted' } }
+      if (next !== undefined) {
+        if ('err' in next) throw next.err
+        return next.ok
+      }
+      return { reason: 'ownerClosed' }
     }),
   }
 }
@@ -58,78 +65,84 @@ async function flush(): Promise<void> {
   }
 }
 
-function idle(): FailureEvent {
-  return { failure: { domain: 'delivery', code: 'bleng.timeout', message: 'idle' } }
+function centralWith(beginAdapterObservation: () => unknown) {
+  return {
+    beginAdapterObservation,
+  } as unknown as Parameters<typeof watchAdapter>[0]
 }
 
-function centralWith(submission: unknown) {
-  return {
-    beginAdapterObservation: () => submission,
-  } as unknown as Parameters<typeof watchAdapter>[0]
+const poweredOn: BlengAdapterEvent = {
+  kind: 'snapshot',
+  snapshot: {
+    state: 'poweredOn',
+    scanAuthorization: 'authorized',
+    connectionAuthorization: 'authorized',
+  },
 }
 
 describe('watchAdapter', () => {
   it('filters idle timeouts and stops on the lane end', async () => {
     const lane = adapterLane([
-      idle(),
-      { snapshot: { state: 'powered_on' } },
-      { ended: { reason: 'ownerClosed' } },
-      { snapshot: { state: 'late' } },
+      { err: idle() },
+      { ok: poweredOn },
+      { ok: { kind: 'ended', ended: { reason: 'ownerClosed' } } },
+      { ok: poweredOn },
     ])
-    const seen: AdapterEvent[] = []
-    const stop = await watchAdapter(centralWith({ adapterObservation: lane }), (event) =>
-      seen.push(event),
-    )
+    const seen: BlengAdapterEvent[] = []
+    const stop = watchAdapter(centralWith(() => lane), (event) => seen.push(event))
     await flush()
     expect(seen).toEqual([
-      { snapshot: { state: 'powered_on' } },
-      { ended: { reason: 'ownerClosed' } },
+      poweredOn,
+      { kind: 'ended', ended: { reason: 'ownerClosed' } },
     ])
     stop()
   })
 
-  it('delivers a submission failure and never pulls', async () => {
-    const seen: AdapterEvent[] = []
-    await watchAdapter(
-      centralWith({
-        failure: { domain: 'lifecycle', code: 'central.busy', message: 'busy' },
+  it('forwards a submission error to onError and never pulls', async () => {
+    const busy = new BlengOperationError({
+      domain: 'lifecycle',
+      code: 'central.busy',
+      message: 'busy',
+    })
+    const errors: unknown[] = []
+    const stop = watchAdapter(
+      centralWith(() => {
+        throw busy
       }),
-      (event) => seen.push(event),
+      () => {},
+      (err) => errors.push(err),
     )
     await flush()
-    expect(seen).toEqual([
-      { failure: { domain: 'lifecycle', code: 'central.busy', message: 'busy' } },
-    ])
+    expect(errors).toEqual([busy])
+    stop()
   })
 
   it('stops pulling when the unsubscribe is called', async () => {
-    const lane = adapterLane([idle(), idle(), { snapshot: { state: 'powered_on' } }], true)
-    const stop = await watchAdapter(centralWith({ adapterObservation: lane }), () => {})
+    const lane = adapterLane([{ err: idle() }, { err: idle() }, { ok: poweredOn }], true)
+    const stop = watchAdapter(centralWith(() => lane), () => {})
     stop()
     const calls = lane.nextEvent.mock.calls.length
     await flush()
     expect(lane.nextEvent.mock.calls.length).toBe(calls)
+    expect(lane.detach).toHaveBeenCalledTimes(1)
   })
 })
 
 describe('watchEnd', () => {
   it('retries idle and delivers the retained end once', async () => {
     const lane = endLane([
-      { failure: { domain: 'delivery', code: 'bleng.timeout', message: 'idle' } },
-      { ended: { reason: 'unrequested' } },
-      { ended: { reason: 'again' } },
+      { err: idle() },
+      { ok: { reason: 'unrequested' } },
+      { ok: { reason: 'requested' } },
     ])
-    const seen: EndEvent[] = []
-    const stop = await watchEnd(lane as unknown as Parameters<typeof watchEnd>[0], (event) =>
-      seen.push(event),
+    const seen: BlengEnd[] = []
+    const stop = watchEnd(lane as unknown as Parameters<typeof watchEnd>[0], (ended) =>
+      seen.push(ended),
     )
     await flush()
-    expect(seen).toEqual([{ ended: { reason: 'unrequested' } }])
+    expect(seen).toEqual([{ reason: 'unrequested' }])
     stop()
   })
 })
 
-// This file deliberately uses no static imports: the native boundaries must be resolved and
-// stubbed before the package barrel is required. `export {}` keeps it a module, so its fixture
-// names cannot collide with the sibling `share.test.ts` in the project-wide type check.
 export {}

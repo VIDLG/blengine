@@ -329,7 +329,7 @@ describe("the typed Tauri surface", () => {
       if (command === "plugin:bleng|adapter_next" || command === "plugin:bleng|connection_end") {
         return new Promise(() => {});
       }
-      if (command === "plugin:bleng|adopt_platform") {
+      if (command === "plugin:bleng|begin_adopt_platform") {
         return { operation: 9 };
       }
       if (command === "plugin:bleng|wait_operation") {
@@ -341,7 +341,7 @@ describe("the typed Tauri surface", () => {
 
     // The backend resolution is a wait, and the receipt says so: a page that also adopted a local
     // key can tell the two answers apart without depending on request order.
-    await vi.waitFor(() => expect(argsOf("adopt_platform")).toEqual({ platformId: "AA:BB:CC" }));
+    await vi.waitFor(() => expect(argsOf("begin_adopt_platform")).toEqual({ platformId: "AA:BB:CC" }));
     await vi.waitFor(() =>
       expect(frames).toContainEqual({
         type: "peripheralAdopted",

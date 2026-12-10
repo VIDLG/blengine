@@ -1,47 +1,23 @@
-import type { BlengEndReason } from '../../specs/BlengEnd'
-import type { BlengReceipt } from '../../specs/BlengFailure'
-import type {
-  BlengBond,
-  BlengBondProgressResult,
-  BlengBondResult,
-  BlengGattCacheRefresh,
-  BlengPriority,
-} from '../../specs/BlengConnection'
+import type { BlengBond, BlengBondProgress, BlengBondState } from '../types/BlengConnection'
+import type { BlengEndReason } from '../types/BlengEnd'
+import type { BlengCancelOutcome } from '../types/BlengFailure'
 import type {
   BlengCharacteristicProperties,
-  BlengDescriptorRead,
-  BlengDescriptorReadResult,
-  BlengDescriptorReadSubmission,
-  BlengDescriptorWrite,
-  BlengDescriptorWriteSubmission,
   BlengGattCharacteristic,
   BlengGattDescriptor,
-  BlengGattDiscovery,
-  BlengGattDiscoveryResult,
   BlengGattService,
   BlengGattSession,
-  BlengMtu,
-  BlengMtuResult,
-  BlengRead,
-  BlengReadResult,
-  BlengReadSubmission,
-  BlengRssi,
-  BlengRssiResult,
+  BlengMtuInfo,
   BlengServiceKind,
-  BlengWrite,
-  BlengWriteSubmission,
   BlengWriteType,
-} from '../../specs/BlengGatt'
+} from '../types/BlengGatt'
+import type { BlengEventsOptions, BlengOperation } from '../types/BlengOperation'
 import type {
   BlengNotificationMode,
   BlengNotificationModeRequest,
   BlengSubscription,
-  BlengSubscriptionDisable,
-  BlengSubscriptionDisableSubmission,
-  BlengSubscriptionNext,
-  BlengSubscriptionResult,
-  BlengSubscriptionSubmission,
-} from '../../specs/BlengSubscription'
+  BlengSubscriptionEvent,
+} from '../types/BlengSubscription'
 import {
   BondState,
   NotificationMode,
@@ -56,26 +32,28 @@ import {
 import type {
   CentralBondLike,
   CentralConnectionPriorityLike,
-  CentralDescriptorReadLike,
-  CentralDescriptorWriteLike,
   CentralGattDiscoveryLike,
   CentralGattSessionLike,
   CentralMtuLike,
-  CentralNotificationDisableLike,
   CentralNotificationsLike,
-  CentralReadLike,
   CentralRefreshGattCacheLike,
   CentralRssiLike,
-  CentralWriteLike,
   ForeignBondProgress,
   ForeignGattCharacteristic,
   ForeignGattDescriptor,
   ForeignGattService,
   ForeignNotificationBatch,
 } from '../generated/bleng_ffi'
+import { BlengOperationError } from '../operation'
 import { copyByteArray, copyUint8Array } from './bytes'
-import { bridgeFailure, toCancelReceipt, toFfiFailure, validateTimeoutMs } from './errors'
-import { FacadeObject } from './facadeObject'
+import {
+  bridgeFailure,
+  resolveTimeoutMs,
+  toCancelOutcome,
+  toFfiFailure,
+} from './errors'
+import { pullLaneEvents } from './events'
+import { wrapOperation } from './operation'
 
 /**
  * GATT, link-facts, bonding, and notifications facade over the slimmed `Central*` proxies.
@@ -106,56 +84,55 @@ function notificationModeRequestOf(value: BlengNotificationModeRequest): Notific
   }
 }
 
-/** The session capability plus the generator's owner-scoped identity check. */
-export interface FacadeGattSession extends BlengGattSession {
-  sameSession(other: FacadeGattSession): boolean
-}
-
 export function wrapGattSession(
   session: CentralGattSessionLike,
   isOwnerAvailable: () => boolean = () => true,
-): FacadeGattSession {
+): BlengGattSession {
   return new CentralGattSessionFacade(session, isOwnerAvailable)
 }
 
 export function wrapGattDiscovery(
   discovery: CentralGattDiscoveryLike,
   isOwnerAvailable: () => boolean = () => true,
-): BlengGattDiscovery {
-  return new CentralGattDiscoveryFacade(discovery, isOwnerAvailable)
+): BlengOperation<BlengGattSession> {
+  return wrapOperation(discovery, GATT_BRIDGE_MESSAGE, (session) =>
+    wrapGattSession(session, isOwnerAvailable),
+  )
 }
 
-export function wrapRssi(rssi: CentralRssiLike): BlengRssi {
-  return new CentralRssiFacade(rssi)
+export function wrapRssi(rssi: CentralRssiLike): BlengOperation<number> {
+  return wrapOperation(rssi, GATT_BRIDGE_MESSAGE)
 }
 
-export function wrapMtu(mtu: CentralMtuLike): BlengMtu {
-  return new CentralMtuFacade(mtu)
+export function wrapMtu(mtu: CentralMtuLike): BlengOperation<BlengMtuInfo> {
+  return wrapOperation(mtu, GATT_BRIDGE_MESSAGE, (info) => ({
+    mtu: info.mtu,
+    maximumWriteWithResponse: info.maximumWriteWithResponse,
+    maximumWriteWithoutResponse: info.maximumWriteWithoutResponse,
+  }))
 }
 
-export function wrapPriority(priority: CentralConnectionPriorityLike): BlengPriority {
-  return new CentralPriorityFacade(priority)
+export function wrapPriority(priority: CentralConnectionPriorityLike): BlengOperation<void> {
+  return wrapOperation(priority, GATT_BRIDGE_MESSAGE, () => undefined)
 }
 
-export function wrapGattCacheRefresh(refresh: CentralRefreshGattCacheLike): BlengGattCacheRefresh {
-  return new CentralGattCacheRefreshFacade(refresh)
+export function wrapGattCacheRefresh(
+  refresh: CentralRefreshGattCacheLike,
+): BlengOperation<void> {
+  return wrapOperation(refresh, GATT_BRIDGE_MESSAGE, () => undefined)
 }
 
 export function wrapBond(bond: CentralBondLike): BlengBond {
   return new CentralBondFacade(bond)
 }
 
-class CentralGattSessionFacade extends FacadeObject implements FacadeGattSession {
-  readonly name = 'BlengGattSession'
-
+class CentralGattSessionFacade implements BlengGattSession {
   constructor(
     private readonly session: CentralGattSessionLike,
     private readonly isOwnerAvailable: () => boolean = () => true,
-  ) {
-    super()
-  }
+  ) {}
 
-  services(): BlengGattService[] {
+  get services(): BlengGattService[] {
     try {
       return this.session
         .services()
@@ -165,34 +142,34 @@ class CentralGattSessionFacade extends FacadeObject implements FacadeGattSession
     }
   }
 
-  sameSession(other: FacadeGattSession): boolean {
-    return (
-      other instanceof CentralGattSessionFacade
-      && this.session.sameSession(other.session)
-    )
+  sameSession(other: BlengGattSession): boolean {
+    if (other instanceof CentralGattSessionFacade) {
+      try {
+        return this.session.sameSession(other.session)
+      } catch {
+        return false
+      }
+    }
+    return other === this
   }
 }
 
-class GattServiceFacade extends FacadeObject implements BlengGattService {
-  readonly name = 'BlengGattService'
-
+class GattServiceFacade implements BlengGattService {
   constructor(
     private readonly session: CentralGattSessionLike,
     private readonly service: ForeignGattService,
     private readonly isOwnerAvailable: () => boolean = () => true,
-  ) {
-    super()
-  }
+  ) {}
 
-  uuid(): string {
+  get uuid(): string {
     return this.service.uuid.value
   }
 
-  kind(): BlengServiceKind {
+  get kind(): BlengServiceKind {
     return this.service.primary ? 'primary' : 'secondary'
   }
 
-  characteristics(): BlengGattCharacteristic[] {
+  get characteristics(): BlengGattCharacteristic[] {
     return this.service.characteristics.map(
       (characteristic) =>
         new GattCharacteristicFacade(this.session, characteristic, this.isOwnerAvailable),
@@ -200,430 +177,186 @@ class GattServiceFacade extends FacadeObject implements BlengGattService {
   }
 }
 
-class GattCharacteristicFacade extends FacadeObject implements BlengGattCharacteristic {
-  readonly name = 'BlengGattCharacteristic'
-
+class GattCharacteristicFacade implements BlengGattCharacteristic {
   constructor(
     private readonly session: CentralGattSessionLike,
     private readonly characteristic: ForeignGattCharacteristic,
     private readonly isOwnerAvailable: () => boolean = () => true,
-  ) {
-    super()
-  }
+  ) {}
 
-  uuid(): string {
+  get uuid(): string {
     return this.characteristic.uuid.value
   }
 
-  properties(): BlengCharacteristicProperties {
+  get properties(): BlengCharacteristicProperties {
     return toProperties(this.characteristic.properties)
   }
 
-  descriptors(): BlengGattDescriptor[] {
+  get descriptors(): BlengGattDescriptor[] {
     return this.characteristic.descriptors.map(
       (descriptor) => new GattDescriptorFacade(this.session, this.characteristic.id, descriptor),
     )
   }
 
-  beginRead(): BlengReadSubmission {
+  beginRead(): BlengOperation<Uint8Array> {
     try {
-      return { read: new CentralReadFacade(this.session.beginReadCharacteristic(this.characteristic.id)) }
+      return wrapOperation(
+        this.session.beginReadCharacteristic(this.characteristic.id),
+        GATT_BRIDGE_MESSAGE,
+        copyUint8Array,
+      )
     } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
     }
   }
 
-  beginWrite(value: Uint8Array, writeType: BlengWriteType): BlengWriteSubmission {
+  beginWrite(value: Uint8Array, writeType: BlengWriteType): BlengOperation<void> {
     try {
-      return {
-        write: new CentralWriteFacade(
-          this.session.beginWriteCharacteristic(
-            this.characteristic.id,
-            copyByteArray(value),
-            writeTypeOf(writeType),
-          ),
+      return wrapOperation(
+        this.session.beginWriteCharacteristic(
+          this.characteristic.id,
+          copyByteArray(value),
+          writeTypeOf(writeType),
         ),
-      }
+        GATT_BRIDGE_MESSAGE,
+        () => undefined,
+      )
     } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
     }
   }
 
-  beginSubscription(mode: BlengNotificationModeRequest): BlengSubscriptionSubmission {
+  beginSubscription(mode: BlengNotificationModeRequest = 'platformDefault'): BlengSubscription {
     try {
-      return {
-        notifications: new CentralSubscriptionFacade(
-          this.session.beginEnableNotifications(
-            this.characteristic.id,
-            notificationModeRequestOf(mode),
-          ),
-          this.isOwnerAvailable,
+      return new CentralSubscriptionFacade(
+        this.session.beginEnableNotifications(
+          this.characteristic.id,
+          notificationModeRequestOf(mode),
         ),
-      }
+        this.isOwnerAvailable,
+      )
     } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
     }
   }
 }
 
-class GattDescriptorFacade extends FacadeObject implements BlengGattDescriptor {
-  readonly name = 'BlengGattDescriptor'
-
+class GattDescriptorFacade implements BlengGattDescriptor {
   constructor(
     private readonly session: CentralGattSessionLike,
     private readonly characteristicId: bigint,
     private readonly descriptor: ForeignGattDescriptor,
-  ) {
-    super()
-  }
+  ) {}
 
-  uuid(): string {
+  get uuid(): string {
     return this.descriptor.uuid.value
   }
 
-  beginRead(): BlengDescriptorReadSubmission {
+  beginRead(): BlengOperation<Uint8Array> {
     try {
-      return {
-        read: new CentralDescriptorReadFacade(
-          this.session.beginReadDescriptor(this.characteristicId, this.descriptor.id),
+      return wrapOperation(
+        this.session.beginReadDescriptor(this.characteristicId, this.descriptor.id),
+        GATT_BRIDGE_MESSAGE,
+        copyUint8Array,
+      )
+    } catch (error) {
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
+    }
+  }
+
+  beginWrite(value: Uint8Array): BlengOperation<void> {
+    try {
+      return wrapOperation(
+        this.session.beginWriteDescriptor(
+          this.characteristicId,
+          this.descriptor.id,
+          copyByteArray(value),
         ),
+        GATT_BRIDGE_MESSAGE,
+        () => undefined,
+      )
+    } catch (error) {
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
+    }
+  }
+}
+
+class CentralBondFacade implements BlengBond {
+  constructor(private readonly bond: CentralBondLike) {}
+
+  async wait(timeoutMs?: number): Promise<BlengBondState> {
+    const budget = resolveTimeoutMs(timeoutMs)
+    try {
+      return bondStateOf(await this.bond.wait(budget))
+    } catch (error) {
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
+    }
+  }
+
+  async cancel(): Promise<BlengCancelOutcome> {
+    try {
+      return toCancelOutcome(await this.bond.cancel())
+    } catch (error) {
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
+    }
+  }
+
+  async nextState(timeoutMs?: number): Promise<BlengBondProgress> {
+    const budget = resolveTimeoutMs(timeoutMs)
+    try {
+      return toBondProgress(await this.bond.nextState(budget))
+    } catch (error) {
+      if (error instanceof BlengOperationError) {
+        throw error
       }
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  beginWrite(value: Uint8Array): BlengDescriptorWriteSubmission {
-    try {
-      return {
-        write: new CentralDescriptorWriteFacade(
-          this.session.beginWriteDescriptor(
-            this.characteristicId,
-            this.descriptor.id,
-            copyByteArray(value),
-          ),
-        ),
-      }
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralGattDiscoveryFacade extends FacadeObject implements BlengGattDiscovery {
-  readonly name = 'BlengGattDiscovery'
-
-  constructor(
-    private readonly discovery: CentralGattDiscoveryLike,
-    private readonly isOwnerAvailable: () => boolean = () => true,
-  ) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengGattDiscoveryResult> {
-    try {
-      const session = await this.discovery.wait(timeoutMs)
-      return { session: wrapGattSession(session, this.isOwnerAvailable) }
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.discovery.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralReadFacade extends FacadeObject implements BlengRead {
-  readonly name = 'BlengRead'
-
-  constructor(private readonly read: CentralReadLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengReadResult> {
-    try {
-      return { value: copyUint8Array(await this.read.wait(timeoutMs)) }
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.read.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralWriteFacade extends FacadeObject implements BlengWrite {
-  readonly name = 'BlengWrite'
-
-  constructor(private readonly write: CentralWriteLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengReceipt> {
-    try {
-      await this.write.wait(timeoutMs)
-      return {}
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.write.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralDescriptorReadFacade extends FacadeObject implements BlengDescriptorRead {
-  readonly name = 'BlengDescriptorRead'
-
-  constructor(private readonly read: CentralDescriptorReadLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengDescriptorReadResult> {
-    try {
-      return { value: copyUint8Array(await this.read.wait(timeoutMs)) }
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.read.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralDescriptorWriteFacade extends FacadeObject implements BlengDescriptorWrite {
-  readonly name = 'BlengDescriptorWrite'
-
-  constructor(private readonly write: CentralDescriptorWriteLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengReceipt> {
-    try {
-      await this.write.wait(timeoutMs)
-      return {}
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.write.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralRssiFacade extends FacadeObject implements BlengRssi {
-  readonly name = 'BlengRssi'
-
-  constructor(private readonly rssi: CentralRssiLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengRssiResult> {
-    try {
-      return { rssi: await this.rssi.wait(timeoutMs) }
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.rssi.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralMtuFacade extends FacadeObject implements BlengMtu {
-  readonly name = 'BlengMtu'
-
-  constructor(private readonly mtu: CentralMtuLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengMtuResult> {
-    try {
-      const info = await this.mtu.wait(timeoutMs)
-      return {
-        info: {
-          mtu: info.mtu,
-          maximumWriteWithResponse: info.maximumWriteWithResponse,
-          maximumWriteWithoutResponse: info.maximumWriteWithoutResponse,
-        },
-      }
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.mtu.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralPriorityFacade extends FacadeObject implements BlengPriority {
-  readonly name = 'BlengPriority'
-
-  constructor(private readonly priority: CentralConnectionPriorityLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengReceipt> {
-    try {
-      await this.priority.wait(timeoutMs)
-      return {}
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.priority.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralGattCacheRefreshFacade extends FacadeObject implements BlengGattCacheRefresh {
-  readonly name = 'BlengGattCacheRefresh'
-
-  constructor(private readonly refresh: CentralRefreshGattCacheLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengReceipt> {
-    try {
-      await this.refresh.wait(timeoutMs)
-      return {}
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.refresh.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-class CentralBondFacade extends FacadeObject implements BlengBond {
-  readonly name = 'BlengBond'
-
-  constructor(private readonly bond: CentralBondLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengBondResult> {
-    try {
-      return { state: bondStateOf(await this.bond.wait(timeoutMs)) }
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.bond.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async nextState(timeoutMs: number): Promise<BlengBondProgressResult> {
-    try {
-      return toBondProgress(await this.bond.nextState(timeoutMs))
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
     }
   }
 }
 
 const NOTIFICATION_BATCH = 64
 
-class CentralSubscriptionFacade extends FacadeObject implements BlengSubscription {
-  readonly name = 'BlengSubscription'
-
+class CentralSubscriptionFacade implements BlengSubscription {
   /** Items already pulled from native but not yet handed to the caller, in order. */
-  private buffered: BlengSubscriptionNext[] = []
+  private buffered: BlengSubscriptionEvent[] = []
   private detached = false
   private generation = 0
 
   constructor(
     private readonly notifications: CentralNotificationsLike,
     private readonly isOwnerAvailable: () => boolean = () => true,
-  ) {
-    super()
-  }
+  ) {}
 
-  async waitUntilEnabled(timeoutMs: number): Promise<BlengSubscriptionResult> {
+  async waitUntilEnabled(timeoutMs?: number): Promise<BlengNotificationMode | undefined> {
+    const budget = resolveTimeoutMs(timeoutMs)
     try {
-      const actualMode = await this.notifications.wait(timeoutMs)
-      return actualMode === undefined ? {} : { mode: notificationModeOf(actualMode) }
+      const actualMode = await this.notifications.wait(budget)
+      return actualMode === undefined ? undefined : notificationModeOf(actualMode)
     } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
     }
   }
 
-  async cancel(): Promise<BlengReceipt> {
+  async cancelEnable(): Promise<BlengCancelOutcome> {
     try {
-      return toCancelReceipt(await this.notifications.cancel())
+      return toCancelOutcome(await this.notifications.cancel())
     } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
     }
   }
 
-  async nextEvent(timeoutMs: number): Promise<BlengSubscriptionNext> {
-    const invalidTimeout = validateTimeoutMs(timeoutMs)
-    if (invalidTimeout !== undefined) {
-      return { failure: invalidTimeout }
-    }
+  async nextEvent(timeoutMs?: number): Promise<BlengSubscriptionEvent> {
+    const budget = resolveTimeoutMs(timeoutMs)
     if (this.detached) {
-      return {
-        failure: {
-          domain: 'delivery',
-          code: 'delivery.detached',
-          message: 'notification observation was detached',
-        },
-      }
+      throw new BlengOperationError({
+        domain: 'delivery',
+        code: 'delivery.detached',
+        message: 'notification observation was detached',
+      })
     }
     if (!this.isOwnerAvailable()) {
       this.buffered = []
-      return { ended: { reason: 'ownerClosed' } }
+      return { kind: 'ended', ended: { reason: 'ownerClosed' } }
     }
     const ready = this.buffered.shift()
     if (ready !== undefined) {
@@ -632,34 +365,47 @@ class CentralSubscriptionFacade extends FacadeObject implements BlengSubscriptio
     const generation = this.generation
     try {
       const items = toSubscriptionBatch(
-        await this.notifications.nextObservations(NOTIFICATION_BATCH, timeoutMs),
+        await this.notifications.nextObservations(NOTIFICATION_BATCH, budget),
       )
       if (this.detached || this.generation !== generation) {
-        return {
-          failure: {
-            domain: 'delivery',
-            code: 'delivery.detached',
-            message: 'notification observation was detached',
-          },
-        }
+        throw new BlengOperationError({
+          domain: 'delivery',
+          code: 'delivery.detached',
+          message: 'notification observation was detached',
+        })
       }
       if (!this.isOwnerAvailable()) {
         this.buffered = []
-        return { ended: { reason: 'ownerClosed' } }
+        return { kind: 'ended', ended: { reason: 'ownerClosed' } }
       }
-      const first = items.shift() as BlengSubscriptionNext
+      const first = items.shift() as BlengSubscriptionEvent
       this.buffered.push(...items)
       return first
     } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
+      if (error instanceof BlengOperationError) {
+        throw error
+      }
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
     }
   }
 
-  beginDisable(): BlengSubscriptionDisableSubmission {
+  events(options?: BlengEventsOptions): AsyncIterable<BlengSubscriptionEvent> {
+    return pullLaneEvents(
+      (timeoutMs) => this.nextEvent(timeoutMs),
+      () => this.detach(),
+      options,
+    )
+  }
+
+  beginDisable(): BlengOperation<void> {
     try {
-      return { disable: new CentralSubscriptionDisableFacade(this.notifications.beginDisable()) }
+      return wrapOperation(
+        this.notifications.beginDisable(),
+        GATT_BRIDGE_MESSAGE,
+        () => undefined,
+      )
     } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
     }
   }
 
@@ -673,59 +419,35 @@ class CentralSubscriptionFacade extends FacadeObject implements BlengSubscriptio
       // Detach is observation-only; there is no native teardown to report.
     }
   }
-
-  override dispose(): void {
-    this.detach()
-  }
 }
 
-class CentralSubscriptionDisableFacade extends FacadeObject implements BlengSubscriptionDisable {
-  readonly name = 'BlengSubscriptionDisable'
-
-  constructor(private readonly disable: CentralNotificationDisableLike) {
-    super()
-  }
-
-  async wait(timeoutMs: number): Promise<BlengReceipt> {
-    try {
-      await this.disable.wait(timeoutMs)
-      return {}
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-
-  async cancel(): Promise<BlengReceipt> {
-    try {
-      return toCancelReceipt(await this.disable.cancel())
-    } catch (error) {
-      return { failure: toFfiFailure(error, GATT_BRIDGE_MESSAGE) }
-    }
-  }
-}
-
-function toBondProgress(value: ForeignBondProgress): BlengBondProgressResult {
+function toBondProgress(value: ForeignBondProgress): BlengBondProgress {
   switch (value.tag) {
     case ForeignBondProgress_Tags.State:
       return {
+        kind: 'state',
         state: bondStateOf(value.inner.state),
         ended: value.inner.ended,
       }
     case ForeignBondProgress_Tags.Ended:
-      return { ended: true }
+      return { kind: 'ended' }
     default:
-      return { failure: bridgeFailure('delivery', GATT_BRIDGE_MESSAGE) }
+      throw new BlengOperationError(bridgeFailure('delivery', GATT_BRIDGE_MESSAGE))
   }
 }
 
-function toSubscriptionBatch(value: ForeignNotificationBatch): BlengSubscriptionNext[] {
-  const items: BlengSubscriptionNext[] = value.values.map((bytes) => ({
+function toSubscriptionBatch(value: ForeignNotificationBatch): BlengSubscriptionEvent[] {
+  const items: BlengSubscriptionEvent[] = value.values.map((bytes) => ({
+    kind: 'value',
     value: copyUint8Array(bytes),
   }))
   if (value.ended !== undefined) {
-    items.push({ ended: { reason: notificationEndReasonOf(value.ended) } })
+    items.push({ kind: 'ended', ended: { reason: notificationEndReasonOf(value.ended) } })
   }
-  return items.length > 0 ? items : [{ failure: bridgeFailure('delivery', GATT_BRIDGE_MESSAGE) }]
+  if (items.length === 0) {
+    throw new BlengOperationError(bridgeFailure('delivery', GATT_BRIDGE_MESSAGE))
+  }
+  return items
 }
 
 function toProperties(value: CharacteristicProperties): BlengCharacteristicProperties {
@@ -738,7 +460,7 @@ function toProperties(value: CharacteristicProperties): BlengCharacteristicPrope
   }
 }
 
-function bondStateOf(value: BondState): 'none' | 'bonding' | 'bonded' {
+function bondStateOf(value: BondState): BlengBondState {
   switch (value) {
     case BondState.None:
       return 'none'

@@ -1,15 +1,14 @@
 import React from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
-import { createBlengCentral } from '@blengine/react-native-bleng'
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
-  BlengAdapterSnapshot, BlengPeripheral, BlengScan, BlengScanAdvertisement,
-  BlengReceipt, BlengFailureInfo, BlengScanNext, BlengScanStop,
-  BlengCentral, BlengInitializeResult,
+  BlengAdapterSnapshot, BlengCancelOutcome, BlengFailureInfo, BlengOperation,
+  BlengPeripheral, BlengScan, BlengScanAdvertisement, BlengScanEvent, BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
 
-// Only the native factory is replaced: the pure-JS layer (`pendingOperation`) is the real one,
-// so the App's own error and ledger text is exercised exactly as it ships.
+// Only the native factory is replaced: the package's own error/helper layer is the real one, so
+// the App's own error and ledger text is exercised exactly as it ships.
 jest.mock('@blengine/react-native-bleng', () => ({
   ...jest.requireActual('@blengine/react-native-bleng'),
   createBlengCentral: jest.fn(),
@@ -41,35 +40,47 @@ const stopTimeout: BlengFailureInfo = {
 }
 function stopFixture() {
   let consumed = false
-  const result = jest.fn<Promise<BlengReceipt>, [number]>().mockResolvedValue({})
+  const result = jest.fn<Promise<void>, [number?]>().mockResolvedValue(undefined)
   return {
     result,
-    wait: jest.fn(async (timeoutMs: number): Promise<BlengReceipt> => {
-      if (consumed) return { failure: {
-        domain: 'operation', code: 'bleng.operation_result_consumed', message: 'result already consumed',
-      } }
+    wait: jest.fn(async (timeoutMs?: number): Promise<void> => {
+      if (consumed) {
+        throw new BlengOperationError({
+          domain: 'operation',
+          code: 'bleng.operation_result_consumed',
+          message: 'result already consumed',
+        })
+      }
       // Model Rust's single-consumer slot, including timeout/failure and pending waits.
       consumed = true
-      const outcome = await result(timeoutMs)
-      if (outcome.failure?.domain === 'input' && outcome.failure.code === 'invalid_timeout') consumed = false
-      return outcome
+      try {
+        await result(timeoutMs)
+      } catch (error) {
+        if (error instanceof BlengOperationError && error.domain === 'input' && error.code === 'invalid_timeout') {
+          consumed = false
+        }
+        throw error
+      }
     }),
-    cancel: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
+    cancel: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
   }
 }
 function fixture() {
   const stop = stopFixture()
   const scan = {
-    waitUntilStarted: jest.fn<Promise<BlengReceipt>, [number]>().mockResolvedValue({}),
-    cancelStart: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
-    nextEvent: jest.fn<Promise<BlengScanNext>, [number]>().mockResolvedValue({ failure: timeout }),
-    beginStop: jest.fn().mockReturnValue({ stop: stop as unknown as BlengScanStop }),
+    waitUntilStarted: jest.fn<Promise<void>, [number?]>().mockResolvedValue(undefined),
+    cancelStart: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
+    nextEvent: jest.fn<Promise<BlengScanEvent>, [number?]>().mockRejectedValue(new BlengOperationError(timeout)),
+    beginStop: jest.fn().mockReturnValue(stop as unknown as BlengOperation<void>),
     detach: jest.fn(),
   }
+  let isClosed = false
   const central = {
-    initialize: jest.fn().mockResolvedValue({ snapshot }),
-    close: jest.fn().mockResolvedValue({ closed: true }),
-    beginScan: jest.fn().mockReturnValue({ scan: scan as unknown as BlengScan }),
+    get isClosed() { return isClosed },
+    set isClosed(value: boolean) { isClosed = value },
+    initialize: jest.fn().mockResolvedValue(snapshot),
+    close: jest.fn(async () => { isClosed = true }),
+    beginScan: jest.fn().mockReturnValue(scan as unknown as BlengScan),
   }
   return { central, scan, stop }
 }
@@ -96,9 +107,9 @@ function advertisement(index = 0): BlengScanAdvertisement {
 }
 
 it('requires a successfully started owner; accepted scan is not running and uses the configured original wait', async () => {
-  const ownerStart = deferred<BlengInitializeResult>()
+  const ownerStart = deferred<BlengAdapterSnapshot>()
   current.central.initialize.mockReturnValue(ownerStart.promise)
-  const scanStart = deferred<BlengReceipt>()
+  const scanStart = deferred<void>()
   current.scan.waitUntilStarted.mockReturnValue(scanStart.promise)
   render(<App />)
   await press('workbench-current')
@@ -106,7 +117,7 @@ it('requires a successfully started owner; accepted scan is not running and uses
   expect(createCentral).not.toHaveBeenCalled()
   fireEvent.press(screen.getByTestId('start-session'))
   expect(screen.getByTestId('start-scan')).toBeDisabled()
-  await act(async () => { ownerStart.resolve({ snapshot }) })
+  await act(async () => { ownerStart.resolve(snapshot) })
   expect(current.central.beginScan).not.toHaveBeenCalled()
   fireEvent.changeText(screen.getByTestId('scan-observation-timeout'), '1234')
   await press('start-scan')
@@ -121,7 +132,7 @@ it('requires a successfully started owner; accepted scan is not running and uses
   await press('workbench-evidence')
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/begin-scan: succeeded/)
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/scan-start-wait: pending/)
-  await act(async () => { scanStart.resolve({}) })
+  await act(async () => { scanStart.resolve(undefined) })
   expect(screen.getByTestId('workbench-page')).toHaveTextContent(/^Evidence$/)
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/scan-start-wait: succeeded/)
   expect(current.scan.cancelStart).not.toHaveBeenCalled()
@@ -131,11 +142,19 @@ it('requires a successfully started owner; accepted scan is not running and uses
 })
 
 it('projects optional advertisement facts and bounded binary prefixes without using a peripheral ID', async () => {
-  current.scan.nextEvent.mockResolvedValueOnce({ advertisement: {
-    ...advertisement(), localName: '', rssi: 0, connectable: false,
-    manufacturerData: [{ companyId: 76, payload: Uint8Array.from({ length: 24 }, (_, i) => i) }],
-    serviceData: [{ serviceUuid: '180d', payload: new Uint8Array([255, 0]) }],
-  } }).mockResolvedValueOnce({ advertisement: { ...advertisement(), localName: undefined } })
+  current.scan.nextEvent
+    .mockResolvedValueOnce({
+      kind: 'advertisement',
+      advertisement: {
+        ...advertisement(), localName: '', rssi: 0, connectable: false,
+        manufacturerData: [{ companyId: 76, payload: Uint8Array.from({ length: 24 }, (_, i) => i) }],
+        serviceData: [{ serviceUuid: '180d', payload: new Uint8Array([255, 0]) }],
+      },
+    })
+    .mockResolvedValueOnce({
+      kind: 'advertisement',
+      advertisement: { ...advertisement(), localName: undefined },
+    })
   await startedApp()
   await press('start-scan')
   await press('next-scan-event')
@@ -151,15 +170,18 @@ it('projects optional advertisement facts and bounded binary prefixes without us
 
 it.each(['running', 'failed end'] as const)('anchors live scan controls outside scrolling samples with consistent %s evidence', async outcome => {
   const longName = 'x'.repeat(160)
-  current.scan.nextEvent.mockImplementation(async () => ({ advertisement: {
-    ...advertisement(), localName: longName,
-    advertisedServices: Array.from({ length: 8 }, (_, i) => `${i}0000000-0000-4000-8000-000000000000`),
-  } }))
+  current.scan.nextEvent.mockImplementation(async () => ({
+    kind: 'advertisement',
+    advertisement: {
+      ...advertisement(), localName: longName,
+      advertisedServices: Array.from({ length: 8 }, (_, i) => `${i}0000000-0000-4000-8000-000000000000`),
+    },
+  }))
   await startedApp()
   await press('start-scan')
   for (let i = 0; i < 8; i += 1) await press('next-scan-event')
   if (outcome === 'failed end') {
-    current.scan.nextEvent.mockResolvedValueOnce({ ended: { reason: 'failed', failure: rejected } })
+    current.scan.nextEvent.mockResolvedValueOnce({ kind: 'ended', ended: { reason: 'failed', failure: rejected } })
     await press('next-scan-event')
   }
   const samples = screen.getByTestId('scan-samples').props.children
@@ -245,8 +267,10 @@ it.each(['running', 'failed end'] as const)('anchors live scan controls outside 
 })
 
 it('displays structured submission and start failures as failures, never successful starts', async () => {
-  current.central.beginScan.mockReturnValueOnce({ failure: rejected })
-  current.scan.waitUntilStarted.mockResolvedValue({ failure: rejected })
+  current.central.beginScan.mockImplementationOnce(() => {
+    throw new BlengOperationError(rejected)
+  })
+  current.scan.waitUntilStarted.mockRejectedValue(new BlengOperationError(rejected))
   await startedApp()
   await press('start-scan')
   expect(current.scan.waitUntilStarted).not.toHaveBeenCalled()
@@ -263,7 +287,7 @@ it('displays structured submission and start failures as failures, never success
 })
 
 it('keeps the scan after observation timeouts for explicit pull and stop, with no retries', async () => {
-  current.scan.waitUntilStarted.mockResolvedValue({ failure: timeout })
+  current.scan.waitUntilStarted.mockRejectedValue(new BlengOperationError(timeout))
   await startedApp()
   await press('start-scan')
   expect(current.scan.waitUntilStarted).toHaveBeenCalledWith(5000)
@@ -271,7 +295,7 @@ it('keeps the scan after observation timeouts for explicit pull and stop, with n
   expect(screen.getByTestId('scan-resource')).toHaveTextContent(/^Scan\/control retained;/)
   await press('next-scan-event')
   expect(current.scan.nextEvent).toHaveBeenCalledTimes(1)
-  current.scan.nextEvent.mockResolvedValue({ advertisement: advertisement() })
+  current.scan.nextEvent.mockResolvedValue({ kind: 'advertisement', advertisement: advertisement() })
   await press('next-scan-event')
   expect(current.scan.nextEvent).toHaveBeenCalledTimes(2)
   expect(screen.getByTestId('scan-state')).not.toHaveTextContent(/^running$/)
@@ -283,9 +307,10 @@ it('keeps the scan after observation timeouts for explicit pull and stop, with n
 
 it.each([stopTimeout, rejected])('requires an explicit new stop after consumed $code, retaining cancel and scan controls', async failure => {
   const replacement = stopFixture()
-  current.stop.result.mockResolvedValue({ failure })
-  current.scan.beginStop.mockReturnValueOnce({ stop: current.stop as unknown as BlengScanStop })
-    .mockReturnValueOnce({ stop: replacement as unknown as BlengScanStop })
+  current.stop.result.mockRejectedValue(new BlengOperationError(failure))
+  current.scan.beginStop
+    .mockReturnValueOnce(current.stop as unknown as BlengOperation<void>)
+    .mockReturnValueOnce(replacement as unknown as BlengOperation<void>)
   await startedApp()
   await press('start-scan')
   await press('stop-scan')
@@ -313,14 +338,17 @@ it.each([stopTimeout, rejected])('requires an explicit new stop after consumed $
 
 it.each(['typed rejection', 'bridge throw'] as const)('keeps the previous cancel handle when another stop submission returns %s', async kind => {
   const replacement = stopFixture()
-  current.stop.result.mockResolvedValue({ failure: rejected })
-  current.scan.beginStop.mockReturnValueOnce({ failure: rejected })
-    .mockReturnValueOnce({ stop: current.stop as unknown as BlengScanStop })
+  current.stop.result.mockRejectedValue(new BlengOperationError(rejected))
+  current.scan.beginStop
+    .mockImplementationOnce(() => {
+      throw new BlengOperationError(rejected)
+    })
+    .mockReturnValueOnce(current.stop as unknown as BlengOperation<void>)
     .mockImplementationOnce(() => {
       if (kind === 'bridge throw') throw new Error('stop submission bridge rejected')
-      return { failure: rejected }
+      throw new BlengOperationError(rejected)
     })
-    .mockReturnValueOnce({ stop: replacement as unknown as BlengScanStop })
+    .mockReturnValueOnce(replacement as unknown as BlengOperation<void>)
   await startedApp()
   await press('start-scan')
   await press('stop-scan')
@@ -345,7 +373,9 @@ it.each(['typed rejection', 'bridge throw'] as const)('keeps the previous cancel
 })
 
 it('reuses the unconsumed stop after Rust input/invalid_timeout and a user timeout correction', async () => {
-  current.stop.result.mockResolvedValueOnce({ failure: invalidTimeout }).mockResolvedValueOnce({})
+  current.stop.result
+    .mockRejectedValueOnce(new BlengOperationError(invalidTimeout))
+    .mockResolvedValueOnce(undefined)
   await startedApp()
   await press('start-scan')
   fireEvent.changeText(screen.getByTestId('scan-observation-timeout'), '2147483648')
@@ -364,14 +394,15 @@ it('reuses the unconsumed stop after Rust input/invalid_timeout and a user timeo
 })
 
 it('keeps a newly submitted stop wait pending across navigation and independent cancellation without resubmitting', async () => {
-  const completion = deferred<BlengReceipt>()
-  const cancellation = deferred<BlengReceipt>()
+  const completion = deferred<void>()
+  const cancellation = deferred<BlengCancelOutcome>()
   const replacement = stopFixture()
-  current.stop.result.mockResolvedValue({ failure: stopTimeout })
+  current.stop.result.mockRejectedValue(new BlengOperationError(stopTimeout))
   replacement.result.mockReturnValue(completion.promise)
   replacement.cancel.mockReturnValue(cancellation.promise)
-  current.scan.beginStop.mockReturnValueOnce({ stop: current.stop as unknown as BlengScanStop })
-    .mockReturnValueOnce({ stop: replacement as unknown as BlengScanStop })
+  current.scan.beginStop
+    .mockReturnValueOnce(current.stop as unknown as BlengOperation<void>)
+    .mockReturnValueOnce(replacement as unknown as BlengOperation<void>)
   await startedApp()
   await press('start-scan')
   await press('stop-scan')
@@ -386,11 +417,11 @@ it('keeps a newly submitted stop wait pending across navigation and independent 
   expect(screen.getByTestId('cancel-scan-stop')).toBeDisabled()
   expect(current.stop.cancel).not.toHaveBeenCalled()
   expect(replacement.cancel).toHaveBeenCalledTimes(1)
-  await act(async () => { cancellation.resolve({}) })
+  await act(async () => { cancellation.resolve('requested') })
   expect(screen.getByTestId('scan-state')).toHaveTextContent(/^stopPending$/)
   expect(screen.getByTestId('stop-scan')).toBeDisabled()
   expect(replacement.wait).toHaveBeenCalledTimes(1)
-  await act(async () => { completion.resolve({ failure: rejected }) })
+  await act(async () => { completion.reject(new BlengOperationError(rejected)) })
   expect(screen.getByText('Submit another stop')).toBeTruthy()
   expect(screen.getByTestId('stop-scan')).toBeEnabled()
   expect(screen.getByTestId('cancel-scan-stop')).toBeEnabled()
@@ -400,7 +431,7 @@ it('keeps a newly submitted stop wait pending across navigation and independent 
 })
 
 it('allows only one pending pull even through navigation, and never polls automatically', async () => {
-  const pull = deferred<BlengScanNext>()
+  const pull = deferred<BlengScanEvent>()
   current.scan.nextEvent.mockReturnValue(pull.promise)
   await startedApp()
   await press('start-scan')
@@ -413,14 +444,14 @@ it('allows only one pending pull even through navigation, and never polls automa
   expect(current.scan.beginStop).not.toHaveBeenCalled()
   expect(current.scan.cancelStart).not.toHaveBeenCalled()
   expect(current.central.close).not.toHaveBeenCalled()
-  await act(async () => { pull.resolve({ advertisement: advertisement() }) })
+  await act(async () => { pull.resolve({ kind: 'advertisement', advertisement: advertisement() }) })
   expect(screen.getByTestId('scan-samples')).toHaveTextContent(/sample-0/)
   expect(current.scan.nextEvent).toHaveBeenCalledTimes(1)
 })
 
 it.each(['start', 'pull'] as const)('closes during pending scan %s and ignores old-owner late results in the new run', async pending => {
-  const startWait = deferred<BlengReceipt>()
-  const pull = deferred<BlengScanNext>()
+  const startWait = deferred<void>()
+  const pull = deferred<BlengScanEvent>()
   if (pending === 'start') current.scan.waitUntilStarted.mockReturnValue(startWait.promise)
   else current.scan.nextEvent.mockReturnValue(pull.promise)
   await startedApp()
@@ -437,8 +468,8 @@ it.each(['start', 'pull'] as const)('closes during pending scan %s and ignores o
   await press('start-session')
   await press('start-scan')
   await act(async () => {
-    startWait.resolve({ failure: rejected })
-    pull.resolve({ advertisement: advertisement(999) })
+    if (pending === 'start') startWait.reject(new BlengOperationError(rejected))
+    else pull.resolve({ kind: 'advertisement', advertisement: advertisement(999) })
   })
   expect(screen.getByTestId('scan-state')).toHaveTextContent(/^running$/)
   expect(screen.getByTestId('scan-samples')).not.toHaveTextContent(/sample-999/)
@@ -465,8 +496,8 @@ it('preserves failed close and the owner for retry without silently stopping the
 })
 
 it('cancels start and stop independently from their original pending waits, not as rollback', async () => {
-  const startWait = deferred<BlengReceipt>()
-  const stopWait = deferred<BlengReceipt>()
+  const startWait = deferred<void>()
+  const stopWait = deferred<void>()
   current.scan.waitUntilStarted.mockReturnValue(startWait.promise)
   current.stop.result.mockReturnValue(stopWait.promise)
   await startedApp()
@@ -479,9 +510,9 @@ it('cancels start and stop independently from their original pending waits, not 
   await press('cancel-scan-stop')
   expect(current.stop.cancel).toHaveBeenCalledTimes(1)
   expect(screen.getByTestId('scan-state')).toHaveTextContent(/^stopPending$/)
-  await act(async () => { startWait.resolve({}) })
+  await act(async () => { startWait.resolve(undefined) })
   expect(screen.getByTestId('scan-state')).toHaveTextContent(/^stopPending$/)
-  await act(async () => { stopWait.resolve({ failure: rejected }) })
+  await act(async () => { stopWait.reject(new BlengOperationError(rejected)) })
   expect(screen.getByTestId('scan-state')).toHaveTextContent(/^failed$/)
   expect(screen.getByTestId('scan-resource')).toHaveTextContent(/^Scan\/control retained;/)
 })
@@ -490,7 +521,7 @@ it('bounds advertisement summaries and shared evidence, disclosing total observa
   await startedApp()
   await press('start-scan')
   for (let index = 0; index < 56; ++index) {
-    current.scan.nextEvent.mockResolvedValueOnce({ advertisement: advertisement(index) })
+    current.scan.nextEvent.mockResolvedValueOnce({ kind: 'advertisement', advertisement: advertisement(index) })
     await press('next-scan-event')
   }
   expect(screen.getByTestId('scan-count')).toHaveTextContent(/56 advertisements observed; 48 samples omitted/)
@@ -503,7 +534,7 @@ it('bounds advertisement summaries and shared evidence, disclosing total observa
 })
 
 it('handles typed terminal events without treating failure as a requested stop or RF verdict', async () => {
-  current.scan.nextEvent.mockResolvedValue({ ended: { reason: 'failed', failure: rejected } })
+  current.scan.nextEvent.mockResolvedValue({ kind: 'ended', ended: { reason: 'failed', failure: rejected } })
   await startedApp()
   await press('start-scan')
   await press('next-scan-event')
@@ -543,7 +574,7 @@ it('validates only safe positive integer timeout syntax locally, leaving the act
   const inputFailure: BlengFailureInfo = {
     domain: 'input', code: 'testTimeoutRejected', message: 'timeout rejected by native input validation',
   }
-  current.scan.waitUntilStarted.mockResolvedValue({ failure: inputFailure })
+  current.scan.waitUntilStarted.mockRejectedValue(new BlengOperationError(inputFailure))
   await startedApp()
   for (const invalid of ['0', '-1', '1.5', '9007199254740992']) {
     fireEvent.changeText(screen.getByTestId('scan-observation-timeout'), invalid)
@@ -567,11 +598,11 @@ it('validates only safe positive integer timeout syntax locally, leaving the act
 })
 
 async function pendingScanCalls() {
-  const startWait = deferred<BlengReceipt>()
-  const pull = deferred<BlengScanNext>()
-  const stopWait = deferred<BlengReceipt>()
-  const cancelStart = deferred<BlengReceipt>()
-  const cancelStop = deferred<BlengReceipt>()
+  const startWait = deferred<void>()
+  const pull = deferred<BlengScanEvent>()
+  const stopWait = deferred<void>()
+  const cancelStart = deferred<BlengCancelOutcome>()
+  const cancelStop = deferred<BlengCancelOutcome>()
   current.scan.waitUntilStarted.mockReturnValue(startWait.promise)
   current.scan.nextEvent.mockReturnValue(pull.promise)
   current.stop.result.mockReturnValue(stopWait.promise)
@@ -589,23 +620,27 @@ const lateResults = ['receipts', 'typed failures', 'ended', 'promise rejections'
 function finishScanCalls(calls: Awaited<ReturnType<typeof pendingScanCalls>>, kind: typeof lateResults[number]) {
   if (kind === 'promise rejections') {
     for (const call of Object.values(calls)) call.reject(new Error('late bridge rejection'))
+  } else if (kind === 'typed failures') {
+    for (const call of Object.values(calls)) call.reject(new BlengOperationError(rejected))
   } else {
-    const command = kind === 'typed failures' ? { failure: rejected } : {}
-    calls.startWait.resolve(command)
-    calls.stopWait.resolve(command)
-    calls.cancelStart.resolve(command)
-    calls.cancelStop.resolve(command)
-    calls.pull.resolve(kind === 'typed failures' ? { failure: rejected }
-      : kind === 'ended' ? { ended: { reason: 'failed', failure: rejected } }
-        : { advertisement: advertisement(999) })
+    calls.startWait.resolve(undefined)
+    calls.stopWait.resolve(undefined)
+    calls.cancelStart.resolve('requested')
+    calls.cancelStop.resolve('requested')
+    calls.pull.resolve(
+      kind === 'ended'
+        ? { kind: 'ended', ended: { reason: 'failed', failure: rejected } }
+        : { kind: 'advertisement', advertisement: advertisement(999) },
+    )
   }
 }
 
 describe.each(['succeeds', 'fails', 'closesWithFailure'] as const)('when owner close %s', closeResult => {
   it.each(lateResults)('settles original action evidence for late %s without applying stale scan results', async kind => {
     if (closeResult === 'fails') current.central.close.mockRejectedValueOnce(new Error('close blocked'))
-    if (closeResult === 'closesWithFailure') current.central.close.mockResolvedValueOnce({
-      closed: true, failure: { code: 'retirement_cleanup', message: 'Cleanup failed.' },
+    if (closeResult === 'closesWithFailure') current.central.close.mockImplementationOnce(async () => {
+      current.central.isClosed = true
+      throw new BlengOperationError({ domain: 'lifecycle', code: 'retirement_cleanup', message: 'Cleanup failed.' })
     })
     const calls = await pendingScanCalls()
     await press('close-session')
@@ -649,11 +684,11 @@ it('does not change replacement session evidence or scan when all old action pro
   await press('workbench-evidence')
   const before = screen.getByTestId('lifecycle-evidence').props.children
   await act(async () => {
-    calls.startWait.resolve({ failure: rejected })
-    calls.pull.resolve({ advertisement: advertisement(999) })
-    calls.stopWait.resolve({})
+    calls.startWait.reject(new BlengOperationError(rejected))
+    calls.pull.resolve({ kind: 'advertisement', advertisement: advertisement(999) })
+    calls.stopWait.resolve(undefined)
     calls.cancelStart.reject(new Error('old cancel bridge rejection'))
-    calls.cancelStop.resolve({ failure: rejected })
+    calls.cancelStop.reject(new BlengOperationError(rejected))
   })
   expect(screen.getByTestId('evidence-run')).toHaveTextContent(/^Run 2$/)
   expect(screen.getByTestId('lifecycle-evidence').props.children).toEqual(before)

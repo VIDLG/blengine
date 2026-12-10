@@ -35,12 +35,14 @@ class ParityTableTests(unittest.TestCase):
             api_parity.snake_case("beginReadCharacteristic"),
             "begin_read_characteristic",
         )
-        self.assertEqual(api_parity.snake_case("adoptPlatform"), "adopt_platform")
+        self.assertEqual(
+            api_parity.snake_case("beginAdoptPlatform"), "begin_adopt_platform"
+        )
         self.assertEqual(api_parity.snake_case("initialize"), "initialize")
 
     def test_subscription_cancel_and_lane_detaches_are_mapped(self):
         declared = api_parity.mapping()
-        self.assertEqual(declared["BlengSubscription.cancel"], "cancel_operation")
+        self.assertEqual(declared["BlengSubscription.cancelEnable"], "cancel_operation")
         self.assertEqual(declared["BlengScan.detach"], "detach_scan")
         self.assertEqual(declared["BlengSubscription.detach"], "detach_subscription")
         self.assertEqual(

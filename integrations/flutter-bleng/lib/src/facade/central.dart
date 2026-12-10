@@ -117,11 +117,7 @@ class BlengCentral {
   BlengScan beginScan([BlengScanOptions options = const BlengScanOptions()]) {
     final central = _central;
     if (central == null) {
-      throw BlengOperationException(
-        submissionUnavailable(
-          'No started session is available for scan submission.',
-        ),
-      );
+      throw BlengOperationException(centralClosedFailure());
     }
     return submitScan(
       ScanOwner(central: central, isAvailable: _isAvailable),
@@ -133,7 +129,7 @@ class BlengCentral {
   BlengAdapterObservation beginAdapterObservation() {
     final owner = _laneOwner();
     if (owner == null) {
-      throw BlengOperationException(laneUnavailable());
+      throw BlengOperationException(centralClosedFailure());
     }
     return submitAdapterObservation(owner);
   }
@@ -145,7 +141,7 @@ class BlengCentral {
   ]) {
     final owner = _laneOwner();
     if (owner == null) {
-      throw BlengOperationException(laneUnavailable());
+      throw BlengOperationException(centralClosedFailure());
     }
     return submitDeviceQuery(owner, kind, serviceUuids);
   }
@@ -154,16 +150,16 @@ class BlengCentral {
   BlengPeripheral adoptPeripheral(String key) {
     final owner = _laneOwner();
     if (owner == null) {
-      throw BlengOperationException(laneUnavailable());
+      throw BlengOperationException(centralClosedFailure());
     }
     return submitAdoptPeripheral(owner, key);
   }
 
   /// Resolves a platform identifier into an addressable [BlengPeripheral].
-  BlengOperation<BlengPeripheral> adoptPlatform(String platformId) {
+  BlengOperation<BlengPeripheral> beginAdoptPlatform(String platformId) {
     final owner = _laneOwner();
     if (owner == null) {
-      throw BlengOperationException(laneUnavailable());
+      throw BlengOperationException(centralClosedFailure());
     }
     return submitAdoptPlatform(owner, platformId);
   }
@@ -172,7 +168,7 @@ class BlengCentral {
   BlengCompanionPresence beginCompanionPresence() {
     final owner = _laneOwner();
     if (owner == null) {
-      throw BlengOperationException(laneUnavailable());
+      throw BlengOperationException(centralClosedFailure());
     }
     return submitCompanionPresence(owner);
   }

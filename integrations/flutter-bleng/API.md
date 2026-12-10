@@ -122,6 +122,39 @@ flowchart LR
    (`requested`, `alreadyTerminal`, `notInFlight`, `notCancellable`, `ownerUnavailable`). Await the
    operation's own `wait` to observe its settled terminal.
 
+### Under the hood: `BlengOperation<T>`, `BlengOperationException` & `BlengEnd`
+
+Because Dart natively combines `Future<T>` with typed `try / on BlengOperationException`, `flutter_bleng`
+uses the same direct-return + throwing mental model as React Native and Tauri — no wrapper or unwrapper
+helpers are needed. Every one-shot `begin*()`
+returns a thin `BlengOperation<T>` holding only the native `wait` and `cancel` closures (`lib/src/facade/errors.dart`):
+
+```dart
+class BlengOperation<T> {
+  Future<T> wait([Duration timeout = const Duration(seconds: 10)]) async {
+    final timeoutMs = durationToTimeoutMs(timeout); // validates 1 ms..24 h
+    return await _wait(timeoutMs); // resolves T or throws BlengOperationException
+  }
+
+  Future<CancelOutcome> cancel() async => await _cancel();
+}
+
+class BlengOperationException implements Exception {
+  final BlengFailureInfo failure; // { domain, code, message, platform? }
+  bool get isTimeout => failure.isTimeout;
+}
+
+class BlengEnd {
+  final BlengEndReason reason; // requested | unrequested | systemSuspended | failed | ownerClosed | overflowed | connectionClosed | gattInvalidated | detached
+  final BlengFailureInfo? failure; // present when OS reported an underlying error
+}
+```
+
+And every `.events(pollTimeout: ...)` helper on a pull lane (`BlengScan`, `BlengSubscription`,
+`BlengAdapterObservation`, `BlengCompanionPresence`) is a thin `async*` loop over `nextEvent(pollTimeout)`
+that silently retries `error.isTimeout` (`bleng.timeout`), yields each sealed event, closes after a
+terminal `*Ended` event, and calls `detach()` in `finally` if the Dart `StreamSubscription` is cancelled.
+
 ## Public capabilities
 
 ### 1. Session lifecycle (`createBlengCentral` & `BlengCentral`)
@@ -159,7 +192,7 @@ flowchart LR
 | `connection.beginQueryMtu()` / `beginRequestMtu(int mtu)` | `BlengOperation<MtuInfo>` | Queries current ATT MTU or requests negotiation (`23..517`; throws `*.not_supported` on Apple). |
 | `connection.beginSetConnectionPriority(priority)` | `BlengOperation<void>` | Requests Android connection interval priority (`balanced`, `high`, `lowPower`). |
 | `connection.beginGattCacheRefresh()` | `BlengOperation<void>` | Requests Android GATT cache refresh (throws `*.not_supported` on Apple). |
-| `connection.beginBond({pin})` / `beginRemoveBond()` | `BlengBond` (`extends BlengOperation<BondState>`) | Initiates or removes system bond; await `.wait([Duration])` and observe interim steps via `.nextState([Duration])`. |
+| `connection.beginBond({pin})` / `beginRemoveBond()` | `BlengBond` (`extends BlengOperation<BondState>`) | Initiates or removes system bond; await `.wait([Duration])` and observe sealed `BlengBondProgress` (`BlengBondStateProgress` / `BlengBondEndedProgress`) via `.nextState([Duration])`. |
 
 ### 4. GATT topology, characteristic/descriptor I/O & subscriptions
 
@@ -171,7 +204,7 @@ flowchart LR
 | `characteristic.beginRead()` | `BlengOperation<Uint8List>` | Reads characteristic value (zero-length `Uint8List(0)` is a valid empty read). |
 | `characteristic.beginWrite(Uint8List value, WriteType type)` | `BlengOperation<void>` | Writes `withResponse` or `withoutResponse`. |
 | `characteristic.beginSubscription([mode])` | `BlengSubscription` | Registers a 64-item / 16-KiB fail-closed lane before submitting CCCD enable (`platformDefault`, `requireNotification`, `requireIndication`). |
-| `subscription.waitUntilEnabled([Duration timeout])` | `Future<NotificationMode?>` | Resolves with actual negotiated mode. |
+| `subscription.waitUntilEnabled([Duration timeout])` / `cancelEnable()` | `Future<NotificationMode?>` / `Future<CancelOutcome>` | Resolves with actual negotiated mode, or requests cancellation of an in-flight enable. |
 | `subscription.nextEvent([Duration timeout])` / `events()` | `Future<BlengSubscriptionEvent>` / `Stream<BlengSubscriptionEvent>` | Pulls or streams sealed `BlengSubscriptionValue` / `BlengSubscriptionEnded` events. |
 | `subscription.beginDisable()` / `detach()` | `BlengOperation<void>` / `void` | Disables remote CCCD or detaches local Dart observation. |
 | `descriptor.uuid` / `beginRead()` / `beginWrite(value)` | `String` / `BlengOperation<Uint8List>` / `BlengOperation<void>` | Reads or writes non-CCCD descriptors (direct writes to CCCD `0x2902` are refused; use `beginSubscription`). |
@@ -183,7 +216,7 @@ flowchart LR
 | `central.beginAdapterObservation()` | `BlengAdapterObservation` | Pull cursor + `.events()` stream of sealed `BlengAdapterSnapshotEvent` / `BlengAdapterEnded`. |
 | `central.beginDeviceQuery(kind, [serviceUuids])` | `BlengOperation<List<DeviceRecord>>` | Queries `connected`, `bonded`, or `companion` inventories. |
 | `central.adoptPeripheral(String key)` | `BlengPeripheral` | Synchronously adopts an owner-known `key` into a connectable `BlengPeripheral` without scanning. |
-| `central.adoptPlatform(String platformId)` | `BlengOperation<BlengPeripheral>` | Adopts an Apple `CBPeripheral` UUID or Android MAC address without scanning. |
+| `central.beginAdoptPlatform(String platformId)` | `BlengOperation<BlengPeripheral>` | Adopts an Apple `CBPeripheral` UUID or Android MAC address without scanning. |
 | `central.beginCompanionPresence()` | `BlengCompanionPresence` | Pull cursor + `.events()` stream of sealed `BlengCompanionPresenceChanged` / `BlengCompanionPresenceEnded`. |
 
 ## Common tasks
@@ -205,6 +238,48 @@ await for (final event in sub.events()) {
 }
 ```
 
+### Deduplicating repeated scan advertisements (`peripheral.key`)
+
+Even with the default `BlengScanOptions(allowDuplicates: false)`, `scan.nextEvent()` / `scan.events()`
+may legitimately emit multiple `BlengScanAdvertisement` events for the same physical device: the Rust
+backend coalesces identical, RSSI-only, and subset repeats (up to 4,096 peers per session) while
+still letting `SCAN_RSP` enrichments (such as `localName`, `serviceData`, or `manufacturerData`),
+dynamic beacon updates, or fresh scan sessions through. Setting `allowDuplicates: true` forwards
+every radio packet (for live RSSI meters or dynamic beacons).
+
+Key your discovered-device map strictly by `ad.peripheral.key` (stable for the lifetime of one
+`BlengCentral`), merge optional fields non-destructively, and stop scanning before submitting
+`beginConnect()` so a follow-up `SCAN_RSP` packet never triggers a duplicate connect:
+
+```dart
+final seen = <String, BlengScanAdvertisement>{};
+
+await for (final event in scan.events(pollTimeout: const Duration(seconds: 2))) {
+  switch (event) {
+    case BlengScanAdvertisement():
+      final key = event.peripheral.key;
+      final prev = seen[key];
+      seen[key] = BlengScanAdvertisement(
+        peripheral: event.peripheral,
+        localName: event.localName ?? prev?.localName,
+        advertisedServices: event.advertisedServices.isNotEmpty
+            ? event.advertisedServices
+            : (prev?.advertisedServices ?? const <String>[]),
+        manufacturerData: event.manufacturerData.isNotEmpty
+            ? event.manufacturerData
+            : (prev?.manufacturerData ?? const <ManufacturerData>[]),
+        serviceData: event.serviceData.isNotEmpty
+            ? event.serviceData
+            : (prev?.serviceData ?? const <BlengServiceData>[]),
+        rssi: event.rssi ?? prev?.rssi,
+        connectable: event.connectable ?? prev?.connectable,
+      );
+    case BlengScanEnded():
+      break;
+  }
+}
+```
+
 ### Observing passive peer disconnects (`awaitEnd`)
 
 Every `BlengConnection` registers a retained connection-end lane at link establishment. Even if you
@@ -213,6 +288,67 @@ call `awaitEnd` after the link has already dropped, you still receive the exact 
 - `BlengEndReason.requested` — ended by a `beginDisconnect()` submitted on this connection;
 - `BlengEndReason.unrequested` — peer disconnect, link supervision timeout, or radio toggle;
 - `BlengEndReason.ownerClosed` — local `central.close()` retired observation.
+
+### Handling unstable signal (out of range & back) and peer power-off
+
+At the BLE Link Layer, walking out of range and sudden hard power-off behave identically: the OS
+waits until the negotiated **Link Supervision Timeout** (typically a few seconds) expires before
+reporting the drop. A graceful software power-off sends `LL_TERMINATE_IND` and drops within
+milliseconds. In all cases, BLEngine reacts consistently across three surfaces:
+
+1. **`connection.awaitEnd()`** returns `BlengEndReason.unrequested` (retained even for late callers;
+   `end.failure?.platform` carries diagnostic OS status/error codes — branch only on `end.reason`).
+2. **Every active `BlengSubscription`** terminates with `BlengEndReason.connectionClosed`.
+3. **In-flight GATT reads, writes, or discoveries** throw `BlengOperationException` instead of
+   hanging, and the old `BlengConnection` and `BlengGattSession` become permanently obsolete.
+
+Do not confuse a `bleng.timeout` on `nextEvent()` with a broken link — it only means no new packets
+arrived during the poll window (`.events()` retries idle timeouts automatically). Poll
+`connection.beginReadRssi()` explicitly if your UI needs early weak-signal warnings.
+
+Because `beginAutoConnect()` waits for peer availability only *before* link establishment and never
+silently reconnects *after* a link ends, run a single-flight loop with exponential backoff and
+re-discover GATT + re-subscribe on every new connection:
+
+```dart
+Future<void> maintainLink(
+  BlengPeripheral peripheral, {
+  required bool Function() isCancelled,
+}) async {
+  var backoff = const Duration(seconds: 1);
+  while (!isCancelled()) {
+    // 1. Let the OS wait in low power until the peer returns in range or powers back on.
+    //    Keep `connectOp` if your UI needs a Cancel button calling `connectOp.cancel()`.
+    final connectOp = peripheral.beginAutoConnect();
+    final connection = await connectOp.wait(const Duration(seconds: 60));
+    backoff = const Duration(seconds: 1);
+
+    // 2. Always discover a fresh GATT topology and re-enable subscriptions on the new link.
+    final session = await connection
+        .beginDiscoverGatt()
+        .wait(const Duration(seconds: 10));
+    final sub = session.services.first.characteristics.first.beginSubscription();
+    await sub.waitUntilEnabled(const Duration(seconds: 5));
+
+    // 3. Wait until the link ends (supervision timeout, power-off, or local disconnect).
+    final end = await connection.awaitEnd(const Duration(minutes: 5));
+    if (end.reason != BlengEndReason.unrequested) {
+      return; // explicit disconnect or ownerClosed
+    }
+
+    // 4. Exponential backoff prevents reconnect thrashing at the edge of radio range.
+    await Future<void>.delayed(backoff);
+    final nextSec = (backoff.inSeconds * 2).clamp(1, 30);
+    backoff = Duration(seconds: nextSec);
+  }
+}
+```
+
+When a peer is powered off directly, `awaitEnd` reports `BlengEndReason.unrequested` and active
+subscriptions emit `connectionClosed`. Either let `beginAutoConnect()` stay pending for the next
+power-on (with a UI button calling `connectOp.cancel()`), or cap the wait (such as `60s` above) and
+catch `BlengOperationException` (`error.failure.code == 'bleng.timeout'`) to fall back to manual
+reconnect.
 
 ## Failure `domain` & `code` branching cheat-sheet
 
@@ -226,7 +362,7 @@ Always branch on `failure.code` (never parse `failure.message`, which is display
 | `operation` / `submission` | `not_supported`, `*.not_supported` | Platform deliberately does not expose this capability (e.g. `beginRequestMtu` or `beginBond` on iOS/macOS); degrade gracefully. |
 | `submission` | `bleng.not_ready.gatt_not_ready` | Addressed a superseded `BlengGattSession` after a newer `beginDiscoverGatt()` or `Service Changed` invalidation; re-discover GATT. |
 | `delivery` | `delivery.detached`, `delivery.pull_busy` | Cursor was detached locally or a second concurrent `nextEvent` was issued on the same cursor. |
-| `lifecycle` | `submissionUnavailable`, `central.closed`, `central.busy` | Owner is closing/closed or another lifecycle transition is already in progress. |
+| `lifecycle` | `central.closed`, `central.busy` | Owner is closing/closed or another lifecycle transition is already in progress. |
 
 ## Platform permissions & configuration checklist
 

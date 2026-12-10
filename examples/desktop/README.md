@@ -381,7 +381,7 @@ TCC attribution, signing, launching the window and any radio run stay human/devi
 `cargo check` type-checks the Rust side without linking. Report:
 [`2026-11-27-desktop-apple-window-link.md`](../../docs/testing/reports/2026-11/2026-11-27-desktop-apple-window-link.md).
 
-`doctor` prints the backend's `capabilities()` and the supervisor's first observed
+`doctor` prints the backend's `capabilities()` and the engine's first observed
 adapter snapshot (start-up already ran `initialize`, so the snapshot is a real
 observation, not a guess).
 
@@ -399,7 +399,7 @@ validates native resource retirement and returns the resource snapshot.
 
 ## Serve (daemon)
 
-`bleng-desktop serve` owns one `Host` (one supervisor/BLeng/backend) and can expose
+`bleng-desktop serve` owns one `Host` (one `Bleng` engine + backend) and can expose
 it over two carriers **at once**. Both share one typed protocol and one lease
 state, so a client can move between them and reattach:
 

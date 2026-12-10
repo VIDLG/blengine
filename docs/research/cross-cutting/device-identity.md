@@ -1,5 +1,7 @@
 # 设备持久身份与"免扫描重连"：理想设计与取舍
 
+> **2026-12 API 口径更新：** 本提案已完整落地并完成跨端命名收口——三端统一为异步操作 `beginAdoptPlatform` / `begin_adopt_platform`（返回 `BlengOperation<BlengPeripheral>` / `Capability<{ peripheral }>`，直接 `await ...wait()`，不再有 `requireAccepted`），外设持久身份暴露为只读属性 `peripheral.platformId`。下方正文保留 2026-11 评审时的原始提案上下文。
+
 本文回答三个问题：应用重启/手机重启后，今天的 API 还能做什么；理想情况下应该暴露什么；为什么
 **不**应该把 MAC/平台 UUID 直接当作寻址原语。它是提案，不是已实现能力；结论需要按
 `.plan/PLAN.md` §1.3.1 评审。竞品对照见 §9，平台持久化与应用持久化的分界见 §10。

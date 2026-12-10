@@ -12,11 +12,21 @@ const int _notificationBatchSize = 64;
 enum BlengServiceKind { primary, secondary }
 
 /// One progress step emitted by [BlengBond.nextState].
-class BlengBondProgress {
-  const BlengBondProgress({this.state, required this.ended});
+sealed class BlengBondProgress {
+  const BlengBondProgress();
+}
 
-  final core.BondState? state;
+/// Platform-reported bond state transition (`ended` is true on the final transition).
+final class BlengBondStateProgress extends BlengBondProgress {
+  const BlengBondStateProgress({required this.state, required this.ended});
+
+  final core.BondState state;
   final bool ended;
+}
+
+/// Retained end of the bond progress lane after settlement.
+final class BlengBondEndedProgress extends BlengBondProgress {
+  const BlengBondEndedProgress();
 }
 
 /// One event yielded by [BlengSubscription].
@@ -247,13 +257,13 @@ class BlengBond extends BlengOperation<core.BondState> {
     try {
       final progress = await _bond.nextState(timeoutMs: timeoutMs);
       if (progress is ffi.StateForeignBondProgress) {
-        return BlengBondProgress(
+        return BlengBondStateProgress(
           state: progress.state,
           ended: progress.ended,
         );
       }
       if (progress is ffi.EndedForeignBondProgress) {
-        return const BlengBondProgress(ended: true);
+        return const BlengBondEndedProgress();
       }
       throw BlengOperationException(
         bridgeFailure(core.FailureDomain.delivery, _gattBridgeMessage),
@@ -298,7 +308,7 @@ class BlengSubscription {
   }
 
   /// Requests cancellation of an in-flight enable submission.
-  Future<core.CancelOutcome> cancel() async {
+  Future<core.CancelOutcome> cancelEnable() async {
     try {
       return await _notifications.cancel();
     } on BlengOperationException {

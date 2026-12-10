@@ -1,5 +1,7 @@
 # Awaiting one BLeng operation：便捷层的边界
 
+> **历史归档（已由统一 `BlengOperation<T>` 与 `src/operation.ts` 替代）：** 本文记录了早期 Nitro `HybridObject` + 数据联合（`{ cap } | { failure }`）时代的 `pendingOperation` / `requireAccepted` / `requireOutcome` 设计。2026-12 起，`@blengine/react-native-bleng` 已全面迁移至 `ubrn` 与统一的 `BlengOperation<T>` / `run(op, { timeoutMs?, signal? })` / `BlengOperationError` 模型（与 `flutter_bleng`、`@blengine/tauri-bleng` 一致）。现行公开契约请以 [`integrations/react-native-bleng/API.zh.md`](../../../integrations/react-native-bleng/API.zh.md) 与 [`API.md`](../../../integrations/react-native-bleng/API.md) 为准。
+
 本文说明 `@blengine/react-native-bleng` 里那层 async/await 便捷接口（`src/pending.ts`）为什么存在、
 它被允许做什么、以及它明确不做哪些事。提交契约本身以 TypeScript spec 为准，本文只解释分层与命名。
 

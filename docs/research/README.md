@@ -14,7 +14,7 @@ boundaries, and dated implementation decisions. It supports the approved
 - [`integrations/`](integrations/): packaging layout, package naming, native delivery channels, Tauri / React Native / Flutter adapter boundaries, and FFI lifecycle concurrency.
 - [`peripheral/`](peripheral/): nRF52840 Multifunction Fault v2 firmware contract, provider independence, and peripheral ownership.
 - [`platform/`](platform/): platform abstraction/compatibility notes, cross-platform command/event contract, CoreBluetooth recovery assessment, Rust Android backend options, and SimpleBLE reference analysis.
-- [`react-native/`](react-native/): `ubrn` JSI bridge architecture, iOS scene batching, host tooling and test architecture, scan contract, async `pendingOperation` layer, TypeDoc site, Workbench architecture, and API comparisons.
+- [`react-native/`](react-native/): `ubrn` JSI bridge architecture, iOS scene batching, host tooling and test architecture, scan contract, async operation layer (`BlengOperation` / `run`), TypeDoc site, Workbench architecture, and API comparisons.
 
 For dated candidate facts, failures, and unverified limits, use
 [`../testing/reports/`](../testing/reports/README.md) rather than adding a chronological log here.

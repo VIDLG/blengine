@@ -38,7 +38,7 @@ function cap<T>(value: T | Promise<T>, onCancel?: () => void): Capability<T> {
     wait: async () => await value,
     cancel: async () => {
       onCancel?.();
-      return { outcome: "requested" };
+      return "requested";
     },
   };
 }
@@ -145,7 +145,7 @@ function createFakeClient(overrides: Partial<TauriBlengClient> = {}): {
     beginScan: async (): Promise<ScanLane> => ({
       operation: 1,
       waitUntilStarted: async () => ({ session: "1" }),
-      cancelStart: async () => ({ outcome: "requested" }),
+      cancelStart: async () => "requested",
       nextEvent: async () =>
         scanEvents.shift() ?? {
           kind: "advertisement",
@@ -163,9 +163,10 @@ function createFakeClient(overrides: Partial<TauriBlengClient> = {}): {
           services: [SERVICE_UUID],
         },
       ],
+      isScanning: true,
+      events: async function* () {},
       beginStop: async () => cap(undefined),
       detach: async () => undefined,
-      isScanning: () => true,
     }),
     beginConnect: async () => cap({ connection: "99" }),
     beginAutoConnect: async () => cap({ connection: "100" }),
@@ -185,14 +186,15 @@ function createFakeClient(overrides: Partial<TauriBlengClient> = {}): {
     beginGattCacheRefresh: async () => cap(undefined),
     beginDeviceQuery: async () => cap(devices),
     adoptPeripheral: async (key) => ({ peripheral: key }),
-    adoptPlatform: async () => cap({ peripheral: "42" }),
+    beginAdoptPlatform: async () => cap({ peripheral: "42" }),
     beginSubscription: async (): Promise<SubscriptionLane> => ({
       operation: 2,
       waitUntilEnabled: async () => ({
         subscription: "55",
         actualMode: "notification",
       }),
-      cancel: async () => ({ outcome: "requested" }),
+      cancelEnable: async () => "requested",
+      events: async function* () {},
       nextEvent: async () => {
         const queued = notificationQueue.shift();
         if (queued !== undefined) return queued;
@@ -211,14 +213,14 @@ function createFakeClient(overrides: Partial<TauriBlengClient> = {}): {
     beginBond: async () => ({
       operation: 101,
       wait: async () => ({ state: "bonded" as const }),
-      cancel: async () => ({ outcome: "requested" as const }),
-      nextState: async () => ({ state: "bonded" as const, ended: true }),
+      cancel: async () => "requested" as const,
+      nextState: async () => ({ kind: "state" as const, state: "bonded" as const, ended: true }),
     }),
     beginRemoveBond: async () => ({
       operation: 102,
       wait: async () => ({ state: "none" as const }),
-      cancel: async () => ({ outcome: "requested" as const }),
-      nextState: async () => ({ state: "none" as const, ended: true }),
+      cancel: async () => "requested" as const,
+      nextState: async () => ({ kind: "state" as const, state: "none" as const, ended: true }),
     }),
     ...overrides,
   };
@@ -363,7 +365,7 @@ describe("Tauri RN-aligned SceneHarness", () => {
             code: "bleng.cancelled",
             message: "cancelled",
           } satisfies Failure);
-          return { outcome: "requested" };
+          return "requested" as const;
         },
       }),
       close: async () => ({ active_connections: 1 }),

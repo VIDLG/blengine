@@ -1,18 +1,16 @@
 import React from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
-import { createBlengCentral } from '@blengine/react-native-bleng'
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
-  BlengAdapterSnapshot, BlengCharacteristicProperties, BlengReceipt, BlengConnect,
-  BlengConnectResult, BlengConnection, BlengFailureInfo, BlengGattCharacteristic,
-  BlengGattDiscovery, BlengGattDiscoveryResult, BlengGattService, BlengGattSession,
-  BlengSubscriptionNext, BlengSubscriptionResult, BlengSubscription, BlengPeripheral,
-  BlengScan, BlengScanAdvertisement, BlengScanNext, BlengCentral,
-  BlengConnectionNext,
+  BlengAdapterSnapshot, BlengCancelOutcome, BlengCharacteristicProperties, BlengConnection,
+  BlengEnd, BlengFailureInfo, BlengGattCharacteristic, BlengGattService, BlengGattSession,
+  BlengNotificationMode, BlengOperation, BlengPeripheral, BlengScan, BlengScanAdvertisement,
+  BlengScanEvent, BlengSubscription, BlengSubscriptionEvent, BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
 
-// Only the native factory is replaced: the pure-JS layer (`pendingOperation`) is the real one,
-// so the App's own error and ledger text is exercised exactly as it ships.
+// Only the native factory is replaced: the package's own error/helper layer is the real one, so
+// the App's own error and ledger text is exercised exactly as it ships.
 jest.mock('@blengine/react-native-bleng', () => ({
   ...jest.requireActual('@blengine/react-native-bleng'),
   createBlengCentral: jest.fn(),
@@ -42,32 +40,34 @@ function deferred<Value>() {
 }
 
 function fixture() {
-  const enableWait = jest.fn<Promise<BlengSubscriptionResult>, [number]>()
-  const nextEvent = jest.fn<Promise<BlengSubscriptionNext>, [number]>()
-  const disableWait = jest.fn<Promise<BlengReceipt>, [number]>()
+  const enableWait = jest.fn<Promise<BlengNotificationMode | undefined>, [number?]>()
+  const nextEvent = jest.fn<Promise<BlengSubscriptionEvent>, [number?]>()
+  const disableWait = jest.fn<Promise<void>, [number?]>()
   const beginSubscription = jest.fn()
   const beginDisable = jest.fn()
   const beginDiscoverGatt = jest.fn()
-  const discoveryWait = jest.fn<Promise<BlengGattDiscoveryResult>, [number]>()
+  const discoveryWait = jest.fn<Promise<BlengGattSession>, [number?]>()
   const beginConnect = jest.fn()
-  const linkEnd = deferred<BlengConnectionNext>()
+  const linkEnd = deferred<BlengEnd>()
   const peripheral = { beginConnect } as unknown as BlengPeripheral
   const scan = {
-    waitUntilStarted: jest.fn<Promise<BlengReceipt>, [number]>().mockResolvedValue({}),
-    cancelStart: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
-    nextEvent: jest.fn<Promise<BlengScanNext>, [number]>().mockResolvedValue({
+    waitUntilStarted: jest.fn<Promise<void>, [number?]>().mockResolvedValue(undefined),
+    cancelStart: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
+    nextEvent: jest.fn<Promise<BlengScanEvent>, [number?]>().mockResolvedValue({
+      kind: 'advertisement',
       advertisement: {
         peripheral, localName: 'notify-target', advertisedServices: [], manufacturerData: [],
         serviceData: [], connectable: true,
       } as BlengScanAdvertisement,
     }),
-    beginStop: jest.fn().mockReturnValue({ stop: { wait: jest.fn(), cancel: jest.fn() } }),
+    beginStop: jest.fn().mockReturnValue({ wait: jest.fn(), cancel: jest.fn() }),
     detach: jest.fn(),
   }
   const central = {
-    initialize: jest.fn().mockResolvedValue({ snapshot }),
-    close: jest.fn().mockResolvedValue({ closed: true }),
-    beginScan: jest.fn().mockReturnValue({ scan: scan as unknown as BlengScan }),
+    isClosed: false,
+    initialize: jest.fn().mockResolvedValue(snapshot),
+    close: jest.fn().mockResolvedValue(undefined),
+    beginScan: jest.fn().mockReturnValue(scan as unknown as BlengScan),
   }
   return {
     central, scan, peripheral, beginConnect, beginSubscription, beginDisable, enableWait,
@@ -112,31 +112,27 @@ function acceptDiscovery() {
     uuid: string, flags: Partial<BlengCharacteristicProperties>,
     capability: BlengGattCharacteristic,
   ) => ({
-    uuid: () => uuid,
-    properties: () => properties(flags),
-    descriptors: () => [],
+    uuid,
+    properties: properties(flags),
+    descriptors: [],
     beginRead: capability.beginRead,
     beginWrite: capability.beginWrite,
     beginSubscription: capability.beginSubscription,
   } as unknown as BlengGattCharacteristic)
   const service = {
-    uuid: () => '0000180d-0000-1000-8000-00805f9b34fb',
-    kind: () => 'primary',
-    characteristics: () => [
+    uuid: '0000180d-0000-1000-8000-00805f9b34fb',
+    kind: 'primary',
+    characteristics: [
       characteristic('00002a37-0000-1000-8000-00805f9b34fb', { notifiable: true }, notifyCapability),
       characteristic('00002a39-0000-1000-8000-00805f9b34fb', { readable: true }, plainCapability),
     ],
   } as unknown as BlengGattService
-  const session = { services: () => [service] } as unknown as BlengGattSession
+  const session = { services: [service] } as unknown as BlengGattSession
   current.beginDiscoverGatt.mockReturnValue({
-    // `pendingOperation` accepts only an operation submission (wait + cancel); a lane-shaped
-    // double is refused by name rather than awaited forever.
-    discovery: {
-      wait: current.discoveryWait,
-      cancel: jest.fn().mockResolvedValue({}),
-    } as unknown as BlengGattDiscovery,
-  })
-  current.discoveryWait.mockResolvedValue({ session })
+    wait: current.discoveryWait,
+    cancel: jest.fn().mockResolvedValue('requested'),
+  } as unknown as BlengOperation<BlengGattSession>)
+  current.discoveryWait.mockResolvedValue(session)
 }
 
 /** Reaches live notifications through the real UI path. */
@@ -146,28 +142,27 @@ async function subscribed(mode: 'notification' | 'indication' | 'unreported' = '
   await press('workbench-current')
   await press('start-scan')
   await press('next-scan-event')
-  const connection = { beginDisconnect: jest.fn(), beginDiscoverGatt: current.beginDiscoverGatt,
-    beginReadRssi: jest.fn(), awaitEnd: jest.fn().mockReturnValue(current.linkEnd.promise),
+  const connection = {
+    beginDisconnect: jest.fn(),
+    beginDiscoverGatt: current.beginDiscoverGatt,
+    beginReadRssi: jest.fn(),
+    awaitEnd: jest.fn().mockReturnValue(current.linkEnd.promise),
   } as unknown as BlengConnection
   current.beginConnect.mockReturnValue({
-    connect: {
-      wait: jest.fn().mockResolvedValue({ connection } as BlengConnectResult),
-      cancel: jest.fn().mockResolvedValue({}),
-    } as unknown as BlengConnect,
-  })
+    wait: jest.fn().mockResolvedValue(connection),
+    cancel: jest.fn().mockResolvedValue('requested'),
+  } as unknown as BlengOperation<BlengConnection>)
   await press('connect-peripheral')
   acceptDiscovery()
   await press('discover-gatt')
   current.beginSubscription.mockReturnValue({
-    notifications: {
-      waitUntilEnabled: current.enableWait,
-      cancel: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
-      nextEvent: current.nextEvent,
-      beginDisable: current.beginDisable,
-      detach: jest.fn(),
-    } as unknown as BlengSubscription,
-  })
-  current.enableWait.mockResolvedValue(mode === 'unreported' ? {} : { mode })
+    waitUntilEnabled: current.enableWait,
+    cancel: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
+    nextEvent: current.nextEvent,
+    beginDisable: current.beginDisable,
+    detach: jest.fn(),
+  } as unknown as BlengSubscription)
+  current.enableWait.mockResolvedValue(mode === 'unreported' ? undefined : mode)
   // Nothing acts until a characteristic is declared: the strip has no implicit target.
   setKey(NOTIFIABLE)
   await press('gatt-subscribe')
@@ -179,14 +174,16 @@ it('subscribes with the advertised mode and reports the actual mode', async () =
   await press('workbench-current')
   await press('start-scan')
   await press('next-scan-event')
-  const connection = { beginDisconnect: jest.fn(), beginDiscoverGatt: current.beginDiscoverGatt,
-    beginReadRssi: jest.fn() } as unknown as BlengConnection
+  const connection = {
+    beginDisconnect: jest.fn(),
+    beginDiscoverGatt: current.beginDiscoverGatt,
+    beginReadRssi: jest.fn(),
+    awaitEnd: jest.fn(() => new Promise(() => {})),
+  } as unknown as BlengConnection
   current.beginConnect.mockReturnValue({
-    connect: {
-      wait: jest.fn().mockResolvedValue({ connection } as BlengConnectResult),
-      cancel: jest.fn().mockResolvedValue({}),
-    } as unknown as BlengConnect,
-  })
+    wait: jest.fn().mockResolvedValue(connection),
+    cancel: jest.fn().mockResolvedValue('requested'),
+  } as unknown as BlengOperation<BlengConnection>)
   await press('connect-peripheral')
   acceptDiscovery()
   await press('discover-gatt')
@@ -197,15 +194,13 @@ it('subscribes with the advertised mode and reports the actual mode', async () =
   setKey(NOTIFIABLE)
 
   current.beginSubscription.mockReturnValue({
-    notifications: {
-      waitUntilEnabled: current.enableWait,
-      cancel: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
-      nextEvent: current.nextEvent,
-      beginDisable: current.beginDisable,
-      detach: jest.fn(),
-    } as unknown as BlengSubscription,
-  })
-  current.enableWait.mockResolvedValue({ mode: 'indication' })
+    waitUntilEnabled: current.enableWait,
+    cancel: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
+    nextEvent: current.nextEvent,
+    beginDisable: current.beginDisable,
+    detach: jest.fn(),
+  } as unknown as BlengSubscription)
+  current.enableWait.mockResolvedValue('indication')
   await press('gatt-subscribe')
   // The requested mode follows what the characteristic advertises.
   expect(current.beginSubscription).toHaveBeenCalledWith('requireNotification')
@@ -223,39 +218,39 @@ it('detaches the lane after a refused enable and subscribes on the retry', async
   await press('workbench-current')
   await press('start-scan')
   await press('next-scan-event')
-  const connection = { beginDisconnect: jest.fn(), beginDiscoverGatt: current.beginDiscoverGatt,
-    beginReadRssi: jest.fn() } as unknown as BlengConnection
+  const connection = {
+    beginDisconnect: jest.fn(),
+    beginDiscoverGatt: current.beginDiscoverGatt,
+    beginReadRssi: jest.fn(),
+    awaitEnd: jest.fn(() => new Promise(() => {})),
+  } as unknown as BlengConnection
   current.beginConnect.mockReturnValue({
-    connect: {
-      wait: jest.fn().mockResolvedValue({ connection } as BlengConnectResult),
-      cancel: jest.fn().mockResolvedValue({}),
-    } as unknown as BlengConnect,
-  })
+    wait: jest.fn().mockResolvedValue(connection),
+    cancel: jest.fn().mockResolvedValue('requested'),
+  } as unknown as BlengOperation<BlengConnection>)
   await press('connect-peripheral')
   acceptDiscovery()
   await press('discover-gatt')
   const detach = jest.fn()
   current.beginSubscription.mockReturnValue({
-    notifications: {
-      waitUntilEnabled: current.enableWait,
-      cancel: jest.fn<Promise<BlengReceipt>, []>().mockResolvedValue({}),
-      nextEvent: current.nextEvent,
-      beginDisable: current.beginDisable,
-      detach,
-    } as unknown as BlengSubscription,
-  })
+    waitUntilEnabled: current.enableWait,
+    cancel: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
+    nextEvent: current.nextEvent,
+    beginDisable: current.beginDisable,
+    detach,
+  } as unknown as BlengSubscription)
   const refused: BlengFailureInfo = {
     domain: 'operation', code: 'bleng.gatt.write_failed', message: 'ATT error',
     platform: { platform: 'android', code: '14', name: 'BluetoothGatt' },
   } as unknown as BlengFailureInfo
-  current.enableWait.mockResolvedValueOnce({ failure: refused })
+  current.enableWait.mockRejectedValueOnce(new BlengOperationError(refused))
   setKey(NOTIFIABLE)
   await press('gatt-subscribe')
   expect(screen.getByTestId('notify-state')).toHaveTextContent(/^failed$/)
   expect(screen.getByTestId('notify-error')).toHaveTextContent(/14/)
   // The admitted lane is abandoned, so nothing is left attached behind the retry.
   expect(detach).toHaveBeenCalledTimes(1)
-  current.enableWait.mockResolvedValue({ mode: 'notification' })
+  current.enableWait.mockResolvedValue('notification')
   await press('gatt-subscribe')
   expect(screen.getByTestId('notify-state')).toHaveTextContent(/^subscribed$/)
   expect(detach).toHaveBeenCalledTimes(1)
@@ -270,7 +265,7 @@ it('retires the subscription when the link ends instead of claiming it on a dead
   await subscribed()
   expect(screen.getByTestId('notify-state')).toHaveTextContent(/^subscribed$/)
   // The end arrives on the connection's own lane, with no command from this screen.
-  await act(async () => { current.linkEnd.resolve({ ended: { reason: 'unrequested' } }) })
+  await act(async () => { current.linkEnd.resolve({ reason: 'unrequested' }) })
   expect(screen.getByTestId('link-state')).toHaveTextContent(/^disconnected$/)
   // A subscription cannot outlive its link: the phase ends with it, and a pull that could
   // only be answered over that link is withdrawn.
@@ -282,20 +277,20 @@ it('retires the subscription when the link ends instead of claiming it on a dead
 it('counts values from the stream and keeps only the latest eight', async () => {
   await subscribed()
   for (let index = 0; index < 10; index += 1) {
-    current.nextEvent.mockResolvedValue({ value: new Uint8Array([index]) })
+    current.nextEvent.mockResolvedValue({ kind: 'value', value: new Uint8Array([index]) })
     await press('pull-notification')
   }
   expect(screen.getByTestId('notify-count')).toHaveTextContent(/10 values received; 2 omitted/)
   expect(current.nextEvent).toHaveBeenCalledTimes(10)
   // An empty value is a real notification, not a missing one.
-  current.nextEvent.mockResolvedValue({ value: new Uint8Array(0) })
+  current.nextEvent.mockResolvedValue({ kind: 'value', value: new Uint8Array(0) })
   await press('pull-notification')
   expect(screen.getByTestId('notify-count')).toHaveTextContent(/11 values received/)
 })
 
 it('keeps an observation timeout as an error without ending the subscription', async () => {
   await subscribed()
-  current.nextEvent.mockResolvedValue({ failure: deadline })
+  current.nextEvent.mockRejectedValue(new BlengOperationError(deadline))
   await press('pull-notification')
   expect(screen.getByTestId('notify-error')).toHaveTextContent(/observation\/bleng.timeout/)
   expect(screen.getByTestId('notify-state')).toHaveTextContent(/^subscribed$/)
@@ -308,16 +303,16 @@ it('reports a refused disable as unverified, then resolves it from a delivered v
   // that divergence, so the phase reports what is actually known.
   await subscribed()
   current.beginDisable.mockReturnValue({
-    disable: { wait: current.disableWait, cancel: jest.fn().mockResolvedValue({}) },
+    wait: current.disableWait, cancel: jest.fn().mockResolvedValue('requested'),
   })
-  current.disableWait.mockResolvedValue({
-    failure: {
+  current.disableWait.mockRejectedValue(
+    new BlengOperationError({
       domain: 'operation',
       code: 'bleng.gatt.write_failed',
       message: 'ATT error',
       platform: { platform: 'apple', code: '14', name: 'CBATTErrorDomain' },
-    } as unknown as BlengFailureInfo,
-  })
+    } as unknown as BlengFailureInfo),
+  )
   await press('disable-notifications')
   expect(screen.getByTestId('notify-state')).toHaveTextContent(/^unverified$/)
   expect(screen.getByTestId('notify-error')).toHaveTextContent(/14/)
@@ -325,7 +320,7 @@ it('reports a refused disable as unverified, then resolves it from a delivered v
   expect(screen.getByTestId('pull-notification')).toBeEnabled()
 
   // A value arrives: the subscription is live, and the refusal's detail is retired.
-  current.nextEvent.mockResolvedValue({ value: new Uint8Array([0xe1]) })
+  current.nextEvent.mockResolvedValue({ kind: 'value', value: new Uint8Array([0xe1]) })
   await press('pull-notification')
   expect(screen.getByTestId('notify-state')).toHaveTextContent(/^subscribed$/)
   expect(screen.queryByTestId('notify-error')).toBeNull()
@@ -334,18 +329,18 @@ it('reports a refused disable as unverified, then resolves it from a delivered v
 it('keeps a refused disable unverified when no value arrives', async () => {
   await subscribed()
   current.beginDisable.mockReturnValue({
-    disable: { wait: current.disableWait, cancel: jest.fn().mockResolvedValue({}) },
+    wait: current.disableWait, cancel: jest.fn().mockResolvedValue('requested'),
   })
-  current.disableWait.mockResolvedValue({
-    failure: {
+  current.disableWait.mockRejectedValue(
+    new BlengOperationError({
       domain: 'operation',
       code: 'bleng.gatt.write_failed',
       message: 'ATT error',
       platform: { platform: 'apple', code: '14', name: 'CBATTErrorDomain' },
-    } as unknown as BlengFailureInfo,
-  })
+    } as unknown as BlengFailureInfo),
+  )
   await press('disable-notifications')
-  current.nextEvent.mockResolvedValue({ failure: deadline })
+  current.nextEvent.mockRejectedValue(new BlengOperationError(deadline))
   await press('pull-notification')
   // A timeout is not proof that the subscription ended, so the phase stays unverified.
   expect(screen.getByTestId('notify-state')).toHaveTextContent(/^unverified$/)
@@ -354,7 +349,7 @@ it('keeps a refused disable unverified when no value arrives', async () => {
 
 it('ends the stream on its own terminal and stops offering a pull', async () => {
   await subscribed()
-  current.nextEvent.mockResolvedValue({ ended: { reason: 'connectionClosed' } })
+  current.nextEvent.mockResolvedValue({ kind: 'ended', ended: { reason: 'connectionClosed' } })
   await press('pull-notification')
   expect(screen.getByTestId('notify-state')).toHaveTextContent(/^ended$/)
   expect(screen.getByTestId('pull-notification')).toBeDisabled()
@@ -362,7 +357,7 @@ it('ends the stream on its own terminal and stops offering a pull', async () => 
 
 it('ends the stream on overflow instead of hiding the gap', async () => {
   await subscribed()
-  current.nextEvent.mockResolvedValue({ ended: { reason: 'overflowed' } })
+  current.nextEvent.mockResolvedValue({ kind: 'ended', ended: { reason: 'overflowed' } })
   await press('pull-notification')
   expect(screen.getByTestId('notify-state')).toHaveTextContent(/^ended$/)
   expect(screen.getByTestId('pull-notification')).toBeDisabled()
@@ -372,9 +367,9 @@ it('ends the stream on overflow instead of hiding the gap', async () => {
 it('disables through the subscription capability and shows the receipt', async () => {
   await subscribed()
   current.beginDisable.mockReturnValue({
-    disable: { wait: current.disableWait, cancel: jest.fn().mockResolvedValue({}) },
+    wait: current.disableWait, cancel: jest.fn().mockResolvedValue('requested'),
   })
-  current.disableWait.mockResolvedValue({})
+  current.disableWait.mockResolvedValue(undefined)
   expect(current.beginDisable).not.toHaveBeenCalled()
   await press('disable-notifications')
   expect(current.beginDisable).toHaveBeenCalledTimes(1)

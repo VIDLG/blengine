@@ -30,7 +30,7 @@ const event = await scan.nextEvent(5_000);                 // one advertisement 
 const connect = await bleng.beginConnect("1");             // a submitted capability
 const { connection } = await connect.wait(5_000);          // …and its typed terminal
 const gatt = await (await bleng.beginDiscoverGatt(connection)).wait(5_000);
-const sub = await bleng.beginSubscription({ ...where, connection }, "platform_default");
+const sub = await bleng.beginSubscription({ ...where, connection }, "platformDefault");
 await sub.waitUntilEnabled(5_000);
 const value = await sub.nextEvent(5_000);
 ```
@@ -87,7 +87,7 @@ or `lifecycle`. Use `run(capability, { timeoutMs, signal })` to forward an `Abor
 | `begin_read_rssi`, `begin_query_mtu`, `begin_request_mtu` | the platform's own values, never an echo |
 | `begin_set_connection_priority`, `begin_gatt_cache_refresh` | acceptance only |
 | `begin_bond`, `begin_remove_bond` (+ `bond_next`) | the platform's bond receipt, plus progress |
-| `begin_device_query`, `adopt_peripheral`, `adopt_platform` | inventory records / adopted peripheral |
+| `begin_device_query`, `adopt_peripheral`, `begin_adopt_platform` | inventory records / adopted peripheral |
 | `begin_companion_presence`, `companion_presence_next`, `detach_companion_presence` | presence transitions |
 | `begin_subscription` → `wait_subscription_enabled` | `{ subscription, actual_mode }`; values on `subscription_next` / `subscription_next_batch` |
 | `begin_disable_subscription`, `detach_subscription` | the disable command's terminal / local detach |

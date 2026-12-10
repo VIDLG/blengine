@@ -1,13 +1,13 @@
 import type {
+  BlengAdapterEvent,
+  BlengAdapterObservation,
+} from '../types/BlengAdapterObservation'
+import type {
   BlengAdapterSnapshot,
   BlengAdapterState,
   BlengAuthorizationState,
-} from '../../specs/BlengCentral'
-import type {
-  BlengAdapterNext,
-  BlengAdapterObservation,
-  BlengAdapterObservationSubmission,
-} from '../../specs/BlengAdapterObservation'
+} from '../types/BlengCentral'
+import type { BlengEventsOptions } from '../types/BlengOperation'
 import { AdapterState, AuthorizationState } from '../generated/bleng_core'
 import { ForeignAdapterObservation_Tags } from '../generated/bleng_ffi'
 import type {
@@ -16,13 +16,15 @@ import type {
   ForeignAdapterObservation,
   ForeignOwnerStart,
 } from '../generated/bleng_ffi'
+import { BlengOperationError } from '../operation'
 import {
   adapterBridgeFailure,
-  laneUnavailable,
+  centralClosedFailure,
+  resolveTimeoutMs,
   toFfiFailure,
   toStreamEnd,
 } from './errors'
-import { FacadeObject } from './facadeObject'
+import { pullLaneEvents } from './events'
 
 /**
  * Adapter observation lane over the generated `CentralAdapterObservation` proxy.
@@ -34,32 +36,40 @@ export interface LaneOwner {
   readonly isAvailable: () => boolean
 }
 
-export function beginAdapterObservation(owner: LaneOwner): BlengAdapterObservationSubmission {
+export function beginAdapterObservation(owner: LaneOwner): BlengAdapterObservation {
   if (!owner.isAvailable()) {
-    return { failure: laneUnavailable() }
+    throw new BlengOperationError(centralClosedFailure())
   }
 
   try {
     const observation = owner.central.beginObserveAdapter()
-    return { adapterObservation: new CentralAdapterObservationFacade(observation) }
+    return new CentralAdapterObservationFacade(observation)
   } catch (error) {
-    return { failure: toFfiFailure(error, 'Native adapter bridge failed.') }
+    throw new BlengOperationError(toFfiFailure(error, 'Native adapter bridge failed.'))
   }
 }
 
-class CentralAdapterObservationFacade extends FacadeObject implements BlengAdapterObservation {
-  readonly name = 'CentralAdapterObservation'
+class CentralAdapterObservationFacade implements BlengAdapterObservation {
+  constructor(private readonly observation: CentralAdapterObservationLike) {}
 
-  constructor(private readonly observation: CentralAdapterObservationLike) {
-    super()
+  async nextEvent(timeoutMs?: number): Promise<BlengAdapterEvent> {
+    const budget = resolveTimeoutMs(timeoutMs)
+    try {
+      return toAdapterEvent(await this.observation.nextObservation(budget))
+    } catch (error) {
+      if (error instanceof BlengOperationError) {
+        throw error
+      }
+      throw new BlengOperationError(toFfiFailure(error, 'Native adapter bridge failed.'))
+    }
   }
 
-  async nextEvent(timeoutMs: number): Promise<BlengAdapterNext> {
-    try {
-      return toAdapterNext(await this.observation.nextObservation(timeoutMs))
-    } catch (error) {
-      return { failure: toFfiFailure(error, 'Native adapter bridge failed.') }
-    }
+  events(options?: BlengEventsOptions): AsyncIterable<BlengAdapterEvent> {
+    return pullLaneEvents(
+      (timeoutMs) => this.nextEvent(timeoutMs),
+      () => this.detach(),
+      options,
+    )
   }
 
   detach(): void {
@@ -69,20 +79,16 @@ class CentralAdapterObservationFacade extends FacadeObject implements BlengAdapt
       // Detach is observation-only; nothing native to tear down.
     }
   }
-
-  override dispose(): void {
-    this.detach()
-  }
 }
 
-function toAdapterNext(value: ForeignAdapterObservation): BlengAdapterNext {
+function toAdapterEvent(value: ForeignAdapterObservation): BlengAdapterEvent {
   switch (value.tag) {
     case ForeignAdapterObservation_Tags.Snapshot:
-      return { snapshot: toAdapterSnapshot(value.inner.snapshot) }
+      return { kind: 'snapshot', snapshot: toAdapterSnapshot(value.inner.snapshot) }
     case ForeignAdapterObservation_Tags.Ended:
-      return { ended: toStreamEnd(value.inner.reason) }
+      return { kind: 'ended', ended: toStreamEnd(value.inner.reason) }
     default:
-      return { failure: adapterBridgeFailure() }
+      throw new BlengOperationError(adapterBridgeFailure())
   }
 }
 

@@ -4,7 +4,7 @@
  *
  * Both generated modules are faked, so this file never loads the ubrn image and never needs a
  * device or a radio. What is checked is the facade's own projection, capability wiring and
- * `wait`/`cancel` receipts.
+ * `wait`/`cancel` contracts.
  */
 
 jest.mock('../src/generated/bleng_core', () => ({
@@ -101,6 +101,7 @@ jest.mock('../src/generated/bleng_ffi', () => ({
 
 const { wrapConnection } = require('../src/facade/connection')
 const { wrapPeripheral } = require('../src/facade/peripheral')
+const { BlengOperationError } = require('../src/operation')
 
 const FAILURE = {
   domain: 1,
@@ -117,6 +118,17 @@ const FAILURE_INFO = {
 
 function ffiError(failure = FAILURE) {
   return { tag: 'Operation', inner: { failure } }
+}
+
+function expectBlengThrow(fn, failure = FAILURE_INFO) {
+  let caught
+  try {
+    fn()
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBeInstanceOf(BlengOperationError)
+  expect(caught.failure).toEqual(failure)
 }
 
 const CANCEL_REQUESTED = 0
@@ -171,12 +183,14 @@ function makeConnect(connection) {
 }
 
 function makePeripheral(overrides = {}) {
-  return {
+  const peripheral = {
     key: () => 'peer-key',
     localName: () => 'Fixture',
+    samePeripheral: (other) => other === peripheral,
     beginConnect: jest.fn(() => makeConnect()),
     ...overrides,
   }
+  return peripheral
 }
 
 function makeConnection(overrides = {}) {
@@ -212,54 +226,51 @@ function connectThrough(connection, overrides = {}) {
 }
 
 describe('connect', () => {
-  it('returns the spec connect submission and binds one-shot vs auto-connect', () => {
+  it('returns the operation handle and binds one-shot vs auto-connect', () => {
     const peripheral = makePeripheral()
     const facade = wrapPeripheral(peripheral)
 
-    expect(facade.beginConnect()).toMatchObject({ connect: expect.anything() })
+    expect(typeof facade.beginConnect().wait).toBe('function')
     expect(peripheral.beginConnect).toHaveBeenLastCalledWith(false)
 
-    expect(facade.beginAutoConnect()).toMatchObject({ connect: expect.anything() })
+    expect(typeof facade.beginAutoConnect().wait).toBe('function')
     expect(peripheral.beginConnect).toHaveBeenLastCalledWith(true)
   })
 
-  it('projects a refused connect submission as the typed failure', () => {
+  it('throws BlengOperationError for a refused connect submission', () => {
     const peripheral = makePeripheral({
       beginConnect: jest.fn(() => {
         throw ffiError()
       }),
     })
 
-    expect(wrapPeripheral(peripheral).beginConnect()).toEqual({
-      failure: FAILURE_INFO,
-    })
+    expectBlengThrow(() => wrapPeripheral(peripheral).beginConnect())
   })
 
   it('projects a successful connect wait into a BlengConnection facade', async () => {
     const generated = makeConnection()
-    const submission = connectThrough(generated).beginConnect()
+    const op = connectThrough(generated).beginConnect()
 
-    const result = await submission.connect.wait(1_000)
+    const connection = await op.wait(1_000)
 
-    expect(result.connection.localName()).toBe('Fixture')
-    expect(result.connection.isConnected()).toBe(true)
-    expect(await result.connection.awaitEnd(1_000)).toEqual({
-      ended: { reason: 'requested', failure: undefined },
+    expect(connection.localName).toBe('Fixture')
+    expect(connection.isConnected).toBe(true)
+    expect(await connection.awaitEnd(1_000)).toEqual({
+      reason: 'requested',
+      failure: undefined,
     })
   })
 
-  it('projects a failed connect wait as data', async () => {
-    const submission = connectThrough(undefined).beginConnect()
+  it('rejects a failed connect wait with BlengOperationError', async () => {
+    const op = connectThrough(undefined).beginConnect()
 
-    await expect(submission.connect.wait(1_000)).resolves.toEqual({
-      failure: FAILURE_INFO,
-    })
+    await expect(op.wait(1_000)).rejects.toMatchObject({ failure: FAILURE_INFO })
   })
 
-  it('maps the one connection cancel receipt', async () => {
-    const submission = connectThrough(makeConnection()).beginConnect()
+  it('maps the connection cancel receipt', async () => {
+    const op = connectThrough(makeConnection()).beginConnect()
 
-    await expect(submission.connect.cancel()).resolves.toEqual({ outcome: 'requested' })
+    await expect(op.cancel()).resolves.toBe('requested')
   })
 
   it('keeps owner-scoped identity through sameConnection', () => {
@@ -272,7 +283,7 @@ describe('connect', () => {
     expect(first.sameConnection(unrelated)).toBe(false)
   })
 
-  it('projects a failed link end as data', async () => {
+  it('rejects a failed link end with BlengOperationError', async () => {
     const generated = makeConnection({
       awaitEnd: jest.fn(async () => {
         throw ffiError()
@@ -280,22 +291,21 @@ describe('connect', () => {
     })
     const connection = wrapConnection(generated)
 
-    await expect(connection.awaitEnd(1_000)).resolves.toEqual({ failure: FAILURE_INFO })
+    await expect(connection.awaitEnd(1_000)).rejects.toMatchObject({ failure: FAILURE_INFO })
   })
 })
 
 describe('disconnect', () => {
-  it('submits and waits for the disconnect receipt', async () => {
+  it('submits and waits for the disconnect operation', async () => {
     const generated = makeConnection()
     const connection = wrapConnection(generated)
 
-    const submission = connection.beginDisconnect()
-    expect(submission.disconnect).toBeDefined()
-    await expect(submission.disconnect.wait(1_000)).resolves.toEqual({})
-    await expect(submission.disconnect.cancel()).resolves.toEqual({ outcome: 'requested' })
+    const op = connection.beginDisconnect()
+    await expect(op.wait(1_000)).resolves.toBeUndefined()
+    await expect(op.cancel()).resolves.toBe('requested')
   })
 
-  it('projects a refused disconnect submission and a failed wait', async () => {
+  it('throws on refused disconnect submission and rejects on failed wait', async () => {
     const refused = wrapConnection(
       makeConnection({
         beginDisconnect: jest.fn(() => {
@@ -303,14 +313,14 @@ describe('disconnect', () => {
         }),
       }),
     )
-    expect(refused.beginDisconnect()).toEqual({ failure: FAILURE_INFO })
+    expectBlengThrow(() => refused.beginDisconnect())
 
     const failed = wrapConnection(
       makeConnection({
         beginDisconnect: jest.fn(() => makeFailingOperation()),
       }),
     )
-    await expect(failed.beginDisconnect().disconnect.wait(1_000)).resolves.toEqual({
+    await expect(failed.beginDisconnect().wait(1_000)).rejects.toMatchObject({
       failure: FAILURE_INFO,
     })
   })
@@ -366,28 +376,24 @@ describe('GATT discovery and capabilities', () => {
     })
     const connection = wrapConnection(generated)
 
-    const submission = connection.beginDiscoverGatt()
-    expect(submission.discovery).toBeDefined()
-
-    const result = await submission.discovery.wait(1_000)
-    const session = result.session
+    const session = await connection.beginDiscoverGatt().wait(1_000)
     expect(session).toBeDefined()
     expect(session.sameSession(session)).toBe(true)
     expect(session.sameSession(makeTopology(new ArrayBuffer(0), new ArrayBuffer(0)).session)).toBe(
       false,
     )
 
-    const services = session.services()
+    const services = session.services
     expect(services).toHaveLength(1)
-    expect(services[0].uuid()).toBe('fff00000-0000-1000-8000-00805f9b34fb')
-    expect(services[0].kind()).toBe('primary')
+    expect(services[0].uuid).toBe('fff00000-0000-1000-8000-00805f9b34fb')
+    expect(services[0].kind).toBe('primary')
     // Stable: the same discovered capability answers the same id every time.
-    expect(services[0].uuid()).toBe(services[0].uuid())
+    expect(services[0].uuid).toBe(services[0].uuid)
 
-    const characteristics = services[0].characteristics()
+    const characteristics = services[0].characteristics
     expect(characteristics).toHaveLength(1)
-    expect(characteristics[0].uuid()).toBe('fff30000-0000-1000-8000-00805f9b34fb')
-    expect(characteristics[0].properties()).toEqual({
+    expect(characteristics[0].uuid).toBe('fff30000-0000-1000-8000-00805f9b34fb')
+    expect(characteristics[0].properties).toEqual({
       readable: true,
       writableWithResponse: true,
       writableWithoutResponse: false,
@@ -395,24 +401,24 @@ describe('GATT discovery and capabilities', () => {
       indicatable: false,
     })
 
-    const read = await characteristics[0].beginRead().read.wait(1_000)
+    const value = await characteristics[0].beginRead().wait(1_000)
     expect(topology.session.beginReadCharacteristic).toHaveBeenCalledWith(CHAR_ID)
-    expect(read.value).toBeInstanceOf(Uint8Array)
-    expect(read.value.buffer).not.toBe(readSource)
-    expect(read.value).toEqual(new Uint8Array([0x42, 0x6c, 0x65]))
+    expect(value).toBeInstanceOf(Uint8Array)
+    expect(value.buffer).not.toBe(readSource)
+    expect(value).toEqual(new Uint8Array([0x42, 0x6c, 0x65]))
 
     // The projection owns its bytes: mutating the native source cannot change the result.
     new Uint8Array(readSource)[0] = 0xff
-    expect(read.value).toEqual(new Uint8Array([0x42, 0x6c, 0x65]))
+    expect(value).toEqual(new Uint8Array([0x42, 0x6c, 0x65]))
 
-    const descriptors = characteristics[0].descriptors()
+    const descriptors = characteristics[0].descriptors
     expect(descriptors).toHaveLength(1)
-    expect(descriptors[0].uuid()).toBe('fff20000-0000-1000-8000-00805f9b34fb')
+    expect(descriptors[0].uuid).toBe('fff20000-0000-1000-8000-00805f9b34fb')
 
-    const descriptorRead = await descriptors[0].beginRead().read.wait(1_000)
+    const descriptorValue = await descriptors[0].beginRead().wait(1_000)
     expect(topology.session.beginReadDescriptor).toHaveBeenCalledWith(CHAR_ID, DESC_ID)
-    expect(descriptorRead.value).toEqual(new Uint8Array([0x00, 0x00]))
-    expect(descriptorRead.value.buffer).not.toBe(descriptorSource)
+    expect(descriptorValue).toEqual(new Uint8Array([0x00, 0x00]))
+    expect(descriptorValue.buffer).not.toBe(descriptorSource)
   })
 
   it('copies written bytes and maps the public write type', async () => {
@@ -422,28 +428,28 @@ describe('GATT discovery and capabilities', () => {
         beginDiscoverGatt: jest.fn(() => makeOperation(topology.session)),
       }),
     )
-    const result = await connection.beginDiscoverGatt().discovery.wait(1_000)
-    const characteristic = result.session.services()[0].characteristics()[0]
-    const descriptor = characteristic.descriptors()[0]
+    const session = await connection.beginDiscoverGatt().wait(1_000)
+    const characteristic = session.services[0].characteristics[0]
+    const descriptor = characteristic.descriptors[0]
 
     const writeBytes = new Uint8Array([1, 2, 3]).buffer
-    const writeSubmission = characteristic.beginWrite(writeBytes, 'withResponse')
+    const writeOp = characteristic.beginWrite(writeBytes, 'withResponse')
     const [charId, written, writeType] = topology.session.beginWriteCharacteristic.mock.calls[0]
     expect(charId).toBe(CHAR_ID)
     expect(written).not.toBe(writeBytes)
     expect(new Uint8Array(written)).toEqual(new Uint8Array([1, 2, 3]))
     expect(writeType).toBe(0)
-    await expect(writeSubmission.write.wait(1_000)).resolves.toEqual({})
+    await expect(writeOp.wait(1_000)).resolves.toBeUndefined()
 
     const descriptorBytes = new Uint8Array([0x01, 0x00]).buffer
-    const descriptorSubmission = descriptor.beginWrite(descriptorBytes)
+    const descriptorOp = descriptor.beginWrite(descriptorBytes)
     const [dCharId, descId, descriptorWritten] =
       topology.session.beginWriteDescriptor.mock.calls[0]
     expect(dCharId).toBe(CHAR_ID)
     expect(descId).toBe(DESC_ID)
     expect(descriptorWritten).not.toBe(descriptorBytes)
     expect(new Uint8Array(descriptorWritten)).toEqual(new Uint8Array([0x01, 0x00]))
-    await expect(descriptorSubmission.write.wait(1_000)).resolves.toEqual({})
+    await expect(descriptorOp.wait(1_000)).resolves.toBeUndefined()
   })
 
   it('projects the spec subscription lane on a characteristic', async () => {
@@ -451,31 +457,30 @@ describe('GATT discovery and capabilities', () => {
     const topology = makeTopology(new ArrayBuffer(0), new ArrayBuffer(0))
     topology.session.beginEnableNotifications = jest.fn(() => notifications)
 
-    const result = await wrapConnection(
+    const session = await wrapConnection(
       makeConnection({
         beginDiscoverGatt: jest.fn(() => makeOperation(topology.session)),
       }),
-    ).beginDiscoverGatt().discovery.wait(1_000)
-    const characteristic = result.session.services()[0].characteristics()[0]
+    ).beginDiscoverGatt().wait(1_000)
+    const characteristic = session.services[0].characteristics[0]
 
-    const submission = characteristic.beginSubscription('requireIndication')
+    const subscription = characteristic.beginSubscription('requireIndication')
     expect(topology.session.beginEnableNotifications).toHaveBeenCalledWith(CHAR_ID, 2)
 
-    const subscription = submission.notifications
-    await expect(subscription.waitUntilEnabled(1_000)).resolves.toEqual({
-      mode: 'indication',
-    })
-    await expect(subscription.cancel()).resolves.toEqual({ outcome: 'requested' })
+    await expect(subscription.waitUntilEnabled(1_000)).resolves.toBe('indication')
+    await expect(subscription.cancelEnable()).resolves.toBe('requested')
     expect(notifications.cancel).toHaveBeenCalledTimes(1)
 
-    const value = await subscription.nextEvent(1_000)
-    expect(value.value).toBeInstanceOf(Uint8Array)
-    expect(value.value).toEqual(new Uint8Array([9, 9]))
+    const event = await subscription.nextEvent(1_000)
+    expect(event.kind).toBe('value')
+    expect(event.value).toBeInstanceOf(Uint8Array)
+    expect(event.value).toEqual(new Uint8Array([9, 9]))
 
     expect(notifications.nextObservations).toHaveBeenLastCalledWith(64, 1_000)
 
     notifications.nextObservations.mockResolvedValueOnce({ values: [], ended: 1 })
     await expect(subscription.nextEvent(1_000)).resolves.toEqual({
+      kind: 'ended',
       ended: { reason: 'connectionClosed' },
     })
 
@@ -488,27 +493,26 @@ describe('GATT discovery and capabilities', () => {
     expect(new Uint8Array((await subscription.nextEvent(1_000)).value)).toEqual(new Uint8Array([1]))
     expect(new Uint8Array((await subscription.nextEvent(1_000)).value)).toEqual(new Uint8Array([2]))
     await expect(subscription.nextEvent(1_000)).resolves.toEqual({
+      kind: 'ended',
       ended: { reason: 'gattInvalidated' },
     })
     expect(notifications.nextObservations.mock.calls.length).toBe(calls + 1)
 
     // An empty batch with no end reason is a bridge fault, not a guess.
     notifications.nextObservations.mockResolvedValueOnce({ values: [] })
-    const faulted = await subscription.nextEvent(1_000)
-    expect(faulted.failure).toEqual({
-      domain: 'delivery',
-      code: 'bridgeFailure',
-      message: 'Native GATT bridge failed.',
+    await expect(subscription.nextEvent(1_000)).rejects.toMatchObject({
+      failure: {
+        domain: 'delivery',
+        code: 'bridge_failure',
+        message: 'Native GATT bridge failed.',
+      },
     })
-    expect(faulted.value).toBeUndefined()
 
-    // A rejected observation pull is projected as typed failure data.
+    // A rejected observation pull rejects with BlengOperationError.
     notifications.nextObservations.mockRejectedValueOnce(ffiError())
-    await expect(subscription.nextEvent(1_000)).resolves.toEqual({ failure: FAILURE_INFO })
+    await expect(subscription.nextEvent(1_000)).rejects.toMatchObject({ failure: FAILURE_INFO })
 
-    const disable = subscription.beginDisable()
-    expect(disable.disable).toBeDefined()
-    await expect(disable.disable.wait(1_000)).resolves.toEqual({})
+    await expect(subscription.beginDisable().wait(1_000)).resolves.toBeUndefined()
 
     subscription.detach()
     expect(notifications.detach).toHaveBeenCalledTimes(1)
@@ -528,21 +532,21 @@ describe('GATT discovery and capabilities', () => {
     topology.session.beginEnableNotifications = jest.fn(() => notifications)
 
     let ownerAlive = true
-    const result = await wrapConnection(
+    const session = await wrapConnection(
       makeConnection({
         beginDiscoverGatt: jest.fn(() => makeOperation(topology.session)),
       }),
       () => ownerAlive,
-    ).beginDiscoverGatt().discovery.wait(1_000)
-    const characteristic = result.session.services()[0].characteristics()[0]
-    const subscription = characteristic.beginSubscription('platformDefault').notifications
+    ).beginDiscoverGatt().wait(1_000)
+    const characteristic = session.services[0].characteristics[0]
+    const subscription = characteristic.beginSubscription('platformDefault')
 
     // Pull first item so [2] and [3] remain buffered in JS.
     expect(new Uint8Array((await subscription.nextEvent(1_000)).value)).toEqual(new Uint8Array([1]))
 
     // Invalid timeouts must reject BEFORE popping [2].
     for (const badTimeout of [0, -10, 2.5, Number.POSITIVE_INFINITY, 86_400_001]) {
-      await expect(subscription.nextEvent(badTimeout)).resolves.toMatchObject({
+      await expect(subscription.nextEvent(badTimeout)).rejects.toMatchObject({
         failure: { domain: 'input', code: 'invalid_timeout' },
       })
     }
@@ -551,12 +555,13 @@ describe('GATT discovery and capabilities', () => {
     // Owner retirement must clear [3] and return ownerClosed immediately without another native pull.
     ownerAlive = false
     await expect(subscription.nextEvent(1_000)).resolves.toEqual({
+      kind: 'ended',
       ended: { reason: 'ownerClosed' },
     })
     expect(notifications.nextObservations).toHaveBeenCalledTimes(1)
   })
 
-  it('projects read/write/descriptor refusals and failures', async () => {
+  it('throws on read/write/descriptor refusals and rejects on wait failures', async () => {
     const topology = makeTopology(new Uint8Array([1]).buffer, new Uint8Array([2]).buffer)
     topology.session.beginReadCharacteristic = jest.fn(() => {
       throw ffiError()
@@ -567,22 +572,20 @@ describe('GATT discovery and capabilities', () => {
       throw ffiError()
     })
 
-    const result = await wrapConnection(
+    const session = await wrapConnection(
       makeConnection({
         beginDiscoverGatt: jest.fn(() => makeOperation(topology.session)),
       }),
-    ).beginDiscoverGatt().discovery.wait(1_000)
-    const characteristic = result.session.services()[0].characteristics()[0]
-    const descriptor = characteristic.descriptors()[0]
+    ).beginDiscoverGatt().wait(1_000)
+    const characteristic = session.services[0].characteristics[0]
+    const descriptor = characteristic.descriptors[0]
 
-    expect(characteristic.beginRead()).toEqual({ failure: FAILURE_INFO })
-    expect(descriptor.beginWrite(new Uint8Array([]).buffer)).toEqual({
-      failure: FAILURE_INFO,
-    })
+    expectBlengThrow(() => characteristic.beginRead())
+    expectBlengThrow(() => descriptor.beginWrite(new Uint8Array([]).buffer))
     await expect(
-      characteristic.beginWrite(new Uint8Array([]).buffer, 'withoutResponse').write.wait(1_000),
-    ).resolves.toEqual({ failure: FAILURE_INFO })
-    await expect(descriptor.beginRead().read.wait(1_000)).resolves.toEqual({
+      characteristic.beginWrite(new Uint8Array([]).buffer, 'withoutResponse').wait(1_000),
+    ).rejects.toMatchObject({ failure: FAILURE_INFO })
+    await expect(descriptor.beginRead().wait(1_000)).rejects.toMatchObject({
       failure: FAILURE_INFO,
     })
   })
@@ -591,18 +594,15 @@ describe('GATT discovery and capabilities', () => {
 describe('link operations', () => {
   it('projects RSSI', async () => {
     const connection = wrapConnection(makeConnection())
-    const submission = connection.beginReadRssi()
-
-    expect(submission.rssi).toBeDefined()
-    await expect(submission.rssi.wait(1_000)).resolves.toEqual({ rssi: -47 })
+    await expect(connection.beginReadRssi().wait(1_000)).resolves.toBe(-47)
   })
 
   it('projects MTU query and request, forwarding the requested size', async () => {
     const generated = makeConnection()
     const connection = wrapConnection(generated)
 
-    const queried = await connection.beginQueryMtu().mtu.wait(1_000)
-    expect(queried.info).toEqual({
+    const queried = await connection.beginQueryMtu().wait(1_000)
+    expect(queried).toEqual({
       mtu: 23,
       maximumWriteWithResponse: 20,
       maximumWriteWithoutResponse: 20,
@@ -610,12 +610,10 @@ describe('link operations', () => {
 
     const requested = connection.beginRequestMtu(185)
     expect(generated.beginRequestMtu).toHaveBeenCalledWith(185)
-    await expect(requested.mtu.wait(1_000)).resolves.toEqual({
-      info: {
-        mtu: 247,
-        maximumWriteWithResponse: 244,
-        maximumWriteWithoutResponse: 244,
-      },
+    await expect(requested.wait(1_000)).resolves.toEqual({
+      mtu: 247,
+      maximumWriteWithResponse: 244,
+      maximumWriteWithoutResponse: 244,
     })
   })
 
@@ -628,18 +626,15 @@ describe('link operations', () => {
       ['high', 1],
       ['lowPower', 2],
     ]) {
-      const submission = connection.beginSetConnectionPriority(name)
+      const op = connection.beginSetConnectionPriority(name)
       expect(generated.beginSetConnectionPriority).toHaveBeenLastCalledWith(value)
-      await expect(submission.priority.wait(1_000)).resolves.toEqual({})
+      await expect(op.wait(1_000)).resolves.toBeUndefined()
     }
   })
 
   it('projects GATT cache refresh', async () => {
     const connection = wrapConnection(makeConnection())
-    const submission = connection.beginGattCacheRefresh()
-
-    expect(submission.refresh).toBeDefined()
-    await expect(submission.refresh.wait(1_000)).resolves.toEqual({})
+    await expect(connection.beginGattCacheRefresh().wait(1_000)).resolves.toBeUndefined()
   })
 
   it('projects bond, bond progress and remove-bond', async () => {
@@ -648,18 +643,19 @@ describe('link operations', () => {
 
     const bond = connection.beginBond('123456')
     expect(generated.beginCreateBond).toHaveBeenCalledWith('123456')
-    await expect(bond.bond.wait(1_000)).resolves.toEqual({ state: 'bonded' })
-    await expect(bond.bond.nextState(1_000)).resolves.toEqual({
+    await expect(bond.wait(1_000)).resolves.toBe('bonded')
+    await expect(bond.nextState(1_000)).resolves.toEqual({
+      kind: 'state',
       state: 'bonding',
       ended: false,
     })
 
     const remove = connection.beginRemoveBond()
     expect(generated.beginRemoveBond).toHaveBeenCalledTimes(1)
-    await expect(remove.bond.wait(1_000)).resolves.toEqual({ state: 'none' })
+    await expect(remove.wait(1_000)).resolves.toBe('none')
   })
 
-  it('projects bond refusals and failures', async () => {
+  it('throws on bond refusals and rejects on bond wait failures', async () => {
     const refused = wrapConnection(
       makeConnection({
         beginCreateBond: jest.fn(() => {
@@ -667,21 +663,21 @@ describe('link operations', () => {
         }),
       }),
     )
-    expect(refused.beginBond()).toEqual({ failure: FAILURE_INFO })
+    expectBlengThrow(() => refused.beginBond())
 
     const failed = wrapConnection(
       makeConnection({
         beginCreateBond: jest.fn(() => makeFailingOperation()),
       }),
     )
-    await expect(failed.beginBond().bond.wait(1_000)).resolves.toEqual({
+    await expect(failed.beginBond().wait(1_000)).rejects.toMatchObject({
       failure: FAILURE_INFO,
     })
   })
 })
 
 describe('cancel receipts', () => {
-  it('keeps every cancel answer as a receipt, not a failure', async () => {
+  it('returns every cancel answer as a typed outcome, not a failure', async () => {
     const operation = makeOperation()
     operation.cancel = jest.fn(async () => CANCEL_ALREADY_TERMINAL)
     const connection = wrapConnection(
@@ -690,12 +686,10 @@ describe('cancel receipts', () => {
       }),
     )
 
-    await expect(connection.beginDisconnect().disconnect.cancel()).resolves.toEqual({
-      outcome: 'alreadyTerminal',
-    })
+    await expect(connection.beginDisconnect().cancel()).resolves.toBe('alreadyTerminal')
   })
 
-  it('projects a real cancel fault as a failure', async () => {
+  it('rejects a real cancel fault with BlengOperationError', async () => {
     const operation = makeOperation()
     operation.cancel = jest.fn(async () => {
       throw ffiError()
@@ -706,7 +700,7 @@ describe('cancel receipts', () => {
       }),
     )
 
-    await expect(connection.beginDisconnect().disconnect.cancel()).resolves.toEqual({
+    await expect(connection.beginDisconnect().cancel()).rejects.toMatchObject({
       failure: FAILURE_INFO,
     })
   })
@@ -750,15 +744,13 @@ describe('cancel receipts', () => {
         throw ffiError()
       }),
     }
-    const result = await wrapConnection(
+    const discovered = await wrapConnection(
       makeConnection({
         beginDiscoverGatt: jest.fn(() => makeOperation(session)),
       }),
-    ).beginDiscoverGatt().discovery.wait(1_000)
-    const characteristic = result.session.services()[0].characteristics()[0]
+    ).beginDiscoverGatt().wait(1_000)
+    const characteristic = discovered.services[0].characteristics[0]
 
-    await expect(characteristic.beginRead().read.cancel()).resolves.toEqual({
-      outcome: 'requested',
-    })
+    await expect(characteristic.beginRead().cancel()).resolves.toBe('requested')
   })
 })

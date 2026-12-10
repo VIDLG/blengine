@@ -18,9 +18,9 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT_ROOT = PROJECT_ROOT / "api-snapshots"
-SPEC_ROOT = PROJECT_ROOT / "integrations" / "react-native-bleng" / "specs"
+SPEC_ROOT = PROJECT_ROOT / "integrations" / "react-native-bleng" / "src" / "types"
 JS_SRC_ROOT = PROJECT_ROOT / "integrations" / "react-native-bleng" / "src"
-PENDING_SOURCE = JS_SRC_ROOT / "pending.ts"
+OPERATION_SOURCE = JS_SRC_ROOT / "operation.ts"
 INDEX_SOURCE = JS_SRC_ROOT / "index.ts"
 FAILURE_SOURCES = (
     PROJECT_ROOT / "crates" / "bleng" / "src" / "failure.rs",
@@ -44,15 +44,20 @@ _DECLARATIONS = (
 _JS_INTERFACE = re.compile(r"^export interface (\w+)")
 _JS_ALIAS = re.compile(r"^export type (\w+)")
 _JS_METHOD = re.compile(r"^  (\w+)\(([^)]*)\): (.+)$")
+_JS_READONLY_PROP = re.compile(r"^  readonly (\w+): (.+)$")
 _JS_METHOD_START = re.compile(r"^  (\w+)\((.*)$")
 _JS_METHOD_JOINED = re.compile(r"^(\w+)\((.*)\):\s*(.+)$")
 # A direct TypeScript declaration (not a re-export) is `export [async] function/class/...` or a
 # type alias/interface. Overloaded functions repeat the same name; callers dedupe.
-_JS_EXPORT_DECL = re.compile(r"^export (?:interface|type|function|class) (\w+)")
+_JS_EXPORT_DECL = re.compile(
+    r"^export (?:const|interface|type|(?:async )?function|class) (\w+)"
+)
 # A convenience re-export in `src/index.ts`: `export { A, B } from './mod'` (values or types).
-# The `'\./(\w+)'` source specifier deliberately excludes `'../specs/*'` re-exports, so the
-# spec surface is never mistaken for the hand-written convenience layer.
-_INDEX_CONVENIENCE = re.compile(r"^export (?:type )?\{([^}]*)\} from '\./(\w+)'")
+# The `'\./(\w+)'` source specifier deliberately excludes `'./types/*'` re-exports, so the
+# public type surface is never mistaken for the hand-written convenience layer.
+_INDEX_CONVENIENCE = re.compile(
+    r"^export (?:type )?\{([^}]*)\} from '\./(\w+)'", re.MULTILINE | re.DOTALL
+)
 _CODE = re.compile(r'"([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*)"')
 _FUNCTION = re.compile(r"^\s*(?:pub(?:\((?:crate|super)\))? )?(?:async )?fn (\w+)")
 
@@ -92,10 +97,6 @@ def spec_surface() -> list[
     """Every public spec: interfaces with their methods, and the union aliases beside them."""
     specs = []
     for path in sorted(SPEC_ROOT.glob("*.ts")):
-        # `BlengObject.ts` is a base interface and `NativeBlengBridge.ts` is the ubrn install
-        # surface, not part of the capability vocabulary this inventory documents.
-        if path.name in {"BlengObject.ts", "NativeBlengBridge.ts"}:
-            continue
         interfaces: list[tuple[str, list[tuple[str, str, str]]]] = []
         aliases: list[str] = []
         current: str | None = None
@@ -127,6 +128,10 @@ def spec_surface() -> list[
             if alias is not None:
                 aliases.append(alias.group(1))
                 continue
+            prop = _JS_READONLY_PROP.match(line)
+            if prop is not None and current is not None:
+                methods.append((f"readonly {prop.group(1)}", "", prop.group(2)))
+                continue
             method = _JS_METHOD.match(line)
             if method is not None and current is not None:
                 methods.append((method.group(1), method.group(2), method.group(3)))
@@ -139,14 +144,14 @@ def spec_surface() -> list[
     return specs
 
 
-def pending_exports() -> list[str]:
-    """The D7 async/await layer: names `pending.ts` actually exports, overloads deduped.
+def operation_exports() -> list[str]:
+    """The D7 async/await layer: names `operation.ts` actually exports, overloads deduped.
 
     Derived from source on purpose. A hand-typed list would stop matching a rename or removal
-    in `pending.ts` without any gate noticing, which is exactly the drift a freeze forbids.
+    in `operation.ts` without any gate noticing, which is exactly the drift a freeze forbids.
     """
     names: list[str] = []
-    for line in PENDING_SOURCE.read_text(encoding="utf-8").splitlines():
+    for line in OPERATION_SOURCE.read_text(encoding="utf-8").splitlines():
         found = _JS_EXPORT_DECL.match(line)
         if found is not None and found.group(1) not in names:
             names.append(found.group(1))
@@ -156,10 +161,8 @@ def pending_exports() -> list[str]:
 def index_convenience_exports() -> dict[str, list[str]]:
     """Non-spec re-exports in `src/index.ts`, grouped by source module, in file order."""
     modules: dict[str, list[str]] = {}
-    for line in INDEX_SOURCE.read_text(encoding="utf-8").splitlines():
-        found = _INDEX_CONVENIENCE.match(line)
-        if found is None:
-            continue
+    text = INDEX_SOURCE.read_text(encoding="utf-8")
+    for found in _INDEX_CONVENIENCE.finditer(text):
         module = found.group(2)
         names = [name.strip() for name in found.group(1).split(",") if name.strip()]
         modules.setdefault(module, []).extend(names)
@@ -278,7 +281,10 @@ def render() -> str:
         for interface, methods in interfaces:
             lines.append(f"- `{interface}`")
             for method, args, result in methods:
-                lines.append(f"  - `{method}({args}): {result}`")
+                if method.startswith("readonly "):
+                    lines.append(f"  - `{method}: {result}`")
+                else:
+                    lines.append(f"  - `{method}({args}): {result}`")
         if aliases:
             lines.append("- 联合/别名：" + "、".join(f"`{alias}`" for alias in aliases))
         lines.append("")
@@ -290,9 +296,9 @@ def render() -> str:
     convenience = index_convenience_exports()
     # The D7 line is the implementation's own export set, not the re-export list: if `index.ts`
     # ever drops a name, `test_freeze_inventory` fails instead of the document quietly shrinking.
-    convenience["pending"] = pending_exports()
+    convenience["operation"] = operation_exports()
     for module, names in convenience.items():
-        label = "（D7 的 async/await 派生层）" if module == "pending" else ""
+        label = "（D7 的 async/await 派生层）" if module == "operation" else ""
         lines.append(
             f"- `./{module}`{label}：" + "、".join(f"`{name}`" for name in names)
         )
@@ -302,7 +308,7 @@ def render() -> str:
         "",
         "一个 `code` 只有在下列四种组合下才是 wire 字符串，所以按**形状**分组：同一形状内的",
         "字面量就是全部可选值。",
-        "两端的 `BlengFailureMapping` 不做二次命名，桥级只额外产生一个 `bridgeFailure`。",
+        "两端的错误映射不做二次命名，桥级仅额外产生 `bridge_failure`。",
         "",
     ]
     for shape, label, literals in failure_code_groups():
@@ -332,7 +338,7 @@ def render() -> str:
         "| D3 deadline 表达 | 显式 `timeoutMs` |",
         "| D4 错误 taxonomy | 形状冻结，`code` 只追加 |",
         "| D5 可选字段语义 | 缺省即该分支 |",
-        "| D6 平台名类型 | `string` |",
+        "| D6 平台名类型 | `BlengPlatform`（已知平台字面量联合 + 前向兼容字符串） |",
         "| D7 操作模型 | `begin*` / `wait` / `cancel` + 派生 await 层 |",
         "| D8 版本策略 | 开发阶段不承诺兼容 |",
         "| D9 公开包边界 | 冻结包名与入口 |",

@@ -300,13 +300,13 @@ export function tauriTransport(events: TransportEvents): Transport {
           frame({ type: "cancelResult", operation: null, outcome: "notInFlight" });
           return;
         }
-        const result = await pending.cancel();
+        const outcome = await pending.cancel();
         // The daemon frame carries a boolean; the plugin answers with the typed outcome, and only
         // `requested` means a controller accepted the request.
         frame({
           type: "cancelResult",
           operation: "connect",
-          outcome: result.outcome,
+          outcome,
         });
         return;
       }
@@ -532,7 +532,7 @@ export function tauriTransport(events: TransportEvents): Transport {
         // asks the platform and answers with a peripheral id, or a typed refusal. Nothing is
         // connected here either; the frame says `platform` so a client can tell the two apart
         // without relying on request order.
-        const { peripheral } = await run(bleng.adoptPlatform(request.platformId));
+        const { peripheral } = await run(bleng.beginAdoptPlatform(request.platformId));
         frame({ type: "peripheralAdopted", peripheral, source: "platform" });
         return;
       }

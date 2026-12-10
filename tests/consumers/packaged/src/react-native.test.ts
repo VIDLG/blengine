@@ -3,9 +3,11 @@
 // hand-edited barrel or a dependency the tarball forgot shows up here, where `tsc` alone would
 // still be happy.
 import {
+  BlengOperationError,
   failureReason,
-  isBlengFailure,
-  pendingOperation,
+  isBlengError,
+  isBlengTimeout,
+  run,
   shareLane,
 } from '@blengine/react-native-bleng'
 import type { BlengFailureInfo } from '@blengine/react-native-bleng'
@@ -27,13 +29,17 @@ it('falls back to the native message for an unknown code', () => {
   expect(failureReason(failure('delivery.something_new'))).toBe('native display text')
 })
 
-it('narrows a native failure shape', () => {
-  expect(isBlengFailure({ failure: failure('delivery.pull_busy') })).toBe(true)
-  expect(isBlengFailure(null)).toBe(false)
-  expect(isBlengFailure({ failure: { code: 7 } })).toBe(false)
+it('narrows BlengOperationError and bleng.timeout', () => {
+  const busy = new BlengOperationError(failure('delivery.pull_busy'))
+  const timeout = new BlengOperationError(failure('bleng.timeout'))
+  expect(isBlengError(busy)).toBe(true)
+  expect(isBlengTimeout(busy)).toBe(false)
+  expect(isBlengTimeout(timeout)).toBe(true)
+  expect(isBlengError(null)).toBe(false)
+  expect(isBlengError(new Error('other'))).toBe(false)
 })
 
-it('exposes the pending-operation helpers a window programs against', () => {
-  expect(typeof pendingOperation).toBe('function')
+it('exposes the unified operation and lane helpers', () => {
+  expect(typeof run).toBe('function')
   expect(typeof shareLane).toBe('function')
 })

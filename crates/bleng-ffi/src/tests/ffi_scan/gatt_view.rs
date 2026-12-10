@@ -639,7 +639,7 @@ fn legacy_pairing_pin_is_forwarded_to_the_platform_command() {
 }
 
 #[test]
-fn a_retired_supervisor_leaves_every_gatt_capability_detached() {
+fn a_retired_central_leaves_every_gatt_capability_detached() {
     run(|| async {
         let mut fixture = Fixture::new(advertised().into_iter().chain([discover(
             4,

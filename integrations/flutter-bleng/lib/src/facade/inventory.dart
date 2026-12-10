@@ -11,7 +11,7 @@ BlengOperation<List<core.DeviceRecord>> submitDeviceQuery(
   List<String> serviceUuids,
 ) {
   if (!owner.isAvailable()) {
-    throw BlengOperationException(laneUnavailable());
+    throw BlengOperationException(centralClosedFailure());
   }
   try {
     final query = owner.central.beginQueryDevices(
@@ -31,7 +31,7 @@ BlengOperation<List<core.DeviceRecord>> submitDeviceQuery(
 
 BlengPeripheral submitAdoptPeripheral(LaneOwner owner, String key) {
   if (!owner.isAvailable()) {
-    throw BlengOperationException(laneUnavailable());
+    throw BlengOperationException(centralClosedFailure());
   }
   try {
     return BlengPeripheral(
@@ -48,7 +48,7 @@ BlengOperation<BlengPeripheral> submitAdoptPlatform(
   String platformId,
 ) {
   if (!owner.isAvailable()) {
-    throw BlengOperationException(laneUnavailable());
+    throw BlengOperationException(centralClosedFailure());
   }
   try {
     final adoption = owner.central.beginAdoptPlatform(platformId: platformId);

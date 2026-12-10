@@ -34,90 +34,58 @@
 - `BlengAdapterSnapshotEvent`
 - `BlengAdapterEndedEvent`
 - `BlengAdapterObservation`
-  - `nextEvent(timeoutMs: number): Promise<BlengAdapterNext>`
+  - `nextEvent(timeoutMs?: number): Promise<BlengAdapterEvent>`
+  - `events(options?: BlengEventsOptions): AsyncIterable<BlengAdapterEvent>`
   - `detach(): void`
-- `BlengAdapterObservationAccepted`
-- 联合/别名：`BlengAdapterNext`、`BlengAdapterObservationSubmission`
+- 联合/别名：`BlengAdapterEvent`
 
 ### `BlengCentral.ts`
 
 - `BlengAdapterSnapshot`
-- `BlengCloseResult`
-- `BlengInitializeOutcome`
 - `BlengDeviceInfo`
-- `BlengDeviceQueryOutcome`
-- `BlengDeviceQuery`
-  - `wait(timeoutMs: number): Promise<BlengDeviceQueryResult>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengDeviceQueryAccepted`
-- `BlengPeripheralAdoptAccepted`
-- `BlengPlatformAdoptOutcome`
-- `BlengPlatformAdopt`
-  - `wait(timeoutMs: number): Promise<BlengPlatformAdoptResult>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengPlatformAdoptAccepted`
 - `BlengCentral`
-  - `initialize(): Promise<BlengInitializeResult>`
-  - `beginScan(options?: BlengScanOptions): BlengScanSubmission`
-  - `beginDeviceQuery(kind: BlengDeviceQueryKind, serviceUuids: string[]): BlengDeviceQuerySubmission`
-  - `adoptPeripheral(key: string): BlengPeripheralAdoptSubmission`
-  - `adoptPlatform(platformId: string): BlengPlatformAdoptSubmission`
-  - `beginAdapterObservation(): BlengAdapterObservationSubmission`
-  - `beginCompanionPresence(): BlengCompanionPresenceSubmission`
-  - `close(): Promise<BlengCloseResult>`
-- 联合/别名：`BlengAdapterState`、`BlengAuthorizationState`、`BlengInitializeResult`、`BlengDeviceQueryKind`、`BlengDeviceQueryResult`、`BlengDeviceQuerySubmission`、`BlengPeripheralAdoptSubmission`、`BlengPlatformAdoptResult`、`BlengPlatformAdoptSubmission`
+  - `readonly isClosed: boolean`
+  - `initialize(): Promise<BlengAdapterSnapshot>`
+  - `beginScan(options?: BlengScanOptions): BlengScan`
+  - `beginDeviceQuery(kind: BlengDeviceQueryKind, serviceUuids?: string[]): BlengOperation<BlengDeviceInfo[]>`
+  - `adoptPeripheral(key: string): BlengPeripheral`
+  - `beginAdoptPlatform(platformId: string): BlengOperation<BlengPeripheral>`
+  - `beginAdapterObservation(): BlengAdapterObservation`
+  - `beginCompanionPresence(): BlengCompanionPresence`
+  - `close(): Promise<void>`
+- 联合/别名：`BlengAdapterState`、`BlengAuthorizationState`、`BlengDeviceQueryKind`
 
 ### `BlengCompanionPresence.ts`
 
-- `BlengCompanionPresenceEvent`
+- `BlengCompanionPresenceTransitionEvent`
 - `BlengCompanionPresenceEndedEvent`
 - `BlengCompanionPresence`
-  - `nextEvent(timeoutMs: number): Promise<BlengCompanionPresenceNext>`
+  - `nextEvent(timeoutMs?: number): Promise<BlengCompanionPresenceEvent>`
+  - `events(options?: BlengEventsOptions): AsyncIterable<BlengCompanionPresenceEvent>`
   - `detach(): void`
-- `BlengCompanionPresenceAccepted`
-- 联合/别名：`BlengCompanionPresenceNext`、`BlengCompanionPresenceSubmission`
+- 联合/别名：`BlengCompanionPresenceEvent`
 
 ### `BlengConnection.ts`
 
 - `BlengConnection`
-  - `beginDisconnect(): BlengDisconnectSubmission`
-  - `beginDiscoverGatt(): BlengGattDiscoverySubmission`
-  - `beginReadRssi(): BlengRssiSubmission`
-  - `beginRequestMtu(mtu: number): BlengMtuSubmission`
-  - `beginQueryMtu(): BlengMtuSubmission`
-  - `beginSetConnectionPriority(priority: BlengConnectionPriority): BlengPrioritySubmission`
-  - `beginBond(pin?: string): BlengBondSubmission`
-  - `beginRemoveBond(): BlengBondSubmission`
-  - `beginGattCacheRefresh(): BlengGattCacheRefreshSubmission`
-  - `isConnected(): boolean`
-  - `localName(): string | undefined`
-  - `awaitEnd(timeoutMs: number): Promise<BlengConnectionNext>`
-- `BlengConnect`
-  - `wait(timeoutMs: number): Promise<BlengConnectResult>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengDisconnect`
-  - `wait(timeoutMs: number): Promise<BlengReceipt>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengPriority`
-  - `wait(timeoutMs: number): Promise<BlengReceipt>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengBondProgress`
+  - `readonly isConnected: boolean`
+  - `readonly localName: string | undefined`
+  - `sameConnection(other: BlengConnection): boolean`
+  - `beginDisconnect(): BlengOperation<void>`
+  - `beginDiscoverGatt(): BlengOperation<BlengGattSession>`
+  - `beginReadRssi(): BlengOperation<number>`
+  - `beginRequestMtu(mtu: number): BlengOperation<BlengMtuInfo>`
+  - `beginQueryMtu(): BlengOperation<BlengMtuInfo>`
+  - `beginSetConnectionPriority(priority: BlengConnectionPriority): BlengOperation<void>`
+  - `beginBond(pin?: string): BlengBond`
+  - `beginRemoveBond(): BlengBond`
+  - `beginGattCacheRefresh(): BlengOperation<void>`
+  - `awaitEnd(timeoutMs?: number): Promise<BlengEnd>`
+- `BlengBondStateProgress`
+- `BlengBondEndedProgress`
 - `BlengBond`
-  - `wait(timeoutMs: number): Promise<BlengBondResult>`
-  - `cancel(): Promise<BlengReceipt>`
-  - `nextState(timeoutMs: number): Promise<BlengBondProgressResult>`
-- `BlengBondAccepted`
-- `BlengBondOutcome`
-- `BlengGattCacheRefresh`
-  - `wait(timeoutMs: number): Promise<BlengReceipt>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengGattCacheRefreshAccepted`
-- `BlengPriorityAccepted`
-- `BlengConnectionEndedEvent`
-- `BlengConnectAccepted`
-- `BlengConnectOutcome`
-- `BlengDisconnectAccepted`
-- 联合/别名：`BlengConnectionPriority`、`BlengBondState`、`BlengBondSubmission`、`BlengBondResult`、`BlengBondProgressResult`、`BlengGattCacheRefreshSubmission`、`BlengPrioritySubmission`、`BlengConnectionNext`、`BlengConnectSubmission`、`BlengConnectResult`、`BlengDisconnectSubmission`
+  - `nextState(timeoutMs?: number): Promise<BlengBondProgress>`
+- 联合/别名：`BlengConnectionPriority`、`BlengBondState`、`BlengBondProgress`
 
 ### `BlengEnd.ts`
 
@@ -128,65 +96,38 @@
 
 - `BlengPlatformDetails`
 - `BlengFailureInfo`
-- `BlengFailure`
-- `BlengReceipt`
 - 联合/别名：`BlengFailureDomain`、`BlengPlatform`、`BlengCancelOutcome`
 
 ### `BlengGatt.ts`
 
 - `BlengCharacteristicProperties`
 - `BlengGattDescriptor`
-  - `uuid(): string`
-  - `beginRead(): BlengDescriptorReadSubmission`
-  - `beginWrite(value: Uint8Array): BlengDescriptorWriteSubmission`
-- `BlengDescriptorRead`
-  - `wait(timeoutMs: number): Promise<BlengDescriptorReadResult>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengDescriptorWrite`
-  - `wait(timeoutMs: number): Promise<BlengReceipt>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengDescriptorReadAccepted`
-- `BlengDescriptorWriteAccepted`
-- `BlengDescriptorReadOutcome`
+  - `readonly uuid: string`
+  - `beginRead(): BlengOperation<Uint8Array>`
+  - `beginWrite(value: Uint8Array): BlengOperation<void>`
 - `BlengGattSession`
-  - `services(): BlengGattService[]`
+  - `readonly services: BlengGattService[]`
+  - `sameSession(other: BlengGattSession): boolean`
 - `BlengGattService`
-  - `uuid(): string`
-  - `kind(): BlengServiceKind`
-  - `characteristics(): BlengGattCharacteristic[]`
+  - `readonly uuid: string`
+  - `readonly kind: BlengServiceKind`
+  - `readonly characteristics: BlengGattCharacteristic[]`
 - `BlengGattCharacteristic`
-  - `uuid(): string`
-  - `properties(): BlengCharacteristicProperties`
-  - `descriptors(): BlengGattDescriptor[]`
-  - `beginRead(): BlengReadSubmission`
-  - `beginWrite(value: Uint8Array, writeType: BlengWriteType): BlengWriteSubmission`
-  - `beginSubscription(mode: BlengNotificationModeRequest): BlengSubscriptionSubmission`
-- `BlengGattDiscovery`
-  - `wait(timeoutMs: number): Promise<BlengGattDiscoveryResult>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengRead`
-  - `wait(timeoutMs: number): Promise<BlengReadResult>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengWrite`
-  - `wait(timeoutMs: number): Promise<BlengReceipt>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengRssi`
-  - `wait(timeoutMs: number): Promise<BlengRssiResult>`
-  - `cancel(): Promise<BlengReceipt>`
+  - `readonly uuid: string`
+  - `readonly properties: BlengCharacteristicProperties`
+  - `readonly descriptors: BlengGattDescriptor[]`
+  - `beginRead(): BlengOperation<Uint8Array>`
+  - `beginWrite(value: Uint8Array, writeType: BlengWriteType): BlengOperation<void>`
+  - `beginSubscription(mode?: BlengNotificationModeRequest): BlengSubscription`
 - `BlengMtuInfo`
-- `BlengMtu`
-  - `wait(timeoutMs: number): Promise<BlengMtuResult>`
-  - `cancel(): Promise<BlengReceipt>`
-- `BlengGattDiscoveryAccepted`
-- `BlengGattSessionOutcome`
-- `BlengReadAccepted`
-- `BlengWriteAccepted`
-- `BlengRssiAccepted`
-- `BlengMtuAccepted`
-- `BlengReadOutcome`
-- `BlengRssiOutcome`
-- `BlengMtuOutcome`
-- 联合/别名：`BlengWriteType`、`BlengDescriptorReadSubmission`、`BlengDescriptorReadResult`、`BlengDescriptorWriteSubmission`、`BlengServiceKind`、`BlengGattDiscoverySubmission`、`BlengGattDiscoveryResult`、`BlengReadSubmission`、`BlengWriteSubmission`、`BlengReadResult`、`BlengRssiSubmission`、`BlengRssiResult`、`BlengMtuSubmission`、`BlengMtuResult`
+- 联合/别名：`BlengWriteType`、`BlengServiceKind`
+
+### `BlengOperation.ts`
+
+- `BlengEventsOptions`
+- `BlengOperation`
+  - `wait(timeoutMs?: number): Promise<T>`
+  - `cancel(): Promise<BlengCancelOutcome>`
 
 ### `BlengScan.ts`
 
@@ -196,60 +137,52 @@
 - `BlengManufacturerData`
 - `BlengServiceData`
 - `BlengPeripheral`
-  - `key(): string`
-  - `localName(): string | undefined`
-  - `beginConnect(): BlengConnectSubmission`
-  - `beginAutoConnect(): BlengConnectSubmission`
+  - `readonly key: string`
+  - `readonly localName: string | undefined`
+  - `samePeripheral(other: BlengPeripheral): boolean`
+  - `beginConnect(): BlengOperation<BlengConnection>`
+  - `beginAutoConnect(): BlengOperation<BlengConnection>`
 - `BlengScanAdvertisement`
 - `BlengScanAdvertisementEvent`
 - `BlengScanEndedEvent`
-- `BlengScanStop`
-  - `wait(timeoutMs: number): Promise<BlengReceipt>`
-  - `cancel(): Promise<BlengReceipt>`
 - `BlengScan`
-  - `waitUntilStarted(timeoutMs: number): Promise<BlengReceipt>`
-  - `cancelStart(): Promise<BlengReceipt>`
-  - `isScanning(): boolean`
-  - `nextEvent(timeoutMs: number): Promise<BlengScanNext>`
-  - `beginStop(): BlengScanStopSubmission`
+  - `readonly isScanning: boolean`
+  - `waitUntilStarted(timeoutMs?: number): Promise<void>`
+  - `cancelStart(): Promise<BlengCancelOutcome>`
+  - `nextEvent(timeoutMs?: number): Promise<BlengScanEvent>`
+  - `events(options?: BlengEventsOptions): AsyncIterable<BlengScanEvent>`
+  - `beginStop(): BlengOperation<void>`
   - `detach(): void`
-- `BlengScanAccepted`
-- `BlengScanStopAccepted`
-- 联合/别名：`BlengAndroidScanMode`、`BlengAndroidScanPhy`、`BlengScanNext`、`BlengScanSubmission`、`BlengScanStopSubmission`
+- 联合/别名：`BlengAndroidScanMode`、`BlengAndroidScanPhy`、`BlengScanEvent`
 
 ### `BlengSubscription.ts`
 
 - `BlengSubscription`
-  - `waitUntilEnabled(timeoutMs: number): Promise<BlengSubscriptionResult>`
-  - `cancel(): Promise<BlengReceipt>`
-  - `nextEvent(timeoutMs: number): Promise<BlengSubscriptionNext>`
-  - `beginDisable(): BlengSubscriptionDisableSubmission`
+  - `waitUntilEnabled(timeoutMs?: number): Promise<BlengNotificationMode | undefined>`
+  - `cancelEnable(): Promise<BlengCancelOutcome>`
+  - `nextEvent(timeoutMs?: number): Promise<BlengSubscriptionEvent>`
+  - `events(options?: BlengEventsOptions): AsyncIterable<BlengSubscriptionEvent>`
+  - `beginDisable(): BlengOperation<void>`
   - `detach(): void`
-- `BlengSubscriptionDisable`
-  - `wait(timeoutMs: number): Promise<BlengReceipt>`
-  - `cancel(): Promise<BlengReceipt>`
 - `BlengSubscriptionValueEvent`
 - `BlengSubscriptionEndedEvent`
-- `BlengSubscriptionAccepted`
-- `BlengSubscriptionOutcome`
-- `BlengSubscriptionDisableAccepted`
-- 联合/别名：`BlengNotificationModeRequest`、`BlengNotificationMode`、`BlengSubscriptionNext`、`BlengSubscriptionSubmission`、`BlengSubscriptionResult`、`BlengSubscriptionDisableSubmission`
+- 联合/别名：`BlengNotificationModeRequest`、`BlengNotificationMode`、`BlengSubscriptionEvent`
 
 入口标识（D9）：包名 `@blengine/react-native-bleng`、`createBlengCentral()`、
 `getBlengCentral()`、`BlengProvider`、`BlengCentral`。
 JS 便利面（`src/index.ts` 的非规格再导出，冻结时一并算）：
-- `./pending`（D7 的 async/await 派生层）：`Operation`、`OperationSubmission`、`requireAccepted`、`requireOutcome`、`PendingOperation`、`AbortSignalLike`、`BlengOperationError`、`isBlengFailure`、`wasCancelRequested`、`pendingOperation`、`run`
+- `./operation`（D7 的 async/await 派生层）：`DEFAULT_OPERATION_TIMEOUT_MS`、`AbortSignalLike`、`BlengRunOptions`、`BlengOperationError`、`isBlengError`、`isBlengTimeout`、`run`
 - `./reason`：`failureReason`
 - `./provider`：`BlengProvider`、`useBlengCentral`
 - `./central`：`closeBlengCentral`、`createBlengCentral`、`getBlengCentral`
-- `./share`：`shareLane`
+- `./share`：`shareLane`、`ShareableLane`、`SharedLane`、`ShareLaneOptions`
 - `./watch`：`watchAdapter`、`watchEnd`、`StopWatching`
 
 ## 3. 失败 `code` 空间（D4：只允许追加）
 
 一个 `code` 只有在下列四种组合下才是 wire 字符串，所以按**形状**分组：同一形状内的
 字面量就是全部可选值。
-两端的 `BlengFailureMapping` 不做二次命名，桥级只额外产生一个 `bridgeFailure`。
+两端的错误映射不做二次命名，桥级仅额外产生 `bridge_failure`。
 
 ### `bleng.<code>` — BlengError 映射（22）
 
@@ -367,7 +300,7 @@ central.platform_failure
 | D3 deadline 表达 | 显式 `timeoutMs` |
 | D4 错误 taxonomy | 形状冻结，`code` 只追加 |
 | D5 可选字段语义 | 缺省即该分支 |
-| D6 平台名类型 | `string` |
+| D6 平台名类型 | `BlengPlatform`（已知平台字面量联合 + 前向兼容字符串） |
 | D7 操作模型 | `begin*` / `wait` / `cancel` + 派生 await 层 |
 | D8 版本策略 | 开发阶段不承诺兼容 |
 | D9 公开包边界 | 冻结包名与入口 |

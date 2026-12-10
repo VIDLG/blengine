@@ -65,8 +65,8 @@ react {
  *
  * Off by default (the RN template's value). `just react-native formal-host-android-minify` flips it
  * with `-PblengMinifyRelease=true`, because a minified release is a different program: R8 removes
- * everything only named at run time (the Rust seam, Nitro's hybrid objects, JNA's reflective
- * fields), and that gate is the only thing that notices.
+ * everything only named at run time (the Rust JNI seam and JNA's reflective fields), and that
+ * gate is the only thing that notices.
  */
 def enableProguardInReleaseBuilds = (findProperty("blengMinifyRelease") ?: "false").toBoolean()
 
@@ -132,7 +132,7 @@ dependencies {
     // The scene driver observes the App's pinned accessibility surface in-process; this is
     // the same UiAutomator the Appium server used, without the server.
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
-    // The Kotlin-level supervisor tests construct the owner directly. The package keeps the
+    // The Kotlin-level FFI tests construct the owner directly. The package keeps the
     // image as an `implementation` detail, so the tests declare the two artifacts they compile
     // against instead of inheriting them through `api`.
     androidTestImplementation("dev.blengine:bleng:0.1.1")
