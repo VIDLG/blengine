@@ -78,6 +78,14 @@ docs-update:
 docs-install:
     npm ci --ignore-scripts --no-audit --no-fund
 
+# Install local Git pre-commit and pre-push hooks via lefthook.
+hooks-install:
+    lefthook install
+
+# Run a lefthook hook manually (default: pre-commit; e.g. `just hooks-run pre-push`).
+hooks-run hook="pre-commit":
+    lefthook run {{ quote(hook) }}
+
 # Validate Mermaid syntax in project-authored Markdown.
 docs-check-mermaid:
     npm run check:mermaid

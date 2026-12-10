@@ -1,0 +1,84 @@
+# Fast, incremental Git hook gates managed via Pixi (`pixi run just hooks-install`).
+# Skip temporarily for WIP commits with `LEFTHOOK=0 git commit ...` or `--no-verify`.
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: rust-fmt
+      glob: "*.rs"
+      run: >
+        pixi run cargo fmt --all -- --check &&
+        pixi run cargo fmt --manifest-path integrations/tauri-plugin-bleng/Cargo.toml -- --check &&
+        pixi run cargo fmt --manifest-path examples/tauri-quickstart/Cargo.toml -- --check &&
+        pixi run cargo fmt --manifest-path tests/consumers/tauri-bleng/Cargo.toml -- --check
+
+    - name: python-ruff-lint
+      glob: "*.py"
+      run: pixi run ruff check {staged_files}
+
+    - name: python-ruff-format
+      glob: "*.py"
+      run: pixi run ruff format --check {staged_files}
+
+    - name: just-fmt
+      glob:
+        - "justfile"
+        - "just/**/*.just"
+      run: pixi run just --fmt --check
+
+    - name: mermaid-docs
+      glob: "*.md"
+      run: pixi run just docs-check-mermaid
+
+    - name: version-sync
+      glob:
+        - "VERSION"
+        - "Cargo.toml"
+        - "**/Cargo.toml"
+        - "Cargo.lock"
+        - "**/Cargo.lock"
+        - "package.json"
+        - "**/package.json"
+        - "package-lock.json"
+        - "**/package-lock.json"
+        - "**/pubspec.yaml"
+        - "**/*.podspec"
+        - "**/tauri.conf.json"
+        - "README*.md"
+        - "docs/README*.md"
+        - "integrations/**/README*.md"
+      run: pixi run just package::version-check
+
+    - name: api-parity
+      glob:
+        - "integrations/**"
+        - "tools/abi/**"
+        - "crates/bleng-ffi/**"
+      run: pixi run just binding::api-parity
+
+    - name: freeze-inventory
+      glob:
+        - "integrations/react-native-bleng/src/**"
+        - "crates/bleng-core/**"
+        - "crates/bleng-ffi/**"
+        - "api-snapshots/**"
+        - "tools/abi/**"
+      run: pixi run just binding::freeze-inventory-check
+
+pre-push:
+  parallel: true
+  jobs:
+    - name: lint
+      run: pixi run just lint
+
+    - name: version-sync
+      run: pixi run just package::version-check
+
+    - name: api-parity
+      run: pixi run just binding::api-parity
+
+    - name: freeze-inventory
+      run: pixi run just binding::freeze-inventory-check
+
+    - name: abi-snapshots
+      run: pixi run just binding::snapshot-check
