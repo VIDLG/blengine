@@ -20,7 +20,8 @@ WORK_ROOT = PROJECT_ROOT / ".work" / "android-bleng"
 TARGET_ROOT = PROJECT_ROOT / ".work" / "cargo-target" / "bleng-ffi-android"
 GENERATED_ROOT = WORK_ROOT / "generated"
 MAVEN_ROOT = PROJECT_ROOT / ".work" / "staged" / "android-bleng-maven"
-ARTIFACT_PATH = Path("dev/blengine/bleng/0.1.1/bleng-0.1.1.aar")
+BLENG_VERSION = (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+ARTIFACT_PATH = Path(f"dev/blengine/bleng/{BLENG_VERSION}/bleng-{BLENG_VERSION}.aar")
 BLENG_LIBRARY_NAME = "libbleng_ffi.so"
 PACKAGING_PROJECT = PROJECT_ROOT / "crates/bleng-ffi/android"
 CONFIG = PROJECT_ROOT / "crates/bleng-ffi/android/uniffi.bleng.android.toml"

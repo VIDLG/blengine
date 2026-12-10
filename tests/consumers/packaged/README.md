@@ -46,7 +46,7 @@ place a version bump has to be written twice; `tools/tests/packaging/test_dist_c
 built.
 
 `pnpm-workspace.yaml` carries one `overrides` entry: `@blengine/tauri-bleng` depends on
-`@blengine/bleng-core@0.1.1`, a version that exists only in `dist/`, and pnpm resolves each spec
+`@blengine/bleng-core@0.2.0`, a version that exists only in `dist/`, and pnpm resolves each spec
 independently — a direct `file:` dependency does not satisfy the transitive range. This is also why
 the lane is real evidence: it proves an integrator can install *both* tarballs and get a
 compilable graph.

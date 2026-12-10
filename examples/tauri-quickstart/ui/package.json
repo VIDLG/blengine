@@ -1,7 +1,7 @@
 {
   "name": "blengine-quickstart-ui",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@12.4.1",

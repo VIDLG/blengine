@@ -53,7 +53,7 @@ publishing {
         register<MavenPublication>("release") {
             groupId = "dev.blengine"
             artifactId = "bleng"
-            version = "0.1.1"
+            version = file("../../../../VERSION").readText().trim()
             afterEvaluate {
                 from(components["release"])
             }

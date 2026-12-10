@@ -52,7 +52,7 @@ flowchart TD
 
 | 平台 | 消费的预编译原生产物 | 本地构建与准备命令 |
 |---|---|---|
-| **Android** (minSdk 31) | 本地 Maven `dev.blengine:bleng:0.1.1` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | 本地 Maven `dev.blengine:bleng:0.2.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
 | **iOS** (CocoaPods / SwiftPM) | 合并 `BlengFfi` Pod 与 `BlengFfiNative.xcframework`（`.work/staged/apple-bleng-react-native/BlengFfi`） | `pixi run just react-native::stage-apple-bleng` |
 
 Apple 端将纯 Rust CoreBluetooth 后端 `backends/apple`（`objc2`）直接静态编译进 `libbleng_ffi.a`，由 `Central.nativeApple` 进程内装配；Android 端将 `backends/android` 与 `BlengSeam.java` 统一打包在单一 `dev.blengine:bleng` AAR 中，由 `Central.nativeAndroid` 装配。

@@ -25,7 +25,9 @@ from pathlib import Path
 # predates `tomllib`, so it sorts it with the third-party block; this note is why.
 import tomllib
 
+from tools.packaging import android_aar
 from tools.packaging.bump_version import check_version_sync
+from tools.react_native import stage_apple
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -56,18 +58,15 @@ CARGO_MANIFESTS = (
     "tests/consumers/tauri-bleng/Cargo.toml",
 )
 # The RN and Flutter podspecs deliberately read their version from their package manifest
-# (`package.json` / `pubspec.yaml`); the staging template carries the literal version.
+# (`package.json` / `pubspec.yaml`); `stage_apple.py` reads `VERSION` directly at import time.
 DELEGATING_PODSPECS = (
     "integrations/react-native-bleng/BlengReactNative.podspec",
     "integrations/flutter-bleng/ios/flutter_bleng.podspec",
     "integrations/flutter-bleng/macos/flutter_bleng.podspec",
 )
-# `dev/blengine/bleng/<version>/bleng-<version>.aar`
-MAVEN_ARTIFACT = "tools/packaging/android_aar.py"
 CONSUMER = "tests/consumers/packaged"
 CONSUMER_OVERRIDES = "tests/consumers/packaged/pnpm-workspace.yaml"
 
-GRADLE_VERSION = re.compile(r'^\s*version = "([^"]+)"$', re.MULTILINE)
 PODSPEC_VERSION = re.compile(r'spec\.version\s*=\s*"([^"]+)"')
 PODSPEC_LICENSE = re.compile(r'spec\.license\s*=\s*\{\s*:type\s*=>\s*"([^"]+)"')
 FILE_SPEC = re.compile(r"file:(?:[^\"\s]+/)?(\d+\.\d+\.\d+)/[^\"\s]+")
@@ -123,27 +122,30 @@ class VersionTests(unittest.TestCase):
             with self.subTest(manifest=relative):
                 self.assertEqual(cargo_package(relative)["version"], version())
 
-    def test_every_gradle_publication_matches(self) -> None:
+    def test_every_gradle_publication_delegates_to_version_file(self) -> None:
         for relative in GRADLE_PUBLICATIONS:
             with self.subTest(build=relative):
                 text = (PROJECT_ROOT / relative).read_text(encoding="utf-8")
-                declared = GRADLE_VERSION.findall(text)
-                self.assertEqual(
-                    len(declared), 1, f"expected one publication version in {relative}"
+                self.assertIn(
+                    'version = file("../../../../VERSION").readText().trim()',
+                    text,
+                    f"expected {relative} to read VERSION dynamically",
                 )
-                self.assertEqual(declared[0], version())
+        rn_app_gradle = (
+            PROJECT_ROOT / "tests/consumers/react-native-bleng/android/app/build.gradle"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            'def blengVersion = file("../../../../../VERSION").text.trim()',
+            rn_app_gradle,
+        )
+        self.assertIn(
+            'androidTestImplementation("dev.blengine:bleng:${blengVersion}")',
+            rn_app_gradle,
+        )
 
-    def test_every_literal_podspec_matches(self) -> None:
-        for relative in PODSPECS:
-            if relative in DELEGATING_PODSPECS:
-                continue
-            with self.subTest(podspec=relative):
-                declared = set(
-                    PODSPEC_VERSION.findall(
-                        (PROJECT_ROOT / relative).read_text("utf-8")
-                    )
-                )
-                self.assertEqual(declared, {version()})
+    def test_every_staged_podspec_matches_version(self) -> None:
+        declared = set(PODSPEC_VERSION.findall(stage_apple.BLENG_FFI_PODSPEC))
+        self.assertEqual(declared, {version()})
 
     def test_every_pubspec_manifest_matches(self) -> None:
         for relative in PUBSPEC_MANIFESTS:
@@ -167,8 +169,10 @@ class VersionTests(unittest.TestCase):
                 )
 
     def test_the_maven_artifact_path_matches(self) -> None:
-        text = (PROJECT_ROOT / MAVEN_ARTIFACT).read_text(encoding="utf-8")
-        self.assertIn(f"dev/blengine/bleng/{version()}/bleng-{version()}.aar", text)
+        self.assertEqual(
+            android_aar.ARTIFACT_PATH,
+            Path(f"dev/blengine/bleng/{version()}/bleng-{version()}.aar"),
+        )
 
     def test_the_artifact_consumer_pins_this_version(self) -> None:
         declared = json.loads(

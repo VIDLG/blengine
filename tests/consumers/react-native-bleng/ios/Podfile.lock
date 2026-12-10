@@ -1,6 +1,6 @@
 PODS:
-  - BlengFfi (0.1.1)
-  - BlengReactNative (0.1.1):
+  - BlengFfi (0.2.0)
+  - BlengReactNative (0.2.0):
     - BlengFfi
     - React-Core
     - React-jsi

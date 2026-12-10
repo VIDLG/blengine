@@ -1,7 +1,7 @@
 name: flutter_bleng_host
 description: Formal Flutter RF consumer workbench consuming flutter_bleng over the standard in-process file-IPC scene protocol.
 publish_to: 'none'
-version: 0.1.1
+version: 0.2.0
 
 environment:
   sdk: '>=3.10.0 <4.0.0'

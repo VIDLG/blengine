@@ -85,26 +85,6 @@ PUBSPEC_LOCKFILES = (
 
 ANCHORED_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
-        "crates/bleng-ffi/android/bindings/build.gradle.kts",
-        re.compile(r'^(\s*version = ")\d+\.\d+\.\d+(")$', re.MULTILINE),
-        r"\g<1>{version}\g<2>",
-    ),
-    (
-        "tests/consumers/react-native-bleng/android/app/build.gradle",
-        re.compile(r"(dev\.blengine:bleng:)\d+\.\d+\.\d+"),
-        r"\g<1>{version}",
-    ),
-    (
-        "tools/packaging/android_aar.py",
-        re.compile(r"dev/blengine/bleng/\d+\.\d+\.\d+/bleng-\d+\.\d+\.\d+\.aar"),
-        "dev/blengine/bleng/{version}/bleng-{version}.aar",
-    ),
-    (
-        "tools/react_native/stage_apple.py",
-        re.compile(r'(spec\.version\s*=\s*")\d+\.\d+\.\d+(")'),
-        r"\g<1>{version}\g<2>",
-    ),
-    (
         "tests/consumers/packaged/pnpm-workspace.yaml",
         re.compile(r"(@blengine/bleng-core@)\d+\.\d+\.\d+"),
         r"\g<1>{version}",

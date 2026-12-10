@@ -1,6 +1,6 @@
 {
   "name": "@blengine/bleng-wire",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "MIT",
   "private": true,
   "description": "Generated daemon wire-protocol schema (ts-rs output from crates/bleng-wire). Do not edit index.ts by hand.",
@@ -13,6 +13,6 @@
     ".": "./index.ts"
   },
   "dependencies": {
-    "@blengine/bleng-core": "0.1.1"
+    "@blengine/bleng-core": "0.2.0"
   }
 }

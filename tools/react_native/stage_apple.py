@@ -16,9 +16,11 @@ RN_PACKAGE = PROJECT_ROOT / "integrations" / "react-native-bleng"
 # 90 MB image; npm's `files` allowlist never ships this directory.
 SPM_IMAGE = RN_PACKAGE / "apple" / "BlengFfiNative.xcframework"
 
+BLENG_VERSION = (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+
 BLENG_FFI_PODSPEC = """Pod::Spec.new do |spec|
   spec.name         = "BlengFfi"
-  spec.version      = "0.1.1"
+  spec.version      = "__BLENG_VERSION__"
   spec.summary      = "Staged BLeng Stable UniFFI Swift bindings"
   spec.description  = "Generated React Native BLeng dependency for the combined UniFFI image."
   spec.homepage     = "https://github.com/VIDLG/blengine"
@@ -44,7 +46,7 @@ HEADER
     "OTHER_LDFLAGS[sdk=iphoneos*]" => "$(inherited) -force_load \\\"#{File.join(__dir__, "BlengFfiNative.xcframework", "ios-arm64", "libbleng_ffi.a")}\\\"",
   }
 end
-"""
+""".replace("__BLENG_VERSION__", BLENG_VERSION)
 
 
 def stage() -> None:
