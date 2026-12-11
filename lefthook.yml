@@ -33,6 +33,8 @@ pre-commit:
     - name: version-sync
       glob:
         - "VERSION"
+        - "CHANGELOG.md"
+        - "CHANGELOG.zh-CN.md"
         - "Cargo.toml"
         - "**/Cargo.toml"
         - "Cargo.lock"

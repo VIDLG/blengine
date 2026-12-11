@@ -16,6 +16,12 @@ import json
 import re
 from pathlib import Path
 
+from tools.packaging.changelog import (
+    CHANGELOG_EN,
+    CHANGELOG_ZH,
+    check_changelog_sync,
+)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
@@ -360,7 +366,10 @@ def bump_version(
 def check_version_sync(*, root: Path = PROJECT_ROOT) -> list[str]:
     """Return all owned files that disagree with `root / VERSION` without modifying disk."""
     current = (root / "VERSION").read_text(encoding="utf-8").strip()
-    return bump_version(current, root=root, check_only=True)
+    drifted = bump_version(current, root=root, check_only=True)
+    if (root / CHANGELOG_EN).is_file() or (root / CHANGELOG_ZH).is_file():
+        drifted.extend(check_changelog_sync(current, root=root))
+    return drifted
 
 
 def main() -> int:
@@ -389,6 +398,10 @@ def main() -> int:
             or (resolved_root / "VERSION").read_text(encoding="utf-8").strip()
         )
         drifted = bump_version(target, root=resolved_root, check_only=True)
+        if (resolved_root / CHANGELOG_EN).is_file() or (
+            resolved_root / CHANGELOG_ZH
+        ).is_file():
+            drifted.extend(check_changelog_sync(target, root=resolved_root))
         if drifted:
             print(f"version_drift={len(drifted)} expected={target}")
             for rel in drifted:
@@ -402,6 +415,18 @@ def main() -> int:
     print(f"version={args.version} updated_files={len(changed)}")
     for rel in changed:
         print(f"  {rel}")
+    if (resolved_root / CHANGELOG_EN).is_file() or (
+        resolved_root / CHANGELOG_ZH
+    ).is_file():
+        changelog_issues = check_changelog_sync(args.version, root=resolved_root)
+        if changelog_issues:
+            print(
+                f"changelog_pending={len(changelog_issues)} "
+                f"(add ## [{args.version}] to {CHANGELOG_EN} and {CHANGELOG_ZH}; "
+                f"run `pixi run just package::changelog-draft {args.version}`)"
+            )
+            for issue in changelog_issues:
+                print(f"  {issue}")
     return 0
 
 

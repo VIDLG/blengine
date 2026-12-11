@@ -1,6 +1,6 @@
 # BLEngine
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Project Homepage](https://vidlg.github.io/blengine/) · [GitHub Releases](https://github.com/VIDLG/blengine/releases)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md) · [Project Homepage](https://vidlg.github.io/blengine/) · [GitHub Releases](https://github.com/VIDLG/blengine/releases)
 
 [![CI](https://github.com/VIDLG/blengine/actions/workflows/ci.yml/badge.svg)](https://github.com/VIDLG/blengine/actions/workflows/ci.yml)
 [![Packages](https://github.com/VIDLG/blengine/actions/workflows/packages.yml/badge.svg)](https://github.com/VIDLG/blengine/actions/workflows/packages.yml)

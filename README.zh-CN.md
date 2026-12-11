@@ -1,6 +1,6 @@
 # BLEngine
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [在线项目主页](https://vidlg.github.io/blengine/) · [GitHub Releases 发布页](https://github.com/VIDLG/blengine/releases)
+[English](README.md) · [简体中文](README.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [在线项目主页](https://vidlg.github.io/blengine/) · [GitHub Releases 发布页](https://github.com/VIDLG/blengine/releases)
 
 [![CI](https://github.com/VIDLG/blengine/actions/workflows/ci.yml/badge.svg)](https://github.com/VIDLG/blengine/actions/workflows/ci.yml)
 [![Packages](https://github.com/VIDLG/blengine/actions/workflows/packages.yml/badge.svg)](https://github.com/VIDLG/blengine/actions/workflows/packages.yml)

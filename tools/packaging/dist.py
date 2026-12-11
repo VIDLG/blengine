@@ -47,6 +47,11 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from tools.packaging.changelog import (
+    find_release_notes,
+    render_release_notes_markdown,
+)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DIST = PROJECT_ROOT / "dist"
 
@@ -1068,7 +1073,13 @@ def _release_index(
     return {"assets": entries, "schema": 1, "version": version}
 
 
-def _write_release(directories: list[Path], release: Path, version: str) -> Path:
+def _write_release(
+    directories: list[Path],
+    release: Path,
+    version: str,
+    *,
+    changelog_root: Path | None = PROJECT_ROOT,
+) -> Path:
     """Render one release directory from already-validated package directories."""
     release.mkdir(parents=True, exist_ok=True)
 
@@ -1127,6 +1138,15 @@ def _write_release(directories: list[Path], release: Path, version: str) -> Path
     report = [
         f"# Release {version}",
         "",
+    ]
+    notes = (
+        find_release_notes(version, root=changelog_root)
+        if changelog_root is not None
+        else None
+    )
+    if notes is not None:
+        report += render_release_notes_markdown(notes) + ["", "## Artifacts", ""]
+    report += [
         "Attach every file in this directory to one GitHub Release. Verify with:",
         "",
         "```sh",

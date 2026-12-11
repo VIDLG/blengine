@@ -164,6 +164,15 @@ Updating snapshots is a **reviewed act**, never a repair:
 
 - Inspect `git status` first. Preserve unrelated changes; never stash, reset, clean, commit, push,
   or create branches unless explicitly requested.
+- **Version bumps & Release Notes:** Whenever bumping `VERSION` or cutting a release (`vX.Y.Z`):
+  1. Run `pixi run just package::changelog-draft <X.Y.Z>` (and inspect `git log <prev_tag>..HEAD`)
+     to synthesize concise, user-facing release notes (Added / Changed / Fixed / Removed / Breaking).
+  2. Prepend matching `## [<X.Y.Z>] - YYYY-MM-DD` sections to both `CHANGELOG.md` (English) and
+     `CHANGELOG.zh-CN.md` (Simplified Chinese).
+  3. Run `pixi run just package::bump-version <X.Y.Z>` and `pixi run just package::version-check`
+     (which enforces manifest, lockfile, and bilingual changelog parity).
+  4. `just package::release` / `.github/workflows/release.yml` automatically embeds the English notes
+     and collapsible Chinese `<details>` notes + `Full Changelog` link into `RELEASE.md`.
 - Keep one architecture plan (`.plan/PLAN.md`), durable designs in `docs/research/`, candidate run
   facts in `docs/testing/reports/`, and consumer ownership in `tests/consumers/README.md`.
 - Start with targeted checks, then combined gates (`just verify`, `just tauri::gate`,

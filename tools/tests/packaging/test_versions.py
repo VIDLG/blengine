@@ -177,7 +177,7 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(
             check_version_sync(root=PROJECT_ROOT),
             [],
-            "run `pixi run just package::bump-version <VERSION>` to synchronize drifted files",
+            "run `pixi run just package::bump-version <VERSION>` and update CHANGELOG*.md to synchronize drifted files",
         )
 
 

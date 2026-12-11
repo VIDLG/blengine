@@ -99,9 +99,21 @@ flutter-spm-manifest tag=default_tag:
 bump-version version:
     python -m tools.packaging.bump_version {{quote(version)}}
 
-# Verify every owned manifest, lockfile, and doc declaration matches `VERSION` without writing.
+# Verify every owned manifest, lockfile, doc declaration, and CHANGELOG*.md matches `VERSION`.
 version-check:
     python -m tools.packaging.bump_version --check
+
+# Print a commit summary and draft skeleton since the latest `v*` tag for curating CHANGELOG*.md.
+changelog-draft version:
+    python -m tools.packaging.changelog draft {{quote(version)}}
+
+# Verify `CHANGELOG.md` and `CHANGELOG.zh-CN.md` are synchronized and cover `VERSION`.
+changelog-check:
+    python -m tools.packaging.changelog check
+
+# Preview the exact bilingual GitHub Release notes block rendered for `version`.
+release-notes version=trim(read(justfile_directory() + "/VERSION")):
+    python -m tools.packaging.changelog render {{quote(version)}}
 
 # Tooling tests (no pnpm, no network).
 test:
