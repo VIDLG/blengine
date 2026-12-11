@@ -50,7 +50,7 @@ answers typed (a promise per terminal) and the streams bounded (: `begin*` retur
 - **Package**: `@blengine/tauri-bleng` (the `guest-js` directory). Its scope matches
   `@blengine/react-native-bleng`; the name says which framework's adapter it is. The dashboard
   consumes it by source (an alias in `tsconfig`/`vite.config.ts`), and `just package::tauri-guest`
-  packs the same directory into `dist/@blengine/tauri-bleng/0.2.0/` for an integrator. Its shared
+  packs the same directory into `dist/@blengine/tauri-bleng/0.2.1/` for an integrator. Its shared
   types come from `@blengine/bleng-core` by **package name**, so the packed file has no
   checkout-relative import.
 - **Plugin / ACL key**: `bleng` — the crate name minus `tauri-plugin-`.

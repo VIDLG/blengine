@@ -60,7 +60,7 @@ flowchart TD
 
 | 目标平台 | 消费的原生产物 | 本地仓库前置构建命令 |
 |---|---|---|
-| **Android** (minSdk 31) | 本地 Maven 仓库中的 `dev.blengine:bleng:0.2.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | 本地 Maven 仓库中的 `dev.blengine:bleng:0.2.1` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
 | **iOS** | SwiftPM `BlengFfiNative.xcframework` 二进制目标（`ios/flutter_bleng/Package.swift` + `.work/staged/apple-bleng`） | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 | **macOS** | 链接 Apple CoreBluetooth 后端的 `libbleng_ffi.dylib`（`.work/cargo-target/apple/`） | `pixi run just flutter::macos-bleng-build` |
 

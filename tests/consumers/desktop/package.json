@@ -1,7 +1,7 @@
 {
   "name": "bleng-desktop-consumer",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "packageManager": "pnpm@12.4.1",
   "description": "Desktop lane consumer: the shared dashboard in a real browser against the real daemon, over the browser carrier.",
