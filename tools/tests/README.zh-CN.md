@@ -12,7 +12,7 @@
 - `platform/android/` 与 `platform/ios/`：ADB / CoreDevice 驱动、设备独占租约、权限对账、R8 DEX 混淆接缝审计与 iOS 状态恢复规则；
 - `rf/`：统一移动端（`rn` / `tauri` / `flutter`）射频运行器、CLI、封存证据包校验、动作账本、工作台控件 ID 对齐与外设配置校验；
 - `scenes/`：跨语言 `handoffs.json` / `receipts.json` 词表一致性、场景能力目录与计划 Schema；
-- `react_native/` 与 `tauri/`：框架专属构建、CocoaPods 准备、TypeDoc/API 文档同步与配方连通性校验；
+- `react_native/` 与 `tauri/`：框架专属构建、SwiftPM 消费者构建与拓扑校验、TypeDoc/API 文档同步与配方连通性校验；
 - `observed/`：**真机观测回归集**——专门使用物理设备真实返回过的历史原始报文作为测试输入（强制以 `test_regression_*` 命名并附带日期出处注释，由 `observed/test_population.py` 守卫）；
 - `support/`：仅供测试引用的共享假对象与测试夹具（严禁被生产工具模块导入）。
 

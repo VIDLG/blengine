@@ -30,7 +30,7 @@ flowchart LR
 | 验证层 | 执行入口 | 验证内容与证据边界 |
 |---|---|---|
 | **1. 前端 UI 与状态机单测（Jest）** | `just react-native::formal-host-test` | 仅 Mock 公开入口 `createBlengCentral()`（`src/**/*.test.[jt]s?(x)`）：覆盖非就绪蓝牙快照、扫描/连接独立授权、生命周期点击互斥、`Tests → Current run → Evidence` 切页状态隔离、32 条有界证据摘要、单次扫描回执消费与 `closedWithError` 诚实呈现。 |
-| **2. 离线编译、R8 混淆与 Pods 门禁** | `formal-host-check`、`formal-host-android-minify`、`formal-host-ios-build` | TS 类型与 Android Autolinking 校验、强制开启 R8 混淆构建 Release APK 并扫描 DEX 校验 `BlengSeam` 28/28 个 JNI 入口存活、CocoaPods 准备回执防漂移校验（`pods-preparation.json`）及无签名 iOS 模拟器 `build-for-testing`。 |
+| **2. 离线编译、R8 混淆与 SwiftPM 门禁** | `formal-host-check`、`formal-host-android-minify`、`formal-host-ios-build` | TS 类型与 Android Autolinking 校验、强制开启 R8 混淆构建 Release APK 并扫描 DEX 校验 `BlengSeam` 28/28 个 JNI 入口存活、RN 0.89+ SwiftPM 离线自动链接同步（`setup-apple-spm.js update`）及无签名 iOS 模拟器 `build-for-testing`。 |
 | **3. 原生 JSI 桥接与引擎重载门禁** | `formal-host-android-engine-reload`、`formal-host-android-companion-presence`、`formal-host-ios-native-test`、`formal-host-ios-ui-test` | 验证真实 `ReactHost.reload()` / `RCTHost` 销毁时旧 Owner 在 10 秒预算内退役且不阻塞新会话、Android `CompanionDeviceService` 在场状态流转，以及 Hermes JSI 宿主对象挂载。 |
 | **4. 托管 18 场景真机射频链路** | `formal-host-{android,ios}-managed-{scene,sequence}`、`formal-host-{android,ios}-manual-bonding` | 物理 Android 手机或签名 iPhone 对接经实时鉴证的 **nRF52840 Multifunction Fault v2 + BTP** 外设，通过进程内原子文件 IPC 驱动（零 Appium / WebDriverAgent / XCTest UI 服务），每场景产出可离线复核的封存证据包。 |
 
@@ -86,7 +86,7 @@ pixi run just react-native::formal-host-test
 pixi run just react-native::formal-host-android-build          # 构建 debug APK + androidTest APK
 pixi run just react-native::formal-host-android-build release  # 构建内置 JS Bundle 的 release 候选 APK
 pixi run just react-native::formal-host-android-minify         # R8 混淆构建 + BlengSeam 28/28 JNI 方法审计
-pixi run just react-native::formal-host-ios-build              # 传 true 可显式刷新 CocoaPods 准备回执
+pixi run just react-native::formal-host-ios-build              # 传 true 允许刷新 SwiftPM 产物缓存
 
 # 3. 模拟器 / 真机原生契约与引擎热重载门禁（需显式传入目标设备 ID）：
 pixi run just react-native::formal-host-ios-native-test <SIMULATOR_UDID>

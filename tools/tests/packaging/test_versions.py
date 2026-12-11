@@ -1,9 +1,9 @@
 """One version, one license, everywhere they are declared.
 
-The shipped version is written in more places than anyone remembers: three npm `package.json`s,
-three Gradle publications, two podspec templates (one of them inline in a staging tool), the Maven
-artifact path the Android packager asserts, the artifact-only consumer's pinned `file:` paths, and
-the three standalone Cargo manifests (the Tauri plugin and the two apps).
+The shipped version is written in more places than anyone remembers: four npm `package.json`s,
+the Flutter `pubspec.yaml`, Gradle publications, the Maven artifact path the Android packager
+asserts, the artifact-only consumer's pinned `file:` paths, and the three standalone Cargo
+manifests (the Tauri plugin and the two apps).
 A bump that misses one of them either publishes two versions under one name or leaves the consumer
 pointing at a tarball nobody will build.
 
@@ -27,7 +27,6 @@ import tomllib
 
 from tools.packaging import android_aar
 from tools.packaging.bump_version import check_version_sync
-from tools.react_native import stage_apple
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -42,12 +41,6 @@ NPM_LOCKFILES = (
     "tests/consumers/react-native-bleng/package-lock.json",
 )
 GRADLE_PUBLICATIONS = ("crates/bleng-ffi/android/bindings/build.gradle.kts",)
-PODSPECS = (
-    "integrations/react-native-bleng/BlengReactNative.podspec",
-    "integrations/flutter-bleng/ios/flutter_bleng.podspec",
-    "integrations/flutter-bleng/macos/flutter_bleng.podspec",
-    "tools/react_native/stage_apple.py",
-)
 PUBSPEC_MANIFESTS = ("integrations/flutter-bleng/pubspec.yaml",)
 # The standalone workspaces (the Tauri plugin and the two apps) are not members of the root
 # workspace, so the root `[workspace.package]` does not reach them: each declares its own package
@@ -57,18 +50,9 @@ CARGO_MANIFESTS = (
     "examples/tauri-quickstart/Cargo.toml",
     "tests/consumers/tauri-bleng/Cargo.toml",
 )
-# The RN and Flutter podspecs deliberately read their version from their package manifest
-# (`package.json` / `pubspec.yaml`); `stage_apple.py` reads `VERSION` directly at import time.
-DELEGATING_PODSPECS = (
-    "integrations/react-native-bleng/BlengReactNative.podspec",
-    "integrations/flutter-bleng/ios/flutter_bleng.podspec",
-    "integrations/flutter-bleng/macos/flutter_bleng.podspec",
-)
 CONSUMER = "tests/consumers/packaged"
 CONSUMER_OVERRIDES = "tests/consumers/packaged/pnpm-workspace.yaml"
 
-PODSPEC_VERSION = re.compile(r'spec\.version\s*=\s*"([^"]+)"')
-PODSPEC_LICENSE = re.compile(r'spec\.license\s*=\s*\{\s*:type\s*=>\s*"([^"]+)"')
 FILE_SPEC = re.compile(r"file:(?:[^\"\s]+/)?(\d+\.\d+\.\d+)/[^\"\s]+")
 
 
@@ -143,10 +127,6 @@ class VersionTests(unittest.TestCase):
             rn_app_gradle,
         )
 
-    def test_every_staged_podspec_matches_version(self) -> None:
-        declared = set(PODSPEC_VERSION.findall(stage_apple.BLENG_FFI_PODSPEC))
-        self.assertEqual(declared, {version()})
-
     def test_every_pubspec_manifest_matches(self) -> None:
         for relative in PUBSPEC_MANIFESTS:
             with self.subTest(manifest=relative):
@@ -156,17 +136,20 @@ class VersionTests(unittest.TestCase):
                 assert match is not None
                 self.assertEqual(match.group(1), version())
 
-    def test_the_rn_podspec_delegates_to_its_manifest(self) -> None:
-        for relative in DELEGATING_PODSPECS:
-            with self.subTest(podspec=relative):
-                text = (PROJECT_ROOT / relative).read_text(encoding="utf-8")
-                delegates = (
-                    'spec.version      = package["version"]' in text
-                    or "spec.version          = package_version" in text
-                )
-                self.assertTrue(
-                    delegates, f"podspec {relative} does not delegate version"
-                )
+    def test_only_rn_cli_discovery_podspec_stub_remains_in_integrations(self) -> None:
+        # Flutter 3.44+ SwiftPM requires zero podspecs; RN 0.89 / cli-config-apple 21.x still checks
+        # for a root `*.podspec` marker before delegating to `Package.swift`.
+        found = sorted(
+            path.relative_to(PROJECT_ROOT).as_posix()
+            for path in (PROJECT_ROOT / "integrations").rglob("*.podspec")
+            if "node_modules" not in path.parts
+        )
+        self.assertEqual(
+            found, ["integrations/react-native-bleng/BlengReactNative.podspec"]
+        )
+        stub = (PROJECT_ROOT / found[0]).read_text(encoding="utf-8")
+        self.assertIn('spec.version      = package["version"]', stub)
+        self.assertIn('spec.license      = { :type => "MIT" }', stub)
 
     def test_the_maven_artifact_path_matches(self) -> None:
         self.assertEqual(
@@ -216,13 +199,6 @@ class LicenseTests(unittest.TestCase):
                 self.assertEqual(
                     cargo_package(relative).get("license"), shipped_license()
                 )
-
-    def test_every_podspec_declares_it(self) -> None:
-        for relative in PODSPECS:
-            with self.subTest(podspec=relative):
-                text = (PROJECT_ROOT / relative).read_text(encoding="utf-8")
-                declared = set(PODSPEC_LICENSE.findall(text))
-                self.assertEqual(declared, {"MIT"})
 
 
 class WorkspaceLicenseTests(unittest.TestCase):

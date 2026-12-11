@@ -987,7 +987,7 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
       <div class="release-grid">
         <div class="release-item">
           <code>blengine-react-native-bleng-{esc_ver}.tgz</code>
-          <p><span class="i18n-en">React Native JSI package (TS facade, generated C++ JSI glue, CocoaPods &amp; SwiftPM manifests).</span><span class="i18n-zh">React Native JSI 跨平台包（含 TS 门面、C++ JSI 绑定、Podspec 与 SwiftPM 清单）。</span></p>
+          <p><span class="i18n-en">React Native JSI package (TS facade, generated C++ JSI glue, SwiftPM manifest).</span><span class="i18n-zh">React Native JSI 跨平台包（含 TS 门面、C++ JSI 绑定与 SwiftPM 清单）。</span></p>
         </div>
         <div class="release-item">
           <code>flutter_bleng-{esc_ver}.tar.gz</code>
@@ -1003,7 +1003,7 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
         </div>
         <div class="release-item">
           <code>bleng-apple-{esc_ver}-pods.tar.gz</code>
-          <p><span class="i18n-en">Prebuilt Apple CocoaPods &amp; SwiftPM tree shipping <code>BlengFfi</code> and iOS + Simulator slices.</span><span class="i18n-zh">预编译 Apple CocoaPods / SwiftPM 目录树（含真机与模拟器架构切片）。</span></p>
+          <p><span class="i18n-en">Prebuilt Apple SwiftPM tree shipping <code>BlengFfi</code> and iOS + Simulator slices.</span><span class="i18n-zh">预编译 Apple SwiftPM 目录树（含真机与模拟器架构切片）。</span></p>
         </div>
         <div class="release-item">
           <code>BlengFfiNative-{esc_ver}.xcframework.zip</code>

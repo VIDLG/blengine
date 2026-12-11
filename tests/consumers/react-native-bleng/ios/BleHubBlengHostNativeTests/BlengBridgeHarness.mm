@@ -7,9 +7,8 @@
 #include <string>
 
 // The generated wrapper defines the `react`/`jsi` aliases the headers below use, so it comes first.
-// Angle brackets address the pod's public headers, which is how a test target sees them.
-#include <BlengReactNative/bleng_ffi.hpp>
-#include <BlengReactNative/bleng_core.hpp>
+#include "bleng_ffi.hpp"
+#include "bleng_core.hpp"
 
 extern "C" {
 /// Exported by the packaged libbleng_ffi.a and used by `NativeBlengBridge.mm`.

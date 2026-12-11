@@ -14,7 +14,7 @@ BLEngine 的所有构建与发布产出严格按职责划分为五层，上下�
 flowchart TD
     L0["L0 元生成层 (ts-rs / ubrn / uniffi-bindgen / Tauri ACL)"]
     L1["L1 原生 Staging 层 (.work/staged/: dev.blengine:bleng AAR + BlengFfi XCFramework)"]
-    L2["L2 可交付包层 (dist/: 3 npm tarballs + 1 maven repo + 1 podspec tree)"]
+    L2["L2 可交付包层 (dist/: 3 npm tarballs + 1 pub archive + 1 maven repo + 1 swiftpm tree)"]
     L3["L3 Release 导出层 (dist/release/: SHA256SUMS + release.json + RELEASE.md)"]
     L4["L4 插件与内部 UI (tauri-plugin-bleng Cargo + android/ + dashboard 缓存)"]
 
@@ -28,8 +28,8 @@ flowchart TD
 | 层级 | 产出物 | 生成 / 校验入口 | 是否入 git | 是否入 `dist/` |
 |---|---|---|---|---|
 | **L0 元生成层** | `crates/bleng-core/ts/index.ts`、`crates/bleng-wire/ts/index.ts`（`ts-rs`）<br>`integrations/react-native-bleng/{src/generated,cpp/generated,cpp/includes}` + `SHA256SUMS`（`ubrn`）<br>`api-snapshots/bleng-{core-,}{rust,kotlin,swift}.txt`（`uniffi-bindgen`）<br>Tauri 插件 ACL（`build.rs` 读 `commands.txt` 编译期生成） | `just binding::ts-generate` / `ts-check`<br>`just react-native::ubrn-generate` / `ubrn-generated-check`<br>`just binding::snapshot-check` & `freeze-inventory-check`<br>`just tauri::plugin-check` | **是**（除编译期 ACL 外），消费者不跑生成器 | 生成物随各自包进入（`bleng-wire` 除外） |
-| **L1 原生 Staging 层** | `.work/staged/android-bleng-maven`（`dev.blengine:bleng` 单 AAR，打包描述在 `crates/bleng-ffi/android/`）<br>`.work/staged/apple-bleng`（`BlengFfi` SwiftPM + `BlengFfiNative.xcframework`，打包清单在 `crates/bleng-ffi/apple/Package.swift`）<br>`.work/staged/apple-bleng-react-native`（加 `BlengFfi.podspec` + RN SPM symlink） | `just ffi::android-bleng-build`（[android_aar.py](../../../tools/packaging/android_aar.py)）<br>`just ffi::apple-bleng-package`（[apple_uniffi.py](../../../tools/packaging/apple_uniffi.py)）<br>`just react-native::stage-apple-bleng`（[stage_apple.py](../../../tools/react_native/stage_apple.py)） | **否**（本机可删缓存） | 经 `package::maven` / `package::apple` 转成 L2 包 |
-| **L2 可交付包层** | `dist/@blengine/bleng-core/<v>/`（`kind: npm`）<br>`dist/@blengine/react-native-bleng/<v>/`（`kind: npm`）<br>`dist/@blengine/tauri-bleng/<v>/`（`kind: npm`）<br>`dist/bleng-android/<v>/repo/`（`kind: maven`）<br>`dist/bleng-apple/<v>/pods/BlengFfi/`（`kind: podspec`） | `just package::all` / `maven` / `apple`<br>`just package::verify` / `stale` / `stale-strict` / `smoke` / `gate` | **否**（`**/dist/` 忽略，可随时确定性重建） | **是** |
+| **L1 原生 Staging 层** | `.work/staged/android-bleng-maven`（`dev.blengine:bleng` 单 AAR，打包描述在 `crates/bleng-ffi/android/`）<br>`.work/staged/apple-bleng`（`BlengFfi` SwiftPM + `BlengFfiNative.xcframework`，打包清单在 `crates/bleng-ffi/apple/Package.swift`） | `just ffi::android-bleng-build`（[android_aar.py](../../../tools/packaging/android_aar.py)）<br>`just ffi::apple-bleng-package`（[apple_uniffi.py](../../../tools/packaging/apple_uniffi.py)）<br>`just react-native::stage-apple-bleng`（[stage_apple.py](../../../tools/react_native/stage_apple.py)） | **否**（本机可删缓存） | 经 `package::maven` / `package::apple` 转成 L2 包 |
+| **L2 可交付包层** | `dist/@blengine/bleng-core/<v>/`（`kind: npm`）<br>`dist/@blengine/react-native-bleng/<v>/`（`kind: npm`）<br>`dist/@blengine/tauri-bleng/<v>/`（`kind: npm`）<br>`dist/flutter_bleng/<v>/`（`kind: pub`）<br>`dist/bleng-android/<v>/repo/`（`kind: maven`）<br>`dist/bleng-apple/<v>/swiftpm/BlengFfi/`（`kind: swiftpm`） | `just package::all` / `maven` / `apple`<br>`just package::verify` / `stale` / `stale-strict` / `smoke` / `gate` | **否**（`**/dist/` 忽略，可随时确定性重建） | **是** |
 | **L3 Release 导出层** | `dist/release/<v>/`（3 个 `.tgz` + 2 个确定性 `.tar.gz` + SwiftPM 专用 `BlengFfiNative-<v>.xcframework.zip` + `release.json` + `SHA256SUMS` + `RELEASE.md`） | `just package::release`<br>`just package::rn-spm-manifest` | **否** | 位于 `dist/release/` |
 | **L4 插件与内部构建** | `integrations/tauri-plugin-bleng`（独立 Cargo workspace + `android/` Gradle 子工程）<br>`frontends/dashboard/dist`、`examples/tauri-quickstart/ui/dist` | `just tauri::gate`<br>`just desktop::web` / `quickstart-ui`（`tools/desktop/assets.py` 内容指纹） | 插件源码入 git；UI `dist/` 不入 git | **否**（冻结后插件 Rust 侧走 `crates.io`，UI 仅为内嵌样例缓存） |
 
@@ -55,7 +55,7 @@ flowchart TD
 > 1. `.work/staged/` 本质上是**本机交叉编译缓存**（与 `target/`、`build/` 同级），不是交付目录；旧的重构残留（7 个已退役的 `blehub*` / `apple-production*` 目录）已纳入 `tools/clean_work.py` 自动回收。
 > 2. 若后续修订 `PLAN.md` 明确**只交付 RN 插件 + Tauri 插件、不再对外提供独立原生 Swift / Kotlin SDK**：
 >    - **Tauri**：完全不需要 `.xcframework` 与 Maven AAR（Android 的 `BlengSeam.java` 直接随 crate 的 `android/` 目录打包）。
->    - **RN**：仍需要预编译二进制（免去下游装 Rust/NDK），但可裁掉 `uniffi-bindgen` 的 `.swift` / `.kt` 封装层与 `BlengFfi` 外层 Pod，改为 Apple 仅交付 `BlengFfiNative-<v>.xcframework.zip`（由 `BlengReactNative.podspec` + SwiftPM `Package.swift` 直接消费），Android 仅交付极简二进制 + Java seam AAR（去掉 `jna` / `kotlinx-coroutines-core` 依赖），体积与层次都会更薄。
+>    - **RN / Flutter**：仍需要预编译二进制（免去下游装 Rust/NDK），Apple 统一通过 SwiftPM 交付 `BlengFfiNative-<v>.xcframework.zip`，Android 交付 `dev.blengine:bleng` AAR；未来如需进一步瘦身可裁掉 `uniffi-bindgen` 的 `.swift` / `.kt` 封装层与 `jna` / `kotlinx-coroutines-core` 依赖。
 
 > [!NOTE]
 > `uniffi.toml`（供 `just binding::kotlin` 与 `api-snapshots` 使用）与 `crates/bleng-ffi/android/uniffi.bleng.android.toml`（供 AAR 构建使用）当前的 Kotlin `package_name` 存在历史差异（前者 `dev.bleng_core.ffi` / `uniffi.bleng_ffi`，后者 `dev.bleng_core` / `dev.bleng_ffi`）。由于对齐涉及已评审的 `api-snapshots/`，应作为 Phase 5 ABI 冻结评审的一部分统一拍板，不可静默刷新快照。
@@ -66,14 +66,14 @@ flowchart TD
 
 | 层 | 内容 | 当前状态 |
 |---|---|---|
-| **可编译自包含** | JS/TS API、TypeScript spec、生成的 `cpp/` + `src/generated/` ubrn glue、iOS ObjC++ 桥（`ios/`）+ `BlengReactNative.podspec` + `Package.swift`、Android 源码/CMake/Gradle 脚本、文档 | **已用 `files` 白名单 + `tools/packaging/dist.py` 双重守卫** |
-| **原生依赖可解析** | Apple：`BlengFfi`（`BlengFfiNative.xcframework` + SwiftPM/Pod）；Android：`dev.blengine:bleng` AAR | 按**名字/坐标**引用，开发期由 `dist/` 提供，托管走 GitHub Release（§5） |
+| **可编译自包含** | JS/TS API、TypeScript spec、生成的 `cpp/` + `src/generated/` ubrn glue、iOS ObjC++ 桥（`ios/`）+ `Package.swift`、Android 源码/CMake/Gradle 脚本、文档 | **已用 `files` 白名单 + `tools/packaging/dist.py` 双重守卫** |
+| **原生依赖可解析** | Apple：`BlengFfi`（`BlengFfiNative.xcframework` + SwiftPM）；Android：`dev.blengine:bleng` AAR | 按**名字/坐标**引用，开发期由 `dist/` 提供，托管走 GitHub Release（§5） |
 
 硬性规则：
 
 1. **工作树 ≠ 包**：`pnpm pack` 不读 `.gitignore`，因此每个 npm 包必须声明 `files` 白名单，且**绝不打入维护者工具与缓存**（例如 `integrations/react-native-bleng` 的 `scripts/`、`ubrn.config.yaml`、`ubrn.uniffi.toml`、`site/`、`android/.cxx`、`android/.gradle`、`apple/` symlink 均在白名单之外）。实测 `@blengine/react-native-bleng` 保持在 ~200 KB / 84 条目。
-2. **包里不得出现开发机绝对路径或 checkout 相对路径**：`tools/packaging/dist.py` 解包后对构建相关文件（`.podspec` / `.gradle` / `.kts` / `.json` / `.pom` / `.module` / `CMakeLists.txt`）扫描 `/Users/`、`/home/`、`/private/var/folders/`、`C:\Users\`、`.work/`、`/../../`。
-3. **不带入宿主与内部 staging 元数据**：打包 `maven` / `podspec` 时自动过滤 `.DS_Store`、`__MACOSX`、`.AppleDouble`、`.swiftpm`、`.build`、`build`，以及内部 staging 指纹/标记（`.bleng-fingerprint.json`、`*.flavor`）。
+2. **包里不得出现开发机绝对路径或 checkout 相对路径**：`tools/packaging/dist.py` 解包后对构建相关文件（`Package.swift` / `.gradle` / `.kts` / `.json` / `.pom` / `.module` / `CMakeLists.txt`）扫描 `/Users/`、`/home/`、`/private/var/folders/`、`C:\Users\`、`.work/`、`/../../`。
+3. **不带入宿主与内部 staging 元数据**：打包 `maven` / `swiftpm` 时自动过滤 `.DS_Store`、`__MACOSX`、`.AppleDouble`、`.swiftpm`、`.build`、`build`，以及内部 staging 指纹/标记（`.bleng-fingerprint.json`、`*.flavor`）。
 4. **`@blengine/bleng-wire` 的边界**：`crates/bleng-wire/ts` 是桌面守护进程（`bleng-server` / `bleng-desktop`）与 `frontends/dashboard` 之间的内部线协议包，由 `tools/tests/packaging/test_versions.py` 守护版本与 MIT 协议，但**不进入 `dist/`**（避免把样例守护进程协议误当成对外 SDK 承诺）。
 
 ## 3. 输出目录：`dist/` 与交付物清单
@@ -92,22 +92,22 @@ dist/
   bleng-android/<version>/                 # kind: maven（本地 Maven 仓库，单坐标 dev.blengine:bleng）
     repo/dev/blengine/bleng/<version>/…
     manifest.json
-  bleng-apple/<version>/                   # kind: podspec（单 pod BlengFfi + XCFramework + Package.swift）
-    pods/BlengFfi/
+  bleng-apple/<version>/                   # kind: swiftpm（BlengFfi + XCFramework + Package.swift）
+    swiftpm/BlengFfi/
     manifest.json
   release/<version>/                       # GitHub Release 扁平附件集
-    SHA256SUMS  RELEASE.md  release.json  <3 个 .tgz + 2 个 .tar.gz + BlengFfiNative-<v>.xcframework.zip>
+    SHA256SUMS  RELEASE.md  release.json  <3 个 .tgz + 1 个 pub .tar.gz + 2 个原生 .tar.gz + BlengFfiNative-<v>.xcframework.zip>
 ```
 
 核心脚本与 recipe：
 
 | 作用 | 位置 / 命令 |
 |---|---|
-| 打包三条 npm 线 | `just package::all`（`package::core` / `rn` / `tauri-guest`） |
+| 打包三条 npm 线与 Flutter pub 线 | `just package::all`（`package::core` / `rn` / `tauri-guest` / `flutter`） |
 | 打包 Android Maven 本地仓 | `just package::maven`（源：`.work/staged/android-bleng-maven`） |
-| 打包 Apple Pod / SwiftPM 树 | `just package::apple`（源：`.work/staged/apple-bleng-react-native`） |
+| 打包 Apple SwiftPM 树 | `just package::apple`（源：`.work/staged/apple-bleng`） |
 | 导出 GitHub Release 附件集（含 SwiftPM `.xcframework.zip`） | `just package::release` |
-| 预览发布态 RN `Package.swift`（`url:` + `checksum:`） | `just package::rn-spm-manifest v0.0.1` |
+| 预览发布态 RN / Flutter `Package.swift`（`url:` + `checksum:`） | `just package::rn-spm-manifest` / `just package::flutter-spm-manifest` |
 | 离线自洽校验（包 + Release） | `just package::verify` / `just package::gate`（已挂进 `just verify`） |
 | 内容级新鲜度判定（不写 `dist/`） | `just package::stale` / `just package::stale-strict` |
 | 产物级下游安装 + `tsc` + `jest` | `just package::smoke`（[tests/consumers/packaged/](../../../tests/consumers/packaged/README.md)） |
@@ -132,7 +132,7 @@ dist/
 | 生态 | 社区官方标准形态 | BLEngine 当前状态与发布前收口项 |
 |---|---|---|
 | **Tauri v2 插件** | **双源协同发布**：<br>1. Rust 侧 `tauri-plugin-<name>` 发到 **crates.io**（`build.rs` 经 `tauri_plugin::Builder::new(&commands).android_path("android").build()` 自动把 `android/` Gradle 子工程和 ACL 权限表随 crate 分发）。<br>2. JS 侧 `@scope/plugin-<name>` 发到 **npm**，通常发布编译后的 `dist/`（ESM + `.d.ts`）。 | 1. Rust 侧 [integrations/tauri-plugin-bleng](../../../integrations/tauri-plugin-bleng/Cargo.toml) 已采用标准 `build.rs` + `.android_path("android")` + `commands.txt` ACL；且 `android/build.gradle.kts` 已支持独立消费时回退到 `dev.blengine:bleng:$blengVersion`。<br>2. 冻结前维持 `publish = false`（按 git tag/path 消费）；发布到 crates.io 前需把内部 `crates/*` 与 `backends/*` 依赖补齐版本坐标。<br>3. JS 侧 `@blengine/tauri-bleng` 当前在 `dist/` 中以 TS 源码形式分发（由消费方打包器转译）；正式发 npm 前建议增加编译步骤输出 ESM + `.d.ts`。 |
-| **React Native 原生/Rust 插件（`ubrn`）** | 1. **npm 包**携带 TS API + 生成的 `cpp/` JSI glue + `ios/` ObjC++ 桥 + `android/` Gradle/CMake 脚本 + `podspec` + `Package.swift`（RN 0.88+ SwiftPM autolinking），**不携带源码 Rust 工具链依赖**。<br>2. **原生二进制预编译分发**：大体积 Apple XCFramework 与 npm 解耦：Android 走 Maven 坐标（`dev.blengine:bleng`），iOS CocoaPods 走 podspec，SwiftPM 走 `.binaryTarget(url:, checksum:)` 指向 GitHub Release `.xcframework.zip`。 | 1. npm `files` 已干净收口（无缓存、无维护者脚本、无二进制），已补齐 `types` / `sideEffects` / `repository` 社区标准字段；`android/build.gradle` 自动从 `dev.blengine:bleng` AAR 解出 `jni/` 给 CMake 链接。<br>2. `just package::release` 已自动产出确定性的 `BlengFfiNative-<v>.xcframework.zip` 并将其 SwiftPM checksum 写入 `release.json`、`SHA256SUMS` 与 `RELEASE.md`。<br>3. `just package::rn-spm-manifest v<version>`（`tools/packaging/dist.py spm-release`）可直接把本地 symlink 版 `Package.swift` 无副作用改写为指向 GitHub Release 的 `url:` + `checksum:` 发布态 manifest。 |
+| **React Native 原生/Rust 插件（`ubrn`）** | 1. **npm 包**携带 TS API + 生成的 `cpp/` JSI glue + `ios/` ObjC++ 桥 + `android/` Gradle/CMake 脚本 + `Package.swift`（RN 0.89+ SwiftPM autolinking），**不携带源码 Rust 工具链依赖**。<br>2. **原生二进制预编译分发**：大体积 Apple XCFramework 与 npm 解耦：Android 走 Maven 坐标（`dev.blengine:bleng`），iOS SwiftPM 走 `.binaryTarget(url:, checksum:)` 指向 GitHub Release `.xcframework.zip`。 | 1. npm `files` 已干净收口（无缓存、无维护者脚本、无二进制），已补齐 `types` / `sideEffects` / `repository` 社区标准字段；`android/build.gradle` 自动从 `dev.blengine:bleng` AAR 解出 `jni/` 给 CMake 链接。<br>2. `just package::release` 已自动产出确定性的 `BlengFfiNative-<v>.xcframework.zip` 并将其 SwiftPM checksum 写入 `release.json`、`SHA256SUMS` 与 `RELEASE.md`。<br>3. `just package::rn-spm-manifest` 与 `just package::flutter-spm-manifest`（`tools/packaging/dist.py spm-release`）可直接把本地 path 版 `Package.swift` 无副作用改写为指向 GitHub Release 的 `url:` + `checksum:` 发布态 manifest。 |
 
 ## 5. `.work/` 本地缓存治理规则
 
@@ -146,5 +146,5 @@ dist/
 ## 6. 明确推迟的决定
 
 - **独立原生 Swift / Kotlin SDK**：2026-12-06 用户确认第一步不做独立原生 SDK 交付，聚焦 RN + Tauri 跨平台插件；当前保留的 UniFFI Swift/Kotlin 封装仅作内部 FFI 守卫。
-- **公共源发布**：npm、crates.io、Maven Central、CocoaPods trunk 均在 ABI 冻结 + 独立评审之后开启；此前统一以本地 `dist/` + 人工上传 GitHub Release 为准。
+- **公共源发布**：npm、pub.dev、crates.io、Maven Central 均在 ABI 冻结 + 独立评审之后开启；此前统一以本地 `dist/` + 人工上传 GitHub Release 为准。
 - **Windows / Linux 桌面包形态**：随 `PLAN.md` 延后，不提前构造空包线。

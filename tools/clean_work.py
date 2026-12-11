@@ -125,8 +125,8 @@ POLICY: tuple[GeneratedRoot, ...] = (
         "stray working tree under tests/",
         WHOLE,
     ),
-    # Retired pre-unification staging outputs (pre-2026-12-05 blehub/candidate layouts).
-    # Active staging roots (`apple-bleng`, `apple-bleng-react-native`, `android-bleng-maven`,
+    # Retired pre-unification staging outputs (pre-2026-12-05 blehub/candidate layouts and legacy
+    # CocoaPods wrapper staging). Active staging roots (`apple-bleng`, `android-bleng-maven`,
     # `agent-plist`) are intentionally NOT listed here.
     *(
         GeneratedRoot(
@@ -140,6 +140,7 @@ POLICY: tuple[GeneratedRoot, ...] = (
             "android-bleng-candidate-maven",
             "apple-backend-production",
             "apple-bleng-candidate",
+            "apple-bleng-react-native",
             "apple-production",
             "apple-production-bindings",
             "apple-production-react-native",

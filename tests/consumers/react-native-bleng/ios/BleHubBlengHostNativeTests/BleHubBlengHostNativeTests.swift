@@ -1,4 +1,3 @@
-import BlengFfi
 import XCTest
 
 /// The iOS native contract for the ubrn bridge.

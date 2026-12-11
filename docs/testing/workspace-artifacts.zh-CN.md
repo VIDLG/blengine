@@ -20,7 +20,7 @@ flowchart TD
 | 路径位置 | 存放内容 | 保留与清理规则 |
 |---|---|---|
 | `.work/{rn-managed,flutter-android-managed,flutter-ios-managed,android-native-sequence,ios-native-sequence,...}/*` | 封存的真机 RF 单场景与序列证据目录 | `run-window`：每个通道默认保留最新 `1` 次运行（可通过 `--keep-runs` 调整），且凡被仓库 Markdown 报告引用的运行目录永久受保护 |
-| `.work/staged/{android-bleng-maven,apple-bleng,apple-bleng-react-native}` | 本地预编译 Android AAR 与 Apple XCFramework 过渡产物 | 活跃构建输入缓存，默认 `work-clean` 不删除 |
+| `.work/staged/{android-bleng-maven,apple-bleng}` | 本地预编译 Android AAR 与 Apple SwiftPM XCFramework 过渡产物 | 活跃构建输入缓存，默认 `work-clean` 不删除 |
 | `.work/{ubrn-port,uniffi-dart-port}` | 锁定的 `VIDLG/uniffi-bindgen-react-native` 与 `VIDLG/uniffi-dart` 生成器二进制 | 维护者工具链缓存，默认 `work-clean` 保留 |
 | `.work/cargo-target` | Rust 编译目标缓存（含 `apple`、`tauri-apple` 等专用隔离目录） | 重建成本高，默认保留；仅在 `--include-cargo-target`（`work-clean-all`）时清理 |
 | `.work/logs` | 静默构建与测试包装器（`run_quiet.py`）输出的详细日志 | 默认保留；可通过 `--include-logs` 显式清理 |

@@ -49,18 +49,16 @@ formal-host-android-minify:
 formal-host-test:
     npm test
 
-# Ordinary builds verify local Pods evidence; only explicit true permits refresh/network.
-formal-host-ios-build refresh_pods="false": stage-apple-bleng spm-manifest-check bleng-check formal-host-check
-    python -m tools.io.run_quiet --no-tty --progress-seconds 20 .work/logs/formal-host-ios-build.log -- pixi run -e apple-ci python -m tools.react_native.ios_consumer {{ if refresh_pods == "true" { "--refresh-pods" } else if refresh_pods == "false" { "" } else { error("refresh_pods must be true or false") } }}
+# Ordinary builds sync SwiftPM offline (`--download skip`); explicit true allows fetching RN XCFramework caches.
+formal-host-ios-build refresh_spm="false": stage-apple-bleng spm-manifest-check bleng-check formal-host-check
+    python -m tools.io.run_quiet --no-tty --progress-seconds 20 .work/logs/formal-host-ios-build.log -- pixi run -e apple-ci python -m tools.react_native.ios_consumer {{ if refresh_spm == "true" { "--refresh-spm" } else if refresh_spm == "false" { "" } else { error("refresh_spm must be true or false") } }}
 
-# Signed App for one physical iPhone. Uses only signing material already on this Mac
-# (Team, Apple Development identity, downloaded development profile) and never requests
-# a provisioning update, registers a device or touches an Apple account. Pods are keyed by
-# the package's own spec/bridge hashes, so a changed spec needs the explicit refresh: a
-# device build must never silently compile against an older preparation than it claims.
+# Signed App for one physical iPhone using RN 0.89+ SwiftPM. Uses only signing material already on
+# this Mac (Team, Apple Development identity, downloaded development profile) and never requests
+# a provisioning update, registers a device or touches an Apple account.
 [macos]
-formal-host-ios-device-build device refresh_pods="false": stage-apple-bleng spm-manifest-check bleng-check formal-host-check
-    python -m tools.io.run_quiet --no-tty --progress-seconds 20 .work/logs/formal-host-ios-device-build.log -- pixi run -e apple-ci python -m tools.react_native.ios_consumer --device {{ quote(device) }} {{ if refresh_pods == "true" { "--refresh-pods" } else if refresh_pods == "false" { "" } else { error("refresh_pods must be true or false") } }}
+formal-host-ios-device-build device refresh_spm="false": stage-apple-bleng spm-manifest-check bleng-check formal-host-check
+    python -m tools.io.run_quiet --no-tty --progress-seconds 20 .work/logs/formal-host-ios-device-build.log -- pixi run -e apple-ci python -m tools.react_native.ios_consumer --device {{ quote(device) }} {{ if refresh_spm == "true" { "--refresh-spm" } else if refresh_spm == "false" { "" } else { error("refresh_spm must be true or false") } }}
 
 # Platform-simulated companion presence through the real backend and the library's own
 # CompanionDeviceService. CDM creates a synthetic association for this package and simulates
@@ -79,14 +77,14 @@ formal-host-android-engine-reload device: formal-host-android-build
 
 formal-host-ios-native-test simulator: formal-host-ios-build
     test -n {{ quote(simulator) }}
-    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/native-test-run.log -- pixi run -e apple-ci xcodebuild -quiet -workspace {{ formal_host }}/ios/BleHubBlengHost.xcworkspace -scheme BleHubBlengHost -configuration Debug -destination {{ quote("platform=iOS Simulator,id=" + simulator) }} -derivedDataPath {{ formal_host }}/ios/build/simulator-derived CODE_SIGNING_ALLOWED=NO -only-testing:BleHubBlengHostNativeTests -parallel-testing-enabled NO -collect-test-diagnostics never test-without-building
+    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/native-test-run.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BleHubBlengHost.xcodeproj -scheme BleHubBlengHost -configuration Debug -destination {{ quote("platform=iOS Simulator,id=" + simulator) }} -derivedDataPath {{ formal_host }}/ios/build/simulator-derived CODE_SIGNING_ALLOWED=NO -only-testing:BleHubBlengHostNativeTests -parallel-testing-enabled NO -collect-test-diagnostics never test-without-building
 
 # Release bundled UI gate. The UI-only scheme builds App + UI tests without the
 # native @testable target, so no testability override enters the production App.
 formal-host-ios-ui-test simulator: formal-host-ios-build
     test -n {{ quote(simulator) }}
-    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/ui-test-build.log -- pixi run -e apple-ci xcodebuild -quiet -workspace {{ formal_host }}/ios/BleHubBlengHost.xcworkspace -scheme BleHubBlengHostUISimulator -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath {{ formal_host }}/ios/build/simulator-ui-derived CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build-for-testing
-    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/ui-test-run.log -- pixi run -e apple-ci xcodebuild -quiet -workspace {{ formal_host }}/ios/BleHubBlengHost.xcworkspace -scheme BleHubBlengHostUISimulator -configuration Release -destination {{ quote("platform=iOS Simulator,id=" + simulator) }} -derivedDataPath {{ formal_host }}/ios/build/simulator-ui-derived CODE_SIGNING_ALLOWED=NO -only-testing:BleHubBlengHostUITests -parallel-testing-enabled NO -collect-test-diagnostics never test-without-building
+    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/ui-test-build.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BleHubBlengHost.xcodeproj -scheme BleHubBlengHostUISimulator -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath {{ formal_host }}/ios/build/simulator-ui-derived CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build-for-testing
+    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/ui-test-run.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BleHubBlengHost.xcodeproj -scheme BleHubBlengHostUISimulator -configuration Release -destination {{ quote("platform=iOS Simulator,id=" + simulator) }} -derivedDataPath {{ formal_host }}/ios/build/simulator-ui-derived CODE_SIGNING_ALLOWED=NO -only-testing:BleHubBlengHostUITests -parallel-testing-enabled NO -collect-test-diagnostics never test-without-building
 
 # Run one managed Android RF scene (`scan`, `notification`, `io`, etc.) on a physical device.
 # No build, firmware provisioning or reset is a prerequisite.
@@ -138,7 +136,7 @@ formal-host-ios-manual-bonding *args:
 formal-host-scan-verify attempt:
     python -m tools.rf.evidence {{ quote(attempt) }}
 
-# Stage the combined Apple BLeng UniFFI image for the formal React Native BLeng package.
+# Stage the combined Apple BLeng UniFFI image into the RN and Flutter SwiftPM packages.
 [private]
 stage-apple-bleng:
     just ffi::apple-bleng-package
@@ -147,11 +145,9 @@ stage-apple-bleng:
     test -d .work/staged/apple-bleng/BlengFfiNative.xcframework
     rm -rf .work/staged/apple-bleng-react-native {{ bleng_integration }}/apple-pods
     python -m tools.react_native.stage_apple
-    test -f .work/staged/apple-bleng-react-native/BlengFfi/Sources/BlengFfi/bleng_ffi.swift
-    test -f .work/staged/apple-bleng-react-native/BlengFfi/BlengFfi.podspec
+    test -d {{ bleng_integration }}/apple/BlengFfiNative.xcframework
 
-# The RN package now ships two manifests. This checks the SwiftPM one parses and keeps its
-# expected shape without resolving a React Native app graph (that belongs to the SPM lane).
+# Verify the RN package's SwiftPM manifest (`Package.swift`) parses cleanly.
 [private]
 spm-manifest-check:
     pixi run -e apple-ci swift package dump-package --package-path {{ bleng_integration }} > /dev/null

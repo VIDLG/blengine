@@ -1,8 +1,9 @@
 # Distributable packages: one directory per package name and version under `dist/`.
 #
 # `.work/staged/` stays a build cache (machine-local, no manifest, deletable at any time);
-# `dist/` is what an integrator consumes. Three package kinds exist: npm tarballs (`pnpm pack`),
-# a local Maven repository (`dev.blengine:bleng`), and an Apple local-pod/SwiftPM tree (`BlengFfi`).
+# `dist/` is what an integrator consumes. Four package kinds exist: npm tarballs (`pnpm pack`),
+# a Flutter pub archive (`flutter_bleng`), a local Maven repository (`dev.blengine:bleng`), and an
+# Apple SwiftPM tree (`BlengFfi`).
 # `@blengine/bleng-wire` is internal to the desktop daemon/dashboard sample and is not shipped in
 # `dist/`. Every payload is *re-checked* after it is built: no absolute paths, no tool output
 # (`node_modules`, `.build`, `.cxx`, `.gradle`, `site`, `build`), no checkout-relative reference,
@@ -34,11 +35,10 @@ flutter:
 maven:
     python -m tools.packaging.dist maven --repo .work/staged/android-bleng-maven --dist {{quote(dist_root)}}
 
-# Pack the staged Apple local-pod source tree (BlengFfi podspec + XCFramework + Swift sources)
-# into one package. CocoaPods consumers point `pod 'BlengFfi', :path => '<dist>/pods/BlengFfi'`;
-# SwiftPM consumers use the `Package.swift` inside the same pod directory. Requires Apple staging.
+# Pack the staged Apple SwiftPM tree (`Package.swift` + `BlengFfiNative.xcframework` + Swift
+# sources) into one package. Requires Apple staging (`just ffi::apple-bleng-package`).
 apple:
-    python -m tools.packaging.dist podspec --source .work/staged/apple-bleng-react-native --dist {{quote(dist_root)}}
+    python -m tools.packaging.dist swiftpm --source .work/staged/apple-bleng --dist {{quote(dist_root)}}
 
 # Every package line that can be built without a native staging prerequisite.
 all: rn tauri-guest flutter
@@ -78,7 +78,7 @@ list:
     python -m tools.packaging.dist list {{quote(dist_root)}}
 
 # Turn dist/ into the exact file set to attach to one GitHub Release: each package as a single
-# asset (the Maven repository and local-pod tree become deterministic .tar.gz archives, plus a
+# asset (the Maven repository and Apple SwiftPM tree become deterministic .tar.gz archives, plus a
 # deterministic SwiftPM-ready `<Framework>-<v>.xcframework.zip`), SHA256SUMS, release.json and
 # RELEASE.md. Uploading is a human step; this recipe never reaches the network.
 release:
@@ -90,6 +90,10 @@ default_tag := "v" + trim(read(justfile_directory() + "/VERSION"))
 # SwiftPM `.binaryTarget(url:, checksum:)` pointing at a GitHub Release tag (read-only preview).
 rn-spm-manifest tag=default_tag:
     python -m tools.packaging.dist spm-release --base-url {{quote("https://github.com/VIDLG/blengine/releases/download/" + tag)}} --dist {{quote(dist_root)}}
+
+# Render the Flutter iOS `Package.swift` rewritten to a published SwiftPM `.binaryTarget(url:, checksum:)`.
+flutter-spm-manifest tag=default_tag:
+    python -m tools.packaging.dist spm-release --base-url {{quote("https://github.com/VIDLG/blengine/releases/download/" + tag)}} --manifest integrations/flutter-bleng/ios/flutter_bleng/Package.swift --dist {{quote(dist_root)}}
 
 # Structurally synchronize `VERSION` and all owned manifests/lockfiles without touching 3rd-party deps.
 bump-version version:

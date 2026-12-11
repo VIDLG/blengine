@@ -33,7 +33,7 @@ flowchart LR
 | Layer | Entry point | What it verifies |
 |---|---|---|
 | **1. Software UI & state machine (Jest)** | `just react-native::formal-host-test` | Mocks `createBlengCentral()` only (`src/**/*.test.[jt]s?(x)`): non-ready adapter snapshots, independent scan/connection authorization, serialized lifecycle clicks, `Tests → Current run → Evidence` view isolation, bounded 32-item summary, one-shot scan receipts, and honest `closedWithError` handling. |
-| **2. Offline compile & R8 / Pods gates** | `formal-host-check`, `formal-host-android-minify`, `formal-host-ios-build` | TypeScript + Android autolinking, R8-minified release APK DEX inspection (`minified_seam` 28/28 `BlengSeam` JNI methods), fail-closed CocoaPods receipt verification (`pods-preparation.json`), and unsigned iOS Simulator `build-for-testing`. |
+| **2. Offline compile & R8 / SwiftPM gates** | `formal-host-check`, `formal-host-android-minify`, `formal-host-ios-build` | TypeScript + Android autolinking, R8-minified release APK DEX inspection (`minified_seam` 28/28 `BlengSeam` JNI methods), offline RN 0.89+ SwiftPM autolinking sync (`setup-apple-spm.js update`), and unsigned iOS Simulator `build-for-testing`. |
 | **3. Native bridge & engine reload gates** | `formal-host-android-engine-reload`, `formal-host-android-companion-presence`, `formal-host-ios-native-test`, `formal-host-ios-ui-test` | Real `ReactHost.reload()` / `RCTHost` owner retirement across engine teardown, Android `CompanionDeviceService` presence transitions, and Hermes JSI host-object installation. |
 | **4. Managed 18-scene physical RF lanes** | `formal-host-{android,ios}-managed-{scene,sequence}`, `formal-host-{android,ios}-manual-bonding` | Physical Android phone or signed iPhone against an attested **nRF52840 Multifunction Fault v2 + BTP** fixture, driven in-process via atomic file IPC with zero Appium/WebDriverAgent/XCTest UI server, producing sealed offline-verifiable bundles. |
 
@@ -104,7 +104,7 @@ pixi run just react-native::formal-host-test
 pixi run just react-native::formal-host-android-build          # debug APK + androidTest APK
 pixi run just react-native::formal-host-android-build release  # bundled-JS release candidate APK
 pixi run just react-native::formal-host-android-minify         # R8 release APK + 28/28 JNI seam audit
-pixi run just react-native::formal-host-ios-build              # use `true` to refresh CocoaPods receipt
+pixi run just react-native::formal-host-ios-build              # use `true` to allow SwiftPM cache downloads
 
 # 3. Simulator / device native contract & reload gates (explicit target ID required):
 pixi run just react-native::formal-host-ios-native-test <SIMULATOR_UDID>

@@ -48,7 +48,7 @@ flowchart TD
 - **单一原生 FFI 镜像（`crates/bleng-ffi`）**：通过 UniFFI `0.32.2` 严格导出 `bleng_core`（纯值 DTO）与 `bleng_ffi`（`Central` 会话门面及各域能力句柄）。
 - **`dart:ffi` 零通道直连**：所有 BLE 命令提交、GATT 特征/描述符读写以及批量流拉取（`nextObservations`，单次跨越最多拉取 64 条缓存广播或通知以抵御 UI Isolate 短暂繁忙）均在 Dart 内直接通过 `dart:ffi` 调用 `libbleng_ffi`，绑定代码由锁定的 [`VIDLG/uniffi-dart`](../../tools/uniffi-dart/README.zh-CN.md) 生成并检入 `lib/src/generated/`。
 - **Dart Native Assets（`hook/build.dart`）自动符号解析**：
-  - **iOS**：映射为 `DynamicLoadingSystem()`（由 CocoaPods 将 `BlengFfiNative.xcframework` 静态链接进主进程可执行文件）；
+  - **iOS**：映射为 `LookupInProcess()`（由 SwiftPM `ios/flutter_bleng/Package.swift` 将 `BlengFfiNative.xcframework` 静态链接进主进程可执行文件，并通过 `CBlengFfiAnchor` 保证全部 336 个 FFI 符号在 Release 死代码裁剪下完整保留）；
   - **Android**：映射为 `DynamicLoadingBundled()`（加载 `dev.blengine:bleng` AAR 内打包的 `libbleng_ffi.so`）；
   - **macOS**：自动打包 `.work/cargo-target/apple/{release,debug}/libbleng_ffi.dylib`（优先 Release，亦可通过 `BLENG_MACOS_DYLIB` 指定）为 `CodeAsset`，静态链接场景平滑回退至 `DynamicLoadingProcess()`。
 - **极薄生命周期原生插件（`dev.blengine.flutter/lifecycle`）**：该通道仅承载 `ensureReady`、`hold` 与 `retire` 三个生命周期动作：
@@ -61,10 +61,10 @@ flowchart TD
 | 目标平台 | 消费的原生产物 | 本地仓库前置构建命令 |
 |---|---|---|
 | **Android** (minSdk 31) | 本地 Maven 仓库中的 `dev.blengine:bleng:0.2.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
-| **iOS** | 本地暂存的 `BlengFfi` Pod + `BlengFfiNative.xcframework`（`.work/staged/apple-bleng-react-native/BlengFfi`） | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
+| **iOS** | SwiftPM `BlengFfiNative.xcframework` 二进制目标（`ios/flutter_bleng/Package.swift` + `.work/staged/apple-bleng`） | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 | **macOS** | 链接 Apple CoreBluetooth 后端的 `libbleng_ffi.dylib`（`.work/cargo-target/apple/`） | `pixi run just flutter::macos-bleng-build` |
 
-> 当前 Apple 侧（iOS / macOS）与 React Native 默认路径保持一致，采用 CocoaPods（`ios/flutter_bleng.podspec` 与 `macos/flutter_bleng.podspec`）接入；Swift Package Manager（`Package.swift`）将在预编译二进制发布通道落定后同步补齐。
+> Apple 侧（iOS / macOS）全面采用 **Swift Package Manager**（`ios/flutter_bleng/Package.swift` 与 `macos/flutter_bleng/Package.swift`，要求 Flutter `>= 3.44.0`），已彻底移除 CocoaPods。发布态可通过 `just package::flutter-spm-manifest` 渲染 `url:` + `checksum:` 清单。
 
 ## 重新生成与校验 Dart 绑定
 

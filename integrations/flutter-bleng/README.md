@@ -56,7 +56,7 @@ marshalling:
   (`lib/src/generated/`).
 - **Dart Native Assets (`hook/build.dart`)**: maps `package:flutter_bleng/src/generated/bleng_ffi.dart`
   to the platform's loaded shared/static symbol carrier:
-  - **iOS**: `DynamicLoadingSystem()` (`Runner` process executable statically linking `BlengFfiNative.xcframework` via CocoaPods);
+  - **iOS**: `LookupInProcess()` (`Runner` process executable statically linking `BlengFfiNative.xcframework` via SwiftPM `ios/flutter_bleng/Package.swift`, with `CBlengFfiAnchor` retaining all FFI symbols across Release dead-code stripping);
   - **Android**: `DynamicLoadingBundled()` (`libbleng_ffi.so` packaged inside `dev.blengine:bleng` AAR);
   - **macOS**: bundles `.work/cargo-target/apple/{release,debug}/libbleng_ffi.dylib` (or explicit `BLENG_MACOS_DYLIB`) as a `CodeAsset`, falling back cleanly to `DynamicLoadingProcess()` when statically linked.
 - **Thin lifecycle-only native plugins (`dev.blengine.flutter/lifecycle`)**:
@@ -64,7 +64,7 @@ marshalling:
     `BlengSeam.initialize(applicationContext)` once per process, retains `ownerId` via
     `CentralLifetime.hold(ownerId)`, and retires any unclosed token on `onDetachedFromEngine` (plus
     retires superseded tokens or racing detach holds fail-closed).
-  - **iOS (`ios/Classes/BlengFlutterPlugin.swift`) & macOS (`macos/Classes/BlengFlutterPlugin.swift`)**:
+  - **iOS (`ios/flutter_bleng/Sources/flutter_bleng/BlengFlutterPlugin.swift`) & macOS (`macos/flutter_bleng/Sources/flutter_bleng/BlengFlutterPlugin.swift`)**:
     forwards `hold`/`retire` to `bleng_central_retain` / `bleng_central_retire` and drains any
     remaining token when the Flutter engine detaches.
 - **Mechanical API & failure parity**: `tools/abi/parity.py` (`pixi run just binding::api-parity`)
@@ -76,12 +76,12 @@ marshalling:
 | Platform | Native artifact consumed | Local staging command |
 |---|---|---|
 | **Android** (minSdk 31) | Local Maven `dev.blengine:bleng:0.2.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
-| **iOS** | Local CocoaPods `BlengFfi` pod + `BlengFfiNative.xcframework` (`.work/staged/apple-bleng-react-native/BlengFfi`) | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
+| **iOS** | SwiftPM `BlengFfiNative.xcframework` binary target (`ios/flutter_bleng/Package.swift` + `.work/staged/apple-bleng`) | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 | **macOS** | Apple-linked `libbleng_ffi.dylib` (`.work/cargo-target/apple/{release,debug}/libbleng_ffi.dylib`) | `pixi run just flutter::macos-bleng-build` |
 
-> Apple delivery currently uses CocoaPods (`ios/flutter_bleng.podspec` and `macos/flutter_bleng.podspec`),
-> matching React Native's default path; Swift Package Manager (`Package.swift`) manifests will land
-> alongside the published binary XCFramework release channel.
+> Apple delivery (iOS / macOS) uses **Swift Package Manager** (`ios/flutter_bleng/Package.swift`
+> and `macos/flutter_bleng/Package.swift`, Flutter `>= 3.44.0`); CocoaPods has been removed. Use
+> `just package::flutter-spm-manifest` to render a release `Package.swift` with `url:` + `checksum:`.
 
 ## Regenerating and verifying bindings
 

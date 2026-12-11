@@ -26,8 +26,8 @@ flowchart TD
 | `tools/abi/` | 6-file public API snapshot checker (`snapshots.py`), mechanical RN / Tauri / Flutter API & error-code parity (`parity.py`), human-readable freeze inventory (`freeze_inventory.py`), closed-loop checklist (`closed_loop.py`), and upstream platform doc fetcher (`platform_docs.py`). |
 | `tools/desktop/` | Content-addressed UI asset stamping (`assets.py`), macOS `.app` bundle inspection (`bundle.py`), and deterministic icon verification (`icon.py`). |
 | `tools/rf/` | Unified real-device RF harness (`python -m tools.rf {scene,sequence,manual-bonding} --surface {rn,tauri,flutter} --platform {android,ios}`), declarative 18-scene plan builder (`plans.py`), in-process scene driver (`inproc_driver.py`), nRF52840 sniffer helper, and offline sealed-bundle replay (`evidence.py`). |
-| `tools/packaging/` | Local deliverable builder and staleness/hygiene verifier for `dist/` (`npm` tarballs, `dev.blengine:bleng` Maven repo, `BlengFfi` CocoaPods/SwiftPM tree, GitHub Release assets). |
-| [`tools/react_native/`](react_native/README.md) | React Native-only CocoaPods staging/refresh, autolinking cache reset, quickstart Babel/React Compiler verification, and Android engine-reload runner. |
+| `tools/packaging/` | Local deliverable builder and staleness/hygiene verifier for `dist/` (`npm` tarballs, Flutter `pub` archive, `dev.blengine:bleng` Maven repo, `BlengFfi` SwiftPM tree, GitHub Release assets). |
+| [`tools/react_native/`](react_native/README.md) | React Native-only SwiftPM staging/build driver, autolinking cache reset, quickstart Babel/React Compiler verification, and Android engine-reload runner. |
 | `tools/tauri_mobile/` | Tauri Android/iOS mobile bootstrap and scene runners. |
 | [`tools/ubrn/`](ubrn/README.md) | Pinned `VIDLG/uniffi-bindgen-react-native` (`0.32.2-vidlg.1`) builder and fork sync policy. |
 | [`tools/uniffi-dart/`](uniffi-dart/README.md) | Pinned `VIDLG/uniffi-dart` (`0.32.2-vidlg.1`) builder and fork sync policy for `flutter_bleng`. |

@@ -20,7 +20,7 @@ BLEngine 在整个 Apple 生态只有**唯一一套**低功耗蓝牙实现：[`b
 | `pixi run just desktop::check-apple` | 校验 `bleng` 与 `bleng-desktop` 开启 `apple-backend` 特性在 macOS 上干净编译 |
 | `pixi run just tauri::apple-window-gate` | 编译链接真实 CoreBluetooth 后端的 Tauri 工作台至 `.work/cargo-target/tauri-apple` 并核验前端嵌入资源 |
 | `pixi run just ffi::apple-bleng-package` | 打包两组件 `BlengFfiNative.xcframework` 并审计架构切片与导出符号 |
-| `pixi run just react-native::formal-host-ios-build` | 校验 `BlengFfi` 在 RN iOS 模拟器工作区中的完整编译链接及 `Package.swift` 清单解析 |
+| `pixi run just react-native::formal-host-ios-build` | 校验 `BlengFfiNative.xcframework` 在 RN 0.89+ SwiftPM iOS 模拟器工程中的完整编译链接（含 `Package.swift` 与原生单测） |
 | `pixi run just flutter::macos-smoke` | 在 macOS 进程中真实加载 `libbleng_ffi.dylib`，验证 `Central.nativeApple` 启停与原生保留表 |
 | `pixi run just flutter::consumer-ios-sim-build` | 验证 Flutter iOS 测试宿主与预编译 `BlengFfi` 在模拟器目标上的静态链接 |
 

@@ -88,13 +88,18 @@ runCLI({
         tests = (
             FORMAL / "ios/BleHubBlengHostNativeTests/BleHubBlengHostNativeTests.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn("import BlengFfi", tests)
         self.assertIn("testGeneratedHostObjectsInstallIntoAHermesRuntime", tests)
         self.assertIn("testNativeAppleOwnerStartsAndShutsDown", tests)
         self.assertNotIn("XCTAssertTrue(true)", tests)
-        podfile = (FORMAL / "ios/Podfile").read_text(encoding="utf-8")
-        native_target = podfile.split('target "BleHubBlengHostNativeTests" do', 1)[1]
-        self.assertIn('pod "BlengReactNative"', native_target)
+        # Formal iOS consumer migrated to RN 0.89+ SwiftPM (CocoaPods Podfile/xcworkspace retired).
+        self.assertFalse((FORMAL / "ios/Podfile").exists())
+        self.assertFalse((FORMAL / "ios/Podfile.lock").exists())
+        self.assertFalse((FORMAL / "ios/BleHubBlengHost.xcworkspace").exists())
+        pbxproj = (FORMAL / "ios/BleHubBlengHost.xcodeproj/project.pbxproj").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("build/generated/autolinking", pbxproj)
+        self.assertIn("Autolinked", pbxproj)
 
     def test_formal_ios_contract_is_the_ubrn_bridge_only(self) -> None:
         # The Swift/Nitro platform contract and its isolated compile lane retired with the iOS

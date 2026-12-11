@@ -1,3 +1,4 @@
+import CBlengFfiAnchor
 import Darwin
 import Flutter
 import Foundation
@@ -18,7 +19,12 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
   private var retainedTokens: [UInt64: Int64] = [:]
   private var detached = false
 
+  private static var anchoredSymbolCount: Int = 0
+
   public static func register(with registrar: FlutterPluginRegistrar) {
+    var count: Int = 0
+    _ = bleng_flutter_ffi_anchor(&count)
+    anchoredSymbolCount = count
     let channel = FlutterMethodChannel(name: channelName, binaryMessenger: registrar.messenger())
     let instance = BlengFlutterPlugin()
     registrar.addMethodCallDelegate(instance, channel: channel)

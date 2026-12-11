@@ -23,7 +23,7 @@ flowchart TD
 | Location | Contents | Policy |
 |---|---|---|
 | `.work/{rn-managed,flutter-android-managed,flutter-ios-managed,android-native-sequence,ios-native-sequence,...}/*` | Sealed RF scene and sequence run directories | `run-window`: keep newest `keep_runs` (default `1`), plus any run ID cited in authored Markdown reports |
-| `.work/staged/{android-bleng-maven,apple-bleng,apple-bleng-react-native}` | Staged native AAR & XCFramework inputs | Active build cache; never removed by default `work-clean` |
+| `.work/staged/{android-bleng-maven,apple-bleng}` | Staged native AAR & Apple SwiftPM XCFramework inputs | Active build cache; never removed by default `work-clean` |
 | `.work/{ubrn-port,uniffi-dart-port}` | Compiled `VIDLG/uniffi-bindgen-react-native` and `VIDLG/uniffi-dart` CLIs | Active maintainer toolchains; preserved across `work-clean` |
 | `.work/cargo-target` | Rust build cache (`debug`, `release`, `apple`, `tauri-apple`, `bleng-ffi-*`) | Preserved by default; opt-in via `--include-cargo-target` (`work-clean-all`) |
 | `.work/logs` | Quiet build and test logs (`run_quiet.py`) | Preserved by default; opt-in via `--include-logs` |

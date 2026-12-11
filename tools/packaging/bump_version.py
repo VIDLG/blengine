@@ -97,13 +97,6 @@ ANCHORED_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         r"\g<1>{version}\g<2>{version}\g<3>",
     ),
     (
-        "tests/consumers/react-native-bleng/ios/Podfile.lock",
-        re.compile(
-            r"^(  - Bleng(?:Ffi|ReactNative) \()\d+\.\d+\.\d+(\):?)$", re.MULTILINE
-        ),
-        r"\g<1>{version}\g<2>",
-    ),
-    (
         "integrations/react-native-bleng/README.md",
         re.compile(r"(dev\.blengine:bleng:)\d+\.\d+\.\d+"),
         r"\g<1>{version}",

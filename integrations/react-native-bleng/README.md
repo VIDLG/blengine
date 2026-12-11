@@ -56,9 +56,9 @@ BLE business logic and zero JSON bridge serialization:
     Android library module autolinked directly by React Native CLI. Loads `libbleng_ffi.so`,
     initializes `BlengSeam.initialize(applicationContext)` once per process, installs the JSI host
     objects via `CallInvokerHolder`, and retires the active token on `invalidate()`.
-- **Dual iOS manifests**: ships both `BlengReactNative.podspec` (CocoaPods, React Native's current
-  default) and `Package.swift` (opt-in Swift Package Manager autolinking over the `BlengFfiNative`
-  binary target).
+- **Pure SwiftPM iOS manifest**: ships `Package.swift` + `swiftpmConfig` (Swift Package Manager
+  autolinking for React Native 0.89+ over the `BlengFfiNative` binary target). CocoaPods
+  (`*.podspec`) has been removed.
 - **Mechanical API & failure parity**: `tools/abi/parity.py` (`pixi run just binding::api-parity`)
   verifies every callable capability and `BlengFailureInfo` (`domain`, `code`, `message`) projection
   against `@blengine/tauri-bleng` and `flutter_bleng`.
@@ -68,7 +68,7 @@ BLE business logic and zero JSON bridge serialization:
 | Platform | Prebuilt native artifact consumed | Local staging command |
 |---|---|---|
 | **Android** (minSdk 31) | `dev.blengine:bleng:0.2.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
-| **iOS** (CocoaPods & SwiftPM) | Combined `BlengFfi` pod + `BlengFfiNative.xcframework` (`.work/staged/apple-bleng-react-native/BlengFfi`) | `pixi run just react-native::stage-apple-bleng` |
+| **iOS** (SwiftPM) | `BlengFfiNative.xcframework` binary target (`.work/staged/apple-bleng`) | `pixi run just react-native::stage-apple-bleng` |
 
 On Apple, `backends/apple` (`bleng-backend-apple`, pure-Rust CoreBluetooth via `objc2`) is linked
 directly into `libbleng_ffi.a` and assembled by `Central.nativeApple`. On Android, `backends/android`

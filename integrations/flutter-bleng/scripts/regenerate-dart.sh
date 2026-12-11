@@ -68,12 +68,15 @@ done
 )
 
 target_tree="$package_dir/lib/src/generated"
+anchor_script="$script_dir/generate-ios-ffi-anchor.py"
 if [ "$mode" = check ]; then
   diff -qr "$target_tree" "$scratch/lib/src/generated" || fail "lib/src/generated is stale"
+  python3 "$anchor_script" --generated-dir "$scratch/lib/src/generated" --check || fail "iOS FFI anchor is stale"
 else
   mkdir -p "$package_dir/lib/src"
   rm -rf "$target_tree"
   cp -R "$scratch/lib/src/generated" "$target_tree"
+  python3 "$anchor_script" --generated-dir "$target_tree"
 fi
 
 printf 'generator=%s\nimage=%s\n' "$dart_bin" "$image"

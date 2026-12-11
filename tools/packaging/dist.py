@@ -11,8 +11,9 @@ Three package kinds exist today, and the manifest says which one a directory is:
 | kind | payload | who installs it |
 |---|---|---|
 | `npm` | a `pnpm pack` tarball | pnpm/npm |
+| `pub` | a deterministic `.tar.gz` Flutter FFI plugin archive | pub / Flutter |
 | `maven` | a local Maven repository (`<group path>/<artifact>/<version>/…`) | Gradle |
-| `podspec` | a local-pod tree (`pods/<Pod>/…`, podspec + XCFramework + Swift sources + `Package.swift`) | CocoaPods / SwiftPM |
+| `swiftpm` | a local SwiftPM package tree (`swiftpm/<Package>/…`, `Package.swift` + XCFramework + Swift sources) | SwiftPM |
 
 All three are *packages*, never app releases: `private: true` is recorded as-is, nothing is
 published, and a local `file:`/`maven { url }`/`:path` reference is how a consumer uses the result
@@ -68,7 +69,6 @@ FORBIDDEN_DIRECTORIES = frozenset(
 # Files whose content an integrator's build reads, so a machine-specific path inside one is a real
 # defect rather than a comment in a document.
 BUILD_FACING_SUFFIXES = (
-    ".podspec",
     ".gradle",
     ".gradle.kts",
     ".json",
@@ -76,7 +76,7 @@ BUILD_FACING_SUFFIXES = (
     ".pom",
     ".module",
 )
-BUILD_FACING_NAMES = ("CMakeLists.txt",)
+BUILD_FACING_NAMES = ("CMakeLists.txt", "Package.swift")
 # Host filesystem metadata is never package content. It is refused from a payload (a Finder visit
 # must not change what ships) and skipped when this tool copies a staged tree, so junk in `.work/`
 # cannot poison `dist/` either.
@@ -85,20 +85,18 @@ ABSOLUTE_PATH_MARKERS = ("/Users/", "/home/", "/private/var/folders/", "C:\\User
 CHECKOUT_RELATIVE_MARKERS = (".work/", "/../../")
 
 MAVEN_PAYLOAD = "repo"
-PODSPEC_PAYLOAD = "pods"
+SWIFTPM_PAYLOAD = "swiftpm"
 RELEASE_DIRECTORY = "release"
 # The machine-readable half of one release directory (package → asset → sha256).
 RELEASE_INDEX = "release.json"
-# `spec.name = "X"`, `spec.version = "1.2.3"`, `spec.dependency "Y"`, `spec.vendored_frameworks = "Z"`
-# in a podspec. Parsed rather than evaluated: the packed file must be the one an integrator's
-# `pod install` reads, and running Ruby here would make the check depend on the host's CocoaPods.
-PODSPEC_NAME = re.compile(r'spec\.name\s*=\s*"([^"]+)"')
-PODSPEC_VERSION = re.compile(r'spec\.version\s*=\s*"([^"]+)"')
-PODSPEC_DEPENDENCY = re.compile(r'spec\.dependency\s*\(?\s*"([^"]+)"')
-PODSPEC_VENDORED = re.compile(r'spec\.vendored_frameworks?\s*=\s*"([^"]+)"')
-# Directories and internal staging markers inside a staged pod that are never package content.
-POD_CACHE_DIRECTORIES = frozenset({".swiftpm", ".build", "build"})
-POD_STAGING_METADATA_PATTERNS = (".bleng-fingerprint.json", "*.flavor")
+SWIFTPM_PACKAGE_NAME = re.compile(r'Package\s*\(\s*name:\s*"([^"]+)"')
+SWIFTPM_BINARY_PATH = re.compile(
+    r'\.binaryTarget\(\s*name:\s*"([^"]+)",\s*path:\s*"([^"]+)"',
+    re.DOTALL,
+)
+# Directories and internal staging markers inside a staged SwiftPM package that are never package content.
+SWIFTPM_CACHE_DIRECTORIES = frozenset({".swiftpm", ".build", "build"})
+SWIFTPM_STAGING_METADATA_PATTERNS = (".bleng-fingerprint.json", "*.flavor")
 
 
 class PackageError(RuntimeError):
@@ -200,6 +198,12 @@ def check_tree(root: Path) -> list[str]:
                         f"absolute path in build-facing file: {relative} ({marker})"
                     )
             for marker in CHECKOUT_RELATIVE_MARKERS:
+                if (
+                    path.name == "Package.swift"
+                    and marker == "/../../"
+                    and ".work/" not in text
+                ):
+                    continue
                 if marker in text:
                     violations.append(
                         f"checkout-relative reference: {relative} ({marker})"
@@ -385,10 +389,13 @@ PUB_REQUIRED_FILES = (
     "lib/flutter_bleng.dart",
     "hook/build.dart",
     "android/build.gradle",
-    "ios/flutter_bleng.podspec",
-    "macos/flutter_bleng.podspec",
+    "ios/flutter_bleng/Package.swift",
+    "ios/flutter_bleng/Sources/CBlengFfiAnchor/bleng_ffi_anchor.c",
+    "macos/flutter_bleng/Package.swift",
 )
 PUB_EXCLUDED_FILES = frozenset({"local.properties"})
+# Local checkout SwiftPM binary target staging directory; never shipped in pub archives.
+PUB_EXCLUDED_DIRS = frozenset({"apple"})
 
 
 def _parse_pubspec_header(pubspec_path: Path) -> tuple[str, str]:
@@ -406,7 +413,7 @@ def _copy_pub_entry(src: Path, dst: Path) -> None:
     if src.name in OS_METADATA_NAMES or src.name in PUB_EXCLUDED_FILES:
         return
     if src.is_dir():
-        if src.name in FORBIDDEN_DIRECTORIES:
+        if src.name in FORBIDDEN_DIRECTORIES or src.name in PUB_EXCLUDED_DIRS:
             return
         dst.mkdir(parents=True, exist_ok=True)
         for child in sorted(src.iterdir()):
@@ -741,19 +748,17 @@ def verify_maven(directory: Path, manifest: dict) -> dict:
 
 
 # --------------------------------------------------------------------------------------------------
-# podspec (Apple)
+# swiftpm (Apple)
 # --------------------------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
-class Pod:
-    """One directory that carries a `<dir>/<dir>.podspec` — the unit `pod 'X', :path => '…'` names."""
+class SwiftPackage:
+    """One directory carrying a `Package.swift` — the SwiftPM package unit."""
 
     name: str
-    version: str
     directory: Path
-    vendored_frameworks: tuple[str, ...]
-    dependencies: tuple[str, ...]
+    binary_targets: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -767,26 +772,19 @@ class Slice:
 FRAMEWORK_SUFFIX = ".xcframework"
 
 
-def read_pod(directory: Path) -> Pod:
-    """Parse the podspec in `directory`; refuse a directory whose podspec names something else."""
-    podspec = directory / f"{directory.name}.podspec"
-    if not podspec.is_file():
-        raise PackageError(f"no {directory.name}.podspec in {directory}")
-    text = podspec.read_text(encoding="utf-8")
-    name = PODSPEC_NAME.search(text)
-    version = PODSPEC_VERSION.search(text)
-    if not name or not version:
-        raise PackageError(f"{podspec}: spec.name/spec.version not found")
-    if name.group(1) != directory.name:
-        raise PackageError(
-            f"{podspec}: spec.name {name.group(1)!r} != directory {directory.name!r}"
-        )
-    return Pod(
-        name=name.group(1),
-        version=version.group(1),
+def read_swift_package(directory: Path) -> SwiftPackage:
+    """Parse `Package.swift` in `directory` without running `swift package`."""
+    manifest = directory / "Package.swift"
+    if not manifest.is_file():
+        raise PackageError(f"no Package.swift in {directory}")
+    text = manifest.read_text(encoding="utf-8")
+    name_match = SWIFTPM_PACKAGE_NAME.search(text)
+    if not name_match:
+        raise PackageError(f"{manifest}: Package(name: ...) not found")
+    return SwiftPackage(
+        name=name_match.group(1),
         directory=directory,
-        vendored_frameworks=tuple(PODSPEC_VENDORED.findall(text)),
-        dependencies=tuple(PODSPEC_DEPENDENCY.findall(text)),
+        binary_targets=tuple(SWIFTPM_BINARY_PATH.findall(text)),
     )
 
 
@@ -802,105 +800,71 @@ def framework_slices(framework: Path) -> list[Slice]:
     return slices
 
 
-def discover_pods(source: Path) -> list[Pod]:
-    """Every `<dir>/<dir>.podspec` directly under `source`."""
-    source = Path(source)
-    pods = [
-        read_pod(child)
-        for child in sorted(source.iterdir())
-        if child.is_dir() and (child / f"{child.name}.podspec").is_file()
-    ]
-    return pods
+def _default_version() -> str:
+    return (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
 
-def package_podspec(
+def package_swiftpm(
     source: Path,
     dist: Path = DEFAULT_DIST,
     name: str = "bleng-apple",
+    version: str | None = None,
 ) -> Packed:
-    """Pack a staged local-pod source tree (podspecs + XCFramework + Swift sources) into `dist/`."""
+    """Pack a staged Apple SwiftPM tree (`Package.swift` + XCFramework + Swift sources) into `dist/`."""
     source = Path(source).resolve()
     if not source.is_dir():
         raise PackageError(
             f"staged Apple package missing: {source} (run the Apple staging recipe first)"
         )
-    pods = discover_pods(source)
-    if not pods:
-        raise PackageError(f"no <dir>/<dir>.podspec under {source}")
+    pkg = read_swift_package(source)
+    resolved_version = version or _default_version()
 
-    versions = {pod.version for pod in pods}
-    if len(versions) != 1:
-        raise PackageError(
-            f"one dist package holds one version, found {sorted(versions)}"
-        )
-    version = next(iter(versions))
+    for target_name, rel_path in pkg.binary_targets:
+        if not (pkg.directory / rel_path).is_dir():
+            raise PackageError(
+                f"{pkg.name}: binaryTarget {target_name!r} ({rel_path}) is not next to Package.swift"
+            )
 
-    names = {pod.name for pod in pods}
-    for pod in pods:
-        for dependency in pod.dependencies:
-            if dependency not in names:
-                raise PackageError(
-                    f"{pod.name} depends on {dependency!r}, which is not in the package "
-                    f"(pods: {', '.join(sorted(names))})"
-                )
-        for framework in pod.vendored_frameworks:
-            if not (pod.directory / framework).is_dir():
-                raise PackageError(
-                    f"{pod.name}: {framework} is not next to its podspec"
-                )
-
-    destination = Path(dist) / name / version
+    destination = Path(dist) / name / resolved_version
     if destination.exists():
         shutil.rmtree(destination)
-    _prune_other_versions(destination, version)
-    payload = destination / PODSPEC_PAYLOAD
+    _prune_other_versions(destination, resolved_version)
+    payload = destination / SWIFTPM_PAYLOAD
     payload.mkdir(parents=True)
 
-    document = []
-    for pod in pods:
-        target = payload / pod.name
-        shutil.copytree(
-            pod.directory,
-            target,
-            ignore=shutil.ignore_patterns(
-                *POD_CACHE_DIRECTORIES,
-                *POD_STAGING_METADATA_PATTERNS,
-                *OS_METADATA_NAMES,
-            ),
-            copy_function=copy_file_cow,
-        )
-        frameworks = []
-        for framework in pod.vendored_frameworks:
-            slices = framework_slices(target / framework)
-            if not slices:
-                shutil.rmtree(destination)
-                raise PackageError(
-                    f"{pod.name}: {framework} has no architecture slice with a library"
-                )
-            frameworks.append(
-                {
-                    "path": (target / framework).relative_to(payload).as_posix(),
-                    "slices": [
-                        {
-                            "identifier": one.identifier,
-                            "library": one.library.relative_to(payload).as_posix(),
-                            "sha256": sha256(one.library),
-                            "bytes": one.library.stat().st_size,
-                        }
-                        for one in slices
-                    ],
-                }
+    target = payload / pkg.name
+    shutil.copytree(
+        pkg.directory,
+        target,
+        ignore=shutil.ignore_patterns(
+            *SWIFTPM_CACHE_DIRECTORIES,
+            *SWIFTPM_STAGING_METADATA_PATTERNS,
+            *OS_METADATA_NAMES,
+        ),
+        copy_function=copy_file_cow,
+    )
+    frameworks = []
+    for target_name, rel_path in pkg.binary_targets:
+        framework_dir = target / rel_path
+        slices = framework_slices(framework_dir)
+        if not slices:
+            shutil.rmtree(destination)
+            raise PackageError(
+                f"{pkg.name}: {rel_path} has no architecture slice with a library"
             )
-        document.append(
+        frameworks.append(
             {
-                "name": pod.name,
-                "version": pod.version,
-                "podspec": (target / f"{pod.name}.podspec")
-                .relative_to(payload)
-                .as_posix(),
-                "podspec_sha256": sha256(target / f"{pod.name}.podspec"),
-                "dependencies": list(pod.dependencies),
-                "vendored_frameworks": frameworks,
+                "name": target_name,
+                "path": framework_dir.relative_to(payload).as_posix(),
+                "slices": [
+                    {
+                        "identifier": one.identifier,
+                        "library": one.library.relative_to(payload).as_posix(),
+                        "sha256": sha256(one.library),
+                        "bytes": one.library.stat().st_size,
+                    }
+                    for one in slices
+                ],
             }
         )
 
@@ -912,14 +876,20 @@ def package_podspec(
     payload_bytes = sum(
         path.stat().st_size for path in payload.rglob("*") if path.is_file()
     )
+    manifest_file = target / "Package.swift"
     manifest = {
-        "kind": "podspec",
+        "kind": "swiftpm",
         "name": name,
-        "version": version,
-        "payload": PODSPEC_PAYLOAD,
-        "pods": document,
+        "version": resolved_version,
+        "payload": SWIFTPM_PAYLOAD,
+        "package": {
+            "name": pkg.name,
+            "manifest": manifest_file.relative_to(payload).as_posix(),
+            "manifest_sha256": sha256(manifest_file),
+            "binary_targets": frameworks,
+        },
         "bytes": payload_bytes,
-        "packer": "tools.packaging.dist podspec",
+        "packer": "tools.packaging.dist swiftpm",
         "source": source.relative_to(PROJECT_ROOT).as_posix()
         if source.is_relative_to(PROJECT_ROOT)
         else str(source),
@@ -930,54 +900,46 @@ def package_podspec(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     return Packed(
-        name=name, version=version, kind="podspec", tarball=None, manifest=manifest_path
+        name=name,
+        version=resolved_version,
+        kind="swiftpm",
+        tarball=None,
+        manifest=manifest_path,
     )
 
 
-def verify_podspec(directory: Path, manifest: dict) -> dict:
-    """Re-check a local-pod package against its manifest."""
+def verify_swiftpm(directory: Path, manifest: dict) -> dict:
+    """Re-check a local SwiftPM package against its manifest."""
     payload = directory / manifest["payload"]
     if not payload.is_dir():
         raise PackageError(f"manifest names a missing payload: {payload}")
 
     violations: list[str] = []
-    names = {pod["name"] for pod in manifest["pods"]}
-    for entry in manifest["pods"]:
-        podspec = payload / entry["podspec"]
-        if not podspec.is_file():
-            violations.append(f"{entry['name']}: missing {entry['podspec']}")
+    entry = manifest["package"]
+    pkg_manifest = payload / entry["manifest"]
+    if not pkg_manifest.is_file():
+        violations.append(f"{entry['name']}: missing {entry['manifest']}")
+    elif sha256(pkg_manifest) != entry["manifest_sha256"]:
+        violations.append(f"{entry['name']}: Package.swift changed since it was packed")
+
+    for framework in entry["binary_targets"]:
+        path = payload / framework["path"]
+        if not path.is_dir():
+            violations.append(f"{entry['name']}: missing {framework['path']}")
             continue
-        if sha256(podspec) != entry["podspec_sha256"]:
-            violations.append(f"{entry['name']}: podspec changed since it was packed")
-        text = podspec.read_text(encoding="utf-8")
-        declared = PODSPEC_VERSION.search(text)
-        if not declared or declared.group(1) != manifest["version"]:
+        present = {one.identifier for one in framework_slices(path)}
+        declared_slices = {one["identifier"] for one in framework["slices"]}
+        if present != declared_slices:
             violations.append(
-                f"{entry['name']}: podspec version does not match manifest {manifest['version']}"
+                f"{entry['name']}: {framework['path']} slices {sorted(present)} != "
+                f"{sorted(declared_slices)}"
             )
-        for dependency in PODSPEC_DEPENDENCY.findall(text):
-            if dependency not in names:
+        for one in framework["slices"]:
+            library = payload / one["library"]
+            if not library.is_file() or sha256(library) != one["sha256"]:
                 violations.append(
-                    f"{entry['name']}: dependency {dependency} is not in the package"
+                    f"{entry['name']}: {one['library']} missing or changed"
                 )
-        for framework in entry["vendored_frameworks"]:
-            path = payload / framework["path"]
-            if not path.is_dir():
-                violations.append(f"{entry['name']}: missing {framework['path']}")
-                continue
-            present = {one.identifier for one in framework_slices(path)}
-            declared_slices = {one["identifier"] for one in framework["slices"]}
-            if present != declared_slices:
-                violations.append(
-                    f"{entry['name']}: {framework['path']} slices {sorted(present)} != "
-                    f"{sorted(declared_slices)}"
-                )
-            for one in framework["slices"]:
-                library = payload / one["library"]
-                if not library.is_file() or sha256(library) != one["sha256"]:
-                    violations.append(
-                        f"{entry['name']}: {one['library']} missing or changed"
-                    )
 
     violations += check_tree(payload)
     if violations:
@@ -1040,22 +1002,20 @@ def _deterministic_zip(source: Path, destination: Path) -> None:
             archive.writestr(info, path.read_bytes())
 
 
-# Asset suffix for a non-npm package: the **ecosystem** an integrator consumes it with. The
-# payload directory name is not enough — bare `repo` reads as "source repository" on a GitHub
-# Release page (which already ships `Source code (zip)`), and neither word names Maven/CocoaPods.
-ARCHIVE_SUFFIX = {"maven": "maven", "podspec": "pods"}
+# Asset suffix for a non-npm package: the **ecosystem** an integrator consumes it with.
+ARCHIVE_SUFFIX = {"maven": "maven", "swiftpm": "swiftpm"}
 
 
 def _release_contents(manifest: dict) -> str:
-    """What a package actually provides: Maven coordinates, pod names, or the npm payload shape."""
+    """What a package actually provides: Maven coordinates, SwiftPM package, or npm/pub tarball."""
     kind = manifest.get("kind", "npm")
     if kind == "maven":
         return ", ".join(
             f"{coordinate['group']}:{coordinate['artifact']}"
             for coordinate in manifest["coordinates"]
         )
-    if kind == "podspec":
-        return ", ".join(pod["name"] for pod in manifest["pods"])
+    if kind == "swiftpm":
+        return f"{manifest['package']['name']} (SwiftPM)"
     if kind == "xcframework":
         return f"{manifest['framework']} (SwiftPM binaryTarget)"
     size, entries = manifest.get("bytes"), manifest.get("entries")
@@ -1098,9 +1058,9 @@ def _release_index(
                 f"{coordinate.get('version', version)}"
                 for coordinate in manifest["coordinates"]
             ]
-        elif kind == "podspec":
+        elif kind == "swiftpm":
             entry["extract_to"] = manifest["payload"]
-            entry["pods"] = [pod["name"] for pod in manifest["pods"]]
+            entry["swift_package"] = manifest["package"]["name"]
         elif kind == "xcframework":
             entry["framework"] = manifest["framework"]
             entry["binary_target"] = manifest["binary_target"]
@@ -1128,26 +1088,25 @@ def _write_release(directories: list[Path], release: Path, version: str) -> Path
             asset = release / f"{name}-{version}-{suffix}.tar.gz"
             _deterministic_tarball(payload, asset)
             assets.append((asset.name, kind, manifest))
-            if kind == "podspec":
-                for pod in manifest["pods"]:
-                    for framework in pod.get("vendored_frameworks", []):
-                        framework_dir = payload / framework["path"]
-                        stem = framework_dir.name.removesuffix(FRAMEWORK_SUFFIX)
-                        zip_asset = release / f"{stem}-{version}.xcframework.zip"
-                        _deterministic_zip(framework_dir, zip_asset)
-                        assets.append(
-                            (
-                                zip_asset.name,
-                                "xcframework",
-                                {
-                                    "kind": "xcframework",
-                                    "name": name,
-                                    "version": version,
-                                    "framework": framework_dir.name,
-                                    "binary_target": stem,
-                                },
-                            )
+            if kind == "swiftpm":
+                for framework in manifest["package"].get("binary_targets", []):
+                    framework_dir = payload / framework["path"]
+                    stem = framework_dir.name.removesuffix(FRAMEWORK_SUFFIX)
+                    zip_asset = release / f"{stem}-{version}.xcframework.zip"
+                    _deterministic_zip(framework_dir, zip_asset)
+                    assets.append(
+                        (
+                            zip_asset.name,
+                            "xcframework",
+                            {
+                                "kind": "xcframework",
+                                "name": name,
+                                "version": version,
+                                "framework": framework_dir.name,
+                                "binary_target": stem,
+                            },
                         )
+                    )
 
     index = release / RELEASE_INDEX
     index.write_text(
@@ -1195,7 +1154,7 @@ def _write_release(directories: list[Path], release: Path, version: str) -> Path
     archives = [
         (name, manifest["payload"])
         for name, kind, manifest in assets
-        if kind in ("maven", "podspec")
+        if kind in ("maven", "swiftpm")
     ]
     if archives:
         report += ["```sh"]
@@ -1247,20 +1206,6 @@ def _write_release(directories: list[Path], release: Path, version: str) -> Path
             "```",
             "",
         ]
-    if any(kind == "podspec" for _, kind, _ in assets):
-        pods = next(
-            manifest["pods"] for _, kind, manifest in assets if kind == "podspec"
-        )
-        report += [
-            "iOS — CocoaPods (`Podfile` with extracted paths, then `pod install`):",
-            "",
-            "```ruby",
-        ]
-        report += [
-            f"pod '{pod['name']}', :path => '<abs path to pods/{pod['name']}>'"
-            for pod in sorted(pods, key=lambda pod: pod["name"])
-        ]
-        report += ["```", ""]
     xcframeworks = [
         (name, manifest) for name, kind, manifest in assets if kind == "xcframework"
     ]
@@ -1505,8 +1450,8 @@ def verify_package(directory: Path) -> dict:
         return verify_pub(directory, manifest)
     if kind == "maven":
         return verify_maven(directory, manifest)
-    if kind == "podspec":
-        return verify_podspec(directory, manifest)
+    if kind == "swiftpm":
+        return verify_swiftpm(directory, manifest)
     raise PackageError(f"unknown manifest kind {kind!r} in {manifest_path}")
 
 
@@ -1614,7 +1559,7 @@ def stale_package(directory: Path, runner=subprocess.run) -> tuple[str, list[str
         sources = [_input_path(manifest["source"])]
     elif kind == "maven":
         sources = [_input_path(recorded) for recorded in manifest["sources"]]
-    elif kind == "podspec":
+    elif kind == "swiftpm":
         sources = [_input_path(manifest["source"])]
     else:
         raise PackageError(f"unknown manifest kind {kind!r} in {manifest_path}")
@@ -1639,7 +1584,12 @@ def stale_package(directory: Path, runner=subprocess.run) -> tuple[str, list[str
                     manifest["version"],
                 )
             else:
-                rebuilt = package_podspec(sources[0], rebuilt_root, manifest["name"])
+                rebuilt = package_swiftpm(
+                    sources[0],
+                    rebuilt_root,
+                    manifest["name"],
+                    manifest["version"],
+                )
         except PackageError as error:
             # The recorded inputs no longer produce this package (a version bump, a renamed
             # coordinate, a delivery-rule violation): that is exactly "needs a rebuild".
@@ -1711,8 +1661,8 @@ def _print_listing(dist: Path) -> int:
                 f"{coordinate['group']}:{coordinate['artifact']}"
                 for coordinate in manifest["coordinates"]
             )
-        elif kind == "podspec":
-            detail = ", ".join(pod["name"] for pod in manifest["pods"])
+        elif kind == "swiftpm":
+            detail = manifest["package"]["name"]
         else:
             detail = manifest.get("tarball", "")
         print(
@@ -1747,13 +1697,14 @@ def main(argv: list[str] | None = None) -> int:
     maven.add_argument("--version", default=None)
     maven.add_argument("--dist", type=Path, default=DEFAULT_DIST)
 
-    podspec = subcommands.add_parser(
-        "podspec",
-        help="pack a staged local-pod source tree (podspecs + XCFramework) into dist/",
+    swiftpm = subcommands.add_parser(
+        "swiftpm",
+        help="pack a staged Apple SwiftPM tree (`Package.swift` + XCFramework) into dist/",
     )
-    podspec.add_argument("--source", type=Path, required=True)
-    podspec.add_argument("--name", default="bleng-apple")
-    podspec.add_argument("--dist", type=Path, default=DEFAULT_DIST)
+    swiftpm.add_argument("--source", type=Path, required=True)
+    swiftpm.add_argument("--name", default="bleng-apple")
+    swiftpm.add_argument("--version", default=None)
+    swiftpm.add_argument("--dist", type=Path, default=DEFAULT_DIST)
 
     verify = subcommands.add_parser("verify", help="re-check every package under dist/")
     verify.add_argument("dist", type=Path, nargs="?", default=DEFAULT_DIST)
@@ -1847,16 +1798,21 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if arguments.command == "podspec":
+    if arguments.command == "swiftpm":
         try:
-            packed = package_podspec(arguments.source, arguments.dist, arguments.name)
+            packed = package_swiftpm(
+                arguments.source,
+                arguments.dist,
+                arguments.name,
+                arguments.version,
+            )
         except PackageError as error:
-            print(f"package=failed kind=podspec reason={error}", file=sys.stderr)
+            print(f"package=failed kind=swiftpm reason={error}", file=sys.stderr)
             return 1
         manifest = json.loads(packed.manifest.read_text(encoding="utf-8"))
         print(
-            f"package={packed.name} version={packed.version} kind=podspec "
-            f"pods={len(manifest['pods'])} bytes={manifest['bytes']} "
+            f"package={packed.name} version={packed.version} kind=swiftpm "
+            f"swift_package={manifest['package']['name']} bytes={manifest['bytes']} "
             f"dir={packed.manifest.parent}"
         )
         return 0

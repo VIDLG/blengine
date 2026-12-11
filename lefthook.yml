@@ -42,7 +42,6 @@ pre-commit:
         - "package-lock.json"
         - "**/package-lock.json"
         - "**/pubspec.yaml"
-        - "**/*.podspec"
         - "**/tauri.conf.json"
         - "README*.md"
         - "docs/README*.md"

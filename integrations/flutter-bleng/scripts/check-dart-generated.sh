@@ -10,4 +10,5 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
     sha256sum -c --status SHA256SUMS
   fi
 ) || { echo "uniffi-dart: lib/src/generated failed SHA256SUMS verification" >&2; exit 1; }
+python3 "$script_dir/generate-ios-ffi-anchor.py" --check
 exec sh "$script_dir/regenerate-dart.sh" --check

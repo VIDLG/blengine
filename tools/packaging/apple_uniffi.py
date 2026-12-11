@@ -261,10 +261,18 @@ def _module_map(components: tuple[str, ...]) -> str:
     )
 
 
+HEADER_NAMESPACE = "BlengFfiNative"
+
+
 def _stage_headers(layout: PackageLayout) -> dict[str, Path]:
     header_roots: dict[str, Path] = {}
     for slice_name in ("ios-device", "ios-simulator"):
-        destination = layout.headers_root / slice_name
+        root = layout.headers_root / slice_name
+        # Namespace static-library XCFramework headers and `module.modulemap` under
+        # `Headers/BlengFfiNative/` so Xcode's `ProcessXCFramework` never collides with
+        # other static-library XCFrameworks (e.g. React Native 0.89's
+        # `ReactNativeHeaders.xcframework/Headers/module.modulemap`).
+        destination = root / HEADER_NAMESPACE
         destination.mkdir(parents=True, exist_ok=True)
         for component in layout.components:
             header_name = f"{component}FFI.h"
@@ -274,7 +282,7 @@ def _stage_headers(layout: PackageLayout) -> dict[str, Path]:
         _ = (destination / "module.modulemap").write_text(
             _module_map(layout.components), encoding="utf-8", newline="\n"
         )
-        header_roots[slice_name] = destination
+        header_roots[slice_name] = root
     return header_roots
 
 
@@ -467,6 +475,10 @@ def _validate_xcframework(xcframework: Path, components: tuple[str, ...]) -> Non
         )
     expected_headers = {f"{component}FFI.h" for component in components}
     for modulemap in modulemaps:
+        if modulemap.parent.name != HEADER_NAMESPACE:
+            raise RuntimeError(
+                f"expected namespaced XCFramework headers under {HEADER_NAMESPACE}/: {modulemap}"
+            )
         if modulemap.read_text(encoding="utf-8") != _module_map(components):
             raise RuntimeError(f"unexpected XCFramework modulemap: {modulemap}")
         actual_headers = {path.name for path in modulemap.parent.glob("*.h")}

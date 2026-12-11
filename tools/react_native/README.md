@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-This package contains **only React Native-specific** host build, CocoaPods/autolinking,
+This package contains **only React Native-specific** host build, SwiftPM/autolinking,
 quickstart compile/typecheck, and Android engine-reload helpers.
 
 Shared cross-surface infrastructure lives in dedicated layered packages (enforced by

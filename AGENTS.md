@@ -47,8 +47,12 @@ plan, freeze ABI, or turn a pending gate into a pass.
 - **Integrations & front ends:**
   - **React Native (`integrations/react-native-bleng`):** unified `ubrn` JSI bridge on both iOS
     (`ios/NativeBlengBridge.mm` TurboModule) and Android (`NativeBlengBridgeModule` + JNI) over
-    `bleng-ffi` (`Central.nativeApple` / `Central.nativeAndroid`). Ships CocoaPods (default)
-    and `Package.swift` (opt-in SwiftPM).
+    `bleng-ffi` (`Central.nativeApple` / `Central.nativeAndroid`). Ships pure SwiftPM
+    (`Package.swift` + `swiftpmConfig`, RN 0.89+ autolinking); CocoaPods is retired.
+  - **Flutter (`integrations/flutter-bleng`):** Dart FFI plugin (`uniffi-dart` + `hook/build.dart`)
+    over `bleng-ffi`. Ships pure SwiftPM on iOS (`ios/flutter_bleng/Package.swift` +
+    `CBlengFfiAnchor` + `BlengFfiNative.xcframework`) and macOS
+    (`macos/flutter_bleng/Package.swift`); CocoaPods is retired.
   - **Tauri (`integrations/tauri-plugin-bleng` + `@blengine/tauri-bleng`):** `init(BackendChoice)`
     assembles `bleng::Bleng` directly in Rust on macOS/iOS/Android. Commands and failure projections
     stay mechanically aligned with RN via `tools/abi/parity.py` (`just binding::api-parity`).

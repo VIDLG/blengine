@@ -7,3 +7,4 @@ doc/api/
 pubspec.lock
 .flutter-plugins
 .flutter-plugins-dependencies
+ios/flutter_bleng/apple/

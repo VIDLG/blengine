@@ -39,7 +39,7 @@ def clean_tree() -> dict[str, str]:
     return {
         "package.json": json.dumps(declared()),
         "index.ts": "export {}\n",
-        "ios/Library.podspec": "Pod::Spec.new do |s|\n  s.name = 'X'\nend\n",
+        "ios/Package.swift": 'let package = Package(name: "X")\n',
     }
 
 
@@ -55,7 +55,7 @@ class CheckTreeTests(unittest.TestCase):
     def test_a_clean_tree_passes(self) -> None:
         self.put("package.json", json.dumps(declared()))
         self.put("index.ts")
-        self.put("ios/Library.podspec", "Pod::Spec.new do |s|\nend\n")
+        self.put("ios/Package.swift", 'let package = Package(name: "X")\n')
         self.assertEqual(package_dist.check_tree(self.root), [])
 
     def test_copy_file_cow_creates_an_isolated_copy(self) -> None:
@@ -81,7 +81,7 @@ class CheckTreeTests(unittest.TestCase):
                 self.assertIn("tool output shipped", violations[0])
 
     def test_a_build_file_must_not_carry_an_absolute_path(self) -> None:
-        self.put("ios/Library.podspec", "s.source = '/Users/someone/repo'\n")
+        self.put("ios/Package.swift", 'path: "/Users/someone/repo"\n')
         violations = package_dist.check_tree(self.root)
         self.assertEqual(len(violations), 1)
         self.assertIn("absolute path in build-facing file", violations[0])
@@ -128,7 +128,7 @@ class EntryPointTests(unittest.TestCase):
     def test_a_fully_materialized_package_has_no_gaps(self) -> None:
         (self.root / "package" / "index.ts").write_text("export {}\n", encoding="utf-8")
         (self.root / "package" / "ios").mkdir()
-        (self.root / "package" / "ios" / "X.podspec").write_text(
+        (self.root / "package" / "ios" / "Package.swift").write_text(
             "x\n", encoding="utf-8"
         )
         self.assertEqual(package_dist._required_entry_points(self.root, declared()), [])
@@ -414,33 +414,39 @@ class PackageMavenTests(unittest.TestCase):
         self.assertIn("unknown manifest kind", str(raised.exception))
 
 
-def write_pod(
-    root: Path,
-    name: str,
-    version: str = "0.0.0",
-    dependencies: tuple[str, ...] = (),
-    framework: str | None = None,
+def write_swift_package(
+    directory: Path,
+    name: str = "BlengFfi",
+    framework: str | None = "BlengFfiNative.xcframework",
     slices: tuple[str, ...] = ("ios-arm64",),
 ) -> Path:
-    """A staged local-pod directory: `<name>.podspec` (+ optional XCFramework and Swift sources)."""
-    directory = root / name
-    directory.mkdir(parents=True)
-    lines = [f'spec.name = "{name}"', f'spec.version = "{version}"']
-    for dependency in dependencies:
-        lines.append(f'spec.dependency "{dependency}"')
+    """A staged SwiftPM package directory: `Package.swift` (+ optional XCFramework and Swift sources)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    targets = []
     if framework:
-        lines.append(f'spec.vendored_frameworks = "{framework}"')
-    (directory / f"{name}.podspec").write_text(
-        "Pod::Spec.new do |spec|\n  " + "\n  ".join(lines) + "\nend\n", encoding="utf-8"
+        stem = framework.removesuffix(".xcframework")
+        targets.append(
+            f'        .binaryTarget(\n            name: "{stem}",\n            path: "{framework}"\n        ),'
+        )
+    targets.append(f'        .target(name: "{name}", path: "Sources/{name}"),')
+    manifest = (
+        "// swift-tools-version: 5.9\n"
+        "import PackageDescription\n"
+        "let package = Package(\n"
+        f'    name: "{name}",\n'
+        "    targets: [\n" + "\n".join(targets) + "\n    ]\n)\n"
     )
-    (directory / "Sources").mkdir()
-    (directory / "Sources" / "source.swift").write_text("// swift\n", encoding="utf-8")
-    (directory / ".swiftpm" / "xcode").mkdir(parents=True)
+    (directory / "Package.swift").write_text(manifest, encoding="utf-8")
+    (directory / "Sources" / name).mkdir(parents=True, exist_ok=True)
+    (directory / "Sources" / name / "source.swift").write_text(
+        "// swift\n", encoding="utf-8"
+    )
+    (directory / ".swiftpm" / "xcode").mkdir(parents=True, exist_ok=True)
     (directory / ".swiftpm" / "xcode" / "cache.db").write_bytes(b"cache")
     if framework:
         for identifier in slices:
             slice_dir = directory / framework / identifier
-            slice_dir.mkdir(parents=True)
+            slice_dir.mkdir(parents=True, exist_ok=True)
             (slice_dir / "libfake.a").write_bytes(b"static library")
         (directory / framework).mkdir(parents=True, exist_ok=True)
         (directory / framework / "Info.plist").write_text(
@@ -449,124 +455,105 @@ def write_pod(
     return directory
 
 
-class PodspecTests(unittest.TestCase):
+class SwiftPmTests(unittest.TestCase):
     def setUp(self) -> None:
         self.source = Path(tempfile.mkdtemp())
         self.dist = Path(tempfile.mkdtemp())
 
     def staged(self) -> None:
-        write_pod(
+        write_swift_package(
             self.source,
             "BlengFfi",
             framework="BlengFfiNative.xcframework",
             slices=("ios-arm64", "ios-arm64_x86_64-simulator"),
         )
-        write_pod(self.source, "BlengApple", dependencies=("BlengFfi",))
 
-    def test_the_podspec_is_parsed_not_evaluated(self) -> None:
+    def test_the_manifest_is_parsed_not_evaluated(self) -> None:
         self.staged()
-        pods = {pod.name: pod for pod in package_dist.discover_pods(self.source)}
-        self.assertEqual(pods["BlengApple"].dependencies, ("BlengFfi",))
+        pkg = package_dist.read_swift_package(self.source)
+        self.assertEqual(pkg.name, "BlengFfi")
         self.assertEqual(
-            pods["BlengFfi"].vendored_frameworks,
-            ("BlengFfiNative.xcframework",),
+            pkg.binary_targets,
+            (("BlengFfiNative", "BlengFfiNative.xcframework"),),
         )
 
-    def test_a_podspec_naming_another_pod_is_refused(self) -> None:
-        directory = write_pod(self.source, "BlengApple")
-        (directory / "BlengApple.podspec").write_text(
-            'Pod::Spec.new do |spec|\n  spec.name = "Other"\n  spec.version = "0.0.0"\nend\n',
+    def test_a_missing_binary_target_is_refused(self) -> None:
+        write_swift_package(self.source, "BlengFfi", framework=None)
+        (self.source / "Package.swift").write_text(
+            'let package = Package(\n    name: "BlengFfi",\n    targets: [\n'
+            '        .binaryTarget(name: "Missing", path: "Missing.xcframework")\n    ]\n)\n',
             encoding="utf-8",
         )
         with self.assertRaises(package_dist.PackageError) as raised:
-            package_dist.package_podspec(self.source, self.dist)
-        self.assertIn("spec.name", str(raised.exception))
-
-    def test_a_dependency_outside_the_package_is_refused(self) -> None:
-        write_pod(self.source, "BlengApple", dependencies=("SomebodyElsesPod",))
-        with self.assertRaises(package_dist.PackageError) as raised:
-            package_dist.package_podspec(self.source, self.dist)
-        self.assertIn("not in the package", str(raised.exception))
-
-    def test_a_vendored_framework_that_is_not_next_to_its_podspec_is_refused(
-        self,
-    ) -> None:
-        directory = write_pod(self.source, "BlengFfi")
-        (directory / "BlengFfi.podspec").write_text(
-            'Pod::Spec.new do |spec|\n  spec.name = "BlengFfi"\n  spec.version = "0.0.0"\n'
-            '  spec.vendored_frameworks = "Missing.xcframework"\nend\n',
-            encoding="utf-8",
-        )
-        with self.assertRaises(package_dist.PackageError) as raised:
-            package_dist.package_podspec(self.source, self.dist)
-        self.assertIn("is not next to its podspec", str(raised.exception))
+            package_dist.package_swiftpm(self.source, self.dist, version="0.0.0")
+        self.assertIn("is not next to Package.swift", str(raised.exception))
 
     def test_a_framework_without_a_library_slice_is_refused(self) -> None:
-        directory = write_pod(
+        write_swift_package(
             self.source,
             "BlengFfi",
             framework="BlengFfiNative.xcframework",
             slices=(),
         )
-        (directory / "BlengFfiNative.xcframework" / "ios-arm64").mkdir(parents=True)
+        (self.source / "BlengFfiNative.xcframework" / "ios-arm64").mkdir(parents=True)
         with self.assertRaises(package_dist.PackageError) as raised:
-            package_dist.package_podspec(self.source, self.dist)
+            package_dist.package_swiftpm(self.source, self.dist, version="0.0.0")
         self.assertIn("no architecture slice", str(raised.exception))
 
-    def test_the_package_carries_podspecs_frameworks_and_sources_but_no_swiftpm_cache(
+    def test_the_package_carries_manifest_frameworks_and_sources_but_no_swiftpm_cache(
         self,
     ) -> None:
         self.staged()
-        packed = package_dist.package_podspec(self.source, self.dist)
-        payload = packed.manifest.parent / "pods"
-        self.assertTrue((payload / "BlengFfi/BlengFfi.podspec").is_file())
-        self.assertTrue((payload / "BlengApple/Sources/source.swift").is_file())
+        packed = package_dist.package_swiftpm(self.source, self.dist, version="0.0.0")
+        payload = packed.manifest.parent / "swiftpm"
+        self.assertTrue((payload / "BlengFfi/Package.swift").is_file())
+        self.assertTrue((payload / "BlengFfi/Sources/BlengFfi/source.swift").is_file())
         self.assertFalse((payload / "BlengFfi/.swiftpm").exists())
         manifest = json.loads(packed.manifest.read_text(encoding="utf-8"))
-        self.assertEqual(manifest["kind"], "podspec")
-        pods = {pod["name"]: pod for pod in manifest["pods"]}
-        frameworks = pods["BlengFfi"]["vendored_frameworks"]
+        self.assertEqual(manifest["kind"], "swiftpm")
+        frameworks = manifest["package"]["binary_targets"]
         self.assertEqual(len(frameworks), 1)
-        self.assertEqual(pods["BlengApple"]["dependencies"], ["BlengFfi"])
         self.assertEqual(
             {one["identifier"] for one in frameworks[0]["slices"]},
             {"ios-arm64", "ios-arm64_x86_64-simulator"},
         )
         package_dist.verify_package(packed.manifest.parent)
 
-    def test_host_metadata_in_a_pod_directory_is_not_shipped(self) -> None:
+    def test_host_metadata_in_a_swiftpm_directory_is_not_shipped(self) -> None:
         self.staged()
-        (self.source / "BlengApple/Sources/.DS_Store").write_text("finder\n", "utf-8")
-        (self.source / "BlengFfi/.DS_Store").write_text("finder\n", "utf-8")
-        (self.source / "BlengFfi/.bleng-fingerprint.json").write_text(
+        (self.source / "Sources/BlengFfi/.DS_Store").write_text("finder\n", "utf-8")
+        (self.source / ".DS_Store").write_text("finder\n", "utf-8")
+        (self.source / ".bleng-fingerprint.json").write_text(
             '{"profile":"apple-bleng"}\n', "utf-8"
         )
-        (self.source / "BlengFfi/BlengFfi.flavor").write_text("bleng\n", "utf-8")
+        (self.source / "BlengFfi.flavor").write_text("bleng\n", "utf-8")
 
-        packed = package_dist.package_podspec(self.source, self.dist)
-        payload = packed.manifest.parent / "pods"
+        packed = package_dist.package_swiftpm(self.source, self.dist, version="0.0.0")
+        payload = packed.manifest.parent / "swiftpm"
         self.assertEqual(list(payload.rglob(".DS_Store")), [])
         self.assertEqual(list(payload.rglob(".bleng-fingerprint.json")), [])
         self.assertEqual(list(payload.rglob("*.flavor")), [])
         package_dist.verify_package(packed.manifest.parent)
 
-    def test_a_podspec_edited_after_packing_fails_verification(self) -> None:
+    def test_a_manifest_edited_after_packing_fails_verification(self) -> None:
         self.staged()
-        packed = package_dist.package_podspec(self.source, self.dist)
-        podspec = packed.manifest.parent / "pods/BlengApple/BlengApple.podspec"
-        podspec.write_text(
-            podspec.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8"
+        packed = package_dist.package_swiftpm(self.source, self.dist, version="0.0.0")
+        manifest_file = packed.manifest.parent / "swiftpm/BlengFfi/Package.swift"
+        manifest_file.write_text(
+            manifest_file.read_text(encoding="utf-8") + "// edited\n", encoding="utf-8"
         )
         with self.assertRaises(package_dist.PackageError) as raised:
             package_dist.verify_package(packed.manifest.parent)
-        self.assertIn("podspec changed since it was packed", str(raised.exception))
+        self.assertIn(
+            "Package.swift changed since it was packed", str(raised.exception)
+        )
 
     def test_a_missing_slice_fails_verification(self) -> None:
         self.staged()
-        packed = package_dist.package_podspec(self.source, self.dist)
+        packed = package_dist.package_swiftpm(self.source, self.dist, version="0.0.0")
         shutil.rmtree(
             packed.manifest.parent
-            / "pods/BlengFfi/BlengFfiNative.xcframework/ios-arm64_x86_64-simulator"
+            / "swiftpm/BlengFfi/BlengFfiNative.xcframework/ios-arm64_x86_64-simulator"
         )
         with self.assertRaises(package_dist.PackageError) as raised:
             package_dist.verify_package(packed.manifest.parent)
@@ -587,7 +574,7 @@ class DistPackagesTests(unittest.TestCase):
     def test_only_two_or_three_levels_under_dist_are_packages(self) -> None:
         self.manifest("bleng-android/0.0.1")
         self.manifest("@blengine/bleng-core/0.0.1")
-        self.manifest("bleng-apple/0.0.1/pods/BlengFfi")
+        self.manifest("bleng-apple/0.0.1/swiftpm/BlengFfi")
         self.manifest("weird/1.0.0/repo")
         self.manifest("release/0.0.1")
         self.assertEqual(
@@ -666,10 +653,10 @@ class ReleaseTests(unittest.TestCase):
         (extra / "manifest.json").write_text(
             json.dumps(
                 {
-                    "kind": "podspec",
+                    "kind": "swiftpm",
                     "name": "bleng-apple",
                     "version": "1.2.4",
-                    "payload": "pods",
+                    "payload": "swiftpm",
                 }
             ),
             "utf-8",
@@ -745,15 +732,16 @@ class ReleaseTests(unittest.TestCase):
         package_dist._deterministic_tarball(source, there)
         self.assertEqual(here.read_bytes(), there.read_bytes())
 
-    def test_podspec_release_emits_deterministic_swiftpm_xcframework_zip(self) -> None:
+    def test_swiftpm_release_emits_deterministic_xcframework_zip(self) -> None:
         source = Path(tempfile.mkdtemp())
-        write_pod(
+        write_swift_package(
             source,
             "BlengFfi",
-            version="1.2.3",
             framework="BlengFfiNative.xcframework",
         )
-        package_dist.package_podspec(source, self.dist, name="bleng-apple")
+        package_dist.package_swiftpm(
+            source, self.dist, name="bleng-apple", version="1.2.3"
+        )
 
         first = package_dist.build_release(self.dist)
         zip_path = first / "BlengFfiNative-1.2.3.xcframework.zip"
@@ -771,6 +759,7 @@ class ReleaseTests(unittest.TestCase):
 
         report = (first / "RELEASE.md").read_text("utf-8")
         self.assertIn("SwiftPM", report)
+        self.assertNotIn("CocoaPods", report)
         self.assertIn(xcf["sha256"], report)
         package_dist.verify_release(self.dist)
 
@@ -977,17 +966,19 @@ class StaleTests(unittest.TestCase):
         self.assertEqual(verdict, "stale")
         self.assertIn("changed:repo/dev/blengine/bleng/0.0.0/bleng-0.0.0.aar", reasons)
 
-    def test_a_podspec_package_is_stale_once_the_staged_podspec_changes(self) -> None:
+    def test_a_swiftpm_package_is_stale_once_the_staged_manifest_changes(self) -> None:
         source = Path(tempfile.mkdtemp())
-        write_pod(source, "BlengFfi")
-        packed = package_dist.package_podspec(source, self.dist)
+        write_swift_package(source, "BlengFfi")
+        packed = package_dist.package_swiftpm(source, self.dist, version="0.0.0")
         self.assertEqual(package_dist.stale_package(packed.manifest.parent)[0], "fresh")
 
-        podspec = source / "BlengFfi/BlengFfi.podspec"
-        podspec.write_text(podspec.read_text(encoding="utf-8") + "# edited\n", "utf-8")
+        manifest_file = source / "Package.swift"
+        manifest_file.write_text(
+            manifest_file.read_text(encoding="utf-8") + "// edited\n", "utf-8"
+        )
         verdict, reasons = package_dist.stale_package(packed.manifest.parent)
         self.assertEqual(verdict, "stale")
-        self.assertIn("changed:pods/BlengFfi/BlengFfi.podspec", reasons)
+        self.assertIn("changed:swiftpm/BlengFfi/Package.swift", reasons)
 
     def test_a_gone_input_is_unverifiable_not_stale(self) -> None:
         repo = Path(tempfile.mkdtemp())
@@ -1095,6 +1086,16 @@ class PubPackageTests(unittest.TestCase):
             self.assertEqual(packed.name, "flutter_bleng")
             self.assertEqual(packed.kind, "pub")
             self.assertTrue(packed.tarball is not None and packed.tarball.is_file())
+            with tarfile.open(packed.tarball) as archive:
+                members = archive.getnames()
+            self.assertFalse(
+                any("BlengFfiNative.xcframework" in member for member in members),
+                "staged local XCFramework must never enter pub archive",
+            )
+            self.assertFalse(
+                any(member.endswith(".podspec") for member in members),
+                "no CocoaPods podspec should ship in pub archive",
+            )
 
             manifest = json.loads(packed.manifest.read_text(encoding="utf-8"))
             package_dist.verify_pub(packed.manifest.parent, manifest)

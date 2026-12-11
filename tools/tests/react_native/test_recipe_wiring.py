@@ -258,7 +258,7 @@ class RecipeWiringTests(unittest.TestCase):
             self.assertNotIn(f"\n{retired}:", recipes)
         self.assertNotIn("bleng_ios_artifact_consumer", recipes)
 
-    def test_formal_ios_build_refresh_pods_is_explicit_and_owner_only(self) -> None:
+    def test_formal_ios_build_refresh_spm_is_explicit_and_owner_only(self) -> None:
         ordinary = dry_run("formal-host-ios-build", include_dependencies=True)
         self.assertEqual(
             dry_run("formal-host-ios-build", "false", include_dependencies=True),
@@ -268,10 +268,10 @@ class RecipeWiringTests(unittest.TestCase):
         self.assertEqual(len(refreshed), len(ordinary))
         owners = 0
         for before, after in zip(ordinary, refreshed, strict=True):
-            self.assertNotIn("--refresh-pods", before)
+            self.assertNotIn("--refresh-spm", before)
             if "tools.react_native.ios_consumer" in before:
                 owners += 1
-                self.assertEqual(after, [*before, "--refresh-pods"])
+                self.assertEqual(after, [*before, "--refresh-spm"])
             else:
                 self.assertEqual(after, before)
         self.assertEqual(owners, 1)
@@ -285,18 +285,18 @@ class RecipeWiringTests(unittest.TestCase):
         native = dry_run(
             "formal-host-ios-native-test", "dry-run-only", include_dependencies=True
         )
-        self.assertFalse(any("--refresh-pods" in command for command in native))
+        self.assertFalse(any("--refresh-spm" in command for command in native))
 
-    def test_formal_ios_build_rejects_invalid_refresh_pods_values_in_dry_run(
+    def test_formal_ios_build_rejects_invalid_refresh_spm_values_in_dry_run(
         self,
     ) -> None:
-        for value in ("TRUE", "False", "1", "yes", "", "--refresh-pods"):
+        for value in ("TRUE", "False", "1", "yes", "", "--refresh-spm"):
             with (
                 self.subTest(value=value),
                 self.assertRaises(subprocess.CalledProcessError) as caught,
             ):
                 dry_run("formal-host-ios-build", value)
-            self.assertIn("refresh_pods", caught.exception.output)
+            self.assertIn("refresh_spm", caught.exception.output)
 
     def test_formal_ios_ui_gate_uses_ui_only_release_scheme(self) -> None:
         commands = dry_run("formal-host-ios-ui-test", "dry-run-only")

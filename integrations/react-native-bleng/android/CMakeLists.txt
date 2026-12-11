@@ -11,7 +11,7 @@ project(BlengBridge)
 #
 # Both Android and iOS use the unified ubrn JSI bridge: there is no `BlengReactNative` CMake target,
 # no Nitrogen-generated Android sources, and no second `JNI_OnLoad`. iOS builds `ios/NativeBlengBridge.mm`
-# through `BlengReactNative.podspec` (CocoaPods) or `Package.swift` (SwiftPM).
+# through `Package.swift` (SwiftPM).
 #
 # `BLENG_FFI_ROOT` is passed by android/build.gradle (`stageBlengFfi`), which extracts
 # `libbleng_ffi.so` from the resolved `dev.blengine:bleng` AAR. The bridge resolves its UniFFI

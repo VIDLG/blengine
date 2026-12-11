@@ -12,7 +12,7 @@ import 'package:hooks/hooks.dart';
 /// - **Android:** resolved at runtime via `DynamicLoadingSystem('libbleng_ffi.so')`
 ///   from the `dev.blengine:bleng` AAR packaged by Gradle.
 /// - **iOS:** resolved in-process via `LookupInProcess()` from the statically
-///   linked `BlengFfiNative.xcframework` declared by `ios/flutter_bleng.podspec`.
+///   linked `BlengFfiNative.xcframework` declared by `ios/flutter_bleng/Package.swift`.
 /// - **macOS:** bundles `BLENG_MACOS_DYLIB` (or a local monorepo / vendored
 ///   `libbleng_ffi.dylib`) when present, and otherwise falls back to
 ///   `LookupInProcess()` for statically linked builds.

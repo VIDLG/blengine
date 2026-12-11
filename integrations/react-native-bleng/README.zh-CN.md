@@ -45,7 +45,7 @@ flowchart TD
 - **极薄原生挂载与引擎销毁回收层**：
   - **iOS（`ios/NativeBlengBridge.mm`）**：Objective-C++ TurboModule，负责向 Hermes 注册两个生成模块并将 `hold`/`retire` 直接转发给镜像 C 接口（`bleng_central_retain` / `bleng_central_retire`）；其析构函数在 RN 宿主销毁时自动触发当前会话退役。
   - **Android（`android/.../NativeBlengBridgeModule.kt` + `cpp/bleng_bridge.cpp`）**：标准单层 Android Library 模块（支持 RN CLI 直接 Autolinking），加载 `libbleng_ffi.so`、单进程一次性调用 `BlengSeam.initialize(applicationContext)`、通过 `CallInvokerHolder` 安装 JSI 对象，并在 `invalidate()` 时执行会话退役。
-- **iOS 双构建清单**：同时提供 `BlengReactNative.podspec`（CocoaPods 默认路径）与 `Package.swift`（基于 `BlengFfiNative` 二进制目标的可选 SwiftPM 自动链接清单）。
+- **SwiftPM（React Native >= 0.89）**：以 `Package.swift` + `swiftpmConfig`（基于 `BlengFfiNative` 二进制目标的 SwiftPM 自动链接）作为唯一 iOS 集成路径；已彻底移除 CocoaPods（`*.podspec`）。
 - **多端 API 与错误码机械对齐**：由 `tools/abi/parity.py`（`pixi run just binding::api-parity`）机械校验本包与 `@blengine/tauri-bleng`、`flutter_bleng` 的公开能力集合及 `BlengFailureInfo`（`domain`、`code`、`message`）错误码投影一致。
 
 ## 各平台原生交付物与本地准备
@@ -53,7 +53,7 @@ flowchart TD
 | 平台 | 消费的预编译原生产物 | 本地构建与准备命令 |
 |---|---|---|
 | **Android** (minSdk 31) | 本地 Maven `dev.blengine:bleng:0.2.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
-| **iOS** (CocoaPods / SwiftPM) | 合并 `BlengFfi` Pod 与 `BlengFfiNative.xcframework`（`.work/staged/apple-bleng-react-native/BlengFfi`） | `pixi run just react-native::stage-apple-bleng` |
+| **iOS**（SwiftPM） | `BlengFfiNative.xcframework` 二进制目标（`.work/staged/apple-bleng`） | `pixi run just react-native::stage-apple-bleng` |
 
 Apple 端将纯 Rust CoreBluetooth 后端 `backends/apple`（`objc2`）直接静态编译进 `libbleng_ffi.a`，由 `Central.nativeApple` 进程内装配；Android 端将 `backends/android` 与 `BlengSeam.java` 统一打包在单一 `dev.blengine:bleng` AAR 中，由 `Central.nativeAndroid` 装配。
 

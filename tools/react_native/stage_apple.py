@@ -1,4 +1,4 @@
-"""Stage the formal Apple BLeng packages outside the React Native source tree."""
+"""Stage the Apple `BlengFfiNative.xcframework` into the RN and Flutter SwiftPM packages."""
 
 from __future__ import annotations
 
@@ -10,80 +10,55 @@ from tools.packaging.dist import copy_file_cow
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SOURCE_PACKAGE = PROJECT_ROOT / ".work" / "staged" / "apple-bleng"
-DESTINATION = PROJECT_ROOT / ".work" / "staged" / "apple-bleng-react-native"
+SOURCE_XCFRAMEWORK = SOURCE_PACKAGE / "BlengFfiNative.xcframework"
 RN_PACKAGE = PROJECT_ROOT / "integrations" / "react-native-bleng"
-# `BlengReactNative/Package.swift` names its binary target here. A symlink keeps one copy of the
-# 90 MB image; npm's `files` allowlist never ships this directory.
-SPM_IMAGE = RN_PACKAGE / "apple" / "BlengFfiNative.xcframework"
-
-BLENG_VERSION = (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
-
-BLENG_FFI_PODSPEC = """Pod::Spec.new do |spec|
-  spec.name         = "BlengFfi"
-  spec.version      = "__BLENG_VERSION__"
-  spec.summary      = "Staged BLeng Stable UniFFI Swift bindings"
-  spec.description  = "Generated React Native BLeng dependency for the combined UniFFI image."
-  spec.homepage     = "https://github.com/VIDLG/blengine"
-  spec.authors      = "BLeng contributors"
-  spec.license      = { :type => "MIT" }
-  spec.source       = { :path => "." }
-
-  spec.platforms    = { :ios => "16.0" }
-  spec.module_name  = "BlengFfi"
-  spec.frameworks   = "CoreBluetooth"
-  spec.source_files = "Sources/BlengFfi/*.swift"
-  spec.vendored_frameworks = "BlengFfiNative.xcframework"
-  spec.prefix_header_contents = <<-HEADER
-#include "bleng_coreFFI.h"
-#include "bleng_ffiFFI.h"
-HEADER
-  spec.pod_target_xcconfig = {
-    "DEFINES_MODULE" => "YES",
-    "SWIFT_INSTALL_OBJC_HEADER" => "NO",
-  }
-  spec.user_target_xcconfig = {
-    "OTHER_LDFLAGS[sdk=iphonesimulator*]" => "$(inherited) -force_load \\\"#{File.join(__dir__, "BlengFfiNative.xcframework", "ios-arm64_x86_64-simulator", "libbleng_ffi.a")}\\\"",
-    "OTHER_LDFLAGS[sdk=iphoneos*]" => "$(inherited) -force_load \\\"#{File.join(__dir__, "BlengFfiNative.xcframework", "ios-arm64", "libbleng_ffi.a")}\\\"",
-  }
-end
-""".replace("__BLENG_VERSION__", BLENG_VERSION)
+FLUTTER_IOS_SPM_PACKAGE = (
+    PROJECT_ROOT / "integrations" / "flutter-bleng" / "ios" / "flutter_bleng"
+)
+# `BlengReactNative/Package.swift` names its binary target here. A relative symlink keeps one copy
+# of the ~90 MB image; npm's `files` allowlist never ships this directory.
+RN_SPM_IMAGE = RN_PACKAGE / "apple" / "BlengFfiNative.xcframework"
+# `flutter_bleng`'s iOS `Package.swift` names its binary target here. Flutter's `swift_package_manager`
+# rsyncs `integrations/flutter-bleng/` into `build/ios/SourcePackages/` because the repo directory
+# basename (`flutter-bleng`) differs from the pub package name (`flutter_bleng`), so an APFS
+# copy-on-write clone (real directory, zero extra physical blocks) avoids broken relative symlinks.
+FLUTTER_SPM_IMAGE = FLUTTER_IOS_SPM_PACKAGE / "apple" / "BlengFfiNative.xcframework"
 
 
 def stage() -> None:
-    if not SOURCE_PACKAGE.is_dir():
+    if not SOURCE_XCFRAMEWORK.is_dir():
         raise RuntimeError(
             f"missing Apple BLeng UniFFI package: {SOURCE_PACKAGE}; "
-            "run `pixi run just ffi apple-bleng-package` first"
+            "run `pixi run just ffi::apple-bleng-package` first"
         )
-    shutil.rmtree(DESTINATION, ignore_errors=True)
-    destination_uniffi = DESTINATION / "BlengFfi"
-    shutil.copytree(SOURCE_PACKAGE, destination_uniffi, copy_function=copy_file_cow)
-    (destination_uniffi / "BlengFfi.podspec").write_text(
-        BLENG_FFI_PODSPEC,
-        encoding="utf-8",
-        newline="\n",
-    )
-    _link_spm_image(destination_uniffi / "BlengFfiNative.xcframework")
-    print(f"bleng_apple_react_native_staging={DESTINATION}", flush=True)
+    _link_spm_image(SOURCE_XCFRAMEWORK, RN_SPM_IMAGE)
+    _clone_spm_image(SOURCE_XCFRAMEWORK, FLUTTER_SPM_IMAGE)
+    print(f"bleng_apple_spm_source={SOURCE_PACKAGE}", flush=True)
 
 
-def _link_spm_image(source: Path) -> None:
-    """Point the RN package's binary target at the staged image.
-
-    SwiftPM needs the target inside the package directory. The repository checkout gets a
-    relative symlink (one image copy); a published package replaces `Package.swift`'s binary
-    target with `url:` + `checksum:` instead, so this directory is for local/repo resolution.
-    """
-    SPM_IMAGE.parent.mkdir(parents=True, exist_ok=True)
-    if SPM_IMAGE.is_symlink() or SPM_IMAGE.is_file():
-        SPM_IMAGE.unlink()
-    elif SPM_IMAGE.is_dir():
-        shutil.rmtree(SPM_IMAGE)
-    SPM_IMAGE.symlink_to(
-        Path(os.path.relpath(source, SPM_IMAGE.parent)),
+def _link_spm_image(source: Path, destination: Path) -> None:
+    """Point the RN package's binary target at the staged XCFramework via a relative symlink."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.is_symlink() or destination.is_file():
+        destination.unlink()
+    elif destination.is_dir():
+        shutil.rmtree(destination)
+    destination.symlink_to(
+        Path(os.path.relpath(source, destination.parent)),
         target_is_directory=True,
     )
-    print(f"bleng_spm_image_link={SPM_IMAGE}", flush=True)
+    print(f"bleng_rn_spm_image_link={destination}", flush=True)
+
+
+def _clone_spm_image(source: Path, destination: Path) -> None:
+    """Materialize the Flutter iOS SwiftPM binary target using APFS copy-on-write clones."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.is_symlink() or destination.is_file():
+        destination.unlink()
+    elif destination.is_dir():
+        shutil.rmtree(destination)
+    shutil.copytree(source, destination, copy_function=copy_file_cow)
+    print(f"bleng_flutter_spm_image_clone={destination}", flush=True)
 
 
 if __name__ == "__main__":

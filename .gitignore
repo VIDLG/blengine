@@ -66,12 +66,8 @@ venv/
 app.*.symbols
 app.*.map.json
 # Library packages omit pubspec.lock; runnable Flutter apps commit pubspec.lock for reproducible
-# offline gates while keeping host-resolved CocoaPods `Podfile.lock` ephemeral per Xcode/Flutter SDK.
+# offline gates.
 /integrations/flutter-bleng/pubspec.lock
-/examples/flutter-bleng-quickstart/ios/Podfile.lock
-/examples/flutter-bleng-quickstart/macos/Podfile.lock
-/tests/consumers/flutter-bleng/ios/Podfile.lock
-/tests/consumers/flutter-bleng/macos/Podfile.lock
 
 # Python caches and test output
 **/__pycache__/
@@ -166,9 +162,10 @@ id_ed25519
 # The uniffi-dart bindings are tracked for the same reason (`just flutter::generated-check`).
 !/integrations/flutter-bleng/lib/src/generated
 !/integrations/flutter-bleng/lib/src/generated/**
-# SwiftPM binary target for the RN package: a staging-time symlink to the one image copy. npm's
-# `files` allowlist never ships it; a published package uses a URL binary target instead.
+# SwiftPM binary targets for RN and Flutter: staged from `.work/staged/apple-bleng` locally and
+# never shipped in npm/pub archives; published packages rewrite `Package.swift` to `url:` + `checksum:`.
 /integrations/react-native-bleng/apple/
+/integrations/flutter-bleng/ios/flutter_bleng/apple/
 /integrations/react-native-bleng/site/
 **/gen/
 **/dist/

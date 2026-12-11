@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-本包**仅存放 React Native 专属**的构建辅助模块：Apple `BlengFfi` CocoaPods/SwiftPM 暂存（`stage_apple.py`）、iOS 消费者 Pods 准备回执校验与刷新（`ios_consumer.py`）、Android Autolinking 缓存清理（`autolinking_cache.py`）、Quickstart 类型与 React Compiler 编译校验（`quickstart_typecheck.py` / `quickstart_compile.py`）以及 Android 引擎热重载验证驱动（`engine_reload.py`）。
+本包**仅存放 React Native（及共用 Apple SwiftPM 二进制暂存）**的构建辅助模块：Apple `BlengFfiNative.xcframework` SwiftPM 暂存（`stage_apple.py`）、iOS 消费者 SwiftPM 同步与构建驱动（`ios_consumer.py`）、Android Autolinking 缓存清理（`autolinking_cache.py`）、Quickstart 类型与 React Compiler 编译校验（`quickstart_typecheck.py` / `quickstart_compile.py`）以及 Android 引擎热重载验证驱动（`engine_reload.py`）。
 
 跨框架（React Native / Flutter / Tauri）共享的能力均已下沉至独立的无环底层包（由 `tools/tests/test_layout.py` 强制守卫）：
 

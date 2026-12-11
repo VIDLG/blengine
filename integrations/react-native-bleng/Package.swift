@@ -1,17 +1,16 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// Swift Package Manager support for React Native's SwiftPM autolinking (react-native >= 0.88).
-// CocoaPods users are unaffected: `BlengReactNative.podspec` remains the default path until
-// React Native makes SwiftPM the default (0.89 target).
+// iOS integration manifest via React Native's Swift Package Manager autolinking
+// (default in react-native >= 0.89). CocoaPods is not supported.
 //
 // The two ReactNative packages are resolved by the autolinker relative to
 // `<app>/ios/build/generated/autolinking/libs/BlengReactNative`; this is the same hand-authored
 // community-library contract Reanimated, Screens, SVG and Gesture Handler use today.
 //
-// The native image is a binary target. In this checkout the staging owner creates
-// `apple/BlengFfiNative.xcframework` (a symlink into `.work/staged/...`). A published package
-// replaces that target with `url:` + `checksum:` at release time; the bytes never enter npm.
+// The native image is a binary target. In a local checkout the staging helper links
+// `apple/BlengFfiNative.xcframework` (git-ignored; never shipped in npm). A published package
+// replaces that target with `url:` + `checksum:` at release time.
 let package = Package(
     name: "BlengReactNative",
     platforms: [.iOS("16.0")],

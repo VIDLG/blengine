@@ -9,8 +9,8 @@
 | 事实 | 证据 |
 |---|---|
 | Apple 原生产物收敛为**单个**纯 iOS 静态库 XCFramework（`BlengFfiNative.xcframework`，2 个 iOS slice：`ios-arm64`、`ios-arm64_x86_64-simulator`，已裁掉未使用的 52 MB `macos` slice，合计 ~77 MB）+ 2 个供 RN 原生测试使用的生成 Swift 封装（`bleng_core.swift`、`bleng_ffi.swift`） | `.work/staged/apple-bleng/`（由 `just ffi::apple-bleng-package` 生成） |
-| Apple 后端已完全是纯 Rust（`backends/apple`，`objc2`），历史上的 15 个 Swift 后端文件（`BleHubApple`）已删除，因此 Apple 侧**只有一个 Pod / SwiftPM 包 `BlengFfi`** | `tools/react_native/stage_apple.py`、`dist/bleng-apple/0.0.1/pods/BlengFfi/` |
-| RN iOS podspec 按名字依赖 `spec.dependency "BlengFfi"`；同时 `integrations/react-native-bleng/Package.swift` 提供 RN 0.88+ SwiftPM autolinking manifest（本地通过 `apple/BlengFfiNative.xcframework` symlink 指向 staging，不入 npm） | `integrations/react-native-bleng/BlengReactNative.podspec`、`Package.swift` |
+| Apple 后端已完全是纯 Rust（`backends/apple`，`objc2`），历史上的 15 个 Swift 后端文件（`BleHubApple`）已删除，因此 Apple 侧**只有一个 SwiftPM 包 `BlengFfi`** | `crates/bleng-ffi/apple/Package.swift`、`dist/bleng-apple/<v>/swiftpm/BlengFfi/` |
+| RN 与 Flutter iOS 均采用纯 **SwiftPM**（RN：`integrations/react-native-bleng/Package.swift` + `swiftpmConfig`；Flutter：`integrations/flutter-bleng/ios/flutter_bleng/Package.swift` + `CBlengFfiAnchor` + `macos/flutter_bleng/Package.swift`）；本地由 `stage_apple.py` 暂存 `BlengFfiNative.xcframework`（不入 npm/pub；头文件与 `module.modulemap` 命名空间化在 `Headers/BlengFfiNative/` 下，避免与 `ReactNativeHeaders.xcframework` 冲突）；CocoaPods（`*.podspec` / `Podfile`）已全仓移除 | `integrations/react-native-bleng/Package.swift`、`integrations/flutter-bleng/{ios,macos}/flutter_bleng/Package.swift` |
 | Android 原生产物收敛为**单个** Maven 坐标 **`dev.blengine:bleng:0.0.1`**（~3.3 MB AAR，含 `arm64-v8a`/`x86_64` `libbleng_ffi.so`、Rust 后端 Java seam `BlengSeam` + `CompanionDeviceService` + `CentralLifetime`、以及 2 个生成的 Kotlin UniFFI 封装文件） | `.work/staged/android-bleng-maven/`、`dist/bleng-android/0.0.1/repo/` |
 | RN Android 模块通过 `implementation "dev.blengine:bleng:$blengVersion"` 消费该 AAR，并用 resolve-only configuration 提取 `jni/` 给 CMake 链接 | `integrations/react-native-bleng/android/build.gradle` |
 | Tauri 插件（`integrations/tauri-plugin-bleng`）在 macOS/iOS 直接 Rust 编译 `backends/apple`，不走 UniFFI；Android 侧通过 `build.rs` 的 `.android_path("android")` 附带插件 Kotlin 子工程，在仓库内直接编译 `backends/android/java`，独立消费时可回退至 `dev.blengine:bleng:$blengVersion` | `integrations/tauri-plugin-bleng/build.rs`、`android/build.gradle.kts` |
@@ -19,10 +19,10 @@
 
 一个原生依赖「可解析」必须同时满足：
 
-1. **生态工具能装**：iOS 用 CocoaPods（RN 默认路径）或 SwiftPM（RN 0.88+ / 原生 Swift 消费者），Android 用 Gradle/Maven。
+1. **生态工具能装**：Apple 侧统一使用 SwiftPM（RN 0.89+ / Flutter 3.44+ 默认通道），Android 用 Gradle/Maven。
 2. **离线可复现**：固定版本 + 内容哈希（`manifest.json` + `SHA256SUMS`），不依赖开发机 `.work/`。
-3. **单一版本源**：仓库根 `VERSION` 为唯一真源，`tools/tests/packaging/test_versions.py` 跨 npm / Gradle / podspec / Cargo 强制对齐。
-4. **内容集唯一**：同一个 Apple staging 同时承载 `BlengFfi.podspec` 与 `Package.swift`，避免两套 manifest 漂移。
+3. **单一版本源**：仓库根 `VERSION` 为唯一真源，`tools/tests/packaging/test_versions.py` 跨 npm / pub / Gradle / Cargo 强制对齐。
+4. **内容集唯一**：RN 与 Flutter 共享同一份 `.work/staged/apple-bleng/BlengFfiNative.xcframework` 及 GitHub Release `BlengFfiNative-<v>.xcframework.zip`，不再维护第二套 CocoaPods manifest。
 
 ## 3. 选项与取舍
 
@@ -30,7 +30,7 @@
 
 | 选项 | 集成方成本 | 优点 | 代价 |
 |---|---|---|---|
-| **A. 单 Pod `BlengFfi`（vendored XCFramework + SwiftPM `Package.swift`）托管在 GitHub Release**（**已采用**） | 解压或指向 Release 源；`pod install` / SwiftPM 解析 | 二进制不污染 npm（~77 MB 与 ~200 KB JS 包解耦）；CocoaPods 与 SwiftPM 共用一份内容集 | 发布态 `Package.swift` 需将本地 path 改写为 `url:` + `checksum:` |
+| **A. 单 SwiftPM 包 `BlengFfi`（XCFramework + `Package.swift`）+ `BlengFfiNative-<v>.xcframework.zip` 托管在 GitHub Release**（**已采用**） | SwiftPM `.binaryTarget(url:, checksum:)` 自动解析 | 二进制不污染 npm / pub（~77 MB 与 JS/Dart 包解耦）；RN 与 Flutter 共用一份二进制产物 | 发布态 `Package.swift` 需将本地 path 改写为 `url:` + `checksum:`（已有 `just package::{rn,flutter}-spm-manifest`） |
 | **B. 把 XCFramework 直接 vendored 进 npm tarball** | 零额外配置 | 单一 tarball | npm 包暴涨至 ~77 MB，每次改一行 TS 都要重发二进制 |
 | **C. 继续 `:path` 指向本仓库 `.work/staged/`** | 依赖本仓库 checkout | 开发期零托管成本 | 仅限仓库内开发/测试，不是可跨机器交付物 |
 
@@ -55,13 +55,13 @@ dist/
   @blengine/react-native-bleng/0.0.1/      kind: npm     (~201 KB, 无二进制)
   @blengine/tauri-bleng/0.0.1/             kind: npm     (~8.9 KB)
   bleng-android/0.0.1/repo/                kind: maven   (~3.3 MB, 单坐标 dev.blengine:bleng)
-  bleng-apple/0.0.1/pods/BlengFfi/         kind: podspec (~77 MB, 纯 iOS 2-slice XCFramework + Package.swift)
-  release/0.0.1/                           GitHub Release 附件集（含 BlengFfiNative-0.0.1.xcframework.zip + SHA256SUMS + release.json + RELEASE.md）
+  bleng-apple/<v>/swiftpm/BlengFfi/        kind: swiftpm (~77 MB, 纯 iOS 2-slice XCFramework + Package.swift)
+  release/<v>/                             GitHub Release 附件集（含 BlengFfiNative-<v>.xcframework.zip + SHA256SUMS + release.json + RELEASE.md）
 ```
 
 ## 5. 明确不做
 
 - 不把 ~77 MB XCFramework vendored 进 npm tarball。
 - 不把 AAR 塞进 `android/libs/` 破坏 Gradle 传递依赖。
-- 不在 ABI 冻结与独立评审前发布任何公共注册中心（npm / crates.io / Maven Central / CocoaPods trunk）。
+- 不在 ABI 冻结与独立评审前发布任何公共注册中心（npm / pub.dev / crates.io / Maven Central）。
 - 不为推迟中的 Windows / Linux 桌面提前造空包线。

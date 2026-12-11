@@ -26,7 +26,7 @@ turboModule:
 
 # The ubrn codegen must never overwrite a hand-written file.
 noOverwrite:
-  - "*.podspec"
+  - Package.swift
   - CMakeLists.txt
   - android/CMakeLists.txt
   - android/build.gradle

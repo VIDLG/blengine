@@ -78,7 +78,7 @@ consumer-ios-device-build:
     (
         cd {{ flutter_host }}
         flutter build ios --release --no-codesign --suppress-analytics
-        xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -sdk iphoneos -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic CONFIGURATION_BUILD_DIR="$PWD/build/ios/iphoneos" build
+        xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphoneos -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic CONFIGURATION_BUILD_DIR="$PWD/build/ios/iphoneos" build
     )
     python -c 'from pathlib import Path; from tools.platform.ios.app_artifact import fingerprint; print("ios_tree_sha256=" + fingerprint(Path("{{ flutter_host }}/build/ios/iphoneos/Runner.app")))'
 

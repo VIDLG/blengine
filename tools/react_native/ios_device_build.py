@@ -19,9 +19,9 @@ from tools.platform.ios import preflight as ios_preflight
 from tools.platform.ios.native_common import tree_sha256
 from tools.react_native.ios_consumer import (
     HOST_SCHEME,
+    HOST_XCODEPROJ,
     IOS_ROOT,
     build,
-    ensure_prebuilt_rn_configuration,
     signed_bundle_id,
 )
 
@@ -46,20 +46,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True, help="physical iPhone UDID")
     parser.add_argument(
-        "--refresh-pods",
+        "--refresh-spm",
         choices=("true", "false"),
         default="false",
         help=(
-            "regenerate Pods before building; required after a BLeng spec/image change, "
-            "because a stale preparation compiles against an older product"
-        ),
-    )
-    parser.add_argument(
-        "--accept-podfile-change",
-        action="store_true",
-        help=(
-            "authorize one lockfile change; `pod install` otherwise runs with --deployment, "
-            "which refuses a Podfile edit instead of silently re-resolving"
+            "allow downloading missing SwiftPM RN XCFramework caches before building; "
+            "ordinary builds reuse local caches offline"
         ),
     )
     parser.add_argument(
@@ -69,13 +61,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.app is not None:
         return _report(args.app)
     try:
-        # The same preparation the signed App build performs: staged image, Pods, then the
-        # project. Skipping it is how a device build silently compiles against an older image.
-        build(
-            refresh_pods=args.refresh_pods == "true",
-            allow_podfile_change=args.accept_podfile_change,
-        )
-        ensure_prebuilt_rn_configuration(CONFIGURATION)
+        # The same SwiftPM preparation the signed App build performs: staged image,
+        # autolinking sync, then the project.
+        build(refresh_spm=args.refresh_spm == "true")
         signing = ios_preflight.development_signing(args.device)
         bundle_id = signed_bundle_id(signing)
     except (OSError, ValueError, RuntimeError) as error:
@@ -99,8 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     command = [
         "xcodebuild",
-        "-workspace",
-        str(IOS_ROOT / f"{HOST_SCHEME}.xcworkspace"),
+        "-project",
+        str(HOST_XCODEPROJ),
         "-scheme",
         HOST_SCHEME,
         "-configuration",

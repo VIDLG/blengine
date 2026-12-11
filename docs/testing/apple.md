@@ -27,7 +27,7 @@ surface:
 | `pixi run just desktop::check-apple` | `bleng` and `bleng-desktop` compile cleanly with `apple-backend` |
 | `pixi run just tauri::apple-window-gate` | Apple-linked Tauri workbench compiles into `.work/cargo-target/tauri-apple` with verified embedded UI |
 | `pixi run just ffi::apple-bleng-package` | Two-component `BlengFfiNative.xcframework` stages cleanly with audited slices and UniFFI symbols |
-| `pixi run just react-native::formal-host-ios-build` | Staged `BlengFfi` compiles and links inside the RN iOS Simulator workspace (+ `Package.swift` check) |
+| `pixi run just react-native::formal-host-ios-build` | Staged `BlengFfiNative.xcframework` compiles and links inside the RN 0.89+ SwiftPM iOS Simulator project (`Package.swift` + native tests) |
 | `pixi run just flutter::macos-smoke` | Live macOS `libbleng_ffi.dylib` load, `Central.nativeApple` start/close, and retain/retire registry |
 | `pixi run just flutter::consumer-ios-sim-build` | Flutter iOS consumer links cleanly against staged `BlengFfi` on iOS Simulator |
 

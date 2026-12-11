@@ -103,7 +103,7 @@ jobs:
           retention-days: 7
 
   build-apple:
-    name: Build & Audit Apple XCFramework & Pod
+    name: Build & Audit Apple XCFramework & SwiftPM
     needs: validate
     runs-on: macos-latest
     steps:
@@ -130,8 +130,7 @@ jobs:
           pixi run -e apple-ci python -m tools.platform.ios.swift_toolchain verify
           pixi run -e apple-ci python -m tools.packaging.apple_uniffi --bleng
           pixi run python -m tools.packaging.fingerprint write apple-bleng
-          pixi run python -m tools.react_native.stage_apple
-          pixi run python -m tools.packaging.dist podspec --source .work/staged/apple-bleng-react-native --dist dist-apple
+          pixi run python -m tools.packaging.dist swiftpm --source .work/staged/apple-bleng --dist dist-apple
           pixi run python -m tools.packaging.dist verify dist-apple
 
       - uses: actions/upload-artifact@v7
