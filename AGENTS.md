@@ -22,22 +22,26 @@ plan, freeze ABI, or turn a pending gate into a pass.
   explicitly re-admitted by the plan.
 - **Release shape (`PLAN.md` §1.6):** BLEngine ships *cross-platform packages*, never apps, and
   Step 1 does **not** ship standalone native Swift/Kotlin SDKs (aligning with Rust BLE precedents
-  such as `btleplug`). `@blengine/bleng-core`, `@blengine/react-native-bleng`, and
-  `@blengine/tauri-bleng` (+ `tauri-plugin-bleng`) are the package line (`private` until ABI freeze
-  + publish review); `examples/*` and `tests/consumers/*` are samples and test hosts. Precompiled
-  native binaries (`BlengFfiNative-<v>.xcframework.zip` + `dev.blengine:bleng` AAR) ship solely as
-  RN's binary delivery channel so RN integrators never install Rust/NDK. App-level
-  signing/notarization belongs to the integrator; only development signing for a physical iPhone
-  stays a human step here. Local deliverables live under `dist/` (`pixi run just package::all`,
-  `package::maven`, `package::apple`, `package::release`, `package::rn-spm-manifest`,
+  such as `btleplug`). `@blengine/bleng-core`, `@blengine/react-native-bleng`,
+  `@blengine/tauri-bleng` (+ `tauri-plugin-bleng`), and `flutter_bleng` are the package line
+  (`private` until ABI freeze + publish review); `examples/*` and `tests/consumers/*` are samples
+  and test hosts. Precompiled native binaries (`BlengFfiNative-<v>.xcframework.zip` +
+  `dev.blengine:bleng` AAR) serve as RN and Flutter's shared binary delivery channel so mobile
+  integrators never install Rust/NDK. App-level signing/notarization belongs to the integrator;
+  only development signing for a physical iPhone stays a human step here. Local deliverables live
+  under `dist/` (`pixi run just package::all`, `package::maven`, `package::apple`,
+  `package::release`, `package::rn-spm-manifest`, `package::flutter-spm-manifest`,
   `package::verify`, `package::stale`, `package::smoke`, `package::gate`). `.work/` is governed
   by `tools/clean_work.py` (`just work-audit`, `just work-clean`, `just work-clean-orphans`).
-  Version lives in `VERSION` and license is MIT (verified by `tools/tests/packaging/test_versions.py`).
+  `VERSION` is the single version source of truth (read dynamically by build scripts/Gradle and
+  enforced across manifests, lockfiles, and bilingual changelogs by `just package::version-check`
+  and `tools/tests/packaging/test_versions.py`); license is MIT.
 - **One backend per platform, in Rust:**
   - **Apple (`backends/apple`, `bleng-backend-apple`):** CoreBluetooth directly via `objc2` (no
-    Swift backend, no UniFFI handoff). Shared by desktop (`bleng`), Tauri desktop/iOS, and RN
-    iOS (`BlengFfi` XCFramework). State restoration requests use bundle id only when
-    `UIBackgroundModes` lists `bluetooth-central` (`backends/apple/src/restore.rs`).
+    Swift backend, no UniFFI handoff). Shared by desktop (`bleng`), Tauri desktop/iOS, RN iOS, and
+    Flutter iOS/macOS (`BlengFfiNative.xcframework` / `libbleng_ffi.dylib`). State restoration
+    requests use bundle id only when `UIBackgroundModes` lists `bluetooth-central`
+    (`backends/apple/src/restore.rs`).
   - **Android (`backends/android`, `bleng-backend-android`):** all BLE logic in Rust behind a
     thin mechanical Java seam (`BlengSeam.java`) plus platform-bound `CompanionDeviceService.java`
     (no `ndk-context`; JVM/Context initialized via `BlengSeam.initialize(Context)`). Shipped in the
@@ -48,16 +52,18 @@ plan, freeze ABI, or turn a pending gate into a pass.
   - **React Native (`integrations/react-native-bleng`):** unified `ubrn` JSI bridge on both iOS
     (`ios/NativeBlengBridge.mm` TurboModule) and Android (`NativeBlengBridgeModule` + JNI) over
     `bleng-ffi` (`Central.nativeApple` / `Central.nativeAndroid`). Ships pure SwiftPM
-    (`Package.swift` + `swiftpmConfig`, RN 0.89+ autolinking); CocoaPods is retired.
+    (`Package.swift` + `swiftpmConfig`, RN 0.89+ autolinking); CocoaPods is retired
+    (`BlengReactNative.podspec` stays solely as a 14-line `@react-native-community/cli-config-apple`
+    21.x autolinking discovery stub until upstream CLI detects `Package.swift` directly).
   - **Flutter (`integrations/flutter-bleng`):** Dart FFI plugin (`uniffi-dart` + `hook/build.dart`)
     over `bleng-ffi`. Ships pure SwiftPM on iOS (`ios/flutter_bleng/Package.swift` +
     `CBlengFfiAnchor` + `BlengFfiNative.xcframework`) and macOS
-    (`macos/flutter_bleng/Package.swift`); CocoaPods is retired.
+    (`macos/flutter_bleng/Package.swift`); CocoaPods is retired (zero `.podspec` files).
   - **Tauri (`integrations/tauri-plugin-bleng` + `@blengine/tauri-bleng`):** `init(BackendChoice)`
     assembles `bleng::Bleng` directly in Rust on macOS/iOS/Android. Commands and failure projections
-    stay mechanically aligned with RN via `tools/abi/parity.py` (`just binding::api-parity`).
-    Two apps: `examples/tauri-quickstart` (minimal sample, own `ui/`) and
-    `tests/consumers/tauri-bleng` (automated workbench + mobile shells, consuming
+    stay mechanically aligned across RN, Tauri, and Flutter via `tools/abi/parity.py`
+    (`just binding::api-parity`). Two apps: `examples/tauri-quickstart` (minimal sample, own `ui/`)
+    and `tests/consumers/tauri-bleng` (automated workbench + mobile shells, consuming
     `frontends/dashboard`).
   - **Desktop CLI / daemon (`examples/desktop/cli`, `bleng-desktop`):** one-shot CLI and `serve`
     daemon over UDS/stdio/loopback HTTP+WS (`bleng-token.` subprotocol) serving
@@ -68,8 +74,8 @@ plan, freeze ABI, or turn a pending gate into a pass.
     `docs/testing/reports/2026-11/2026-11-29-desktop-bundle-host-ld.md`).
 - **Active Peripheral & RF lanes:** standalone **nRF52840 Multifunction Fault v2 + BTP** (`dk_a` /
   `dk_b` mapped in git-ignored `blehub.local.toml`). Build/simulator/fake-backend passes are never
-  RF evidence. Mobile 2×2 RF gates run through the unified in-process harness
-  (`python -m tools.rf {scene,sequence} --surface {rn,tauri} --platform {ios,android}` over
+  RF evidence. Mobile RF gates run through the unified in-process harness
+  (`python -m tools.rf {scene,sequence} --surface {rn,flutter,tauri} --platform {ios,android}` over
   `frontends/scene-contract/` and `tools/rf/plans.py`); cross-language scene data specs live under
   `tests/scenes/spec/{handoffs,receipts}.json`, static Dashboard plans under `tests/scenes/*.json`,
   and pure-Python validators/catalog under `tools/scenes/`. iOS sequences support session batching
@@ -106,15 +112,21 @@ plan, freeze ABI, or turn a pending gate into a pass.
   - `testkits/` (`bleng-testkit`) is reachable **only** from `[dev-dependencies]` and may depend
     only on `crates/`, `backends/in-memory`, and `testkits/`. No package tier reaches into `tests/`.
 - **Generated projections:** `bleng-core` and `bleng-wire` generate checked-in TypeScript types
-  (`cargo test -p bleng-core --features ts -- --ignored`, `cargo test -p bleng-wire -- --ignored`), and `ubrn`
-  bindings are verified by `integrations/react-native-bleng/scripts/check-ubrn-generated.sh`. Never
-  hand-maintain a second copy of generated schemas.
+  (`cargo test -p bleng-core --features ts -- --ignored`, `cargo test -p bleng-wire -- --ignored`);
+  `ubrn` bindings are verified by `integrations/react-native-bleng/scripts/check-ubrn-generated.sh`;
+  Flutter `uniffi-dart` bindings and iOS `CBlengFfiAnchor/bleng_ffi_anchor.c` are verified by
+  `integrations/flutter-bleng/scripts/check-dart-generated.sh` (`just flutter::generated-check`).
+  Never hand-maintain a second copy of generated schemas or symbol anchors.
+- **SwiftPM-only Apple delivery:** Never reintroduce CocoaPods (`Podfile`, `Podfile.lock`,
+  `*.xcworkspace`, `flutter_bleng.podspec`, `BlengFfi.podspec`, or `dist podspec`). Keep static
+  `BlengFfiNative.xcframework` headers and `module.modulemap` namespaced under
+  `Headers/BlengFfiNative/` to avoid Xcode `ProcessXCFramework` collisions.
 - **Execution & failure contracts:**
   - Commands are fire-and-forget. `begin_*` is a bounded submission boundary with async wait and
     independent cancel. Streams are pull cursors with bounded fail-closed backlogs.
   - Backends own native handles, callback correlation, serialized GATT I/O, and watchdogs. Native
     submission ≠ remote delivery; platform cancellation ≠ rollback; process death ≠ resource-zero.
-  - Failures project from one table (`crates/bleng/src/failure.rs`) across both RN and Tauri.
+  - Failures project from one table (`crates/bleng/src/failure.rs`) across RN, Tauri, and Flutter.
 - **Logging:** library, backend, and adapter crates emit `tracing` records and install **no**
   subscriber; applications install `tracing-subscriber`. `eprintln!` is reserved for CLI output and
   machine-parsed receipt lines (`bleng: ` prefix), never diagnostics.
@@ -152,7 +164,7 @@ Updating snapshots is a **reviewed act**, never a repair:
 - Preserve identity, lease, deadline, permission, error, watchdog, rollback, cleanup, and
   sealed-failure contracts. Never weaken them to make tests pass.
 - **Hardware / RF safety:** real-device and RF lanes (`desktop::apple-*`, `tauri::apple-*`,
-  `tauri::android-*`, `react-native::formal-host-*`) may be run when
+  `tauri::android-*`, `react-native::formal-host-*`, `flutter::consumer-*`) may be run when
   explicitly authorized by the user in the current conversation. Never run silent firmware flashes,
   adopt unknown sessions, kill foreign ADB daemons, toggle DUT radio, or close unknown Apps.
   Destructive actions require explicit scope and a fresh lease.
@@ -164,15 +176,22 @@ Updating snapshots is a **reviewed act**, never a repair:
 
 - Inspect `git status` first. Preserve unrelated changes; never stash, reset, clean, commit, push,
   or create branches unless explicitly requested.
+- **Git hooks (`lefthook`):** Respect `lefthook.yml` `pre-commit` and `pre-push` gates
+  (`pixi run just hooks-install`). Never bypass hook failures with `--no-verify` or `LEFTHOOK=0`;
+  fix the underlying issue instead.
 - **Version bumps & Release Notes:** Whenever bumping `VERSION` or cutting a release (`vX.Y.Z`):
   1. Run `pixi run just package::changelog-draft <X.Y.Z>` (and inspect `git log <prev_tag>..HEAD`)
      to synthesize concise, user-facing release notes (Added / Changed / Fixed / Removed / Breaking).
   2. Prepend matching `## [<X.Y.Z>] - YYYY-MM-DD` sections to both `CHANGELOG.md` (English) and
      `CHANGELOG.zh-CN.md` (Simplified Chinese).
   3. Run `pixi run just package::bump-version <X.Y.Z>` and `pixi run just package::version-check`
-     (which enforces manifest, lockfile, and bilingual changelog parity).
+     (never hand-edit version strings across manifests; keep build scripts/Gradle reading root
+     `VERSION` dynamically).
   4. `just package::release` / `.github/workflows/release.yml` automatically embeds the English notes
      and collapsible Chinese `<details>` notes + `Full Changelog` link into `RELEASE.md`.
+- **Bilingual documentation parity:** Keep paired English (`README.md`, `API.md`, `<topic>.md`,
+  `CHANGELOG.md`) and Simplified Chinese (`README.zh-CN.md`, `API.zh.md`, `<topic>.zh-CN.md`,
+  `CHANGELOG.zh-CN.md`) files synchronized whenever user-facing behavior or workflows change.
 - Keep one architecture plan (`.plan/PLAN.md`), durable designs in `docs/research/`, candidate run
   facts in `docs/testing/reports/`, and consumer ownership in `tests/consumers/README.md`.
 - Start with targeted checks, then combined gates (`just verify`, `just tauri::gate`,

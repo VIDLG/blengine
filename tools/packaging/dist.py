@@ -1145,19 +1145,19 @@ def _write_release(
         else None
     )
     if notes is not None:
-        report += render_release_notes_markdown(notes) + ["", "## Artifacts", ""]
+        report += render_release_notes_markdown(notes) + [""]
     report += [
-        "Attach every file in this directory to one GitHub Release. Verify with:",
+        "<details>",
+        "<summary>Artifacts, Checksums &amp; Installation</summary>",
+        "",
+        (
+            "Verify downloaded release assets against `SHA256SUMS` (or inspect machine-readable "
+            f"`{RELEASE_INDEX}`):"
+        ),
         "",
         "```sh",
         "sha256sum -c SHA256SUMS",
         "```",
-        "",
-        (
-            f"`{RELEASE_INDEX}` is the same information in machine-readable form "
-            "(package → asset → sha256, plus what each one provides), so automation never has "
-            "to parse this table."
-        ),
         "",
         "| Asset | Kind | Package | Contents |",
         "|---|---|---|---|",
@@ -1169,8 +1169,8 @@ def _write_release(
         )
 
     # The consuming snippets describe the files that are actually here: a dist that holds only an
-    # npm package must not read like it also ships pods, and the tar names must match the assets.
-    report += ["", "## Consuming it", ""]
+    # npm package must not read like it also ships native archives, and names must match the assets.
+    report += ["", "### Installation snippets", ""]
     archives = [
         (name, manifest["payload"])
         for name, kind, manifest in assets
@@ -1245,6 +1245,7 @@ def _write_release(
                 ")",
             ]
         report += ["```", ""]
+    report += ["</details>", ""]
     (release / "RELEASE.md").write_text("\n".join(report), "utf-8")
     return release
 

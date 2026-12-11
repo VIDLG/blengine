@@ -130,9 +130,15 @@ class ChangelogParseAndSyncTests(unittest.TestCase):
             self.assertIn(
                 "https://github.com/VIDLG/blengine/compare/v1.2.2...v1.2.3", report
             )
-            self.assertIn("## Artifacts", report)
+            self.assertIn(
+                "<summary>Artifacts, Checksums &amp; Installation</summary>", report
+            )
+            self.assertNotIn("Attach every file in this directory", report)
             self.assertLess(
-                report.index("## What's Changed"), report.index("## Artifacts")
+                report.index("## What's Changed"),
+                report.index(
+                    "<summary>Artifacts, Checksums &amp; Installation</summary>"
+                ),
             )
 
     def test_repository_changelogs_are_valid_and_match_version(self) -> None:
