@@ -696,7 +696,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(xcf["sha256"], package_dist.sha256(zip_path))
 
         report = (first / "RELEASE.md").read_text("utf-8")
-        self.assertIn("SwiftPM", report)
+        self.assertIn("iOS and macOS — SwiftPM", report)
         self.assertNotIn("CocoaPods", report)
         self.assertIn(xcf["sha256"], report)
         package_dist.verify_release(self.dist)

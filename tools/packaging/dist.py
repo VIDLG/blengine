@@ -1027,8 +1027,8 @@ def _deterministic_zip(source: Path, destination: Path) -> None:
 ARCHIVE_SUFFIX = {"maven": "maven", "swiftpm": "swiftpm"}
 
 
-def _release_contents(manifest: dict) -> str:
-    """What a package actually provides: Maven coordinates, SwiftPM package, or npm/pub tarball."""
+def _release_contents(manifest: dict, asset: Path) -> str:
+    """Describe the archive attached to the release."""
     kind = manifest.get("kind", "npm")
     if kind == "maven":
         return ", ".join(
@@ -1039,12 +1039,11 @@ def _release_contents(manifest: dict) -> str:
         return f"{manifest['package']['name']} (SwiftPM)"
     if kind == "xcframework":
         return f"{manifest['framework']} (SwiftPM binaryTarget)"
-    size, entries = manifest.get("bytes"), manifest.get("entries")
-    if kind == "pub" and isinstance(size, int) and isinstance(entries, int):
-        return f"{size} B, {entries} entries (Flutter FFI plugin)"
-    if isinstance(size, int) and isinstance(entries, int):
-        return f"{size} B, {entries} entries"
-    return "npm tarball"
+    # Rewriting Package.swift can change both the compressed size and the directory entries.
+    with tarfile.open(asset) as archive:
+        entries = len(archive.getmembers())
+    suffix = " (Flutter FFI plugin)" if kind == "pub" else ""
+    return f"{asset.stat().st_size} B, {entries} entries{suffix}"
 
 
 def _single_version(directories: list[Path]) -> str:
@@ -1368,7 +1367,7 @@ def _write_release(
     for name, kind, manifest in assets:
         report.append(
             f"| `{name}` | {kind} | {manifest['name']}@{version} | "
-            f"{_release_contents(manifest)} |"
+            f"{_release_contents(manifest, release / name)} |"
         )
 
     # The consuming snippets describe the files that are actually here: a dist that holds only an
@@ -1434,7 +1433,7 @@ def _write_release(
     ]
     if xcframeworks:
         report += [
-            "iOS — SwiftPM (`Package.swift` binaryTarget against this GitHub Release):",
+            "iOS and macOS — SwiftPM (`Package.swift` binaryTarget against this GitHub Release):",
             "",
             "```swift",
         ]

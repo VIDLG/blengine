@@ -57,6 +57,7 @@ class ReleaseSmokeTests(unittest.TestCase):
             "tarball": tarball.name,
             "sha256": dist.sha256(tarball),
             "bytes": tarball.stat().st_size,
+            "entries": len(files),
         }
         (directory / "manifest.json").write_text(json.dumps(manifest), "utf-8")
         return tarball
@@ -200,9 +201,7 @@ class ReleaseSmokeTests(unittest.TestCase):
                 native.write_bytes(original)
                 self.rehash(native)
 
-    def test_flutter_rehashed_archive_checks_each_manifest_anchor_and_stage(
-        self,
-    ) -> None:
+    def pack_flutter(self) -> Path:
         source = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for required in dist.PUB_REQUIRED_FILES:
             file = source / required
@@ -222,6 +221,28 @@ class ReleaseSmokeTests(unittest.TestCase):
             stage.mkdir(parents=True)
             (stage / "local").write_bytes(b"local")
         dist.package_pub(source, self.root)
+        return source
+
+    def test_release_table_describes_the_repacked_mobile_archives(self) -> None:
+        rn = self.pack_npm(RN, 0)
+        self.pack_flutter()
+        self.pack_apple()
+        release = dist.build_release(self.root)
+        lines = (release / "RELEASE.md").read_text("utf-8").splitlines()
+        for name in (rn.name, "flutter_bleng-1.2.3.tar.gz"):
+            with self.subTest(asset=name):
+                asset = release / name
+                with tarfile.open(asset) as archive:
+                    expected = (
+                        f"{asset.stat().st_size} B, {len(archive.getnames())} entries"
+                    )
+                row = next(line for line in lines if line.startswith(f"| `{name}` |"))
+                self.assertIn(expected, row)
+
+    def test_flutter_rehashed_archive_checks_each_manifest_anchor_and_stage(
+        self,
+    ) -> None:
+        source = self.pack_flutter()
         self.pack_apple()
         release = dist.build_release(self.root)
         dist.verify_release(self.root)
@@ -234,6 +255,9 @@ class ReleaseSmokeTests(unittest.TestCase):
             root = package / platform / "flutter_bleng"
             self.assertFalse((root / "apple").exists())
             manifest = root / "Package.swift"
+            local = (source / platform / "flutter_bleng/Package.swift").read_text(
+                "utf-8"
+            )
             remote = manifest.read_text("utf-8")
             self.assertNotIn("apple/BlengFfiNative.xcframework", remote)
             anchor = root / "Sources/CBlengFfiAnchor/bleng_ffi_anchor.c"

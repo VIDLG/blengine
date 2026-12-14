@@ -12,31 +12,61 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [0.3.0] - 2026-12-15
 
+### Upgrade notes
+
+- **Upgrade the bindings and native binaries together.** GATT invalidation adds native symbols.
+  React Native and Flutter release archives now pin the Apple XCFramework URL and checksum.
+  The XCFramework adds macOS 12+ support (arm64 and x86_64). Flutter macOS links it statically,
+  just like iOS. If an incremental build still bundles `bleng_ffi.framework` or `libbleng_ffi.dylib`,
+  clean the app build and rebuild.
+- **Upgrade the desktop daemon and client together.** Protocol 11 rejects older peers. Pass the
+  same `requestId` to `connect` and `cancel` to target a specific connection attempt. Notification
+  values now carry `subscription`. On `gattInvalidated`, discard the services and attributes for
+  the matching `connection` and `session`. The link may still be live.
+- **Drain scan results promptly.** The native scan queue now holds 64 advertisements, down from
+  256. The 256 KiB byte limit still applies. Overflow ends observation. If the native scan is
+  still running, stop it explicitly before starting another.
+
 ### Added
 
-- React Native and Flutter GATT sessions now expose `awaitInvalidated()`. Tauri adds
-  `awaitGattInvalidated()`. You can detect a stale database without a notification subscription,
-  retry a timed-out wait, and rediscover on a live link.
-- Android 13 and later can read a characteristic while its subscription is stable. Read replies
-  and notifications use separate value snapshots. Apple and Android 12 retain exclusive access.
+- React Native and Flutter add `session.awaitInvalidated()`. Tauri adds
+  `awaitGattInvalidated(connection, session)`. Both detect a stale GATT database without a
+  notification subscription. Retry a timed-out wait on the same session. After invalidation,
+  rediscover services on a live link and explicitly resubscribe. Custom Tauri ACLs need
+  `bleng:allow-gatt-invalidated` for this call. The default and read-only sets include it.
+- Android 13+ supports reads on a characteristic with a stable subscription. Apple and Android
+  API 31–32 require exclusive access. During notification enable or disable, all platforms reject
+  reads on that characteristic and allow writes to queue.
 
 ### Changed
 
-- **Desktop protocol 11 requires upgrading the daemon and client together.** Cancellation can
-  target a `requestId`, notification values identify their `subscription`, and `gattInvalidated`
-  names the affected connection and session. The handshake rejects older protocol versions.
-- Upgrade the bindings and native binaries together. The GATT invalidation API adds native
-  symbols. Contributors should rename `blehub.local.toml` to `blengine.local.toml` and migrate
-  local overrides to `BLENG_` using the new template.
+- Android `reportDelayMs` now accepts the full unsigned 32-bit range. The previous cap was 5,000 ms.
+  Tauri starts the scan timer when the engine confirms startup. Delaying `waitUntilStarted()`
+  no longer extends a timed scan.
+- React Native and Tauri validate numeric scan options before native calls. React Native also
+  checks MTU values before conversion. Flutter rejects fractional-millisecond timeouts with
+  `invalid_timeout`.
 
 ### Fixed
 
-- Apple can recover from adapter loss by replacing the CoreBluetooth manager once it is safe.
-  Retired callbacks and late notification values can no longer satisfy a new operation.
-- Android now finishes pending notification cleanup before admitting more native I/O on that
-  link. Unrelated links can continue to operate.
-- Release checks now build the packaged SwiftPM tree and exercise the published package layout
-  with isolated consumers.
+- Apple can replace the CoreBluetooth manager after adapter loss when safe. Reacquire the peer,
+  reconnect and resubscribe explicitly. If the OS retains the old manager, a new owner may be needed.
+- After disabling notifications on Apple, reads on the same native characteristic stay blocked
+  to prevent late values from satisfying a read. If rediscovery reuses that object, reconnect
+  and discover again.
+- Android handles observed loss of scan and connect permissions separately while Bluetooth is on.
+  Notification cleanup blocks further native I/O only on the affected link.
+- Overlapping pulls on the same scan or notification cursor report `delivery.pull_busy` without
+  detaching the first reader. Flutter pauses new pulls and idle retries when a stream is paused.
+
+### For contributors
+
+- Rename `blehub.local.toml` to `blengine.local.toml`, migrate overrides to `BLENG_` and set a
+  profile for each DK. RF tests now use the pinned `nrftest` direct BTP runtime. AutoPTS and
+  `socat` are no longer required.
+- The new maintainer guide traces a GATT read through the engine. Shared facade tests cover all
+  three integrations. Release checks build the packed SwiftPM tree and exercise the final npm
+  archives in isolated consumers.
 
 ## [0.2.1] - 2026-12-11
 

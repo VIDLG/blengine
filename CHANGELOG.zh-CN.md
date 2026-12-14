@@ -12,25 +12,49 @@
 
 ## [0.3.0] - 2026-12-15
 
+### 升级须知
+
+- **绑定与原生二进制须配套升级。** GATT 失效接口增加了原生符号。React Native 和 Flutter 发布包的 SwiftPM
+  清单已写入 Apple XCFramework 的下载地址和校验值。XCFramework 新增 macOS 12+ 支持（arm64 和 x86_64）。
+  Flutter macOS 与 iOS 共用这份静态库。如果增量构建仍打包旧版 `bleng_ffi.framework` 或
+  `libbleng_ffi.dylib`，请清理应用构建产物后重建。
+- **桌面守护进程与客户端须同步升级。** 协议 11 拒绝旧版握手。要取消指定的连接尝试，请在 `connect` 和
+  `cancel` 中传入同一个 `requestId`。通知值新增 `subscription`。收到 `gattInvalidated` 后，请丢弃
+  `connection` 和 `session` 对应的旧服务与属性信息。连接本身可能仍然有效。
+- **请及时消费扫描结果。** 原生扫描队列的广播积压上限从 256 条降至 64 条，字节上限仍为 256 KiB。
+  溢出会结束本次观察。如果原生扫描仍在运行，请先显式停止再重启扫描。
+
 ### 新增
 
-- React Native 和 Flutter 的 GATT 会话新增 `awaitInvalidated()`，Tauri 新增
-  `awaitGattInvalidated()`。无需订阅通知即可感知数据库失效。等待超时后可以重试，连接仍有效时可重新发现服务。
-- Android 13 及以上支持在订阅稳定后读取同一特征，读取结果与通知各自使用独立的值快照。
-  Apple 和 Android 12 仍要求互斥访问。
+- React Native 和 Flutter 新增 `session.awaitInvalidated()`，Tauri 新增 `awaitGattInvalidated(connection, session)`。
+  无需订阅通知即可感知 GATT 数据库失效。等待超时后可在原会话上重试。数据库失效后，若连接仍有效，请重新发现服务并显式恢复订阅。
+  使用自定义 Tauri 权限清单时，请为该调用添加 `bleng:allow-gatt-invalidated`，默认和只读权限集已包含它。
+- Android 13+ 支持在订阅稳定后读取同一特征。Apple 和 Android API 31–32 仍要求互斥访问。
+  所有平台在启停通知期间都拒绝读取同一特征，写入可以排队。
 
 ### 变更
 
-- **桌面协议升级到 11，守护进程和客户端须同步升级。** 取消操作可按 `requestId` 指定目标，
-  通知值携带 `subscription`，`gattInvalidated` 标明失效的连接和会话。握手会拒绝旧协议版本。
-- GATT 失效接口增加了原生符号，绑定与原生二进制须配套升级。仓库维护者请将 `blehub.local.toml`
-  改名为 `blengine.local.toml`，并按新模板将本机环境变量迁移到 `BLENG_` 前缀。
+- Android `reportDelayMs` 从最高 5,000 毫秒放宽至完整的 32 位无符号整数范围。
+  Tauri 限时扫描从引擎确认启动时开始计时，推迟调用 `waitUntilStarted()` 不再延长扫描。
+- React Native 和 Tauri 在调用原生层前校验扫描参数中的数值。React Native 还会在转换前校验 MTU。
+  Flutter 要求超时值为整毫秒，传入 1.5 毫秒等非整毫秒的时长会返回 `invalid_timeout`。
 
 ### 修复
 
-- Apple 在适配器丢失后，满足安全条件时可通过更换 CoreBluetooth 管理器恢复。旧管理器回调和迟到通知不会被新操作误认作结果。
-- Android 在同一连接上完成待处理的通知清理后才接纳后续原生 I/O，其他连接可以继续工作。
-- 发布检查会实际构建打包后的 SwiftPM 目录，并通过隔离的消费项目验证发布包布局。
+- Apple 在适配器丢失后可在安全条件满足时更换 CoreBluetooth 管理器。应用需要重新获取外设、连接并订阅。
+  系统持续持有旧管理器时，可能需要新建 owner。
+- 为防止迟到通知被当作读取结果，Apple 平台停用通知后仍会拒绝读取同一原生特征对象。
+  若重新发现仍返回该对象，请重新连接后再发现服务。
+- 蓝牙开启时，Android 分别处理扫描权限和连接权限丢失事件。通知清理只阻塞受影响连接的后续原生 I/O。
+- 同一扫描或通知游标上的重叠拉取会报告 `delivery.pull_busy`，已有拉取保持有效。
+  暂停 Flutter 事件流时会暂停新拉取和空闲超时重试。
+
+### 维护者须知
+
+- 将 `blehub.local.toml` 改名为 `blengine.local.toml`，按模板迁移到 `BLENG_` 环境变量并为每块 DK 指定配置。
+  RF 测试改用锁定版本的 `nrftest` 直连 BTP 运行时，移除了对 AutoPTS 和 `socat` 的依赖。
+- 新增维护者指南，以一次 GATT 读取串起引擎各层。三端接入共用接口行为测试。
+  发布检查会实际构建打包后的 SwiftPM 目录，并通过隔离的消费项目验证最终 npm 发布包。
 
 ## [0.2.1] - 2026-12-11
 
