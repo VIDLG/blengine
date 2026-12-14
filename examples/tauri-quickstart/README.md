@@ -61,9 +61,9 @@ pixi run just tauri::quickstart-run apple    # production CoreBluetooth backend 
 `.work/cargo-target/quickstart-apple/debug/` (`tauri::quickstart-apple-build`).
 
 The window's CLI is clap's (`bleng-tauri-quickstart --help`): `--backend <BACKEND>` chooses the
-owner, and `BLENG_DESKTOP_BACKEND` is the same option through the environment, so existing
-scripts keep working. `BackendChoice::parse` resolves the name. The desktop builds below support
-`apple` or `fake` when linked, and accept `apple-rust`/`apple_rust`/`macos`/`rust` as aliases.
+backend. `BLENG_DESKTOP_BACKEND` sets the same option through the environment.
+`BackendChoice::parse` accepts `apple` (alias `macos`) and `fake` (aliases `in-memory` and
+`in_memory`). The selected backend must be linked into the build.
 
 The `tauri build` hook resolves this app's own `ui/` through `git rev-parse --show-toplevel` and
 runs it with `pixi run pnpm`, so it works from any directory (Tauri does not run the hook in the app
@@ -72,12 +72,12 @@ directory, and a non-pixi `PATH` has no `pnpm`), and it then records the build's
 There is no `devUrl`/`beforeDevCommand`: `build.rs` refuses a build without `custom-protocol`, so
 this app has no Tauri dev server.
 
-| Build | Default owner | Override |
+| Build | Default backend | Override |
 |---|---|---|
 | `cargo build` (no features) | `fake` — no radio, not RF evidence | `--backend apple` or `BLENG_DESKTOP_BACKEND=apple` |
 | `--features apple-backend` | `apple` — the Rust CoreBluetooth backend (`backends/apple`) | `--backend fake` or `BLENG_DESKTOP_BACKEND=fake` |
 
-An unknown owner name (flag or environment) is a clap usage error: exit `2`, never a silent
+An unknown backend name (flag or environment) is a clap usage error: exit `2`, never a silent
 fallback. On desktop the app is also single-instance (`tauri-plugin-single-instance`, registered
 first): a second launch focuses the first window instead of assembling a second owner on the same
 radio.
@@ -96,9 +96,9 @@ cargo tauri android init     # then: cargo tauri android build
 
 What each platform assembles:
 
-| Platform | Owner | Why |
+| Platform | Backend | Why |
 |---|---|---|
-| Desktop | `--backend` / `BLENG_DESKTOP_BACKEND`, defaulting to `apple` when linked, else `fake` | the process can name the owner it wants |
+| Desktop | `--backend` / `BLENG_DESKTOP_BACKEND`, defaulting to `apple` when linked, else `fake` | the process can select a linked backend |
 | Android | `init(BackendChoice::Android)` | shared setup registers the Kotlin half before the host constructs the backend |
 | iOS with `--features apple-backend` | the Rust Apple backend, built during setup | `backends/apple` creates the central in this process |
 | iOS without it | the in-memory `fake` (never touches a radio) | a simulator has no `bluetoothd` |
@@ -145,7 +145,7 @@ letting a closed window hide it.
 
 | Path | Role |
 |---|---|
-| `src/lib.rs` | the shared app: logging, owner selection, plugin registration, the single-instance guard and the exit-time release; the mobile entry point |
+| `src/lib.rs` | the shared app: logging, backend selection, plugin registration, the single-instance guard and the exit-time release; the mobile entry point |
 | `src/main.rs` | the desktop binary: the clap surface (`--backend`, `--help`, `--version`) |
 | `ui/` | the window's own front end (React + Astryx + React Compiler); Vite project, aliased to `guest-js` |
 | `tauri.conf.json` | window, `frontendDist` (`ui/dist`), CSP, bundle |

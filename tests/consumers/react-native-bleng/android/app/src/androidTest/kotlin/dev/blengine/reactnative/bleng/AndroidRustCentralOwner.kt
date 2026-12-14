@@ -20,10 +20,10 @@ import dev.blengine.bleng.rust.BlengSeam
 
 /** Fixed lifecycle phases only; successful Start is a positive control for this gated Close log channel. */
 internal fun traceClosePhase(phase: String) {
-    if (!Log.isLoggable("BleHubBlengClose", Log.DEBUG)) return
+    if (!Log.isLoggable("BlengClose", Log.DEBUG)) return
     val thread = Thread.currentThread()
     Log.d(
-        "BleHubBlengClose",
+        "BlengClose",
         "phase=$phase elapsedRealtimeNanos=${SystemClock.elapsedRealtimeNanos()} " +
                 "threadId=${thread.id} threadName=${thread.name}",
     )

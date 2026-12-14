@@ -4,11 +4,23 @@ use super::{BluetoothUuid, CommandDispatchError};
 /// label shown in a platform chooser) cannot match anything.
 pub const MAX_LOCAL_NAME_BYTES: usize = 248;
 
+/// Per-link admission budget for active and queued I/O, including subscription transitions.
+/// Discovery and connection lifecycle commands have separate admission rules.
+pub const MAX_PENDING_IO_PER_CONNECTION: usize = 1_024;
+
+/// Largest caller operation or observation wait, in milliseconds.
+pub const MAX_OPERATION_TIMEOUT_MS: u64 = 86_400_000;
+
+/// Default number of items pulled per framework batch.
+pub const DEFAULT_BATCH_LIMIT: u32 = 64;
+/// Maximum number of items crossing a framework boundary in one pull.
+pub const MAX_BATCH_LIMIT: u32 = 256;
+
 /// ATT limits an attribute value to 512 octets; a platform's per-write limit may be lower.
 pub const MAX_WRITE_VALUE_BYTES: usize = 512;
 
-/// Upper bound Android accepts for `ScanSettings.Builder.setReportDelay`.
-pub const MAX_SCAN_REPORT_DELAY_MS: u32 = 5000;
+/// Largest delay the scan DTO can represent. Android's `setReportDelay(long)` accepts the full range.
+pub const MAX_SCAN_REPORT_DELAY_MS: u32 = u32::MAX;
 
 /// Bounds for the platform identity a caller may submit (`adopt_platform`).
 ///
@@ -224,16 +236,7 @@ impl ScanOptions {
         if let Some(filter) = &self.manufacturer_data {
             filter.validate()?;
         }
-        if let Some(android) = &self.android
-            && let Some(report_delay_ms) = android.report_delay_ms
-            && report_delay_ms > MAX_SCAN_REPORT_DELAY_MS
-        {
-            return Err(CommandDispatchError::InvalidRequest {
-                detail: format!(
-                    "android.report_delay_ms must be at most {MAX_SCAN_REPORT_DELAY_MS}"
-                ),
-            });
-        }
+
         Ok(())
     }
 }

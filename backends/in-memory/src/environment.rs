@@ -17,6 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use bleng_backend_kit::notifications::{self, PendingAccess};
 use bleng_backend_kit::shared::{CompletedHistory, EventSink, Shared};
 use bleng_core::{
     AdapterSnapshot, AdapterState, AdoptPlatformCommand, AdvertisementObservation,
@@ -77,6 +78,7 @@ struct FakeLinkState {
     peripheral_id: u64,
     mtu: u16,
     gatt_session: Option<GattSessionId>,
+    subscription: Option<bleng_core::SubscriptionId>,
     gatt_values: HashMap<u64, Vec<u8>>,
     descriptor_values: HashMap<u64, Vec<u8>>,
 }
@@ -87,8 +89,16 @@ impl FakeLinkState {
             peripheral_id,
             mtu: FAKE_MAX_MTU,
             gatt_session: None,
+            subscription: None,
             gatt_values: HashMap::new(),
             descriptor_values: HashMap::new(),
+        }
+    }
+
+    fn clear_subscription(&mut self) {
+        if self.subscription.take().is_some() {
+            self.descriptor_values
+                .insert(FAKE_DESCRIPTOR_ID, CCCD_NONE.to_vec());
         }
     }
 }
@@ -96,13 +106,14 @@ impl FakeLinkState {
 #[derive(Clone, Copy, Debug)]
 enum BlockedOp {
     Connect(ConnectionId),
-    Read(ConnectionId),
+    Read(ReadCharacteristicCommand),
 }
 
 impl BlockedOp {
     fn connection_id(self) -> ConnectionId {
         match self {
-            Self::Connect(id) | Self::Read(id) => id,
+            Self::Connect(id) => id,
+            Self::Read(command) => command.connection_id,
         }
     }
 }
@@ -170,11 +181,20 @@ impl FakeState {
         records
     }
 
-    fn set_cccd(&mut self, connection_id: u64, value: &[u8]) {
-        if let Some(link) = self.links.get_mut(&connection_id) {
-            link.descriptor_values
-                .insert(FAKE_DESCRIPTOR_ID, value.to_vec());
+    fn require_characteristic(
+        &self,
+        connection_id: ConnectionId,
+        session: GattSessionId,
+        characteristic: GattCharacteristicId,
+        operation: &str,
+    ) -> Result<&FakeLinkState, CommandDispatchError> {
+        let link = self.require_gatt_session(connection_id, session, operation)?;
+        if characteristic.value != FAKE_CHARACTERISTIC_ID {
+            return Err(bleng_backend_kit::invalid_state(
+                "characteristic was not discovered",
+            ));
         }
+        Ok(link)
     }
 
     fn require_open(&self) -> Result<(), CommandDispatchError> {
@@ -190,7 +210,7 @@ impl FakeState {
         connection_id: ConnectionId,
         gatt_session_id: GattSessionId,
         operation: &str,
-    ) -> Result<(), CommandDispatchError> {
+    ) -> Result<&FakeLinkState, CommandDispatchError> {
         let Some(link) = self.links.get(&connection_id.value) else {
             return Err(bleng_backend_kit::invalid_state(
                 "connection lifecycle is not connected",
@@ -201,7 +221,7 @@ impl FakeState {
                 "the GATT session is not the current one for {operation}"
             )));
         }
-        Ok(())
+        Ok(link)
     }
 }
 
@@ -211,11 +231,17 @@ impl FakeState {
 /// and all events are delivered strictly after unlocking, matching `AppleBackend` and `AndroidBackend`.
 pub struct FakeBackend {
     shared: Shared<FakeState>,
+    value_callbacks: bleng_core::ValueCallbackMode,
 }
 
 impl FakeBackend {
     pub fn new() -> Self {
+        Self::with_value_callbacks(bleng_core::ValueCallbackMode::Exclusive)
+    }
+
+    pub fn with_value_callbacks(value_callbacks: bleng_core::ValueCallbackMode) -> Self {
         Self {
+            value_callbacks,
             shared: Shared::new(FakeState::default()),
         }
     }
@@ -560,6 +586,7 @@ impl FakeBackend {
         self.shared.act(|state, events| {
             state.require_open()?;
             if let Some(link) = state.links.get_mut(&command.connection_id.value) {
+                link.clear_subscription();
                 link.gatt_session = Some(command.gatt_session_id);
             }
             events.push(BleEvent::GattDiscovered {
@@ -580,23 +607,28 @@ impl FakeBackend {
     ) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
-            state.require_gatt_session(
+            let link = state.require_characteristic(
                 command.connection_id,
                 command.gatt_session_id,
+                command.characteristic_id,
                 "read characteristic",
+            )?;
+            notifications::validate_read(
+                self.value_callbacks,
+                command.characteristic_id,
+                link.subscription.is_some(),
+                std::iter::empty(),
             )?;
             if state.hold_next_read {
                 state.hold_next_read = false;
-                state.blocked.insert(
-                    command.command_id.value,
-                    BlockedOp::Read(command.connection_id),
-                );
+                state
+                    .blocked
+                    .insert(command.command_id.value, BlockedOp::Read(command));
                 return Ok(());
             }
-            let value = state
-                .links
-                .get(&command.connection_id.value)
-                .and_then(|link| link.gatt_values.get(&command.characteristic_id.value))
+            let value = link
+                .gatt_values
+                .get(&command.characteristic_id.value)
                 .cloned()
                 .unwrap_or_else(|| FAKE_INITIAL_VALUE.to_vec());
             events.push(BleEvent::CharacteristicRead {
@@ -620,9 +652,10 @@ impl FakeBackend {
     ) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
-            state.require_gatt_session(
+            state.require_characteristic(
                 command.connection_id,
                 command.gatt_session_id,
+                command.characteristic_id,
                 "write characteristic",
             )?;
             if let Some(link) = state.links.get_mut(&command.connection_id.value) {
@@ -709,11 +742,32 @@ impl FakeBackend {
     ) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
-            state.require_gatt_session(
+            let link = state.require_characteristic(
                 command.connection_id,
                 command.gatt_session_id,
+                command.characteristic_id,
                 "set notifications",
             )?;
+            let reads = state.blocked.values().filter_map(|op| match op {
+                BlockedOp::Read(read)
+                    if read.connection_id == command.connection_id
+                        && read.gatt_session_id == command.gatt_session_id =>
+                {
+                    Some(PendingAccess::Read(read.characteristic_id))
+                }
+                _ => None,
+            });
+            notifications::validate_subscription(
+                &command,
+                link.subscription
+                    .into_iter()
+                    .map(|id| (command.characteristic_id, id)),
+                reads,
+            )?;
+            let link = state
+                .links
+                .get_mut(&command.connection_id.value)
+                .expect("validated link");
             match command.action {
                 NotificationAction::Enable { mode } => {
                     let actual_mode = match mode {
@@ -723,13 +777,13 @@ impl FakeBackend {
                         }
                         NotificationModeRequest::RequireIndication => NotificationMode::Indication,
                     };
-                    state.set_cccd(
-                        command.connection_id.value,
-                        match actual_mode {
-                            NotificationMode::Notification => CCCD_NOTIFICATION,
-                            NotificationMode::Indication => CCCD_INDICATION,
-                        },
-                    );
+                    let value = match actual_mode {
+                        NotificationMode::Notification => CCCD_NOTIFICATION,
+                        NotificationMode::Indication => CCCD_INDICATION,
+                    };
+                    link.subscription = Some(command.subscription_id);
+                    link.descriptor_values
+                        .insert(FAKE_DESCRIPTOR_ID, value.to_vec());
                     events.push(BleEvent::NotificationStateChanged {
                         command_id: command.command_id,
                         connection_id: command.connection_id,
@@ -754,7 +808,7 @@ impl FakeBackend {
                     return Ok(());
                 }
                 NotificationAction::Disable => {
-                    state.set_cccd(command.connection_id.value, CCCD_NONE);
+                    link.clear_subscription();
                     events.push(BleEvent::NotificationStateChanged {
                         command_id: command.command_id,
                         connection_id: command.connection_id,
@@ -887,10 +941,14 @@ impl FakeBackend {
     ) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
-            if let Some(session) = state
-                .links
-                .get_mut(&command.connection_id.value)
-                .and_then(|link| link.gatt_session.take())
+            if let Some(session) =
+                state
+                    .links
+                    .get_mut(&command.connection_id.value)
+                    .and_then(|link| {
+                        link.clear_subscription();
+                        link.gatt_session.take()
+                    })
             {
                 events.push(BleEvent::GattInvalidated {
                     connection_id: command.connection_id,
@@ -908,7 +966,10 @@ impl FakeBackend {
 
 impl BleBackend for FakeBackend {
     fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
-        Ok(BackendCapabilities::new(Platform::Test))
+        Ok(BackendCapabilities {
+            value_callbacks: self.value_callbacks,
+            ..BackendCapabilities::new(Platform::Test)
+        })
     }
 
     fn bind_event_ingress(

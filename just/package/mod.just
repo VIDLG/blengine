@@ -40,6 +40,11 @@ maven:
 apple:
     python -m tools.packaging.dist swiftpm --source .work/staged/apple-bleng --dist {{quote(dist_root)}}
 
+# Build the already packed SwiftPM tree outside the checkout, without signing or booting a simulator.
+[macos]
+apple-smoke:
+    python -m tools.packaging.apple_smoke --dist {{quote(dist_root)}}
+
 # Every package line that can be built without a native staging prerequisite.
 all: rn tauri-guest flutter
 
@@ -57,16 +62,9 @@ stale:
 stale-strict:
     python -m tools.packaging.dist stale --strict {{quote(dist_root)}}
 
-# Install the packed tarballs into a throwaway project and typecheck + run against the installed entry.
-# This is the "another machine can consume dist/" proof; it needs pnpm and the registry (or a warm
-# store), so it stays a separate recipe rather than part of `gate`.
-# Drop any untracked `pnpm-lock.yaml` before installing so a same-version repack never fails on a
-# stale tarball integrity hash, then `--force` re-extracts the newly packed bytes.
-smoke: all
-    rm -f tests/consumers/packaged/pnpm-lock.yaml
-    cd tests/consumers/packaged && pnpm install --ignore-scripts --prefer-offline --force
-    cd tests/consumers/packaged && pnpm run typecheck
-    cd tests/consumers/packaged && pnpm run test
+# Install development tarballs in a fresh consumer. Pass --offline for a warm pnpm store.
+smoke mode="--allow-registry": all
+    python -m tools.packaging.release_smoke --development --dist {{quote(dist_root)}} {{quote(mode)}}
 
 # The release-shape gate: tooling rules for every package already under dist/.
 # Passes on a fresh checkout where nothing was packed yet; `smoke` is the artifact proof.
@@ -83,6 +81,10 @@ list:
 # RELEASE.md. Uploading is a human step; this recipe never reaches the network.
 release:
     python -m tools.packaging.dist release {{quote(dist_root)}}
+
+# Consume the exported npm assets without rebuilding. CI may opt into registry dependencies.
+release-smoke mode="":
+    python -m tools.packaging.release_smoke --dist {{quote(dist_root)}} {{if mode == "" { "" } else { quote(mode) }}}
 
 default_tag := "v" + trim(read(justfile_directory() + "/VERSION"))
 
@@ -117,4 +119,4 @@ release-notes version=trim(read(justfile_directory() + "/VERSION")):
 
 # Tooling tests (no pnpm, no network).
 test:
-    python -m unittest discover -s tools/tests/packaging -t . -q
+    @python -m tools.io.run_quiet --test .work/logs/packaging.log -- python -m unittest discover -s tools/tests/packaging -t . -q

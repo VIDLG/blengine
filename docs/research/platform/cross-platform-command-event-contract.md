@@ -1,5 +1,7 @@
 # BleHub 跨平台命令下行与事件上行契约
 
+> **早期跨平台调研**。下文的类型名和平台范围沿用调研时的版本。现行命令与事件定义见 [bleng-core](../../../crates/bleng-core/src/contract/)，平台支持范围见[架构计划](../../../.plan/PLAN.md)。
+
 - 状态：架构调研与证据基线；最终约束以 [`.plan/PLAN.md`](../../../.plan/PLAN.md) 为准
 - 日期：2026-08-29
 - 范围：Windows WinRT、Android Framework BLE、Apple CoreBluetooth、Linux BlueZ D-Bus

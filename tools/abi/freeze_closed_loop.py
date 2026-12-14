@@ -107,13 +107,13 @@ STEPS: tuple[Step, ...] = (
     ),
     Step(
         "android-bleng-aar",
-        "Android BLeng AAR build & ELF audit (RN prebuilt binary)",
+        "Android BLEngine AAR build & ELF audit (RN prebuilt binary)",
         "artifacts",
         ("pixi", "run", "just", "ffi", "android-bleng-build"),
     ),
     Step(
         "apple-bleng-xcframework",
-        "Apple BLeng iOS XCFramework build & symbol audit (RN prebuilt binary)",
+        "Apple BLEngine iOS XCFramework build & symbol audit (RN prebuilt binary)",
         "artifacts",
         ("pixi", "run", "just", "ffi", "apple-bleng-package"),
     ),

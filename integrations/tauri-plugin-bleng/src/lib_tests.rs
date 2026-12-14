@@ -1,10 +1,5 @@
-//! The adapter is a **typed command surface**, not a frame tunnel: every test drives one named
-//! command and asserts on the typed answer or on the items its channel carried.
-//!
-//! These tests run through `tauri::test::MockRuntime`, so the plugin's setup hook, the managed
-//! state, the command bodies and the channel/emit paths are the production ones. What they cannot
-//! prove is the JS bridge itself (ACL resolution, a real `invoke` from a webview) and the radio —
-//! those need a launched app.
+//! Offline command and lifecycle tests use the plugin setup and managed state with MockRuntime.
+//! They do not exercise a webview, ACL resolution or the radio.
 
 use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -21,6 +16,9 @@ use super::*;
 use crate::commands;
 use crate::host::HostState;
 
+#[path = "notification_tests.rs"]
+mod notification_tests;
+
 /// How long a lane may take to produce its next item before the test calls it a hang.
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -30,6 +28,7 @@ type TestApp = tauri::App<MockRuntime>;
 /// `testkits/bleng-testkit`'s `environment` half publishes; a change there must change this test.
 const PEER: &str = "1";
 const CHARACTERISTIC: &str = "2";
+const REFUSING_PEER: &str = "96";
 const BLOCKED_PEER: &str = "98";
 /// The fake's peer that drops its own link inside the connect.
 const FLAKY_PEER: &str = "99";
@@ -211,6 +210,8 @@ fn a_scan_pulls_advertisements_from_its_lane() {
     let ended = drain_scan(&app);
     assert_eq!(ended["kind"], "ended");
     assert_eq!(ended["reason"], "requested");
+    assert!(ended.get("failure").is_none());
+    assert_eq!(ended.get("error"), Some(&Json::Null));
 
     // The observed terminal retires the lane, so nothing can pull it twice.
     assert_eq!(
@@ -221,6 +222,112 @@ fn a_scan_pulls_advertisements_from_its_lane() {
     );
     let status = block(commands::status(state(&app))).expect("status is available after a scan");
     assert!(matches!(status.scan, ScanState::Idle));
+}
+
+#[test]
+fn failed_scan_end_preserves_the_operation_failure_and_platform_details() {
+    use bleng::lanes::ScanEvent;
+    use bleng_core::{BleErrorCategory, BleEventError, ScanSessionId, ScanStopResult};
+
+    let error = BleEventError {
+        category: BleErrorCategory::AdapterUnavailable,
+        message: "scanner unavailable".to_owned(),
+        platform_details: Some(Box::new(PlatformErrorDetails {
+            platform: Platform::Android,
+            code: Some("3".to_owned()),
+            name: Some("SCAN_FAILED_INTERNAL_ERROR".to_owned()),
+            message: None,
+            status: Some(3),
+            att_code: None,
+        })),
+    };
+    let event = ScanEvent::Stopped {
+        scan_id: ScanSessionId { value: 42 },
+        result: ScanStopResult::Err { error },
+    };
+    let ended = json(&ScanEventView::try_from(event).expect("a scan failure is a lane item"));
+    assert_eq!(ended["kind"], "ended");
+    assert_eq!(ended["session"], "42");
+    assert_eq!(ended["reason"], "failed");
+    let failure = &ended["failure"];
+    assert_eq!(failure["domain"], "operation");
+    assert_eq!(failure["code"], "ble.adapter_unavailable");
+    assert_eq!(failure["message"], "scanner unavailable");
+    assert_eq!(failure["platform"]["platform"], "android");
+    assert_eq!(failure["platform"]["name"], "SCAN_FAILED_INTERNAL_ERROR");
+    assert_eq!(failure["platform"]["status"], 3);
+    assert_eq!(ended["error"], failure["message"]);
+}
+
+#[test]
+fn bounded_scan_stops_before_its_start_receipt_is_claimed() {
+    let app = assembled();
+    let start = block(commands::begin_scan(state(&app), Some(30), None)).unwrap();
+    let submission = state(&app)
+        .submission_or_unknown(start.operation)
+        .unwrap()
+        .into_scan_start()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !submission.delivery.is_native_ended() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "bounded scan still running without wait_scan_started"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let started = block(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        Some(1_000),
+    ))
+    .unwrap();
+    assert_eq!(drain_scan(&app)["session"], started.session);
+    let spent = block(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        None,
+    ))
+    .unwrap_err();
+    assert_eq!(spent.code, "unknown_operation");
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn bounded_scan_keeps_unclaimed_control_and_single_waiter() {
+    let app = assembled();
+    let host = state(&app);
+    let start = block(commands::begin_scan(state(&app), Some(86_400_000), None)).unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    while host.pending_scan_session().is_none() {
+        assert!(std::time::Instant::now() < deadline, "scan did not start");
+        std::thread::yield_now();
+    }
+    assert_eq!(host.prune_submissions_older_than(Duration::ZERO), 0);
+    let busy = block(commands::begin_scan(state(&app), Some(30), None)).unwrap_err();
+    assert_eq!(busy.code, "scan_active");
+
+    let primary = host.begin_wait(start.operation).unwrap();
+    let second = block(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        None,
+    ))
+    .unwrap_err();
+    assert_eq!(second.code, "bleng.operation_result_consumed");
+    let cancel = block(commands::cancel_operation(state(&app), start.operation)).unwrap();
+    assert_eq!(cancel.outcome, bleng_core::CancelOutcome::AlreadyTerminal);
+    drop(primary);
+
+    stop_scan(&app);
+    let started = block(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(drain_scan(&app)["session"], started.session);
+    assert_resource_zero(&app);
 }
 
 /// A bounded scan ends without anybody calling `begin_scan_stop`, so its terminal has to be
@@ -579,37 +686,23 @@ fn cancel_reaches_a_pending_connect() {
 }
 
 #[test]
-fn shutdown_without_a_link_retires() {
-    let app = assembled();
-    let retired = block(super::shutdown(&handle(&app))).expect("the owner retires");
-    assert!(retired.get("callbacks").copied().unwrap_or(0) == 0);
-}
-
-#[test]
-fn shutdown_after_disconnect_retires() {
-    let app = assembled();
-    let connection = link(&app);
-    disconnect(&app, &connection);
-    let retired = block(super::shutdown(&handle(&app))).expect("the owner retires");
-    assert!(retired.get("callbacks").copied().unwrap_or(0) == 0);
-}
-
-#[test]
-fn shutdown_with_a_live_link_retires() {
-    let app = assembled();
-    link(&app);
-    let retired = block(super::shutdown(&handle(&app))).expect("the owner retires");
-    assert!(retired.get("callbacks").copied().unwrap_or(0) == 0);
-}
-
-#[test]
 fn shutdown_retires_the_owner_once() {
-    let app = assembled();
+    assert_clean_retirement(assembled());
+
+    let disconnected = assembled();
+    let connection = link(&disconnected);
+    disconnect(&disconnected, &connection);
+    assert_clean_retirement(disconnected);
+
+    let live = assembled();
+    link(&live);
+    assert_clean_retirement(live);
+}
+
+fn assert_clean_retirement(app: TestApp) {
     let retired = block(super::shutdown(&handle(&app))).expect("the owner retires");
-    assert!(
-        retired.get("callbacks").copied().unwrap_or(0) == 0,
-        "no callbacks survive retirement: {retired:?}"
-    );
+    assert_eq!(retired.get("callbacks"), Some(&0));
+    bleng::verify_resource_zero(&retired).expect("all counters must be zero");
     let again = block(super::shutdown(&handle(&app))).expect("a second shutdown is a no-op");
     assert_eq!(
         again, retired,
@@ -651,7 +744,7 @@ fn waiting_on_a_submission_after_retirement_is_bleng_closed() {
 fn the_command_surface_is_pinned() {
     assert_eq!(PLUGIN_NAME, "bleng");
     let names: Vec<&str> = commands().collect();
-    assert_eq!(names.len(), 44);
+    assert_eq!(names.len(), 45);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
@@ -660,6 +753,7 @@ fn the_command_surface_is_pinned() {
         "status",
         "adapter_next",
         "connection_end",
+        "gatt_invalidated",
         "scan_next",
         "scan_next_batch",
         "detach_scan",
@@ -687,8 +781,8 @@ fn the_command_surface_is_pinned() {
 /// from the owner's adapter lane, and a test that writes to it would race that pump.
 #[test]
 fn adapter_next_reports_the_latest_snapshot_with_its_version() {
-    let (bleng, capabilities) =
-        block(assemble_owner(BackendChoice::InMemory)).expect("the in-memory owner assembles");
+    let (bleng, capabilities) = block(assemble_owner(BackendChoice::InMemory, &Default::default()))
+        .expect("the in-memory owner assembles");
     let state = HostState::new(bleng, capabilities);
 
     let first = block(commands::adapter_next_impl(&state, 0, Some(5_000)))
@@ -741,6 +835,278 @@ fn session_of(app: &TestApp, connection: &str) -> String {
         .expect("the fake submits a discovery"),
     );
     gatt["session"].as_str().expect("a session id").to_owned()
+}
+
+fn subscribe_on(app: &TestApp, connection: &str, session: &str) -> String {
+    let op = block(commands::begin_subscription(
+        state(app),
+        connection.to_owned(),
+        session.to_owned(),
+        CHARACTERISTIC.to_owned(),
+        bleng_core::NotificationModeRequest::PlatformDefault,
+    ))
+    .unwrap();
+    block(commands::wait_subscription_enabled(
+        state(app),
+        op.operation,
+        None,
+    ))
+    .unwrap()
+    .subscription
+}
+
+// Leave the disable receipt unclaimed in the window. A successful RSSI round trip on the
+// same connection is a FIFO barrier for the in-memory backend.
+fn disable_before_gatt_change(
+    app: &TestApp,
+    connection: &str,
+    subscription: &str,
+) -> OperationView {
+    let disable = block(commands::begin_disable_subscription(
+        state(app),
+        subscription.to_owned(),
+    ))
+    .unwrap();
+    terminal(
+        app,
+        block(commands::begin_read_rssi(state(app), connection.to_owned())).unwrap(),
+    );
+    disable
+}
+
+#[test]
+fn gatt_epoch_refresh_removes_detached_route_on_live_link() {
+    let app = assembled();
+    let connection = link(&app);
+    let old = subscribe_on(&app, &connection, &session_of(&app, &connection));
+    block(commands::detach_subscription(state(&app), old.clone())).unwrap();
+    let disable = disable_before_gatt_change(&app, &connection, &old);
+    terminal(
+        &app,
+        block(commands::begin_gatt_cache_refresh(
+            state(&app),
+            connection.clone(),
+        ))
+        .unwrap(),
+    );
+    let status = block(commands::status(state(&app))).unwrap();
+    assert_eq!(status.connections.len(), 1);
+    assert!(
+        status.subscriptions.is_empty(),
+        "stale status: {:?}",
+        status.subscriptions
+    );
+    assert!(state(&app).subscription(old.parse().unwrap()).is_none());
+    terminal(&app, disable);
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn gatt_epoch_rediscovery_keeps_unread_values_and_late_end_off_status() {
+    let app = assembled();
+    let connection = link(&app);
+    let session = session_of(&app, &connection);
+    let old = subscribe_on(&app, &connection, &session);
+    let disable = disable_before_gatt_change(&app, &connection, &old);
+    let next = session_of(&app, &connection);
+    assert_ne!(session, next);
+    let current = subscribe_on(&app, &connection, &next);
+    let active = block(commands::initialize(state(&app)))
+        .unwrap()
+        .subscriptions;
+    assert_eq!(active.len(), 1, "old route still listed: {active:?}");
+    assert_eq!(active[0].subscription, current);
+    let events = block(commands::subscription_next_batch(
+        state(&app),
+        old.clone(),
+        Some(8),
+        Some(500),
+    ))
+    .unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(json(&events[0])["kind"], "value");
+    assert_eq!(json(&events[1])["reason"], "disabled");
+    assert_eq!(json(&events[1])["session"], session);
+    assert!(state(&app).subscription(old.parse().unwrap()).is_none());
+    terminal(&app, disable);
+    assert_eq!(state(&app).subscription_views()[0].subscription, current);
+    terminal(
+        &app,
+        block(commands::begin_disable_subscription(state(&app), current)).unwrap(),
+    );
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn gatt_epoch_same_target_reenable_is_not_retired_by_old_end() {
+    let app = assembled();
+    let connection = link(&app);
+    let session = session_of(&app, &connection);
+    let old = subscribe_on(&app, &connection, &session);
+    let disable = disable_before_gatt_change(&app, &connection, &old);
+    let current = subscribe_on(&app, &connection, &session);
+    let active = block(commands::status(state(&app))).unwrap().subscriptions;
+    assert_eq!(active.len(), 1, "stale route: {active:?}");
+    assert_eq!(active[0].subscription, current);
+    let events = block(commands::subscription_next_batch(
+        state(&app),
+        old,
+        Some(8),
+        Some(500),
+    ))
+    .unwrap();
+    assert_eq!(json(&events[1])["reason"], "disabled");
+    terminal(&app, disable);
+    assert_eq!(state(&app).subscription_views()[0].subscription, current);
+    terminal(
+        &app,
+        block(commands::begin_disable_subscription(state(&app), current)).unwrap(),
+    );
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn gatt_epoch_overflow_preserves_control_until_confirmed_disable() {
+    use bleng::lanes::NotificationDeliveryError::{ByteOverflow, ValueOverflow};
+    let app = assembled();
+    let connection = link(&app);
+    let session = session_of(&app, &connection);
+    for (error, code) in [
+        (ByteOverflow, "delivery.byte_overflow"),
+        (ValueOverflow, "delivery.value_overflow"),
+    ] {
+        let subscription = subscribe_on(&app, &connection, &session);
+        let id = subscription.parse().unwrap();
+        // The fake emits only one notification. Inject the delivery error at the command
+        // boundary, keeping the actual backend subscription active for the disable below.
+        let failure = commands::subscription_pull_failure(&state(&app), id, error);
+        assert_eq!(failure.code, code);
+        assert!(state(&app).subscription(id).unwrap().detached);
+        assert_eq!(
+            state(&app).subscription_views()[0].subscription,
+            subscription
+        );
+        terminal(
+            &app,
+            block(commands::begin_disable_subscription(
+                state(&app),
+                subscription,
+            ))
+            .unwrap(),
+        );
+        assert!(state(&app).subscription(id).is_none());
+    }
+    assert_resource_zero(&app);
+}
+
+#[test]
+#[ignore = "offline: repeated live-link rediscovery with unread notification ends"]
+fn offline_stress_gatt_epoch_bounds_unread_subscriptions() {
+    let app = assembled();
+    let connection = link(&app);
+    let mut session = session_of(&app, &connection);
+    let mut retired = Vec::new();
+    for _ in 0..80 {
+        let old = subscribe_on(&app, &connection, &session);
+        let disable = disable_before_gatt_change(&app, &connection, &old);
+        retired.push((old, disable));
+        session = session_of(&app, &connection);
+        assert!(
+            block(commands::status(state(&app)))
+                .unwrap()
+                .subscriptions
+                .is_empty()
+        );
+    }
+    let active = subscribe_on(&app, &connection, &session);
+    for (index, (old, disable)) in retired.into_iter().enumerate() {
+        let row = state(&app).subscription(old.parse().unwrap());
+        if index < 16 {
+            assert!(row.is_none(), "oldest row {index} was not evicted");
+        } else {
+            assert!(row.unwrap().draining_since.is_some());
+            let events = block(commands::subscription_next_batch(
+                state(&app),
+                old,
+                Some(8),
+                Some(500),
+            ))
+            .unwrap();
+            assert_eq!(events.len(), 2);
+            assert_eq!(json(&events[1])["reason"], "disabled");
+        }
+        terminal(&app, disable);
+    }
+    let live = block(commands::status(state(&app))).unwrap().subscriptions;
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].subscription, active);
+    terminal(
+        &app,
+        block(commands::begin_disable_subscription(state(&app), active)).unwrap(),
+    );
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn gatt_epoch_late_refresh_receipt_does_not_retire_new_route() {
+    let app = assembled();
+    let connection = link(&app);
+    let old_session = session_of(&app, &connection);
+    let refresh = block(commands::begin_gatt_cache_refresh(
+        state(&app),
+        connection.clone(),
+    ))
+    .unwrap();
+    terminal(
+        &app,
+        block(commands::begin_read_rssi(state(&app), connection.clone())).unwrap(),
+    );
+    let new_session = session_of(&app, &connection);
+    let current = subscribe_on(&app, &connection, &new_session);
+    terminal(&app, refresh);
+    // A late GattInvalidated terminal names the old session, not the current link epoch.
+    let id = connection.parse().unwrap();
+    state(&app).gatt_invalidated(id, old_session.parse().unwrap());
+    assert_eq!(
+        state(&app).links.current_session(id),
+        Some(new_session.parse().unwrap())
+    );
+    assert_eq!(state(&app).subscription_views()[0].subscription, current);
+    terminal(
+        &app,
+        block(commands::begin_disable_subscription(state(&app), current)).unwrap(),
+    );
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn gatt_epoch_failed_refresh_and_rediscovery_preserve_disable_control() {
+    let app = assembled();
+    let connection = link(&app);
+    let current = subscribe_on(&app, &connection, &session_of(&app, &connection));
+    block(commands::detach_subscription(state(&app), current.clone())).unwrap();
+    for op in [
+        block(commands::begin_gatt_cache_refresh(
+            state(&app),
+            connection.clone(),
+        ))
+        .unwrap(),
+        block(commands::begin_discover_gatt(
+            state(&app),
+            connection.clone(),
+        ))
+        .unwrap(),
+    ] {
+        let failure = block(commands::wait_operation(state(&app), op.operation, None))
+            .expect_err("active route blocks GATT change");
+        assert_eq!(failure.code, "bleng.busy.gatt");
+        assert_eq!(state(&app).subscription_views()[0].subscription, current);
+    }
+    terminal(
+        &app,
+        block(commands::begin_disable_subscription(state(&app), current)).unwrap(),
+    );
+    assert_resource_zero(&app);
 }
 
 /// The remaining GATT-link commands: descriptor I/O, MTU, priority and the cache refresh.
@@ -988,15 +1354,23 @@ fn a_wait_of_the_wrong_kind_does_not_consume_the_submission() {
 fn a_companion_presence_lane_is_opened_once() {
     let app = assembled();
     assert_eq!(
-        block(commands::companion_presence_next(state(&app), Some(10)))
-            .expect_err("no lane is open")
-            .code,
+        block(commands::companion_presence_next(
+            state(&app),
+            Some(10),
+            None
+        ))
+        .expect_err("no lane is open")
+        .code,
         "no_companion_presence"
     );
 
     block(commands::begin_companion_presence(state(&app))).expect("the fake installs a lane");
-    let idle = block(commands::companion_presence_next(state(&app), Some(50)))
-        .expect_err("the fake reports no associations");
+    let idle = block(commands::companion_presence_next(
+        state(&app),
+        Some(50),
+        None,
+    ))
+    .expect_err("the fake reports no associations");
     assert_eq!(idle.domain, FailureDomain::Observation);
     assert_eq!(idle.code, "bleng.timeout");
 }
@@ -1132,6 +1506,258 @@ fn the_failure_wire_vocabulary_is_stable() {
 }
 
 #[test]
+fn delayed_shutdown_waiter_keeps_its_receipt_across_reopen() {
+    let app = assembled();
+    let handle = handle(&app);
+    block(async {
+        let mut shutdown = std::pin::pin!(super::shutdown(&handle));
+        let first_poll = shutdown
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        let receipt = super::shutdown(&handle).await.unwrap();
+        super::reopen(&handle).await.unwrap();
+        let delayed = match first_poll {
+            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Pending => tokio::time::timeout(Duration::from_secs(1), shutdown)
+                .await
+                .expect("an old caller must not wait for another retirement"),
+        };
+        assert_eq!(json(&delayed.unwrap()), json(&receipt));
+        assert!(!super::is_retired(&handle));
+        super::shutdown(&handle).await.unwrap();
+    });
+}
+
+#[test]
+fn parked_adapter_pulls_close_across_reopen_under_load() {
+    let app = assembled();
+    let handle = handle(&app);
+    block(async {
+        let after = commands::status(state(&app)).await.unwrap().adapter_version;
+        let mut pulls = Vec::new();
+        for _ in 0..256 {
+            let mut pull = Box::pin(super::adapter_next(&handle, after, Some(5_000)));
+            assert!(
+                pull.as_mut()
+                    .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                    .is_pending()
+            );
+            pulls.push(pull);
+        }
+        super::reopen(&handle).await.unwrap();
+        for pull in pulls {
+            let failure = pull
+                .await
+                .expect_err("old pull saw the next owner snapshot");
+            assert_eq!(failure.code, "bleng.closed");
+        }
+        assert!(
+            super::adapter_next(&handle, after, Some(500))
+                .await
+                .unwrap()
+                .version
+                > after
+        );
+        super::shutdown(&handle).await.unwrap();
+    });
+}
+
+#[test]
+fn reopen_never_reuses_resource_ids_from_an_earlier_window() {
+    let app = assembled();
+    let old = link(&app);
+    disconnect(&app, &old);
+    block(super::reopen(&handle(&app))).expect("reopen after disconnect");
+    let current = link(&app);
+    assert_ne!(current, old);
+    let stale = block(commands::begin_disconnect(state(&app), old)).expect("bounded submission");
+    assert!(
+        block(commands::wait_operation(
+            state(&app),
+            stale.operation,
+            Some(5_000)
+        ))
+        .is_err()
+    );
+    assert!(state(&app).links.live().contains(&current.parse().unwrap()));
+    disconnect(&app, &current);
+    block(super::shutdown(&handle(&app))).expect("reopened owner retires");
+}
+
+fn retiring_backend(
+    callbacks: u64,
+    reject_init: bool,
+    release: std::sync::mpsc::Receiver<()>,
+    disposing: Arc<tokio::sync::Notify>,
+) -> Arc<dyn BleBackend> {
+    use bleng_core::{
+        BackendEventIngressHandle, BleCommand, CancelOperationRequest, CancelOutcome,
+        CommandDispatchError,
+    };
+
+    struct ResidualBackend {
+        inner: Arc<dyn BleBackend>,
+        callbacks: u64,
+        reject_init: bool,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        disposing: Arc<tokio::sync::Notify>,
+    }
+
+    impl BleBackend for ResidualBackend {
+        fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
+            self.inner.capabilities()
+        }
+
+        fn bind_event_ingress(
+            &self,
+            ingress: Arc<BackendEventIngressHandle>,
+        ) -> Result<(), BackendError> {
+            self.inner.bind_event_ingress(ingress)
+        }
+
+        fn dispatch(&self, command: BleCommand) -> Result<(), CommandDispatchError> {
+            if self.reject_init && matches!(command, BleCommand::Initialize(_)) {
+                return Err(CommandDispatchError::InvalidState {
+                    detail: "replacement initialization refused".into(),
+                });
+            }
+            self.inner.dispatch(command)
+        }
+
+        fn cancel_operation(
+            &self,
+            request: CancelOperationRequest,
+        ) -> Result<CancelOutcome, CommandDispatchError> {
+            self.inner.cancel_operation(request)
+        }
+
+        fn dispose(&self) -> Result<(), BackendError> {
+            self.disposing.notify_one();
+            self.release.lock().unwrap().recv_timeout(WAIT).unwrap();
+            self.inner.dispose()
+        }
+
+        fn active_resource_counts(&self) -> Vec<(String, u64)> {
+            vec![("callbacks".into(), self.callbacks), ("timers".into(), 0)]
+        }
+    }
+
+    Arc::new(ResidualBackend {
+        inner: bleng::provider::backend(BackendChoice::InMemory).unwrap(),
+        callbacks,
+        reject_init,
+        release: std::sync::Mutex::new(release),
+        disposing,
+    })
+}
+
+#[test]
+fn reopen_refuses_residual_resources_and_preserves_the_shutdown_receipt() {
+    let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+    let handle = handle(&app);
+    let choice = BackendChoice::InMemory;
+    let (release, blocked) = channel();
+    let backend = retiring_backend(2, false, blocked, Arc::default());
+    let scope = bleng::ResourceScope::default();
+    let (owner, _) = block(scope.open(backend, WAIT)).unwrap();
+    let capabilities = owner.capabilities().unwrap();
+    install(&handle, owner, capabilities, Arc::new(|| {}), choice, scope);
+
+    // Abandon the first caller while disposal is blocked. The next caller must
+    // wait for the same receipt even though admission has already closed.
+    let mut first = Box::pin(super::reopen(&handle));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    assert!(super::is_retired(&handle));
+    drop(first);
+    let mut second = Box::pin(super::reopen(&handle));
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    release.send(()).unwrap();
+    let error = block(async { tokio::time::timeout(WAIT, second).await })
+        .expect("retirement stalled after the first caller was dropped")
+        .expect_err("must prove zero before assembly");
+    assert!(error.contains("callbacks"), "{error}");
+    assert!(!error.contains("timers"), "{error}");
+    assert!(super::is_retired(&handle));
+    let generation = state(&app).owner_generation();
+    let receipt = block(super::shutdown(&handle)).unwrap();
+    assert_eq!(receipt["callbacks"], 2);
+    assert_eq!(receipt["timers"], 0);
+    assert_eq!(block(super::reopen(&handle)), Err(error));
+    assert_eq!(state(&app).owner_generation(), generation);
+    assert_eq!(block(super::shutdown(&handle)).unwrap(), receipt);
+    assert!(state(&app).owner().is_err());
+}
+
+#[test]
+fn reopen_after_failed_replacement_requires_its_own_zero_proof() {
+    for callbacks in [0, 2] {
+        let app = assembled();
+        let handle = handle(&app);
+        let host = state(&app);
+        let receipt = block(super::shutdown(&handle)).unwrap();
+        let generation = host.owner_generation();
+        let (release, blocked) = channel();
+        release.send(()).unwrap();
+        let error = block(reopen_with(&host, |_| {
+            Ok(retiring_backend(callbacks, true, blocked, Arc::default()))
+        }))
+        .unwrap_err();
+        assert!(
+            error.contains("replacement initialization refused"),
+            "{error}"
+        );
+        assert_eq!(block(super::shutdown(&handle)).unwrap(), receipt);
+        assert_eq!(host.owner_generation(), generation);
+        if callbacks == 0 {
+            block(super::reopen(&handle)).expect("verified rollback permits retry");
+            assert_resource_zero(&app);
+        } else {
+            assert!(error.contains("callbacks"), "{error}");
+            let retry = block(reopen_with(&host, |_| panic!("assembled a third owner")));
+            assert!(retry.unwrap_err().contains("callbacks"));
+            assert!(block(super::reopen(&handle)).is_err());
+            assert_eq!(host.owner_generation(), generation);
+            assert_eq!(block(super::shutdown(&handle)).unwrap(), receipt);
+        }
+    }
+}
+
+#[test]
+fn reopen_dropped_during_replacement_rollback_cannot_reuse_previous_receipt() {
+    let app = assembled();
+    let handle = handle(&app);
+    let host = state(&app);
+    let receipt = block(super::shutdown(&handle)).unwrap();
+    let generation = host.owner_generation();
+    let (release, blocked) = channel();
+    let disposing = Arc::new(tokio::sync::Notify::new());
+    let backend = retiring_backend(2, true, blocked, Arc::clone(&disposing));
+    let mut replacement = Box::pin(reopen_with(&host, |_| Ok(backend)));
+    let mut entered = Box::pin(disposing.notified());
+    block(async {
+        tokio::time::timeout(
+            WAIT,
+            std::future::poll_fn(|cx| {
+                assert!(replacement.as_mut().poll(cx).is_pending());
+                entered.as_mut().poll(cx)
+            }),
+        )
+        .await
+        .expect("replacement disposal did not start");
+    });
+    drop(replacement);
+    assert_eq!(block(super::shutdown(&handle)).unwrap(), receipt);
+    let retry = block(super::reopen(&handle));
+    release.send(()).unwrap();
+    assert!(retry.unwrap_err().contains("unverified"));
+    assert!(block(reopen_with(&host, |_| panic!("assembled a third owner"))).is_err());
+    assert!(host.is_retired());
+    assert_eq!(host.owner_generation(), generation);
+    assert_eq!(block(super::shutdown(&handle)).unwrap(), receipt);
+}
+
+#[test]
 fn reopen_after_shutdown_installs_fresh_owner_and_retires_cleanly() {
     let app = assembled();
     let app_handle = handle(&app);
@@ -1150,6 +1776,44 @@ fn reopen_after_shutdown_installs_fresh_owner_and_retires_cleanly() {
     let second = block(super::shutdown(&app_handle)).expect("reopened owner retires");
     assert_eq!(second.get("callbacks").copied().unwrap_or(0), 0);
     assert!(super::is_retired(&app_handle));
+}
+
+#[test]
+fn lifecycle_stale_stop_preserves_reopened_scan_end() {
+    let app = assembled();
+    let old = scan(&app, None);
+    block(super::reopen(&handle(&app))).unwrap();
+    let current = scan(&app, None);
+    assert_ne!(old, current);
+    stop_scan(&app);
+    let failure = block(commands::begin_scan_stop(state(&app), Some(old))).unwrap_err();
+    assert_eq!(failure.code, "no_scan");
+    assert_eq!(drain_scan(&app)["session"], current);
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn lifecycle_stale_stop_preserves_unclaimed_scan_start() {
+    let app = assembled();
+    let old = scan(&app, None);
+    block(super::reopen(&handle(&app))).unwrap();
+    let start = block(commands::begin_scan(state(&app), None, None)).unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    while state(&app).pending_scan_session().is_none() {
+        assert!(std::time::Instant::now() < deadline, "scan did not start");
+        std::thread::yield_now();
+    }
+    stop_scan(&app);
+    let failure = block(commands::begin_scan_stop(state(&app), Some(old))).unwrap_err();
+    assert_eq!(failure.code, "no_scan");
+    let current = block(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(drain_scan(&app)["session"], current.session);
+    assert_resource_zero(&app);
 }
 
 #[test]
@@ -1290,17 +1954,53 @@ fn buffered_notifications_drain_after_disconnect_and_batch_pull_works() {
 fn detach_companion_presence_retires_local_lane() {
     let app = assembled();
     block(commands::begin_companion_presence(state(&app))).expect("opens lane");
-    block(commands::detach_companion_presence(state(&app))).expect("detaches lane");
+    block(commands::detach_companion_presence(state(&app), None)).expect("detaches lane");
     assert_eq!(
-        block(commands::companion_presence_next(state(&app), Some(50)))
-            .expect_err("detached companion presence lane is gone")
-            .code,
+        block(commands::companion_presence_next(
+            state(&app),
+            Some(50),
+            None
+        ))
+        .expect_err("detached companion presence lane is gone")
+        .code,
         "no_companion_presence"
     );
 }
 
-/// C4: `install_scan`, `take_scan_if`, and `detach_scan_if` must never deadlock under contention
-/// because `HostState.scan` and `ScanLane.stop_timer` are never nested.
+#[test]
+fn stale_companion_handle_cannot_pull_or_detach_its_replacement() {
+    let app = assembled();
+    let first = block(commands::begin_companion_presence(state(&app))).unwrap();
+    block(commands::detach_companion_presence(
+        state(&app),
+        Some(first.clone()),
+    ))
+    .unwrap();
+    let second = block(commands::begin_companion_presence(state(&app))).unwrap();
+    assert_ne!(first, second);
+
+    let stale = block(commands::companion_presence_next(
+        state(&app),
+        Some(50),
+        Some(first.clone()),
+    ))
+    .expect_err("stale cursor is detached, not idle on the new lane");
+    assert_eq!(stale.code, "delivery.detached");
+    block(commands::detach_companion_presence(
+        state(&app),
+        Some(first),
+    ))
+    .unwrap();
+    let idle = block(commands::companion_presence_next(
+        state(&app),
+        Some(50),
+        Some(second),
+    ))
+    .expect_err("the replacement must still be live");
+    assert_eq!(idle.code, "bleng.timeout");
+}
+
+/// C4: installing, taking and detaching a timed lane must never deadlock under contention.
 #[test]
 fn install_scan_and_take_scan_if_never_deadlock_under_contention() {
     let app = assembled();
@@ -1310,6 +2010,8 @@ fn install_scan_and_take_scan_if_never_deadlock_under_contention() {
         .begin_scan_lane(bleng_core::ScanOptions::default())
         .expect("scan lane opens");
     let delivery = handoff.delivery;
+    let timer =
+        crate::host::ScanTimer::start(&host, &bleng, handoff.operation, Arc::clone(&delivery), 50);
     let session = bleng_core::ScanSessionId { value: 42 };
 
     let (done_tx, done_rx) = channel();
@@ -1320,7 +2022,7 @@ fn install_scan_and_take_scan_if_never_deadlock_under_contention() {
             let sid = bleng_core::ScanSessionId {
                 value: 42 + (i % 4),
             };
-            host_a.install_scan(sid, Arc::clone(&delivery_a), Some(50));
+            host_a.install_scan(sid, Arc::clone(&delivery_a), Some(Arc::clone(&timer)));
         }
     });
     let host_b = Arc::clone(&host);
@@ -1343,6 +2045,389 @@ fn install_scan_and_take_scan_if_never_deadlock_under_contention() {
         .recv_timeout(WAIT)
         .expect("concurrent install_scan and take_scan_if must never deadlock");
     delivery.detach();
+}
+
+#[test]
+fn lifecycle_expired_refusals_release_capacity_without_consuming_live_receipts() {
+    let app = assembled();
+    let host = state(&app);
+    let deadline = std::time::Instant::now() + WAIT;
+    for _ in 0..256 {
+        let op = block(commands::begin_connect(
+            state(&app),
+            REFUSING_PEER.to_owned(),
+        ))
+        .unwrap();
+        let (command, _) = host
+            .submission_or_unknown(op.operation)
+            .unwrap()
+            .into_connect()
+            .unwrap();
+        while !command.has_definitive_failure() {
+            assert!(std::time::Instant::now() < deadline, "missing refusal");
+            std::thread::yield_now();
+        }
+    }
+    assert_eq!(host.prune_submissions_older_than(WAIT), 0);
+    assert_eq!(host.prune_submissions_older_than(Duration::ZERO), 256);
+    let op = block(commands::begin_connect(
+        state(&app),
+        REFUSING_PEER.to_owned(),
+    ))
+    .unwrap();
+    let failure = block(commands::wait_connect(state(&app), op.operation, None)).unwrap_err();
+    assert!(failure.message.contains("the peer refused the connection"));
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn lifecycle_pruning_requires_a_retained_connection_end() {
+    let app = assembled();
+    let host = state(&app);
+    let pending = block(commands::begin_connect(
+        state(&app),
+        BLOCKED_PEER.to_owned(),
+    ))
+    .unwrap();
+    let ended = block(commands::begin_connect(state(&app), FLAKY_PEER.to_owned())).unwrap();
+    let (_, lane) = host
+        .submission_or_unknown(ended.operation)
+        .unwrap()
+        .into_connect()
+        .unwrap();
+    block(async { tokio::time::timeout(WAIT, lane.next_end()).await.unwrap() }).unwrap();
+    assert_eq!(host.prune_submissions_older_than(WAIT), 0);
+    let guard = host.begin_wait(ended.operation).unwrap();
+    assert_eq!(host.prune_submissions_older_than(Duration::ZERO), 0);
+    drop(guard);
+    assert_eq!(host.prune_submissions_older_than(Duration::ZERO), 1);
+    assert!(host.submission_or_unknown(ended.operation).is_err());
+    block(commands::cancel_operation(state(&app), pending.operation)).unwrap();
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn lifecycle_pruning_preserves_unclaimed_resources() {
+    let app = assembled();
+    let host = state(&app);
+    let connect = block(commands::begin_connect(state(&app), PEER.to_owned())).unwrap();
+    let start = block(commands::begin_scan(state(&app), None, None)).unwrap();
+    // Independent backend dispatches can complete in either order. Observe both
+    // resources without claiming either operation's result before pruning.
+    let (_, lane) = host
+        .submission_or_unknown(connect.operation)
+        .unwrap()
+        .into_connect()
+        .unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    while !lane.is_connected() || host.pending_scan_session().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "unclaimed resources did not become live"
+        );
+        std::thread::yield_now();
+    }
+    drop(lane);
+    assert_eq!(host.prune_submissions_older_than(Duration::ZERO), 0);
+    let link = block(commands::wait_connect(state(&app), connect.operation, None)).unwrap();
+    block(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        None,
+    ))
+    .unwrap();
+    stop_scan(&app);
+    drain_scan(&app);
+    let enable = block(commands::begin_subscription(
+        state(&app),
+        link.connection.clone(),
+        session_of(&app, &link.connection),
+        CHARACTERISTIC.to_owned(),
+        bleng_core::NotificationModeRequest::PlatformDefault,
+    ))
+    .unwrap();
+    assert_eq!(host.prune_submissions_older_than(Duration::ZERO), 0);
+    let subscription = block(commands::wait_subscription_enabled(
+        state(&app),
+        enable.operation,
+        None,
+    ))
+    .unwrap();
+    let disable = block(commands::begin_disable_subscription(
+        state(&app),
+        subscription.subscription,
+    ))
+    .unwrap();
+    terminal(&app, disable);
+    assert!(host.subscription_views().is_empty());
+    disconnect(&app, &link.connection);
+    assert_resource_zero(&app);
+}
+
+fn assert_resource_zero(app: &TestApp) {
+    let receipt = block(super::shutdown(&handle(app))).unwrap();
+    for key in ["callbacks", "connections", "pending_io"] {
+        assert_eq!(receipt.get(key), Some(&0), "{receipt:?}");
+    }
+    assert!(receipt.values().all(|count| *count == 0));
+    let host = state(app);
+    assert!(host.scan_lane().is_none());
+    assert!(host.subscription_views().is_empty());
+}
+
+#[test]
+fn lifecycle_observation_failure_preserves_scan_stop_control() {
+    let app = assembled();
+    let start = block(commands::begin_scan(state(&app), None, None)).unwrap();
+    let pending = state(&app)
+        .submission_or_unknown(start.operation)
+        .unwrap()
+        .into_scan_start()
+        .unwrap();
+    assert!(pending.timer.is_none(), "unbounded scans need no timer");
+    // Terminate only the delivery endpoint, without the host recording a local detach.
+    pending.delivery.detach();
+    assert!(!pending.delivery.is_native_ended());
+    assert_eq!(state(&app).prune_submissions_older_than(Duration::ZERO), 0);
+    let started = block(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        None,
+    ))
+    .unwrap();
+    let stop = block(commands::begin_scan_stop(
+        state(&app),
+        Some(started.session),
+    ))
+    .expect("control survives delivery failure");
+    terminal(&app, stop);
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn lifecycle_reopen_rejects_late_reservation_commit() {
+    let app = assembled();
+    let host = state(&app);
+    let old = host.owner().unwrap();
+    let reservation = host.reserve_submission(&old).unwrap();
+    let handoff = old
+        .begin_connect_lane(bleng_core::PeripheralId { value: 1 }, false)
+        .unwrap();
+    block(super::reopen(&handle(&app))).unwrap();
+    assert!(host.reserve_submission(&old).is_err());
+    let result = reservation.commit(crate::pending::Submitted::Connect {
+        command: handoff.operation,
+        lane: handoff.lane,
+    });
+    assert_eq!(result.unwrap_err().code, "bleng.closed");
+    assert!(host.links.live().is_empty());
+    block(host.retire()).unwrap();
+}
+
+// Stop polling after the runtime signals completion, before the IPC future can consume it.
+fn abandon_ready_wait<T>(wait: impl Future<Output = Result<T, Failure>>) {
+    struct Signal(std::sync::mpsc::Sender<()>);
+    impl std::task::Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.send(());
+        }
+    }
+    let (tx, rx) = channel();
+    let waker = std::task::Waker::from(Arc::new(Signal(tx)));
+    let mut wait = std::pin::pin!(wait);
+    match wait
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(&waker))
+    {
+        std::task::Poll::Pending => rx.recv_timeout(WAIT).expect("native wait completes"),
+        std::task::Poll::Ready(answer) => {
+            answer.unwrap();
+        }
+    }
+}
+
+#[test]
+fn lifecycle_abandoned_wait_publishes_control_handles() {
+    let app = assembled();
+    let host = state(&app);
+    let connect = block(commands::begin_connect(state(&app), PEER.to_owned())).unwrap();
+    abandon_ready_wait(commands::wait_connect(state(&app), connect.operation, None));
+    let [id] = host.links.live()[..] else {
+        panic!("lost the successful connect")
+    };
+    let connection = id.to_string();
+    let start = block(commands::begin_scan(state(&app), None, None)).unwrap();
+    abandon_ready_wait(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        None,
+    ));
+    assert!(host.scan_lane().is_some());
+    stop_scan(&app);
+    drain_scan(&app);
+    let enable = block(commands::begin_subscription(
+        state(&app),
+        connection.clone(),
+        session_of(&app, &connection),
+        CHARACTERISTIC.to_owned(),
+        bleng_core::NotificationModeRequest::PlatformDefault,
+    ))
+    .unwrap();
+    abandon_ready_wait(commands::wait_subscription_enabled(
+        state(&app),
+        enable.operation,
+        None,
+    ));
+    let mut subscriptions = host.subscription_views();
+    assert_eq!(subscriptions.len(), 1);
+    let disable = block(commands::begin_disable_subscription(
+        state(&app),
+        subscriptions.pop().unwrap().subscription,
+    ))
+    .unwrap();
+    terminal(&app, disable);
+    disconnect(&app, &connection);
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn lifecycle_reopen_rejects_delayed_bond_lane() {
+    let app = assembled();
+    let host = state(&app);
+    let generation = host.owner_generation();
+    let op = block(commands::begin_bond(state(&app), link(&app), None))
+        .unwrap()
+        .operation;
+    let old_lane = host.bond_lane(op).unwrap();
+    block(super::reopen(&handle(&app))).unwrap();
+    // Replay the publication step after the old submission table was drained.
+    let failure = host.put_bond_lane(generation, op, old_lane).unwrap_err();
+    assert_eq!(failure.code, "bleng.closed");
+    assert!(host.bond_lane(op).is_none());
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn lifecycle_reopen_rejects_old_wait_publication() {
+    let app = assembled();
+    let host = state(&app);
+    let operation = block(commands::begin_connect(state(&app), PEER.to_owned()))
+        .unwrap()
+        .operation;
+    let guard = host.begin_wait(operation).unwrap();
+    let (command, lane) = guard.clone_submitted().into_connect().unwrap();
+    // Prove the old link actually succeeded before retiring it with its result unclaimed.
+    let query = block(commands::begin_device_query(
+        state(&app),
+        bleng_core::DeviceQueryKind::Connected,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(terminal(&app, query).as_array().unwrap().len(), 1);
+    block(super::reopen(&handle(&app))).unwrap();
+    let current = link(&app);
+    let failure = block(
+        guard.wait_and_install(command, 5_000, move |state, connection| {
+            state.install_link(connection, lane);
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(failure.code, "bleng.closed");
+    assert_eq!(host.links.live(), vec![current.parse::<u64>().unwrap()]);
+    assert_resource_zero(&app);
+}
+
+#[test]
+fn lifecycle_dropped_pending_wait_keeps_one_claim_and_cancel_control() {
+    let app = assembled();
+    let host = state(&app);
+    let op = block(commands::begin_connect(
+        state(&app),
+        BLOCKED_PEER.to_owned(),
+    ))
+    .unwrap()
+    .operation;
+    {
+        let mut wait = std::pin::pin!(commands::wait_connect(state(&app), op, Some(5_000)));
+        assert!(
+            wait.as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                .is_pending()
+        );
+    }
+    assert_eq!(host.prune_submissions_older_than(Duration::ZERO), 0);
+    let second = block(commands::wait_connect(state(&app), op, Some(100))).unwrap_err();
+    assert_eq!(second.code, "bleng.operation_result_consumed");
+    let cancel = block(commands::cancel_operation(state(&app), op)).unwrap();
+    assert_eq!(cancel.outcome, bleng_core::CancelOutcome::Requested);
+    let deadline = std::time::Instant::now() + WAIT;
+    while host.submission_or_unknown(op).is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cancelled waiter retained its slot"
+        );
+        std::thread::yield_now();
+    }
+    assert!(host.links.live().is_empty());
+    assert_resource_zero(&app);
+}
+
+#[test]
+#[ignore = "offline: repeated owner teardown and submission pressure"]
+fn offline_stress_reopen_preserves_capacity_and_reclaims_lane_resources() {
+    let app = assembled();
+    let host = state(&app);
+    for round in 0..128 {
+        let old = host.owner().unwrap();
+        let stale = host.reserve_submission(&old).unwrap();
+        let start = block(commands::begin_scan(state(&app), None, None)).unwrap();
+        let connect = block(commands::begin_connect(state(&app), PEER.to_owned())).unwrap();
+        abandon_ready_wait(commands::wait_scan_started(
+            state(&app),
+            start.operation,
+            None,
+        ));
+        abandon_ready_wait(commands::wait_connect(state(&app), connect.operation, None));
+        let [id] = host.links.live()[..] else {
+            panic!("round {round}: expected one live link")
+        };
+        let link = id.to_string();
+        let enable = block(commands::begin_subscription(
+            state(&app),
+            link.clone(),
+            session_of(&app, &link),
+            CHARACTERISTIC.to_owned(),
+            bleng_core::NotificationModeRequest::PlatformDefault,
+        ))
+        .unwrap();
+        abandon_ready_wait(commands::wait_subscription_enabled(
+            state(&app),
+            enable.operation,
+            None,
+        ));
+        assert_eq!(host.subscription_views().len(), 1);
+        assert!(host.scan_lane().is_some());
+        let pending = block(commands::begin_connect(
+            state(&app),
+            BLOCKED_PEER.to_owned(),
+        ))
+        .unwrap();
+        assert_eq!(host.prune_submissions_older_than(Duration::ZERO), 0);
+        assert_resource_zero(&app);
+        assert!(host.submission_or_unknown(pending.operation).is_err());
+        block(super::reopen(&handle(&app))).unwrap();
+        assert!(host.links.live().is_empty());
+        let current = host.owner().unwrap();
+        let full: Vec<_> = (0..256)
+            .map(|_| host.reserve_submission(&current).unwrap())
+            .collect();
+        drop(stale);
+        let refused = block(commands::begin_scan(state(&app), None, None)).unwrap_err();
+        assert_eq!(refused.code, "too_many_pending_operations");
+        drop(full);
+        assert!(host.pending_scan_session().is_none());
+    }
+    assert_resource_zero(&app);
 }
 
 /// H11: Submission capacity is reserved BEFORE submitting native operations, abandoned slots can
@@ -1702,8 +2787,7 @@ fn disconnected_subscriptions_are_excluded_from_status_and_bounded() {
                     characteristic: 2,
                 },
                 detached: false,
-                disconnected: false,
-                disconnected_seq: None,
+                draining_since: None,
             },
         );
     }
@@ -1780,18 +2864,26 @@ fn companion_presence_next_retires_lane_on_terminal_delivery_error() {
     let app = assembled();
     block(commands::begin_companion_presence(state(&app))).expect("opens lane");
     let lane = state(&app)
-        .companion_presence_lane()
+        .companion_presence_lane(None)
         .expect("lane is installed");
     // Simulate a terminal delivery failure without removing the HostState slot directly.
     lane.detach();
 
-    let first = block(commands::companion_presence_next(state(&app), Some(500)))
-        .expect_err("detached lane fails with delivery.detached");
+    let first = block(commands::companion_presence_next(
+        state(&app),
+        Some(500),
+        None,
+    ))
+    .expect_err("detached lane fails with delivery.detached");
     assert_eq!(first.code, "delivery.detached");
 
     // The failed lane must now be retired so subsequent pulls report `no_companion_presence`.
-    let second = block(commands::companion_presence_next(state(&app), Some(500)))
-        .expect_err("failed lane was retired");
+    let second = block(commands::companion_presence_next(
+        state(&app),
+        Some(500),
+        None,
+    ))
+    .expect_err("failed lane was retired");
     assert_eq!(second.code, "no_companion_presence");
 }
 
@@ -1800,7 +2892,8 @@ fn companion_presence_next_retires_lane_on_terminal_delivery_error() {
 #[test]
 fn stale_generation_tasks_cannot_clobber_reopened_owner() {
     let (old_bleng, capabilities) =
-        block(assemble_owner(BackendChoice::InMemory)).expect("old owner assembles");
+        block(assemble_owner(BackendChoice::InMemory, &Default::default()))
+            .expect("old owner assembles");
     let state = Arc::new(HostState::new(Arc::clone(&old_bleng), capabilities));
     let old_gen = state.owner_generation();
 
@@ -1819,9 +2912,9 @@ fn stale_generation_tasks_cannot_clobber_reopened_owner() {
 
     // Retire the host's owner slot (leaving `old_bleng` still connected via our extra Arc) and
     // reopen with a fresh owner whose connection id also starts at 1.
-    let _taken = state.take_owner().expect("takes old owner");
-    let (new_bleng, _) =
-        block(assemble_owner(BackendChoice::InMemory)).expect("new owner assembles");
+    let _taken = state.take_owner().0.expect("takes old owner");
+    let (new_bleng, _) = block(assemble_owner(BackendChoice::InMemory, &Default::default()))
+        .expect("new owner assembles");
     let new_gen = state
         .install_reopened(Arc::clone(&new_bleng))
         .expect("reopen installs fresh owner");
@@ -1858,8 +2951,7 @@ fn stale_generation_tasks_cannot_clobber_reopened_owner() {
                 characteristic: 2,
             },
             detached: false,
-            disconnected: false,
-            disconnected_seq: None,
+            draining_since: None,
         },
     );
 
@@ -1880,7 +2972,7 @@ fn stale_generation_tasks_cannot_clobber_reopened_owner() {
 
     // Reopened owner's state must be untouched.
     assert!(
-        state.links.is_live(new_conn.value),
+        state.links.live().contains(&new_conn.value),
         "stale install_link must not end reopened owner's connection 1"
     );
     assert!(

@@ -79,6 +79,17 @@ impl ActorHandle {
 type WaiterReceiver = oneshot::Receiver<WaiterOutcome>;
 
 impl BlengActor {
+    /// Count every issued ID, including old cycles, so an orphan cannot hide behind a fresh link.
+    pub(crate) fn live_commands_through(&self, last: CommandId) -> [usize; 3] {
+        let mut counts = [0; 3];
+        for id in (1..=last.value).map(CommandId::from) {
+            counts[0] += usize::from(self.waiters.contains(id));
+            counts[1] += usize::from(self.reservations.command_completion(id).is_some());
+            counts[2] += usize::from(self.reservations.completion_observer(id).is_some());
+        }
+        counts
+    }
+
     pub(super) fn register_waiter(
         &mut self,
         route: CommandRoute,
@@ -267,7 +278,7 @@ impl OperationSpec for BeginInitializeWithBlockedReservation {
                         .recv_timeout(Duration::from_secs(5))
                         .expect("reservation gate was not released");
                 },
-                move |hub| hub.dispatch(InitializeCommand { command_id }),
+                move |gate| gate.dispatch(InitializeCommand { command_id }),
             )?;
             Ok(())
         })();
@@ -327,10 +338,10 @@ impl CancelledRediscovery {
                         reserved = true;
                         reservations
                             .test_connections()
-                            .reserve_gatt_discovery(key, command_id, session_id);
+                            .reserve_gatt_discovery(key, command_id, session_id, None);
                     },
-                    move |hub| {
-                        hub.dispatch(DiscoverGattCommand {
+                    move |gate| {
+                        gate.dispatch(DiscoverGattCommand {
                             command_id,
                             connection_id,
                             gatt_session_id: session_id,
@@ -357,7 +368,7 @@ impl CancelledRediscovery {
                     connection_id,
                     self.database.gatt_session_id,
                     characteristic_id,
-                    GattAccess::Read,
+                    GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive),
                 ),
                 Ok(key),
                 "the committed session remains readable without a pending discovery"
@@ -367,7 +378,7 @@ impl CancelledRediscovery {
                     connection_id,
                     session_id,
                     characteristic_id,
-                    GattAccess::Read
+                    GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive)
                 ),
                 Err(WaiterError::GattNotReady),
                 "the cancelled draft session must not become usable"
@@ -479,9 +490,11 @@ impl CancelledConnectionLeaf {
                             CancelledLeafKind::Write => reservations
                                 .test_connections()
                                 .reserve_write(key, command_id, session_id, characteristic_id),
-                            CancelledLeafKind::Disconnect => reservations
-                                .test_connections()
-                                .reserve_disconnect(key, command_id),
+                            CancelledLeafKind::Disconnect => {
+                                reservations
+                                    .test_connections()
+                                    .reserve_disconnect(key, command_id);
+                            }
                             CancelledLeafKind::EnableNotifications => {
                                 reservations.test_connections().reserve_notification_enable(
                                     key,
@@ -632,7 +645,7 @@ impl CancelledConnectionLeaf {
                     connection_id,
                     session_id,
                     characteristic_id,
-                    GattAccess::Read
+                    GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive)
                 ),
                 Err(WaiterError::OperationBusy),
                 "the active route still excludes reads of its characteristic"

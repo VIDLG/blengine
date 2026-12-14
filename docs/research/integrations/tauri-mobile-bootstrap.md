@@ -8,22 +8,21 @@ Architecture source: `PLAN.md` §5.7; adapter comparison:
 ## One public entry, one setup hook
 
 `init(choice)` accepts the backend selected by the app — on Android that is
-`BackendChoice::AndroidRust`, because the plugin ships that platform half. During setup on Android
-the plugin registers its shipped Kotlin class so `BleHubSeam` has the app's `Context` before
-assembly. A `dev-fake-backend` build may name another owner from a single-use launch marker; the
-feature is the opt-in. The plugin calls `Host::assemble` with the resolved choice and installs the
-owner before webview commands can run. `bleng-host::provider` owns the backend constructors.
+`BackendChoice::Android`, because the plugin ships that platform half. During setup on Android
+the plugin registers `BlengPlugin`, whose constructor supplies the application context to
+`BlengSeam.initialize`. A `dev-fake-backend` build may select a backend through a single-use
+launch marker. The plugin's [`assemble_owner`](../../../integrations/tauri-plugin-bleng/src/lib.rs)
+uses `bleng::provider::backend` and `ResourceScope::open` to create and initialize `Bleng`.
 
-One install path, one owner: `HostState` is created in `install()` and nowhere else, so a second
-installing call cannot exist and a command cannot wait for an owner that may not arrive. After
-shutdown every command refuses with `bleng.closed`.
+After shutdown, a Rust host can call `reopen`. This waits for retirement and creates a fresh
+owner in the same process. See the [identity boundaries](../../architecture/README.md).
 
 ## Desktop and mobile provider choices
 
 | Host | Code | When |
 |---|---|---|
-| Desktop workbench / iOS | `init(BackendChoice::AppleRust)` → `Host::assemble` → `provider::backend` → `AppleBackend` (no Swift, no launcher) | during plugin `setup` |
-| Android (plugin) | `init(BackendChoice::AndroidRust)` → the Kotlin half runs `BleHubSeam.initialize` → `Host::assemble` → `AndroidBackend` | during plugin `setup` |
+| Desktop workbench / iOS | `init(BackendChoice::Apple)` → `assemble_owner` → `provider::backend` → `AppleBackend` (no Swift, no launcher) | during plugin `setup` |
+| Android (plugin) | `init(BackendChoice::Android)` → the Kotlin half runs `BlengSeam.initialize` → `assemble_owner` → `AndroidBackend` | during plugin `setup` |
 
 
 **Two apps, one crate each, three targets in the workbench.** The former `examples/desktop/tauri`
@@ -32,7 +31,7 @@ and `examples/tauri-quickstart-mobile` were merged on 2026-11-28, then split on 
 - `tests/consumers/tauri-bleng` (crate `bleng-tauri`, lib `bleng_tauri_lib`, desktop bin
   `bleng-desktop-window`): the automated **workbench**. One crate, three targets; the entry
   differs (`src/main.rs` vs `src/lib.rs` `run()`), the construction seam does not. It owns the
-  scene executor, the mobile shells and `scenes/`.
+  scene executor and mobile shells. Shared plans live under `tests/scenes/`.
 - `examples/tauri-quickstart` (crate `bleng-tauri-quickstart`, bin `bleng-tauri-quickstart`): the desktop **usage demo**,
   with no scene apparatus.
 
@@ -41,7 +40,7 @@ Both use the same `tauri.conf.json` shape, capability set and plugin.
 ## iOS: what is actually wired
 
 Nothing on iOS needs a second bootstrap file and there is no Swift package to link: the plugin
-assembles `platforms/apple` during `setup`, and the app only records what it sees.
+assembles `backends/apple` during `setup`, and the app only records what it sees.
 
 ```sh
 cd tests/consumers/tauri-bleng
@@ -77,12 +76,10 @@ The app records two facts, one line each, in a file when `BLENG_BOOTSTRAP_RECEIP
 
 - `backend=apple|fake` — which owner was assembled;
 - `bootstrap=installed|error …` — `setup` assembled it and delivered the owner;
-- `adapter=<state>` — each distinct answer the plugin fanned out on `bleng://adapter`.
+- `adapter=<state>` — the adapter state observed through `adapter_next`.
 
-The file is a convenience, not the only channel: iOS **does** put the app's stderr in the unified
-log (`xcrun simctl spawn <device> log show --predicate 'process == "BleHub"'` shows
-`[stderr] bleng: …`), but `simctl launch --console` receives nothing and the log line needs a
-predicate. `tools/tauri_mobile/ios_bootstrap.py` reads the receipt (install, launch, wait).
+Use the receipt for the current candidate. For unified log diagnostics, filter by the actual
+executable name from its app bundle. The simulator measurement below used the earlier host.
 
 **Measured on the simulator (2026-11-28, re-confirmed with the Rust backend):**
 `backend=apple bootstrap=installed adapter=unavailable`. The bootstrap is real; the adapter
@@ -92,11 +89,11 @@ place `adapter=powered_on` can appear.
 
 > The `no restore identifier` line is expected, not a defect: state restoration is requested only
 > when the bundle declares `bluetooth-central` (asking for it otherwise makes CoreBluetooth abort),
-> and `platforms/apple/src/restore.rs` owns that rule.
+> and `backends/apple/src/restore.rs` owns that rule.
 
 ## Android: the plugin ships the platform half (2026-12-01)
 
-Android's backend is **Rust** (`platforms/android`), which creates its own scanner through the
+Android's backend is **Rust** (`backends/android`), which creates its own scanner through the
 platform crate's Java seam. The plugin therefore owns the Android half, exactly as Tauri plugins
 are distributed: `integrations/tauri-plugin-bleng/build.rs` declares `.android_path("android")`,
 and the **consuming app's** `tauri-build` turns that into `tauri.settings.gradle` +
@@ -106,7 +103,7 @@ and the **consuming app's** `tauri-build` turns that into `tauri.settings.gradle
 The module (`integrations/tauri-plugin-bleng/android/`) contains only the framework-exclusive work:
 
 1. **`BlengPlugin.kt`** (registered from Rust with `api.register_android_plugin("dev.blengine.bleng",
-   "BlengPlugin")`) initializes `BleHubSeam.initialize(applicationContext)` in its **constructor**.
+   "BlengPlugin")`) initializes `BlengSeam.initialize(applicationContext)` in its **constructor**.
    The constructor is the initialization point because Tauri may register the plugin before a
    webview exists, and `Plugin.load` is skipped in that case. That is the whole class body plus the
    `@Permission` declaration: the plugin's `minSdk` is 31, so one group
@@ -129,16 +126,16 @@ The module (`integrations/tauri-plugin-bleng/android/`) contains only the framew
    supplies them to the host app: `BLUETOOTH_SCAN` with `usesPermissionFlags="neverForLocation"`
    (without it Android 12+ filters scan results) and `BLUETOOTH_CONNECT`. The pre-12 entries are
    not carried because the package does not run below API 31.
-4. **`build.gradle.kts`** adds `platforms/android/java` as a source dir, so the Rust backend's
-   Java seam (`dev.blengine.blehub.rust.BleHubSeam`) has one definition compiled into whichever image
-   links `blehub-android`.
-5. **`consumer-rules.pro`** keeps that seam (`-keep class …BleHubSeam { *; }`). Its static methods
+4. **`build.gradle.kts`** adds `backends/android/java` as a source dir, so the Rust backend's
+   Java seam (`dev.blengine.bleng.rust.BlengSeam`) has one definition compiled into whichever image
+   links `bleng-backend-android`.
+5. **`consumer-rules.pro`** keeps that seam (`-keep class …BlengSeam { *; }`). Its static methods
    are invoked from Rust by name, so R8 cannot see the callers: a minified release build of the
    quickstart had 26 of 28 of them removed, i.e. one `NoSuchMethodError` per capability. The rest of
    the Kotlin half is kept by `:tauri-android`'s rules and AGP's native-method default.
    `tools/tests/tauri/test_plugin_minify.py` pins the rule to the seam's source.
 
-After registration, the shared setup constructs the selected owner through `bleng-host`.
+After registration, the shared setup constructs the selected owner through `bleng::provider`.
 Development builds can request a different choice through the single-use marker, which the plugin
 reads in its setup (`src/lib.rs`) and consumes once; the mechanism is portable, but Android is the
 only platform whose launch cannot name its owner any other way.

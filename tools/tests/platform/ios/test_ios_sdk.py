@@ -59,10 +59,10 @@ class IosSdkCommandTests(unittest.TestCase):
             ios_sdk.devicectl_device_apps(device)[-2:], ["--json-output", "-"]
         )
         notification = ios_sdk.devicectl_post_notification(
-            device, "BleHubControl", Path("notification.json")
+            device, "BlengControl", Path("notification.json")
         )
         self.assertEqual(notification[-1], "notification.json")
-        self.assertIn("BleHubControl", notification)
+        self.assertIn("BlengControl", notification)
         terminate = ios_sdk.devicectl_terminate_process(
             device, 1234, Path("terminate.json")
         )

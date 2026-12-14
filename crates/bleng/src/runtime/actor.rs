@@ -2,7 +2,7 @@
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use bleng_core::CancelOutcome;
@@ -14,7 +14,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    lanes::ObservationHub,
+    lanes::ObservationRouter,
     waiter::{WaiterCloseReason, WaiterError, WaiterRegistry},
 };
 
@@ -52,14 +52,23 @@ pub(crate) struct ActorHandle {
 }
 
 impl ActorHandle {
-    pub(super) fn try_send_begin(&self, item: BeginItem) -> Result<(), TrySendBeginError> {
+    pub(super) fn submit_begin(
+        &self,
+        item: BeginItem,
+    ) -> Result<Weak<OwnedSemaphorePermit>, TrySendBeginError> {
         let Ok(permit) = Arc::clone(&self.cmd_permits).try_acquire_owned() else {
             return Err(TrySendBeginError::Full);
+        };
+        let permit = Arc::new(permit);
+        let withdrawal = if item.scope.is_some() && item.cancellable {
+            Arc::downgrade(&permit)
+        } else {
+            Weak::new()
         };
         if self.inbox_tx.send(InboxItem::Begin(item, permit)).is_err() {
             return Err(TrySendBeginError::Closed);
         }
-        Ok(())
+        Ok(withdrawal)
     }
 
     pub(super) async fn request_cancellation(
@@ -86,9 +95,9 @@ pub(super) enum TrySendBeginError {
     Closed,
 }
 
-/// Single serialized owner of BLeng orchestration state.
+/// Single serialized owner of Bleng orchestration state.
 pub(crate) struct BlengActor {
-    pub(super) observations: Arc<ObservationHub>,
+    pub(super) observations: Arc<ObservationRouter>,
     #[cfg(test)]
     public_event_tx: Option<mpsc::Sender<BleEvent>>,
     inbox_tx: mpsc::UnboundedSender<InboxItem>,
@@ -96,19 +105,20 @@ pub(crate) struct BlengActor {
     waiters: WaiterRegistry,
     #[cfg(test)]
     test_command_id_gen: Arc<IdGenerator>,
-    resource_id_gen: IdGenerator,
+    resource_id_gen: Arc<IdGenerator>,
     reservations: ReservationCoordinator,
     /// Same-connection submissions waiting for that connection's in-flight dispatch to answer, in
     /// submission order. Each keeps its submission permit, so the queue is bounded by it.
-    parked: std::collections::VecDeque<(BeginItem, OwnedSemaphorePermit)>,
+    parked: std::collections::VecDeque<(BeginItem, Arc<OwnedSemaphorePermit>)>,
 }
 
 impl BlengActor {
     pub(super) fn new(
-        observations: Arc<ObservationHub>,
+        observations: Arc<ObservationRouter>,
         #[cfg(test)] public_event_tx: Option<mpsc::Sender<BleEvent>>,
         inbox_tx: mpsc::UnboundedSender<InboxItem>,
         lifecycle: Arc<RuntimeLifecycle>,
+        resource_id_gen: Arc<IdGenerator>,
         #[cfg(test)] test_command_id_gen: Arc<IdGenerator>,
     ) -> Self {
         Self {
@@ -120,7 +130,7 @@ impl BlengActor {
             waiters: WaiterRegistry::new(),
             #[cfg(test)]
             test_command_id_gen,
-            resource_id_gen: IdGenerator::default(),
+            resource_id_gen,
             reservations: ReservationCoordinator::default(),
             parked: std::collections::VecDeque::new(),
         }
@@ -204,8 +214,13 @@ impl BlengActor {
                     self.parked.push_back((item, permit));
                     return;
                 }
-                let _permit: OwnedSemaphorePermit = permit;
+                let _permit = permit;
                 (item.run)(self);
+            }
+            InboxItem::WithdrawParked(permit) => {
+                // The original Begin precedes this notice in the FIFO. It may already have
+                // left the queue, in which case only the notice still holds the permit.
+                self.parked.retain(|(_, held)| !Arc::ptr_eq(held, &permit));
             }
             InboxItem::RequestCancellation { command_id, reply } => {
                 let _ = reply.send(self.request_operation_cancellation(command_id));
@@ -274,6 +289,14 @@ impl BlengActor {
             pub(super) fn require_scan_available(&self) -> Result<(), WaiterError>;
             pub(super) fn validate_scan_stop(&self, session_id: ScanSessionId) -> Result<(), WaiterError>;
         }
+    }
+
+    pub(super) fn value_callback_mode(&self) -> Result<bleng_core::ValueCallbackMode, WaiterError> {
+        Ok(self
+            .lifecycle
+            .gate_for_dispatch()?
+            .capabilities()
+            .value_callbacks)
     }
 
     pub(super) fn admit_operation<R>(
@@ -406,8 +429,8 @@ impl BlengActor {
         reserve: impl FnOnce(&mut ReservationCoordinator),
         dispatch: impl FnOnce(Arc<BackendGate>) -> Result<(), CommandDispatchError> + Send + 'static,
     ) -> Result<(), WaiterError> {
-        let hub = match self.lifecycle.gate_for_dispatch() {
-            Ok(hub) => hub,
+        let gate = match self.lifecycle.gate_for_dispatch() {
+            Ok(gate) => gate,
             Err(error) => {
                 self.waiters.discard(command_id);
                 self.reservations.remove_commands([command_id]);
@@ -425,7 +448,7 @@ impl BlengActor {
         let lifecycle = Arc::clone(&self.lifecycle);
         let inbox_tx = self.inbox_tx.clone();
         tokio::task::spawn_blocking(move || {
-            match catch_unwind(AssertUnwindSafe(|| dispatch(hub))) {
+            match catch_unwind(AssertUnwindSafe(|| dispatch(gate))) {
                 Ok(result) => {
                     if inbox_tx
                         .send(InboxItem::Internal(InternalCompletion::DispatchResolved(
@@ -491,8 +514,8 @@ impl BlengActor {
     }
 
     fn dispatch_native_cancellation(&mut self, command_id: CommandId) {
-        let hub = match self.lifecycle.gate_for_dispatch() {
-            Ok(hub) => hub,
+        let gate = match self.lifecycle.gate_for_dispatch() {
+            Ok(gate) => gate,
             Err(error) => {
                 let faulted = !matches!(error, WaiterError::Closed);
                 self.handle_cancellation_result(command_id, Err(error));
@@ -505,7 +528,8 @@ impl BlengActor {
         let lifecycle = Arc::clone(&self.lifecycle);
         let inbox_tx = self.inbox_tx.clone();
         tokio::task::spawn_blocking(move || {
-            let result = match catch_unwind(AssertUnwindSafe(|| hub.cancel_operation(command_id))) {
+            let result = match catch_unwind(AssertUnwindSafe(|| gate.cancel_operation(command_id)))
+            {
                 Ok(result) => result.map_err(WaiterError::DispatchRejected),
                 Err(_) => {
                     lifecycle.fault();
@@ -543,7 +567,7 @@ impl BlengActor {
             completion.resolve_cancellation_outcome(requested);
         }
         for event in public_events {
-            if self.publish_event(&event).is_err() {
+            if self.publish_event(event).is_err() {
                 return;
             }
         }
@@ -560,8 +584,10 @@ impl BlengActor {
         if !self.lifecycle.is_open() {
             return;
         }
-        if self.reservations.is_foreign_disconnect(&event) {
-            self.process_event(event);
+        // A mismatched pair must not become evidence against a pending dispatch.
+        if self.reservations.is_foreign_disconnect(&event)
+            || self.reservations.is_foreign_connected(&event)
+        {
             return;
         }
         match self.reservations.gate_event(event) {
@@ -632,13 +658,18 @@ impl BlengActor {
     }
 
     fn process_event(&mut self, event: BleEvent) {
-        match self.reservations.decide_publication(&event) {
-            Ok(PublicationDecision::Publish) => {
-                if self.publish_event(&event).is_err() {
-                    return;
-                }
-            }
-            Ok(PublicationDecision::Defer | PublicationDecision::Suppress) => {}
+        // Recheck ownership on replay before entering a cancellation FIFO.
+        if self.reservations.is_foreign_disconnect(&event)
+            || self.reservations.is_foreign_connected(&event)
+        {
+            return;
+        }
+        let event = match self.reservations.decide_publication(&event) {
+            Ok(PublicationDecision::Publish) => match self.publish_event(event) {
+                Ok(Some(evidence)) => evidence,
+                Ok(None) | Err(_) => return,
+            },
+            Ok(PublicationDecision::Defer | PublicationDecision::Suppress) => event,
             Err(fault) => {
                 tracing::error!(
                     ?fault,
@@ -647,8 +678,8 @@ impl BlengActor {
                 self.lifecycle.fault();
                 return;
             }
-        }
-        if !self.lifecycle.is_open() || self.reservations.is_foreign_disconnect(&event) {
+        };
+        if !self.lifecycle.is_open() {
             return;
         }
         if let Err(fault) = self.reservations.record_event_evidence(&event) {
@@ -711,14 +742,15 @@ impl BlengActor {
         }
     }
 
-    fn publish_event(&self, event: &BleEvent) -> Result<(), WaiterError> {
+    /// A scan advertisement has a single destination and no command evidence.
+    /// Control events remain available to the actor after observation delivery.
+    fn publish_event(&self, event: BleEvent) -> Result<Option<BleEvent>, WaiterError> {
         self.require_open()?;
-        self.observations.publish_event(event);
         #[cfg(test)]
         if let Some(tx) = &self.public_event_tx {
             let _ = tx.try_send(event.clone());
         }
-        Ok(())
+        Ok(self.observations.publish(event))
     }
 
     fn settle_waiter_if_ready(&mut self, command_id: CommandId) {

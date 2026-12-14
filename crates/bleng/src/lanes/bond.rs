@@ -157,6 +157,7 @@ impl BondProgressDelivery {
                 result,
                 ..
             } if *connection_id == self.connection
+                && !crate::runtime::bond_survives_disconnect(self.success_state)
                 && matches!(
                     result,
                     ConnectionStateResult::Err { .. }

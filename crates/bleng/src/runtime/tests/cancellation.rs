@@ -1,7 +1,7 @@
 use super::support::{
     Arc, BackendGate, CancelOutcome, CancellationPolicy, Duration, EventIngressStatus,
     EventScenario, GattCharacteristicId, PeripheralId, RuntimeOwner, ScenarioBackend, WaiterError,
-    connect_scenario, read_command, read_discovery, read_terminal, read_value,
+    connect_scenario, read_command, read_discovery, read_terminal, read_value, wait_for_dispatch,
 };
 
 #[test]
@@ -16,7 +16,7 @@ fn native_cancellation_rejection_does_not_cancel_the_original_waiter() {
         CancellationPolicy::Reject,
     );
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -39,7 +39,7 @@ fn native_cancellation_rejection_does_not_cancel_the_original_waiter() {
             Duration::from_secs(2),
         ));
 
-        wait_until_read_is_accepted(&handle, &mut read).await;
+        wait_for_dispatch(&handle, 3, &mut read).await;
         assert_eq!(
             owner.cancel_operation(3.into()).await,
             Ok(CancelOutcome::NotCancellable)
@@ -71,7 +71,7 @@ fn waiting_and_cancelling_share_control_without_consuming_the_result_slot() {
         CancellationPolicy::Accept,
     );
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -96,9 +96,9 @@ fn waiting_and_cancelling_share_control_without_consuming_the_result_slot() {
             })
             .unwrap();
         let (command_id, control, result_slot) = ticket.into_parts();
-        let wait = tokio::spawn(async move { result_slot.wait(Duration::from_secs(2)).await });
+        let mut wait = tokio::spawn(async move { result_slot.wait(Duration::from_secs(2)).await });
 
-        wait_until_command_is_accepted(&handle).await;
+        wait_for_dispatch(&handle, 3, &mut wait).await;
         tokio::task::yield_now().await;
         assert!(
             !wait.is_finished(),
@@ -125,7 +125,7 @@ fn accepted_native_cancellation_finishes_waiter_but_keeps_late_native_evidence_s
         CancellationPolicy::Accept,
     );
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -148,7 +148,7 @@ fn accepted_native_cancellation_finishes_waiter_but_keeps_late_native_evidence_s
             Duration::from_secs(2),
         ));
 
-        wait_until_read_is_accepted(&handle, &mut read).await;
+        wait_for_dispatch(&handle, 3, &mut read).await;
         assert_eq!(
             owner.cancel_operation(3.into()).await,
             Ok(CancelOutcome::Requested)
@@ -156,7 +156,7 @@ fn accepted_native_cancellation_finishes_waiter_but_keeps_late_native_evidence_s
         assert_eq!(read.await, Err(WaiterError::Cancelled));
 
         // The backend may still report the original operation's late evidence.
-        // It must not revive the cancelled caller waiter or fault the owner.
+        // It must not revive the cancelled caller waiter or fault the runtime.
         assert_eq!(
             handle.emit(read_value(3, &[0xca, 0xfe])),
             EventIngressStatus::Delivered
@@ -525,7 +525,7 @@ fn link_loss_keeps_the_pending_native_cancel_receipt_answerable() {
             GattCharacteristicId { value: 30 },
             Duration::from_secs(2),
         ));
-        wait_until_read_is_accepted(&handle, &mut read).await;
+        wait_for_dispatch(&handle, 3, &mut read).await;
 
         let cancel = owner.cancel_operation(3.into());
         let retire = async {
@@ -548,33 +548,4 @@ fn link_loss_keeps_the_pending_native_cancel_receipt_answerable() {
         assert_eq!(cancel_result, Ok(CancelOutcome::Requested));
         owner.close().await.unwrap();
     });
-}
-
-async fn wait_until_read_is_accepted(
-    handle: &bleng_testkit::ScenarioBackendHandle,
-    read: &mut std::pin::Pin<Box<impl std::future::Future<Output = Result<Vec<u8>, WaiterError>>>>,
-) {
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            tokio::select! {
-                result = read.as_mut() => panic!("read completed before cancellation: {result:?}"),
-                _ = tokio::task::yield_now() => {}
-            }
-            if handle.commands().len() == 3 {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("read dispatch did not become accepted");
-}
-
-async fn wait_until_command_is_accepted(handle: &bleng_testkit::ScenarioBackendHandle) {
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while handle.commands().len() != 3 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("read dispatch did not become accepted");
 }

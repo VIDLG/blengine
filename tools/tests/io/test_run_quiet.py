@@ -13,6 +13,82 @@ from pathlib import Path
 RUNNER = Path(__file__).resolve().parents[3] / "tools/io/run_quiet.py"
 
 
+class TestOutputTests(unittest.TestCase):
+    def run_suite(
+        self, directory: str, code: str, *, verbose: bool = False
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(RUNNER),
+                "--test",
+                "--cwd",
+                directory,
+                str(Path(directory) / "suite.log"),
+                "--",
+                sys.executable,
+                "-c",
+                code,
+            ],
+            env={**os.environ, "BLENG_VERBOSE": str(verbose).lower()},
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    def test_cargo_sums_all_targets_even_if_the_last_suite_is_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_suite(
+                directory,
+                "print('test result: ok. 11 passed; 0 failed; 2 ignored;'); print('x' * 70000); print('test result: ok. 3 passed; 0 failed; 1 ignored;'); print('test result: ok. 0 passed; 0 failed; 0 ignored;')",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("14 passed, 3 ignored (3 suites)", result.stdout)
+
+    def test_success_keeps_separate_complete_logs_and_one_line_per_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for marker in ("first", "second"):
+                result = self.run_suite(
+                    directory,
+                    f"print('{marker} output'); print('Ran 12 tests in 0.42s')",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(result.stdout.splitlines()), 1)
+                self.assertIn("Ran 12 tests", result.stdout)
+                self.assertNotIn(f"{marker} output", result.stdout)
+                log = Path(result.stdout.strip().split(" · ")[-1])
+                self.assertIn(f"{marker} output", log.read_text())
+            self.assertEqual(len(list(Path(directory).glob("*.log"))), 2)
+
+    def test_failure_preserves_exit_code_case_and_full_log_despite_a_long_tail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_suite(
+                directory,
+                "print('FAIL: test_expiry'); print('x' * 32000); print('end'); raise SystemExit(7)",
+            )
+            self.assertEqual(result.returncode, 7)
+            self.assertIn("FAIL: test_expiry", result.stderr)
+            self.assertIn("end", result.stderr)
+            self.assertLess(len(result.stderr), 5000)
+            (log,) = Path(directory).glob("*.log")
+            self.assertIn("x" * 32000, log.read_text())
+
+    def test_empty_selection_is_a_failure_even_in_verbose_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for verbose in (False, True):
+                with self.subTest(verbose=verbose):
+                    result = self.run_suite(
+                        directory,
+                        "import os; print(os.getcwd()); print('no tests ran'); raise SystemExit(5)",
+                        verbose=verbose,
+                    )
+                    self.assertEqual(result.returncode, 5)
+                    output = result.stdout if verbose else result.stderr
+                    self.assertIn(str(Path(directory).resolve()), output)
+                    self.assertIn("no tests ran", output)
+
+
 @unittest.skipUnless(os.name == "posix", "process-group isolation requires POSIX")
 class RunQuietTests(unittest.TestCase):
     def test_no_tty_closes_stdin_and_detaches_controlling_terminal(self) -> None:

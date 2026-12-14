@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Ids, RUN_STATUS_KEYS } from "@blengine/scene-contract";
 import type {
   Capability,
@@ -60,6 +60,7 @@ function createFakeClient(overrides: Partial<TauriBlengClient> = {}): {
   pushNotification: (event: NotificationEvent) => void;
 } {
   let linkEndGate = deferred<ConnectionEndedView>();
+  let nextSession = 7;
   const notificationQueue: NotificationEvent[] = [];
   let notificationWaiter: ReturnType<typeof deferred<NotificationEvent>> | undefined;
 
@@ -172,7 +173,8 @@ function createFakeClient(overrides: Partial<TauriBlengClient> = {}): {
     beginAutoConnect: async () => cap({ connection: "100" }),
     connectionEnd: async () => linkEndGate.promise,
     beginDisconnect: async () => cap(undefined),
-    beginDiscoverGatt: async () => cap({ session: "7", services }),
+    beginDiscoverGatt: async () => cap({ session: String(nextSession++), services }),
+    awaitGattInvalidated: () => new Promise<void>(() => {}),
     beginReadCharacteristic: async () => cap(new TextEncoder().encode("hi")),
     beginWriteCharacteristic: async () => cap(undefined),
     beginReadDescriptor: async () => cap(new Uint8Array([0x01, 0x00])),
@@ -243,7 +245,211 @@ function createFakeClient(overrides: Partial<TauriBlengClient> = {}): {
   };
 }
 
+async function connectedScene(client: TauriBlengClient) {
+  const ctrl = new SceneHarnessController(client);
+  await ctrl.startSession();
+  await ctrl.startScan();
+  await ctrl.pullScan();
+  await ctrl.connect();
+  ctrl.setGattTarget(CHAR_RW_UUID);
+  return ctrl;
+}
+
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
 describe("Tauri RN-aligned SceneHarness", () => {
+  it("retries an idle wait and retires just the invalidated database without a subscription", async () => {
+    const expired = deferred<void>();
+    const watch = vi.fn<TauriBlengClient["awaitGattInvalidated"]>()
+      .mockRejectedValueOnce({ domain: "observation", code: "bleng.timeout", message: "idle" })
+      .mockReturnValue(expired.promise);
+    const { client } = createFakeClient({ awaitGattInvalidated: watch });
+    const read = vi.spyOn(client, "beginReadCharacteristic");
+    const ctrl = await connectedScene(client);
+    await ctrl.discoverGatt();
+    expect(watch.mock.calls.map(([link, session]) => [link, session])).toEqual([["99", "7"], ["99", "7"]]);
+    expect(ctrl.getSnapshot().canReadGatt).toBe(true);
+    expired.resolve();
+    await settle();
+    expect(ctrl.getSnapshot().view).toMatchObject({ link: "connected", gattPhase: "none", gatt: undefined });
+    expect(ctrl.getSnapshot().canReadGatt).toBe(false);
+    await ctrl.readGatt();
+    expect(read).not.toHaveBeenCalled();
+    await ctrl.closeSession();
+  });
+
+  it("does not revive a subscription confirmed after retained invalidation", async () => {
+    const expired = deferred<void>();
+    const { client } = createFakeClient({ awaitGattInvalidated: () => expired.promise });
+    const begin = client.beginSubscription;
+    const enabled = deferred<Awaited<ReturnType<SubscriptionLane["waitUntilEnabled"]>>>();
+    client.beginSubscription = async (...args) => ({
+      ...await begin(...args), waitUntilEnabled: () => enabled.promise,
+    });
+    const ctrl = await connectedScene(client);
+    await ctrl.discoverGatt();
+    const enabling = ctrl.enableNotifications(CHAR_NOTIFY_UUID);
+    await settle();
+    expired.resolve();
+    await settle();
+    enabled.resolve({ subscription: "55", actualMode: "notification" });
+    await enabling;
+    expect(ctrl.getSnapshot()).toMatchObject({
+      canPullNotification: false, canDisableNotifications: false,
+      view: { notifyPhase: "ended", gattPhase: "none", link: "connected" },
+    });
+    expect(ctrl.getSnapshot().actionLedger).toContain("|notify-enable-wait|succeeded|");
+    await ctrl.closeSession();
+  });
+
+  it("keeps stale read and descriptor receipts out of the replacement database", async () => {
+    const bytes = deferred<Uint8Array>();
+    const { client } = createFakeClient({
+      beginReadCharacteristic: async () => cap(bytes.promise),
+      beginReadDescriptor: async () => cap(bytes.promise),
+    });
+    const ctrl = await connectedScene(client);
+    await ctrl.discoverGatt();
+    ctrl.setGattTarget(CHAR_NOTIFY_UUID);
+    const reading = ctrl.readGatt();
+    const descriptor = ctrl.readDescriptor();
+    await settle();
+    await ctrl.discoverGatt();
+    bytes.resolve(new Uint8Array([1, 0]));
+    await Promise.all([reading, descriptor]);
+    expect(ctrl.getSnapshot()).toMatchObject({
+      canWriteDescriptor: false,
+      view: { gatt: { session: "8" }, gattResult: undefined, descriptorValue: undefined },
+    });
+    expect(ctrl.getSnapshot().actionLedger).toContain("|descriptor-read-wait|succeeded|");
+    await ctrl.closeSession();
+  });
+
+  it("reports a lost observation separately and keeps an existing disable handle", async () => {
+    const lost = deferred<void>();
+    const watch = vi.fn(() => lost.promise);
+    const { client } = createFakeClient({ awaitGattInvalidated: watch });
+    const ctrl = await connectedScene(client);
+    await ctrl.discoverGatt();
+    ctrl.setGattTarget(CHAR_NOTIFY_UUID);
+    await ctrl.enableNotifications();
+    lost.reject(new Error("observer unavailable"));
+    await settle();
+    expect(watch).toHaveBeenCalledTimes(1);
+    expect(ctrl.getSnapshot()).toMatchObject({
+      canReadGatt: false, canEnableNotifications: false, canDisableNotifications: true,
+      view: { gattPhase: "failed", gatt: undefined, notifyPhase: "unverified", link: "connected" },
+    });
+    expect(ctrl.getSnapshot().view.gattError).toContain("observer unavailable");
+    await ctrl.disableNotifications();
+    expect(ctrl.getSnapshot().view.notifyPhase).toBe("ended");
+    await ctrl.closeSession();
+  });
+
+  it.each(["before", "after"])("preserves rediscovery when the old watch finishes %s the new receipt", async (when) => {
+    const old = deferred<void>();
+    const fresh = deferred<void>();
+    const refresh = deferred<void>();
+    const { client } = createFakeClient({
+      awaitGattInvalidated: (_, session) => session === "7" ? old.promise : fresh.promise,
+      beginGattCacheRefresh: async () => cap(refresh.promise),
+    });
+    const ctrl = await connectedScene(client);
+    await ctrl.discoverGatt();
+    const refreshing = ctrl.refreshGattCache();
+    if (when === "before") old.resolve();
+    await ctrl.discoverGatt();
+    if (when === "after") old.resolve();
+    refresh.resolve();
+    await refreshing;
+    expect(ctrl.getSnapshot().view.gatt?.session).toBe("8");
+    expect(ctrl.getSnapshot().canReadGatt).toBe(true);
+    fresh.resolve();
+    await settle();
+    expect(ctrl.getSnapshot().canReadGatt).toBe(false);
+    await ctrl.closeSession();
+  });
+
+  it.each(["refresh", "reconnect"])("ignores a delayed discovery after %s", async (change) => {
+    const { client } = createFakeClient();
+    const first = await client.beginDiscoverGatt("99");
+    const delayed = deferred<Awaited<ReturnType<typeof first.wait>>>();
+    const begin = client.beginDiscoverGatt;
+    client.beginDiscoverGatt = vi.fn(begin).mockResolvedValueOnce(cap(delayed.promise));
+    const watch = vi.fn(client.awaitGattInvalidated);
+    const ctrl = await connectedScene({ ...client, awaitGattInvalidated: watch });
+    const discovering = ctrl.discoverGatt();
+    if (change === "refresh") await ctrl.refreshGattCache();
+    else {
+      await ctrl.disconnect();
+      await ctrl.autoConnect();
+    }
+    await ctrl.discoverGatt();
+    delayed.resolve(await first.wait());
+    await discovering;
+    expect(ctrl.getSnapshot().view.gatt?.session).toBe("8");
+    expect(watch).toHaveBeenCalledTimes(1);
+    expect(watch).toHaveBeenCalledWith(change === "refresh" ? "99" : "100", "8", expect.any(Number));
+    await ctrl.closeSession();
+  });
+
+  it("ignores old link and GATT waits across reconnect and owner replacement with reused IDs", async () => {
+    const ends = [deferred<ConnectionEndedView>(), deferred<ConnectionEndedView>(), deferred<ConnectionEndedView>()];
+    const waits = [deferred<void>(), deferred<void>(), deferred<void>()];
+    let link = 0;
+    let session = 0;
+    const { client } = createFakeClient({
+      connectionEnd: () => ends[link++]!.promise,
+      awaitGattInvalidated: () => waits[session++]!.promise,
+    });
+    const ctrl = await connectedScene(client);
+    await ctrl.discoverGatt();
+    await ctrl.disconnect();
+    await ctrl.connect();
+    await ctrl.discoverGatt();
+    const event = { connection: "99", reason: "unrequested", message: null } as const;
+    ends[0]!.resolve(event);
+    waits[0]!.resolve();
+    await settle();
+    expect(ctrl.getSnapshot().view).toMatchObject({ link: "connected", gatt: { session: "8" } });
+    await ctrl.closeSession();
+    await ctrl.startSession();
+    await ctrl.startScan();
+    await ctrl.pullScan();
+    await ctrl.connect();
+    await ctrl.discoverGatt();
+    ends[1]!.resolve(event);
+    waits[1]!.reject(new Error("old owner"));
+    await settle();
+    expect(ctrl.getSnapshot().view).toMatchObject({ link: "connected", gatt: { session: "9" } });
+    ends[2]!.resolve(event);
+    await settle();
+    expect(ctrl.getSnapshot().view).toMatchObject({ link: "disconnected", gatt: undefined });
+    await ctrl.closeSession();
+  });
+  it("records the structured scan failure after a successful start", async () => {
+    const { client } = createFakeClient();
+    const lane = await client.beginScan();
+    const failure: Failure = {
+      domain: "operation", code: "ble.backend", message: "scanner failed",
+      platform: { platform: "android", code: "3", status: 3, name: null, message: null, attCode: null },
+    };
+    const ctrl = new SceneHarnessController({
+      ...client,
+      beginScan: async () => ({
+        ...lane,
+        nextEvent: async () => ({ kind: "ended", session: "1", reason: "failed", failure, error: failure.message }),
+      }),
+    });
+    await ctrl.startSession();
+    await ctrl.startScan();
+    await ctrl.pullScan();
+    expect(ctrl.getSnapshot().view).toMatchObject({
+      phase: "failed", ended: "failed", retained: false,
+      error: "operation/ble.backend: scanner failed [android/3]",
+    });
+    expect(ctrl.getSnapshot().actionLedger).toContain("|scan-pull|failed|");
+  });
   it("runs scan, GATT I/O, notifications, CCCD, link facts, inventory, adopt, and clean close", async () => {
     const fake = createFakeClient();
     const ctrl = new SceneHarnessController(fake.client);
@@ -301,6 +507,10 @@ describe("Tauri RN-aligned SceneHarness", () => {
     expect(status.mtuRequest).toBe("done");
     expect(status.priority).toBe("done");
     expect(status.refresh).toBe("done");
+    expect(status.gatt).toBe("none");
+    expect(ctrl.getSnapshot().canReadGatt).toBe(false);
+    await ctrl.discoverGatt();
+    expect(ctrl.getSnapshot().view.gatt?.session).toBe("8");
 
     await ctrl.createBond();
     expect(parseRunStatus(ctrl.getSnapshot().runStatus).bond).toBe("bonded");
@@ -312,7 +522,7 @@ describe("Tauri RN-aligned SceneHarness", () => {
     fake.pushNotification({
       kind: "value",
       connection: "99",
-      session: "7",
+      session: "8",
       subscription: "55",
       characteristic: "11",
       value: new Uint8Array([0xde, 0xad]),
@@ -349,8 +559,69 @@ describe("Tauri RN-aligned SceneHarness", () => {
 
     await ctrl.closeSession();
     status = parseRunStatus(ctrl.getSnapshot().runStatus);
-    expect(status.state).toBe("closed");
+    expect(status).toMatchObject({ state: "closed", link: "disconnected", linkEnd: "requested" });
     expect(ctrl.getSnapshot().actionLedger).toContain("|close|succeeded|");
+  });
+
+  it.each(["subscribed", "ended"] as const)(
+    "retires the live link on close with notifications %s and keeps run evidence",
+    async (notify) => {
+      const fake = createFakeClient();
+      const ctrl = new SceneHarnessController(fake.client);
+      await ctrl.startSession();
+      await ctrl.startScan();
+      await ctrl.pullScan();
+      await ctrl.stopScan();
+      await ctrl.connect();
+      await ctrl.discoverGatt();
+      ctrl.setGattTarget(CHAR_NOTIFY_UUID);
+      await ctrl.enableNotifications();
+      await ctrl.readGatt();
+      fake.pushNotification({
+        kind: "value", connection: "99", session: "7", subscription: "55",
+        characteristic: "11", value: new Uint8Array([0xef]),
+      });
+      await ctrl.pullNotification();
+      if (notify === "ended") await ctrl.disableNotifications();
+      const before = ctrl.getSnapshot();
+      expect(parseRunStatus(before.runStatus)).toMatchObject({ link: "connected", notify });
+
+      await ctrl.closeSession();
+      const closed = ctrl.getSnapshot();
+      expect(parseRunStatus(closed.runStatus)).toMatchObject({
+        state: "closed", scan: "ownerClosed", link: "none", linkEnd: "none",
+        notify: notify === "ended" ? "ended" : "none", notifyMode: "notification", notifyTotal: "1",
+      });
+      expect(closed.view.gattResult).toBe(`${CHAR_NOTIFY_UUID}: 2 bytes [68 69]`);
+      expect(closed.view.notifySamples).toEqual(["1 bytes [ef]"]);
+      expect(closed.actionLedger).toContain(before.actionLedger);
+      expect(closed.actionLedger).toContain("|close|succeeded|");
+      expect(closed.actionLedger).not.toContain("|disconnect|");
+    },
+  );
+
+  it("retires the link only once a retry confirms logical close despite cleanup failure", async () => {
+    let attempts = 0;
+    const fake = createFakeClient({
+      close: async () => {
+        if (++attempts === 1) throw new Error("close blocked");
+        return { active_connections: 1 };
+      },
+    });
+    const ctrl = new SceneHarnessController(fake.client);
+    await ctrl.startSession();
+    await ctrl.startScan();
+    await ctrl.pullScan();
+    await ctrl.connect();
+    await ctrl.closeSession();
+    expect(parseRunStatus(ctrl.getSnapshot().runStatus)).toMatchObject({
+      state: "failed", link: "connected", linkEnd: "none",
+    });
+    await ctrl.closeSession();
+    expect(parseRunStatus(ctrl.getSnapshot().runStatus)).toMatchObject({
+      state: "closedWithError", link: "none", linkEnd: "none",
+    });
+    expect(ctrl.getSnapshot().actionLedger).toContain("|close|failed|close blocked");
   });
 
   it("reports cancelled queued read, passive disconnect, and closedWithError honestly", async () => {
@@ -393,7 +664,9 @@ describe("Tauri RN-aligned SceneHarness", () => {
     expect(afterDrop.linkEnd).toBe("unrequested");
 
     await ctrl.closeSession();
-    expect(parseRunStatus(ctrl.getSnapshot().runStatus).state).toBe("closedWithError");
+    expect(parseRunStatus(ctrl.getSnapshot().runStatus)).toMatchObject({
+      state: "closedWithError", link: "disconnected", linkEnd: "unrequested",
+    });
   });
 
   it("renders all pinned Ids across Current run, Probe, and Evidence pages", async () => {

@@ -11,8 +11,9 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from tests.peripherals.nrf52840 import fixture_session
-from tests.peripherals.nrf52840.resource_lease import canonical_identity
+from tests.peripherals.nrftest_fixture import fixture_session
+from tests.peripherals.nrftest_fixture.resource_lease import canonical_identity
+
 from tools.platform.android import app_ipc as android_scene
 from tools.platform.ios import app_ipc as ios_device_scene
 from tools.rf import (
@@ -93,13 +94,13 @@ class ManagedRfAlignmentTests(unittest.TestCase):
             with mock.patch.object(
                 fixture_session,
                 "identity_for_port",
-                return_value=canonical_identity("jlink", "001050252028"),
+                return_value=canonical_identity("jlink", "001000000101"),
             ):
                 plan = fixture_session.prepare_session(
                     FIXTURE_CONTRACT,
                     FIXTURE_PROFILE_A,
                     root / "fixture",
-                    port="/dev/cu.usbmodem0010502520281",
+                    port="/dev/cu.usbmodem0010000001011",
                     service_uuid=service_uuid,
                     session_id="00000000-0000-4000-8000-000000000099",
                 )
@@ -358,7 +359,12 @@ class ManagedRfAlignmentTests(unittest.TestCase):
                 ios_device_scene, "run_harness_plan", return_value=fake_receipt
             ):
                 res = driver._run_scene_plan(
-                    root / "raw", {}, timeout=30.0, on_handoff=lambda _: None
+                    root / "raw",
+                    {"deadline": time.monotonic() + 30},
+                    timeout=30.0,
+                    on_handoff=lambda action: self.fail(
+                        f"unexpected scan handoff {action}"
+                    ),
                 )
             self.assertEqual(res["status"], "passed")
             self.assertEqual(res["resources"], {"active_scans": 0})
@@ -383,7 +389,9 @@ class ManagedRfAlignmentTests(unittest.TestCase):
             ]
             poll_idx = {"value": 0}
 
-            def fake_copy_from(device, bundle_id, source, dest, check=False):
+            def fake_copy_from(
+                device, bundle_id, source, dest, check=False, deadline=None
+            ):
                 idx = poll_idx["value"]
                 if idx < len(rounds):
                     for fname, content in rounds[idx].items():
@@ -483,7 +491,7 @@ class ManagedRfAlignmentTests(unittest.TestCase):
                         "--fixture-port",
                         "/dev/cu.usbmodem1",
                         "--fixture-resource-identity",
-                        "jlink:001050252028",
+                        "jlink:001000000101",
                         "--authorize-install",
                         "--authorize-fixture-start",
                         "--authorize-bluetooth-permissions",
@@ -510,7 +518,7 @@ class ManagedRfAlignmentTests(unittest.TestCase):
                 "--fixture-port",
                 "/dev/cu.usbmodem1",
                 "--fixture-resource-identity",
-                "jlink:001050252028",
+                "jlink:001000000101",
                 "--output",
                 "/tmp/out",
                 rf_progress.JOURNAL_FLAG,
@@ -537,7 +545,7 @@ class ManagedRfAlignmentTests(unittest.TestCase):
                 "--fixture-port",
                 "/dev/cu.usbmodem1",
                 "--fixture-resource-identity",
-                "jlink:001050252028",
+                "jlink:001000000101",
                 "--output",
                 "/tmp/out",
                 rf_progress.JOURNAL_FLAG,

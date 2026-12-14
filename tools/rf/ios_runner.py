@@ -20,24 +20,27 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
-from tests.peripherals.nrf52840 import fixture_session
-from tests.peripherals.nrf52840.direct_fixture import (
-    AdvertisingCloseReceipt,
+from tests.peripherals.nrftest_fixture import fixture_session
+from tests.peripherals.nrftest_fixture.direct_fixture import (
     DirectFixture,
     FixtureConstructionError,
 )
-from tests.peripherals.nrf52840.resource_lease import canonical_identity, port_lease
+from tests.peripherals.nrftest_fixture.resource_lease import (
+    canonical_identity,
+    port_lease,
+)
+
 from tools.io.capture import publish_new_json
 from tools.platform.ios.app_artifact import fingerprint
 from tools.platform.ios.candidate import IosCandidateOwner
 from tools.platform.ios.device import canonical_physical_udid
 from tools.platform.ios.display import DisplayAsleepError, require_awake_display
-from tools.platform.ios.preflight import development_signing
+from tools.platform.ios.preflight import RN_HOST_SCHEME, development_signing
 from tools.platform.ios.radio_lease import SCAN_OBSERVATION_SCOPE, IosRadioLease
 from tools.rf import sequence as seq
 from tools.rf.evidence import (
@@ -65,6 +68,7 @@ from tools.rf.progress import (
 from tools.rf.runner import (
     MAX_SCENE_SECONDS,
     PreparedScanHandoff,
+    cleanup_scene_fixture,
     run_prepared_scene,
 )
 from tools.rf.targets import advertising_manufacturer_data, derive_scene_targets
@@ -82,7 +86,7 @@ RECLAIM_FLAG = "--release-before-install"
 DEFAULT_RN_IOS_APP = (
     PROJECT_ROOT
     / "tests/consumers/react-native-bleng/ios/build/device-derived"
-    / "Build/Products/Debug-iphoneos/BleHubBlengHost.app"
+    / f"Build/Products/Debug-iphoneos/{RN_HOST_SCHEME}.app"
 )
 
 
@@ -511,7 +515,7 @@ def run_ios_scene(
             result["phone_display"] = session.display
 
         lease_context = port_lease(
-            fixture_port, purpose=f"BLeng formal {surface} iOS managed scene"
+            fixture_port, purpose=f"BLEngine {surface} iOS managed scene"
         )
         lease_attempted = True
         with phase_scope(progress, "fixture.lease"):
@@ -627,7 +631,7 @@ def run_ios_scene(
             plan=plan,
             app_id=app_id,
             output=attempt / "scan",
-            deadline=time.monotonic() + min(_remaining(deadline), MAX_SCENE_SECONDS),
+            deadline=min(deadline, time.monotonic() + MAX_SCENE_SECONDS),
             cleanup_seconds=cleanup_seconds,
             scene=scene,
             handoff=handoff,
@@ -653,7 +657,7 @@ def run_ios_scene(
             and isinstance(error, BaseExceptionGroup)  # noqa: F821
         ):
             result["cleanup_errors"].append(
-                "fixture.lease-acquire: broker unwind unverified: " + _error(error)
+                "fixture.lease-acquire: lock release unverified: " + _error(error)
             )
 
     cleanup_deadline = (
@@ -672,26 +676,6 @@ def run_ios_scene(
             if not isinstance(error, Exception):
                 interruptions.append(error)
             return False
-
-    def close_fixture() -> None:
-        assert fixture is not None
-        if fixture_started:
-            fixture.settle_no_peer(deadline=cleanup_deadline)
-            receipt = fixture.stop_advertising_and_close(deadline=cleanup_deadline)
-            if (
-                type(receipt) is not AdvertisingCloseReceipt
-                or receipt.session_id != run_id
-                or receipt.resource_identity != fixture_resource_identity
-            ):
-                raise RuntimeError("foreign passive fixture close receipt")
-            result["fixture_close"] = asdict(receipt)
-            result["fixture_status"] = "passed" if fixture_start_verified else "failed"
-        else:
-            fixture.close_resources()
-            if start_attempted:
-                raise RuntimeError(
-                    "failed fixture startup has no verified advertising-inactive receipt"
-                )
 
     if handoff.admitted:
         result["cleanup_order"].append("scan.run-prepared")
@@ -739,7 +723,17 @@ def run_ios_scene(
                 lambda: candidate.finalize(primary, deadline=cleanup_deadline),
             )
         if fixture is not None:
-            cleanup("fixture.close", close_fixture)
+            result["fixture_close"] = cleanup_scene_fixture(
+                fixture,
+                session_id=run_id,
+                resource_identity=fixture_resource_identity,
+                deadline=cleanup_deadline,
+                cleanup=cleanup,
+                started=fixture_started,
+                start_attempted=start_attempted,
+            )
+            if fixture_start_verified and result["fixture_close"] is not None:
+                result["fixture_status"] = "passed"
     elif primary is not None and phone is not None:
         if result["phone_status"] == "not_acquired":
             if session is not None:

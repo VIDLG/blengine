@@ -3,5 +3,5 @@
   "category": "protocol",
   "domain": "input",
   "code": "protocol",
-  "message": "unsupported protocol version 1; server speaks 10"
+  "message": "unsupported protocol version 10; server speaks 11"
 }

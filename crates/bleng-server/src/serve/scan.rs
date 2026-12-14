@@ -49,6 +49,7 @@ impl Daemon {
             .wait_operation_with_reaper(
                 slot,
                 Arc::clone(&handoff.operation),
+                None,
                 OPERATION_TIMEOUT_MS,
                 |daemon, session| async move {
                     daemon.stop_scan_best_effort(session).await;
@@ -326,7 +327,7 @@ impl Daemon {
         let state = self.lock_state();
         let mut overflowed = Vec::new();
         for (id, lease) in &state.leases {
-            if lease.connected && lease.hello_completed && lease.observing {
+            if lease.connected() && lease.hello_completed && lease.observing {
                 match lease.sender.try_send(frame.clone()) {
                     Ok(()) => {}
                     Err(mpsc::error::TrySendError::Full(_)) => {
@@ -359,7 +360,7 @@ impl Daemon {
             lease.owner = false;
             if lease.observing {
                 lease.observing = false;
-                if lease.connected && lease.hello_completed {
+                if lease.connected() && lease.hello_completed {
                     match lease.sender.try_send(frame.clone()) {
                         Ok(()) => {}
                         Err(mpsc::error::TrySendError::Full(_)) => {
@@ -409,17 +410,7 @@ impl Daemon {
                         more_overflowed.extend(Self::complete_scan_locked(&mut state, session));
                         sessions.push(session);
                     }
-                    teardowns.push(Teardown {
-                        connections: lease.connections.into_iter().collect(),
-                        subscriptions: lease
-                            .subscriptions
-                            .into_iter()
-                            .map(|(subscription, record)| {
-                                (subscription, record.connection, record.session)
-                            })
-                            .collect(),
-                        auto_connects: lease.auto_connects.into_values().collect(),
-                    });
+                    teardowns.push(Teardown::from(lease));
                 }
             }
         }

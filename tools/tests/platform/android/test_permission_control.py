@@ -628,11 +628,20 @@ class PermissionControlTests(unittest.TestCase):
             self.controller.await_permission_death(self.identity(), timeout=0.4)
         self.assertFalse(self.controller.death_confirmed)
 
-    def test_absent_pid_without_exit_record_or_rom_survival_fails_closed(self) -> None:
+    def test_no_exit_record_exhausts_one_poll_budget_and_blocks_grant(self) -> None:
         self.phone.kill_on_revoke = False
         self.revoked()
+        started = self.phone.now
         with self.assertRaisesRegex(RuntimeError, "deadline"):
             self.controller.await_permission_death(self.identity(), timeout=0.4)
+        receipts = self.controller.document["actions"][-1]["receipts"]
+        self.assertGreater(len(receipts), 3)
+        for receipt in receipts:
+            self.assertAlmostEqual(
+                receipt["timeout_seconds"], started + 0.4 - receipt["started_monotonic"]
+            )
+        self.assertAlmostEqual(receipts[3]["timeout_seconds"], 0.24)
+
         self.phone.alive = False
         with self.assertRaisesRegex(RuntimeError, "deadline"):
             self.controller.await_permission_death(self.identity(), timeout=0.4)
@@ -866,20 +875,6 @@ class PermissionControlTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "deadline"):
             self.controller.await_permission_death(self.identity(), timeout=0.4)
         self.assertFalse(self.controller.death_confirmed)
-
-    def test_await_commands_share_one_deadline_including_poll_sleeps(self) -> None:
-        self.phone.kill_on_revoke = False
-        self.revoked()
-        started = self.phone.now
-        with self.assertRaisesRegex(RuntimeError, "deadline"):
-            self.controller.await_permission_death(self.identity(), timeout=0.4)
-        receipts = self.controller.document["actions"][-1]["receipts"]
-        self.assertGreater(len(receipts), 3)
-        for receipt in receipts:
-            self.assertAlmostEqual(
-                receipt["timeout_seconds"], started + 0.4 - receipt["started_monotonic"]
-            )
-        self.assertAlmostEqual(receipts[3]["timeout_seconds"], 0.24)
 
     def test_clock_jump_is_not_a_permission_death_window(self) -> None:
         self.revoked()

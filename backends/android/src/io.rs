@@ -21,18 +21,143 @@ use crate::topology::DescriptorTarget;
 pub(crate) enum NativeAction {
     ReleaseClient(ClientId),
     DisconnectGatt(ClientId),
-    SetCharacteristicNotification {
-        client: ClientId,
-        instance: i32,
-        enable: bool,
-    },
+    ClearNotification(NotificationTicket),
     /// The pending bond set emptied: reconcile the bond-state receiver against it.
     UnwatchBonds,
     /// Clear and zero any pending pairing PIN staged in `BlengSeam.pendingPins` for this address.
     ClearPendingPin(String),
     /// Stop the active framework LE scan (for example when the radio powers off).
-    StopScan,
+    StopScan(ClientId),
     DriveIo(u64),
+}
+
+/// A callback (including invalidation) can arrive before the submitting JNI call returns.
+/// Defer its unregister to the submitter in that case. Never wait on a Binder callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotificationPhase {
+    Submitting,
+    CleanupAfterSubmit,
+    Pending,
+    Cleaning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NotificationTicket {
+    pub(crate) client: ClientId,
+    pub(crate) instance: i32,
+    pub(crate) generation: u64,
+}
+
+impl NotificationTicket {
+    fn reserve(
+        state: &mut crate::model::State,
+        connection: u64,
+        instance: i32,
+        phase: NotificationPhase,
+    ) -> Self {
+        let link = state
+            .links
+            .get_mut(&connection)
+            .expect("live notification client");
+        // One deadline covers the whole batch. Adding an invalidated subscription must not
+        // extend it or disturb an independent orphan / link-level operation deadline.
+        let generation = match link.notification_watchdog.active() {
+            Some((token, ())) => token,
+            None => link.notification_watchdog.arm(
+                state.timers.as_ref(),
+                connection,
+                (),
+                state.io_timeout,
+                &mut state.next_watchdog,
+            ),
+        };
+        link.notification_work.insert(instance, phase);
+        Self {
+            client: link.client,
+            instance,
+            generation,
+        }
+    }
+
+    fn current(self, state: &mut crate::model::State) -> Option<(u64, &mut crate::link::Link)> {
+        let connection = state.connection_for(self.client)?;
+        let link = state.links.get_mut(&connection)?;
+        (link.notification_watchdog.active() == Some((self.generation, ())))
+            .then_some((connection, link))
+    }
+
+    pub(crate) fn rollback_enable(self, state: &mut crate::model::State) {
+        if let Some((_, link)) = self.current(state)
+            && let Some(phase @ NotificationPhase::Submitting) =
+                link.notification_work.get_mut(&self.instance)
+        {
+            *phase = NotificationPhase::CleanupAfterSubmit;
+        }
+    }
+
+    pub(crate) fn claim_cleanup(self, state: &mut crate::model::State) -> bool {
+        let Some((_, link)) = self.current(state) else {
+            return false;
+        };
+        let Some(phase @ NotificationPhase::Pending) =
+            link.notification_work.get_mut(&self.instance)
+        else {
+            return false;
+        };
+        *phase = NotificationPhase::Cleaning;
+        true
+    }
+
+    pub(crate) fn finish_submission(self, state: &mut crate::model::State) -> Option<Self> {
+        let (_, link) = self.current(state)?;
+        if let Some(phase @ NotificationPhase::CleanupAfterSubmit) =
+            link.notification_work.get_mut(&self.instance)
+        {
+            *phase = NotificationPhase::Pending;
+            return Some(self);
+        }
+        self.release(state, NotificationPhase::Submitting);
+        None
+    }
+
+    pub(crate) fn finish_cleanup(self, state: &mut crate::model::State) -> Option<u64> {
+        self.release(state, NotificationPhase::Cleaning)
+    }
+
+    fn release(self, state: &mut crate::model::State, expected: NotificationPhase) -> Option<u64> {
+        let timers = state.timers.clone();
+        let (connection, link) = self.current(state)?;
+        if link.notification_work.get(&self.instance) != Some(&expected) {
+            return None;
+        }
+        link.notification_work.remove(&self.instance);
+        if !link.notification_work.is_empty() {
+            return None;
+        }
+        link.notification_watchdog
+            .disarm(timers.as_ref(), connection);
+        Some(connection)
+    }
+}
+
+pub(crate) fn queue_notification_cleanup(
+    state: &mut crate::model::State,
+    connection: u64,
+    instance: i32,
+    actions: &mut Vec<NativeAction>,
+) {
+    let Some(link) = state.links.get_mut(&connection) else {
+        return;
+    };
+    if let Some(phase) = link.notification_work.get_mut(&instance) {
+        if *phase == NotificationPhase::Submitting {
+            *phase = NotificationPhase::CleanupAfterSubmit;
+        }
+        return;
+    }
+    let ticket =
+        NotificationTicket::reserve(state, connection, instance, NotificationPhase::Pending);
+    actions.push(NativeAction::ClearNotification(ticket));
 }
 
 /// One GATT operation popped into the active slot and ready to send over JNI outside the lock.
@@ -41,6 +166,7 @@ pub(crate) struct IoDispatch {
     pub(crate) client: ClientId,
     pub(crate) command: CommandId,
     pub(crate) call: IoNativeCall,
+    pub(crate) notification: Option<NotificationTicket>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,10 +346,20 @@ pub(crate) fn take_next_to_dispatch(
         (client, command, call)
     };
     let _ = state.arm_watchdog(connection, WatchdogKind::Io);
+    let notification = match &call {
+        IoNativeCall::Subscribe { target, .. } => Some(NotificationTicket::reserve(
+            state,
+            connection,
+            target.characteristic_instance,
+            NotificationPhase::Submitting,
+        )),
+        _ => None,
+    };
     Some(IoDispatch {
         client,
         command,
         call,
+        notification,
     })
 }
 
@@ -538,12 +674,13 @@ pub(crate) fn on_descriptor_write(
                     if mode.is_some()
                         && let Some(link) = state.links.get_mut(&connection)
                     {
-                        actions.push(NativeAction::SetCharacteristicNotification {
-                            client: link.client,
-                            instance: target.characteristic_instance,
-                            enable: false,
-                        });
                         link.subscriptions.remove(&characteristic);
+                        queue_notification_cleanup(
+                            state,
+                            connection,
+                            target.characteristic_instance,
+                            actions,
+                        );
                     }
                     events.push(bleng_backend_kit::command_completed(
                         command,
@@ -567,12 +704,13 @@ pub(crate) fn on_descriptor_write(
                         }
                         None => {
                             if let Some(link) = state.links.get_mut(&connection) {
-                                actions.push(NativeAction::SetCharacteristicNotification {
-                                    client: link.client,
-                                    instance: target.characteristic_instance,
-                                    enable: false,
-                                });
                                 link.subscriptions.remove(&characteristic);
+                                queue_notification_cleanup(
+                                    state,
+                                    connection,
+                                    target.characteristic_instance,
+                                    actions,
+                                );
                             }
                             NotificationState::Disabled
                         }

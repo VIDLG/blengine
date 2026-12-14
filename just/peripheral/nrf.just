@@ -1,20 +1,25 @@
 nrf_control := "python -m tests.peripherals.nrf52840.provider"
 
 # Run nRF software regressions without hardware or firmware tools.
-# Cross-repository broker tests explicitly skip if nrftest is not configured.
+# Cross-repository checks skip if nrftest is not configured.
 nrf52840-test:
     python -W error::ResourceWarning -m unittest discover -s tests/peripherals/nrf52840/tests -t .
     python -W error::ResourceWarning -m unittest tools.tests.rf.test_rf_fixture
 
+# Watch a captured DK-A read expire under the production Apple I/O watchdog.
+[macos]
+apple-watchdog policy="production":
+    python -m tools.rf.apple_watchdog {{ quote(policy) }}
+
 # Read-only inventory of every configured DK J-Link identity and its current VCOMs.
-# Device names and serials come from blehub.local.toml; no DK count or name is assumed.
+# Device names and serials come from blengine.local.toml; no DK count or name is assumed.
 nrf52840-inventory:
     python -m tests.peripherals.nrf52840.inventory
 
 # Read the installed image identity from the physical DK control plane.
 # This never flashes, resets, advertises, or infers identity from a local build.
 nrf52840-attestation probe_serial output:
-    python -m tests.peripherals.nrf52840.attestation --probe-serial {{ quote(probe_serial) }} --output {{ quote(output) }}
+    python -m tests.peripherals.nrftest_fixture.attestation --probe-serial {{ quote(probe_serial) }} --output {{ quote(output) }}
 
 # Run the non-destructive Core/GAP/GATT/profile doctor over the configured serial port.
 nrf52840-doctor:

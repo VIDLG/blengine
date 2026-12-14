@@ -31,9 +31,14 @@ class PackageLayout:
     components: tuple[str, ...]
     static_library_name: str
 
-    @property
-    def bleng(self) -> bool:
-        return self.components == ("bleng_core", "bleng_ffi")
+    def cargo_target_dir(self, spec: AppleSlice) -> Path:
+        # Cargo can reuse dependency objects across deployment target changes.
+        return self.target_dir / f"{spec.platform}-{spec.deployment[0]}"
+
+    def archive(self, spec: AppleSlice, target: str) -> Path:
+        return (
+            self.cargo_target_dir(spec) / target / "release" / self.static_library_name
+        )
 
     @property
     def bindings_root(self) -> Path:
@@ -48,9 +53,8 @@ class PackageLayout:
         return self.work_root / "headers"
 
 
-def _package_layout(bleng: bool = True) -> PackageLayout:
-    """The unified BLeng layout (`bleng_core` + `bleng_ffi`) is the sole Apple UniFFI image."""
-    del bleng
+def _package_layout() -> PackageLayout:
+    """The unified BLEngine layout (`bleng_core` + `bleng_ffi`) is the sole Apple UniFFI image."""
     return PackageLayout(
         manifest=PROJECT_ROOT / "crates" / "bleng-ffi" / "Cargo.toml",
         target_dir=TARGET_BASE / "bleng-ffi-apple",
@@ -82,11 +86,33 @@ def _package_lock(layout: PackageLayout) -> Iterator[None]:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
-RUST_TARGETS = (
-    ("aarch64-apple-ios", "16.0", "IPHONEOS_DEPLOYMENT_TARGET"),
-    ("aarch64-apple-ios-sim", "16.0", "IPHONEOS_DEPLOYMENT_TARGET"),
-    ("x86_64-apple-ios", "16.0", "IPHONEOS_DEPLOYMENT_TARGET"),
-)
+@dataclass(frozen=True)
+class AppleSlice:
+    platform: str
+    variant: str | None
+    targets: dict[str, str]  # Mach-O architecture -> Rust triple
+    deployment: tuple[str, str]
+
+
+IOS_DEPLOYMENT = ("16.0", "IPHONEOS_DEPLOYMENT_TARGET")
+SLICES = {
+    "ios-device": AppleSlice(
+        "ios", None, {"arm64": "aarch64-apple-ios"}, IOS_DEPLOYMENT
+    ),
+    "ios-simulator": AppleSlice(
+        "ios",
+        "simulator",
+        {"arm64": "aarch64-apple-ios-sim", "x86_64": "x86_64-apple-ios"},
+        IOS_DEPLOYMENT,
+    ),
+    "macos": AppleSlice(
+        "macos",
+        None,
+        {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"},
+        ("12.0", "MACOSX_DEPLOYMENT_TARGET"),
+    ),
+}
+
 
 PACKAGE_MANIFEST_PATH = (
     PROJECT_ROOT / "crates" / "bleng-ffi" / "apple" / "Package.swift"
@@ -117,10 +143,19 @@ def _run(command: list[str], *, env: dict[str, str] | None = None) -> None:
 
 
 def _build_rust_slices(cargo: str, layout: PackageLayout) -> None:
-    for target, deployment_target, environment_key in RUST_TARGETS:
+    targets = (
+        (spec, target) for spec in SLICES.values() for target in spec.targets.values()
+    )
+    for spec, target in targets:
+        deployment_target, environment_key = spec.deployment
         environment = os.environ.copy()
         environment[environment_key] = deployment_target
-        environment["CARGO_TARGET_DIR"] = str(layout.target_dir)
+        if spec.platform == "macos":
+            # Some Xcode linkers produce an unaligned LINKEDIT string pool in
+            # stripped host proc macros. Leave the shipped target profile alone.
+            environment["CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_DEBUG"] = "1"
+            environment["CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP"] = "none"
+        environment["CARGO_TARGET_DIR"] = str(layout.cargo_target_dir(spec))
         print(f"apple_uniffi_build_target={target}", flush=True)
         command = [
             cargo,
@@ -138,7 +173,7 @@ def _build_rust_slices(cargo: str, layout: PackageLayout) -> None:
             target,
         ]
         _run(command, env=environment)
-        library = layout.target_dir / target / "release" / layout.static_library_name
+        library = layout.archive(spec, target)
         if not library.is_file():
             raise RuntimeError(
                 f"Cargo did not produce expected Apple archive: {library}"
@@ -147,17 +182,9 @@ def _build_rust_slices(cargo: str, layout: PackageLayout) -> None:
 
 def _create_universal_archives(lipo: str, layout: PackageLayout) -> dict[str, Path]:
     library_name = layout.static_library_name
-    slice_sources = {
-        "ios-device": [
-            layout.target_dir / "aarch64-apple-ios" / "release" / library_name
-        ],
-        "ios-simulator": [
-            layout.target_dir / "aarch64-apple-ios-sim" / "release" / library_name,
-            layout.target_dir / "x86_64-apple-ios" / "release" / library_name,
-        ],
-    }
     archives: dict[str, Path] = {}
-    for slice_name, sources in slice_sources.items():
+    for slice_name, spec in SLICES.items():
+        sources = [layout.archive(spec, target) for target in spec.targets.values()]
         destination = layout.libraries_root / slice_name / library_name
         destination.parent.mkdir(parents=True, exist_ok=True)
         if len(sources) == 1:
@@ -212,9 +239,8 @@ def _validate_generated_surface(layout: PackageLayout) -> None:
 
 
 def _generate_bindings(cargo: str, layout: PackageLayout) -> None:
-    source = (
-        layout.target_dir / "aarch64-apple-ios" / "release" / layout.static_library_name
-    )
+    device = SLICES["ios-device"]
+    source = layout.archive(device, device.targets["arm64"])
     environment = os.environ.copy()
     bindgen_target = "bleng-ffi-bindgen"
     environment["CARGO_TARGET_DIR"] = str(TARGET_BASE / bindgen_target)
@@ -266,7 +292,7 @@ HEADER_NAMESPACE = "BlengFfiNative"
 
 def _stage_headers(layout: PackageLayout) -> dict[str, Path]:
     header_roots: dict[str, Path] = {}
-    for slice_name in ("ios-device", "ios-simulator"):
+    for slice_name in SLICES:
         root = layout.headers_root / slice_name
         # Namespace static-library XCFramework headers and `module.modulemap` under
         # `Headers/BlengFfiNative/` so Xcode's `ProcessXCFramework` never collides with
@@ -295,7 +321,7 @@ def _create_xcframework(
     layout.package_root.mkdir(parents=True, exist_ok=True)
     destination = layout.package_root / XCFRAMEWORK_NAME
     command = [xcodebuild, "-create-xcframework"]
-    for slice_name in ("ios-device", "ios-simulator"):
+    for slice_name in SLICES:
         command.extend(
             [
                 "-library",
@@ -340,13 +366,23 @@ def _canonicalize_xcframework_info(xcframework: Path) -> None:
     info_path.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML, sort_keys=True))
 
 
+def _require_archives(archives: dict[str, Path]) -> None:
+    if archives.keys() != SLICES.keys():
+        raise RuntimeError(
+            f"unexpected Apple archives: expected {sorted(SLICES)}, got {sorted(archives)}"
+        )
+
+
 def _validate_component_symbols(
     nm: str, archives: dict[str, Path], layout: PackageLayout
 ) -> None:
+    _require_archives(archives)
     expected = set(layout.components)
-    for slice_name, archive in archives.items():
+    # A fat archive can otherwise hide a missing export behind the host architecture.
+    checks = ((name, arch) for name, spec in SLICES.items() for arch in spec.targets)
+    for slice_name, arch in checks:
         result = subprocess.run(
-            [nm, "-gj", str(archive)],
+            [nm, "-arch", arch, "-gjU", str(archives[slice_name])],
             check=False,
             capture_output=True,
             text=True,
@@ -362,9 +398,9 @@ def _validate_component_symbols(
         ]
         if unexpected or (result.returncode != 0 and not result.stdout.strip()):
             detail = (
-                unexpected[0] if unexpected else result.stderr.strip().splitlines()[0]
+                unexpected[0] if unexpected else result.stderr.strip() or "no output"
             )
-            raise RuntimeError(f"nm failed for {slice_name}: {detail}")
+            raise RuntimeError(f"nm failed for {slice_name} ({arch}): {detail}")
         actual: set[str] = set()
         for symbol in result.stdout.splitlines():
             if not symbol.startswith(("_uniffi_", "_ffi_")):
@@ -382,7 +418,7 @@ def _validate_component_symbols(
                 )
             ):
                 raise RuntimeError(
-                    f"{slice_name} archive contains test-only UniFFI symbols"
+                    f"{slice_name} ({arch}) archive contains test-only UniFFI symbols"
                 )
             # Generated family delimiters bound namespaces containing underscores.
             match = re.fullmatch(
@@ -392,22 +428,22 @@ def _validate_component_symbols(
                 symbol,
             )
             if match is None:
-                raise RuntimeError(f"unexpected {slice_name} UniFFI symbol: {symbol}")
+                raise RuntimeError(
+                    f"unexpected {slice_name} UniFFI symbol ({arch}): {symbol}"
+                )
             actual.add(match.group(1) or match.group(2))
         if actual != expected:
             raise RuntimeError(
-                f"unexpected {slice_name} UniFFI components: "
+                f"unexpected {slice_name} UniFFI components ({arch}): "
                 f"expected {sorted(expected)}, got {sorted(actual)}"
             )
     print("apple_uniffi_component_symbols=passed")
 
 
 def _validate_architectures(lipo: str, archives: dict[str, Path]) -> None:
-    expected = {
-        "ios-device": {"arm64"},
-        "ios-simulator": {"arm64", "x86_64"},
-    }
+    _require_archives(archives)
     for slice_name, archive in archives.items():
+        expected = set(SLICES[slice_name].targets)
         result = subprocess.run(
             [lipo, "-archs", str(archive)],
             check=True,
@@ -415,13 +451,81 @@ def _validate_architectures(lipo: str, archives: dict[str, Path]) -> None:
             text=True,
         )
         actual = set(result.stdout.strip().split())
-        if actual != expected[slice_name]:
+        if actual != expected:
             message = (
                 f"unexpected {slice_name} architectures: expected "
-                f"{sorted(expected[slice_name])}, got {sorted(actual)}"
+                f"{sorted(expected)}, got {sorted(actual)}"
             )
             raise RuntimeError(message)
         print(f"apple_archive_{slice_name}_architectures={' '.join(sorted(actual))}")
+
+
+def _version(value: str) -> tuple[int, int, int]:
+    match = re.fullmatch(r"([0-9]+)(?:\.([0-9]+)(?:\.([0-9]+))?)?", value)
+    if match is None:
+        raise ValueError(f"invalid deployment version: {value!r}")
+    major, minor, patch = match.groups(default="0")
+    return int(major), int(minor), int(patch)
+
+
+def _check_macos_load_commands(output: str, arch: str, minimum: str) -> None:
+    # otool emits a separate archive(member): block for each Mach-O object.
+    # Older Intel objects use LC_VERSION_MIN_MACOSX instead of LC_BUILD_VERSION.
+    preamble, *members = re.split(r"(?m)^(?=\S.*\):$)", output)
+    if not members or (
+        preamble.strip() and not re.fullmatch(r"Archive : .+", preamble.strip())
+    ):
+        raise RuntimeError(
+            f"invalid macOS {arch} otool output: missing archive members"
+        )
+    limit = _version(minimum)
+    for member in members:
+        name, _, commands = member.partition("\n")
+        context = f"macOS {arch} {name}"
+        kinds = re.findall(
+            r"(?m)^[ \t]*cmd[ \t]+(LC_BUILD_VERSION|LC_VERSION_MIN_\w+)[ \t]*$",
+            commands,
+        )
+        if kinds == ["LC_BUILD_VERSION"]:
+            platforms = re.findall(r"(?m)^[ \t]*platform\b(.*)$", commands)
+            if len(platforms) != 1 or platforms[0].strip().lower() not in (
+                "1",
+                "macos",
+            ):
+                raise RuntimeError(f"{context} unexpected Mach-O platform {platforms}")
+            field = "minos"
+        elif kinds == ["LC_VERSION_MIN_MACOSX"]:
+            field = "version"
+        else:
+            raise RuntimeError(f"{context} invalid deployment load commands {kinds}")
+        values = re.findall(rf"(?m)^[ \t]*{field}\b(.*)$", commands)
+        try:
+            (value,) = values
+            actual = _version(value.strip())
+        except ValueError as error:
+            raise RuntimeError(f"{context} invalid {field} {values}") from error
+        if actual > limit:
+            raise RuntimeError(
+                f"{context} {field} {value.strip()} exceeds deployment target {minimum}"
+            )
+
+
+def _validate_macos_deployment(xcrun: str, archives: dict[str, Path]) -> None:
+    _require_archives(archives)
+    spec = SLICES["macos"]
+    for arch in spec.targets:
+        result = subprocess.run(
+            [xcrun, "otool", "-arch", arch, "-l", str(archives["macos"])],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        if result.stderr.strip():
+            raise RuntimeError(
+                f"otool failed for macOS {arch}: {result.stderr.strip()}"
+            )
+        _check_macos_load_commands(result.stdout, arch, spec.deployment[0])
+        print(f"apple_archive_macos_{arch}_deployment_target={spec.deployment[0]}")
 
 
 def _validate_xcframework(xcframework: Path, components: tuple[str, ...]) -> None:
@@ -437,6 +541,7 @@ def _validate_xcframework(xcframework: Path, components: tuple[str, ...]) -> Non
 
     libraries = cast(list[object], libraries_value)
     actual: dict[tuple[str, str | None], set[str]] = {}
+    header_paths: list[tuple[object, object]] = []
     for library_value in libraries:
         if not isinstance(library_value, dict):
             raise TypeError("XCFramework contains an invalid library entry")
@@ -458,27 +563,33 @@ def _validate_xcframework(xcframework: Path, components: tuple[str, ...]) -> Non
         if key in actual:
             raise RuntimeError(f"duplicate XCFramework slice: {key}")
         actual[key] = set(architectures)
+        header_paths.append(
+            (library.get("LibraryIdentifier"), library.get("HeadersPath"))
+        )
 
     expected = {
-        ("ios", None): {"arm64"},
-        ("ios", "simulator"): {"arm64", "x86_64"},
+        (spec.platform, spec.variant): set(spec.targets) for spec in SLICES.values()
     }
     if actual != expected:
         raise RuntimeError(
             f"unexpected XCFramework slices: expected {expected}, got {actual}"
         )
 
-    modulemaps = sorted(xcframework.rglob("module.modulemap"))
-    if len(modulemaps) != 2:
+    expected_maps: set[Path] = set()
+    for identifier, headers in header_paths:
+        if not isinstance(identifier, str) or headers != "Headers":
+            raise RuntimeError(f"invalid XCFramework header location for {identifier}")
+        expected_maps.add(
+            xcframework / identifier / "Headers" / HEADER_NAMESPACE / "module.modulemap"
+        )
+    modulemaps = set(xcframework.rglob("module.modulemap"))
+    if len(modulemaps) != len(SLICES) or modulemaps != expected_maps:
         raise RuntimeError(
-            f"expected one module.modulemap per XCFramework slice, found {len(modulemaps)}"
+            f"expected one namespaced module.modulemap per XCFramework slice, "
+            f"found {sorted(modulemaps)}"
         )
     expected_headers = {f"{component}FFI.h" for component in components}
-    for modulemap in modulemaps:
-        if modulemap.parent.name != HEADER_NAMESPACE:
-            raise RuntimeError(
-                f"expected namespaced XCFramework headers under {HEADER_NAMESPACE}/: {modulemap}"
-            )
+    for modulemap in sorted(modulemaps):
         if modulemap.read_text(encoding="utf-8") != _module_map(components):
             raise RuntimeError(f"unexpected XCFramework modulemap: {modulemap}")
         actual_headers = {path.name for path in modulemap.parent.glob("*.h")}
@@ -493,14 +604,25 @@ def _validate_xcframework(xcframework: Path, components: tuple[str, ...]) -> Non
 def _write_swift_package(xcframework: Path, layout: PackageLayout) -> None:
     source_root = layout.package_root / "Sources" / SWIFT_MODULE_NAME
     source_root.mkdir(parents=True, exist_ok=True)
+    # Xcode searches include/, not include/BlengFfiNative/. SwiftPM loads the
+    # system target map explicitly; its headers forward to the selected slice.
+    modules = source_root.parent / "BlengFfiModules"
+    modules.mkdir(exist_ok=True)
+    _ = (modules / "module.modulemap").write_text(
+        _module_map(layout.components), encoding="utf-8", newline="\n"
+    )
     for component in layout.components:
+        header = f"{component}FFI.h"
+        _ = (modules / header).write_text(
+            f"#include <{HEADER_NAMESPACE}/{header}>\n", encoding="utf-8", newline="\n"
+        )
         source_name = f"{component}.swift"
         _ = shutil.copy2(layout.bindings_root / source_name, source_root / source_name)
     _ = (layout.package_root / "Package.swift").write_text(
         PACKAGE_MANIFEST, encoding="utf-8", newline="\n"
     )
     _ = (layout.package_root / "BlengFfi.flavor").write_text(
-        "bleng\n" if layout.bleng else "production\n",
+        "bleng\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -509,23 +631,18 @@ def _write_swift_package(xcframework: Path, layout: PackageLayout) -> None:
 
 def main() -> int:
     if sys.platform != "darwin":
-        raise SystemExit("BLeng UniFFI Apple packaging requires macOS and Xcode")
+        raise SystemExit("BLEngine UniFFI Apple packaging requires macOS and Xcode")
 
     parser = argparse.ArgumentParser(
-        description="Package the BLeng UniFFI library for Apple"
+        description="Package the BLEngine UniFFI library for Apple"
     )
-    _ = parser.add_argument(
-        "--bleng",
-        action="store_true",
-        default=True,
-        help="build the unified bleng_core + bleng_ffi package (default and sole layout)",
-    )
-    arguments = parser.parse_args()
-    layout = _package_layout(arguments.bleng)
+    parser.parse_args()
+    layout = _package_layout()
 
     cargo = _required_executable("cargo")
     lipo = _required_executable("lipo")
     nm = _required_executable("nm")
+    xcrun = _required_executable("xcrun")
     xcodebuild = _required_executable("xcodebuild")
 
     with _package_lock(layout):
@@ -535,11 +652,12 @@ def main() -> int:
 
         _build_rust_slices(cargo, layout)
         archives = _create_universal_archives(lipo, layout)
+        _validate_architectures(lipo, archives)
+        _validate_macos_deployment(xcrun, archives)
+        _validate_component_symbols(nm, archives, layout)
         _generate_bindings(cargo, layout)
         header_roots = _stage_headers(layout)
         xcframework = _create_xcframework(xcodebuild, archives, header_roots, layout)
-        _validate_architectures(lipo, archives)
-        _validate_component_symbols(nm, archives, layout)
         _write_swift_package(xcframework, layout)
         print(f"bleng_ffi_apple_package={layout.package_root}")
     return 0

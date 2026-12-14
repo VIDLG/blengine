@@ -1,13 +1,13 @@
 # The `dist/` package contract over the unified `crates/bleng-ffi` line, proven from a clean checkout.
 #
-# Builds the three npm packages plus the Flutter FFI plugin archive, runs the packaging unit tests,
-# verifies manifests and freshness, exercises the packed npm tarballs inside the zero-alias
-# `tests/consumers/packaged/` consumer (`tsc` + `jest`), and verifies the `dist/release/` export.
+# Linux checks all four development packages. Only core and the Tauri guest can be
+# exported without the Apple XCFramework. release.yml checks the full native release.
 name: Packages
 
 on:
   pull_request:
     paths:
+      - "testkits/facade-contract.json"
       - "crates/bleng-core/ts/**"
       - "crates/bleng-ffi/**"
       - "integrations/react-native-bleng/**"
@@ -24,6 +24,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "testkits/facade-contract.json"
       - "crates/bleng-core/ts/**"
       - "crates/bleng-ffi/**"
       - "integrations/react-native-bleng/**"
@@ -60,30 +61,31 @@ jobs:
       - name: Package tooling tests
         run: pixi run just package::test
 
-      - name: Pack cross-platform npm and Flutter packages
-        run: pixi run just package::all
+      - name: Pack all npm and Flutter packages and exercise the installed npm tarballs
+        run: pixi run just package::smoke
 
-      - name: Export Release attachment set
-        run: pixi run just package::release
-
-      - name: Verify every package and the export
+      - name: Verify every development package
         run: pixi run just package::verify
 
       - name: Content-level freshness check
         run: pixi run just package::stale
 
-      - name: Verify release SHA256SUMS
+      - name: Verify release export and checksums for core and the Tauri guest
+        env:
+          BLENG_DIST: ${{ runner.temp }}/dist-nonmobile
         run: |
           set -euo pipefail
+          pixi run just package::tauri-guest
+          pixi run just package::release
+          pixi run just package::verify
+          pixi run just package::stale
           version="$(cat VERSION)"
-          cd "dist/release/${version}"
+          cd "${BLENG_DIST}/release/${version}"
           sha256sum -c SHA256SUMS
-
-      - name: Exercise artifact-only consumer against packed tarballs
-        run: pixi run just package::smoke
 
       - uses: actions/upload-artifact@v7
         with:
-          name: dist-release-${{ github.sha }}
-          path: dist/release/
+          name: dist-packages-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
           retention-days: 7

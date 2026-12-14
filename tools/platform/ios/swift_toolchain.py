@@ -11,7 +11,7 @@ from typing import cast
 def _require_macos() -> None:
     if sys.platform != "darwin":
         raise RuntimeError(
-            "BleHub Swift validation runs only on the project macOS/Xcode host"
+            "BLEngine Swift validation runs only on the project macOS/Xcode host"
         )
 
 
@@ -59,7 +59,7 @@ def verify() -> tuple[Path, Path, str]:
     _ = subprocess.run(
         [str(swiftc), "-typecheck", "-"],
         check=True,
-        input="let blehubSwiftToolchainProbe: UInt32 = 1\n",
+        input="let blengSwiftToolchainProbe: UInt32 = 1\n",
         text=True,
     )
     return swiftc, swift, version_output

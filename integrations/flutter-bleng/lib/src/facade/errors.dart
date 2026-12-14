@@ -36,19 +36,19 @@ class BlengFailureInfo {
   bool get isTimeout => code == 'bleng.timeout';
 
   Map<String, Object?> toJson() => <String, Object?>{
-        'domain': domain.name,
-        'code': code,
-        'message': message,
-        if (platform != null)
-          'platform': <String, Object?>{
-            'platform': platform!.platform.name,
-            if (platform!.code != null) 'code': platform!.code,
-            if (platform!.name != null) 'name': platform!.name,
-            if (platform!.message != null) 'message': platform!.message,
-            if (platform!.status != null) 'status': platform!.status,
-            if (platform!.attCode != null) 'attCode': platform!.attCode,
-          },
-      };
+    'domain': domain.name,
+    'code': code,
+    'message': message,
+    if (platform != null)
+      'platform': <String, Object?>{
+        'platform': platform!.platform.name,
+        if (platform!.code != null) 'code': platform!.code,
+        if (platform!.name != null) 'name': platform!.name,
+        if (platform!.message != null) 'message': platform!.message,
+        if (platform!.status != null) 'status': platform!.status,
+        if (platform!.attCode != null) 'attCode': platform!.attCode,
+      },
+  };
 
   @override
   String toString() => 'BlengFailureInfo(${domain.name}/$code: $message)';
@@ -70,7 +70,7 @@ class BlengOperationException implements Exception {
 
 /// A submitted asynchronous BLE operation with bounded [wait] and independent [cancel].
 ///
-/// [wait] consumes the single terminal result (or throws [BlengOperationException]).
+/// [wait] consumes the single terminal result. A caller deadline permits another wait.
 /// [cancel] only requests cancellation and returns the platform's typed [core.CancelOutcome];
 /// cancellation never rolls back an already-completed remote effect.
 class BlengOperation<T> {
@@ -78,9 +78,9 @@ class BlengOperation<T> {
     required Future<T> Function(int timeoutMs) wait,
     required Future<core.CancelOutcome> Function() cancel,
     required String bridgeMessage,
-  })  : _wait = wait,
-        _cancel = cancel,
-        _bridgeMessage = bridgeMessage;
+  }) : _wait = wait,
+       _cancel = cancel,
+       _bridgeMessage = bridgeMessage;
 
   final Future<T> Function(int timeoutMs) _wait;
   final Future<core.CancelOutcome> Function() _cancel;
@@ -131,20 +131,25 @@ class BlengEnd {
   final BlengFailureInfo? failure;
 }
 
+const _invalidTimeout = BlengFailureInfo(
+  domain: core.FailureDomain.input,
+  code: 'invalid_timeout',
+  message: 'timeout must be an integer between 1 ms and 24 hours',
+);
+
 /// Validates a timeout in milliseconds against `[1, 86_400_000]`.
 BlengFailureInfo? validateTimeoutMs(int timeoutMs) {
   if (timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
-    return const BlengFailureInfo(
-      domain: core.FailureDomain.input,
-      code: 'invalid_timeout',
-      message: 'timeout must be an integer between 1 ms and 24 hours',
-    );
+    return _invalidTimeout;
   }
   return null;
 }
 
-/// Converts [timeout] to milliseconds or throws [BlengOperationException] if out of range.
+/// Rejects fractional milliseconds before [Duration.inMilliseconds] truncates them.
 int durationToTimeoutMs(Duration timeout) {
+  if (timeout.inMicroseconds % Duration.microsecondsPerMillisecond != 0) {
+    throw const BlengOperationException(_invalidTimeout);
+  }
   final ms = timeout.inMilliseconds;
   final invalid = validateTimeoutMs(ms);
   if (invalid != null) {
@@ -165,30 +170,65 @@ BlengFailureInfo? validateMtu(int mtu) {
   return null;
 }
 
+/// Shared by direct pulls and stream listeners on one facade cursor.
+final class LanePullGuard {
+  LanePullGuard(this._message);
+
+  final String _message;
+  bool _pending = false;
+
+  void acquire() {
+    if (_pending) {
+      throw BlengOperationException(
+        BlengFailureInfo(
+          domain: core.FailureDomain.delivery,
+          code: 'delivery.pull_busy',
+          message: _message,
+        ),
+      );
+    }
+    _pending = true;
+  }
+
+  void release() => _pending = false;
+}
+
 /// Exposes a bounded pull cursor as a single-subscription Dart [Stream].
 ///
-/// Idle timeouts (`bleng.timeout`) transparently retry. Cancelling the stream subscription
+/// Pausing stops new pulls, including idle timeout (`bleng.timeout`) retries.
+/// A pending pull may still queue its event for resume. Cancelling the stream subscription
 /// calls [onDetach] only — it never stops a scan or disables a remote notification.
 Stream<T> pullLaneStream<T>({
+  required LanePullGuard guard,
   required Future<T> Function(Duration timeout) nextEvent,
   required bool Function(T event) isTerminal,
   required void Function() onDetach,
   Duration pollTimeout = defaultStreamPollTimeout,
 }) {
-  // Validate pollTimeout eagerly so invalid durations fail fast on listen.
+  // Validate before returning the stream, even if the caller never listens.
   durationToTimeoutMs(pollTimeout);
   late final StreamController<T> controller;
   var cancelled = false;
+  var pulling = false;
+  // StreamController also runs onCancel when it delivers done.
+  var detachOnCancel = true;
 
   Future<void> pump() async {
-    while (!cancelled && !controller.isClosed) {
+    // A pause/resume cycle can finish while the previous pull is still pending.
+    if (pulling) return;
+    while (!cancelled && !controller.isClosed && !controller.isPaused) {
+      pulling = true;
       try {
+        // Cancellation can precede an async pull_busy. Leave detached/closed
+        // precedence to nextEvent, but never detach another consumer's pull.
+        detachOnCancel = !guard._pending;
         final event = await nextEvent(pollTimeout);
         if (cancelled || controller.isClosed) {
           return;
         }
         controller.add(event);
         if (isTerminal(event)) {
+          detachOnCancel = false;
           await controller.close();
           return;
         }
@@ -200,9 +240,12 @@ Stream<T> pullLaneStream<T>({
           continue;
         }
         if (error.failure.code == 'delivery.detached') {
+          detachOnCancel = false;
           await controller.close();
           return;
         }
+        // A refused listener must leave the other consumer's pending pull intact.
+        if (error.failure.code == 'delivery.pull_busy') detachOnCancel = false;
         controller.addError(error);
         await controller.close();
         return;
@@ -212,17 +255,18 @@ Stream<T> pullLaneStream<T>({
           await controller.close();
         }
         return;
+      } finally {
+        pulling = false;
       }
     }
   }
 
   controller = StreamController<T>(
-    onListen: () {
-      unawaited(pump());
-    },
+    onListen: () => unawaited(pump()),
+    onResume: () => unawaited(pump()),
     onCancel: () {
       cancelled = true;
-      onDetach();
+      if (detachOnCancel) onDetach();
     },
   );
   return controller.stream;
@@ -234,12 +278,11 @@ BlengFailureInfo bridgeFailure(core.FailureDomain domain, String message) =>
 BlengFailureInfo centralClosedFailure([
   String message =
       'Central is closed; create a new owner to use Bluetooth again.',
-]) =>
-    BlengFailureInfo(
-      domain: core.FailureDomain.lifecycle,
-      code: 'central.closed',
-      message: message,
-    );
+]) => BlengFailureInfo(
+  domain: core.FailureDomain.lifecycle,
+  code: 'central.closed',
+  message: message,
+);
 
 BlengFailureInfo adapterBridgeFailure() =>
     bridgeFailure(core.FailureDomain.delivery, 'Native adapter bridge failed.');
@@ -268,15 +311,15 @@ BlengEndReason scanEndReasonOf(ffi.ForeignScanEndReason value) {
 }
 
 BlengEnd toScanEnd(ffi.ForeignScanEnd value) => BlengEnd(
-      reason: scanEndReasonOf(value.reason),
-      failure: value.failure == null ? null : toBlengFailureInfo(value.failure!),
-    );
+  reason: scanEndReasonOf(value.reason),
+  failure: value.failure == null ? null : toBlengFailureInfo(value.failure!),
+);
 
 BlengEnd toStreamEnd(ffi.ForeignStreamEndReason reason) => BlengEnd(
-      reason: reason == ffi.ForeignStreamEndReason.ownerClosed
-          ? BlengEndReason.ownerClosed
-          : BlengEndReason.detached,
-    );
+  reason: reason == ffi.ForeignStreamEndReason.ownerClosed
+      ? BlengEndReason.ownerClosed
+      : BlengEndReason.detached,
+);
 
 BlengEnd toConnectionEnd(ffi.ForeignConnectionEnd value) {
   final BlengEndReason reason;

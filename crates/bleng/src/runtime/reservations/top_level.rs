@@ -1,9 +1,9 @@
 //! Unified reservations for top-level commands that own no connection, scan, or GATT resource.
 //!
-//! Adapter power, device inventory, platform peer adoption, and companion association share one
-//! single-slot lifecycle per kind — reserve one slot, withhold early callbacks until dispatch is
-//! reconciled, record one terminal, retire once — and differ only in domain evidence and waiter
-//! answer. None of them is withdrawable after native dispatch (`NotCancellable`).
+//! Inventory and platform adoption both return command-correlated evidence. Each command owns
+//! its early callbacks, terminal and result until retirement, even if the caller drops its waiter.
+
+use std::collections::HashMap;
 
 use bleng_core::{BleEvent, CommandDispatchError, CommandId, DeviceRecord, PeripheralId};
 
@@ -15,10 +15,14 @@ use super::{
     DispatchResolution, ReconciliationFault,
 };
 
+// Split a budget of 64 active commands so stalled queries cannot consume adoption capacity.
+// The waiter registry only bounds live receivers and cannot enforce this limit.
+const MAX_ACTIVE_PER_KIND: usize = 32;
+
 #[derive(Default)]
 pub(in crate::runtime) struct TopLevelReservations {
-    devices: TopLevelCommand<Vec<DeviceRecord>>,
-    adoption: TopLevelCommand<PeripheralId>,
+    devices: TopLevelCommands<Vec<DeviceRecord>>,
+    adoption: TopLevelCommands<PeripheralId>,
 }
 
 impl TopLevelReservations {
@@ -63,10 +67,8 @@ impl TopLevelReservations {
         kind: TopLevelKind,
         command_id: CommandId,
     ) -> Option<CancellationDecision> {
-        match kind {
-            TopLevelKind::DevicesQuery => self.devices.request_cancellation(command_id),
-            TopLevelKind::AdoptPlatform => self.adoption.request_cancellation(command_id),
-        }
+        self.progress(kind, command_id)
+            .map(|_| CancellationDecision::NotCancellable)
     }
 
     pub(super) fn gate_event(
@@ -85,11 +87,11 @@ impl TopLevelReservations {
             BleEvent::DevicesListed {
                 command_id,
                 devices,
-            } => self.devices.record_evidence(*command_id, devices.clone()),
+            } => self.devices.record_evidence(*command_id, devices),
             BleEvent::PlatformPeerAdopted {
                 command_id,
                 peripheral_id,
-            } => self.adoption.record_evidence(*command_id, *peripheral_id),
+            } => self.adoption.record_evidence(*command_id, peripheral_id),
             _ => {}
         }
     }
@@ -132,12 +134,9 @@ impl TopLevelReservations {
     }
 
     pub(super) fn retire_completed(&mut self) -> impl Iterator<Item = CommandId> {
-        [
-            self.devices.retire_completed(true),
-            self.adoption.retire_completed(true),
-        ]
-        .into_iter()
-        .flatten()
+        self.devices
+            .retire_completed()
+            .chain(self.adoption.retire_completed())
     }
 }
 
@@ -162,8 +161,8 @@ fn adoption_owner(event: &BleEvent) -> Option<CommandId> {
     }
 }
 
-struct TopLevelCommand<E = ()> {
-    reserved: Option<TopLevelReservation<E>>,
+struct TopLevelCommands<E> {
+    reserved: HashMap<CommandId, TopLevelReservation<E>>,
 }
 
 struct TopLevelReservation<E> {
@@ -171,15 +170,17 @@ struct TopLevelReservation<E> {
     evidence: Option<E>,
 }
 
-impl<E> Default for TopLevelCommand<E> {
+impl<E> Default for TopLevelCommands<E> {
     fn default() -> Self {
-        Self { reserved: None }
+        Self {
+            reserved: HashMap::new(),
+        }
     }
 }
 
-impl<E> TopLevelCommand<E> {
+impl<E> TopLevelCommands<E> {
     fn require_available(&self) -> Result<(), WaiterError> {
-        if self.reserved.is_some() {
+        if self.reserved.len() >= MAX_ACTIVE_PER_KIND {
             return Err(WaiterError::OperationBusy);
         }
         Ok(())
@@ -188,12 +189,16 @@ impl<E> TopLevelCommand<E> {
     fn reserve(&mut self, command_id: CommandId, command: &str) {
         assert!(
             self.require_available().is_ok(),
-            "validated {command} is already reserved"
+            "validated {command} exceeds reservation capacity"
         );
-        self.reserved = Some(TopLevelReservation {
-            progress: CommandProgress::new(command_id),
-            evidence: None,
-        });
+        let previous = self.reserved.insert(
+            command_id,
+            TopLevelReservation {
+                progress: CommandProgress::new(command_id),
+                evidence: None,
+            },
+        );
+        assert!(previous.is_none(), "duplicate {command} reservation");
     }
 
     fn gate_event(
@@ -204,11 +209,10 @@ impl<E> TopLevelCommand<E> {
         let Some(command_id) = owner(&event) else {
             return Ok(Some(event));
         };
-        let Some(reserved) = self.reserved_for_cmd_mut(command_id) else {
-            return Ok(Some(event));
-        };
-        if reserved.progress.is_awaiting_dispatch_result() {
-            reserved.progress.buffer_dispatch_pending_event(event)?;
+        if let Some(progress) = self.progress_mut(command_id)
+            && progress.is_awaiting_dispatch_result()
+        {
+            progress.buffer_dispatch_pending_event(event)?;
             return Ok(None);
         }
         Ok(Some(event))
@@ -219,71 +223,46 @@ impl<E> TopLevelCommand<E> {
         command_id: CommandId,
         result: &Result<(), CommandDispatchError>,
     ) -> Option<DispatchResolution> {
-        let resolution = {
-            let progress = &mut self.reserved_for_cmd_mut(command_id)?.progress;
-            if result.is_ok() {
-                progress.resolve_accepted_dispatch()
-            } else {
-                progress.resolve_rejected_dispatch(DispatchAction::NoAction, |_| {
-                    BufferedEventDisposition::Discard
-                })
-            }
-        };
-        if result.is_err() {
-            self.reserved = None;
+        if result.is_ok() {
+            return Some(self.progress_mut(command_id)?.resolve_accepted_dispatch());
         }
-        Some(resolution)
-    }
-
-    fn request_cancellation(&self, command_id: CommandId) -> Option<CancellationDecision> {
-        self.reserved_for_cmd(command_id)
-            .map(|_| CancellationDecision::NotCancellable)
+        let mut reserved = self.reserved.remove(&command_id)?;
+        Some(
+            reserved
+                .progress
+                .resolve_rejected_dispatch(DispatchAction::NoAction, |_| {
+                    BufferedEventDisposition::Discard
+                }),
+        )
     }
 
     fn progress(&self, command_id: CommandId) -> Option<&CommandProgress> {
-        Some(&self.reserved_for_cmd(command_id)?.progress)
+        Some(&self.reserved.get(&command_id)?.progress)
     }
 
     fn progress_mut(&mut self, command_id: CommandId) -> Option<&mut CommandProgress> {
-        Some(&mut self.reserved_for_cmd_mut(command_id)?.progress)
+        Some(&mut self.reserved.get_mut(&command_id)?.progress)
     }
 
     fn evidence(&self, command_id: CommandId) -> Option<&E> {
-        self.reserved_for_cmd(command_id)?.evidence.as_ref()
+        self.reserved.get(&command_id)?.evidence.as_ref()
     }
 
-    fn record_evidence(&mut self, command_id: CommandId, evidence: E) {
-        if let Some(reserved) = self.reserved_for_cmd_mut(command_id)
-            && reserved.evidence.is_none()
-        {
-            reserved.evidence = Some(evidence);
+    fn record_evidence(&mut self, command_id: CommandId, evidence: &E)
+    where
+        E: Clone,
+    {
+        if let Some(reserved) = self.reserved.get_mut(&command_id) {
+            reserved.evidence.get_or_insert_with(|| evidence.clone());
         }
     }
 
-    fn retire_completed(&mut self, requires_evidence: bool) -> Option<CommandId> {
-        let reserved = self.reserved.as_ref()?;
-        let evidence_ready = !requires_evidence || reserved.evidence.is_some();
-        if !reserved.progress.is_complete(evidence_ready) {
-            return None;
-        }
-        let command_id = reserved.progress.command_id();
-        reserved.progress.confirm_completed();
-        self.reserved = None;
-        Some(command_id)
-    }
-
-    fn reserved_for_cmd(&self, command_id: CommandId) -> Option<&TopLevelReservation<E>> {
+    fn retire_completed(&mut self) -> impl Iterator<Item = CommandId> {
         self.reserved
-            .as_ref()
-            .filter(|reserved| reserved.progress.owns_command(command_id))
-    }
-
-    fn reserved_for_cmd_mut(
-        &mut self,
-        command_id: CommandId,
-    ) -> Option<&mut TopLevelReservation<E>> {
-        self.reserved
-            .as_mut()
-            .filter(|reserved| reserved.progress.owns_command(command_id))
+            .extract_if(|_, reserved| reserved.progress.is_complete(reserved.evidence.is_some()))
+            .map(|(command_id, reserved)| {
+                reserved.progress.confirm_completed();
+                command_id
+            })
     }
 }

@@ -17,7 +17,7 @@ flowchart LR
 
 ## 2. 三条跨端表面共用一套 `tools.rf` 18 场景内核
 
-React Native、Flutter 与 Tauri 2 共享 `tools/rf/plans.py` 中的 18 场景声明式计划、[`frontends/scene-contract/`](../../frontends/scene-contract/README.zh-CN.md) 定义的 38 字段 `run-status` + `action-ledger` 机器面词表，以及原子文件 IPC（`bleng-scene.json` / `bleng-scene-result.json`），全程零 Appium、零 WebDriverAgent、零外部 UI 注入服务。
+React Native、Flutter 与 Tauri 2 共享 `tools/rf/plans.py` 中的 18 场景声明式计划、[`frontends/scene-contract/`](../../frontends/scene-contract/README.zh-CN.md) 定义的 38 字段 `run-status` + `action-ledger` 机器面词表，以及原子文件 IPC（`bleng-scene.json` / `bleng-scene-receipt-<run_id>.json`），全程零 Appium、零 WebDriverAgent、零外部 UI 注入服务。
 
 | 表面（`--surface`） | 测试宿主目录 | 托管真机 RF 入口 | 进程内执行器 |
 |---|---|---|---|
@@ -31,19 +31,46 @@ React Native、Flutter 与 Tauri 2 共享 `tools/rf/plans.py` 中的 18 场景�
 2. **真机射频门禁（`tools.rf`）**：真实手机蓝牙控制器 + 经实时鉴证的物理 nRF52840 v2 BTP 外设 + 每场景独立封存证据包（`result.json`、`manifest.json`、外设回执与手机日志）。
 3. **ABI 冻结与发版准出**：仅由受审 `api-snapshots/`、`just binding::closed-loop` 与 `.plan/PLAN.md` 阶段准出条件管辖；任何单次真机通过仅作为候选事实归档于 `docs/testing/reports/`，绝不自动推导当前代码已通过或已冻结。
 
+### Handoff 动作与处理方
+
+[`handoffs.json`](../../tests/scenes/spec/handoffs.json) 定义协议名称与 ACK 标志。
+`tools/tests/scenes/test_handoff_vocabulary.py` 逐项核对 RN 与 Flutter 支持的名称和标志。
+
+- `subscription-enabled`、`subscription-disabled` 和 `connected` 只通告状态。RN 与 Flutter 写入
+  `handoff/NNN-<action>.req`（旧格式为 `handoff/<action>`）后立即继续。场景回执生成后文件仍可读取，
+  直到下一份计划启动时清空目录。移动端宿主不派发这些状态标记，也不回复 ACK。步骤通过仅证明应用已写入标记。
+  桌面端的 `radio-indication`、`radio-ccc-disable-reject` 和 `radio-recovery` 计划使用这些标记。
+- 移动端托管 RF 通过 `publish`、`hold-arm`、`hold-verify`、`hold-release`、`hold-reject`、`drop`、
+  `withdraw` 和 `resume` 控制外设。平台宿主负责 `background` 与 `activate`。命令须等待匹配的 `.ack`
+  （旧格式为 `<action>-applied`）。若 `background` 合并了 `publish` 与 `activate`，宿主在后台驻留、
+  发布、等待稳定及回到前台全部完成后只回复一次 ACK。
+- `peer-withdraw` 和 `peer-return` 需要直连外设夹具回复 ACK。RN 与 Flutter 在写入请求前拒绝这两项及未知名称，
+  移动端宿主不会为它们回复 ACK。
+
 ## 3. 上机前硬性前置条件
 
 - **会话授权与硬件安全**：任何真机安装与射频运行均须在当前对话获得用户明确授权。严禁隐式刷写固件、复位开发板、切换被测手机蓝牙开关、强杀外部 `adb` 守护进程或关闭未知第三方应用。
 - **Android 手机**：
-  - USB 调试仅连接目标手机（或显式传入 `--device <serial>`），**屏幕保持点亮且已解锁**，且被测包处于停止状态（`adb -s <serial> shell am force-stop <app-id>`；驱动拒绝接管已在运行的残留进程）。
+  - USB 调试仅连接目标手机（或显式传入 `--device <serial>`），**屏幕保持点亮且已解锁**，且被测包处于停止状态。若发现运行中的进程，停止本次操作并核实其归属。
   - 候选 APK 已基于最新原生产物构建（`just ffi::android-bleng-build`；Tauri 若改过 `frontends/dashboard` 须重新打包 APK，且使用系统 `rustup` 工具链编译 Android 目标）。
-  - 运行期 `BLUETOOTH_SCAN` 与 `BLUETOOTH_CONNECT` 权限已就绪（或显式传入 `--authorize-bluetooth-permissions --use-root`）。
+  - 驱动要求 `--authorize-bluetooth-permissions`。RN 还需提供 `--app-id` 和 `--activity`。仅在获授权后使用 `--use-root`，限测试宿主权限和场景 IPC。
+  - 单场景、探针和批处理均以普通 shell 身份执行 `adb shell pm install -r` 安装宿主 APK。若 Android 阻止安装或要求确认，须交由操作人员处理，禁止以 root 重试或关闭系统提示。即使请求已授权使用 root 管理权限和执行 IPC，场景和批处理复核仍要求安装回执明确记录 `use_root=false`、`test_only=false` 和 `grant=false`。
 - **iPhone 真机**：
   - 屏幕点亮且已解锁（可先跑只读预检 `pixi run just apple::ios-device-doctor`）。
-  - 已用本机 Xcode 开发者证书签名构建真机 `.app`（Team ID 配置于本地未跟踪的 `blehub.local.toml` `[apple].development_team`；钥匙串解锁始终由人工完成）。
+  - 已用本机 Xcode 开发者证书签名构建真机 `.app`（Team ID 配置于本地未跟踪的 `blengine.local.toml` `[apple].development_team`；钥匙串解锁始终由人工完成）。
 - **nRF52840 Multifunction Fault v2 + BTP 外设（`dk_a` / `dk_b`）**：
-  - 串口与 J-Link 序号映射在本地 `blehub.local.toml`，对应 `tests/peripherals/nrf52840/firmware/{contracts,profiles}/` 下受审的 v2 契约与 Profile。
+  - 串口与 J-Link 序号映射在本地 `blengine.local.toml`，对应 `tests/peripherals/nrf52840/firmware/{contracts,profiles}/` 下受审的 v2 契约与 Profile。
   - 每次运行的 `--output` 必须指向**尚未存在的新目录**（同一天重跑可递增 `-a`、`-b` 后缀），驱动拒绝覆盖旧证据目录。
+
+### 核对宿主与运行身份
+
+三个宿主的串行监听器均在执行前将最近接纳的场景运行编号写入 `bleng-scene-claim.txt`。重启时会跳过与该编号匹配的遗留计划以及已有回执的运行。每次尝试需使用新的运行编号。接纳标记只说明开始执行，判定通过仍需核验回执和清理结果。
+
+本机配置写入 Git 已忽略的 `blengine.local.toml`，模板名为 `blengine.local.example.toml`。签名覆盖项为 `BLENG_APPLE_DEVELOPMENT_TEAM`。广播名和读回值取自[本次会话的 profile](../../tests/peripherals/nrf52840/README.zh-CN.md)。镜像契约描述已安装的二进制。RN 和 Flutter 双设备探针、RN iOS 系统探针由 `open` 步骤接收外设名、读取 UUID 和期望字节，使用新计划前需重新构建测试宿主。
+
+iOS 驱动以 `--bleng-test-run-id <uuid>` 启动宿主，在 `Documents/bleng-test-identity/<uuid>/` 核验原生挑战响应。批处理共用启动身份，每个场景按自身 run ID 核验回执。RN 工程位于 `tests/consumers/react-native-bleng/ios/`，scheme 为 `BlengHost`，真机产物为 `BlengHost.app`。`BLENG_TEST_NAV` 和 `BLENG_TEST_CLOSE` 是诊断日志，不能代替回执。
+
+排查 RF 协调问题时，Apple 后端测试从 `BLENG_RF_COORDINATION` 读取协调目录。多外设配置使用 `BLENG_RF_MULTI_LINK`、`BLENG_RF_MULTI_PEERS` 和 `BLENG_RF_MULTI_FAULT`。取消控制通知使用 `dev.blengine.rf.control.` 前缀。由对应驱动生成本轮协调数据，勿复用旧令牌。
 
 ## 4. 分步执行命令
 
@@ -131,3 +158,45 @@ pixi run just tauri::ios-manual-bonding <设备与外设参数> --authorize-manu
 - **首屏固定视口不得溢出**：自动化计划绝不执行手势滚动；`action-ledger` 是首屏固定视口的最底部锚点，若新增控件将其挤出屏幕，Android 驱动会立即报 `PlanError: the pinned surface overflows the screen` 失败，此时必须压缩 UI 布局而非修改计划。
 - **超时绝不是合法能力回答**：平台可选能力（`auto-connect`、`request-mtu`、`connection-priority`、`gatt-cache-refresh`、`bond`）必须明确结算为 `done` 或携带 `*.not_supported` 错误码的 `unsupported`，任何超时或未分类报错均按缺陷排查。
 - **离线证据包复核与报告归档**：运行 `pixi run python -m tools.rf.evidence <attempt_dir>`（或 `just react-native::formal-host-scan-verify <attempt_dir>`）可在零硬件条件下离线复核哈希与回执完整性。实测完成后按规范写入 `docs/testing/reports/YYYY-MM/YYYY-MM-DD-<topic>.md`，记录候选二进制哈希、手机与固件信息、逐场景结果以及**明确未执行的范围**。
+
+## 6. 独立移动端 RF 探针
+
+使用 `python -m tools.rf probe` 单独验证一项行为。`scene` 和 `sequence` 从 18 场景目录中选取场景。探针独立运行，不计入 `smoke`、`gate` 或 `full`。
+
+| `--probe` | 支持的宿主 | 通过时验证的行为 |
+|---|---|---|
+| `pair` | Android 和 iOS 上的 RN、Flutter、Tauri | 建立两条不同的连接。读取 A 并断开 A 后，应用仍能通过 B 的原连接读取数据。全程不涉及系统蓝牙配对。 |
+| `overlap` | 同上，覆盖六种组合 | 外设挂起 B 的读取操作期间，A 能完成读取。解除挂起后，B 的原读取操作无需重试即可完成。断开 A 后 B 仍保持连接。 |
+| `permission` | 仅 Android 上的 Tauri | A 已连接且读取操作挂起时，撤销 `BLUETOOTH_CONNECT` 会使 Android 终止本次绑定的测试进程。 |
+
+RN 和 Flutter 每次运行都会生成含 `dualProbe` 阶段的 harness 计划（`pair` 对应 `dual-link-survival`，`overlap` 对应 `dual-att-progress`）。`tools/rf/probe_native.py` 生成计划，并按运行 ID 严格核对步骤顺序与回执。Tauri 使用 `tools/rf/probe_tauri.py` 生成的 Dashboard 步骤。`tools/scenes/plan_schema.py` 校验常规场景计划。动态探针单独校验，常规场景（包括 Tauri harness 计划）仍不能使用 `dualProbe`。
+
+### 运行探针
+
+先满足第 3 节的前置条件，再将引号内的占位符替换为获授权的设备、候选产物及 `dk_a` / `dk_b` 映射对应的规范 USB 标识。每次使用新的输出目录。两种双链路探针都要求两块不同的 DK，分别租用独立串口，且禁止传入 `--authorize-revoke-connect`。所有 Android 探针均须传入 `--authorize-bluetooth-permissions --use-root`，权限范围限于测试宿主权限管理与场景 IPC。仅 `permission` 要求显式授权撤权，且只能使用 DK A。
+
+```sh
+pixi run python -m tools.rf probe --surface rn --platform ios --probe pair \
+  --device "<udid>" --app "<host.app>" --app-tree-sha256 "<tree-hash>" \
+  --dk-a-identity "<identity-a>" --dk-b-identity "<identity-b>" \
+  --authorize-install --authorize-fixture-start --output .work/probes/rn-ios-pair-a
+
+pixi run python -m tools.rf probe --surface flutter --platform android --probe overlap \
+  --device "<serial>" --apk "<host.apk>" --apk-sha256 "<apk-hash>" \
+  --dk-a-identity "<identity-a>" --dk-b-identity "<identity-b>" \
+  --authorize-install --authorize-fixture-start --authorize-bluetooth-permissions --use-root \
+  --output .work/probes/flutter-android-overlap-a
+
+pixi run python -m tools.rf probe --surface tauri --platform android --probe permission \
+  --device "<serial>" --apk "<host.apk>" --apk-sha256 "<apk-hash>" \
+  --dk-a-identity "<identity-a>" --authorize-revoke-connect \
+  --authorize-install --authorize-fixture-start --authorize-bluetooth-permissions --use-root \
+  --output .work/probes/tauri-android-permission-a
+```
+
+### 判读探针证据
+
+将 `plan.json`、`result.json`、`manifest.json` 与会话及外设记录一并保留。失败也会封存，须检查 `result.json` 中的 `status=passed` 和 `cleanup_errors=[]`。即使 `probe=passed`，证据范围仍为 `scope=mobile-rf-probe`，`host_gate_status=pending`。第 5 节的场景回放命令不能认证探针结果。
+
+- 对于 `pair` 和 `overlap`，`receipt.json` 必须与运行 ID、场景、驱动及步骤顺序一致，能区分两条连接并确认 B 存活，同时证明只读值与冻结的 profile 一致且关闭后资源归零。`overlap` 还要求外设记录同一张 B 端票据的 `hold-arm`、`hold-verify` 和 `hold-release`。
+- 对于 `permission`，核对 A 端读取挂起记录、`system-start.json` 和 `permission.json`，确认原进程身份、CONNECT 已被拒绝及系统退出原因 8（`PERMISSION CHANGE`）。执行器在应答挂起确认前停止 IPC，随后在清理阶段恢复权限。常规 IPC 回执、超时、强制停止或替换进程都不能证明此次退出。进程死亡本身也不能证明资源归零。

@@ -1,6 +1,7 @@
 import 'dart:ffi' as dart_ffi;
 import 'dart:io' as io;
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter_bleng/flutter_bleng.dart';
 import 'package:flutter_bleng/src/generated/bleng_ffi.dart' as ffi;
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +21,40 @@ external int _blengCentralRetain(int handle);
   assetId: _uniffiAssetId,
 )
 external int _blengCentralRetire(int token);
+
+// flutter_tester has no SwiftPM plugin and hooks_runner filters BLENG_*.
+// Publish this one explicit image to LookupInProcess for the lifetime of the VM.
+void _loadStandaloneImage() {
+  final path =
+      io.Platform.environment['BLENG_MACOS_DYLIB'] ??
+      io.Platform.environment['BLENG_FFI_LIBRARY_PATH'];
+  if (path == null || path.isEmpty || !io.File(path).existsSync()) {
+    throw StateError('Set BLENG_MACOS_DYLIB to the standalone test dylib.');
+  }
+  final process = dart_ffi.DynamicLibrary.process();
+  if (process.providesSymbol('bleng_central_retain')) {
+    throw StateError('A BLEngine image is already linked into this process.');
+  }
+  final dlopen = process
+      .lookupFunction<
+        dart_ffi.Pointer<dart_ffi.Void> Function(
+          dart_ffi.Pointer<Utf8>,
+          dart_ffi.Int32,
+        ),
+        dart_ffi.Pointer<dart_ffi.Void> Function(dart_ffi.Pointer<Utf8>, int)
+      >('dlopen');
+  const rtldNowGlobal = 0x2 | 0x8; // Darwin RTLD_NOW | RTLD_GLOBAL
+  final handle = using(
+    (arena) => dlopen(
+      io.File(path).absolute.path.toNativeUtf8(allocator: arena),
+      rtldNowGlobal,
+    ),
+  );
+  if (handle == dart_ffi.nullptr ||
+      !process.providesSymbol('bleng_central_retain')) {
+    throw StateError('Cannot resolve BLEngine retention from $path');
+  }
+}
 
 class _DirectMacosRetentionBridge implements BlengLifecycleBridge {
   final Map<int, int> _tokens = <int, int>{};
@@ -59,12 +94,14 @@ class _DirectMacosRetentionBridge implements BlengLifecycleBridge {
 }
 
 void main() {
-  final enabled = io.Platform.isMacOS &&
+  final enabled =
+      io.Platform.isMacOS &&
       io.Platform.environment['BLENG_MACOS_SMOKE'] == '1';
 
   test(
     'live macOS FFI Central.nativeApple + bleng_central_retain/retire smoke',
     () async {
+      _loadStandaloneImage();
       final bridge = _DirectMacosRetentionBridge();
 
       // 1. Construct Central.nativeApple() directly over dart:ffi and verify retention ABI
@@ -87,7 +124,7 @@ void main() {
       await central.close();
     },
     skip: !enabled
-        ? 'Set BLENG_MACOS_SMOKE=1 on macOS (or run `just flutter::macos-smoke`).'
+        ? 'Set BLENG_MACOS_SMOKE=1 and BLENG_MACOS_DYLIB on macOS (or run `just flutter::macos-smoke`).'
         : null,
   );
 }

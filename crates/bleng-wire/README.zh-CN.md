@@ -9,7 +9,7 @@
 ```mermaid
 flowchart LR
     Core["bleng-core (feature = wire)"] -->|"零拷贝重导出"| Wire["crates/bleng-wire"]
-    Wire -->|"ClientRequest / ServerFrame"| Daemon["bleng-server 四种承载"]
+    Wire -->|"ClientRequest / ServerFrame"| Daemon["bleng-server 本地传输承载"]
     Wire -->|"ts-rs 逐字节门禁"| TS["@blengine/bleng-wire"]
     Fixtures["fixtures/*.json"] -->|"Rust 往返校验"| Wire
     Fixtures -->|"前端 Reducer 校验"| Dash["frontends/dashboard"]
@@ -20,12 +20,16 @@ flowchart LR
 
 | 导出项 | 职责与契约规则 |
 |---|---|
-| `PROTOCOL_VERSION`（当前 `10`） | 协议版本号，守护进程在 `hello` 握手时严格精确比对，任何帧结构变更必须递增 |
+| `PROTOCOL_VERSION`（当前 `11`） | 协议版本号，守护进程在 `hello` 握手时严格精确比对，任何帧结构变更必须递增 |
 | `MAX_REQUEST_FRAME_BYTES` / `MAX_RESPONSE_FRAME_BYTES` | 入站请求帧上限 `64 KiB`、出站响应帧上限 `4 MiB`，越界立即拒绝 |
 | `ClientRequest` | 客户端可发送的全部指令（`hello`、`status`、`cancel`、`scanStart`/`Stop`/`Watch`、`connect`/`disconnect`、GATT 与描述符读写、RSSI/MTU/优先级/缓存刷新、配对、设备清点/认领、订阅、`quit`） |
 | `ServerFrame` | 守护进程返回的全部类型化响应与异步推送帧（含 `hello` 全量租约快照、广播 `event`、`gatt`、`notification`、`connectionEnded`、`error` 等） |
 | `bleng-core` 重导出记录 | `AdapterSnapshot`、`DeviceRecord`、`GattService`、`MtuInfo`、`BondState`、`CancelOutcome` 等直接复用 `bleng-core` 结构体，零冗余 `*Dto` 拷贝 |
 | 线协议专用词表 | `ErrorCategory`（`protocol` / `identity` / `request` / `host` / `adapter`）、`AdoptSource`、`Subscription` |
+
+客户端与守护进程必须一起升级。v11 支持按 `requestId` 定向取消，要求通知值携带 `subscription`，
+并新增异步推送帧 `gattInvalidated`。其 `connection` 和 `session` 精确标识需丢弃的拓扑，链路可以继续保持连接。
+v10 可能静默忽略目标 ID，误取消其他连接。握手被拒绝时不得降级重试。
 
 ## 编码与三轴错误帧规则
 

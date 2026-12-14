@@ -11,6 +11,8 @@ It does not install, launch, register a device or touch an Apple account.
 from __future__ import annotations
 
 import argparse
+import plistlib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -18,9 +20,11 @@ from pathlib import Path
 from tools.platform.ios import preflight as ios_preflight
 from tools.platform.ios.native_common import tree_sha256
 from tools.react_native.ios_consumer import (
+    DEVICE_DERIVED_DATA,
     HOST_SCHEME,
     HOST_XCODEPROJ,
     IOS_ROOT,
+    NATIVE_TEST_TARGET,
     build,
     signed_bundle_id,
 )
@@ -28,18 +32,29 @@ from tools.react_native.ios_consumer import (
 # The signed product may carry a UI-test bundle (the scene lane) or the native contract bundle;
 # both are embedded in the App's PlugIns, which is where the installed product looks for them.
 TEST_BUNDLES = (
-    "BleHubBlengHostUITests.xctest",
-    "BleHubBlengHostNativeTests.xctest",
+    f"{ios_preflight.RN_UI_TEST_TARGET}.xctest",
+    f"{NATIVE_TEST_TARGET}.xctest",
 )
 
-DERIVED_DATA = IOS_ROOT / "build" / "device-derived"
+DERIVED_DATA = DEVICE_DERIVED_DATA
 # Debug, not Release: this target uses `@testable import BlengReactNative`, which needs a
-# module built with `-enable-testing`. A Release pod has testability off by construction, and the
+# module built with `-enable-testing`. A Release build has testability off by default, and the
 # failure reads as "Unable to resolve Swift module dependency to a compatible module" — i.e. it
 # looks like a missing slice, not a configuration choice. Testability is a property of the test
 # harness here, not of the App under test.
 CONFIGURATION = "Debug"
 PRODUCTS = DERIVED_DATA / f"Build/Products/{CONFIGURATION}-iphoneos"
+
+
+def _device_manifest(app: Path) -> Path | None:
+    # DerivedData can span host renames, simulator builds and SDK upgrades.
+    sdk = plistlib.loads((app / "Info.plist").read_bytes()).get("DTSDKName")
+    if not isinstance(sdk, str) or not re.fullmatch(
+        r"iphoneos[0-9]+(?:\.[0-9]+)*", sdk
+    ):
+        return None
+    manifest = app.parent.parent / f"{HOST_SCHEME}_{sdk}-arm64.xctestrun"
+    return manifest if manifest.is_file() and not manifest.is_symlink() else None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -116,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     app = PRODUCTS / f"{HOST_SCHEME}.app"
-    xctestrun = next(DERIVED_DATA.glob("Build/Products/*.xctestrun"), None)
+
     if not app.is_dir():
         print(
             f"formal_ios_device_test_build=failed error=missing app: {app}",
@@ -142,9 +157,10 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    xctestrun = _device_manifest(app)
     if xctestrun is None:
         print(
-            "formal_ios_device_test_build=failed error=no xctestrun in derived data",
+            f"formal_ios_device_test_build=failed error=no matching xctestrun for {app}",
             file=sys.stderr,
         )
         return 2

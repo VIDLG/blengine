@@ -24,11 +24,52 @@ Run `pixi run just --list --list-submodules` for the complete list:
 - **`just binding::*`**: 6-file reviewed API snapshots (`snapshot-check`), human freeze inventory (`freeze-inventory-check`), mechanical RN / Tauri / Flutter API parity (`api-parity`), and closed-loop verification (`closed-loop`, `closed-loop-offline`).
 - **`just ffi::*`**: two-component (`bleng_core` + `bleng_ffi`) prebuilt Apple XCFramework and Android AAR staging plus symbol/ELF audits (`apple-bleng-package`, `android-bleng-build`, `android-bleng-audit`).
 - **`just react-native::*`**: `ubrn-generated-check`, formal consumer typecheck/tests/minify, managed Android/iOS 18-scene RF sequences, and TypeDoc site verification.
-- **`just flutter::*`**: `generated-check`, package/app static analysis and tests (`gate`), live macOS FFI smoke (`macos-smoke`), Android R8 minification audit (`consumer-android-minify`), signed iOS device build (`consumer-ios-device-build`), and managed Android/iOS 18-scene RF sequences.
+- **`just flutter::*`**: `generated-check`, package/app static analysis and tests (`gate`), macOS app linkage (`consumer-macos-build`) and standalone dylib testing (`macos-smoke`), Android R8 minification audit (`consumer-android-minify`), signed iOS device build (`consumer-ios-device-build`), and managed Android/iOS 18-scene RF sequences.
 - **`just tauri::*`**: Tauri plugin, workbench, quickstart, macOS radio scenes, and Android/iOS managed RF sequences (`gate`, `scenes`, `apple-*`, `android-*`, `ios-*`).
 - **`just desktop::*`**: `bleng-desktop` CLI/daemon, shared `frontends/dashboard` build/freshness, and Playwright Chrome E2E (`desktop-e2e`).
 - **`just android::*` / `just apple::*` / `just peripheral::*`**: host SDK/signing preflight, stale lease recovery, and standalone **nRF52840 Multifunction Fault v2 + BTP** fixture checks.
 - **`just package::*`**: local deliverable assembly and verification under `dist/` (`all`, `maven`, `apple`, `verify`, `stale`, `smoke`, `gate`, `release`).
+
+## Cross-framework contracts
+
+`pixi run just binding::api-parity` checks the method and command inventory. `pixi run just test::facade-contract` executes the public RN, Flutter and Tauri guest APIs against [shared cases](../../testkits/facade-contract.json). Add cases here for MTU, timeout bounds, cancellation receipts and failure projection; keep language-specific edge cases next to the corresponding adapter. A wait deadline must leave the result available for retry.
+
+The shared cases exercise production facades with test doubles at the native or transport boundary. They protect shared behavior such as MTU and timeout bounds and stable failure codes. Adapters validate transport input before conversion, including fractional numbers and malformed IDs. Rust still enforces the [shared limits](../../crates/bleng-core/src/contract/types.rs) for direct callers.
+
+`pixi run just verify` runs the API parity and snapshot unit tests once through `desktop::tool-test`, compares freshly generated snapshots via `binding::snapshot-compare` and runs `test::facade-contract` against checkout sources. Before the first run, prepare the RN host and Flutter dependencies with `pixi run just react-native::formal-host-install` and `pixi run just flutter::pub-get`. The tests reuse the host's Jest toolchain and run Flutter with `--no-pub`. They do not install packages, launch a device or validate native binaries. Run `pixi run just test::tools` separately for the full Python tooling suite. When a change also touches the peripheral fixtures, choose `test::tools-fixture` instead. It already includes the tool tests. The named Python filters overlap with the full suite.
+
+The Rust, dashboard, facade, React Native host, Flutter, packaging and tooling test recipes print one summary per test process and keep the child output under `.work/logs/`. Recipes invoke Cargo and Gradle directly. Output filters such as `rtk` are optional local tools. Pixi supplies PyYAML for structural workflow checks. Flutter tests reuse prepared dependencies with `--no-pub`. CI streams the Python and dashboard suites directly into the job log. A failed command prints up to 24 lines with failing case names when available. The child exit code determines success. An empty pytest selection returns 5. Use `BLENG_VERBOSE=true pixi run just test::tools lifecycle` for live output. See [tooling discovery](../../tools/tests/README.md) for the targeted commands.
+
+## Package checks
+
+`verify` includes `package::gate`, which runs packaging tests and verifies existing artifacts. An empty `dist/` passes. To test installed npm tarballs without checkout aliases, run `pixi run just package::smoke`. It runs `package::all` first to pack three npm packages and the Flutter archive.
+
+[Linux package CI](../../.github/workflows/packages.yml) verifies all four packages and checks freshness. It uses a separate `BLENG_DIST` for `package::tauri-guest` (including core) to check release export and checksums. Exporting RN or Flutter requires exactly one `BlengFfiNative` XCFramework ZIP. [Release CI](../../.github/workflows/release.yml) brings in the Apple and Android artifacts before exporting and verifying the full release and running `package::release-smoke`.
+
+[Hosted macOS CI](../../.github/workflows/ci.yml) runs software checks. Both CI and Release build and audit the unsigned Apple package and run `package::apple-smoke` for iOS Simulator and macOS. Verify that all three release manifests (RN iOS, Flutter iOS, Flutter macOS) pin the same ZIP and checksum. For Flutter, check the generated anchor in both targets. Keep development signing, physical devices and leased RF runs on a private managed Mac. See the [Apple gate map](apple.md).
+
+On macOS, pack matching Flutter and Apple artifacts before `pixi run just flutter::macos-archive-smoke`. It creates a temporary app outside the checkout, builds Debug and Release offline and checks each architecture against the packaged anchor for symbols required by dynamic lookup.
+
+## Lifecycle checks
+
+`pixi run just test::bleng` includes small exhaustive RSSI, GATT rediscovery, subscription and two-link models. They reorder dispatch, cancellation, invalidation, terminal evidence and late callbacks within causal constraints. Two links deliberately reuse characteristic IDs: cancelling or retiring one must not settle the other’s operations or misroute notifications. These models check the production actor, waiters, reservations and publication order, not all BLE operations or thread schedules.
+
+`pixi run just test::offline-stress` runs five explicit in-memory probes: engine owner/connection/held-read cleanup, notification bursts at both the count and byte limits, daemon lease reattachment, Tauri owner reopening at submission capacity and bounded retention of unread subscriptions across GATT sessions. It is separate from `verify` and runs in macOS CI. Checkpoint counts measure logical resources, not OS heap usage or long-duration RF stability. Never run all ignored tests to select these probes.
+
+### Targeted hardware checks
+
+- `pixi run just tauri::apple-peer-loss 10` uses both managed nRF fixtures on macOS. The optional duration is a 0–300 second dwell split across DK-A's unrequested disconnect. The check requires a fresh read on DK-B with the original connection ID, firmware advertising recovery and clean shutdown. See the [dual-link evidence](reports/2026-12/2026-12-14-apple-multi-link-recovery.md).
+- `python -m tools.rf probe --surface tauri --platform android --probe service-changed` requires a pinned workbench APK, designated phone, DK-A, explicit fixture and install authorizations and a fresh output directory. Follow the [full invocation](reports/2026-12/2026-12-14-android-service-changed-preflight.md) with the current candidate. The probe explicitly subscribes to `2A05`, adds a temporary service, waits for the database to expire without pulling notification values, rediscovers, reads back a challenge and verifies the same peer and connection epochs. It removes its service and restores the original value on close.
+
+## Delivery benchmark
+
+Run on an idle host, separately from builds, stress tests and other benchmarks:
+
+    pixi run just test::delivery-bench
+
+The [standalone benchmark](../../crates/bleng-ffi/benches/delivery.rs) uses the in-memory backend and optimized builds. Each row warms up for at least 32 bursts and touches every active stream, times 128 bursts, then measures allocations in a separate 128-burst pass. A burst is 64 advertisements (name, service UUID, 64 manufacturer bytes and 32 service bytes) or 64 notifications of 244 bytes. Multi-link cases rotate one burst at a time across 1, 4, 16 or 64 live subscriptions. Each pull requests at most 1 or 64 items via the batch API. Source, round, order, item count and shutdown resource counts are checked.
+
+CSV throughput is events per second. Percentiles are microseconds from injecting a prepared burst through draining it via the Rust FFI view, including scheduling and validation. Allocation counts and requested bytes per event exclude fixture creation; reallocations count at their full requested size. Peak bytes are the largest estimated net increase in live requested bytes within a burst, **including input preparation**. Counters cover all threads of the benchmark process. These are not RSS, foreign runtime, serialization or radio measurements. Compare repeated runs on the same host and toolchain. This is a diagnostic, not a release threshold.
 
 ## Validation tiers
 
@@ -36,7 +77,7 @@ Run `pixi run just --list --list-submodules` for the complete list:
 flowchart BT
     T1["L1: Core & Conformance"] -->|"cargo test"| T2["L2: Backend Unit Tests"]
     T2 -->|"host mapping"| T3["L3: FFI, R8 & Snapshots"]
-    T3 -->|"api-parity"| T4["L4: Consumers & Fakes"]
+    T3 -->|"api-parity + facade-contract"| T4["L4: Consumers & Fakes"]
     T4 -->|"leased hardware"| T5["L5: Physical RF Suites"]
 ```
 
@@ -45,7 +86,7 @@ flowchart BT
 | Core Rust / contract | `pixi run just test::core`, `test::conformance`, `binding::snapshot-check` | Unrelated hardware RF or destructive clean |
 | Platform backends | `cargo test -p bleng-backend-apple` / `bleng-backend-android`, `just ffi::android-bleng-build` | Unleased phone sequences |
 | React Native | `just react-native::ubrn-generated-check`, `formal-host-check`, `formal-host-test`, `binding::api-parity` | Unauthorized device install or RF |
-| Flutter | `just flutter::gate`, `flutter::macos-smoke`, `binding::api-parity` | Unauthorized device install or RF |
+| Flutter | `just flutter::gate`, `flutter::consumer-macos-build`, `flutter::macos-smoke`, `binding::api-parity` | Unauthorized device install or RF |
 | Desktop / Tauri | `just desktop::web-test`, `tauri::gate`, `desktop::desktop-e2e`, `binding::api-parity` | Live radio scenes without authorization |
 | Repo-wide pre-commit gate | `pixi run just fmt`, `just lint`, `just verify`, `just test::tools`, `just docs-check-mermaid` | Physical RF, firmware flashing, code signing |
 | Physical device & RF | Explicit leased runs per platform guide below (requires user authorization in current session) | Silent firmware flash, toggling DUT Bluetooth, killing foreign apps |

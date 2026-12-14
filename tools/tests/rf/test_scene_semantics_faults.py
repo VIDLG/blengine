@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
+
+from tests.peripherals.nrftest_fixture.fault_control import Operation, Winner
 
 from tools.tests.support.scene_semantics_harness import (
     CANCEL_CONNECT_SCENE,
@@ -30,6 +33,7 @@ from tools.tests.support.scene_semantics_harness import (
     _disconnect_ledger,
     _disconnect_projection,
     _dispatch_ledger,
+    _FaultPeer,
     _frame,
     _ledger,
     _parked_ledger,
@@ -62,7 +66,7 @@ class SceneSemanticsFaultTests(SceneSemanticsMixin, unittest.TestCase):
             },
             values={
                 "queue": {
-                    "cancel": "operation/bleng.cancelled: BLeng operation was cancelled"
+                    "cancel": "operation/bleng.cancelled: Bleng operation was cancelled"
                 },
                 "settle": {
                     "completed-value": f"{IO['uuid']}: 1 bytes [00]",
@@ -70,7 +74,7 @@ class SceneSemanticsFaultTests(SceneSemanticsMixin, unittest.TestCase):
                 },
             },
         )
-        fixture = _Peer()
+        fixture = _FaultPeer(self.last_output.parent, CANCELLATION_SCENE)
         options = self._options()
         options.update(fixture=fixture)
         return driver, fixture, options
@@ -181,7 +185,7 @@ class SceneSemanticsFaultTests(SceneSemanticsMixin, unittest.TestCase):
             },
             values={"open": receipt_values, "settle": receipt_values},
         )
-        fixture = _Peer()
+        fixture = _FaultPeer(self.last_output.parent, WRITE_REJECT_SCENE)
         options = self._options()
         options.update(fixture=fixture)
         return driver, fixture, options
@@ -303,7 +307,7 @@ class SceneSemanticsFaultTests(SceneSemanticsMixin, unittest.TestCase):
             values={"settle": receipt_values, "collect": receipt_values},
             subscription={**SUBSCRIPTION, "mode": mode},
         )
-        fixture = _Peer(bytes.fromhex(SUBSCRIPTION["value"]))
+        fixture = _FaultPeer(self.last_output.parent, CCC_ENABLE_REJECT_SCENE, mode)
         options = self._options()
         options.update(fixture=fixture)
         return driver, fixture, options
@@ -405,7 +409,7 @@ class SceneSemanticsFaultTests(SceneSemanticsMixin, unittest.TestCase):
             },
             subscription={**SUBSCRIPTION, "mode": mode},
         )
-        fixture = _Peer(bytes.fromhex(SUBSCRIPTION["value"]))
+        fixture = _FaultPeer(self.last_output.parent, CCC_DISABLE_REJECT_SCENE, mode)
         options = self._options()
         options.update(fixture=fixture)
         return driver, fixture, options
@@ -416,6 +420,44 @@ class SceneSemanticsFaultTests(SceneSemanticsMixin, unittest.TestCase):
         driver, _, options = self._ccc_disable(delivered=False)
         driver.drive(CCC_DISABLE_REJECT_SCENE, options)
         self.assertEqual(options["observations"], list(CCC_DISABLE_REJECT_SCENE.trace))
+
+    def test_a_passing_app_cannot_replace_the_exact_retired_receipt(self) -> None:
+        cases = (
+            (self._cancellation, lambda status: None),
+            (
+                self._write_reject,
+                lambda status: replace(
+                    status,
+                    ticket=replace(status.ticket, sequence=status.ticket.sequence + 1),
+                ),
+            ),
+            (
+                self._ccc_enable,
+                lambda status: replace(
+                    status,
+                    ticket=replace(status.ticket, operation=Operation.RESPONSE_WRITE),
+                ),
+            ),
+            (
+                lambda: self._ccc_disable(delivered=True),
+                lambda status: replace(status, winner=Winner.COMMIT),
+            ),
+        )
+        for build, corrupt in cases:
+            driver, fixture, options = build()
+            release = fixture.release_hold
+
+            def corrupted_release(*args, corrupt=corrupt, release=release, **kwargs):
+                return corrupt(release(*args, **kwargs))
+
+            fixture.release_hold = corrupted_release
+            with self.subTest(scene=driver._scene.name):
+                with self.assertRaisesRegex(RuntimeError, "peer hold receipt"):
+                    driver.drive(driver._scene, options)
+                self.assertEqual(options["observations"], [])
+                self.assertEqual(
+                    sum(c.startswith("release:") for c in fixture.calls), 1
+                )
 
     def test_a_refused_disable_that_keeps_delivering_is_probed_too(self) -> None:
         driver, fixture, options = self._ccc_disable(delivered=True)

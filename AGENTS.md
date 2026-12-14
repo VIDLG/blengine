@@ -28,7 +28,8 @@ plan, freeze ABI, or turn a pending gate into a pass.
   and test hosts. Precompiled native binaries (`BlengFfiNative-<v>.xcframework.zip` +
   `dev.blengine:bleng` AAR) serve as RN and Flutter's shared binary delivery channel so mobile
   integrators never install Rust/NDK. App-level signing/notarization belongs to the integrator;
-  only development signing for a physical iPhone stays a human step here. Local deliverables live
+  agents may sign development builds of repository test hosts using existing local credentials.
+  Local deliverables live
   under `dist/` (`pixi run just package::all`, `package::maven`, `package::apple`,
   `package::release`, `package::rn-spm-manifest`, `package::flutter-spm-manifest`,
   `package::verify`, `package::stale`, `package::smoke`, `package::gate`). `.work/` is governed
@@ -39,7 +40,7 @@ plan, freeze ABI, or turn a pending gate into a pass.
 - **One backend per platform, in Rust:**
   - **Apple (`backends/apple`, `bleng-backend-apple`):** CoreBluetooth directly via `objc2` (no
     Swift backend, no UniFFI handoff). Shared by desktop (`bleng`), Tauri desktop/iOS, RN iOS, and
-    Flutter iOS/macOS (`BlengFfiNative.xcframework` / `libbleng_ffi.dylib`). State restoration
+    Flutter iOS/macOS (shared static `BlengFfiNative.xcframework`, standalone tests may use `libbleng_ffi.dylib`). State restoration
     requests use bundle id only when `UIBackgroundModes` lists `bluetooth-central`
     (`backends/apple/src/restore.rs`).
   - **Android (`backends/android`, `bleng-backend-android`):** all BLE logic in Rust behind a
@@ -72,8 +73,16 @@ plan, freeze ABI, or turn a pending gate into a pass.
     overwrite them. Release `.app` bundling on this host currently hits a host `ld` LINKEDIT bug
     (use `--debug` for click-through bundles; see
     `docs/testing/reports/2026-11/2026-11-29-desktop-bundle-host-ld.md`).
+- **Fixture ownership:** [repository boundaries](docs/research/peripheral/peripheral-provider-ownership.md).
+  `nrftest` owns firmware declarations, provisioning, the physical lock, and the pure-Python
+  direct BTP runtime (`nrftest_fixture` + `host/nrftest/cli.py`, zero AutoPTS or `socat`
+  dependency). Zephyr owns board handlers.
+  Use the pinned test-only `tests/peripherals/nrftest-fixture.zip` from `nrftest` and verify with
+  `just fixture-runtime-check` in its checkout. Edit the source in `nrftest/host/nrftest_fixture`.
+  BLEngine owns the test hosts, scenario handoffs, frozen inputs and final evidence. Never run a
+  second transport on a leased DK.
 - **Active Peripheral & RF lanes:** standalone **nRF52840 Multifunction Fault v2 + BTP** (`dk_a` /
-  `dk_b` mapped in git-ignored `blehub.local.toml`). Build/simulator/fake-backend passes are never
+  `dk_b` mapped in git-ignored `blengine.local.toml`). Build/simulator/fake-backend passes are never
   RF evidence. Mobile RF gates run through the unified in-process harness
   (`python -m tools.rf {scene,sequence} --surface {rn,flutter,tauri} --platform {ios,android}` over
   `frontends/scene-contract/` and `tools/rf/plans.py`); cross-language scene data specs live under
@@ -81,6 +90,8 @@ plan, freeze ABI, or turn a pending gate into a pass.
   and pure-Python validators/catalog under `tools/scenes/`. iOS sequences support session batching
   (one App install/launch/lease per sequence, `verify_ios_session` verifies the session + bundles).
 - **ABI status:** unfrozen. Review readiness or offline passes are not a freeze or release exit.
+
+Use `BLEngine` for the product, `Bleng` for the Rust engine, `BackendGate` for synchronous backend admission, and `ObservationRouter` for internal event routing. Keep host-only settings under `BLENG_`. Keep fixture identities and test data brand-neutral. Preserve installed image contracts and wire markers. Derive advertised names, readback bytes and descriptor values from the frozen session profile. Changes to reviewed profiles must update static scene selectors and coverage without rewriting past evidence. `tools/tests/test_naming.py` checks active sources during lint.
 
 ## Architecture guardrails
 
@@ -114,8 +125,10 @@ plan, freeze ABI, or turn a pending gate into a pass.
 - **Generated projections:** `bleng-core` and `bleng-wire` generate checked-in TypeScript types
   (`cargo test -p bleng-core --features ts -- --ignored`, `cargo test -p bleng-wire -- --ignored`);
   `ubrn` bindings are verified by `integrations/react-native-bleng/scripts/check-ubrn-generated.sh`;
-  Flutter `uniffi-dart` bindings and iOS `CBlengFfiAnchor/bleng_ffi_anchor.c` are verified by
+  Flutter `uniffi-dart` bindings and both Apple `CBlengFfiAnchor/bleng_ffi_anchor.c` files are verified by
   `integrations/flutter-bleng/scripts/check-dart-generated.sh` (`just flutter::generated-check`).
+  The private RN/Tauri helper lives in `tools/abi/shared-js.ts`. Regenerate package copies with
+  `just binding::shared-js-update` and verify with `just binding::shared-js-check`.
   Never hand-maintain a second copy of generated schemas or symbol anchors.
 - **SwiftPM-only Apple delivery:** Never reintroduce CocoaPods (`Podfile`, `Podfile.lock`,
   `*.xcworkspace`, `flutter_bleng.podspec`, `BlengFfi.podspec`, or `dist podspec`). Keep static
@@ -127,6 +140,16 @@ plan, freeze ABI, or turn a pending gate into a pass.
   - Backends own native handles, callback correlation, serialized GATT I/O, and watchdogs. Native
     submission ≠ remote delivery; platform cancellation ≠ rollback; process death ≠ resource-zero.
   - Failures project from one table (`crates/bleng/src/failure.rs`) across RN, Tauri, and Flutter.
+  - Keep command outcome, resource lifetime and observation delivery distinct. `Requested` records
+    disconnect intent. Suppress a retained end only when its delivery is accounted for. Use
+    `Bleng::shutdown_checked()` or `verify_resource_zero` on the raw receipt before owner replacement.
+    An interrupted replacement cannot borrow a previous generation's successful receipt.
+  - L0 `GattAccess::conflicts_with` owns the characteristic conflict matrix. L1 and L2 apply it
+    independently. Only `ValueCallbackMode::IndependentSnapshots` permits reads on a stable
+    subscription. Keep native FIFO, CCCD ownership, late-value fences and watchdogs intact.
+  - Observe each database through `begin_discover_gatt_lane` and its retained validity signal.
+    A late operation result can describe a retired session. Never reinstall it or recreate a link
+    from an attribute receipt. See [the read walkthrough](docs/architecture/read-path.md).
 - **Logging:** library, backend, and adapter crates emit `tracing` records and install **no**
   subscriber; applications install `tracing-subscriber`. `eprintln!` is reserved for CLI output and
   machine-parsed receipt lines (`bleng: ` prefix), never diagnostics.
@@ -163,14 +186,18 @@ Updating snapshots is a **reviewed act**, never a repair:
   before adding helpers; do not create duplicate codecs, registries, or runners.
 - Preserve identity, lease, deadline, permission, error, watchdog, rollback, cleanup, and
   sealed-failure contracts. Never weaken them to make tests pass.
-- **Hardware / RF safety:** real-device and RF lanes (`desktop::apple-*`, `tauri::apple-*`,
-  `tauri::android-*`, `react-native::formal-host-*`, `flutter::consumer-*`) may be run when
-  explicitly authorized by the user in the current conversation. Never run silent firmware flashes,
+- **Hardware / RF safety:** a request to run managed device tests authorizes the complete requested
+  workflow on the designated test devices without repeated confirmation. Run preflight, development
+  signing with the configured team, candidate verification, install, launch, fixture startup,
+  scene execution, evidence verification and owned cleanup using the existing recipes and fresh
+  leases. Keep any authorized Android root use scoped to test-host permissions and scene IPC.
+  Never run silent firmware flashes,
   adopt unknown sessions, kill foreign ADB daemons, toggle DUT radio, or close unknown Apps.
   Destructive actions require explicit scope and a fresh lease.
 - Use `pixi run just <recipe>`. Ordinary runs do not install tools, accept licenses, request
-  passwords, or replace SDK/Xcode. Signing, keychain unlock, `sudo`, and developer consent prompts
-  remain human-only.
+  passwords, or replace SDK/Xcode. Keychain unlock, `sudo`, system consent prompts and distribution
+  signing remain human-only. If a system prompt blocks one lane, preserve its evidence and continue
+  independent work. Never collect credentials or bypass OS approval.
 
 ## Git, validation and documentation
 
@@ -197,6 +224,10 @@ Updating snapshots is a **reviewed act**, never a repair:
 - Start with targeted checks, then combined gates (`just verify`, `just tauri::gate`,
   `just desktop::desktop-e2e`). Report exact commands and observed results; never infer current
   passes from old reports, package builds, or synthetic tests.
+- For tooling, pick `test::tools` (optionally with a pytest `-k` expression) or the broader
+  `test::tools-fixture` that includes nRF host tests. Avoid running overlapping suites for counts.
+  Keep quiet test summaries in the conversation. Inspect the named `.work/logs/` file on failure
+  or set `BLENG_VERBOSE=true` for a targeted live rerun. Preserve device-observed regressions.
 - Run `pixi run just fmt` and `pixi run just lint` after code/tooling changes, and
   `pixi run just docs-check-mermaid` for Markdown changes. Authored Markdown must be UTF-8, fenced,
   conflict-free, and free of trailing whitespace.

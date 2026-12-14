@@ -25,7 +25,7 @@ SITUATIONS = (
     {},
     {"fresh_install": True, "attach": True},
     {
-        "expected_local_name": "BleHubFixture",
+        "expected_local_name": "BlengFixture",
         "service_filter": "fff20000-0000-1000-8000-00805f9b34fb",
         "gatt": {
             "uuid": "fff10000-0000-1000-8000-00805f9b34fb",

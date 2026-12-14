@@ -1,5 +1,7 @@
 # RN host tooling：职责、复用与清理边界
 
+> **历史工具设计**。旧自动化方案和早期场景数量保留用于对照。当前三端真机执行入口见[移动端测试指南](../../testing/mobile-scene-lanes.zh-CN.md)，系统设置实验见 [Apple 测试指南](../../testing/apple.zh-CN.md)。
+
 更新：2026-11-09。本文保存当前职责和维护规则，不改变生产 BLE 架构、公开 ABI、RF 场景协议或 evidence schema。候选 hashes、测试计数、失败尝试与执行日志放在具名报告，不在本页维护易过期的文件/行数排行榜。
 
 ## 结论
@@ -47,11 +49,11 @@ flowchart TD
 
 ## 软件检查、fixture 与候选 UI 工具
 
-正式 consumer 的 `formal-host-install` 只负责显式 lockfile 安装；`formal-host-check` 与 build 使用已安装依赖，不隐式重装。组件 Jest 仅发现 `src/**/*.test.[jt]s?(x)`，设备 E2E bootstrap 不混入同一 Jest 进程。完整职责映射见[分层指南](../cross-cutting/testing-layer-responsibilities.md#21-正式-rn-consumer-的具体责任落点)。
+正式 consumer 的 `formal-host-install` 只负责显式 lockfile 安装；`formal-host-check` 与 build 使用已安装依赖，不隐式重装。Jest 覆盖宿主 `src/` 和包的 `integrations/react-native-bleng/tests/`，设备 E2E 不混入同一 Jest 进程。完整职责映射见[分层指南](../cross-cutting/testing-layer-responsibilities.md#21-正式-rn-consumer-的具体责任落点)。
 
 Synthetic fixture/emulator 与可复用的只读 Just expansion 属于 owner-local `support/`，不属于某个 `TestCase` 的公共方法库。调用方显式管理临时目录/context；support 不导入测试模块，不继承或实例化 `TestCase`。原 SDK/install mock、wire 字节和独有失败断言保持；生产/live provider 不依赖 synthetic support。跨层 Peripheral 样本仍由 Peripheral support 拥有，不能为了 RN 目录整齐搬入 host。
 
-Maestro 已于 2026-11-22 移除（仅 opt-in 对比、从未门禁、重试不可控）；用户允许评估 Detox 不等于已批准正式替换。候选先做版本/真机支持、设备端 setup/teardown 与隔离审计，再考虑一个有界 non-RF UI 对照；不得直接把 stock CLI 的自动安装/reset/permission/default retry 当作项目 authority 或 cleanup。不给每个框架增加一套 BLE runner/ledger，也不预建通用 driver registry。当前 maintained Appium 路径与正式 scan/full-suite 验收不变；具体官方来源、受限候选实验结果和采用条件见[评估报告](../../testing/reports/2026-11/2026-11-08-rn-test-responsibilities-and-ui-tool-evaluation.md)。
+当前正式移动端验证使用[进程内场景和统一 RF runner](../../testing/mobile-scene-lanes.md)。旧外部 UI 驱动与候选工具的比较仅作[历史参考](../../testing/reports/2026-11/2026-11-08-rn-test-responsibilities-and-ui-tool-evaluation.md)，不再是执行入口。
 
 Android App 生命周期身份与 UI transport/session authority 分开：[`AndroidCandidateOwner.inspect_running_identity`](../../../tools/platform/android/candidate.py) 在现有 phone lease、冻结 APK/managed receipts 和不延长的 checkpoint deadline 下，重新读取该 owner **原启动身份**。它只用于已 launch、未退休的运行期 checkpoint，不重新选择/认领已有 App，不绑定 WebDriver，也不证明 foreground、UI、BLE terminal 或资源零。UI/session guard 仍由具体自动化 owner 执行；该入口不改变 Appium `bind` 的一次绑定或 capability 检查，也不提供可绕过清理规则的公共 cleanup 模式。预算耗尽本身允许原身份的独立限时清理；其他身份/transport/ownership/provenance 失败粘性失权，之后不因设备暂时恢复而重新获得 authority。可选 `record_command` 仅通过共享 SDK read hook 被动记录 checkpoint 命令，不复制 live identity codec。该 host-tool 接口不是生产 BLE ABI，不使任何 UI 工具自动获得 session authority。
 
@@ -88,9 +90,9 @@ RF verdict。managed CLI 发布后复验，独立 `formal-host-lifecycle-verify`
 明确准入和实际 cleanup deadline，不是 authority/readiness token：只有 prepared runner 成功创建
 独占结果目录后才确认交接，不能由目录现在存在推断。准入与后续初始化在清理保护内；交接后 producer
 读取已经发布的 inner 终态，保留中断和所有 cleanup 事实，不重复 session/App/fixture/phone 收尾。
-外层借用物理 lease 独立释放；如果 phone 已正常释放后 broker release 才失败，记录 outer failed，
-不重新认领 phone 或伪造其 quarantine。inner 与 outer completion 共用一个 cleanup deadline，
-broker 退休仍使用其独立固定预算；超时不能发布成功 bundle。
+外层持有物理租约。直连会话须先关闭串口并归还独占使用权，外层随后释放文件锁。
+如果手机已经释放而解锁失败，外层记录失败，保留手机的真实释放状态。内外两层共用清理截止时间，
+超时后继续回收本地资源，禁止发布成功 bundle。
 
 Provider 的显式 deadline startup 将 wire read/write/碎片读取限制在同一截止时间内；失败仅退休资源，
 不 fallback 到 legacy disconnect/reset。constructor/acquire 中断和独立 unwind 错误必须保留，
@@ -192,7 +194,7 @@ Apple `Apple GATT operation watchdog expired`，更早一轮 iOS 还看到连接
 
 peer-held 窗口的预算是这个 30 s：`hold-release-in-window` 类的场景仍应把窗口做短
 （2026-11-19 的 `cancellation` 实测 Android ~8 s、iOS ~21 s），不要把它当成可以随意拖到上界。
-固件的 10 s ARM / 20 s HELD 上界先到，所以窗口真正的天花板是 firmware 的 HELD 预算。
+当前固件的 ARM 和 HELD 上限分别为 10 s、40 s。普通场景须同时满足场景截止时间和 30 s 原生看门狗预算。专门验证看门狗时，必须从原生回执区分后端超时与操作系统先行断链。
 
 同一规则适用于三项 fault reject：`hold` 现在是一个通用 seam——host 声明**精确请求**
 （read / response-write / CCC u16），fixture 绑定当前值，host 用 peer 自己的决定（COMMIT 或
@@ -365,19 +367,19 @@ linktype、文件大小、record 数、timestamp fraction、capture/wire length 
 自动转换，不把 snapshot 截断与损坏 record 混为一谈。文件可解析不是请求完成或 RF verdict。
 版本、SDK 回归与历史 PCAP 重放见[生态复用候选](../../testing/reports/2026-11/2026-11-07-formal-appium-ecosystem-reuse.md)。
 
-## Multifunction v2：共享 fixture，不合并 gate
+## Multifunction v2 共享夹具与独立验收
 
-当前唯一维护的 nRF 故障镜像家族是 multifunction v2，普通 RF、非阻塞 read、response-write 和 managed CCC 共用同一镜像与单个 fault slot；不再维护 live v1 read-hold compatibility 或旧 wire fallback。维护入口及实际 A/B 输入见 [nRF52840 README](../../../tests/peripherals/nrf52840/README.md)：
+普通 RF、非阻塞读、响应写和受管 CCC 共用 [multifunction v2 夹具](../../../tests/peripherals/nrf52840/README.zh-CN.md)和单个故障槽位。现场不再支持 v1 read-hold 或旧协议回退。
 
-- `tests/peripherals/nrf52840/firmware/images/multifunction-rf-v2-{a,b}.json` 定义镜像身份、精确 capability 序列（base11，或 base11 后追加 notification observer）和 fixed bearer / single-connection 配置；以本次 declaration/contract/live receipt 的精确匹配为准，不按旧数量放宽 admission。
-- 同目录下 `firmware/profiles/` 是 canonical profile，`firmware/contracts/` 是实际 two-pass build 导出的 expected contract；不能拿 declaration、旧 conformance JSON 或历史 receipt 替代 installed-image proof。
-- `nrftest` 提供迁移期既有 builder/toolchain 与 shared physical lease authority；BTP 运行期控制由 BleHub provider 拥有，不把外部仓库变成 production BLE dependency，也不新增第二个 builder。
+- 两块 DK 共用 15 项有序能力，含 244 字节故障值、可指定 ATT 拒绝码和通知观测。两者均支持冷启动只读 `QUERY 0x23`。观测器默认关闭。禁止回退到会改变广播策略的 `0x20`。
+- `nrftest/host/nrftest_fixture/firmware/contracts/` 下的 `multifunction-rf-v2-{a,b}.json` 是现行契约。旧版兼容层已退役。历史报告仅适用于原候选。
+- `nrftest` 维护构建工具、物理锁和直连 BTP 会话。BLEngine 通过[测试专用 ZIP](../../../tests/peripherals/README.zh-CN.md) 调用驱动，负责宿主、场景交接和证据验收。`pixi run just peripheral::profiles-check` 逐字节比对 `tests/peripherals/nrf52840/firmware/` 下的 profile、现行契约与包内副本。产品发布包不依赖夹具。
 
-Host 冻结输入、取得物理 lease 和唯一 BTP session，先读回 live image attestation，再允许 GATT mutation/advertising 与 App install/launch。**ARM barrier 必须在 connected + GATT-discovered exact route 之后**：核对唯一 peer、实际 ATT handle、预期 pre-state 和 ticket，确认 ARMED 后才允许 App dispatch；随后以 matching HELD receipt 证明请求确实到达且 target callback 尚未执行。不能预先 ARM 一个未来连接，也不从相同 payload 推断 native command identity。App 仍是同一个 Tests → Current run → Evidence；不把 typed UART controls 搬进 App 或新建故障专用 App。
+Host 冻结输入并独占物理租约和 BTP 会话。每轮须实读镜像证明，按冻结契约核对完整能力顺序和身份，再配置 GATT、广播和安装启动 App。**连接并发现目标属性后才能 ARM**。Host 核对唯一对端、实际 ATT 句柄、初始状态和票据，收到 `ARMED` 后才放行 App 操作。匹配的 `HELD` 回执证明请求已到达且目标回调尚未执行。相同载荷不能证明原生命令身份。App 沿用 Tests → Current run → Evidence，UART 控制留在 Host。
 
-Firmware ARM/HELD 上限分别为 10 s / **20 s**，resolution / retirement 分别为 2 s / 5 s；STATUS 不续期。Production native watchdog 为 **30 s**（ATT 事务上界，2026-11-19 起），所以 firmware 的 20 s HELD 会先到期：场景必须区分 native watchdog、firmware expiry 和 peer disconnect，不能把 30 s 的 backend 上界当成 firmware hold 预算，也不用旧专用 image 的 hold 语义解释 v2。Write/CCC 的 COMMIT 走普通 validation/callback，REJECT/held ABORT 不执行 target callback；read 正常完成是 `NORMAL_NO_COMMIT`。CCC disable 要先证明已启用，callback、远端 commit、response ordering/TX 与 Central terminal 分开记账；firmware capability 不等于对应 RN 场景已通过。
+固件响应结算和退役上限分别为 2 s、5 s。STATUS 不续期。所有夹具操作沿用场景的绝对截止时间，收尾使用独立预算。Write/CCC 的 COMMIT 走普通校验和回调，REJECT 或 HELD 后的 ABORT 不执行目标回调。读取正常完成为 `NORMAL_NO_COMMIT`。拒绝场景须分别检查提交的 RESOLVE 字节、固件 STATUS 和 Central 收到的 ATT 错误码。CCC 禁用前还要证明已启用。
 
-Disconnect 后保留精确 ticket 的 **retained receipt** 供 STATUS 收尾，旧 mutation controls 无权操作 retired owner。Firmware cleanup 要求 RETIRED + REARMABLE、无 infrastructure failure，以及 conn/bearer/buffer/work/TX/evidence 六类 owner 全零；晚 drain 不撤销 quarantine。Native close/resource-zero、旧事件隔离与 App ledger 是另一层独立证明，不能被 firmware zero、ACK 或 process death 代替。Recovery 只能在所属场景的双方 barrier 满足后开始，不把 fresh-Probe recovery 升级为 same-Hub 恢复证明。
+Disconnect 后保留精确 ticket 的 **retained receipt** 供 STATUS 收尾，旧 mutation controls 无权操作 retired owner。Firmware cleanup 要求 RETIRED + REARMABLE、无 infrastructure failure，以及 conn/bearer/buffer/work/TX/evidence 六类 owner 全零；晚 drain 不撤销 quarantine。Native close/resource-zero、旧事件隔离与 App ledger 是另一层独立证明，不能被 firmware zero、ACK 或 process death 代替。Recovery 只能在所属场景的双方 barrier 满足后开始，不把 fresh-Probe recovery 升级为 same-owner 恢复证明。
 
 连续场景的边界由各自 owner 闭合：flow 7 消费精确原连接/断连及恢复连接/断连，停止广播后，flow 8 才在无 peer、idle、同 boot/handle 下恢复并回读 RW 初值。准备证据嵌入 cancellation physical report，不能假设较早 rf-io 的 mutation 自动消失，也不能丢弃未归属的 GAP event。进行中证据为 running，异常先变为 failed，passed 仍由最终 close/resource-zero 决定。
 
@@ -405,7 +407,7 @@ Mac作为原生Swift/CoreBluetooth Central可提供独立Apple backend回归，�
 
 三个边界不能合成一个永久 `ready=true`：**环境观察**（当前工具/产物/设备状态）、**OS 授权**（App 实际 TCC/adapter 状态）、**操作者同意**（本轮允许哪些安装、RF、退出或 mutation）。预检结果不是权限缓存，也不授予后续动作。
 
-- [`preflight`](../../../tools/platform/ios/preflight.py) 归现有 Apple tooling：`build-signing` 只观察构建工具、配置 Team 与可见匹配 identity，明确不证明私钥可用；`prebuilt` 观察实际 App hash、签名、Info、development profile/有效期及前后稳定性，不依赖 XcodeGen、配置 Team 或签名私钥解锁。只有显式 device 才做 profile membership 和只读 available/unlocked 查询。Just doctor 无 package/build/project-generation prerequisites；准备/签名/解锁仍是独立显式动作。详见 [Apple 预检](../../testing/apple.md#scoped-read-only-preflight)。
+- [`preflight`](../../../tools/platform/ios/preflight.py) 归现有 Apple tooling：`build-signing` 只观察构建工具、配置 Team 与可见匹配 identity，明确不证明私钥可用；`prebuilt` 观察实际 App hash、签名、Info、development profile/有效期及前后稳定性，不依赖 XcodeGen、配置 Team 或签名私钥解锁。只有显式 device 才做 profile membership 和只读 available/unlocked 查询。Just doctor 无 package/build/project-generation prerequisites；准备/签名/解锁仍是独立显式动作。详见 [Apple 预检](../../testing/apple.md#signing-preflight--keychain-discipline)。
 - 每项 observation 只有 `verified / blocked / not-checked`；整体 verified 只覆盖该 mode 的 required 项。设备可连接/解锁不证明 TCC、UI automation 或 RF。普通 native smoke 不重复运行 Settings/XCUITest 或 reset/grant 权限；App/backend 仍须在实际运行中报告授权和 adapter 状态。
 - Native admitted attempt 的 `failure.stage` 与原 `primary_error` 并存，cleanup failures 单列；install/launch/runtime/result/fixture 阶段不是根因诊断，未知根因保持 unknown。发布 evidence 的 I/O 错误不能盖掉已经存在的主错误，也不能在没有有效结果文件时返回成功。
 - `ios_adapter_handshake` 是显式 UI 专项的独立非 RF 预检，普通 native smoke 不依赖它。失败时保留原 xcresult，并尝试一次有界离线 summary 导出：只有同 device、唯一目标 runner 的明确初始化失败才报告 `ui-runner-initialization / test_body_started=false`；合法 live marker 证明方法开始，无 marker 且无确定 summary 时为 `null`，不能仅凭 timeout 推断测试体未开始或 TCC denied。导出和本机 cleanup 错误分别保留，不自动重试 UI。
@@ -429,11 +431,11 @@ Permission capture 已复用 `CaptureTransport`、`PrefixStream`、首次 PID、
 
 iOS `permission-authorization` 是同一 workbench 中的 **non-RF XCTest gate**，系统 consent/reset/恢复归现有 UI target，不新增 Python phone controller。它与 Android OS reason 8 / held-read RF gate 身份不同；restoration-only 检查有独立 scope，不能升级为完整 deny/restore 通过。当前实现和失败/恢复证据见 [iOS authorization checkpoint](../../testing/reports/2026-10/2026-10-17-rn-ios-permission-authorization.md)。后续 RF/radio 控制仍需单独满足 live attestation 与 evidence 边界，不因同一 App 引入万能跨平台控制框架。
 
-**`IOS-RADIO-GATE` 的 non-RF Settings 控制和 fixed3 startup-off RF candidate 已通过，但整体 exit 仍待完成**，执行顺序以 [Plan](../../../.plan/PLAN.md) 为准。fixed3 证据覆盖 ON→OFF→ON、backend OFF rejection、same native PID/boot、fresh Probe RF I/O、disconnect、resource-zero、physical cleanup 与 fresh ON；不覆盖 active-loss/same-Hub recovery、最终 ABI/Phase exit 或 persistent result-page proof。旧失败与历史控制范围保留在[历史报告](../../testing/reports/2026-10/2026-10-17-rn-ios-radio-control-feasibility.md)，本次 candidate 事实见[fixed3 报告](../../testing/reports/2026-10/2026-10-22-rn-ios-radio-gate-fixed3.md)。
+**`IOS-RADIO-GATE` 的 non-RF Settings 控制和 fixed3 startup-off RF candidate 已通过，但整体 exit 仍待完成**，执行顺序以 [Plan](../../../.plan/PLAN.md) 为准。fixed3 证据覆盖 ON→OFF→ON、backend OFF rejection、same native PID/boot、fresh Probe RF I/O、disconnect、resource-zero、physical cleanup 与 fresh ON；不覆盖 active-loss/same-owner recovery、最终 ABI/Phase exit 或 persistent result-page proof。旧失败与历史控制范围保留在[历史报告](../../testing/reports/2026-10/2026-10-17-rn-ios-radio-control-feasibility.md)，本次 candidate 事实见[fixed3 报告](../../testing/reports/2026-10/2026-10-22-rn-ios-radio-gate-fixed3.md)。
 
 startup-off candidate 沿用同一 App/workbench：native launch identity → JS OFF/close/17-zero → native ready → JS UI request → native ON acceptance durable commit → Linking → fresh Probe 的 RF I/O transcript → 第二次 close/17-zero。Native session 不跨 lock 调用 Linking，不新增 BLE owner、公开 ABI 或第二个运行时。`ios_adapter_startup_journal` 仅拥有 strict envelope/UTF-8/256 records/1 MiB/每行 32768 bytes 与原始 hash；`ios_adapter_startup_ledger` 拥有只读场景语义，复用 `check_rf_scan` 而非复制 RF checker。Swift simulator 导出的原始 JSON 样本及 mutations 属于软件回归，不是 RF 证明。单次 XCUITest 窗口已编译、默认 opt-in skip 已验证；candidate capture 复用 `CaptureTransport`/`PrefixStream`，在 receipt/readiness/no-peer guard 与 exact PID 检查后才投递一次 ready，不用 `XCUIApplication.open` 假定同进程。Xcode `test-without-building` 仍可能安装 artifacts：staging 必须同时绑定 frozen App 的 `UITargetAppPath` 与 `DependentProductPaths`，安装属于未来 parent 的 artifact/phone ownership；没有显式 install 命令不代表无安装副作用。整体与 window deadline 在提交 SDK 命令前检查，primary/cleanup/publication 错误分别保留。`run_ios_adapter_startup` 已连接 named `IosRadioLease` 和 provider-local `IosAdapterStartup`：后者在 parent 进程内持有唯一 `DirectFixture`/physical lease/BTP session，不写全局 provider PID file；runner 不直接操作串口。OFF journal 在存活的 ready window 内复制并与 UI 身份交叉校验，provider 排空既有 GAP、证明 idle/no-peer 后才开放 ON；成功必须在 cleanup 前已有同一 peer 的完整连接/断连，cleanup 补出的断连不能凑成通过。
 
-独立 bundle scenario 为 `ios-adapter-startup`，不移除既有 Android-only restrictions。`ios_adapter_startup_evidence` 重放 journal/control/physical，并绑定原始 XCTAttachment、summary、SDK receipts、staged test-run、phone release 与 candidate；完整合成 bundle、搬迁重放和 fixed3 signed candidate 的真实 bundle 均已验证。该 pass 只属于 recorded candidate/run/device/firmware receipt；iOS active-loss、same-Hub recovery、App catalog 的最终维护门槛仍未由此升级。候选入口仅接受显式 `authorize-radio`，不会随 full-suite 执行。
+独立 bundle scenario 为 `ios-adapter-startup`，不移除既有 Android-only restrictions。`ios_adapter_startup_evidence` 重放 journal/control/physical，并绑定原始 XCTAttachment、summary、SDK receipts、staged test-run、phone release 与 candidate；完整合成 bundle、搬迁重放和 fixed3 signed candidate 的真实 bundle 均已验证。该 pass 只属于 recorded candidate/run/device/firmware receipt；iOS active-loss、same-owner recovery、App catalog 的最终维护门槛仍未由此升级。候选入口仅接受显式 `authorize-radio`，不会随 full-suite 执行。
 
 缺失或不可信的最终 ON 证据会 quarantine 并保留 phone lock，不凭 PID 退出、SDK 成功或先前状态释放，也没有自动 stale-adopt/clear 入口。此锁仅协调使用它的合作 runner，不是系统级全局排他；其他手工/Settings/XCTest 操作仍须独占。构建、普通授权专项与 native Apple lane 的责任不改变。原 no-password/no-terminal-input、physical control 与独立 RF/cleanup 责任不变。
 
@@ -497,7 +499,7 @@ pixi run just peripheral nrf52840-test
 - 仅验证 transport close 直接委托的测试已删除；fragmentation、EOF、事件只消费一次、身份/lease/deadline、raw proof mutation 与独立 cleanup 顺序回归继续保留。
 - `run_android_rf_lab_suite.py` / `run_ios_rf_lab_suite.py` 及旧 `_wait_for_suite` / `_suite_logcat` 已删除；不要恢复兼容入口。总计划用 `run_rf_lab_full`，strict 十轮用 `run_rf_recovery_ten`，不是已移除的 `run_ios_rf_scan --recovery-ten`。
 - 旧 local-HEX iPhone pending CLI 和专属 refusal test 曾归档在 `tools/archive/react_native/`（现已随退役 lane 清理），不进入 active recipes/discovery。现行 `host-ios-device-pending-read-reload` 不是其参数别名，不继承历史通过。
-- 旧 `diagnostic/` read-hold 实现曾归档在 `tests/peripherals/archive/nrf_att_read_hold/`（现已清理），不再是 live multifunction 依赖。当前 attestation/doctor 与 `fault_control.py` 在 maintained provider 内；历史 JSON/报告可保留 evidence-only，但不得进入当前 recipes 或 runtime admission。
+- 旧 `diagnostic/` read-hold 实现曾归档在 `tests/peripherals/archive/nrf_att_read_hold/`（现已清理），不再是 live multifunction 依赖。当前 attestation、doctor 与 `fault_control.py` 由 `nrftest/host/nrftest_fixture/` 维护；历史 JSON/报告可保留 evidence-only，但不得进入当前 recipes 或 runtime admission。
 - `btp_transport` 的 socket transport 暂保留：虽无当前 serial provider 调用，approved plan 仍保留 serial/socket 控制子集；删除需先澄清该边界，而不是仅凭“未 import”宣告废弃。
 - 本轮 CCC enable/disable REJECT 去重只归并了六组逐字相同的 host safety boundaries：缺失/foreign receipt、primary/cleanup 分离、capture identity/physical failure、ledger/publication downgrade、request/receipt drift、入口参数边界。它们现在由 `test_ccc_reject_common.py` 以显式 enable/disable matrix 执行；原有每个场景的 phases、错误 payload、subscription/silence、CLI 接线和独有证据攻击仍留在具名测试中。迁移前后保留 **64 条** platform/fault/scenario records 逐项等价，未用动态 TestCase 继承或通用 registry。
 - CCC bundle 的七/八阶段 native identity attack 只提取了断言机制到 `support/ccc_reject_evidence_checks.py`，调用方仍分别提供自己的 phase sequence；不是把两个场景降级成一个样本。

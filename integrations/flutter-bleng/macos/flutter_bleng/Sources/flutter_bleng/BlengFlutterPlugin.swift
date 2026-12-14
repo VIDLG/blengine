@@ -1,14 +1,9 @@
+import CBlengFfiAnchor
 import Darwin
 import FlutterMacOS
 import Foundation
-import MachO
 
-/// Thin lifecycle-only macOS plugin for `flutter_bleng`.
-///
-/// All BLE commands, GATT I/O, and observations cross directly from Dart to `libbleng_ffi` via
-/// `dart:ffi` (bundled by `hook/build.dart` or statically linked in-process). This plugin resolves
-/// `bleng_central_retain` / `bleng_central_retire` from the already-loaded process image so engine
-/// detachment retires live owners without ever loading a second copy of the Rust library.
+/// Dart FFI and lifecycle retention share the statically linked `BlengFfiNative` image.
 public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
   private static let channelName = "dev.blengine.flutter/lifecycle"
 
@@ -20,6 +15,7 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
   private var detached = false
 
   public static func register(with registrar: FlutterPluginRegistrar) {
+    _ = bleng_flutter_ffi_anchor(nil)
     let channel = FlutterMethodChannel(name: channelName, binaryMessenger: registrar.messenger)
     let instance = BlengFlutterPlugin()
     registrar.addMethodCallDelegate(instance, channel: channel)
@@ -37,7 +33,7 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
     switch call.method {
     case "ensureReady":
       lock.lock()
-      let ready = !detached
+      let ready = !detached && Self.symbols != nil
       lock.unlock()
       result(ready)
     case "hold":
@@ -68,7 +64,7 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
   }
 
   private func hold(ownerId: String) -> Bool {
-    guard let raw = parseOwnerId(ownerId), let symbols = Self.resolveSymbols() else {
+    guard let raw = parseOwnerId(ownerId), let symbols = Self.symbols else {
       return false
     }
     let token = symbols.retain(raw)
@@ -103,7 +99,7 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
     }
     lock.unlock()
     let activeTokens = tokens.filter { $0 > 0 }
-    guard !activeTokens.isEmpty, let symbols = Self.resolveSymbols() else {
+    guard !activeTokens.isEmpty, let symbols = Self.symbols else {
       completion()
       return
     }
@@ -121,7 +117,7 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
     let tokens = Array(retainedTokens.values)
     retainedTokens.removeAll()
     lock.unlock()
-    guard !tokens.isEmpty, let symbols = Self.resolveSymbols() else {
+    guard !tokens.isEmpty, let symbols = Self.symbols else {
       return
     }
     for token in tokens where token > 0 {
@@ -135,44 +131,9 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
     }
   }
 
-  private static let symbolLock = NSLock()
-  private static var cachedSymbols: (retain: RetainFn, retire: RetireFn)?
-
-  private static func resolveSymbols() -> (retain: RetainFn, retire: RetireFn)? {
-    symbolLock.lock()
-    if let existing = cachedSymbols {
-      symbolLock.unlock()
-      return existing
-    }
-    symbolLock.unlock()
-
-    // Darwin defines RTLD_DEFAULT as ((void *) -2).
-    var resolved = lookupPair(in: UnsafeMutableRawPointer(bitPattern: -2))
-    if resolved == nil {
-      let count = _dyld_image_count()
-      for index in 0..<count {
-        guard let cName = _dyld_get_image_name(index) else { continue }
-        let name = String(cString: cName)
-        guard name.contains("bleng_ffi") || name.contains("BlengFfi") else { continue }
-        if let handle = dlopen(cName, RTLD_LAZY | RTLD_NOLOAD) {
-          let pair = lookupPair(in: handle)
-          dlclose(handle)
-          if let pair = pair {
-            resolved = pair
-            break
-          }
-        }
-      }
-    }
-    if let found = resolved {
-      symbolLock.lock()
-      cachedSymbols = found
-      symbolLock.unlock()
-    }
-    return resolved
-  }
-
-  private static func lookupPair(in handle: UnsafeMutableRawPointer?) -> (retain: RetainFn, retire: RetireFn)? {
+  // The static image is present at launch. Match Dart's process lookup (Darwin RTLD_DEFAULT).
+  private static let symbols: (retain: RetainFn, retire: RetireFn)? = {
+    let handle = UnsafeMutableRawPointer(bitPattern: -2)
     guard
       let retainSym = dlsym(handle, "bleng_central_retain"),
       let retireSym = dlsym(handle, "bleng_central_retire")
@@ -182,5 +143,5 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
     let retain = unsafeBitCast(retainSym, to: RetainFn.self)
     let retire = unsafeBitCast(retireSym, to: RetireFn.self)
     return (retain, retire)
-  }
+  }()
 }

@@ -67,26 +67,17 @@ pub(crate) fn expire_in_state(
         }
         return actions;
     }
-    if let Some(link) = state.links.get_mut(&connection_value)
-        && link.orphan_watchdog.take_if_matching(token).is_some()
-    {
-        tracing::warn!(
-            target: "bleng_backend_android::watchdog",
-            connection = connection_value,
-            "Android never answered a request whose GATT session was invalidated; lifting the lane fence"
-        );
-        let timers = state.timers.clone();
-        link.clear_orphan(connection_value, timers.as_ref());
-        actions.push(NativeAction::DriveIo(connection_value));
-        return actions;
-    }
-    let matched = state
-        .links
-        .get_mut(&connection_value)
-        .and_then(|link| link.watchdog.take_if_matching(token));
-    let Some(_kind) = matched else {
+    // An unanswered orphan is still a native request. Reusing its client would let a late
+    // callback complete a new discovery or I/O with the same key.
+    let Some(link) = state.links.get_mut(&connection_value) else {
         return actions;
     };
+    if link.orphan_watchdog.take_if_matching(token).is_none()
+        && link.notification_watchdog.take_if_matching(token).is_none()
+        && link.watchdog.take_if_matching(token).is_none()
+    {
+        return actions;
+    }
     let timeout = bleng_backend_kit::event_error(
         BleErrorCategory::Timeout,
         "the Android GATT operation watchdog expired",
@@ -185,6 +176,7 @@ pub(crate) fn expire(shared: &Shared, connection_value: u64, token: u64) {
 
 /// The backend's whole mutable surface.
 pub(crate) struct State {
+    pub(crate) value_callbacks: bleng_core::ValueCallbackMode,
     pub(crate) disposed: bool,
     pub(crate) initializing: bool,
     pub(crate) adapter_changed_during_init: bool,
@@ -202,7 +194,11 @@ pub(crate) struct State {
     pub(crate) ingress: Option<Arc<BackendEventIngressHandle>>,
     /// The adapter's last published answer.
     pub(crate) adapter: Option<AdapterSnapshot>,
+    /// Counts accepted observations, including broadcasts that repeat the current snapshot.
+    pub(crate) adapter_revision: u64,
     pub(crate) scans: ScanTracker,
+    /// Unlike session IDs, this identity cannot repeat when the process replaces its backend.
+    pub(crate) scan_client: Option<ClientId>,
     /// Framework identity (upper-case MAC address on Android) to canonical peripheral id.
     identities: bleng_backend_kit::identity::IdentityIndex,
     /// Bond requests the platform has accepted and has not yet answered, keyed by address.
@@ -218,6 +214,7 @@ pub(crate) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            value_callbacks: bleng_core::ValueCallbackMode::Exclusive,
             disposed: false,
             initializing: false,
             adapter_changed_during_init: false,
@@ -232,7 +229,9 @@ impl Default for State {
             timers: None,
             ingress: None,
             adapter: None,
+            adapter_revision: 0,
             scans: ScanTracker::default(),
+            scan_client: None,
             identities: bleng_backend_kit::identity::IdentityIndex::default(),
             pending_bonds: HashMap::new(),
             scan_throttle: crate::scan::ScanThrottle::default(),
@@ -244,7 +243,7 @@ impl Default for State {
 
 pub(crate) struct Disposal {
     pub(crate) clients: Vec<ClientId>,
-    pub(crate) scanning: bool,
+    pub(crate) scan_client: Option<ClientId>,
 }
 
 impl State {
@@ -262,7 +261,8 @@ impl State {
             pending.watchdog.disarm(timers.as_ref(), pending.connection);
         }
         self.scan_start = None;
-        let scanning = self.scans.reset().is_some();
+        let _ = self.scans.reset();
+        let scan_client = self.scan_client.take();
         let clients = self
             .links
             .drain()
@@ -270,11 +270,15 @@ impl State {
                 self.identities.unpin(link.peripheral_id.value);
                 link.watchdog.disarm(timers.as_ref(), id);
                 link.clear_orphan(id, timers.as_ref());
+                link.clear_notification_work(id, timers.as_ref());
                 link.client
             })
             .collect();
         self.identities.clear();
-        Some(Disposal { clients, scanning })
+        Some(Disposal {
+            clients,
+            scan_client,
+        })
     }
 
     pub(crate) fn insert_link(&mut self, connection: u64, link: Link) {
@@ -287,6 +291,7 @@ impl State {
         self.identities.unpin(link.peripheral_id.value);
         link.watchdog.disarm(self.timers.as_ref(), connection);
         link.clear_orphan(connection, self.timers.as_ref());
+        link.clear_notification_work(connection, self.timers.as_ref());
         Some(link)
     }
 
@@ -422,8 +427,10 @@ impl State {
             .map(|link| {
                 link.io.len()
                     + usize::from(link.pending_discovery.is_some())
-                    + usize::from(link.orphan_discovery)
+                    + usize::from(link.orphan_discovery.is_some())
                     + usize::from(link.orphan.is_some())
+                    // The lane already counts a subscription while it is being submitted.
+                    + link.notification_work.values().filter(|phase| !matches!(phase, crate::io::NotificationPhase::Submitting)).count()
             })
             .sum::<usize>()
             + self.pending_bonds.len();
@@ -448,7 +455,14 @@ pub(crate) struct ScanObservation<'a> {
 }
 
 /// Applies one forwarded result to the active scan and returns the canonical event it becomes.
-pub(crate) fn scan_event(state: &mut State, observation: &ScanObservation<'_>) -> Option<BleEvent> {
+pub(crate) fn scan_event(
+    state: &mut State,
+    client: ClientId,
+    observation: &ScanObservation<'_>,
+) -> Option<BleEvent> {
+    if state.scan_client != Some(client) {
+        return None;
+    }
     let advertised_services = observation
         .service_uuids
         .iter()

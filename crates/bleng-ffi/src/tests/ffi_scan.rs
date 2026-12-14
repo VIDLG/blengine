@@ -1014,7 +1014,7 @@ fn detach_and_last_scan_drop_release_only_observation_not_native_scan_admission(
             assert_eq!(
                 fixture.source.backend.commands().len(),
                 2,
-                "releasing a delivery slot must not bypass actual BLeng scan admission"
+                "releasing a delivery slot must not bypass actual Bleng scan admission"
             );
             let stop: Arc<bleng::StopScanOperation> = fixture
                 .central()

@@ -22,7 +22,7 @@ flowchart LR
 All three mobile frameworks share the declarative 18-scene catalog in `tools/rf/plans.py`, the
 38-field `run-status` + `action-ledger` vocabulary in
 [`frontends/scene-contract/`](../../frontends/scene-contract/README.md), and atomic file IPC
-(`bleng-scene.json` / `bleng-scene-result.json`). None of them use Appium, WebDriverAgent, or an
+(`bleng-scene.json` / `bleng-scene-receipt-<run_id>.json`). None of them use Appium, WebDriverAgent, or an
 external UI-automation server.
 
 | Surface (`--surface`) | Consumer host directory | Managed RF entry points | In-process runner |
@@ -41,6 +41,23 @@ Keep the three evidence boundaries distinct:
    and `.plan/PLAN.md` phase exits; a green RF run records candidate facts under `docs/testing/reports/`
    and never freezes an ABI on its own.
 
+### Handoff actions and ownership
+
+[`handoffs.json`](../../tests/scenes/spec/handoffs.json) declares the wire names and ACK flags.
+`tools/tests/scenes/test_handoff_vocabulary.py` checks the exact RN and Flutter subset against it.
+
+- `subscription-enabled`, `subscription-disabled` and `connected` announce state. RN and Flutter
+  write `handoff/NNN-<action>.req` (legacy `handoff/<action>`) and continue immediately. The file
+  remains readable through the receipt until the next plan clears the directory. The mobile host
+  neither dispatches nor acknowledges these gates. A passing step proves only that the app wrote it.
+  The desktop `radio-indication`, `radio-ccc-disable-reject` and `radio-recovery` plans use these gates.
+- Managed mobile RF uses `publish`, `hold-arm`, `hold-verify`, `hold-release`, `hold-reject`, `drop`,
+  `withdraw` and `resume` for fixture work. The platform host handles `background` and `activate`.
+  Commands wait for the matching `.ack` (legacy `<action>-applied`). A compound `background` with
+  `publish` and `activate` gets one ACK after dwell, publication, settling and activation.
+- `peer-withdraw` and `peer-return` require the direct fixture's ACK. RN and Flutter reject them
+  and unknown names before writing a request. The mobile host never acknowledges them.
+
 ## 3. Prerequisites before touching hardware
 
 - **Authorization**: physical-device and RF runs require explicit user authorization in the current
@@ -48,21 +65,35 @@ Keep the three evidence boundaries distinct:
   close an unknown app implicitly.
 - **Android phone**:
   - Single target device authorized over USB (`adb devices`), **screen unlocked and awake**, and the
-    host app **stopped** beforehand (`adb -s <serial> shell am force-stop <app-id>`); runners refuse
-    to adopt an already-running process.
+    host app **stopped** beforehand. If a process is already running, stop the attempt and verify ownership.
   - Candidate APK built with fresh native artifacts (`just ffi::android-bleng-build`, plus rebuilt
     `frontends/dashboard` when testing Tauri).
-  - Runtime `BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT` granted (or explicitly scoped via
-    `--authorize-bluetooth-permissions --use-root`).
+  - The runner requires `--authorize-bluetooth-permissions`. RN also requires `--app-id` and
+    `--activity`. Use `--use-root` only with explicit scope for test-host permissions and scene IPC.
+  - Single scenes, probes and batches install the host APK with ordinary `adb shell pm install -r`.
+    If Android blocks installation or requests approval, leave the prompt for the operator. Never
+    retry as root or dismiss system prompts. Scene and batch verification requires the install
+    receipt to record `use_root=false`, `test_only=false` and `grant=false`, even when the request
+    authorizes root for permissions and IPC.
 - **iPhone**:
   - Screen unlocked and awake (`ios-device-doctor` read-only preflight passes).
-  - Signed physical-device `.app` built using local Xcode signing material (`blehub.local.toml`
+  - Signed physical-device `.app` built using local Xcode signing material (`blengine.local.toml`
     `[apple].development_team`; keychain unlock remains a human step).
 - **nRF52840 Multifunction Fault v2 + BTP fixture (`dk_a` / `dk_b`)**:
-  - Mapped in local git-ignored `blehub.local.toml` with matching reviewed v2 contract and profile
+  - Mapped in local `blengine.local.toml` with matching reviewed v2 contract and profile
     under `tests/peripherals/nrf52840/firmware/{contracts,profiles}/`.
   - `--output` must name a **non-existent** directory for every run (`-a`, `-b`, …); the runner
     refuses to overwrite prior evidence.
+
+### Check the host and run identity
+
+Each serial watcher records the latest accepted scene run ID in `bleng-scene-claim.txt` before execution. On restart it skips a matching abandoned plan or a run with an existing receipt. Use a new run ID for every attempt. The claim only records admission. A pass requires a verified receipt and cleanup.
+
+Machine settings belong in the git-ignored `blengine.local.toml`. The template name is `blengine.local.example.toml`. The signing override is `BLENG_APPLE_DEVELOPMENT_TEAM`. Use the [session profile](../../tests/peripherals/nrf52840/README.md) for advertised names and readback data. The image contract describes the installed binary. RN and Flutter dual probes and the RN iOS system probe receive the selected peer names, read UUID and expected bytes in their `open` step. Rebuild those test hosts before using the new plan.
+
+The iOS driver launches the host with `--bleng-test-run-id <uuid>` and verifies the native challenge response under `Documents/bleng-test-identity/<uuid>/`. Batched scenes share one launch identity. Verify each receipt against its own scene run ID. The RN project under `tests/consumers/react-native-bleng/ios/` uses the `BlengHost` scheme and builds `BlengHost.app` for devices. `BLENG_TEST_NAV` and `BLENG_TEST_CLOSE` are diagnostic logs. They cannot substitute for receipts.
+
+For RF coordination diagnostics, Apple backend tests read the coordination directory from `BLENG_RF_COORDINATION`. Multi-peer settings use `BLENG_RF_MULTI_LINK`, `BLENG_RF_MULTI_PEERS` and `BLENG_RF_MULTI_FAULT`. Cancellation control notifications use the `dev.blengine.rf.control.` prefix. Let the corresponding driver generate fresh coordination data for each run.
 
 ## 4. Step-by-step execution commands
 
@@ -173,3 +204,64 @@ pixi run just tauri::ios-manual-bonding <device / fixture flags> --authorize-man
   `just react-native::formal-host-scan-verify <attempt_dir>`) to verify sealed bundle hashes and
   receipts offline without touching any device. Record candidate passes and unexecuted scope in
   `docs/testing/reports/YYYY-MM/YYYY-MM-DD-<topic>.md`.
+
+## 6. Standalone mobile RF probes
+
+Use `python -m tools.rf probe` for a single targeted experiment. `scene` and `sequence` select
+from the 18-scene catalog. Probes run separately and do not count toward `smoke`, `gate` or `full`.
+
+| `--probe` | Supported hosts | What a pass shows |
+|---|---|---|
+| `pair` | RN, Flutter and Tauri on Android and iOS | Two distinct links open. After reading A and disconnecting it, the app can still read B on the original link. No OS bonding is involved. |
+| `overlap` | Same six combinations | The fixture holds a read on B while A completes a read. Releasing the hold lets the original B read finish without a retry. B survives the disconnect of A. |
+| `permission` | Tauri on Android only | With a connected read held on A, revoking `BLUETOOTH_CONNECT` causes Android to terminate the bound test process. |
+
+RN and Flutter use `dualProbe` phases in per-run harness plans (`dual-link-survival` for `pair`,
+`dual-att-progress` for `overlap`). `tools/rf/probe_native.py` builds the plan and checks the exact
+sequence and receipt against the run ID. Tauri uses Dashboard steps from `tools/rf/probe_tauri.py`.
+`tools/scenes/plan_schema.py` checks ordinary scene plans. Dynamic probe validation stays separate,
+so `dualProbe` remains unavailable to ordinary scenes, including Tauri harness plans.
+
+### Running a probe
+
+Follow §3 and replace the quoted placeholders with the authorized device, candidate and canonical
+USB identities from the `dk_a` / `dk_b` mappings. Use a fresh output directory each time. Both
+dual-link probes require distinct DKs on separately leased ports and forbid `--authorize-revoke-connect`.
+Every Android probe requires `--authorize-bluetooth-permissions --use-root` for test-host permissions
+and scene IPC. Only `permission` requires explicit revocation authority and uses DK A alone.
+
+```sh
+pixi run python -m tools.rf probe --surface rn --platform ios --probe pair \
+  --device "<udid>" --app "<host.app>" --app-tree-sha256 "<tree-hash>" \
+  --dk-a-identity "<identity-a>" --dk-b-identity "<identity-b>" \
+  --authorize-install --authorize-fixture-start --output .work/probes/rn-ios-pair-a
+
+pixi run python -m tools.rf probe --surface flutter --platform android --probe overlap \
+  --device "<serial>" --apk "<host.apk>" --apk-sha256 "<apk-hash>" \
+  --dk-a-identity "<identity-a>" --dk-b-identity "<identity-b>" \
+  --authorize-install --authorize-fixture-start --authorize-bluetooth-permissions --use-root \
+  --output .work/probes/flutter-android-overlap-a
+
+pixi run python -m tools.rf probe --surface tauri --platform android --probe permission \
+  --device "<serial>" --apk "<host.apk>" --apk-sha256 "<apk-hash>" \
+  --dk-a-identity "<identity-a>" --authorize-revoke-connect \
+  --authorize-install --authorize-fixture-start --authorize-bluetooth-permissions --use-root \
+  --output .work/probes/tauri-android-permission-a
+```
+
+### Reading probe evidence
+
+Keep `plan.json`, `result.json`, `manifest.json` and the session and fixture records together.
+Failures are sealed too. Check for `status=passed` and `cleanup_errors=[]` in `result.json`.
+Even `probe=passed` has `scope=mobile-rf-probe` and `host_gate_status=pending`. The scene replay
+command in §5 does not certify probes.
+
+- For `pair` and `overlap`, `receipt.json` must match the run, scene, driver and ordered steps,
+  identify distinct links and the surviving B, confirm the frozen profile's read-only value and
+  prove zero remaining resources at shutdown. `overlap` also requires fixture records for
+  `hold-arm`, `hold-verify` and `hold-release` on the same B ticket.
+- For `permission`, check the held read on A, `system-start.json` and `permission.json` for the
+  exact process, denied CONNECT and OS exit reason 8 (`PERMISSION CHANGE`). The runner stops IPC
+  before acknowledging the hold, then restores permissions during cleanup. A normal IPC receipt,
+  timeout, forced stop or replacement process cannot establish this exit. Process death alone
+  does not prove zero resources.

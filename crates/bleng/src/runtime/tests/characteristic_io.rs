@@ -3,7 +3,7 @@ use super::support::{
     ConnectionId, ConnectionState, ConnectionStateResult, Duration, EventIngressStatus,
     EventReadError, EventScenario, GattCharacteristicId, GattSessionId, PeripheralId, RuntimeOwner,
     ScenarioBackend, WaiterError, WriteType, connect_scenario, read_command, read_discovery,
-    read_terminal, read_value, write_command, written,
+    read_terminal, read_value, wait_for_dispatch, write_command, written,
 };
 
 #[test]
@@ -21,7 +21,7 @@ fn write_both_modes_require_exact_domain_and_terminal_and_keep_payload() {
         EventScenario::accept(write_command(10, &[1], WriteType::WithResponse)),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -31,20 +31,64 @@ fn write_both_modes_require_exact_domain_and_terminal_and_keep_payload() {
         let connection = ConnectionId { value: 1 };
         let session = GattSessionId { value: 2 };
         let characteristic = GattCharacteristicId { value: 30 };
-        assert_eq!(owner.write_characteristic(connection, session, characteristic, vec![1], WriteType::WithResponse, Duration::from_secs(1)).await, Err(WaiterError::ConnectionNotActive));
-        assert_eq!(owner.connect(PeripheralId { value: 10 }, Duration::from_secs(2)).await, Ok(connection));
-        assert_eq!(owner.write_characteristic(connection, session, characteristic, vec![1], WriteType::WithResponse, Duration::from_secs(1)).await, Err(WaiterError::GattNotReady));
-        assert_eq!(owner.discover_gatt_session(connection, Duration::from_secs(2)).await, Ok(session));
-        assert_eq!(owner.write_characteristic(connection, GattSessionId { value: 99 }, characteristic, vec![1], WriteType::WithResponse, Duration::from_secs(1)).await, Err(WaiterError::GattNotReady));
-        assert_eq!(owner.write_characteristic(connection, session, GattCharacteristicId { value: 31 }, vec![1], WriteType::WithResponse, Duration::from_secs(1)).await, Err(WaiterError::GattNotReady));
-        assert_eq!(owner.write_characteristic(connection, session, characteristic, vec![0, 255, 128], WriteType::WithResponse, Duration::from_secs(2)).await, Ok(()));
+        let probe = |session, characteristic| {
+            owner.write_characteristic(
+                connection,
+                session,
+                characteristic,
+                vec![1],
+                WriteType::WithResponse,
+                Duration::from_secs(1),
+            )
+        };
+        assert_eq!(
+            probe(session, characteristic).await,
+            Err(WaiterError::ConnectionNotActive)
+        );
+        assert_eq!(
+            owner.connect(10.into(), Duration::from_secs(2)).await,
+            Ok(connection)
+        );
+        assert_eq!(
+            probe(session, characteristic).await,
+            Err(WaiterError::GattNotReady)
+        );
+        assert_eq!(
+            owner
+                .discover_gatt_session(connection, Duration::from_secs(2))
+                .await,
+            Ok(session)
+        );
+        for (stale_session, target) in [(99.into(), characteristic), (session, 31.into())] {
+            assert_eq!(
+                probe(stale_session, target).await,
+                Err(WaiterError::GattNotReady)
+            );
+        }
+        assert_eq!(
+            owner
+                .write_characteristic(
+                    connection,
+                    session,
+                    characteristic,
+                    vec![0, 255, 128],
+                    WriteType::WithResponse,
+                    Duration::from_secs(2)
+                )
+                .await,
+            Ok(())
+        );
         {
-            let pending = owner.write_characteristic(connection, session, characteristic, vec![0xab], WriteType::WithoutResponse, Duration::from_secs(2));
+            let pending = owner.write_characteristic(
+                connection,
+                session,
+                characteristic,
+                vec![0xab],
+                WriteType::WithoutResponse,
+                Duration::from_secs(2),
+            );
             tokio::pin!(pending);
-            tokio::select! {
-                result = &mut pending => panic!("write completed without domain/terminal: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 4, &mut pending).await;
             let reading = owner.read_characteristic(
                 connection,
                 session,
@@ -52,10 +96,7 @@ fn write_both_modes_require_exact_domain_and_terminal_and_keep_payload() {
                 Duration::from_secs(2),
             );
             tokio::pin!(reading);
-            tokio::select! {
-                result = &mut reading => panic!("read completed before callbacks: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 5, &mut reading).await;
             let writing = owner.write_characteristic(
                 connection,
                 session,
@@ -65,19 +106,34 @@ fn write_both_modes_require_exact_domain_and_terminal_and_keep_payload() {
                 Duration::from_secs(2),
             );
             tokio::pin!(writing);
-            tokio::select! {
-                result = &mut writing => panic!("sibling write completed before callbacks: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
-            assert_eq!(handle.emit(read_terminal(8, None)), EventIngressStatus::Delivered);
-            assert!(tokio::time::timeout(Duration::from_millis(20), &mut pending).await.is_err(), "terminal alone does not complete without-response write");
+            wait_for_dispatch(&handle, 6, &mut writing).await;
+            assert_eq!(
+                handle.emit(read_terminal(8, None)),
+                EventIngressStatus::Delivered
+            );
+            owner.wait_for_event(read_terminal(8, None)).await;
+            owner
+                .assert_pending(
+                    pending.as_mut(),
+                    "terminal alone does not complete without-response write",
+                )
+                .await;
             assert_eq!(handle.emit(written(8)), EventIngressStatus::Delivered);
             assert_eq!(pending.await, Ok(()));
-            assert_eq!(handle.emit(read_value(9, &[0x55])), EventIngressStatus::Delivered);
-            assert_eq!(handle.emit(read_terminal(9, None)), EventIngressStatus::Delivered);
+            assert_eq!(
+                handle.emit(read_value(9, &[0x55])),
+                EventIngressStatus::Delivered
+            );
+            assert_eq!(
+                handle.emit(read_terminal(9, None)),
+                EventIngressStatus::Delivered
+            );
             assert_eq!(reading.await, Ok(vec![0x55]));
             assert_eq!(handle.emit(written(10)), EventIngressStatus::Delivered);
-            assert_eq!(handle.emit(read_terminal(10, None)), EventIngressStatus::Delivered);
+            assert_eq!(
+                handle.emit(read_terminal(10, None)),
+                EventIngressStatus::Delivered
+            );
             assert_eq!(writing.await, Ok(()));
         }
         owner.close().await.unwrap();
@@ -107,7 +163,7 @@ fn write_timeout_does_not_block_sibling_failure_or_later_retry() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -154,9 +210,7 @@ fn write_timeout_does_not_block_sibling_failure_or_later_retry() {
             EventIngressStatus::Delivered
         );
         assert_eq!(handle.emit(written(3)), EventIngressStatus::Delivered);
-        for _ in 0..6 {
-            let _ = owner.next_event(Duration::from_secs(2)).await;
-        }
+        owner.wait_for_event(written(3)).await;
         assert_eq!(
             owner
                 .write_characteristic(
@@ -198,7 +252,7 @@ fn write_predispatch_disconnect_and_rejected_callback_fail_closed() {
         connect_scenario(4, 3, 10),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     host.block_on(async {
         let connection = owner
@@ -245,7 +299,7 @@ fn write_predispatch_disconnect_and_rejected_callback_fail_closed() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     host.block_on(async {
         let connection = owner
@@ -292,7 +346,7 @@ fn read_requires_committed_gatt_identity_and_preserves_binary_value() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -370,7 +424,7 @@ fn read_timeout_retains_slot_until_late_domain_and_terminal() {
         EventScenario::accept(read_command(4)),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -400,10 +454,7 @@ fn read_timeout_retains_slot_until_late_domain_and_terminal() {
         let sibling =
             owner.read_characteristic(connection, session, characteristic, Duration::from_secs(2));
         tokio::pin!(sibling);
-        tokio::select! {
-            result = &mut sibling => panic!("sibling read completed before callbacks: {result:?}"),
-            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-        }
+        wait_for_dispatch(&handle, 4, &mut sibling).await;
         assert_eq!(
             handle.emit(read_value(3, &[0, 255])),
             EventIngressStatus::Delivered
@@ -447,7 +498,7 @@ fn read_failure_releases_only_its_reservation_and_siblings_complete_independentl
         EventScenario::accept(read_command(5)),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -477,10 +528,7 @@ fn read_failure_releases_only_its_reservation_and_siblings_complete_independentl
                 Duration::from_secs(2),
             );
             tokio::pin!(pending);
-            tokio::select! {
-                result = &mut pending => panic!("read unexpectedly completed: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 4, &mut pending).await;
             let sibling = owner.read_characteristic(
                 connection,
                 session,
@@ -488,15 +536,24 @@ fn read_failure_releases_only_its_reservation_and_siblings_complete_independentl
                 Duration::from_secs(2),
             );
             tokio::pin!(sibling);
-            tokio::select! {
-                result = &mut sibling => panic!("sibling read completed before callbacks: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
-            assert_eq!(handle.emit(read_value(4, &[0x10, 0x20])), EventIngressStatus::Delivered);
-            assert_eq!(handle.emit(read_terminal(4, None)), EventIngressStatus::Delivered);
+            wait_for_dispatch(&handle, 5, &mut sibling).await;
+            assert_eq!(
+                handle.emit(read_value(4, &[0x10, 0x20])),
+                EventIngressStatus::Delivered
+            );
+            assert_eq!(
+                handle.emit(read_terminal(4, None)),
+                EventIngressStatus::Delivered
+            );
             assert_eq!(pending.await, Ok(vec![0x10, 0x20]));
-            assert_eq!(handle.emit(read_value(5, &[0x30])), EventIngressStatus::Delivered);
-            assert_eq!(handle.emit(read_terminal(5, None)), EventIngressStatus::Delivered);
+            assert_eq!(
+                handle.emit(read_value(5, &[0x30])),
+                EventIngressStatus::Delivered
+            );
+            assert_eq!(
+                handle.emit(read_terminal(5, None)),
+                EventIngressStatus::Delivered
+            );
             assert_eq!(sibling.await, Ok(vec![0x30]));
         }
         owner.close().await.unwrap();
@@ -538,7 +595,7 @@ fn read_predispatch_disconnect_releases_connection_and_callback_rejection_faults
             connect_scenario(4, 3, 10),
         ]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         host.block_on(async {
             let connection = owner
@@ -584,7 +641,7 @@ fn read_predispatch_disconnect_releases_connection_and_callback_rejection_faults
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     host.block_on(async {
         let connection = owner

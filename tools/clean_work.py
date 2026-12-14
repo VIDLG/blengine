@@ -1,4 +1,4 @@
-"""Report or remove bounded, reproducible BleHub working-tree artifacts.
+"""Report or remove bounded, reproducible BLEngine working-tree artifacts.
 
 `.work` is local scratch, and several of its roots grow without bound: every consumer
 run copies its own dependency tree and build output. This tool states that policy in

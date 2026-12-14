@@ -11,7 +11,7 @@ fn port(control: usize, data: usize) -> (BackendPort, mpsc::UnboundedReceiver<In
         inbox_tx,
         IngressPermits::new(control, data),
         Arc::new(RuntimeLifecycle::new()),
-        Arc::new(ObservationHub::new()),
+        Arc::new(ObservationRouter::new()),
         Arc::new(OnceLock::new()),
     );
     (port, inbox_rx)
@@ -50,7 +50,7 @@ fn terminal(command: u64) -> BleEvent {
 }
 
 #[test]
-fn exhausted_data_budget_drops_data_without_faulting_the_owner() {
+fn exhausted_data_budget_drops_data_without_faulting_the_runtime() {
     let (port, _inbox) = port(4, 1);
     assert!(port.on_event(notification()).is_ok());
     assert!(port.on_event(notification()).is_ok());
@@ -62,7 +62,7 @@ fn exhausted_data_budget_drops_data_without_faulting_the_owner() {
 }
 
 #[test]
-fn exhausted_control_budget_faults_the_owner() {
+fn exhausted_control_budget_faults_the_runtime() {
     let (port, _inbox) = port(1, 4);
     assert!(port.on_event(terminal(1)).is_ok());
     assert!(port.on_event(terminal(2)).is_err());

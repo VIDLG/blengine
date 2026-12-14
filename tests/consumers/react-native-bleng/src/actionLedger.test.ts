@@ -32,12 +32,12 @@ describe('the action-ledger projection', () => {
         sequence: 14,
         action: 'gatt-read-wait',
         result: 'failed',
-        error: 'operation/bleng.cancelled: BLeng operation was cancelled',
+        error: 'operation/bleng.cancelled: Bleng operation was cancelled',
       },
     ], 0)
     expect(text).toBe(
       'omitted=0\n14|gatt-read-wait|failed|'
-        + 'operation/bleng.cancelled: BLeng operation was cancelled',
+        + 'operation/bleng.cancelled: Bleng operation was cancelled',
     )
   })
 

@@ -12,7 +12,7 @@ formal-host-install:
 [working-directory("tests/consumers/react-native-bleng")]
 formal-host-check:
     npm run typecheck
-    node -e 'const {execFileSync}=require("node:child_process"); const config=JSON.parse(execFileSync("./node_modules/.bin/react-native",["config","--platform","android"],{encoding:"utf8"})); const dependency=config.dependencies["@blengine/react-native-bleng"]; if (!dependency?.platforms?.android) throw new Error("formal RN Android dependency was not autolinked"); if (config.dependencies["@blehub/react-native-internal"]) throw new Error("transitional internal dependency leaked into formal host"); console.log("formal RN consumer autolinking passed")'
+    node -e 'const {execFileSync}=require("node:child_process"); const config=JSON.parse(execFileSync("./node_modules/.bin/react-native",["config","--platform","android"],{encoding:"utf8"})); const dependency=config.dependencies["@blengine/react-native-bleng"]; if (!dependency?.platforms?.android) throw new Error("RN Test Host Android dependency was not autolinked"); if (config.dependencies["@blehub/react-native-internal"]) throw new Error("transitional internal dependency leaked into formal host"); console.log("BLEngine RN Test Host autolinking passed")'
 
 # Explicit maintainer setup: fetch and build the pinned JSI generator under .work/ubrn-port.
 ubrn-build-port:
@@ -45,9 +45,8 @@ formal-host-android-minify:
     pixi run -e android python -m tools.platform.android.minified_seam --expect-minified --apk {{ formal_host }}/android/app/build/outputs/apk/release/app-release.apk
 
 # Formal App tests mock only the public package boundary.
-[working-directory("tests/consumers/react-native-bleng")]
 formal-host-test:
-    npm test
+    @python -m tools.io.run_quiet --test --cwd {{ formal_host }} .work/logs/rn-host.log -- npm test
 
 # Ordinary builds sync SwiftPM offline (`--download skip`); explicit true allows fetching RN XCFramework caches.
 formal-host-ios-build refresh_spm="false": stage-apple-bleng spm-manifest-check bleng-check formal-host-check
@@ -77,14 +76,14 @@ formal-host-android-engine-reload device: formal-host-android-build
 
 formal-host-ios-native-test simulator: formal-host-ios-build
     test -n {{ quote(simulator) }}
-    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/native-test-run.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BleHubBlengHost.xcodeproj -scheme BleHubBlengHost -configuration Debug -destination {{ quote("platform=iOS Simulator,id=" + simulator) }} -derivedDataPath {{ formal_host }}/ios/build/simulator-derived CODE_SIGNING_ALLOWED=NO -only-testing:BleHubBlengHostNativeTests -parallel-testing-enabled NO -collect-test-diagnostics never test-without-building
+    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/native-test-run.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BlengHost.xcodeproj -scheme BlengHost -configuration Debug -destination {{ quote("platform=iOS Simulator,id=" + simulator) }} -derivedDataPath {{ formal_host }}/ios/build/simulator-derived CODE_SIGNING_ALLOWED=NO -only-testing:BlengHostNativeTests -parallel-testing-enabled NO -collect-test-diagnostics never test-without-building
 
 # Release bundled UI gate. The UI-only scheme builds App + UI tests without the
 # native @testable target, so no testability override enters the production App.
 formal-host-ios-ui-test simulator: formal-host-ios-build
     test -n {{ quote(simulator) }}
-    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/ui-test-build.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BleHubBlengHost.xcodeproj -scheme BleHubBlengHostUISimulator -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath {{ formal_host }}/ios/build/simulator-ui-derived CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build-for-testing
-    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/ui-test-run.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BleHubBlengHost.xcodeproj -scheme BleHubBlengHostUISimulator -configuration Release -destination {{ quote("platform=iOS Simulator,id=" + simulator) }} -derivedDataPath {{ formal_host }}/ios/build/simulator-ui-derived CODE_SIGNING_ALLOWED=NO -only-testing:BleHubBlengHostUITests -parallel-testing-enabled NO -collect-test-diagnostics never test-without-building
+    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/ui-test-build.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BlengHost.xcodeproj -scheme BlengHostUISimulator -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath {{ formal_host }}/ios/build/simulator-ui-derived CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build-for-testing
+    python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/ui-test-run.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BlengHost.xcodeproj -scheme BlengHostUISimulator -configuration Release -destination {{ quote("platform=iOS Simulator,id=" + simulator) }} -derivedDataPath {{ formal_host }}/ios/build/simulator-ui-derived CODE_SIGNING_ALLOWED=NO -only-testing:BlengHostUITests -parallel-testing-enabled NO -collect-test-diagnostics never test-without-building
 
 # Run one managed Android RF scene (`scan`, `notification`, `io`, etc.) on a physical device.
 # No build, firmware provisioning or reset is a prerequisite.
@@ -136,7 +135,7 @@ formal-host-ios-manual-bonding *args:
 formal-host-scan-verify attempt:
     python -m tools.rf.evidence {{ quote(attempt) }}
 
-# Stage the combined Apple BLeng UniFFI image into the RN and Flutter SwiftPM packages.
+# Stage the combined Apple BLEngine UniFFI image into the RN and Flutter SwiftPM packages.
 [private]
 stage-apple-bleng:
     just ffi::apple-bleng-package
@@ -152,7 +151,7 @@ stage-apple-bleng:
 spm-manifest-check:
     pixi run -e apple-ci swift package dump-package --package-path {{ bleng_integration }} > /dev/null
 
-# Validate the formal BLeng spec surface and prove the checked-in ubrn bindings are fresh.
+# Validate the formal BLEngine spec surface and prove the checked-in ubrn bindings are fresh.
 [private]
 bleng-check:
     npm --prefix {{ bleng_integration }} run check

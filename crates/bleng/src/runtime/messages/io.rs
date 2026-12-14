@@ -88,7 +88,7 @@ impl OperationSpec for BeginRead {
                     self.connection,
                     self.session,
                     self.characteristic,
-                    GattAccess::Read,
+                    GattAccess::Read(actor.value_callback_mode()?),
                 )
             },
             IoKind::Read {

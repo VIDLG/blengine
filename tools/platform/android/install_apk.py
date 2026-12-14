@@ -32,10 +32,9 @@ def main() -> int:
     log_path = cast(Path, args.log)
 
     try:
-        environment = adb_environment()
-        if serial:
-            environment["BLEHUB_ANDROID_SERIAL"] = serial
-        device = select_test_device(device_mode, environment=environment)
+        device = select_test_device(
+            device_mode, environment=adb_environment(serial=serial)
+        )
         use_root = has_root(device.serial)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("w", encoding="utf-8") as log:

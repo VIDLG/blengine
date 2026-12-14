@@ -18,7 +18,7 @@ namespace jsi = facebook::jsi;
 extern "C" {
     typedef void
     (*UniffiRustFutureContinuationCallback)(
-    uint64_t data, 
+    uint64_t data,
     int8_t poll_result
     );
     typedef void
@@ -41,7 +41,7 @@ extern "C" {
     } UniffiForeignFutureResultU8;
     typedef void
     (*UniffiForeignFutureCompleteU8)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultU8 result
     );typedef struct UniffiForeignFutureResultI8 {
         int8_t return_value;
@@ -49,7 +49,7 @@ extern "C" {
     } UniffiForeignFutureResultI8;
     typedef void
     (*UniffiForeignFutureCompleteI8)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultI8 result
     );typedef struct UniffiForeignFutureResultU16 {
         uint16_t return_value;
@@ -57,7 +57,7 @@ extern "C" {
     } UniffiForeignFutureResultU16;
     typedef void
     (*UniffiForeignFutureCompleteU16)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultU16 result
     );typedef struct UniffiForeignFutureResultI16 {
         int16_t return_value;
@@ -65,7 +65,7 @@ extern "C" {
     } UniffiForeignFutureResultI16;
     typedef void
     (*UniffiForeignFutureCompleteI16)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultI16 result
     );typedef struct UniffiForeignFutureResultU32 {
         uint32_t return_value;
@@ -73,7 +73,7 @@ extern "C" {
     } UniffiForeignFutureResultU32;
     typedef void
     (*UniffiForeignFutureCompleteU32)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultU32 result
     );typedef struct UniffiForeignFutureResultI32 {
         int32_t return_value;
@@ -81,7 +81,7 @@ extern "C" {
     } UniffiForeignFutureResultI32;
     typedef void
     (*UniffiForeignFutureCompleteI32)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultI32 result
     );typedef struct UniffiForeignFutureResultU64 {
         uint64_t return_value;
@@ -89,7 +89,7 @@ extern "C" {
     } UniffiForeignFutureResultU64;
     typedef void
     (*UniffiForeignFutureCompleteU64)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultU64 result
     );typedef struct UniffiForeignFutureResultI64 {
         int64_t return_value;
@@ -97,7 +97,7 @@ extern "C" {
     } UniffiForeignFutureResultI64;
     typedef void
     (*UniffiForeignFutureCompleteI64)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultI64 result
     );typedef struct UniffiForeignFutureResultF32 {
         float return_value;
@@ -105,7 +105,7 @@ extern "C" {
     } UniffiForeignFutureResultF32;
     typedef void
     (*UniffiForeignFutureCompleteF32)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultF32 result
     );typedef struct UniffiForeignFutureResultF64 {
         double return_value;
@@ -113,7 +113,7 @@ extern "C" {
     } UniffiForeignFutureResultF64;
     typedef void
     (*UniffiForeignFutureCompleteF64)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultF64 result
     );typedef struct UniffiForeignFutureResultRustBuffer {
         RustBuffer return_value;
@@ -121,38 +121,38 @@ extern "C" {
     } UniffiForeignFutureResultRustBuffer;
     typedef void
     (*UniffiForeignFutureCompleteRustBuffer)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultRustBuffer result
     );typedef struct UniffiForeignFutureResultVoid {
         RustCallStatus call_status;
     } UniffiForeignFutureResultVoid;
     typedef void
     (*UniffiForeignFutureCompleteVoid)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultVoid result
     );
     uint32_t uniffi_bleng_core_fn_func_bleng_contract_version(RustCallStatus *uniffi_out_err
     );
     RustBuffer ffi_bleng_core_rustbuffer_alloc(
-        uint64_t size, 
+        uint64_t size,
         RustCallStatus *uniffi_out_err
     );
     RustBuffer ffi_bleng_core_rustbuffer_from_bytes(
-        ForeignBytes bytes, 
+        ForeignBytes bytes,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rustbuffer_free(
-        RustBuffer buf, 
+        RustBuffer buf,
         RustCallStatus *uniffi_out_err
     );
     RustBuffer ffi_bleng_core_rustbuffer_reserve(
-        RustBuffer buf, 
-        uint64_t additional, 
+        RustBuffer buf,
+        uint64_t additional,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_u8(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_u8(
@@ -162,12 +162,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     uint8_t ffi_bleng_core_rust_future_complete_u8(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_i8(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_i8(
@@ -177,12 +177,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     int8_t ffi_bleng_core_rust_future_complete_i8(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_u16(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_u16(
@@ -192,12 +192,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     uint16_t ffi_bleng_core_rust_future_complete_u16(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_i16(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_i16(
@@ -207,12 +207,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     int16_t ffi_bleng_core_rust_future_complete_i16(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_u32(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_u32(
@@ -222,12 +222,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     uint32_t ffi_bleng_core_rust_future_complete_u32(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_i32(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_i32(
@@ -237,12 +237,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     int32_t ffi_bleng_core_rust_future_complete_i32(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_u64(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_u64(
@@ -252,12 +252,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     uint64_t ffi_bleng_core_rust_future_complete_u64(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_i64(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_i64(
@@ -267,12 +267,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     int64_t ffi_bleng_core_rust_future_complete_i64(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_f32(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_f32(
@@ -282,12 +282,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     float ffi_bleng_core_rust_future_complete_f32(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_f64(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_f64(
@@ -297,12 +297,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     double ffi_bleng_core_rust_future_complete_f64(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_rust_buffer(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_rust_buffer(
@@ -312,12 +312,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     RustBuffer ffi_bleng_core_rust_future_complete_rust_buffer(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_core_rust_future_poll_void(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_core_rust_future_cancel_void(
@@ -327,7 +327,7 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     void ffi_bleng_core_rust_future_complete_void(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     uint16_t uniffi_bleng_core_checksum_func_bleng_contract_version(
@@ -696,9 +696,9 @@ namespace uniffi::bleng_core::cb::rustfuturecontinuationcallback {
             auto uniffiResult = cb.call(rt, js_data, js_pollResult
             );
 
-            
 
-            
+
+
         } catch (const jsi::JSError &error) {
             std::cout << "Error in callback UniffiRustFutureContinuationCallback: "
                     << error.what() << std::endl;
@@ -766,7 +766,7 @@ namespace uniffi::bleng_core::cb::rustfuturecontinuationcallback {
                     , rs_pollResult);
             };
 
-            
+
             slot->callInvoker->invokeNonBlocking(std::move(jsLambda));
         } catch (...) {
             return;
@@ -986,9 +986,9 @@ namespace uniffi::bleng_core::cb::foreignfuturedroppedcallback {
             auto uniffiResult = cb.call(rt, js_handle
             );
 
-            
 
-            
+
+
         } catch (const jsi::JSError &error) {
             std::cout << "Error in callback UniffiForeignFutureDroppedCallback: "
                     << error.what() << std::endl;
@@ -1049,7 +1049,7 @@ namespace uniffi::bleng_core::cb::foreignfuturedroppedcallback {
                     , rs_handle);
             };
 
-            
+
             slot->callInvoker->invokeNonBlocking(std::move(jsLambda));
         } catch (...) {
             return;
@@ -1263,7 +1263,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteU8> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultU8>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -1337,7 +1337,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteI8> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultI8>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -1411,7 +1411,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteU16> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultU16>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -1485,7 +1485,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteI16> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultI16>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -1559,7 +1559,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteU32> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultU32>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -1633,7 +1633,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteI32> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultI32>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -1707,7 +1707,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteU64> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultU64>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -1781,7 +1781,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteI64> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultI64>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -1855,7 +1855,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteF32> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultF32>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -1929,7 +1929,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteF64> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultF64>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2003,7 +2003,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteRustBuffer> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultRustBuffer>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2073,7 +2073,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteVoid> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_core::Bridging<UniffiForeignFutureResultVoid>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2327,20 +2327,20 @@ jsi::Value NativeBlengCore::cpp_uniffi_bleng_core_fn_func_bleng_contract_version
         );
         uniffi::bleng_core::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<uint32_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengCore::cpp_uniffi_bleng_core_checksum_func_bleng_contract_version(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_core_checksum_func_bleng_contract_version(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengCore::cpp_ffi_bleng_core_uniffi_contract_version(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = ffi_bleng_core_uniffi_contract_version(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint32_t>::toJs(rt, callInvoker, value);
 }

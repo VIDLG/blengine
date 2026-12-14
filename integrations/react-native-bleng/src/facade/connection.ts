@@ -9,6 +9,7 @@ import type { BlengOperation } from '../types/BlengOperation'
 import { ConnectionPriority } from '../generated/bleng_core'
 import type { CentralConnectionLike } from '../generated/bleng_ffi'
 import { BlengOperationError } from '../operation'
+import { validateMtu } from '../shared-js'
 import { resolveTimeoutMs, toConnectionEnd, toFfiFailure } from './errors'
 import {
   wrapBond,
@@ -119,6 +120,8 @@ class CentralConnectionFacade implements BlengConnection {
   }
 
   beginRequestMtu(mtu: number): BlengOperation<BlengMtuInfo> {
+    // Validate before the bridge narrows the JS number to a UInt16.
+    validateMtu(mtu, BlengOperationError)
     try {
       return wrapMtu(this.connection.beginRequestMtu(mtu))
     } catch (error) {

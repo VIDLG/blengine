@@ -11,17 +11,16 @@ plugin, or a future `blengd` all need these leases, carriers and queues. The Tau
 counter-example that keeps it honest: an adapter runs *inside* the process and therefore needs
 `bleng`, not this crate.
 
-A front end assembles a `Daemon`, then hands it one transport:
+A front end selects the carriers and supplies an `OwnerSource`. The daemon opens one `Bleng` engine.
 
 | Carrier | Entry point | Who uses it |
 |---|---|---|
 | Unix domain socket | `serve::serve` / `serve_config` | `bleng-desktop serve` |
 | stdio | `serve::serve_stdio` | a host process that speaks the protocol over pipes |
 | loopback HTTP + WebSocket | `serve::serve_config_with_dashboard` (+ `HttpOptions`) | the browser dashboard, editor plugins |
-| in-process pipe | `inproc::InProcessSession::start` | daemon tests, an in-process front end |
 
-All four run the **same** `Daemon::serve_stream`; the in-process pipe only replaces the socket with
-`tokio::io::duplex`. There is no second dispatch path.
+Unix sockets and stdio use `Daemon::serve_stream`. Tests also pass `tokio::io::duplex` to this
+method. WebSocket clients enter through `Daemon::handle_ws`. Both paths call `Daemon::run_session`.
 
 ```mermaid
 flowchart LR
@@ -33,7 +32,7 @@ flowchart LR
     end
 
     subgraph Daemon["bleng-server Daemon"]
-        Stream["serve_stream + JsonCodec"]
+        Stream["Daemon::run_session"]
         Leases["Lease & Grace Table"]
         Queues["Bounded Outbound Queues"]
     end
@@ -57,9 +56,14 @@ flowchart LR
   scan is stopped) instead of silently dropping advertisements.
 - **fan-out**: scan advertisements, adapter state and connection-end events reach every interested
   lease through that lease's own queue.
-- **operation waiting and cancellation**: one request in flight per client across all 20 BLE
-  operations (`OperationSlot` + `CancelHandle`), `cancel` names the operation it means, and the
-  terminal always follows (cancellation is not rollback).
+- **GATT invalidation**: a live lease receives `gattInvalidated` with `connection` and `session`
+  when its discovered database becomes invalid, even without a notification subscription. Discard
+  the matching topology and rediscover before further attribute access. Successful rediscovery,
+  cache refresh and disconnect already retire the old session through their replies.
+- **operation waiting and cancellation**: one foreground operation per session and up to 16
+  standing connects per lease. A targeted `cancel` can remove a queued connect before submission;
+  the daemon sends `requested` and the matching cancellation terminal. Once submitted, cancellation
+  goes to the operation's controller and does not imply rollback.
 - **teardown**: on exit the owner is shut down and its `ResourceSnapshot` is reported.
 
 ## Who assembles the owner
@@ -84,11 +88,10 @@ process.
 
 ## Platform boundary
 
-`serve::Daemon`, `serve::serve_stream`, `serve::serve_stdio`, `inproc` and the re-exported
-`protocol` carry no Unix assumption. Two pieces are Unix-only today: the socket carrier
-(`serve`'s listener loop and `probe_owner`) and `client` (`bleng-desktop status|gatt|…`), both
-because they speak over a `UnixStream`. `http` is Unix-gated only because its token file is written
-with `0600`. **Windows has not been built** — the portability of the portable half is structural,
+`Daemon::serve_stream`, `serve::serve_stdio` and the re-exported `protocol` are portable.
+The socket carrier (`serve`'s listener loop and `probe_owner`) and the sample CLI client
+(`examples/desktop/cli/src/client.rs`) use Unix sockets. `http` is Unix-gated because its token
+file is written with `0600`. **Windows has not been built** — the portability of the portable half is structural,
 not verified.
 
 ## Reading order
@@ -97,11 +100,10 @@ not verified.
    points and the wire helpers.
 2. `src/serve/dispatch.rs` — the one `match` over every `ClientRequest`; start here for "what can a
    client ask for, and what does it get back".
-3. `src/serve/session.rs` — one carrier session: the read loop, out-of-band `cancel`, `hello`,
-   reattach. `src/serve/scan.rs` and `src/serve/leases.rs` are the two policies it drives.
-4. `src/client.rs` — the other side of the same protocol: what a one-shot CLI or an editor plugin
-   does.
-5. `src/inproc.rs` — the same session over a duplex pipe, and `InProcessGuard` for teardown.
-6. `src/http.rs` — the browser carrier: token, `Origin`/`Host` checks, the WebSocket endpoint.
-7. `src/serve_tests.rs`, `http_tests.rs`, `inproc_tests.rs`, `client_tests.rs` — leases, grace,
-   reattach, overflow, refusal.
+3. `src/serve/session.rs` owns the request queue, out-of-band cancellation and reattachment.
+   `src/serve/leases.rs` tracks resource ownership and teardown.
+4. `src/serve/connection.rs` and `src/serve/subscription.rs` publish resources, forward events
+   and clean up late completions. Scan, GATT I/O, link settings and inventory live in `scan.rs`,
+   `gatt.rs`, `link.rs` and `devices.rs` respectively.
+5. `src/http.rs` handles the browser carrier. `src/serve_tests.rs` and `src/http_tests.rs` cover
+   session and transport behavior.

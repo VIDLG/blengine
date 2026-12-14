@@ -10,7 +10,7 @@ use objc2_foundation::{NSData, NSError, NSNumber};
 
 use crate::mapper;
 use crate::model::{
-    ConnectionPhase, IoOperation, State, Subscription, WatchdogKind, write_type_is_without_response,
+    ConnectionPhase, IoOperation, State, WatchdogKind, write_type_is_without_response,
 };
 use crate::shared::command_completed;
 
@@ -95,7 +95,7 @@ pub(crate) fn drive_io(state: &mut State, connection_id: ConnectionId, events: &
         if without_response && !unsafe { peripheral.as_ref().canSendWriteWithoutResponse() } {
             let command = operation.command_id();
             if let Some(connection) = state.connection_mut(connection_id) {
-                connection.io.push_front(operation);
+                connection.io.requeue_front(operation);
                 connection.waiting_for_capacity = true;
             }
             state.arm_watchdog(connection_id, WatchdogKind::WriteCapacity(command));
@@ -289,13 +289,8 @@ pub(crate) fn cancel_operation(
 
 /// `peripheral:didUpdateValueForCharacteristic:error:` — a read reply or a notification.
 ///
-/// CoreBluetooth reports both through this one callback and says nothing about which it is. While
-/// a read is active on a characteristic that is also notifying, the first update after the read was
-/// sent is taken as the read's reply; if the peer's notification overtakes the read response, the
-/// read reports that (genuine, current) value and the actual read response is then delivered as a
-/// notification. Refusing reads on a notifying characteristic would remove the ambiguity, but it
-/// would also forbid the common "subscribe, then read the current value" pattern that Android
-/// serves exactly, so the backend keeps the read and documents the attribution instead.
+/// CoreBluetooth supplies no source discriminator. Admission keeps reads and subscriptions
+/// mutually exclusive. A disabled native source stays fenced across handle reassignment.
 pub(crate) fn handle_characteristic_value(
     state: &mut State,
     connection_id: ConnectionId,
@@ -309,15 +304,42 @@ pub(crate) fn handle_characteristic_value(
     }) {
         return;
     }
-    let (characteristic_id, session) = {
-        let Some(connection) = state.connection(connection_id) else {
-            return;
-        };
-        let Some(characteristic_id) = connection.characteristic_id(characteristic) else {
-            return;
-        };
-        (characteristic_id, connection.gatt_session)
+    let Some(connection) = state.connection(connection_id) else {
+        return;
     };
+    let (Some(characteristic_id), Some(session)) = (
+        connection.characteristic_id(characteristic),
+        connection.gatt_session,
+    ) else {
+        return;
+    };
+    // The route owns values through disable completion. After that, a late value must
+    // never be interpreted as a read reply on this session's handle.
+    if let Some(&subscription_id) = connection.subscriptions.get(&characteristic_id) {
+        if error.is_some() {
+            // A failed update could replay the previous characteristic value.
+            tracing::debug!(
+                target: "bleng_backend_apple::gatt",
+                connection = connection_id.value,
+                "dropping a failed CoreBluetooth notification"
+            );
+            return;
+        }
+        let value = unsafe { characteristic.value() }
+            .map(|data| data.to_vec())
+            .unwrap_or_default();
+        events.push(BleEvent::NotificationReceived {
+            connection_id,
+            gatt_session_id: session,
+            subscription_id,
+            characteristic_id,
+            value,
+        });
+        return;
+    }
+    if connection.read_fences.contains(characteristic) {
+        return;
+    }
     let read = take_active_for(state, connection_id, |operation| {
         matches!(
             operation,
@@ -344,45 +366,14 @@ pub(crate) fn handle_characteristic_value(
             events.push(BleEvent::CharacteristicRead {
                 command_id: command,
                 connection_id,
-                gatt_session_id: session.unwrap_or(GattSessionId { value: 0 }),
+                gatt_session_id: session,
                 characteristic_id,
                 value,
             });
             events.push(command_completed(command, None));
         }
         drive_io(state, connection_id, events);
-        return;
     }
-    if error.is_some() {
-        // A failed update carries no new value: forwarding `characteristic.value` would replay a
-        // stale one as if the peer had just sent it.
-        tracing::debug!(
-            target: "bleng_backend_apple::gatt",
-            connection = connection_id.value,
-            "dropping a failed CoreBluetooth value update with no read in flight"
-        );
-        return;
-    }
-    let Some(connection) = state.connection(connection_id) else {
-        return;
-    };
-    let Some(subscription) = connection.subscriptions.get(&characteristic_id) else {
-        return;
-    };
-    let Some(session) = connection.gatt_session else {
-        return;
-    };
-    let subscription = subscription.id;
-    let value = unsafe { characteristic.value() }
-        .map(|data| data.to_vec())
-        .unwrap_or_default();
-    events.push(BleEvent::NotificationReceived {
-        connection_id,
-        gatt_session_id: session,
-        subscription_id: subscription,
-        characteristic_id,
-        value,
-    });
 }
 
 pub(crate) fn handle_characteristic_write(
@@ -507,13 +498,9 @@ pub(crate) fn handle_notification_state(
     let notification_state = if is_notifying {
         let mode = mode.unwrap_or(NotificationMode::Notification);
         if let Some(connection) = state.connection_mut(connection_id) {
-            connection.subscriptions.insert(
-                characteristic_id,
-                Subscription {
-                    id: command.subscription_id,
-                    mode,
-                },
-            );
+            connection
+                .subscriptions
+                .insert(characteristic_id, command.subscription_id);
         }
         NotificationState::Enabled {
             actual_mode: Some(mode),
@@ -521,6 +508,7 @@ pub(crate) fn handle_notification_state(
     } else {
         if let Some(connection) = state.connection_mut(connection_id) {
             connection.subscriptions.remove(&characteristic_id);
+            connection.read_fences.remember(characteristic);
         }
         NotificationState::Disabled
     };

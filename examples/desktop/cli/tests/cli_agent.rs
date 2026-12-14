@@ -17,7 +17,7 @@ fn home(tag: &str) -> PathBuf {
     // `/tmp` on purpose: macOS `temp_dir()` lives under `/var/folders/…`, and the agent's
     // socket has to fit in a Unix socket address (104 bytes) once `Library/Application
     // Support/bleng-desktop/desktop.sock` is appended.
-    let path = PathBuf::from("/tmp").join(format!("blehub-agent-{tag}-{}", std::process::id()));
+    let path = PathBuf::from("/tmp").join(format!("bleng-agent-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).expect("create the temporary home");
     path
@@ -35,7 +35,7 @@ fn agent_ok(home: &Path, args: &[&str]) -> String {
     let output = agent(home, args);
     assert!(
         output.status.success(),
-        "blehub {args:?} failed: {}",
+        "bleng-desktop {args:?} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8_lossy(&output.stdout).into_owned()

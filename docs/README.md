@@ -17,8 +17,8 @@ remain in [`.plan/PLAN.md`](../.plan/PLAN.md); this directory does not create a 
 
 - Product and phase authority: [`.plan/PLAN.md`](../.plan/PLAN.md)
 - Working rules and evidence navigation: [`AGENTS.md`](../AGENTS.md)
-- Stable recovery architecture (historical baseline): [`architecture/bleng-recovery.md`](architecture/bleng-recovery.md)
-- BLeng runtime review tutorial: [`research/bleng/bleng-runtime-review-tutorial-2026-10-30.zh-CN.md`](research/bleng/bleng-runtime-review-tutorial-2026-10-30.zh-CN.md)
+- [Maintainer handbook](architecture/README.md) · [Trace a read](architecture/read-path.md) · [Changes and debugging](architecture/maintenance.md)
+- Historical `Bleng` runtime walkthrough: [`research/bleng/bleng-runtime-review-tutorial-2026-10-30.zh-CN.md`](research/bleng/bleng-runtime-review-tutorial-2026-10-30.zh-CN.md)
 - ABI freeze readiness & runbook: [`research/abi-freeze/abi-freeze-readiness.md`](research/abi-freeze/abi-freeze-readiness.md), [`research/abi-freeze/abi-freeze-closed-loop-runbook.md`](research/abi-freeze/abi-freeze-closed-loop-runbook.md)
 - Flutter integration architecture: [`research/integrations/flutter-integration-assessment.md`](research/integrations/flutter-integration-assessment.md)
 - Test execution guide: [`testing/README.md`](testing/README.md) · [`testing/README.zh-CN.md`](testing/README.zh-CN.md)

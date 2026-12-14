@@ -29,18 +29,17 @@ from typing import Any
 from tools.io import host_command
 from tools.platform.ios.app_artifact import fingerprint as artifact_fingerprint
 
-MARKER_TAG_VARIABLE = "BLEHUB_MULTI_LINK"
-DECLARATION_VARIABLE = "BLEHUB_MULTI_PEERS"
+MARKER_TAG_VARIABLE = "BLENG_RF_MULTI_LINK"
+DECLARATION_VARIABLE = "BLENG_RF_MULTI_PEERS"
 # The scene-level fault declaration, in the same `<kind>:<peer>` spelling the host CLI takes.
 # Absent means no fault, which is a declaration too: the test treats an unknown spelling as a
 # failed scene, never as "none".
-FAULT_VARIABLE = "BLEHUB_MULTI_FAULT"
+FAULT_VARIABLE = "BLENG_RF_MULTI_FAULT"
 # Owned by `AppleNotificationDiagnostics` in the Apple backend: it writes one JSON line per
 # notification event (`value.entry`, `value.disposition`, ...) to the test process's stderr, which
 # lands in the lane's xcodebuild log. Off unless a run asks for it.
-APPLE_NOTIFICATION_DIAGNOSTICS_VARIABLE = "BLEHUB_APPLE_NOTIFICATION_DIAGNOSTICS"
-# What `xcodebuild test-without-building` prints when the selected tests all pass.
-RESULT_SUCCEEDED = "** TEST SUCCEEDED **"
+APPLE_NOTIFICATION_DIAGNOSTICS_VARIABLE = "BLENG_APPLE_NOTIFICATION_DIAGNOSTICS"
+
 # What `xcodebuild test-without-building` prints when the selected tests all pass. Under `-quiet`
 # it prints nothing, so a run's verdict is its exit code; this only exists for non-quiet logs.
 RESULT_SUCCEEDED = "** TEST SUCCEEDED **"

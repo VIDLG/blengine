@@ -5,9 +5,17 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 
-use bleng_core::CommandId;
+use bleng_core::{BondState, CommandId};
 
 use crate::waiter::{WaiterError, WaiterSender};
+
+/// Android may drop the link before reporting BOND_NONE for a successful removal.
+pub(crate) const fn bond_survives_disconnect(success_state: BondState) -> bool {
+    matches!(success_state, BondState::None)
+}
+
+/// Called synchronously after ID allocation and before the actor can claim the command.
+pub(crate) type AttachStart<'a> = &'a mut dyn FnMut(CommandId) -> Weak<dyn StartFailureTarget>;
 
 /// Lock-free start-failure sink implemented by operation-coupled observation lanes
 /// (`ScanDelivery`, `NotificationDelivery`, `BondProgressDelivery`).
@@ -113,7 +121,7 @@ impl CompletionObserver {
 /// Nonzero IDs. Separate command and actor-owned resource allocators never
 /// wrap or reuse IDs; allocation is not rolled back after failed admission.
 #[derive(Default)]
-pub(super) struct IdGenerator {
+pub(crate) struct IdGenerator {
     last_issued: AtomicU64,
 }
 

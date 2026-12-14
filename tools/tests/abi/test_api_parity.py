@@ -1,12 +1,48 @@
-"""The RN↔Tauri parity gate: neither adapter may gain an operation alone."""
+"""Check the operation inventory and shared limits across RN, Flutter and Tauri."""
 
 from __future__ import annotations
 
+import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from tools.abi import parity as api_parity
+
+
+class InputContractTests(unittest.TestCase):
+    def test_foreign_boundary_vectors_match_rust_limits(self):
+        # The three consumer suites execute the same boundary cases without
+        # importing Rust. Changing a limit must also update the tested boundaries.
+        root = api_parity.ROOT
+        contract = json.loads(
+            (root / "testkits/facade-contract.json").read_text("utf-8")
+        )
+        source = (root / "crates/bleng-core/src/contract/types.rs").read_text("utf-8")
+        limits = {
+            key: int(value)
+            for key, value in re.findall(r"pub const (\w+): u\d+ = ([\d_]+);", source)
+        }
+        for field, minimum, maximum in (
+            ("timeoutMs", 1, limits["MAX_OPERATION_TIMEOUT_MS"]),
+            ("mtu", limits["MIN_MTU"], limits["MAX_MTU"]),
+        ):
+            with self.subTest(field=field):
+                cases = contract[field]
+                self.assertIn(minimum, cases["valid"])
+                self.assertIn(maximum, cases["valid"])
+                self.assertIn(minimum - 1, cases["invalid"])
+                self.assertIn(maximum + 1, cases["invalid"])
+        self.assertEqual(
+            contract["notifications"]["limit"], limits["DEFAULT_BATCH_LIMIT"]
+        )
+        guest = (root / "integrations/tauri-plugin-bleng/guest-js/index.ts").read_text(
+            "utf-8"
+        )
+        maximum = re.search(r"const MAX_BATCH_LIMIT = ([\d_]+);", guest)
+        self.assertIsNotNone(maximum)
+        self.assertEqual(int(maximum[1]), limits["MAX_BATCH_LIMIT"])
 
 
 class ParityTableTests(unittest.TestCase):

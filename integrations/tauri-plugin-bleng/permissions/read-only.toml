@@ -11,6 +11,7 @@ permissions = [
   "allow-connection-end",
   "allow-begin-disconnect",
   "allow-begin-discover-gatt",
+  "allow-gatt-invalidated",
   "allow-begin-read-characteristic",
   "allow-begin-read-descriptor",
   "allow-begin-read-rssi",

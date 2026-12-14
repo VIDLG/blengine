@@ -36,9 +36,9 @@ fn peripheral_local_name_is_the_advertisement_name_and_absent_when_unknown() {
         central: Weak::new(),
         owner_id: 1,
         id: 17.into(),
-        local_name: Some("BleHub Peripheral".to_owned()),
+        local_name: Some("Sensor Peripheral".to_owned()),
     };
-    assert_eq!(named.local_name().as_deref(), Some("BleHub Peripheral"));
+    assert_eq!(named.local_name().as_deref(), Some("Sensor Peripheral"));
     let adopted = CentralPeripheral {
         central: Weak::new(),
         owner_id: 1,
@@ -84,40 +84,20 @@ fn options_canonicalize_only_contract_filters_and_accept_company_endpoints() {
 }
 
 #[test]
-fn android_scan_tuning_is_bounded_at_the_ffi_boundary() {
-    let base = ScanOptions {
-        service_uuids: vec![],
-        name_prefix: None,
-        exact_name: None,
-        company_id: None,
-        min_rssi: None,
-        manufacturer_data: None,
-        android: Some(bleng_core::AndroidScanOptions {
+fn android_scan_tuning_round_trips_unsigned_report_delays_through_uniffi() {
+    for report_delay_ms in [None, Some(0), Some(5_001), Some(1 << 31), Some(u32::MAX)] {
+        let android = bleng_core::AndroidScanOptions {
             scan_mode: Some(bleng_core::AndroidScanMode::LowLatency),
             phy: Some(bleng_core::AndroidScanPhy::Le1m),
-            report_delay_ms: Some(5000),
+            report_delay_ms,
             legacy: Some(false),
-        }),
-        allow_duplicates: false,
-    };
-    let options = base.clone().validated().unwrap();
-    let android = options.android.unwrap();
-    assert_eq!(android.report_delay_ms, Some(5000));
-    assert_eq!(
-        android.scan_mode,
-        Some(bleng_core::AndroidScanMode::LowLatency)
-    );
-    assert_eq!(android.phy, Some(bleng_core::AndroidScanPhy::Le1m));
-
-    let mut too_long = base;
-    too_long.android = Some(bleng_core::AndroidScanOptions {
-        report_delay_ms: Some(5001),
-        ..Default::default()
-    });
-    let failure = too_long
-        .validated()
-        .map_err(rejected_scan_options)
-        .unwrap_err();
-    assert_eq!(failure.code, "invalid_scan_options");
-    assert!(failure.message.contains("at most 5000"), "{failure:?}");
+        };
+        let options = ScanOptions {
+            android: Some(android),
+            ..Default::default()
+        };
+        let buffer = <ScanOptions as uniffi::Lower<crate::UniFfiTag>>::lower(options);
+        let lifted = <ScanOptions as uniffi::Lift<crate::UniFfiTag>>::try_lift(buffer).unwrap();
+        assert_eq!(lifted.validated().unwrap().android, Some(android));
+    }
 }

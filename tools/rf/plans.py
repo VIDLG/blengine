@@ -1157,12 +1157,6 @@ def _link_settle() -> dict[str, Any]:
     }
 
 
-CUD_UUID = "00002901-0000-1000-8000-00805f9b34fb"
-CUD_INITIAL_HEX = "426c65487562"
-CUD_WRITE_TEXT = "BlengOK"
-CUD_WRITTEN_HEX = CUD_WRITE_TEXT.encode("utf-8").hex()
-
-
 def _link_facts(
     fresh_install: bool,
     attach: bool,
@@ -1454,20 +1448,51 @@ def _inventory_adopt_reconnect() -> tuple[dict[str, Any], ...]:
     )
 
 
+DESCRIPTOR_TARGET_KEYS = frozenset({"uuid", "cud_uuid", "cud_initial_hex", "cud_write"})
+CUD_UUID = "00002901-0000-1000-8000-00805f9b34fb"
+
+
+def require_descriptor_target(
+    gatt: dict[str, str], subscription: dict[str, str]
+) -> None:
+    """Require a writable 0x2901 on the subscribed characteristic and a visible change."""
+    if gatt["uuid"] != subscription["uuid"]:
+        raise ValueError("descriptor-io needs the subscription's characteristic UUID")
+    if gatt["cud_uuid"] != CUD_UUID:
+        raise ValueError("descriptor-io needs the standard CUD UUID (0x2901)")
+    initial_hex = gatt["cud_initial_hex"]
+    if type(initial_hex) is not str or not initial_hex:
+        raise ValueError("cud_initial_hex must be a non-empty hex string")
+    try:
+        initial = bytes.fromhex(initial_hex).decode("utf-8")
+    except ValueError as error:
+        raise ValueError("cud_initial_hex must encode UTF-8 text") from error
+    if (
+        initial.encode("utf-8").hex() != initial_hex
+        or not initial.strip()
+        or not initial.isprintable()
+    ):
+        raise ValueError("cud_initial_hex must encode printable text as lowercase hex")
+    write = gatt["cud_write"]
+    if type(write) is not str or not write.strip() or not write.isprintable():
+        raise ValueError("cud_write must be non-empty printable text")
+    if write == initial:
+        raise ValueError("cud_write must change the initial CUD value")
+
+
 def _descriptor_io(
     fresh_install: bool,
     attach: bool,
     expected_local_name: str | None,
     service_filter: str | None,
-    characteristic_uuid: str,
+    gatt: dict[str, str],
     expected_mode: str,
 ) -> tuple[dict[str, Any], ...]:
-    """Read the peer's CCCD across a subscription's whole life: off, on, cleared, written.
+    """Track the CCCD across a subscription, then change and read back the profile's CUD.
 
     Every read is its own command, so a scene can assert the peer's answer at each point
-    instead of inferring it from the App's phase. The write sends back exactly the bytes the
-    preceding read reported: the same value is the one write a workbench can make without
-    changing the subscription state the lane already owns.
+    instead of inferring it from the App's phase. The CCCD write attempts to echo the
+    disabled state. The CUD write must change the description.
 
     Each read declares `advance: descriptorReadTotal`, so "the value I expect" can never be
     satisfied by the *previous* read's value: the step only settles once the App has settled
@@ -1475,6 +1500,7 @@ def _descriptor_io(
     on the value the disabled read already left on screen, without ever touching the peer.
     """
     enabled = CCC_BITS[expected_mode].hex()
+    written_hex = gatt["cud_write"].encode("utf-8").hex()
     return tuple(
         _prefix(
             fresh_install,
@@ -1483,7 +1509,7 @@ def _descriptor_io(
             DEFAULT_OBSERVATION_TIMEOUT_MS,
         )
         + _scan_stop(fresh_install, expected_local_name)
-        + _declare_target(characteristic_uuid)
+        + _declare_target(gatt["uuid"])
         + [
             {
                 "op": "tapUntil",
@@ -1577,7 +1603,7 @@ def _descriptor_io(
             {
                 "op": "setText",
                 "id": "descriptor-target",
-                "text": CUD_UUID,
+                "text": gatt["cud_uuid"],
                 "timeout": 30,
             },
             {
@@ -1585,7 +1611,7 @@ def _descriptor_io(
                 "id": "descriptor-read",
                 "until": {
                     "id": STATUS_ID,
-                    "status": {"descriptorValue": CUD_INITIAL_HEX},
+                    "status": {"descriptorValue": gatt["cud_initial_hex"]},
                     "exists": True,
                 },
                 "advance": "descriptorReadTotal",
@@ -1596,7 +1622,7 @@ def _descriptor_io(
             {
                 "op": "setText",
                 "id": "gatt-write-value",
-                "text": CUD_WRITE_TEXT,
+                "text": gatt["cud_write"],
                 "timeout": 30,
             },
             {"op": "tap", "id": "descriptor-write"},
@@ -1612,7 +1638,7 @@ def _descriptor_io(
                 "id": "descriptor-read",
                 "until": {
                     "id": STATUS_ID,
-                    "status": {"descriptorValue": CUD_WRITTEN_HEX},
+                    "status": {"descriptorValue": written_hex},
                     "exists": True,
                 },
                 "advance": "descriptorReadTotal",
@@ -1952,7 +1978,7 @@ def plans(
     A managed scene may be several plans: `scene_ios_native` owns that shape, this module
     only knows steps. `subscription` carries the profile-derived target
     (`uuid`, `mode`, `value`) a subscription scene needs, `gatt` the profile-derived target
-    (`uuid`, plus `write` for a scene that writes), and — for a repeating scene — its `scene`
+    (`uuid` and any write payloads or CUD fields), and — for a repeating scene — its `scene`
     name and how many `cycles` it repeats, so neither module hardcodes any of them.
     """
     plans_: dict[str, tuple[dict[str, Any], ...]] = {
@@ -2132,16 +2158,16 @@ def plans(
         )
         plans_["disconnect.value"] = tuple(_resume() + _pull_value(hint))
         plans_["disconnect.sever"] = _disconnect_sever()
-        # Both targets, like the operator's end: the descriptor belongs to the characteristic
-        # the subscription is established on.
-        plans_["descriptor-io"] = _descriptor_io(
-            fresh_install,
-            attach,
-            expected_local_name,
-            service_filter,
-            gatt["uuid"],
-            subscription["mode"],
-        )
+        if gatt.keys() == DESCRIPTOR_TARGET_KEYS:
+            require_descriptor_target(gatt, subscription)
+            plans_["descriptor-io"] = _descriptor_io(
+                fresh_install,
+                attach,
+                expected_local_name,
+                service_filter,
+                gatt,
+                subscription["mode"],
+            )
     if gatt is not None and "write" in gatt:
         plans_["write-reject.open"] = _write_reject_open(
             fresh_install,

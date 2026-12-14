@@ -10,9 +10,7 @@ use bleng_core::{
     NotificationModeRequest, OperationFailure, SubscriptionId,
 };
 
-use crate::failure::{
-    BlengFfiError, bleng_failure, cancel_op, validate_timeout, wait_unit, wait_value,
-};
+use crate::failure::{BlengFfiError, bleng_failure, cancel_op, validate_timeout, wait_value};
 use crate::views::GattBinding;
 use crate::views::gatt::CentralGattSession;
 
@@ -51,9 +49,6 @@ pub struct ForeignNotificationBatch {
     pub values: Vec<Vec<u8>>,
     pub ended: Option<ForeignNotificationEndReason>,
 }
-
-/// The upper bound one batched pull may carry, whatever the caller asks for.
-const MAX_NOTIFICATION_BATCH: u32 = 256;
 
 fn end_reason(reason: NotificationEndReason) -> ForeignNotificationEndReason {
     match reason {
@@ -172,7 +167,7 @@ impl CentralNotifications {
         timeout_ms: u32,
     ) -> Result<ForeignNotificationBatch, BlengFfiError> {
         let timeout_ms = validate_timeout(timeout_ms)?;
-        let max = max_values.clamp(1, MAX_NOTIFICATION_BATCH) as usize;
+        let max = max_values.clamp(1, bleng_core::MAX_BATCH_LIMIT) as usize;
         let delivery = Arc::clone(&self.delivery);
         match self
             .enable
@@ -242,7 +237,7 @@ impl CentralNotifications {
 #[uniffi::export]
 impl CentralNotificationDisable {
     pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError> {
-        wait_unit(&self.operation, timeout_ms).await
+        wait_value(&self.operation, timeout_ms).await
     }
 
     pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError> {

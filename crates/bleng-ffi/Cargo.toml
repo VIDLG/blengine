@@ -4,11 +4,15 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Unified Stable UniFFI image for BLeng (bleng_core DTOs + bleng_ffi Central facade)"
+description = "Unified Stable UniFFI image for Bleng (bleng_core DTOs + bleng_ffi Central facade)"
 
 [lib]
 name = "bleng_ffi"
 crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bench]]
+name = "delivery"
+harness = false
 
 [[bin]]
 name = "uniffi-bindgen"

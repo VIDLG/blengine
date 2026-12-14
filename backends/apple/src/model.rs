@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use bleng_backend_kit::lane::{OperationLane, QueuedOperation};
+use bleng_backend_kit::notifications::{self, PendingAccess};
 use bleng_backend_kit::scan::ScanTracker;
 use bleng_backend_kit::timer::{TimerHandle, WatchdogSlot};
 use bleng_core::{
@@ -24,7 +25,7 @@ use bleng_core::{
 };
 use objc2_core_bluetooth::{CBCharacteristic, CBDescriptor, CBPeripheral, CBService};
 
-use crate::native::NativeRetained;
+use crate::native::{NativeRetained, NotificationSources};
 
 /// The backend's identity for one retained native peer.
 pub(crate) struct PeripheralEntry {
@@ -35,9 +36,8 @@ pub(crate) struct PeripheralEntry {
 /// A superseding `connect` queued behind a cancelled pending connect on the same `CBPeripheral`.
 ///
 /// CoreBluetooth delivers `didDisconnectPeripheral:` / `didFailToConnectPeripheral:`
-/// asynchronously after `cancelPeripheralConnection:`. Parking the superseding connect here until
-/// the cancelled connect drains (or the short cancel-drain watchdog expires) ensures stale
-/// callbacks from the cancelled connect can never be misattributed to the new connection.
+/// asynchronously after `cancelPeripheralConnection:`. Only a native terminal can promote this
+/// request; a drain timeout fails it and quarantines the peripheral identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PendingReconnect {
     pub(crate) connection_id: ConnectionId,
@@ -62,11 +62,6 @@ pub(crate) enum ConnectionPhase {
     /// The link is being torn down by the backend itself (a watchdog expiry or an unusable adapter),
     /// so no caller command owns the disconnect.
     Retiring,
-}
-
-pub(crate) struct Subscription {
-    pub(crate) id: bleng_core::SubscriptionId,
-    pub(crate) mode: NotificationMode,
 }
 
 pub(crate) struct DescriptorEntry {
@@ -233,7 +228,9 @@ pub(crate) struct Connection {
     pub(crate) gatt_session: Option<GattSessionId>,
     pub(crate) characteristics: HashMap<GattCharacteristicId, NativeRetained<CBCharacteristic>>,
     pub(crate) descriptors: HashMap<GattDescriptorId, DescriptorEntry>,
-    pub(crate) subscriptions: HashMap<GattCharacteristicId, Subscription>,
+    pub(crate) subscriptions: HashMap<GattCharacteristicId, bleng_core::SubscriptionId>,
+    /// The delegate names an object, even if a later database assigns it a different id.
+    pub(crate) read_fences: NotificationSources,
     pub(crate) io: OperationLane<IoOperation>,
     pub(crate) watchdog: WatchdogSlot<WatchdogKind>,
     pub(crate) waiting_for_capacity: bool,
@@ -243,12 +240,12 @@ pub(crate) struct Connection {
     /// CoreBluetooth correlates nothing: its callback names only the attribute, so the native reply
     /// to this request would otherwise be taken as the reply to the next operation on the same
     /// attribute. The lane stays fenced until that callback is absorbed (matched by native object)
-    /// or `orphan_watchdog` expires.
+    /// or `orphan_watchdog` retires the link.
     pub(crate) orphan: Option<IoOperation>,
     /// An in-flight discovery step retired by `didModifyServices:` whose native reply is still
     /// pending at CoreBluetooth.
     pub(crate) orphan_discovery: Option<OrphanDiscovery>,
-    /// The fence's own deadline, separate from `watchdog` so a GATT discovery may run meanwhile.
+    /// The deadline of the native request that outlived its GATT session.
     pub(crate) orphan_watchdog: WatchdogSlot<()>,
 }
 
@@ -270,6 +267,7 @@ impl Connection {
             characteristics: HashMap::new(),
             descriptors: HashMap::new(),
             subscriptions: HashMap::new(),
+            read_fences: NotificationSources::default(),
             io: OperationLane::new(),
             watchdog: WatchdogSlot::new(),
             waiting_for_capacity: false,
@@ -371,6 +369,99 @@ impl Connection {
         self.waiting_for_capacity = false;
     }
 
+    fn pending_access(&self) -> impl Iterator<Item = PendingAccess> {
+        self.io.pending().filter_map(|op| match op {
+            IoOperation::Read { command, .. } => {
+                Some(PendingAccess::Read(command.characteristic_id))
+            }
+            IoOperation::SetNotifications { command, .. } => Some(PendingAccess::Transition(
+                command.characteristic_id,
+                command.subscription_id,
+            )),
+            _ => None,
+        })
+    }
+
+    /// Preserve native notification sources before releasing the old attribute table. A pending
+    /// enable can have reached CoreBluetooth without reporting its state to the delegate yet.
+    pub(crate) fn clear_database(&mut self) {
+        for (id, _) in self.subscriptions.drain() {
+            if let Some(native) = self.characteristics.get(&id) {
+                self.read_fences.remember(native.as_ref());
+            }
+        }
+        if let Some(IoOperation::SetNotifications { characteristic, .. }) = &self.orphan {
+            self.read_fences.remember(characteristic.as_ref());
+        }
+        self.characteristics.clear();
+        self.descriptors.clear();
+        self.read_fences.prune();
+    }
+
+    pub(crate) fn validate_read(
+        &self,
+        id: GattCharacteristicId,
+    ) -> Result<(), bleng_core::CommandDispatchError> {
+        if self
+            .characteristics
+            .get(&id)
+            .is_some_and(|native| self.read_fences.contains(native.as_ref()))
+        {
+            return Err(bleng_backend_kit::invalid_state(
+                "CoreBluetooth reused a notification source; a read needs a fresh characteristic object",
+            ));
+        }
+        notifications::validate_read(
+            bleng_core::ValueCallbackMode::Exclusive,
+            id,
+            self.subscriptions.contains_key(&id),
+            self.pending_access(),
+        )
+    }
+
+    pub(crate) fn validate_subscription(
+        &self,
+        command: &SetNotificationsCommand,
+    ) -> Result<(), bleng_core::CommandDispatchError> {
+        notifications::validate_subscription(
+            command,
+            self.subscriptions.iter().map(|(&id, &owner)| (id, owner)),
+            self.pending_access(),
+        )?;
+        // Bound live historical identities. Reserve room for every outstanding enable, even
+        // when all of them end together on service invalidation. Never evict a live fence.
+        if matches!(
+            command.action,
+            bleng_core::NotificationAction::Enable { .. }
+        ) && self.read_fences.len() + self.subscriptions.len() + self.io.len()
+            >= MAXIMUM_DISCOVERED_CHARACTERISTICS
+            && let Some(native) = self.characteristics.get(&command.characteristic_id)
+            && !self.read_fences.contains(native.as_ref())
+        {
+            let new_sources = self
+                .subscriptions
+                .keys()
+                .chain(self.io.pending().filter_map(|op| match op {
+                    IoOperation::SetNotifications {
+                        characteristic_id,
+                        enable: true,
+                        ..
+                    } => Some(characteristic_id),
+                    _ => None,
+                }))
+                .filter_map(|id| self.characteristics.get(id))
+                .filter(|source| !self.read_fences.contains(source.as_ref()))
+                .count();
+            let live = self.read_fences.live_count();
+            if live + new_sources >= MAXIMUM_DISCOVERED_CHARACTERISTICS {
+                return Err(bleng_core::CommandDispatchError::ResourceExhausted {
+                    detail: "Apple notification source capacity exhausted on this link".into(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn characteristic_id(
         &self,
         characteristic: &CBCharacteristic,
@@ -386,9 +477,17 @@ impl Connection {
         })
     }
 
+    /// An invalidated discovery still owns the lane until its native reply drains.
+    pub(crate) fn discovery_blocks_io(&self) -> bool {
+        self.discovery.is_some() || self.orphan_discovery.is_some()
+    }
+
     /// Whether the lane can start the next queued operation.
     pub(crate) fn lane_is_free(&self) -> bool {
-        self.io.active().is_none() && self.orphan.is_none() && self.watchdog.active().is_none()
+        !self.discovery_blocks_io()
+            && self.io.active().is_none()
+            && self.orphan.is_none()
+            && self.watchdog.active().is_none()
     }
 
     /// Whether any GATT operation is queued or in flight.
@@ -455,10 +554,22 @@ pub(crate) const DEFAULT_IO_TIMEOUT: Duration = bleng_backend_kit::DEFAULT_IO_TI
 /// Short drain ceiling for a cancelled pending connect awaiting CoreBluetooth's cancel callback.
 pub(crate) const CANCEL_CONNECT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recovery {
+    #[default]
+    Idle,
+    Lost,
+    Queued,
+    AwaitingState,
+}
+
 pub(crate) struct State {
     pub(crate) disposed: bool,
     pub(crate) ingress: Option<std::sync::Arc<bleng_core::BackendEventIngressHandle>>,
     pub(crate) manager: Option<NativeRetained<objc2_core_bluetooth::CBCentralManager>>,
+    pub(crate) delegate: Option<NativeRetained<crate::delegate::Delegate>>,
+    pub(crate) recovery: Recovery,
+    pub(crate) recovery_watchdog: WatchdogSlot<()>,
     pub(crate) adapter: AdapterSnapshot,
     pub(crate) initializing: bool,
     /// State update that arrived from `didUpdateState:` while `CBCentralManager` was still being
@@ -479,6 +590,8 @@ pub(crate) struct State {
     pub(crate) peripherals: HashMap<String, PeripheralEntry>,
     pub(crate) connections: HashMap<u64, Connection>,
     pub(crate) connection_by_identifier: HashMap<String, ConnectionId>,
+    /// Survives cache eviction and radio transitions within this manager generation.
+    quarantined: HashSet<String>,
     /// Peers iOS handed back through `willRestoreState`, each pinned once against eviction.
     pub(crate) restored: HashSet<u64>,
     /// iOS restored a scan no scan session owns; it is stopped once the adapter is powered on.
@@ -494,6 +607,9 @@ impl State {
             disposed: false,
             ingress: None,
             manager: None,
+            delegate: None,
+            recovery: Recovery::Idle,
+            recovery_watchdog: WatchdogSlot::new(),
             adapter: AdapterSnapshot {
                 state: bleng_core::AdapterState::Unknown,
                 scan_authorization: bleng_core::AuthorizationState::NotDetermined,
@@ -512,6 +628,7 @@ impl State {
             peripherals: HashMap::new(),
             connections: HashMap::new(),
             connection_by_identifier: HashMap::new(),
+            quarantined: HashSet::new(),
             restored: HashSet::new(),
             restored_scan: false,
             completed: bleng_backend_kit::shared::CompletedHistory::new(),
@@ -532,9 +649,10 @@ impl State {
     /// drops below `PoweredOff` (e.g., `Resetting`). Returns the removed entries so the caller can
     /// drop the Objective-C references outside the state mutex.
     pub(crate) fn clear_invalidated_peripherals(&mut self) -> Vec<PeripheralEntry> {
-        for id in self.restored.drain() {
-            self.identities.unpin(id);
-        }
+        // Forget both directions, not the monotonic counter. A newly retrieved CBPeripheral
+        // with the same UUID must not become reachable via a pre-reset handle.
+        self.restored.clear();
+        self.identities.clear();
         self.peripherals
             .drain()
             .map(|(_, entry)| {
@@ -631,6 +749,87 @@ impl State {
         self.peripherals.drain().map(|(_, entry)| entry).collect()
     }
 
+    pub(crate) fn is_quarantined(&self, identifier: &str) -> bool {
+        self.quarantined.contains(identifier)
+    }
+
+    pub(crate) fn can_replace_manager(&self) -> bool {
+        !self.disposed
+            && !self.initializing
+            && self.init_command.is_none()
+            && !self.quarantined.is_empty()
+            && self.connections.is_empty()
+            && !self.scans.is_active()
+            && self.restored.is_empty()
+            && !self.restored_scan
+    }
+
+    pub(crate) fn queue_recovery(
+        &mut self,
+        code: objc2_core_bluetooth::CBManagerState,
+        authorization: objc2_core_bluetooth::CBManagerAuthorization,
+    ) -> bool {
+        if matches!(self.recovery, Recovery::Lost | Recovery::Queued)
+            && self.can_replace_manager()
+            && code == objc2_core_bluetooth::CBManagerState::PoweredOn
+            && authorization == objc2_core_bluetooth::CBManagerAuthorization::AllowedAlways
+        {
+            self.recovery = Recovery::Queued;
+            return true;
+        }
+        false
+    }
+
+    /// Only a replacement manager with a distinct callback target can supersede
+    /// missing native terminals. No command or scan is replayed across the boundary.
+    pub(crate) fn manager_replaced(&mut self) {
+        debug_assert_eq!(self.recovery, Recovery::AwaitingState);
+        self.quarantined.clear();
+        // Timer tokens are unique across all slots, including a link numbered zero.
+        self.recovery_watchdog.arm(
+            self.timers.as_ref(),
+            0,
+            (),
+            self.io_timeout,
+            &mut self.next_watchdog_token,
+        );
+    }
+
+    pub(crate) fn admit_new_link(
+        &self,
+        identifier: &str,
+    ) -> Result<(), bleng_core::CommandDispatchError> {
+        if self.is_quarantined(identifier) {
+            return Err(bleng_backend_kit::invalid_state(
+                "CoreBluetooth still owes a link terminal for this peer. If it never arrives, \
+                 dispose the owner and rediscover the peer with a new owner",
+            ));
+        }
+        // Reserve room for every live link to time out. Never evict an undrained identifier.
+        if self.connections.len() + self.quarantined.len()
+            >= bleng_backend_kit::identity::DEFAULT_MAX_ENTRIES
+        {
+            return Err(bleng_core::CommandDispatchError::ResourceExhausted {
+                detail: "Apple connection and pending native drain capacity exhausted".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn quarantine_connection(&mut self, id: ConnectionId) -> Option<Connection> {
+        let connection = self.remove_connection(id)?;
+        self.quarantined.insert(connection.identifier.clone());
+        Some(connection)
+    }
+
+    /// Only didFailToConnect and didDisconnect drain a retired lifecycle, never didConnect.
+    pub(crate) fn route_link_terminal(&mut self, identifier: &str) -> Option<ConnectionId> {
+        if self.quarantined.remove(identifier) {
+            return None;
+        }
+        self.connection_by_identifier.get(identifier).copied()
+    }
+
     /// Registers a new connection and pins its peripheral identity against eviction.
     pub(crate) fn insert_connection(&mut self, connection: Connection) {
         self.identities.pin(connection.peripheral_id.value);
@@ -642,6 +841,7 @@ impl State {
     /// Every link lifecycle, drained for shutdown.
     pub(crate) fn remove_all_connections(&mut self) -> Vec<Connection> {
         self.connection_by_identifier.clear();
+        self.quarantined.clear();
         let timers = self.timers.clone();
         self.connections
             .drain()
@@ -755,9 +955,14 @@ impl State {
             .ok_or_else(|| {
                 bleng_backend_kit::invalid_state("connection lifecycle is not connected")
             })?;
-        if connection.discovery.is_some() || connection.orphan_discovery.is_some() {
+        if connection.discovery_blocks_io() {
             return Err(bleng_backend_kit::invalid_state(
                 "an Apple GATT discovery is already active",
+            ));
+        }
+        if !connection.subscriptions.is_empty() {
+            return Err(bleng_backend_kit::invalid_state(
+                "disable active Apple subscriptions before rediscovering GATT",
             ));
         }
         if connection.has_pending_io() || connection.orphan.is_some() {
@@ -853,3 +1058,7 @@ pub(crate) fn select_notification_mode(
 pub(crate) fn write_type_is_without_response(command: &WriteCharacteristicCommand) -> bool {
     command.write_type == WriteType::WithoutResponse
 }
+
+#[cfg(test)]
+#[path = "model_tests.rs"]
+mod tests;

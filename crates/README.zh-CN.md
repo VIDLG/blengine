@@ -2,11 +2,13 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
+第一次读代码，先看[维护者手册](../docs/architecture/README.zh-CN.md)，再用[读取练习](../docs/architecture/read-path.zh-CN.md)串起契约、引擎和回调。
+
 本目录承载 BLEngine 的核心四层 Rust 库体系（L0、L2、L3；L1 平台后端位于同级的 [`backends/`](../backends/README.zh-CN.md)）。每个 crate 严格单向依赖上方层级，所有 Cargo 依赖边均由 `tools/tests/test_layering.py` 自动化测试强制校验。
 
 | 架构层 | Crate | 核心职责（Owns） | 明确不负责（Does **not** own） |
 |---|---|---|---|
-| **L0** | [`bleng-core`](bleng-core/README.zh-CN.md) | 规范 BLE 契约（命令、DTO、事件、错误、UUID、GATT 拓扑）、`BleBackend` trait、同步门卫 `BackendGate` + `BackendEventIngress`、跨层共享错误与终结语义（`OperationKind`、`FailureDomain`、`OperationFailure`、`ConnectionEndReason`、`NotificationEndReason`、`CompanionPresence`）以及可选 `wire`/`ts` 导出（`@blengine/bleng-core`） | 异步运行时、后台线程、定时器、消息队列或全局 BLE 状态账本 |
+| **L0** | [`bleng-core`](bleng-core/README.zh-CN.md) | 规范 BLE 契约（命令、DTO、事件、错误、UUID、GATT 拓扑）、`BleBackend` trait、同步门卫 `BackendGate` + `BackendEventIngressHandle`、跨层共享错误与终结语义（`OperationKind`、`FailureDomain`、`OperationFailure`、`ConnectionEndReason`、`NotificationEndReason`、`CompanionPresence`）以及可选 `wire`/`ts` 导出（`@blengine/bleng-core`） | 异步运行时、后台线程、定时器、消息队列或全局 BLE 状态账本 |
 | **L0** | [`bleng-backend-kit`](bleng-backend-kit/README.zh-CN.md) | 跨平台后端复用的无 SDK 机械原语：单链路串行队列 `OperationLane`、可立即撤防看门狗 `WatchdogSlot`、单进程控制器租约 `ProcessLease`、广播过滤谓词与锁外事件投递 `Shared<State>` | 任何系统蓝牙 SDK（CoreBluetooth、Android Framework BLE） |
 | **L2** | [`bleng`](bleng/README.zh-CN.md) | 统一的 Tokio 原生异步引擎：`begin_*` 提交入口、类型化 `Operation<T>` + `CancelHandle`（`wait` / `cancel`）、有界拉取流（`lanes/`）、唯一错误码映射表（`failure.rs`）、可选后端装配器 `provider`（`BackendChoice`）与资源归零 `shutdown()` 屏障 | 进程间通信载体、多客户端策略、跨语言 FFI 保留胶水 |
 | **L3a** | [`bleng-ffi`](bleng-ffi/README.zh-CN.md) | 全仓唯一的跨语言 Stable UniFFI 原生镜像，严格导出 `bleng_core`（纯值 DTO）与 `bleng_ffi`（`Central` 门面、`CentralFfiError`、各能力视图与记录），以及平台原生生命周期保留接口（Android `CentralLifetime` JNI 与 Apple `bleng_central_retain` / `bleng_central_retire` C ABI） | React Native JS 代码、Flutter Dart 代码或各端宿主 App 壳工程 |

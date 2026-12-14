@@ -13,7 +13,8 @@ from typing import Any
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_VERSION = 1
 CHUNK_SIZE = 1024 * 1024
-IGNORED_DIRECTORY_NAMES = frozenset({".cxx", ".gradle", ".kotlin", "build"})
+# SwiftPM index databases change while an editor is open, independently of source.
+IGNORED_DIRECTORY_NAMES = frozenset({".build", ".cxx", ".gradle", ".kotlin", "build"})
 
 PROFILE_INPUTS: dict[str, tuple[str, ...]] = {
     "apple-bleng": (

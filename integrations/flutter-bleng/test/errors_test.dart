@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_bleng/flutter_bleng.dart';
 import 'package:flutter_bleng/src/facade/errors.dart';
 import 'package:flutter_bleng/src/generated/bleng_ffi.dart' as ffi;
@@ -35,36 +37,137 @@ void main() {
     });
   });
 
-  group('failure projections', () {
-    test('projects OperationBlengFfiException with platform details intact', () {
-      final ex = ffi.OperationBlengFfiException(
-        OperationFailure(
-          domain: FailureDomain.operation,
-          code: 'gatt.read_failed',
-          message: 'ATT insufficient authentication',
-          platformDetails: PlatformErrorDetails(
-            platform: BlengPlatform.apple,
-            code: 'CBATTError',
-            name: 'insufficientAuthentication',
-            message: 'Authentication is insufficient',
-            status: 5,
-            attCode: 0x05,
-          ),
-        ),
-      );
+  group('pullLaneStream', () {
+    late List<Completer<int>> pulls;
+    late List<int> received;
+    late StreamSubscription<int> subscription;
+    late int detaches;
 
-      final projected = toFfiFailure(ex, 'fallback');
-      expect(projected.domain, FailureDomain.operation);
-      expect(projected.code, 'gatt.read_failed');
-      expect(projected.message, 'ATT insufficient authentication');
-      expect(projected.platform?.platform, BlengPlatform.apple);
-      expect(projected.platform?.attCode, 0x05);
-
-      final json = projected.toJson();
-      expect(json['domain'], 'operation');
-      expect(json['code'], 'gatt.read_failed');
-      expect((json['platform'] as Map<String, Object?>)['platform'], 'apple');
+    setUp(() {
+      pulls = [];
+      received = [];
+      detaches = 0;
+      subscription = pullLaneStream<int>(
+        guard: LanePullGuard('another pull is pending'),
+        nextEvent: (_) {
+          final pull = Completer<int>();
+          pulls.add(pull);
+          return pull.future;
+        },
+        isTerminal: (value) => value == 2,
+        onDetach: () => detaches++,
+      ).listen(received.add);
     });
+
+    tearDown(() => subscription.cancel());
+
+    test(
+      'holds the in-flight event until fully resumed, then pulls once',
+      () async {
+        subscription.pause();
+        subscription.pause();
+        pulls.single.complete(1);
+        await Future<void>.delayed(Duration.zero);
+        expect(pulls, hasLength(1));
+        expect(received, isEmpty);
+        subscription.resume();
+        await Future<void>.delayed(Duration.zero);
+        expect(pulls, hasLength(1));
+        expect(detaches, 0);
+
+        subscription.resume();
+        await Future<void>.delayed(Duration.zero);
+        expect(received, [1]);
+        expect(pulls, hasLength(2));
+        final done = subscription.asFuture<void>();
+        pulls.last.complete(2);
+        await done;
+        expect(received, [1, 2]);
+        expect(pulls, hasLength(2));
+      },
+    );
+
+    test(
+      'resume during a pull never overlaps it; paused timeout waits',
+      () async {
+        subscription.pause();
+        subscription.resume();
+        await Future<void>.delayed(Duration.zero);
+        expect(pulls, hasLength(1));
+        subscription.pause();
+        pulls.single.completeError(
+          const BlengOperationException(
+            BlengFailureInfo(
+              domain: FailureDomain.observation,
+              code: 'bleng.timeout',
+              message: 'idle',
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(pulls, hasLength(1));
+        subscription.resume();
+        await Future<void>.delayed(Duration.zero);
+        expect(pulls, hasLength(2));
+        expect(received, isEmpty);
+      },
+    );
+
+    for (final fails in [false, true]) {
+      test(
+        'cancel detaches once and ignores a late ${fails ? 'error' : 'event'}',
+        () async {
+          subscription.pause();
+          await subscription.cancel();
+          await subscription.cancel();
+          expect(detaches, 1);
+          if (fails) {
+            pulls.single.completeError(StateError('late'));
+          } else {
+            pulls.single.complete(1);
+          }
+          await Future<void>.delayed(Duration.zero);
+          expect(received, isEmpty);
+          expect(pulls, hasLength(1));
+          expect(detaches, 1);
+        },
+      );
+    }
+  });
+
+  group('failure projections', () {
+    test(
+      'projects OperationBlengFfiException with platform details intact',
+      () {
+        final ex = ffi.OperationBlengFfiException(
+          OperationFailure(
+            domain: FailureDomain.operation,
+            code: 'gatt.read_failed',
+            message: 'ATT insufficient authentication',
+            platformDetails: PlatformErrorDetails(
+              platform: BlengPlatform.apple,
+              code: 'CBATTError',
+              name: 'insufficientAuthentication',
+              message: 'Authentication is insufficient',
+              status: 5,
+              attCode: 0x05,
+            ),
+          ),
+        );
+
+        final projected = toFfiFailure(ex, 'fallback');
+        expect(projected.domain, FailureDomain.operation);
+        expect(projected.code, 'gatt.read_failed');
+        expect(projected.message, 'ATT insufficient authentication');
+        expect(projected.platform?.platform, BlengPlatform.apple);
+        expect(projected.platform?.attCode, 0x05);
+
+        final json = projected.toJson();
+        expect(json['domain'], 'operation');
+        expect(json['code'], 'gatt.read_failed');
+        expect((json['platform'] as Map<String, Object?>)['platform'], 'apple');
+      },
+    );
 
     test('projects every CentralFfiException variant to canonical codes', () {
       final cases = <(ffi.CentralFfiException, String)>[
@@ -73,7 +176,9 @@ void main() {
         (ffi.BusyCentralFfiException(), 'central.busy'),
         (ffi.TimeoutCentralFfiException('timed out'), 'central.timeout'),
         (
-          ffi.ResourcesNotZeroCentralFfiException(const <ffi.ForeignResourceCount>[]),
+          ffi.ResourcesNotZeroCentralFfiException(
+            const <ffi.ForeignResourceCount>[],
+          ),
           'central.resources_not_zero',
         ),
         (
@@ -81,7 +186,10 @@ void main() {
           'central.startup_cleanup_failed',
         ),
         (
-          ffi.RetirementCleanupCentralFfiException(primary: 'a', additional: 'b'),
+          ffi.RetirementCleanupCentralFfiException(
+            primary: 'a',
+            additional: 'b',
+          ),
           'central.retirement_cleanup_failed',
         ),
         (ffi.PlatformCentralFfiException('boom'), 'central.platform_failure'),
@@ -105,8 +213,9 @@ void main() {
   group('end reason projections', () {
     test('maps scan, connection, stream, and notification end reasons', () {
       expect(
-        toScanEnd(ffi.ForeignScanEnd(reason: ffi.ForeignScanEndReason.overflow))
-            .reason,
+        toScanEnd(
+          ffi.ForeignScanEnd(reason: ffi.ForeignScanEndReason.overflow),
+        ).reason,
         BlengEndReason.overflowed,
       );
       expect(
@@ -128,7 +237,9 @@ void main() {
         BlengEndReason.requested,
       );
       expect(
-        notificationEndReasonOf(ffi.ForeignNotificationEndReason.gattInvalidated),
+        notificationEndReasonOf(
+          ffi.ForeignNotificationEndReason.gattInvalidated,
+        ),
         BlengEndReason.gattInvalidated,
       );
     });

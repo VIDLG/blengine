@@ -45,7 +45,7 @@ pixi run just peripheral::nrf52840-test                # nRF52840 v2 BTP 宿主�
 
 三端统一上机顺序、`--tier gate|full` 分档与 `manual-bonding` 配对弹窗专项详见 [移动端 3×2 进程内射频场景链路](mobile-scene-lanes.zh-CN.md)：
 
-- **干净的手机现场**：屏幕保持亮屏解锁、蓝牙已开启、被测包已预先停止（`adb -s <serial> shell am force-stop <app-id>`）；驱动拒绝接管已在运行的进程或被占用的手机/开发板租约。
+- **干净的手机现场**：屏幕保持亮屏解锁、蓝牙已开启、被测包已预先停止。驱动拒绝接管已在运行的进程或被占用的手机/开发板租约。
 - **实时鉴证的 v2 BTP 外设**：连接烧录有 nRF52840 Multifunction Fault v2 固件的开发板，并与 `tests/peripherals/nrf52840/firmware/{contracts,profiles}/` 下受审契约及 Profile 严格一致。
 - **Android 30 秒 5 次扫描节流保护**：`managed-sequence` 已自动在扫描密集型场景间留出冷却间隔，防止触发系统 `AppScanStats` 静默丢弃第 6 次扫描。
 - **封存证据与离线复核**：仅当应用首屏固定机器面跑通计划全部步骤、BTP 外设回执吻合且清理阶段 `cleanup_errors=[]` 时才判定 `passed`。任何封存证据包均可通过 `pixi run python -m tools.rf.evidence <attempt_dir>` 离线复核。

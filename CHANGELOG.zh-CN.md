@@ -10,6 +10,28 @@
 > [`CHANGELOG.md`](CHANGELOG.md) 抽取对应版本说明，拼装进 GitHub Release 正文
 > （`dist/release/<version>/RELEASE.md`，英文置顶 + 中文折叠块）。
 
+## [0.3.0] - 2026-12-15
+
+### 新增
+
+- React Native 和 Flutter 的 GATT 会话新增 `awaitInvalidated()`，Tauri 新增
+  `awaitGattInvalidated()`。无需订阅通知即可感知数据库失效。等待超时后可以重试，连接仍有效时可重新发现服务。
+- Android 13 及以上支持在订阅稳定后读取同一特征，读取结果与通知各自使用独立的值快照。
+  Apple 和 Android 12 仍要求互斥访问。
+
+### 变更
+
+- **桌面协议升级到 11，守护进程和客户端须同步升级。** 取消操作可按 `requestId` 指定目标，
+  通知值携带 `subscription`，`gattInvalidated` 标明失效的连接和会话。握手会拒绝旧协议版本。
+- GATT 失效接口增加了原生符号，绑定与原生二进制须配套升级。仓库维护者请将 `blehub.local.toml`
+  改名为 `blengine.local.toml`，并按新模板将本机环境变量迁移到 `BLENG_` 前缀。
+
+### 修复
+
+- Apple 在适配器丢失后，满足安全条件时可通过更换 CoreBluetooth 管理器恢复。旧管理器回调和迟到通知不会被新操作误认作结果。
+- Android 在同一连接上完成待处理的通知清理后才接纳后续原生 I/O，其他连接可以继续工作。
+- 发布检查会实际构建打包后的 SwiftPM 目录，并通过隔离的消费项目验证发布包布局。
+
 ## [0.2.1] - 2026-12-11
 
 ### 新增

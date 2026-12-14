@@ -10,9 +10,12 @@ import struct
 from collections import deque
 from dataclasses import replace
 
-from .. import fault_control as fault
-from ..btp_protocol import BtpFrame
-from ..fault_control import (
+from tests.peripherals.nrftest_fixture import fault_control as fault
+from tests.peripherals.nrftest_fixture.btp_protocol import BtpFrame
+from tests.peripherals.nrftest_fixture.fault_control import (
+    HOLD_MAX_MS,
+    REJECT_ATT_RESULT,
+    VALUE_MAX,
     ArmRequest,
     InfrastructureError,
     Opcode,
@@ -25,10 +28,15 @@ from ..fault_control import (
     StatusFlags,
     Ticket,
     Winner,
+    decode_resolve_command,
     decode_ticket_command,
     encode_status,
 )
-from ..gap_commands import GAP_DEVICE_CONNECTED, GAP_DEVICE_DISCONNECTED, GAP_DISCONNECT
+from tests.peripherals.nrftest_fixture.gap_commands import (
+    GAP_DEVICE_CONNECTED,
+    GAP_DEVICE_DISCONNECTED,
+    GAP_DISCONNECT,
+)
 
 PEER = bytes.fromhex("01665544332211")
 TARGET = 51
@@ -74,7 +82,7 @@ def read_receipt(
         RefCounters(0, 0, 0, 0, 0, 0) if retired else RefCounters(1, 1, 1, 1, 0, 0),
         Remaining(
             10000 if phase is Phase.ARMED else 0,
-            20000 if phase is Phase.HELD else 0,
+            HOLD_MAX_MS if phase is Phase.HELD else 0,
             0,
             0,
         ),
@@ -120,10 +128,13 @@ class Wire:
         self.resolving = False
         self.aborting = False
         self.rejecting = False
+        self.reject_error = REJECT_ATT_RESULT
+        self.max_value_length = VALUE_MAX
+        self.hold_max_ms = HOLD_MAX_MS
         self.captured = False
         self.winner = Winner.NONE
         self.arm_deadline = self.hold_deadline = self.resolution_deadline = 0.0
-        self.hold_budget_ms = 20000
+        self.hold_budget_ms = HOLD_MAX_MS
         self.handle = 0
         self.requested = b""
         self.before_snapshot = b"\x00"
@@ -212,12 +223,12 @@ class Wire:
                     0,
                     1,
                     1,
-                    20,
+                    self.max_value_length,
                     4
                     if self.phase in (Phase.ARMED, Phase.HELD, Phase.RESOLUTION_QUEUED)
                     else 0,
                     10000,
-                    20000,
+                    self.hold_max_ms,
                     2000,
                     5000,
                     int(self.connected),
@@ -373,9 +384,13 @@ class Wire:
                 )
                 payload = encode_status(status)
         elif frame.opcode in (RELEASE, ABORT):
-            ticket, decision = decode_ticket_command(
-                Opcode(frame.opcode), frame.payload
-            )
+            reject_error = REJECT_ATT_RESULT
+            if frame.opcode == RELEASE:
+                ticket, decision, reject_error = decode_resolve_command(frame.payload)
+            else:
+                ticket, decision = decode_ticket_command(
+                    Opcode(frame.opcode), frame.payload
+                )
             if ticket != self.ticket or not self.connected:
                 payload = b"\x02\x03"
             elif self.phase not in (
@@ -394,6 +409,7 @@ class Wire:
                 self.resolving = self.winner is Winner.COMMIT
                 self.aborting = self.winner is Winner.ABORT
                 self.rejecting = self.winner is Winner.REJECT
+                self.reject_error = reject_error
                 self.phase = Phase.RESOLUTION_QUEUED
                 self.resolution_deadline = self.clock.now + 2
                 payload = b"\x02\x00" + ticket.encode() + bytes([self.phase])

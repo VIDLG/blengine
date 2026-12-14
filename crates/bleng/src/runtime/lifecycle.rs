@@ -94,17 +94,16 @@ impl RuntimeLifecycle {
         }
     }
 
-    /// Acquires a dispatchable root and maps lifecycle/cleanup gates to one result.
-    /// Check phase after the cleanup lock so close/fault wins over a missing root.
-    /// The returned root is not a lease against subsequent close or native disposal.
+    /// Looks up the backend gate for dispatch. Check the runtime phase after the cleanup
+    /// lock so close/fault wins over a missing gate. Holding the gate does not prevent disposal.
     pub(super) fn gate_for_dispatch(&self) -> Result<Arc<BackendGate>, WaiterError> {
-        let hub = self.cleanup.gate_for_dispatch();
+        let gate = self.cleanup.gate_for_dispatch();
         self.require_open()?;
-        hub.ok_or(WaiterError::BackendNotAssembled)
+        gate.ok_or(WaiterError::BackendNotAssembled)
     }
 
-    /// Checks the open gate and assembled Hub before enqueueing a command.
-    /// This snapshot does not reserve the Hub; actor dispatch checks again.
+    /// Checks for an open runtime and an assembled backend gate before enqueueing a command.
+    /// This snapshot does not reserve the backend gate; actor dispatch checks again.
     pub(super) fn require_submission_ready(&self) -> Result<(), WaiterError> {
         self.gate_for_dispatch().map(|_| ())
     }
@@ -127,7 +126,7 @@ impl RuntimeLifecycle {
 
             pub(crate) fn resource_counts(&self) -> ResourceSnapshot;
 
-            /// Waits for native backend gate cleanup, not actor or executor shutdown.
+            /// Waits for backend gate disposal independently of actor and executor shutdown.
             #[call(wait_for_completion)]
             pub(super) async fn wait_for_cleanup(&self) -> Result<(), CleanupError>;
         }

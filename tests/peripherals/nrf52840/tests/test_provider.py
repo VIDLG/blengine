@@ -7,14 +7,17 @@ import sys
 import tempfile
 import time
 import unittest
-from collections.abc import Iterator
-from contextlib import contextmanager, redirect_stdout
+from builtins import BaseExceptionGroup
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from tests.peripherals.nrf52840 import direct_fixture, fixture_session, provider
-from tests.peripherals.nrf52840.resource_lease import ResourceLeaseError
+from tests.peripherals.nrftest_fixture import fixture_session
+from tests.peripherals.nrftest_fixture.profile import load_profile
+from tests.peripherals.nrftest_fixture.resource_lease import ResourceLeaseError
+
+from tests.peripherals.nrf52840 import direct_fixture, provider
 
 
 class ProviderRegressionTests(unittest.TestCase):
@@ -22,25 +25,25 @@ class ProviderRegressionTests(unittest.TestCase):
         self,
     ) -> None:
         profile = json.loads(provider.PROFILE.read_text(encoding="utf-8"))
-        self.assertEqual(profile["profile_id"], "blehub-nrf52840-multifunction-v2-a")
+        self.assertEqual(profile["profile_id"], "nrf52840-multifunction-v2-a")
         with (
-            patch.object(provider, "_process_identity") as identity,
-            patch.object(provider, "_nrftest_root") as root,
+            patch.object(provider, "_process_record") as identity,
+            patch.object(provider.sys, "argv", ["provider", "start"]),
             patch.object(provider.subprocess, "Popen") as launch,
-            self.assertRaisesRegex(
-                provider.Nrf52840Error, "immutable v2.*no v1 fallback"
-            ),
+            redirect_stderr(io.StringIO()) as errors,
         ):
-            provider.start(ready_timeout=1, rf_timeout=10)
+            self.assertEqual(provider.main(), 2)
+        self.assertIn("unavailable", errors.getvalue())
         identity.assert_not_called()
-        root.assert_not_called()
         launch.assert_not_called()
 
     def test_attested_direct_start_rejects_running_fixture_without_reusing_proof(
         self,
     ) -> None:
         with (
-            patch.object(provider, "_process_identity", return_value=(43210, 43210)),
+            patch.object(
+                provider, "_process_record", return_value=(43210, 43210, None)
+            ),
             patch.object(
                 provider, "_fixture_state", return_value=provider._PROCESS_RUNNING
             ),
@@ -66,7 +69,7 @@ class ProviderRegressionTests(unittest.TestCase):
                 patch.object(provider, "WORK_ROOT", Path(temporary)),
                 patch.object(provider, "PID_FILE", Path(temporary) / "fixture.pid"),
                 patch.object(provider, "LOG_FILE", Path(temporary) / "fixture.log"),
-                patch.object(provider, "_process_identity", return_value=None),
+                patch.object(provider, "_process_record", return_value=None),
                 patch.object(provider, "_port", return_value="test-port"),
                 patch.object(
                     provider.subprocess,
@@ -80,6 +83,10 @@ class ProviderRegressionTests(unittest.TestCase):
                 provider.direct_start(
                     coordination, "notification", fixture_request=request
                 )
+            record = (
+                (Path(temporary) / "fixture.pid").read_text(encoding="utf-8").split()
+            )
+            self.assertEqual(record[:2], ["43210", "43210"])
             self.assertEqual(
                 launch.call_args.args[0],
                 [
@@ -88,6 +95,7 @@ class ProviderRegressionTests(unittest.TestCase):
                     "-m",
                     "tests.peripherals.nrf52840.provider",
                     "direct-serve",
+                    f"--fixture-launch={record[2]}",
                     "--port",
                     "test-port",
                     "--fixture-request",
@@ -102,7 +110,6 @@ class ProviderRegressionTests(unittest.TestCase):
             ready.assert_called_once_with(
                 43210,
                 provider.DEFAULT_READY_TIMEOUT,
-                "NRF52840_DIRECT_READY",
                 process=launch.return_value,
             )
 
@@ -202,7 +209,7 @@ class ProviderRegressionTests(unittest.TestCase):
                 provider.subprocess,
                 "Popen",
                 return_value=SimpleNamespace(pid=43210),
-            ),
+            ) as launch,
             patch.object(provider.os, "getpgid", return_value=43210),
             patch.object(
                 provider,
@@ -218,7 +225,9 @@ class ProviderRegressionTests(unittest.TestCase):
                 fixture_request=Path(temporary) / "request.json",
             )
 
-        stop.assert_called_once_with(expected_identity=(43210, 43210))
+        stop.assert_called_once_with(
+            expected_identity=(43210, 43210), process=launch.return_value
+        )
 
     def test_direct_start_does_not_stop_an_existing_provider_on_readiness_failure(
         self,
@@ -230,8 +239,8 @@ class ProviderRegressionTests(unittest.TestCase):
             patch.object(provider, "LOG_FILE", Path(temporary) / "fixture.log"),
             patch.object(
                 provider,
-                "_process_identity",
-                return_value=(43210, 43210),
+                "_process_record",
+                return_value=(43210, 43210, None),
             ),
             patch.object(
                 provider,
@@ -253,6 +262,28 @@ class ProviderRegressionTests(unittest.TestCase):
 
         stop.assert_not_called()
 
+    def test_interrupted_startup_preserves_primary_and_cleanup_failures(self) -> None:
+        interrupted = KeyboardInterrupt()
+        cleanup = provider.Nrf52840Error("surviving group")
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(provider, "WORK_ROOT", Path(directory)),
+            patch.object(provider, "PID_FILE", Path(directory) / "fixture.pid"),
+            patch.object(provider, "LOG_FILE", Path(directory) / "fixture.log"),
+            patch.object(provider.subprocess, "Popen", return_value=Mock(pid=43210)),
+            patch.object(provider.os, "getpgid", return_value=43210),
+            patch.object(provider, "_wait_ready", side_effect=interrupted),
+            patch.object(provider, "stop_fixture_group", side_effect=cleanup),
+        ):
+            with self.assertRaises(BaseExceptionGroup) as caught:
+                provider.direct_start(
+                    port="test-port", fixture_request=Path("request.json")
+                )
+            primary, failure = caught.exception.exceptions
+            self.assertIs(primary, interrupted)
+            self.assertIs(failure.__cause__, cleanup)
+            self.assertEqual(provider._process_identity(), (43210, 43210))
+
     def test_stop_owned_rejects_a_changed_identity_before_signaling(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             pid_file = Path(temporary) / "fixture.pid"
@@ -264,6 +295,51 @@ class ProviderRegressionTests(unittest.TestCase):
             ):
                 provider.stop(expected_identity=(43210, 43210))
             killpg.assert_not_called()
+
+    def test_launch_check_matches_only_the_recorded_child_argument(self) -> None:
+        launch_id = "ab" * 16
+        with subprocess.Popen(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "import sys; sys.stdin.read()",
+                f"--fixture-launch={launch_id}",
+            ],
+            stdin=subprocess.PIPE,
+            start_new_session=True,
+        ) as child:
+            try:
+                provider._verify_launch(child.pid, launch_id)
+                with self.assertRaisesRegex(
+                    provider.Nrf52840Error, "launch identity mismatch"
+                ):
+                    provider._verify_launch(child.pid, "cd" * 16)
+            finally:
+                child.communicate(timeout=5)
+
+    def test_stop_rejects_unverified_launch_even_when_pid_and_pgid_match(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(provider, "PID_FILE", Path(directory) / "fixture.pid"),
+            patch.object(provider.os, "getpgid", return_value=43210),
+            patch.object(provider.os, "killpg") as signal_group,
+            patch.object(provider.subprocess, "run") as inspect,
+        ):
+            inspect.return_value = SimpleNamespace(
+                returncode=0, stdout=b"other-process"
+            )
+            for suffix in ("", " " + "ab" * 16):
+                marker = f"43210 43210{suffix}\n"
+                provider.PID_FILE.write_text(marker, encoding="utf-8")
+                with (
+                    self.subTest(suffix=suffix),
+                    self.assertRaisesRegex(provider.Nrf52840Error, "launch"),
+                ):
+                    provider.stop()
+                self.assertEqual(provider.PID_FILE.read_text(encoding="utf-8"), marker)
+            signal_group.assert_not_called()
+            inspect.assert_called_once()
 
     def test_stop_retains_marker_for_a_reused_pid_or_mismatched_pgid(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -292,11 +368,15 @@ class ProviderRegressionTests(unittest.TestCase):
             ),
             patch.object(provider.time, "monotonic", return_value=0),
             patch.object(provider.time, "sleep") as sleep,
+            self.assertRaisesRegex(provider.Nrf52840Error, "mismatch"),
         ):
-            self.assertFalse(provider._wait_for_exit(43210, 43210, 15))
+            provider._wait_for_exit(43210, 43210, 15)
         sleep.assert_not_called()
 
-    def test_stop_waits_through_transient_unknown_before_cleanup(self) -> None:
+    @patch.object(provider, "_verify_launch", return_value=None)
+    def test_stop_waits_through_transient_unknown_before_cleanup(
+        self, _verify: Mock
+    ) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             pid_file = Path(temporary) / "fixture.pid"
             pid_file.write_text("43210 43210\n", encoding="utf-8")
@@ -320,7 +400,8 @@ class ProviderRegressionTests(unittest.TestCase):
             sleep.assert_called_once_with(0.2)
             killpg.assert_called_once_with(43210, provider.signal.SIGTERM)
 
-    def test_stop_retains_marker_when_unknown_times_out(self) -> None:
+    @patch.object(provider, "_verify_launch", return_value=None)
+    def test_stop_retains_marker_when_unknown_times_out(self, _verify: Mock) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             pid_file = Path(temporary) / "fixture.pid"
             pid_file.write_text("43210 43210\n", encoding="utf-8")
@@ -347,7 +428,8 @@ class ProviderRegressionTests(unittest.TestCase):
             sleep.assert_not_called()
             killpg.assert_called_once_with(43210, provider.signal.SIGTERM)
 
-    def test_stop_cleans_marker_when_kill_races_with_exit(self) -> None:
+    @patch.object(provider, "_verify_launch", return_value=None)
+    def test_stop_cleans_marker_when_kill_races_with_exit(self, _verify: Mock) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             pid_file = Path(temporary) / "fixture.pid"
             pid_file.write_text("43210 43210\n", encoding="utf-8")
@@ -383,7 +465,10 @@ class ProviderRegressionTests(unittest.TestCase):
                 ],
             )
 
-    def test_stop_retains_marker_when_signal_permission_is_denied(self) -> None:
+    @patch.object(provider, "_verify_launch", return_value=None)
+    def test_stop_retains_marker_when_signal_permission_is_denied(
+        self, _verify: Mock
+    ) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             pid_file = Path(temporary) / "fixture.pid"
             pid_file.write_text("43210 43210\n", encoding="utf-8")
@@ -408,7 +493,10 @@ class ProviderRegressionTests(unittest.TestCase):
             self.assertTrue(pid_file.exists())
             killpg.assert_called_once_with(43210, provider.signal.SIGTERM)
 
-    def test_stop_retains_marker_when_owned_process_group_stays_alive(self) -> None:
+    @patch.object(provider, "_verify_launch", return_value=None)
+    def test_stop_retains_marker_when_owned_process_group_stays_alive(
+        self, _verify: Mock
+    ) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             pid_file = Path(temporary) / "fixture.pid"
             pid_file.write_text("43210 43210\n", encoding="utf-8")
@@ -427,143 +515,51 @@ class ProviderRegressionTests(unittest.TestCase):
             self.assertTrue(pid_file.exists())
             self.assertEqual(killpg.call_count, 2)
 
-    def test_doctor_is_explicit_and_closes_serial_transport(self) -> None:
-        serial = SimpleNamespace(close=Mock())
+    def test_doctor_uses_the_guarded_driver_and_frozen_profile(self) -> None:
         result = SimpleNamespace(
-            profile_id="blehub-nrf52840-basic-gatt-v1",
+            profile_id="test-profile",
             supported_services=6,
             role_handles={"read-write": 37},
         )
         with (
             patch.object(provider, "_port", return_value="test-port"),
-            patch.object(provider, "port_lease") as lease,
-            patch.object(provider, "open_serial", return_value=serial),
-            patch.object(provider, "run_profile_doctor", return_value=result) as doctor,
-            patch.object(provider, "BtpSession") as session,
-            patch.object(provider, "FramedTransport") as framed,
+            patch.object(
+                provider.DirectFixture, "doctor", return_value=result
+            ) as doctor,
             redirect_stdout(io.StringIO()) as output,
         ):
             provider.doctor()
-        lease.assert_called_once_with("test-port", purpose="BleHub nRF52840 doctor")
-        doctor.assert_called_once_with(session.return_value, provider.PROFILE)
-        session.return_value.close.assert_called_once_with()
-        serial.close.assert_called_once_with()
-        framed.assert_called_once_with(serial)
-        session.assert_called_once_with(framed.return_value)
+        doctor.assert_called_once_with("test-port", provider.PROFILE)
         self.assertIn("nrf52840_doctor=passed", output.getvalue())
+        self.assertIn("nrf52840_profile=test-profile", output.getvalue())
+        self.assertIn("nrf52840_supported_services=0x00000006", output.getvalue())
 
-    def test_doctor_lease_conflict_prevents_serial_open(self) -> None:
-        @contextmanager
-        def conflict(*args: object, **kwargs: object) -> Iterator[None]:
-            raise ResourceLeaseError("fixture already leased")
-            yield
-
+    def test_doctor_failure_never_publishes_success(self) -> None:
+        conflict = ResourceLeaseError("fixture already leased")
         with (
             patch.object(provider, "_port", return_value="test-port"),
-            patch.object(provider, "port_lease", side_effect=conflict),
-            patch.object(provider, "open_serial") as open_serial,
-            patch.object(provider, "BtpSession") as session,
-            patch.object(provider, "run_profile_doctor") as doctor,
-            self.assertRaisesRegex(provider.Nrf52840Error, "fixture already leased"),
+            patch.object(provider.DirectFixture, "doctor", side_effect=conflict),
+            redirect_stdout(io.StringIO()) as output,
+            self.assertRaisesRegex(
+                provider.Nrf52840Error, "fixture already leased"
+            ) as caught,
         ):
             provider.doctor()
-        open_serial.assert_not_called()
-        session.assert_not_called()
-        doctor.assert_not_called()
-
-    def test_doctor_keeps_lease_through_cleanup_even_on_failure(self) -> None:
-        for failure in (
-            None,
-            "open",
-            "transport",
-            "session",
-            "doctor",
-            "session-close",
-            "serial-close",
-        ):
-            with self.subTest(failure=failure):
-                events: list[str] = []
-
-                @contextmanager
-                def lease(
-                    *args: object, events: list[str] = events, **kwargs: object
-                ) -> Iterator[None]:
-                    events.append("acquire")
-                    try:
-                        yield
-                    finally:
-                        events.append("release")
-
-                def step(
-                    name: str,
-                    result: object = None,
-                    *,
-                    events: list[str] = events,
-                    failure: str | None = failure,
-                ) -> object:
-                    self.assertEqual(events[0], "acquire")
-                    self.assertNotIn("release", events)
-                    events.append(name)
-                    if name == failure:
-                        raise RuntimeError(f"failed {name}")
-                    return result
-
-                serial = Mock()
-                serial.close.side_effect = lambda: step("serial-close")
-                session = Mock()
-                session.close.side_effect = lambda: step("session-close")
-                result = SimpleNamespace(
-                    profile_id="test", supported_services=6, role_handles={}
-                )
-                with (
-                    patch.object(provider, "_port", return_value="test-port"),
-                    patch.object(provider, "port_lease", side_effect=lease),
-                    patch.object(
-                        provider,
-                        "open_serial",
-                        side_effect=lambda _, serial=serial: step("open", serial),
-                    ),
-                    patch.object(
-                        provider,
-                        "FramedTransport",
-                        side_effect=lambda _: step("transport"),
-                    ),
-                    patch.object(
-                        provider,
-                        "BtpSession",
-                        side_effect=lambda _, session=session: step("session", session),
-                    ),
-                    patch.object(
-                        provider,
-                        "run_profile_doctor",
-                        side_effect=lambda *_, result=result: step("doctor", result),
-                    ),
-                    redirect_stdout(io.StringIO()) as output,
-                ):
-                    if failure is None:
-                        provider.doctor()
-                        self.assertIn("nrf52840_doctor=passed", output.getvalue())
-                    else:
-                        with self.assertRaisesRegex(
-                            provider.Nrf52840Error, f"failed {failure}"
-                        ):
-                            provider.doctor()
-                        self.assertNotIn("nrf52840_doctor=passed", output.getvalue())
-                self.assertEqual(events[-1], "release")
-                if failure != "open":
-                    serial.close.assert_called_once_with()
-                    self.assertEqual(events[-2], "serial-close")
-                if failure not in ("open", "transport", "session"):
-                    session.close.assert_called_once_with()
-                    self.assertEqual(events[-3], "session-close")
+        self.assertIs(caught.exception.__cause__, conflict)
+        self.assertNotIn("nrf52840_doctor=passed", output.getvalue())
 
     def test_exited_process_cannot_reuse_old_ready_marker(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             log = Path(temporary) / "fixture.log"
-            log.write_text(provider.READY_MARKER + "old-run\n", encoding="utf-8")
+            log.write_text(provider.READY_MARKER + " old-run\n", encoding="utf-8")
             with (
                 patch.object(provider, "LOG_FILE", log),
-                patch.object(provider, "_alive", return_value=False),
+                patch.object(
+                    provider, "_process_identity", return_value=(43210, 43210)
+                ),
+                patch.object(
+                    provider, "_fixture_state", return_value=provider._PROCESS_EXITED
+                ),
                 self.assertRaisesRegex(
                     provider.Nrf52840Error, "exited before readiness"
                 ),
@@ -572,14 +568,15 @@ class ProviderRegressionTests(unittest.TestCase):
 
     def test_owned_child_exit_precedes_liveness_and_stale_ready(self) -> None:
         for returncode in (0, 7):
-            for marker in (provider.READY_MARKER, "NRF52840_DIRECT_READY"):
+            for marker in ("NRFTEST_GATT_FIXTURE_READY", provider.READY_MARKER):
                 with self.subTest(returncode=returncode, marker=marker):
                     process = Mock(pid=43210)
                     process.poll.return_value = returncode
                     with tempfile.TemporaryDirectory() as temporary:
                         log = Path(temporary) / "fixture.log"
                         log.write_text(
-                            marker + "old-run\nchild failure detail\n", encoding="utf-8"
+                            marker + " old-run\nchild failure detail\n",
+                            encoding="utf-8",
                         )
                         with (
                             patch.object(provider, "LOG_FILE", log),
@@ -593,9 +590,7 @@ class ProviderRegressionTests(unittest.TestCase):
                                 r"exited before readiness:[\s\S]*child failure detail",
                             ),
                         ):
-                            provider._wait_ready(
-                                process.pid, 45, marker, process=process
-                            )
+                            provider._wait_ready(process.pid, 45, process=process)
                         process.poll.assert_called_once_with()
                         alive.assert_not_called()
                         sleep.assert_not_called()
@@ -619,9 +614,7 @@ class ProviderRegressionTests(unittest.TestCase):
                 patch.object(provider.time, "sleep") as sleep,
                 redirect_stdout(io.StringIO()) as output,
             ):
-                provider._wait_ready(
-                    process.pid, 45, "NRF52840_DIRECT_READY", process=process
-                )
+                provider._wait_ready(process.pid, 45, process=process)
             sleep.assert_not_called()
             self.assertIn("nrf52840_fixture=ready", output.getvalue())
 
@@ -647,7 +640,7 @@ class ProviderRegressionTests(unittest.TestCase):
             ) as process,
         ):
             try:
-                identity = provider._write_process_identity(process.pid)
+                identity = provider._write_process_identity(process.pid, "abcd" * 8)
                 assert process.stdin is not None
                 assert process.stdout is not None
                 process.stdin.close()
@@ -672,6 +665,43 @@ class ProviderRegressionTests(unittest.TestCase):
                     process.kill()
                 process.wait(timeout=5)
 
+    def test_ready_and_status_only_accept_the_direct_marker(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(provider, "LOG_FILE", Path(temporary) / "fixture.log"),
+            patch.object(provider, "_process_identity", return_value=(43210, 43210)),
+            patch.object(
+                provider, "_fixture_state", return_value=provider._PROCESS_RUNNING
+            ),
+            patch.object(provider.time, "sleep"),
+        ):
+            for line, ready in (
+                ("NRF52840_DIRECT_READY profile=fixture", True),
+                ("NRFTEST_GATT_FIXTURE_READY profile=legacy", False),
+                ("error: NRF52840_DIRECT_READY missing", False),
+                ("NRF52840_DIRECT_READY_FAILED", False),
+            ):
+                provider.LOG_FILE.write_text(line + "\n", encoding="utf-8")
+                with (
+                    self.subTest(line=line),
+                    patch.object(provider.sys, "argv", ["provider", "ready"]),
+                    patch.object(provider.time, "monotonic", side_effect=[0, 1, 46]),
+                    redirect_stdout(io.StringIO()) as output,
+                    redirect_stderr(io.StringIO()) as errors,
+                ):
+                    self.assertEqual(provider.main(), 0 if ready else 2)
+                    self.assertEqual(
+                        "nrf52840_fixture=ready" in output.getvalue(), ready
+                    )
+                    self.assertEqual(
+                        "did not become ready" in errors.getvalue(), not ready
+                    )
+                    provider.status()
+                    self.assertIn(
+                        f"nrf52840_fixture_ready={str(ready).lower()}",
+                        output.getvalue(),
+                    )
+
     def test_running_process_without_log_reports_not_ready(self) -> None:
         with (
             tempfile.TemporaryDirectory() as temporary,
@@ -681,66 +711,49 @@ class ProviderRegressionTests(unittest.TestCase):
                 "_process_identity",
                 return_value=(43210, 43210),
             ),
-            patch.object(provider, "_alive", return_value=True),
+            patch.object(
+                provider, "_fixture_state", return_value=provider._PROCESS_RUNNING
+            ),
             redirect_stdout(io.StringIO()) as output,
         ):
             provider.status()
             self.assertIn("nrf52840_fixture=running", output.getvalue())
             self.assertIn("nrf52840_fixture_ready=false", output.getvalue())
 
-    def test_parse_args_accepts_host_close_coordination_mode(self) -> None:
-        for command in ("direct-start", "direct-serve"):
+    def test_invalid_handoff_fails_before_child_or_transport(self) -> None:
+        for mode, path in (
+            ("unknown-mode", "handoff"),
+            ("recovery-ten", None),
+            ("indication", ""),
+        ):
             with (
-                self.subTest(command=command),
-                patch.object(
-                    provider.sys,
-                    "argv",
-                    [
-                        "nrf52840-provider",
-                        command,
-                        "--coordination-mode",
-                        "host-close",
-                    ],
-                ),
+                self.subTest(mode=mode),
+                patch.object(provider.subprocess, "Popen") as spawn,
+                patch.object(direct_fixture, "DirectFixture") as fixture,
             ):
-                args = provider.parse_args()
-            self.assertEqual(args.coordination_mode, "host-close")
+                with self.assertRaisesRegex(ValueError, "coordination"):
+                    provider.direct_start(
+                        path, mode, fixture_request=Path("request.json")
+                    )
+                with self.assertRaisesRegex(ValueError, "coordination"):
+                    direct_fixture.serve(
+                        "test-port",
+                        Path("profile.json"),
+                        Path(path) if path else None,
+                        mode,
+                    )
+                spawn.assert_not_called()
+                fixture.assert_not_called()
 
-    def test_parse_args_accepts_recovery_ios_coordination_mode(self) -> None:
+    def test_parse_args_accepts_each_direct_coordination_mode(self) -> None:
         for command in ("direct-start", "direct-serve"):
-            with (
-                self.subTest(command=command),
-                patch.object(
-                    provider.sys,
-                    "argv",
-                    [
-                        "nrf52840-provider",
-                        command,
-                        "--coordination-mode",
-                        "recovery",
-                    ],
-                ),
-            ):
-                args = provider.parse_args()
-            self.assertEqual(args.coordination_mode, "recovery")
-
-    def test_parse_args_accepts_recovery_ten_coordination_mode(self) -> None:
-        for command in ("direct-start", "direct-serve"):
-            with (
-                self.subTest(command=command),
-                patch.object(
-                    provider.sys,
-                    "argv",
-                    [
-                        "nrf52840-provider",
-                        command,
-                        "--coordination-mode",
-                        "recovery-ten",
-                    ],
-                ),
-            ):
-                args = provider.parse_args()
-            self.assertEqual(args.coordination_mode, "recovery-ten")
+            for mode in direct_fixture.COORDINATION_MODES:
+                argv = ["nrf52840-provider", command, "--coordination-mode", mode]
+                with (
+                    self.subTest(command=command, mode=mode),
+                    patch.object(provider.sys, "argv", argv),
+                ):
+                    self.assertEqual(provider.parse_args().coordination_mode, mode)
 
     def test_direct_serve_dispatches_recovery_ten(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -782,7 +795,7 @@ class ProviderRegressionTests(unittest.TestCase):
 
             fixture = object.__new__(direct_fixture.DirectFixture)
             fixture._stop_requested = False
-            fixture._profile = direct_fixture.load_profile(provider.PROFILE)
+            fixture._profile = load_profile(provider.PROFILE)
             pending_events: list[SimpleNamespace] = []
 
             session = Mock()

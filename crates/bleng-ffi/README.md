@@ -1,4 +1,4 @@
-# `bleng-ffi` — the unified BLeng Stable UniFFI image
+# `bleng-ffi` — the unified Bleng Stable UniFFI image
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 

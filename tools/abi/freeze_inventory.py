@@ -31,8 +31,8 @@ OUTPUT = PROJECT_ROOT / "docs" / "research" / "abi-freeze" / "abi-freeze-invento
 
 # One component per line, three generated languages each.
 COMPONENTS = (
-    ("bleng-core", "BLeng canonical shared DTOs"),
-    ("bleng", "BLeng UniFFI surface (Central & views)"),
+    ("bleng-core", "bleng_core · shared DTOs"),
+    ("bleng", "bleng_ffi · Central & views"),
 )
 LANGUAGES = ("rust", "kotlin", "swift")
 

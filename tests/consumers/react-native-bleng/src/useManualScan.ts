@@ -296,7 +296,7 @@ const message = (cause: unknown): string => cause instanceof Error ? cause.messa
 const operationFailureText = (cause: unknown): string =>
   cause instanceof BlengOperationError ? scanFailureText(cause.failure) : message(cause)
 /**
- * BLeng's own cancellation code, as the FFI layer projects it.
+ * Bleng's own cancellation code, as the FFI layer projects it.
  *
  * `crates/bleng/src/failure.rs` composes `bleng.<code>`, so the code for
  * `BlengError::Cancelled` is `bleng.cancelled` — not `cancelled`. Comparing the bare word
@@ -482,7 +482,12 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
   const ownerClosed = (): void => {
     const run = runRef.current
     if (run) {
-      publish(run, { phase: 'ownerClosed', retained: false })
+      // Withdraw live claims. The end guard in publish preserves an observed disconnect.
+      publish(run, {
+        phase: 'ownerClosed', retained: false, link: 'none',
+        ...(view.notifyPhase === 'subscribed' || view.notifyPhase === 'enabling'
+          ? { notifyPhase: 'none' as const } : {}),
+      })
       runRef.current = undefined
     }
   }
@@ -986,7 +991,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
   /**
    * Cancel the newest outstanding read; the older ones keep waiting.
    *
-   * BLeng's cancel is independent of the result and is not rollback. The cancelled wait
+   * Bleng's cancel is independent of the result and is not rollback. The cancelled wait
    * still settles its own receipt (it did not succeed), and this run publishes
    * `gattRead=cancelled` only for a cancellation it requested itself. A rejected cancel
    * leaves the wait outstanding and names the rejection, so a request is never read as a

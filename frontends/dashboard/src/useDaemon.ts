@@ -3,16 +3,17 @@ import {
   PROTOCOL_VERSION,
   describeMtu,
   describeValue,
+  requestIdError,
   scanSession,
   type ClientRequest,
   type DeviceRecord,
   type GattService,
-  type OperationKind,
   type ServerFrame,
   type AdapterSnapshot,
 } from "@/protocol";
 import { platformIdentity } from "@/failure";
-import { defaultTransport, isTauri, type Transport, type TransportFactory } from "@/transport";
+import { acceptsGatt, invalidateGatt, newerResourceId, type GattEpoch } from "@/gattEpoch";
+import { defaultTransport, isTauri, type Transport, type TransportFactory, type TransportFrame } from "@/transport";
 
 export type Phase = "idle" | "connecting" | "connected" | "reconnecting" | "rejected" | "stopped";
 
@@ -39,9 +40,8 @@ function adaptAdapter(snapshot: AdapterSnapshot): DaemonState["adapter"] {
 }
 
 /** Everything this page knows about one connection the lease owns. */
-export interface ConnectionView {
+export interface ConnectionView extends GattEpoch {
   connection: string;
-  gattSession: string | null;
   services: GattService[];
   /** characteristic id → subscription id */
   subscriptions: Record<string, string>;
@@ -83,12 +83,10 @@ export interface DaemonState {
   scanning: boolean;
   scanSession: string | null;
   advertisements: Advertisement[];
-  /**
-   * The request whose terminal this client is still waiting for, if any. The daemon
-   * accepts `cancel` for every operation; the dashboard only issues `connect` as a long
-   * wait, so that is the one it tracks.
-   */
-  pending: OperationKind | null;
+  /** One entry per attempt, including concurrent standing connects to different peers. */
+  pending: Array<{ requestId: string; peripheral: string }>;
+  /** After the first lifecycle fact, only hello and connected can introduce a link. */
+  ownershipKnown: boolean;
   /** Every connection this lease owns, keyed by the daemon's connection id. */
   connections: Record<string, ConnectionView>;
   /** The connection the Connection section shows; a view choice, not a daemon request. */
@@ -123,7 +121,8 @@ export function initialState(): DaemonState {
     scanning: false,
     scanSession: null,
     advertisements: [],
-    pending: null,
+    pending: [],
+    ownershipKnown: false,
     connections: {},
     activeConnection: null,
     devices: [],
@@ -144,18 +143,23 @@ function emptyView(connection: string): ConnectionView {
   return { connection, gattSession: null, services: [], subscriptions: {}, values: {} };
 }
 
-/**
- * Applies a frame about one connection.
- *
- * A frame for a connection this page never saw added still creates its view: the daemon
- * knows a link the page does not, and dropping the value would be a silent loss.
- */
+function clearGatt(view: ConnectionView, epoch: GattEpoch = invalidateGatt(view)): ConnectionView {
+  return {
+    ...emptyView(view.connection),
+    ...epoch,
+    values: Object.fromEntries(
+      Object.entries(view.values).filter(([key]) => !key.startsWith("c") && !key.startsWith("d")),
+    ),
+  };
+}
+
 function withView(
   state: DaemonState,
   connection: string,
   update: (view: ConnectionView) => ConnectionView,
 ): DaemonState {
-  const view = state.connections[connection] ?? emptyView(connection);
+  const view = state.connections[connection];
+  if (!view) return state;
   return {
     ...state,
     connections: { ...state.connections, [connection]: update(view) },
@@ -170,32 +174,92 @@ function withoutView(state: DaemonState, connection: string): DaemonState {
     state.activeConnection === connection
       ? (Object.keys(connections)[0] ?? null)
       : state.activeConnection;
-  return { ...state, connections, activeConnection };
+  return { ...state, ownershipKnown: true, connections, activeConnection };
+}
+
+/** The lease may survive a gap, but invalidations and operation terminals can be lost. */
+export function transportLost(state: DaemonState): DaemonState {
+  return {
+    ...state,
+    phase: state.fatal ? "stopped" : "reconnecting",
+    note: "",
+    scanning: false,
+    scanSession: null,
+    pending: [],
+    platformAdopt: state.platformAdopt?.phase === "pending" ? null : state.platformAdopt,
+    // Forget the views without marking their sessions invalid. Hello can still attest to
+    // a surviving subscription on the same session, but cannot attest to its topology.
+    ownershipKnown: true,
+    connections: {},
+    activeConnection: null,
+  };
 }
 
 /**
  * Folds one daemon frame into the UI state. Exported so the frame→state mapping can
  * be tested without a browser or a socket.
  */
-export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
+export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
+  if (state.phase === "stopped") return state;
+  if ("connection" in frame && frame.type !== "connected") {
+    const view = state.connections[frame.connection];
+    if (frame.type === "gatt") {
+      if (!acceptsGatt(view ?? { gattSession: null }, frame.session)) return state;
+    } else if ("session" in frame && view?.gattSession !== frame.session &&
+        !((frame.type === "subscribed" || frame.type === "gattInvalidated") && view?.unverifiedSession === frame.session)) {
+      // Attribute ids may repeat after rediscovery, including on write receipts.
+      return state;
+    }
+    if (frame.type === "subscribed" &&
+        !newerResourceId(frame.subscription, view?.subscriptions[frame.characteristic])) return state;
+    if (frame.type === "notification" &&
+        (!frame.subscription || view?.subscriptions[frame.characteristic] !== frame.subscription)) return state;
+    if (!view) {
+      if (state.ownershipKnown) return state;
+      if (frame.type === "disconnected" || frame.type === "connectionEnded") {
+        return { ...state, ownershipKnown: true };
+      }
+      // Standalone facts can precede the initial snapshot. Once ownership is known, the live
+      // table alone gates late results, even after arbitrarily many link ends.
+      if (frame.type !== "gatt" && frame.type !== "mtu" && frame.type !== "rssi" && frame.type !== "bondState") {
+        return state;
+      }
+      state = {
+        ...state,
+        connections: { ...state.connections, [frame.connection]: emptyView(frame.connection) },
+      };
+    }
+  }
   switch (frame.type) {
     case "hello": {
-      // A reattach restores what the lease still owned: connections and subscriptions
-      // survive the grace window. The GATT topology does not — it is a machine fact and
-      // must be re-discovered — but a view this page already holds is kept as it is.
+      // Status uses the same frame as reattachment. Only an uninterrupted transport
+      // can still have a local topology here.
       const restored = frame.connections;
       const connections: Record<string, ConnectionView> = {};
-      for (const id of restored) {
-        const existing = state.connections[id];
-        connections[id] = existing
-          ? { ...existing, subscriptions: { ...existing.subscriptions } }
-          : emptyView(id);
-      }
+      const byLink = new Map<string, typeof frame.subscriptions>();
       for (const record of frame.subscriptions) {
-        const view = connections[record.connection];
-        if (view) {
-          view.subscriptions[record.characteristic] = record.subscription;
+        const records = byLink.get(record.connection);
+        if (records) records.push(record);
+        else byLink.set(record.connection, [record]);
+      }
+      for (const id of restored) {
+        const existing = state.connections[id] ?? emptyView(id);
+        const records = byLink.get(id) ?? [];
+        let view: ConnectionView = { ...existing, subscriptions: {} };
+        let accepted = false;
+        for (const record of records) {
+          if (view.unverifiedSession !== record.session) {
+            if (!acceptsGatt(view, record.session)) continue;
+            if (view.gattSession !== record.session) view = clearGatt(view, { gattSession: record.session });
+          }
+          const prior = view.subscriptions[record.characteristic] ??
+            (existing.gattSession === record.session ? existing.subscriptions[record.characteristic] : undefined);
+          if (newerResourceId(record.subscription, prior)) view.subscriptions[record.characteristic] = record.subscription;
+          else if (prior) view.subscriptions[record.characteristic] = prior;
+          accepted = true;
         }
+        // An empty snapshot retires subscriptions. A snapshot from an older session cannot.
+        connections[id] = records.length > 0 && !accepted ? existing : view;
       }
       const activeConnection =
         state.activeConnection && connections[state.activeConnection]
@@ -211,11 +275,11 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         adapter: adaptAdapter(frame.adapter),
         scanSession: scanSession(frame.scan),
         scanning: scanSession(frame.scan) !== null,
-        pending: null,
+        ownershipKnown: true,
         connections,
         activeConnection,
         note:
-          restored.length > 0
+          restored.some((id) => !state.connections[id])
             ? `reattached to connection ${restored.join(", ")} — discover GATT again`
             : state.note,
       };
@@ -287,18 +351,20 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
     case "connected":
       return {
         ...state,
-        pending: null,
-        // A new link always starts with an empty view: its GATT topology and ids are new.
-        connections: { ...state.connections, [frame.connection]: emptyView(frame.connection) },
+        pending: state.pending.filter((item) => item.requestId !== frame.requestId),
+        // A status snapshot can announce the same link before the connect receipt arrives.
+        ownershipKnown: true,
+        connections: {
+          ...state.connections,
+          [frame.connection]: state.connections[frame.connection] ?? emptyView(frame.connection),
+        },
         activeConnection: frame.connection,
         log: pushLog(state, `connected: ${frame.connection}`),
       };
     case "cancelResult":
       return {
         ...state,
-        // Only `requested` keeps the wait: a controller accepted it and the operation's own
-        // terminal still follows. Every other answer means there is nothing left to wait for.
-        pending: frame.outcome === "requested" ? state.pending : null,
+        // Even notInFlight can race submission or a terminal already on its way.
         log: pushLog(
           state,
           frame.operation === null
@@ -311,9 +377,6 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
       // suppresses the operator end, while the Tauri bridge sends the retained `connection_end`
       // for the same command. Whichever arrives first is the fact; the second names a link this
       // page no longer shows, so counting or logging it would report one end twice.
-      if (!(frame.connection in state.connections)) {
-        return state;
-      }
       return {
         ...withoutView(state, frame.connection),
         linkEnds: state.linkEnds + 1,
@@ -321,15 +384,9 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
       };
     }
     case "connectionEnded": {
-      if (!(frame.connection in state.connections)) {
-        // Also covers a lease's replayed end on reattach: the link it names is already gone, and
-        // resurrecting a log line or a counter tick for it would be a fact about the past.
-        return state;
-      }
       const detail = frame.message ? ` — ${frame.message}` : "";
       return {
         ...withoutView(state, frame.connection),
-        pending: null,
         linkEnds: state.linkEnds + 1,
         // One requested end has one wording on both carriers: the daemon sends `disconnected`,
         // the Tauri bridge sends the operator end, and a person reading the log, a scene
@@ -345,8 +402,7 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
     case "gatt":
       return {
         ...withView(state, frame.connection, (view) => ({
-          ...view,
-          gattSession: frame.session,
+          ...(view.gattSession === frame.session ? view : clearGatt(view, { gattSession: frame.session })),
           services: frame.services,
         })),
         log: pushLog(
@@ -415,22 +471,15 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
         ...state,
         log: pushLog(state, `connection priority requested: ${frame.priority}`),
       };
+    case "gattInvalidated":
     case "gattCacheRefreshed":
-      // The engine drops the discovered topology, so a stale tree (and its values)
-      // would lie. Adapter/MTU/RSSI values are not topology and stay.
+      // A retained invalidation can precede the refresh receipt for the same database.
+      if (state.connections[frame.connection]?.invalidatedThrough !== undefined) return state;
       return {
-        ...withView(state, frame.connection, (view) => ({
-          ...view,
-          gattSession: null,
-          services: [],
-          subscriptions: {},
-          values: Object.fromEntries(
-            Object.entries(view.values).filter(
-              ([key]) => !key.startsWith("c") && !key.startsWith("d"),
-            ),
-          ),
-        })),
-        log: pushLog(state, `gatt cache refreshed: ${frame.connection}`),
+        ...withView(state, frame.connection, clearGatt),
+        log: pushLog(state, frame.type === "gattInvalidated"
+          ? `gatt invalidated: ${frame.connection}, session ${frame.session} — discover GATT again`
+          : `gatt cache refreshed: ${frame.connection}`),
       };
     case "bondState":
       return {
@@ -477,47 +526,44 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
           `subscribed ${frame.characteristic} → ${frame.actualMode ?? "platform default"}`,
         ),
       };
-    case "unsubscribed": {
-      // The frame names the subscription, not the connection: find where it lives.
-      const connections: Record<string, ConnectionView> = {};
-      for (const [id, view] of Object.entries(state.connections)) {
-        const entries = Object.entries(view.subscriptions).filter(
-          ([, subscription]) => subscription !== frame.subscription,
-        );
-        connections[id] =
-          entries.length === Object.keys(view.subscriptions).length
-            ? view
-            : { ...view, subscriptions: Object.fromEntries(entries) };
-      }
-      return {
-        ...state,
-        connections,
-        log: pushLog(state, `unsubscribed ${frame.subscription}`),
-      };
-    }
+    case "unsubscribed":
     case "notificationEnded": {
-      const connections: Record<string, ConnectionView> = {};
-      for (const [id, view] of Object.entries(state.connections)) {
-        const entries = Object.entries(view.subscriptions).filter(
-          ([, subscription]) => subscription !== frame.subscription,
-        );
-        connections[id] =
-          entries.length === Object.keys(view.subscriptions).length
-            ? view
-            : { ...view, subscriptions: Object.fromEntries(entries) };
+      const invalidated = frame.type === "notificationEnded" && frame.reason === "gattInvalidated";
+      for (const view of Object.values(state.connections)) {
+        const match = Object.entries(view.subscriptions).find(([, id]) => id === frame.subscription);
+        if (!match) continue;
+        const subscriptions = { ...view.subscriptions };
+        delete subscriptions[match[0]];
+        return {
+          ...withView(state, view.connection, () => invalidated ? clearGatt(view) : { ...view, subscriptions }),
+          // The retained disabled end can beat the unsubscribe receipt. The first frame
+          // removes the route, so both orders must describe that same transition.
+          log: pushLog(state, frame.type === "unsubscribed" || frame.reason === "disabled"
+            ? `unsubscribed ${frame.subscription}`
+            : `notification ended: ${frame.subscription} (${frame.reason})`),
+        };
       }
-      return {
-        ...state,
-        connections,
-        log: pushLog(state, `notification ended: ${frame.subscription} (${frame.reason})`),
-      };
+      return state;
     }
     case "error": {
       // `category` says which conversation answered (a closed set); `domain` is the shared
       // operation path when a host produced the failure (`null` for a carrier refusal); `code` is
       // the producer's finer word. The platform's own diagnosis travels structured, so the same
       // words are rendered from one field, not re-parsed from the message.
+      if (frame.lostGattObservation) {
+        const { connection, session } = frame.lostGattObservation;
+        if (state.connections[connection]?.gattSession !== session) return state;
+        return {
+          ...withView(state, connection, (view) => ({
+            ...clearGatt(view, { gattSession: null, unverifiedSession: session }),
+            subscriptions: view.subscriptions,
+          })),
+          log: pushLog(state, `GATT observation lost for ${connection}, session ${session} [${frame.code}] ${frame.message}`),
+        };
+      }
       const fatal = frame.category === "protocol" || frame.category === "identity";
+      const idRejected = frame.category === "request" &&
+        (frame.code === "invalid_request_id" || frame.code === "duplicate_request_id");
       const what = [frame.category, frame.domain, frame.code]
         .filter((part): part is string => part !== null)
         .join("/");
@@ -525,11 +571,9 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
       const message = platform === null ? frame.message : `${frame.message} [${platform}]`;
       return {
         ...state,
-        // An error frame is a terminal for the request in flight.
-        pending: null,
-        // A platform adoption has a wait, so the error that ends it is its refusal. The page asks
-        // for one thing at a time; nothing else can be in flight here.
+        pending: fatal ? [] : state.pending.filter((item) => item.requestId !== frame.requestId),
         platformAdopt:
+          !idRejected && frame.requestId == null && frame.cancelRequestId == null &&
           state.platformAdopt?.phase === "pending"
             ? { ...state.platformAdopt, phase: "failed", detail: message }
             : state.platformAdopt,
@@ -539,9 +583,11 @@ export function apply(state: DaemonState, frame: ServerFrame): DaemonState {
     }
     case "bye":
       return {
-        ...state,
-        pending: null,
+        ...initialState(),
+        phase: "stopped",
+        ownershipKnown: true,
         fatal: true,
+        linkEnds: state.linkEnds,
         log: pushLog(state, "bye"),
       };
   }
@@ -599,6 +645,40 @@ function isFatalFrame(frame: ServerFrame): boolean {
   );
 }
 
+export function sendRequest(
+  transport: Transport,
+  request: ClientRequest,
+  setState: (update: (current: DaemonState) => DaemonState) => void,
+) {
+  if (request.type === "connect") {
+    // A previous page can leave a standing connect on a reattached lease.
+    const requestId = request.requestId ?? crypto.getRandomValues(new Uint32Array(4)).join("-");
+    const tagged = { ...request, requestId };
+    if (!transport.send(tagged)) return;
+    setState((current) => {
+      // The transport reports the refusal. Do not add a second Cancel for the same id.
+      if (requestIdError(tagged, (id) => current.pending.some((item) => item.requestId === id))) {
+        return current;
+      }
+      const attempt = { requestId, peripheral: tagged.peripheral };
+      return { ...current, pending: [...current.pending, attempt] };
+    });
+    return;
+  }
+  if (!transport.send(request)) return;
+  if (request.type === "adoptPlatform") {
+    setState((current) => ({
+      ...current,
+      platformAdopt: {
+        platformId: request.platformId,
+        phase: "pending",
+        key: null,
+        detail: null,
+      },
+    }));
+  }
+}
+
 /**
  * One connection to the daemon, with the identity kept in `sessionStorage` so a
  * dropped channel reattaches to the same lease instead of starting a new one.
@@ -620,25 +700,7 @@ export function useDaemon(options: DaemonOptions = {}): Daemon {
     if (!transportRef.current) {
       return;
     }
-    transportRef.current.send(request);
-    // Remember the one long wait the dashboard can issue, so the Connection section can
-    // offer Cancel. The daemon accepts `cancel` for every operation kind.
-    if (request.type === "connect") {
-      setState((current) => ({ ...current, pending: "connect" }));
-    }
-    // `adopt_platform` is the one inventory request with a wait: the backend has to ask the
-    // platform. Remember which identity was asked for, so the answer can be attributed to it.
-    if (request.type === "adoptPlatform") {
-      setState((current) => ({
-        ...current,
-        platformAdopt: {
-          platformId: request.platformId,
-          phase: "pending",
-          key: null,
-          detail: null,
-        },
-      }));
-    }
+    sendRequest(transportRef.current, request, setState);
   }, []);
 
   const select = useCallback((connection: string) => {
@@ -672,6 +734,7 @@ export function useDaemon(options: DaemonOptions = {}): Daemon {
 
       const transport = factory({
         onOpen: () => {
+          if (disposed || transportRef.current !== transport) return;
           attemptsRef.current = 0;
           setState((current) => ({ ...current, phase: "connected" }));
           transport.send({
@@ -681,20 +744,17 @@ export function useDaemon(options: DaemonOptions = {}): Daemon {
           });
         },
         onFrame: (frame) => {
+          if (disposed || transportRef.current !== transport) return;
           if (isFatalFrame(frame)) {
             fatalRef.current = true;
           }
           setState((current) => apply(current, frame));
         },
         onClose: (opened) => {
+          if (disposed || transportRef.current !== transport) return;
           transportRef.current = null;
-          if (disposed) {
-            return;
-          }
-          if (fatalRef.current) {
-            setState((current) => ({ ...current, phase: "stopped" }));
-            return;
-          }
+          setState(transportLost);
+          if (fatalRef.current) return;
           if (!opened) {
             // The upgrade was refused (Host/Origin/token). Browsers do not expose the
             // status, so give up instead of retrying forever.
@@ -704,7 +764,6 @@ export function useDaemon(options: DaemonOptions = {}): Daemon {
               return;
             }
           }
-          setState((current) => ({ ...current, phase: "reconnecting" }));
           reconnectRef.current = window.setTimeout(connect, REATTACH_DELAY_MS);
         },
       });

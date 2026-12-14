@@ -1,5 +1,7 @@
 # iOS scene batching: one App session per sequence
 
+> Historical measurements and XCTest proposal. The [current mobile runner](../../testing/mobile-scene-lanes.md) batches standard scenes through in-process file IPC. The [iOS Settings experiments](../../testing/apple.md) use a separate, explicitly authorized XCTest runner.
+
 Status: **Stage A landed and device-verified 2026-12-04** — one App install/launch/boot and one
 phone lease per sequence, one XCTest attach per scene. Measured: 1 143.4 s instead of 1 505.6 s
 (22/22). Stage B (one XCTest invocation for the whole batch) is still design. Evidence, the

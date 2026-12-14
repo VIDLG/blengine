@@ -15,7 +15,7 @@ use bleng_core::{
 };
 
 use crate::failure::{
-    BlengFfiError, ble_failure, bleng_failure, cancel_op, validate_timeout, wait_unit, wait_value,
+    BlengFfiError, ble_failure, bleng_failure, cancel_op, validate_timeout, wait_value,
 };
 use crate::views::connection::CentralConnection;
 
@@ -148,7 +148,7 @@ impl CentralMtu {
 #[uniffi::export]
 impl CentralConnectionPriority {
     pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError> {
-        wait_unit(&self.operation, timeout_ms).await
+        wait_value(&self.operation, timeout_ms).await
     }
 
     pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError> {
@@ -198,7 +198,7 @@ impl CentralBond {
 #[uniffi::export]
 impl CentralRefreshGattCache {
     pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError> {
-        wait_unit(&self.operation, timeout_ms).await
+        wait_value(&self.operation, timeout_ms).await
     }
 
     pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError> {

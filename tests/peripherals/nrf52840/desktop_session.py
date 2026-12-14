@@ -21,12 +21,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-import tomllib
+from tests.peripherals.nrftest_fixture.fixture_session import (
+    ADVERTISING_POLICIES,
+    FixtureSession,
+    prepare_session,
+)
 
-from .fixture_session import ADVERTISING_POLICIES, FixtureSession, prepare_session
+from tools.local_config import LOCAL_CONFIG_PATH, PROJECT_ROOT
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-CONFIG_NAME = "blehub.local.toml"
+from .inventory import load_live_devices
+
 SLOTS = ("a", "b")
 CONTRACT_TEMPLATE = (
     "tests/peripherals/nrf52840/firmware/contracts/multifunction-rf-v2-{slot}.json"
@@ -53,29 +57,26 @@ def resolve_inputs(config_path: Path, slot: str) -> DeviceInputs:
     if slot not in SLOTS:
         raise DesktopSessionError("slot must be one of " + ", ".join(SLOTS))
     try:
-        document = tomllib.loads(config_path.read_text(encoding="utf-8"))
-        device = document["peripheral_nrf52840"]["devices"][f"dk_{slot}"]
-        profile = device["profile"]
-        port = device["port"]
-    except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError) as error:
+        (device,) = load_live_devices(
+            config_path, names=(f"dk_{slot}",), project_root=PROJECT_ROOT
+        )
+    except (OSError, TypeError, ValueError) as error:
         raise DesktopSessionError(
             f"cannot read peripheral_nrf52840.devices.dk_{slot} from {config_path}: {error}"
         ) from error
-    if not isinstance(profile, str) or not isinstance(port, str) or not port.strip():
-        raise DesktopSessionError(f"dk_{slot} needs a profile path and a serial port")
-    profile_path = PROJECT_ROOT / profile
-    if not profile_path.is_file():
-        raise DesktopSessionError(f"dk_{slot} profile does not exist: {profile_path}")
+
     contract_path = PROJECT_ROOT / CONTRACT_TEMPLATE.format(slot=slot)
     if not contract_path.is_file():
         raise DesktopSessionError(f"dk_{slot} contract does not exist: {contract_path}")
     try:
-        service_uuid = json.loads(profile_path.read_bytes())["services"][0]["uuid"]
+        service_uuid = json.loads(device.profile.read_bytes())["services"][0]["uuid"]
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise DesktopSessionError(
             f"dk_{slot} profile has no first service UUID: {error}"
         ) from error
-    return DeviceInputs(slot, contract_path, profile_path, port, str(service_uuid))
+    return DeviceInputs(
+        slot, contract_path, device.profile, device.port, str(service_uuid)
+    )
 
 
 def mint(
@@ -112,7 +113,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=PROJECT_ROOT / ".work" / "desktop-radio",
         help="attempt root (default: .work/desktop-radio)",
     )
-    _ = parser.add_argument("--config", type=Path, default=PROJECT_ROOT / CONFIG_NAME)
+    _ = parser.add_argument("--config", type=Path, default=LOCAL_CONFIG_PATH)
     arguments = parser.parse_args(argv)
     try:
         inputs = resolve_inputs(arguments.config, arguments.slot)

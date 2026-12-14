@@ -7,6 +7,7 @@ use super::support::{
     WaiterError, command_completed, connect_scenario, gatt_scenario, init_command, mpsc,
     notification_command, notification_discovery, notification_enabled_scenario,
     notification_state, oneshot, read_command, read_database, read_discovery, read_value,
+    wait_for_dispatch,
 };
 use crate::runtime::{
     RuntimePhase,
@@ -21,7 +22,7 @@ fn dropping_wait_after_dispatch_claim_retires_delivery_without_faulting() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(init_command(1))]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -54,7 +55,7 @@ fn dropping_wait_after_dispatch_claim_retires_delivery_without_faulting() {
             while handle.commands().is_empty() { tokio::task::yield_now().await; }
         }).await.unwrap();
         assert_eq!(handle.commands(), vec![init_command(1)]);
-        // Dropped caller delivery neither cancels eager work nor faults the owner.
+        // Dropped caller delivery neither cancels eager work nor faults the runtime.
         tokio::time::timeout(deadline, owner.close())
             .await
             .unwrap()
@@ -107,7 +108,7 @@ fn rejected_or_failed_rediscovery_preserves_committed_database_for_reads() {
             ),
         ]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -161,7 +162,7 @@ fn rediscovery_keeps_first_success_terminal_until_database_arrives() {
         })),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -176,11 +177,7 @@ fn rediscovery_keeps_first_success_terminal_until_database_arrives() {
         );
         let pending = owner.discover_gatt(connection, deadline);
         tokio::pin!(pending);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), &mut pending)
-                .await
-                .is_err()
-        );
+        wait_for_dispatch(&handle, 3, &mut pending).await;
         for terminal in [
             command_completed(3, None),
             command_completed(
@@ -193,17 +190,13 @@ fn rediscovery_keeps_first_success_terminal_until_database_arrives() {
             ),
         ] {
             assert_eq!(handle.emit(terminal.clone()), EventIngressStatus::Delivered);
-            tokio::time::timeout(deadline, async {
-                while owner.next_event(deadline).await.unwrap() != Some(terminal.clone()) {}
-            })
-            .await
-            .unwrap();
-            assert!(
-                tokio::time::timeout(Duration::from_millis(20), &mut pending)
-                    .await
-                    .is_err(),
-                "neither terminal may complete discovery without a database"
-            );
+            owner.wait_for_event(terminal).await;
+            owner
+                .assert_pending(
+                    pending.as_mut(),
+                    "neither terminal may complete discovery without a database",
+                )
+                .await;
             assert_eq!(
                 owner.discover_gatt(connection, deadline).await,
                 Err(WaiterError::GattBusy),
@@ -273,7 +266,7 @@ fn pending_rediscovery_blocks_enable_until_commit_after_subscription_retirement(
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -308,29 +301,26 @@ fn pending_rediscovery_blocks_enable_until_commit_after_subscription_retirement(
 
         let pending = owner.discover_gatt(connection, deadline);
         tokio::pin!(pending);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), &mut pending)
-                .await
-                .is_err()
-        );
-        assert_eq!(handle.commands().len(), 5, "rediscovery must be admitted");
+        wait_for_dispatch(&handle, 5, &mut pending).await;
         let mut draft = database;
         draft.gatt_session_id = 4.into();
         for database_arrived in [false, true] {
             if database_arrived {
+                let discovered = BleEvent::GattDiscovered {
+                    command_id: 6.into(),
+                    database: draft.clone(),
+                };
                 assert_eq!(
-                    handle.emit(BleEvent::GattDiscovered {
-                        command_id: 6.into(),
-                        database: draft.clone(),
-                    }),
+                    handle.emit(discovered.clone()),
                     EventIngressStatus::Delivered
                 );
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(20), &mut pending)
-                        .await
-                        .is_err(),
-                    "a database draft alone must not retire discovery"
-                );
+                owner.wait_for_event(discovered).await;
+                owner
+                    .assert_pending(
+                        pending.as_mut(),
+                        "a database draft alone must not retire discovery",
+                    )
+                    .await;
             }
             assert_eq!(
                 owner
@@ -422,7 +412,7 @@ fn prelaunch_rediscovery_cancellation_preserves_committed_database_for_reads() {
         gatt_scenario(6, 1, 4),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -498,7 +488,7 @@ fn connection_leaf_prelaunch_cancellations_preserve_siblings_database_and_active
             notification_enabled_scenario(3, 3),
         ]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -582,7 +572,7 @@ fn discover_gatt_binds_session_to_connection_and_disconnect_retires_it() {
         })),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -608,13 +598,10 @@ fn discover_gatt_binds_session_to_connection_and_disconnect_retires_it() {
         {
             let pending = owner.discover_gatt_session(connection, Duration::from_secs(2));
             tokio::pin!(pending);
-            tokio::select! {
-                result = &mut pending => panic!("discovery unexpectedly completed: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 4, &mut pending).await;
             assert_eq!(
                 owner
-                    .discover_gatt_session(connection, Duration::from_millis(20))
+                    .discover_gatt_session(connection, Duration::from_secs(2))
                     .await,
                 Err(WaiterError::GattBusy)
             );
@@ -645,13 +632,14 @@ fn discover_gatt_binds_session_to_connection_and_disconnect_retires_it() {
                 state: ConnectionState::Disconnected,
             },
         };
-        assert_eq!(handle.emit(disconnected), EventIngressStatus::Delivered);
-        for _ in 0..9 {
-            let _ = owner.next_event(Duration::from_secs(2)).await;
-        }
+        assert_eq!(
+            handle.emit(disconnected.clone()),
+            EventIngressStatus::Delivered
+        );
+        owner.wait_for_event(disconnected).await;
         assert_eq!(
             owner
-                .discover_gatt_session(connection, Duration::from_millis(20))
+                .discover_gatt_session(connection, Duration::from_secs(2))
                 .await,
             Err(WaiterError::ConnectionNotActive)
         );
@@ -683,7 +671,7 @@ fn disconnect_before_gatt_dispatch_return_completes_discovery_as_disconnected() 
         connect_scenario(3, 3, 10),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -736,7 +724,7 @@ fn failed_gatt_discovery_releases_only_the_pending_session() {
         gatt_scenario(3, 1, 3),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()

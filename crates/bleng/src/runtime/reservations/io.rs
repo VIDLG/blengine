@@ -24,10 +24,10 @@ use super::{
 pub(in crate::runtime) enum IoKind {
     Rssi,
     Mtu,
+    MtuSnapshot,
     Priority,
     Refresh,
-    CreateBond,
-    RemoveBond,
+    Bond(BondState),
     Read {
         session_id: GattSessionId,
         characteristic_id: GattCharacteristicId,
@@ -53,7 +53,7 @@ impl IoKind {
     /// broadcasting `ACTION_BOND_STATE_CHANGED (BOND_NONE)`. Bond removal must therefore survive
     /// connection loss and wait for its authoritative bond-state/terminal completion.
     pub(in crate::runtime) const fn survives_disconnect(self) -> bool {
-        matches!(self, Self::RemoveBond)
+        matches!(self, Self::Bond(target) if crate::runtime::bond_survives_disconnect(target))
     }
 }
 
@@ -62,6 +62,7 @@ enum IoSpec {
         value: Option<i16>,
     },
     Mtu {
+        snapshot: bool,
         value: Option<MtuInfo>,
     },
     Priority,
@@ -107,32 +108,20 @@ impl IoSlot {
         }
     }
 
-    fn characteristic_id(&self) -> Option<GattCharacteristicId> {
-        match &self.spec {
-            IoSpec::Read {
-                characteristic_id, ..
-            }
-            | IoSpec::Write {
-                characteristic_id, ..
-            }
-            | IoSpec::DescriptorRead {
-                characteristic_id, ..
-            }
-            | IoSpec::DescriptorWrite {
-                characteristic_id, ..
-            } => Some(*characteristic_id),
-            IoSpec::Rssi { .. }
-            | IoSpec::Mtu { .. }
-            | IoSpec::Priority
-            | IoSpec::Refresh
-            | IoSpec::Bond { .. } => None,
-        }
+    // After dispatch, Apple and Android MTU snapshots and Android priority receipts
+    // own no native I/O queue entry. Keep the barrier during cancellation reconciliation.
+    fn blocks_discovery(&self) -> bool {
+        self.progress.is_cancellation_requested()
+            || !matches!(
+                self.spec,
+                IoSpec::Mtu { snapshot: true, .. } | IoSpec::Priority
+            )
     }
 
     fn has_evidence(&self) -> bool {
         match &self.spec {
             IoSpec::Rssi { value } => value.is_some(),
-            IoSpec::Mtu { value } => value.is_some(),
+            IoSpec::Mtu { value, .. } => value.is_some(),
             IoSpec::Priority | IoSpec::Refresh => true,
             IoSpec::Bond { value, .. } => value.is_some(),
             IoSpec::Read { value, .. } | IoSpec::DescriptorRead { value, .. } => value.is_some(),
@@ -283,7 +272,7 @@ impl IoSlot {
             (IoSpec::Rssi { value }, BleEvent::RssiRead { rssi, .. }) if value.is_none() => {
                 *value = Some(*rssi);
             }
-            (IoSpec::Mtu { value }, BleEvent::MtuRead { info, .. }) if value.is_none() => {
+            (IoSpec::Mtu { value, .. }, BleEvent::MtuRead { info, .. }) if value.is_none() => {
                 *value = Some(*info);
             }
             (
@@ -322,7 +311,7 @@ impl IoSlot {
         }
         let success = match &self.spec {
             IoSpec::Rssi { value } => WaiterSuccess::RssiRead(connection_id, (*value)?),
-            IoSpec::Mtu { value } => WaiterSuccess::MtuRead(connection_id, (*value)?),
+            IoSpec::Mtu { value, .. } => WaiterSuccess::MtuRead(connection_id, (*value)?),
             IoSpec::Priority => WaiterSuccess::ConnectionPriorityAccepted(connection_id),
             IoSpec::Refresh => WaiterSuccess::GattCacheRefreshed(connection_id),
             IoSpec::Bond { value, .. } => WaiterSuccess::BondState(connection_id, (*value)?),
@@ -385,10 +374,7 @@ impl IoSlot {
     fn survives_disconnect(&self) -> bool {
         matches!(
             self.spec,
-            IoSpec::Bond {
-                success_state: BondState::None,
-                ..
-            }
+            IoSpec::Bond { success_state, .. } if crate::runtime::bond_survives_disconnect(success_state)
         )
     }
 }
@@ -402,15 +388,14 @@ impl IoReservations {
     pub(super) fn reserve(&mut self, command_id: CommandId, kind: IoKind) {
         let spec = match kind {
             IoKind::Rssi => IoSpec::Rssi { value: None },
-            IoKind::Mtu => IoSpec::Mtu { value: None },
-            IoKind::Priority => IoSpec::Priority,
-            IoKind::Refresh => IoSpec::Refresh,
-            IoKind::CreateBond => IoSpec::Bond {
-                success_state: BondState::Bonded,
+            IoKind::Mtu | IoKind::MtuSnapshot => IoSpec::Mtu {
+                snapshot: matches!(kind, IoKind::MtuSnapshot),
                 value: None,
             },
-            IoKind::RemoveBond => IoSpec::Bond {
-                success_state: BondState::None,
+            IoKind::Priority => IoSpec::Priority,
+            IoKind::Refresh => IoSpec::Refresh,
+            IoKind::Bond(success_state) => IoSpec::Bond {
+                success_state,
                 value: None,
             },
             IoKind::Read {
@@ -457,19 +442,20 @@ impl IoReservations {
         self.slots.len()
     }
 
+    pub(super) fn has_discovery_blocker(&self) -> bool {
+        self.slots.values().any(IoSlot::blocks_discovery)
+    }
+
     pub(super) fn has_pending_refresh(&self) -> bool {
         self.slots
             .values()
             .any(|slot| matches!(slot.spec, IoSpec::Refresh))
     }
 
-    pub(super) fn has_characteristic_operation_for(
-        &self,
-        characteristic_id: GattCharacteristicId,
-    ) -> bool {
-        self.slots
-            .values()
-            .any(|slot| slot.characteristic_id() == Some(characteristic_id))
+    pub(super) fn has_pending_read(&self, target: GattCharacteristicId) -> bool {
+        self.slots.values().any(|slot| {
+            matches!(slot.spec, IoSpec::Read { characteristic_id, .. } if characteristic_id == target)
+        })
     }
 
     pub(super) fn progress_for_cmd(&self, command_id: CommandId) -> Option<&CommandProgress> {

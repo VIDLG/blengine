@@ -1,5 +1,7 @@
 # Scene-plan architecture: what RN and Tauri share, and what they cannot
 
+> Historical design from November 2026. RN, Flutter and Tauri now run the standard scenes inside the app. See the [current mobile runner and receipt contract](../../testing/mobile-scene-lanes.md) for supported commands and file names.
+
 Date: 2026-11-29. Status: decision record. It answers three questions: is the Tauri React UI
 tested like RN's, does RN also use a scene JSON, and can the two lanes share one plan format.
 

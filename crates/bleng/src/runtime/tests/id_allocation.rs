@@ -37,7 +37,7 @@ fn equal_valued_command_and_connection_ids_still_require_exact_correlation() {
             EventScenario::accept(second_connect.clone()),
         ]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -63,10 +63,14 @@ fn equal_valued_command_and_connection_ids_still_require_exact_correlation() {
             })
             .await
             .unwrap();
-            for event in [connected_event(1, 2), connected_event(2, 1), command_completed(1, None)] {
-                assert_eq!(handle.emit(event.clone()), EventIngressStatus::Delivered);
-                assert_eq!(owner.next_event(deadline).await, Ok(Some(event)));
+            for event in [connected_event(1, 2), connected_event(2, 1)] {
+                assert_eq!(handle.emit(event), EventIngressStatus::Delivered);
             }
+            // The next published event must skip both mismatched pairs, even though
+            // every individual ID belongs to a real reservation.
+            let marker = command_completed(1, None);
+            assert_eq!(handle.emit(marker.clone()), EventIngressStatus::Delivered);
+            assert_eq!(owner.next_event(deadline).await, Ok(Some(marker)));
             assert!(tokio::time::timeout(Duration::from_millis(20), &mut pending).await.is_err());
 
             let domain = connected_event(2, 2);

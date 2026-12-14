@@ -33,6 +33,7 @@ for the `radio-gatt` family, the nRF52840 fixture advertising:
 ```sh
 pixi run just desktop::apple-fixture a indication   # arm one DK slot with a coordination mode
 pixi run just desktop::apple-scenes "scene radio-indication"
+pixi run just peripheral::nrf52840-stop            # close the manual indication session first
 pixi run just desktop::apple-faults                 # the three peer-side fault plans
 pixi run just desktop::apple-two-peers              # radio-two-links + radio-two-peers (both DKs)
 ```
@@ -70,5 +71,4 @@ implement which capability, so a gap is visible rather than implied.
 | `radio` | the `radio-` plans | `BLENG_DESKTOP_BACKEND` (a real one; `fake` is refused) |
 | `all` | every plan | whichever backend was selected |
 
-A `handoff` step writes the fixture's coordination marker only when `BLENG_RADIO_COORDINATION`
-names its directory; without it the lane refuses the step by name instead of pretending it ran.
+A `handoff` step requires `BLENG_RADIO_COORDINATION` to name its directory. The runner publishes each request atomically and waits for `<action>-applied` when the [shared handoff spec](../../scenes/spec/handoffs.json) requires an acknowledgement. For `radio-recovery`, that barrier prevents a second connection before the fixture verifies advertising has resumed.

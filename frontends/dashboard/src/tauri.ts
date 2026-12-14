@@ -7,8 +7,10 @@ import {
 } from "@blengine/tauri-bleng";
 import * as bleng from "@blengine/tauri-bleng";
 
-import { PROTOCOL_VERSION, bytesToBase64, type ClientRequest, type ServerFrame } from "@/protocol";
-import type { Transport, TransportEvents } from "@/transport";
+import { acceptsGatt, invalidateGatt, newerResourceId, type GattEpoch } from "@/gattEpoch";
+import { PROTOCOL_VERSION, bytesToBase64, requestIdError, type ClientRequest, type ServerFrame } from "@/protocol";
+import { observeRetained } from "@/observeRetained";
+import type { Transport, TransportEvents, TransportFrame } from "@/transport";
 
 function base64ToBytes(encoded: string): Uint8Array {
   if (encoded.length === 0) return new Uint8Array(0);
@@ -34,6 +36,7 @@ function base64ToBytes(encoded: string): Uint8Array {
  */
 
 const CLIENT_ID = "bleng-desktop-window";
+const MAX_RETAINED_ENDS = 32;
 
 /**
  * How long one pull waits before it counts as "nothing yet".
@@ -44,8 +47,11 @@ const CLIENT_ID = "bleng-desktop-window";
 const SCAN_PULL_TIMEOUT_MS = 5_000;
 const NOTIFICATION_PULL_TIMEOUT_MS = 5_000;
 
+
 /** The hello frame a lease's snapshot becomes. */
-function helloFrame(view: StartView): ServerFrame {
+type SubscriptionRecord = Extract<ServerFrame, { type: "hello" }>["subscriptions"][number];
+
+function helloFrame(view: StartView, subscriptions: SubscriptionRecord[]): ServerFrame {
   return {
     type: "hello",
     protocolVersion: PROTOCOL_VERSION,
@@ -55,8 +61,7 @@ function helloFrame(view: StartView): ServerFrame {
     clientId: CLIENT_ID,
     scan: view.scan,
     connections: view.connections.map((item) => item.connection),
-    // The topology itself is not restorable, so a reattach re-discovers it; only the ids matter.
-    subscriptions: [],
+    subscriptions,
   };
 }
 
@@ -93,6 +98,7 @@ function notificationFrame(event: NotificationEvent): ServerFrame {
     case "value":
       return {
         type: "notification",
+        subscription: event.subscription,
         connection: event.connection,
         session: event.session,
         characteristic: event.characteristic,
@@ -120,7 +126,7 @@ function endedFrame(end: ConnectionEndedView): ServerFrame {
  * the reducer renders it, so the ATT code a peer's refusal is proved by is never re-parsed out of
  * a sentence.
  */
-function failureFrame(error: unknown): ServerFrame {
+function failureFrame(error: unknown): Extract<ServerFrame, { type: "error" }> {
   if (!bleng.isFailure(error)) {
     const detail = error as { message?: string } | null;
     return {
@@ -152,23 +158,35 @@ async function run<T>(submitted: Promise<bleng.Capability<T>>): Promise<T> {
   return capability.wait();
 }
 
+interface Link {
+  connection: string;
+  gatt: GattEpoch;
+  lastRefresh: number;
+  watcher?: Promise<(() => void) | undefined>;
+}
+
 export function tauriTransport(events: TransportEvents): Transport {
   let disposed = false;
   let stops: Array<() => void> = [];
-  /** Per-link end watchers, so a live end reaches the page exactly once. */
-  const ends = new Map<string, (() => void) | undefined>();
+  // Object identity distinguishes calls still returning for an earlier owner of the same id.
+  const links = new Map<string, Link>();
+  let ownershipKnown = false;
+  let snapshotVersion = 0;
+  let submissionOrder = 0;
+  // A status snapshot can expose a link before wait_connect replies. Retain end evidence
+  // only while a connect is outstanding, and recheck the host for older receipts.
+  const retiredDuringConnect = new Map<string, number>();
+  let evictedThrough = 0;
   let opened = false;
-  /** The connect whose terminal this page is waiting for, so `cancel` can name it. */
-  let pending: bleng.Capability<bleng.ConnectionView> | null = null;
+  // Register at submission, before IPC resolves, so an immediate cancel can await its own handle.
+  const pending = new Map<string | symbol, Promise<bleng.Capability<bleng.ConnectionView>>>();
   /** The scan lane this page is pumping, so `scan_stop` can stop the same one. */
   let scanLane: bleng.ScanLane | null = null;
   /** Subscription lanes, by id, so `unsubscribe` retires the lane it opened. */
-  const subscriptions = new Map<string, bleng.SubscriptionLane>();
-  /** The GATT session of each link, because `subscribe`/`read` must echo it back. */
-  const sessions = new Map<string, string>();
+  const subscriptions = new Map<string, { lane: bleng.SubscriptionLane; record: SubscriptionRecord }>();
 
-  const frame = (value: ServerFrame | null) => {
-    if (value) {
+  const frame = (value: TransportFrame | null) => {
+    if (!disposed && value) {
       events.onFrame(value);
     }
   };
@@ -185,40 +203,48 @@ export function tauriTransport(events: TransportEvents): Transport {
     next: () => Promise<T>,
     project: (value: T) => ServerFrame,
     isTerminal: (value: T) => boolean,
-    done?: () => void,
+    done?: (value: T) => void,
+    active: () => boolean = () => true,
   ) => {
-    while (!disposed) {
+    while (!disposed && active()) {
       let value: T;
       try {
         value = await next();
       } catch (error) {
-        if (disposed) {
+        if (disposed || !active()) {
           return;
         }
         if ((error as { code?: string } | null)?.code === "bleng.timeout") {
           continue;
         }
         frame(failureFrame(error));
-        done?.();
+        // A failed observation does not release the native stop or disable handle.
         return;
       }
-      if (disposed) {
+      if (disposed || !active()) {
         return;
       }
       frame(project(value));
       if (isTerminal(value)) {
-        done?.();
+        done?.(value);
         return;
       }
     }
   };
 
-  const guard = async (work: () => Promise<void>) => {
+  const guard = async (request: ClientRequest) => {
     try {
-      await work();
+      await perform(request);
     } catch (error) {
       if (!disposed) {
-        frame(failureFrame(error));
+        const failure = failureFrame(error);
+        if (request.type === "connect" && request.requestId != null) {
+          failure.requestId = request.requestId;
+        }
+        if (request.type === "cancel" && request.requestId != null) {
+          failure.cancelRequestId = request.requestId;
+        }
+        frame(failure);
       }
     }
   };
@@ -235,79 +261,130 @@ export function tauriTransport(events: TransportEvents): Transport {
     opened = true;
     events.onOpen();
   };
-  void start().catch(() => events.onClose(false));
+  void start().catch(() => {
+    if (!disposed) events.onClose(false);
+  });
 
-  const discover = async (connection: string) => {
-    const gatt = await run(bleng.beginDiscoverGatt(connection));
-    sessions.set(connection, gatt.session);
-    frame({ type: "gatt", connection, session: gatt.session, services: gatt.services });
+  const linkFor = (connection: string): Link => {
+    let link = links.get(connection);
+    if (!link) {
+      link = { connection, gatt: { gattSession: null }, lastRefresh: 0 };
+      links.set(connection, link);
+    }
+    return link;
   };
 
-  /**
-   * Watch one link's retained end. A link that already ended answers on the first read, so a
-   * reloaded page observes the same fact; a live link is reported once when it ends.
-   */
-  const watchLinkEnd = async (connection: string): Promise<void> => {
-    if (ends.has(connection)) {
-      return;
+  const clearSubscriptions = (link: Link) => {
+    for (const [id, entry] of subscriptions) {
+      if (entry.record.connection === link.connection) subscriptions.delete(id);
     }
-    ends.set(connection, undefined);
-    try {
-      const stop = await bleng.watchEnd(connection, (event) => {
-        if (disposed) {
-          return;
-        }
-        ends.delete(connection);
-        sessions.delete(connection);
-        frame(endedFrame(event));
-      });
-      // A retained end can arrive before this promise settles; then the entry is already gone.
-      if (disposed || !ends.has(connection)) {
-        stop();
-        return;
+  };
+
+  const invalidateSession = (link: Link) => {
+    link.gatt = invalidateGatt(link.gatt);
+    clearSubscriptions(link);
+  };
+
+  const activateSession = (link: Link, session: string) => {
+    if (link.gatt.gattSession === session) return;
+    clearSubscriptions(link);
+    const { connection } = link;
+    const epoch = { gattSession: session };
+    link.gatt = epoch;
+    void observeRetained(
+      () => !disposed && links.get(connection) === link && link.gatt === epoch,
+      (timeout) => bleng.awaitGattInvalidated(connection, session, timeout),
+      () => {
+        invalidateSession(link);
+        frame({ type: "gattInvalidated", connection, session });
+      },
+      (error) => {
+        // Losing observation withdraws the addresses but leaves native disable authority intact.
+        link.gatt = { gattSession: null, unverifiedSession: session };
+        frame({ ...failureFrame(error), lostGattObservation: { connection, session } });
+      },
+    );
+  };
+
+  const retire = (link: Link) => {
+    snapshotVersion++;
+    if (pending.size) {
+      retiredDuringConnect.delete(link.connection);
+      retiredDuringConnect.set(link.connection, snapshotVersion);
+      if (retiredDuringConnect.size > MAX_RETAINED_ENDS) {
+        const [oldest, version] = retiredDuringConnect.entries().next().value!;
+        retiredDuringConnect.delete(oldest);
+        evictedThrough = version;
       }
-      ends.set(connection, stop);
-    } catch {
-      ends.delete(connection);
     }
+    links.delete(link.connection);
+    clearSubscriptions(link);
+    // Even a retained end can precede the watcher's stop handle.
+    void link.watcher?.then((stop) => stop?.());
   };
 
-  const sessionOf = (connection: string, announced: string): string => {
-    // The page's own session id wins when it has one: a stale click must not invent a session.
-    return sessions.get(connection) ?? announced;
+  const release = () => {
+    if (disposed) return;
+    disposed = true;
+    pending.clear();
+    retiredDuringConnect.clear();
+    scanLane = null;
+    stops.forEach((stop) => stop());
+    stops = [];
+    for (const link of links.values()) retire(link);
+    if (opened) events.onClose(true);
+  };
+
+  const watchLinkEnd = (connection: string) => {
+    const link = linkFor(connection);
+    link.watcher ??= bleng.watchEnd(connection, (event) => {
+      if (disposed || links.get(connection) !== link) return;
+      retire(link);
+      frame(endedFrame(event));
+    }).catch(() => {
+      delete link.watcher;
+      return undefined;
+    });
   };
 
   const perform = async (request: ClientRequest): Promise<void> => {
+    if ("connection" in request) return performLink(request);
     switch (request.type) {
       case "hello":
       case "status": {
-        const view = await bleng.initialize();
-        for (const link of view.connections) {
-          sessions.delete(link.connection);
-          // A link can end while no page is listening (a reload between the end and this call).
-          // `watchEnd` answers a retained end at once and otherwise reports the live end.
-          void watchLinkEnd(link.connection);
+        const version = ++snapshotVersion;
+        const view = await (request.type === "hello" ? bleng.initialize() : bleng.status());
+        if (disposed || version !== snapshotVersion) return;
+        ownershipKnown = true;
+        const restored = new Set(view.connections.map((item) => item.connection));
+        for (const link of links.values()) {
+          if (!restored.has(link.connection)) retire(link);
         }
-        // A fresh window owns no cursor until it asks: a reattach lists what the owner still
-        // holds, and this page pulls those afresh.
-        scanLane = null;
-        subscriptions.clear();
-        frame(helloFrame(view));
+        for (const connection of restored) watchLinkEnd(connection);
+        // The plugin lists IDs only. Project addresses for cursors this window still owns.
+        const active = view.subscriptions.flatMap(({ subscription }) => {
+          const entry = subscriptions.get(subscription);
+          return entry ? [entry.record] : [];
+        });
+        frame(helloFrame(view, active));
         return;
       }
       case "cancel": {
-        if (!pending) {
-          frame({ type: "cancelResult", operation: null, outcome: "notInFlight" });
+        const key = request.requestId ?? Array.from(pending.keys()).at(-1);
+        const correlation = typeof key === "string" ? { requestId: key } : {};
+        const submission = key === undefined ? undefined : pending.get(key);
+        const op = await submission?.catch(() => undefined);
+        if (!op || (request.operation != null && request.operation !== "connect")) {
+          frame({
+            type: "cancelResult",
+            ...correlation,
+            operation: op ? "connect" : null,
+            outcome: "notInFlight",
+          });
           return;
         }
-        const outcome = await pending.cancel();
-        // The daemon frame carries a boolean; the plugin answers with the typed outcome, and only
-        // `requested` means a controller accepted the request.
-        frame({
-          type: "cancelResult",
-          operation: "connect",
-          outcome,
-        });
+        const outcome = await op.cancel();
+        frame({ type: "cancelResult", ...correlation, operation: "connect", outcome });
         return;
       }
       case "scanStart": {
@@ -323,9 +400,13 @@ export function tauriTransport(events: TransportEvents): Transport {
           () => lane.nextEvent(SCAN_PULL_TIMEOUT_MS),
           scanFrame,
           (event) => event.kind === "ended",
-          () => {
+          (event) => {
             if (scanLane === lane) {
               scanLane = null;
+            }
+            // scanDone clears the session. The wire carries diagnostics in a separate frame.
+            if (event.kind === "ended" && event.failure) {
+              frame(failureFrame(event.failure));
             }
           },
         );
@@ -358,159 +439,39 @@ export function tauriTransport(events: TransportEvents): Transport {
         return;
       }
       case "connect": {
-        const op = request.autoConnect
-          ? await bleng.beginAutoConnect(request.peripheral)
-          : await bleng.beginConnect(request.peripheral);
-        pending = op;
+        const started = snapshotVersion;
+        const key = request.requestId ?? Symbol();
+        const submission = request.autoConnect
+          ? bleng.beginAutoConnect(request.peripheral)
+          : bleng.beginConnect(request.peripheral);
+        pending.set(key, submission);
         try {
-          // The receipt names the link; the end is its own retained pull, so it can never
-          // overtake the connect this frame announces.
+          const op = await submission;
           const { connection } = await op.wait(request.timeoutMs ?? undefined);
-          if (pending === op) {
-            pending = null;
+          if (disposed) return;
+          let confirmed = true;
+          if (started < evictedThrough) {
+            const version = snapshotVersion;
+            const view = await bleng.status();
+            if (disposed) return;
+            confirmed = evictedThrough <= version && view.connections.some((item) => item.connection === connection);
           }
-          frame({ type: "connected", connection });
-          void watchLinkEnd(connection);
-        } catch (error) {
-          if (pending === op) {
-            pending = null;
+          if (!confirmed || (retiredDuringConnect.get(connection) ?? 0) > started) {
+            throw new bleng.BlengError({ domain: "lifecycle", code: "no_connection", message: "Connection already ended" });
           }
-          // The error frame is the request's terminal, and the reducer clears `pending` on it.
-          throw error;
+          ownershipKnown = true;
+          snapshotVersion++;
+          linkFor(connection);
+          frame({
+            type: "connected",
+            connection,
+            ...(request.requestId != null ? { requestId: request.requestId } : {}),
+          });
+          if (!disposed) watchLinkEnd(connection);
+        } finally {
+          pending.delete(key);
+          if (!pending.size) retiredDuringConnect.clear();
         }
-        return;
-      }
-      case "disconnect": {
-        await run(bleng.beginDisconnect(request.connection));
-        sessions.delete(request.connection);
-        frame({ type: "disconnected", connection: request.connection });
-        return;
-      }
-      case "discoverGatt": {
-        await discover(request.connection);
-        return;
-      }
-      case "readCharacteristic": {
-        const value = await run(
-          bleng.beginReadCharacteristic({
-            connection: request.connection,
-            session: sessionOf(request.connection, request.session),
-            characteristic: request.characteristic,
-          }),
-        );
-        frame({
-          type: "read",
-          connection: request.connection,
-          session: request.session,
-          characteristic: request.characteristic,
-          value: bytesToBase64(value),
-        });
-        return;
-      }
-      case "writeCharacteristic": {
-        await run(
-          bleng.beginWriteCharacteristic(
-            {
-              connection: request.connection,
-              session: sessionOf(request.connection, request.session),
-              characteristic: request.characteristic,
-            },
-            base64ToBytes(request.value),
-            request.writeType,
-          ),
-        );
-        frame({
-          type: "written",
-          connection: request.connection,
-          session: request.session,
-          characteristic: request.characteristic,
-        });
-        return;
-      }
-      case "readDescriptor": {
-        const value = await run(
-          bleng.beginReadDescriptor({
-            connection: request.connection,
-            session: sessionOf(request.connection, request.session),
-            characteristic: request.characteristic,
-            descriptor: request.descriptor,
-          }),
-        );
-        frame({
-          type: "descriptorRead",
-          connection: request.connection,
-          session: request.session,
-          characteristic: request.characteristic,
-          descriptor: request.descriptor,
-          value: bytesToBase64(value),
-        });
-        return;
-      }
-      case "writeDescriptor": {
-        await run(
-          bleng.beginWriteDescriptor(
-            {
-              connection: request.connection,
-              session: sessionOf(request.connection, request.session),
-              characteristic: request.characteristic,
-              descriptor: request.descriptor,
-            },
-            base64ToBytes(request.value),
-          ),
-        );
-        frame({
-          type: "descriptorWritten",
-          connection: request.connection,
-          session: request.session,
-          characteristic: request.characteristic,
-          descriptor: request.descriptor,
-        });
-        return;
-      }
-      case "readRssi": {
-        const rssi = await run(bleng.beginReadRssi(request.connection));
-        frame({ type: "rssi", connection: request.connection, rssi });
-        return;
-      }
-      case "queryMtu":
-      case "requestMtu": {
-        const mtu =
-          request.type === "queryMtu"
-            ? await run(bleng.beginQueryMtu(request.connection))
-            : await run(bleng.beginRequestMtu(request.connection, request.mtu));
-        frame({
-          type: "mtu",
-          connection: request.connection,
-          mtu: mtu.mtu,
-          maximumWriteWithResponse: mtu.maximumWriteWithResponse,
-          maximumWriteWithoutResponse: mtu.maximumWriteWithoutResponse,
-        });
-        return;
-      }
-      case "setConnectionPriority": {
-        await run(bleng.beginSetConnectionPriority(request.connection, request.priority));
-        frame({
-          type: "prioritySet",
-          connection: request.connection,
-          priority: request.priority,
-        });
-        return;
-      }
-      case "refreshGattCache": {
-        await run(bleng.beginGattCacheRefresh(request.connection));
-        sessions.delete(request.connection);
-        frame({ type: "gattCacheRefreshed", connection: request.connection });
-        return;
-      }
-      case "createBond": {
-        const bondOp = await bleng.beginBond(request.connection, request.pin ?? undefined);
-        const bond = await bondOp.wait(request.timeoutMs ?? undefined);
-        frame({ type: "bondState", connection: request.connection, state: bond.state });
-        return;
-      }
-      case "removeBond": {
-        const bond = await run(bleng.beginRemoveBond(request.connection));
-        frame({ type: "bondState", connection: request.connection, state: bond.state });
         return;
       }
       case "queryDevices": {
@@ -530,53 +491,246 @@ export function tauriTransport(events: TransportEvents): Transport {
       case "adoptPlatform": {
         // Unlike an inventory key, a platform identity is the backend's to resolve: the adapter
         // asks the platform and answers with a peripheral id, or a typed refusal. Nothing is
-        // connected here either; the frame says `platform` so a client can tell the two apart
-        // without relying on request order.
+        // connected here either; the frame says `platform` so a client can tell the two answers
+        // apart without depending on request order.
         const { peripheral } = await run(bleng.beginAdoptPlatform(request.platformId));
         frame({ type: "peripheralAdopted", peripheral, source: "platform" });
-        return;
-      }
-      case "subscribe": {
-        const lane = await bleng.beginSubscription(
-          {
-            connection: request.connection,
-            session: sessionOf(request.connection, request.session),
-            characteristic: request.characteristic,
-          },
-          request.mode,
-        );
-        const confirmed = await lane.waitUntilEnabled();
-        subscriptions.set(confirmed.subscription, lane);
-        frame({
-          type: "subscribed",
-          connection: request.connection,
-          session: request.session,
-          characteristic: request.characteristic,
-          subscription: confirmed.subscription,
-          actualMode: confirmed.actualMode,
-        });
-        void pump(
-          () => lane.nextEvent(NOTIFICATION_PULL_TIMEOUT_MS),
-          notificationFrame,
-          (event) => event.kind === "ended",
-          () => subscriptions.delete(confirmed.subscription),
-        );
-        return;
-      }
-      case "unsubscribe": {
-        const lane = subscriptions.get(request.subscription);
-        if (lane) {
-          await run(lane.beginDisable());
-          subscriptions.delete(request.subscription);
-        }
-        frame({ type: "unsubscribed", subscription: request.subscription });
         return;
       }
       case "quit": {
         await bleng.close();
         frame({ type: "bye" });
+        release();
         return;
       }
+    }
+  };
+
+  const performLink = async (request: Extract<ClientRequest, { connection: string }>): Promise<void> => {
+    const { connection } = request;
+    if (ownershipKnown && !links.has(connection)) {
+      throw new bleng.BlengError({ domain: "input", code: "no_connection", message: "Connection is no longer live" });
+    }
+    const link = linkFor(connection);
+    // A reattached window can have an address before discovery. Once invalidated, no address
+    // is usable until discovery establishes the next session. Never retarget a stale click.
+    const matches = () => !("session" in request) || request.session === link.gatt.gattSession ||
+      (request.type === "unsubscribe" && request.session === link.gatt.unverifiedSession) ||
+      (link.gatt.gattSession === null && link.gatt.invalidatedThrough === undefined &&
+        link.gatt.unverifiedSession === undefined && acceptsGatt(link.gatt, request.session));
+    if (!matches()) {
+      throw new bleng.BlengError({ domain: "input", code: "stale_session", message: "GATT session changed" });
+    }
+    const current = () => !disposed && links.get(connection) === link && matches();
+    const publish = (value: ServerFrame) => {
+      if (current()) frame(value);
+    };
+    switch (request.type) {
+      case "disconnect": {
+        await run(bleng.beginDisconnect(connection));
+        if (!current()) return;
+        ownershipKnown = true;
+        retire(link);
+        frame({ type: "disconnected", connection });
+        return;
+      }
+      case "discoverGatt": {
+        const order = ++submissionOrder;
+        const gatt = await run(bleng.beginDiscoverGatt(connection));
+        if (!current() || order < link.lastRefresh || !acceptsGatt(link.gatt, gatt.session)) return;
+        activateSession(link, gatt.session);
+        frame({ type: "gatt", connection, session: gatt.session, services: gatt.services });
+        return;
+      }
+      case "readCharacteristic": {
+        const value = await run(
+          bleng.beginReadCharacteristic({
+            connection,
+            session: request.session,
+            characteristic: request.characteristic,
+          }),
+        );
+        publish({
+          type: "read",
+          connection: request.connection,
+          session: request.session,
+          characteristic: request.characteristic,
+          value: bytesToBase64(value),
+        });
+        return;
+      }
+      case "writeCharacteristic": {
+        await run(
+          bleng.beginWriteCharacteristic(
+            {
+              connection,
+              session: request.session,
+              characteristic: request.characteristic,
+            },
+            base64ToBytes(request.value),
+            request.writeType,
+          ),
+        );
+        publish({
+          type: "written",
+          connection: request.connection,
+          session: request.session,
+          characteristic: request.characteristic,
+        });
+        return;
+      }
+      case "readDescriptor": {
+        const value = await run(
+          bleng.beginReadDescriptor({
+            connection,
+            session: request.session,
+            characteristic: request.characteristic,
+            descriptor: request.descriptor,
+          }),
+        );
+        publish({
+          type: "descriptorRead",
+          connection: request.connection,
+          session: request.session,
+          characteristic: request.characteristic,
+          descriptor: request.descriptor,
+          value: bytesToBase64(value),
+        });
+        return;
+      }
+      case "writeDescriptor": {
+        await run(
+          bleng.beginWriteDescriptor(
+            {
+              connection,
+              session: request.session,
+              characteristic: request.characteristic,
+              descriptor: request.descriptor,
+            },
+            base64ToBytes(request.value),
+          ),
+        );
+        publish({
+          type: "descriptorWritten",
+          connection: request.connection,
+          session: request.session,
+          characteristic: request.characteristic,
+          descriptor: request.descriptor,
+        });
+        return;
+      }
+      case "readRssi": {
+        const rssi = await run(bleng.beginReadRssi(request.connection));
+        publish({ type: "rssi", connection, rssi });
+        return;
+      }
+      case "queryMtu":
+      case "requestMtu": {
+        const mtu =
+          request.type === "queryMtu"
+            ? await run(bleng.beginQueryMtu(request.connection))
+            : await run(bleng.beginRequestMtu(request.connection, request.mtu));
+        publish({
+          type: "mtu",
+          connection: request.connection,
+          mtu: mtu.mtu,
+          maximumWriteWithResponse: mtu.maximumWriteWithResponse,
+          maximumWriteWithoutResponse: mtu.maximumWriteWithoutResponse,
+        });
+        return;
+      }
+      case "setConnectionPriority": {
+        await run(bleng.beginSetConnectionPriority(request.connection, request.priority));
+        publish({
+          type: "prioritySet",
+          connection: request.connection,
+          priority: request.priority,
+        });
+        return;
+      }
+      case "refreshGattCache": {
+        // The receipt has no session. Capture its target before even the begin IPC can yield.
+        const target = link.gatt;
+        const order = ++submissionOrder;
+        await run(bleng.beginGattCacheRefresh(connection));
+        if (!current()) return;
+        // If the retained wait won, keep the submission barrier without clearing twice.
+        const session = target.gattSession ?? target.unverifiedSession;
+        const alreadyInvalidated = session !== undefined && link.gatt.invalidatedThrough === session;
+        const lost = session !== undefined && link.gatt.unverifiedSession === session;
+        if (link.gatt !== target && !alreadyInvalidated && !lost) return;
+        link.lastRefresh = Math.max(link.lastRefresh, order);
+        if (alreadyInvalidated) return;
+        invalidateSession(link);
+        frame({ type: "gattCacheRefreshed", connection });
+        return;
+      }
+      case "createBond": {
+        const bondOp = await bleng.beginBond(request.connection, request.pin ?? undefined);
+        const bond = await bondOp.wait(request.timeoutMs ?? undefined);
+        publish({ type: "bondState", connection, state: bond.state });
+        return;
+      }
+      case "removeBond": {
+        const bond = await run(bleng.beginRemoveBond(connection));
+        publish({ type: "bondState", connection, state: bond.state });
+        return;
+      }
+
+      case "subscribe": {
+        const lane = await bleng.beginSubscription(
+          {
+            connection,
+            session: request.session,
+            characteristic: request.characteristic,
+          },
+          request.mode,
+        );
+        const confirmed = await lane.waitUntilEnabled();
+        if (current()) activateSession(link, request.session);
+        else if (disposed || links.get(connection) !== link || link.gatt.unverifiedSession !== request.session) return;
+        const record = {
+          connection,
+          session: request.session,
+          characteristic: request.characteristic,
+          subscription: confirmed.subscription,
+        };
+        for (const [id, previous] of subscriptions) {
+          if (previous.record.connection !== connection || previous.record.characteristic !== request.characteristic) continue;
+          if (!newerResourceId(record.subscription, id)) return;
+          subscriptions.delete(id);
+        }
+        const entry = { lane, record };
+        snapshotVersion++;
+        subscriptions.set(record.subscription, entry);
+        frame({ type: "subscribed", ...record, actualMode: confirmed.actualMode });
+        void pump(
+          () => lane.nextEvent(NOTIFICATION_PULL_TIMEOUT_MS),
+          (event) => {
+            if (event.kind === "ended") {
+              subscriptions.delete(record.subscription);
+              if (event.reason === "gattInvalidated") invalidateSession(link);
+            }
+            return notificationFrame(event);
+          },
+          (event) => event.kind === "ended",
+          undefined,
+          () => current() && subscriptions.get(record.subscription) === entry,
+        );
+        return;
+      }
+      case "unsubscribe": {
+        const entry = subscriptions.get(request.subscription);
+        if (!entry || entry.record.connection !== request.connection || entry.record.session !== request.session) {
+          throw new bleng.BlengError({ domain: "input", code: "no_subscription", message: "No matching subscription in this window" });
+        }
+        await run(entry.lane.beginDisable());
+        if (!current() || subscriptions.get(request.subscription) !== entry) return;
+        subscriptions.delete(request.subscription);
+        frame({ type: "unsubscribed", subscription: request.subscription });
+        return;
+      }
+
       default: {
         const unreachable: never = request;
         throw new Error(`unhandled request: ${JSON.stringify(unreachable)}`);
@@ -587,21 +741,16 @@ export function tauriTransport(events: TransportEvents): Transport {
   return {
     send(request) {
       if (disposed) {
-        return;
+        return false;
       }
-      void guard(() => perform(request));
+      const rejection = requestIdError(request, (id) => pending.has(id));
+      if (rejection) {
+        frame(rejection);
+        return false;
+      }
+      void guard(request);
+      return true;
     },
-    close() {
-      disposed = true;
-      stops.forEach((stop) => stop());
-      stops = [];
-      for (const stop of ends.values()) {
-        stop?.();
-      }
-      ends.clear();
-      if (opened) {
-        events.onClose(true);
-      }
-    },
+    close: release,
   };
 }

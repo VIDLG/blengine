@@ -1,6 +1,7 @@
 import React from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
 import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
+import { CCCD_UUID } from '@blengine/scene-contract'
 import type {
   BlengAdapterSnapshot, BlengCancelOutcome, BlengCharacteristicProperties, BlengConnection,
   BlengFailureInfo, BlengGattCharacteristic, BlengGattDescriptor, BlengGattService,
@@ -8,6 +9,7 @@ import type {
   BlengScanEvent, BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
+import { mockGattSession } from './mockGattSession'
 
 jest.mock('@blengine/react-native-bleng', () => ({
   ...jest.requireActual('@blengine/react-native-bleng'),
@@ -20,7 +22,7 @@ const snapshot: BlengAdapterSnapshot = {
   state: 'poweredOn', scanAuthorization: 'authorized', connectionAuthorization: 'authorized',
 }
 const TARGET = '00002a37-0000-1000-8000-00805f9b34fb'
-const CCCD = '00002902-0000-1000-8000-00805f9b34fb'
+
 
 function properties(flags: Partial<BlengCharacteristicProperties>): BlengCharacteristicProperties {
   return {
@@ -29,12 +31,12 @@ function properties(flags: Partial<BlengCharacteristicProperties>): BlengCharact
   }
 }
 
-function descriptorFixture() {
+function descriptorFixture(uuid = CCCD_UUID) {
   const readWait = jest.fn<Promise<Uint8Array>, [number?]>()
   const writeWait = jest.fn<Promise<void>, [number?]>()
   const beginWrite = jest.fn()
   const descriptor = {
-    uuid: CCCD,
+    uuid,
     beginRead: () => ({ wait: readWait, cancel: jest.fn() } as unknown as BlengOperation<Uint8Array>),
     beginWrite: (value: Uint8Array) => {
       // A platform may refuse the submission before anything is queued (CoreBluetooth refuses
@@ -119,7 +121,7 @@ async function linked(descriptors: BlengGattDescriptor[]) {
       beginRead: jest.fn(), beginWrite: jest.fn(), beginSubscription: jest.fn(),
     } as unknown as BlengGattCharacteristic],
   } as unknown as BlengGattService
-  const session = { services: [service] } as unknown as BlengGattSession
+  const session = mockGattSession([service])
   current.beginDiscoverGatt.mockReturnValue({
     wait: current.discoveryWait, cancel: jest.fn().mockResolvedValue('requested'),
   } as unknown as BlengOperation<BlengGattSession>)
@@ -181,10 +183,27 @@ it('writes back exactly the bytes the peer reported, and only after a read', asy
     .toEqual([0x01, 0x00])
 })
 
+it('reads the Events user description and writes Changed as UTF-8', async () => {
+  const cud = descriptorFixture('2901')
+  await linked([descriptorFixture().descriptor, cud.descriptor])
+  fireEvent.changeText(screen.getByTestId('descriptor-target'), cud.descriptor.uuid)
+  cud.readWait.mockResolvedValue(new TextEncoder().encode('Events'))
+  await press('descriptor-read')
+  expect(fact('descriptorValue')).toBe('4576656e7473')
+  fireEvent.changeText(screen.getByTestId('gatt-write-value'), 'Changed')
+  cud.writeWait.mockResolvedValue(undefined)
+  await press('descriptor-write')
+  expect(fact('descriptorWrite')).toBe('done')
+  expect(cud.beginWrite).toHaveBeenCalledTimes(1)
+  cud.readWait.mockResolvedValue(cud.beginWrite.mock.calls[0][0])
+  await press('descriptor-read')
+  expect(fact('descriptorValue')).toBe('4368616e676564')
+})
+
 it('reports a refused descriptor read as failed, not as absent', async () => {
   const cccd = descriptorFixture()
   await linked([cccd.descriptor])
-  cccd.readWait.mockRejectedValue(new Error('BLeng operation timed out'))
+  cccd.readWait.mockRejectedValue(new Error('Bleng operation timed out'))
   await press('descriptor-read')
   expect(fact('descriptor')).toBe('failed')
   // A failed read still settled: the counter advances so a scene is not stuck waiting for it.

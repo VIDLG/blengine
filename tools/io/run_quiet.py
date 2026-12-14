@@ -4,15 +4,75 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import FrameType
 from typing import TextIO, cast
 
 FAILURE_TAIL_LINES = 160
+TEST_TAIL_LINES = 24
+TEST_TAIL_BYTES = 4096
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# Presentation only. Child exit status is authoritative, including an empty pytest selection.
+_TEST_RESULT = re.compile(
+    r"^(?:Ran \d+ tests? in |OK \(|Tests\s*:?\s+\d+ |\d+ (?:passed|skipped|xfailed)\b|"
+    r"\S+ \+\d+.*All tests passed!)"
+)
+_LIBTEST = re.compile(r"^test result: ok\. (\d+) passed; \d+ failed; (\d+) ignored;")
+
+
+def _tail(log: Path, limit: int) -> list[str]:
+    with log.open("rb") as stream:
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(max(0, size - limit))
+        return stream.read().decode("utf-8", errors="replace").splitlines()
+
+
+def _test_summary(log: Path) -> str:
+    # Cargo emits one libtest summary per target. Earlier targets may be far outside the tail.
+    passed = ignored = suites = 0
+    results: list[str] = []
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            text = _ANSI.sub("", line[:240]).strip()
+            if match := _LIBTEST.match(text):
+                passed += int(match[1])
+                ignored += int(match[2])
+                suites += 1
+            elif _TEST_RESULT.match(text):
+                results.append(text[:150])
+                results = results[-2:]
+    if suites:
+        return f"{passed} passed, {ignored} ignored ({suites} suites)"
+    return " · ".join(results)
+
+
+def _test_failure(log: Path) -> list[str]:
+    tail = _tail(log, TEST_TAIL_BYTES)[-TEST_TAIL_LINES:]
+    # A long traceback or the duration table can push the failing case out of the tail.
+    cases: list[str] = []
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            head = _ANSI.sub("", line[:220]).strip()
+            if (
+                (
+                    head.startswith(
+                        ("FAIL:", "ERROR:", "FAIL ", "FAILED ", "ERROR ", "error[")
+                    )
+                    or (head.startswith("test ") and head.endswith(" ... FAILED"))
+                )
+                and head not in cases
+                and head not in tail
+            ):
+                cases.append(head)
+                if len(cases) == 4:
+                    break
+    return cases + tail[-(TEST_TAIL_LINES - len(cases)) :]
 
 
 def _run_without_terminal(
@@ -75,6 +135,14 @@ def main() -> int:
         default=0,
         help="emit one running-status line per interval; 0 disables (requires --no-tty)",
     )
+    _ = parser.add_argument(
+        "--test",
+        action="store_true",
+        help="print a compact test result and retain per-run logs",
+    )
+    _ = parser.add_argument(
+        "--cwd", type=Path, help="working directory of the test process"
+    )
     _ = parser.add_argument("log", type=Path)
     _ = parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -90,8 +158,30 @@ def main() -> int:
     if args.progress_seconds < 0 or (args.progress_seconds and not args.no_tty):
         parser.error("--progress-seconds must be nonnegative and requires --no-tty")
 
+    if args.test and args.no_tty:
+        parser.error("--test and --no-tty use different output policies")
+    if args.cwd and not args.test:
+        parser.error("--cwd requires --test")
+    if args.test and os.environ.get("BLENG_VERBOSE") == "true":
+        return subprocess.run(command, cwd=args.cwd, check=False).returncode
+
     log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open("w", encoding="utf-8") as output:
+    started = time.monotonic()
+    # Concurrent filters must never truncate one another's evidence.
+    with (
+        tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=log.parent,
+            prefix=log.stem + "-",
+            suffix=".log",
+            delete=False,
+        )
+        if args.test
+        else log.open("w", encoding="utf-8")
+    ) as output:
+        if args.test:
+            log = log.parent / Path(output.name).name
         if args.no_tty:
             returncode = _run_without_terminal(
                 command, output, progress_seconds=args.progress_seconds
@@ -99,6 +189,7 @@ def main() -> int:
         else:
             returncode = subprocess.run(
                 command,
+                cwd=args.cwd,
                 stdout=output,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -106,16 +197,25 @@ def main() -> int:
             ).returncode
 
     if returncode != 0:
-        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
-        message = (
-            f"quiet command failed with exit code {returncode}; last "
-            f"{min(len(lines), FAILURE_TAIL_LINES)} lines from {log}:"
-        )
-        print(message, file=sys.stderr)
-        print("\n".join(lines[-FAILURE_TAIL_LINES:]), file=sys.stderr)
+        if args.test:
+            lines = _test_failure(log)
+            print(f"FAIL (exit {returncode}) · {log}", file=sys.stderr)
+        else:
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()[
+                -FAILURE_TAIL_LINES:
+            ]
+            print(
+                f"quiet command failed with exit code {returncode}; last {len(lines)} lines from {log}:",
+                file=sys.stderr,
+            )
+        print("\n".join(lines), file=sys.stderr)
         return returncode
 
-    print(f"quiet command passed: {command[0]} (full log: {log})")
+    if args.test:
+        result = _test_summary(log) or f"{time.monotonic() - started:.1f}s"
+        print(f"PASS {args.log.stem} · {result} · {log}")
+    else:
+        print(f"quiet command passed: {command[0]} (full log: {log})")
     return 0
 
 

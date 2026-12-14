@@ -46,7 +46,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
+
 
 public final class BlengSeam {
     private static final String TAG = "BlengSeam";
@@ -67,7 +67,7 @@ public final class BlengSeam {
 
     private static final Object SCAN_LOCK = new Object();
     private static BluetoothLeScanner scanner;
-    private static ScanCallback callback;
+    private static ForwardingCallback callback;
 
     private static final Object BOND_LOCK = new Object();
     private static BroadcastReceiver bondReceiver;
@@ -84,9 +84,13 @@ public final class BlengSeam {
     /** Per-connection characteristic instance-id cache, populated on discovery and cleared on close. */
     private static final Map<Long, Map<Integer, BluetoothGattCharacteristic>> characteristicCache =
             new ConcurrentHashMap<>();
-    /** Guarding generation per connection so stale `topology()` snapshots never overwrite a refresh/Service Changed invalidation. */
     private static final Object TOPOLOGY_CACHE_LOCK = new Object();
-    private static final Map<Long, AtomicLong> topologyGenerations = new ConcurrentHashMap<>();
+    // Bind the snapshot at dispatch, not callback entry: Service Changed can precede both
+    // snapshot construction and publication. Rust still needs the orphan's terminal callback.
+    private static final class DiscoveryAttempt {
+        boolean invalidated;
+    }
+    private static final Map<Long, DiscoveryAttempt> discoveries = new HashMap<>();
     /** The reflection handle for the hidden `refresh()`; resolved on first use. */
     private static volatile java.lang.reflect.Method gattRefreshMethod;
 
@@ -115,9 +119,9 @@ public final class BlengSeam {
 
     // ---- callbacks (Java -> Rust) -------------------------------------------------------------
 
-    private static native void nativeScanResult(byte[] advertisement);
+    private static native void nativeScanResult(long client, byte[] advertisement);
 
-    private static native void nativeScanFailed(int errorCode);
+    private static native void nativeScanFailed(long client, int errorCode);
 
     private static native void nativeConnectionState(long connection, int status, int newState);
 
@@ -211,16 +215,23 @@ public final class BlengSeam {
 
     public static void startScan(
             Context context,
+            long client,
             String[] serviceUuids,
             int scanMode,
             int phy,
-            int reportDelayMs,
+            long reportDelayMs,
             int legacy) {
         BluetoothAdapter adapter = adapter(context);
         if (adapter == null) {
             throw new IllegalStateException("this device has no Bluetooth adapter");
         }
-        stopScan();
+        ForwardingCallback previous;
+        synchronized (SCAN_LOCK) {
+            previous = callback;
+        }
+        if (previous != null) {
+            stopScan(previous.client);
+        }
         BluetoothLeScanner started = adapter.getBluetoothLeScanner();
         if (started == null) {
             throw new IllegalStateException("the Bluetooth scanner is unavailable");
@@ -248,7 +259,7 @@ public final class BlengSeam {
         if (legacy >= 0) {
             settings.setLegacy(legacy == 1);
         }
-        ScanCallback forwarding = new ForwardingCallback();
+        ForwardingCallback forwarding = new ForwardingCallback(client);
         synchronized (SCAN_LOCK) {
             scanner = started;
             callback = forwarding;
@@ -264,11 +275,14 @@ public final class BlengSeam {
         }
     }
 
-    /** Stops the scan this class started; a second call is a no-op. */
-    public static void stopScan() {
+    /** Claim the exact registration once, even if a previous owner's stop arrives late. */
+    public static void stopScan(long client) {
         BluetoothLeScanner stopped;
         ScanCallback forwarding;
         synchronized (SCAN_LOCK) {
+            if (callback == null || callback.client != client) {
+                return;
+            }
             stopped = scanner;
             forwarding = callback;
             scanner = null;
@@ -324,11 +338,11 @@ public final class BlengSeam {
         });
     }
 
-    private static void forward(ScanResult result) {
+    private static void forward(long client, ScanResult result) {
         if (result == null || result.getDevice() == null) {
             return;
         }
-        nativeScanResult(advertisementBytes(result));
+        nativeScanResult(client, advertisementBytes(result));
     }
 
     private static byte[] serviceDataEntries(ScanRecord record) {
@@ -377,6 +391,12 @@ public final class BlengSeam {
     }
 
     private static final class ForwardingCallback extends ScanCallback {
+        private final long client;
+
+        ForwardingCallback(long client) {
+            this.client = client;
+        }
+
         private boolean isActive() {
             synchronized (SCAN_LOCK) {
                 return callback == this;
@@ -388,7 +408,7 @@ public final class BlengSeam {
             if (!isActive()) {
                 return;
             }
-            forward(result);
+            forward(client, result);
         }
 
         @Override
@@ -400,25 +420,21 @@ public final class BlengSeam {
                 if (!isActive()) {
                     return;
                 }
-                forward(result);
+                forward(client, result);
             }
         }
 
         @Override
         public void onScanFailed(int errorCode) {
-            boolean active;
-            synchronized (SCAN_LOCK) {
-                active = callback == this;
-                if (active) {
-                    scanner = null;
-                    callback = null;
-                }
-            }
-            if (!active) {
+            if (!isActive()) {
                 return;
             }
-            Log.w(TAG, "scan failed: " + errorCode);
-            nativeScanFailed(errorCode);
+            // A scan-manager error may leave a successful registration in mLeScanClients.
+            try {
+                stopScan(client);
+            } finally {
+                nativeScanFailed(client, errorCode);
+            }
         }
     }
 
@@ -471,34 +487,60 @@ public final class BlengSeam {
     }
 
     private static void closeGattHandle(BluetoothGatt gatt) {
+        // Cleanup owns no command. Always attempt close even if disconnect is rejected.
         try {
             gatt.disconnect();
-        } catch (IllegalStateException | SecurityException error) {
+        } catch (RuntimeException error) {
             Log.w(TAG, "disconnect: " + error);
         }
         try {
             gatt.close();
-        } catch (IllegalStateException | SecurityException error) {
+        } catch (RuntimeException error) {
             Log.w(TAG, "close: " + error);
         }
     }
 
-    /** Asks the framework to end one link without releasing the client. */
-    public static void disconnectGatt(long connection) {
+    // Mechanical dispatch results decoded by Rust in disconnect_result.
+    private static final int DISCONNECT_SUBMITTED = 0;
+    private static final int DISCONNECT_DENIED = 1;
+    private static final int DISCONNECT_INVALID_STATE = 2;
+
+    /** Reports synchronous refusal separately from the asynchronous link terminal. */
+    public static int disconnectGatt(long connection) {
         BluetoothGatt gatt = gatts.get(connection);
         if (gatt == null) {
-            return;
+            return DISCONNECT_INVALID_STATE;
         }
         try {
             gatt.disconnect();
-        } catch (IllegalStateException | SecurityException error) {
-            Log.w(TAG, "disconnect: " + error);
+            return DISCONNECT_SUBMITTED;
+        } catch (SecurityException denied) {
+            return DISCONNECT_DENIED;
+        } catch (IllegalStateException invalid) {
+            return DISCONNECT_INVALID_STATE;
         }
     }
 
     public static boolean discoverServices(long connection) {
         BluetoothGatt gatt = gatts.get(connection);
-        return gatt != null && gatt.discoverServices();
+        DiscoveryAttempt attempt = new DiscoveryAttempt();
+        synchronized (TOPOLOGY_CACHE_LOCK) {
+            if (gatt == null || gatts.get(connection) != gatt || discoveries.containsKey(connection)) {
+                return false;
+            }
+            discoveries.put(connection, attempt);
+        }
+        boolean started = false;
+        try {
+            started = gatt.discoverServices();
+            return started;
+        } finally {
+            if (!started) {
+                synchronized (TOPOLOGY_CACHE_LOCK) {
+                    discoveries.remove(connection, attempt);
+                }
+            }
+        }
     }
 
     public static boolean readCharacteristic(long connection, int instance) {
@@ -1021,36 +1063,23 @@ public final class BlengSeam {
 
     // ---- discovered topology ------------------------------------------------------------------
 
-    private static void invalidateTopologyCache(long connection, boolean removeGeneration) {
+    private static void invalidateTopologyCache(long connection, boolean closing) {
         synchronized (TOPOLOGY_CACHE_LOCK) {
-            if (removeGeneration || !gatts.containsKey(connection)) {
-                AtomicLong gen = topologyGenerations.remove(connection);
-                if (gen != null) {
-                    gen.incrementAndGet();
-                }
+            if (closing) {
+                discoveries.remove(connection);
             } else {
-                AtomicLong gen =
-                        topologyGenerations.computeIfAbsent(connection, k -> new AtomicLong(0L));
-                gen.incrementAndGet();
+                DiscoveryAttempt attempt = discoveries.get(connection);
+                if (attempt != null) {
+                    attempt.invalidated = true;
+                }
             }
             characteristicCache.remove(connection);
         }
     }
 
-    private static byte[] topology(long connection, BluetoothGatt gatt) {
-        long startGen;
-        boolean live;
-        synchronized (TOPOLOGY_CACHE_LOCK) {
-            live = gatts.get(connection) == gatt;
-            startGen =
-                    live
-                            ? topologyGenerations
-                                    .computeIfAbsent(connection, k -> new AtomicLong(0L))
-                                    .get()
-                            : -1L;
-        }
+    private static byte[] topology(
+            BluetoothGatt gatt, Map<Integer, BluetoothGattCharacteristic> cache) {
         List<BluetoothGattService> services = gatt.getServices();
-        Map<Integer, BluetoothGattCharacteristic> cache = new HashMap<>();
         byte[] encoded =
                 blob("topology", out -> {
                     out.writeShort(services.size());
@@ -1064,7 +1093,10 @@ public final class BlengSeam {
                                 service.getCharacteristics();
                         out.writeShort(characteristics.size());
                         for (BluetoothGattCharacteristic characteristic : characteristics) {
-                            cache.put(characteristic.getInstanceId(), characteristic);
+                            // Rust rejects ambiguous instance IDs. Keep encoding the offending
+                            // snapshot for its error terminal, but never publish it for native I/O.
+                            int instance = characteristic.getInstanceId();
+                            cache.put(instance, cache.containsKey(instance) ? null : characteristic);
                             writeUuid(out, characteristic.getUuid());
                             out.writeShort(characteristic.getProperties());
                             out.writeInt(characteristic.getInstanceId());
@@ -1077,16 +1109,6 @@ public final class BlengSeam {
                         }
                     }
                 });
-        if (live) {
-            synchronized (TOPOLOGY_CACHE_LOCK) {
-                AtomicLong current = topologyGenerations.get(connection);
-                if (gatts.get(connection) == gatt
-                        && current != null
-                        && current.get() == startGen) {
-                    characteristicCache.put(connection, cache);
-                }
-            }
-        }
         return encoded;
     }
 
@@ -1170,12 +1192,30 @@ public final class BlengSeam {
 
         @Override
         public void onServicesDiscovered(BluetoothGatt gatt, int status) {
+            DiscoveryAttempt attempt;
+            synchronized (TOPOLOGY_CACHE_LOCK) {
+                attempt = discoveries.get(connection);
+                if (attempt == null || gatts.get(connection) != gatt) {
+                    return;
+                }
+            }
+            Map<Integer, BluetoothGattCharacteristic> cache = new HashMap<>();
             byte[] services = null;
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 try {
-                    services = topology(connection, gatt);
+                    services = topology(gatt, cache);
                 } catch (RuntimeException error) {
                     Log.w(TAG, "cannot snapshot discovered services", error);
+                }
+            }
+            synchronized (TOPOLOGY_CACHE_LOCK) {
+                if (!discoveries.remove(connection, attempt) || gatts.get(connection) != gatt) {
+                    return;
+                }
+                if (attempt.invalidated) {
+                    services = null;
+                } else if (services != null && !cache.containsValue(null)) {
+                    characteristicCache.put(connection, cache);
                 }
             }
             nativeServicesDiscovered(connection, status, services);
@@ -1276,13 +1316,16 @@ public final class BlengSeam {
         @Override
         @SuppressWarnings("deprecation") // API < 33 callback overload
         public void onCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic value) {
-            nativeNotification(connection, value.getInstanceId(), value.getValue());
+            onCharacteristicChanged(gatt, value, value.getValue());
         }
 
         @Override
         public void onCharacteristicChanged(
                 BluetoothGatt gatt, BluetoothGattCharacteristic value, byte[] payload) {
-            nativeNotification(connection, value.getInstanceId(), payload);
+            Map<Integer, BluetoothGattCharacteristic> cache = characteristicCache.get(connection);
+            if (gatts.get(connection) == gatt && cache != null && cache.get(value.getInstanceId()) == value) {
+                nativeNotification(connection, value.getInstanceId(), payload);
+            }
         }
     }
 

@@ -1,15 +1,15 @@
 import type { BlengFailureInfo, BlengPlatformDetails } from './types/BlengFailure'
 import type { BlengOperation } from './types/BlengOperation'
 import { failureReason } from './reason'
+import { validateOptionalDuration } from './shared-js'
 
 /**
  * Default bounded wait budget (10 seconds) used when `timeoutMs` is omitted on `wait()`,
- * `waitUntilStarted()`, `waitUntilEnabled()`, `nextEvent()`, `nextState()`, `awaitEnd()`, or
- * `run()`.
+ * `waitUntilStarted()`, `waitUntilEnabled()`, `nextEvent()`, `nextState()`, `awaitEnd()`,
+ * `awaitInvalidated()`, or `run()`.
  */
 export const DEFAULT_OPERATION_TIMEOUT_MS = 10_000
 
-const MAX_TIMEOUT_MS = 86_400_000
 
 /**
  * The subset of the standard `AbortSignal` this package binds to.
@@ -81,8 +81,8 @@ export function isBlengError(value: unknown): value is BlengOperationError {
  * True when `value` is a {@link BlengOperationError} reporting a caller wait deadline
  * (`bleng.timeout`).
  *
- * On pull lanes (`nextEvent`, `awaitEnd`, `nextState`), a timeout is an idle bound, not a stream
- * end — retry the pull while the lane is still open.
+ * For `nextEvent`, `nextState`, `awaitEnd`, and `awaitInvalidated`, a timeout only ends the
+ * current wait. You can wait again on the same handle.
  */
 export function isBlengTimeout(value: unknown): boolean {
   return value instanceof BlengOperationError && value.isTimeout
@@ -108,16 +108,7 @@ export async function run<T>(
   options: BlengRunOptions = {},
 ): Promise<T> {
   const { timeoutMs, signal } = options
-  if (
-    timeoutMs !== undefined
-    && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS)
-  ) {
-    throw new BlengOperationError({
-      domain: 'input',
-      code: 'invalid_timeout',
-      message: 'timeout must be an integer between 1 ms and 24 hours',
-    })
-  }
+  validateOptionalDuration(timeoutMs, 'timeout', BlengOperationError)
   const onAbort = (): void => {
     // The cancel receipt is deliberately not the wait result; a rejected cancel is not surfaced here.
     void operation.cancel().catch(() => {})

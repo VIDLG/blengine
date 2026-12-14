@@ -15,13 +15,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.peripherals.nrf52840 import fixture_session
+from tests.peripherals.nrftest_fixture import fixture_session
+
+from tests.peripherals.nrf52840.support.session_receipts import write_v2_inputs
 from tools.rf import evidence
 
 RUN = "12345678-1234-4234-8234-123456789abc"
 DEVICE = "TESTPHYSICAL42"
 APP = "dev.blengine.formal"
-SERVICE = "12345678-1234-4234-8234-123456789abc"
+
 RESOURCE = "nrf-usb:SCANFIXTURE"
 PORT = "/dev/scan-fixture"
 TEST_APK = "5" * 64
@@ -60,107 +62,12 @@ class ScanEvidenceTests(unittest.TestCase):
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def _make_fixture(self) -> dict:
-        source = self.root / "contract.json"
-        source.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "fixture_role": "multifunction-rf",
-                    "image_id": "nrf-multifunction-rf-v2-a",
-                    "image_version": "2",
-                    "image_sha256": "a" * 64,
-                    "board": "nrf52840dk_nrf52840",
-                    "profile_id": "blehub-nrf52840-multifunction-v2-a",
-                    "service_uuid": SERVICE,
-                    "local_name": "BleHub Scan Fixture",
-                    "capabilities": [
-                        "normal-rf",
-                        "gatt-reset",
-                        "notification",
-                        "indication",
-                        "passive-disconnect",
-                        "att-read-fault-v2",
-                        "att-write-fault-v2",
-                        "att-ccc-fault-v2",
-                        "att-precommit-defer-v2",
-                        "att-fault-arm-timeout-10000",
-                        "att-fault-hold-timeout-20000",
-                        "advertising-persistent-v1",
-                    ],
-                }
-            ),
-            encoding="utf-8",
-        )
-        profile = self.root / "profile.json"
-        roles = [
-            (
-                "read-write",
-                "fff10000-0000-4000-8000-000000000000",
-                ["read", "write", "write_without_response"],
-                "00",
-            ),
-            (
-                "updates",
-                "fff20000-0000-4000-8000-000000000000",
-                ["read", "notify", "indicate"],
-                "00",
-            ),
-            (
-                "read-only",
-                "fff30000-0000-4000-8000-000000000000",
-                ["read"],
-                "426c65487562",
-            ),
-            (
-                "write-only",
-                "fff40000-0000-4000-8000-000000000000",
-                ["write", "write_without_response"],
-                "00",
-            ),
-            (
-                "indications",
-                "fff50000-0000-4000-8000-000000000000",
-                ["read", "indicate"],
-                "00",
-            ),
-        ]
-        profile.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "profile_id": "blehub-nrf52840-multifunction-v2-a",
-                    "notification_value_hex": "ef",
-                    "advertising": {
-                        "local_name": "BleHub Scan Fixture",
-                        "service_uuids": [SERVICE],
-                        "require_local_name": True,
-                    },
-                    "services": [
-                        {
-                            "uuid": SERVICE,
-                            "primary": True,
-                            "advertise": True,
-                            "characteristics": [
-                                {
-                                    "role": role,
-                                    "uuid": uuid,
-                                    "properties": properties,
-                                    "initial_value_hex": value,
-                                }
-                                for role, uuid, properties, value in roles
-                            ],
-                        }
-                    ],
-                }
-            ),
-            encoding="utf-8",
-        )
         fixture = self.attempt / "fixture"
         fixture.mkdir(parents=True)
-        contract_bytes = source.read_bytes()
-        profile_bytes = profile.read_bytes()
-        (fixture / fixture_session.CONTRACT_NAME).write_bytes(contract_bytes)
-        (fixture / fixture_session.PROFILE_NAME).write_bytes(profile_bytes)
+        contract_path, profile_path = write_v2_inputs(fixture)
+        contract_bytes = contract_path.read_bytes()
+        profile_bytes = profile_path.read_bytes()
+        contract = json.loads(contract_bytes)
         (fixture / fixture_session.REQUEST_NAME).write_text(
             json.dumps(
                 {
@@ -168,7 +75,7 @@ class ScanEvidenceTests(unittest.TestCase):
                     "session_id": RUN,
                     "contract_sha256": hashlib.sha256(contract_bytes).hexdigest(),
                     "profile_sha256": hashlib.sha256(profile_bytes).hexdigest(),
-                    "service_uuid": SERVICE,
+                    "service_uuid": contract["service_uuid"],
                     "port": PORT,
                     "resource_identity": RESOURCE,
                     "advertising_policy": "one-shot",
@@ -188,10 +95,10 @@ class ScanEvidenceTests(unittest.TestCase):
             "profile_id": plan.contract.profile_id,
             "service_uuid": plan.contract.service_uuid,
             "local_name": plan.contract.local_name,
-            "capabilities": sorted(plan.contract.capabilities),
+            "capabilities": contract["capabilities"],
         }
         receipt = {
-            "schema_version": 1,
+            "schema_version": fixture_session.RECEIPT_SCHEMA_VERSION,
             "session_id": RUN,
             "proof_method": fixture_session.PROOF_METHOD,
             "captured_at_utc": captured,
@@ -278,7 +185,7 @@ class ScanEvidenceTests(unittest.TestCase):
                 "test_apk_sha256": TEST_APK,
                 "fixture_resource_identity": RESOURCE,
                 "fixture_port": PORT,
-                "service_uuid": SERVICE,
+                "service_uuid": self.fixture["plan"].service_uuid,
                 "authorize_install": True,
                 "authorize_fixture_start": True,
                 "authorize_bluetooth_permissions": True,
@@ -338,7 +245,7 @@ class ScanEvidenceTests(unittest.TestCase):
                 "status": "passed",
                 "error": None,
                 "grant": False,
-                "use_root": True,
+                "use_root": False,
                 "test_only": False,
                 "stdout_sha256": hashlib.sha256(log.read_bytes()).hexdigest(),
             },
@@ -516,6 +423,158 @@ class ScanEvidenceTests(unittest.TestCase):
         restored.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
         self.publish()
         self.assertEqual(evidence.verify_scan_bundle(self.attempt), self.result)
+
+    def test_shell_install_does_not_authorize_root_permission_commands(self) -> None:
+        request = json.loads((self.attempt / "request.json").read_bytes())
+        self.write("request.json", {**request, "use_root": False})
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "root authorization"):
+            self.publish()
+
+    def test_resealed_install_requires_explicit_shell_and_no_grants(self) -> None:
+        self.publish()
+        relative = "candidate/001-install.json"
+        original = json.loads((self.attempt / relative).read_bytes())
+        for field, value in (
+            ("use_root", True),
+            ("use_root", 0),
+            ("use_root", None),
+            ("test_only", True),
+            ("grant", True),
+            ("stdout_sha256", "0" * 64),
+        ):
+            with self.subTest(field=field, value=value):
+                receipt = {**original, field: value}
+                if value is None:
+                    del receipt[field]
+                self.write(relative, receipt)
+                self.reseal()
+                with self.assertRaisesRegex(evidence.ScanEvidenceError, "install"):
+                    evidence.verify_scan_bundle(self.attempt)
+
+    def test_historical_install_and_profile_are_inventory_only_and_still_check_hashes(
+        self,
+    ) -> None:
+        self.publish()
+        for name, reason in (
+            ("candidate/001-install.json", "install"),
+            (f"fixture/{fixture_session.PROFILE_NAME}", "canonical CUD"),
+        ):
+            with self.subTest(name=name):
+                path = self.attempt / name
+                original = path.read_bytes()
+                document = json.loads(original)
+                if name.startswith("candidate/"):
+                    document["use_root"] = True
+                else:
+                    items = document["services"][0]["characteristics"]
+                    updates = next(item for item in items if item["role"] == "updates")
+                    updates["descriptors"][0]["initial_value_hex"] = b"Previous".hex()
+                self.write(name, document)
+                self.reseal()
+                with self.assertRaisesRegex(evidence.ScanEvidenceError, reason):
+                    evidence.verify_scan_bundle(self.attempt)
+                history = evidence.read_historical_scan_bundle(self.attempt)
+                self.assertEqual(history["verification"], "historical_inventory_only")
+                self.assertIs(history["current_policy_verified"], False)
+                self.assertNotIn("status", history)
+                self.assertEqual(history["recorded_result"], self.result)
+                path.write_bytes(original)
+                with self.assertRaisesRegex(evidence.ScanEvidenceError, "inventory"):
+                    evidence.read_historical_scan_bundle(self.attempt)
+
+    def test_failed_install_checks_present_receipts_without_requiring_success(self):
+        self.result.update(
+            status="failed", host_gate_status="failed", primary_error="install refused"
+        )
+        name = "candidate/001-install.json"
+        receipt = json.loads((self.attempt / name).read_bytes())
+        receipt.update(status="failed", error="install refused")
+        self.write(name, receipt)
+        self.publish()
+        self.assertEqual(evidence.verify_scan_bundle(self.attempt), self.result)
+        for field, value in (
+            ("use_root", True),
+            ("grant", 0),
+            ("test_only", True),
+            ("stdout_sha256", "0" * 64),
+        ):
+            with self.subTest(field=field):
+                self.write(name, {**receipt, field: value})
+                self.reseal()
+                with self.assertRaisesRegex(evidence.ScanEvidenceError, "install"):
+                    evidence.verify_scan_bundle(self.attempt)
+
+    def test_failed_bundle_cannot_publish_an_install_missing_safety_flags(self):
+        self.result.update(
+            status="failed", host_gate_status="failed", primary_error="late failure"
+        )
+        name = "candidate/001-install.json"
+        receipt = json.loads((self.attempt / name).read_bytes())
+        del receipt["use_root"]
+        self.write(name, receipt)
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "install"):
+            self.publish()
+
+    def test_borrowed_scene_and_released_session_both_reject_root_install(self) -> None:
+        session = self.root / "12345678-1234-4234-8234-000000000001"
+        session.mkdir()
+        for name in ("candidate", "candidate.apk", "phone.json", "platform"):
+            (self.attempt / name).rename(session / name)
+        for path in session.rglob("*.json"):
+            record = json.loads(path.read_bytes())
+            if "run_id" in record:
+                record["run_id"] = session.name
+            if path.name == "finalization.json":
+                record.update(action="force-stop", released_retained_app=True)
+            path.write_text(json.dumps(record), encoding="utf-8")
+        phone = str(session / "phone.json")
+        release = {
+            "schema_version": 1,
+            "scope": evidence.ANDROID_SESSION_SCOPE,
+            "session_id": session.name,
+            "device": DEVICE,
+            "app_id": APP,
+            "apk_sha256": self.result["apk_sha256"],
+            "status": "released",
+            "cleanup_errors": [],
+            "phone": {"path": phone, "status": "passed"},
+        }
+        (session / "session.json").write_text(json.dumps(release), encoding="utf-8")
+        self.result.update(session_id=session.name, phone_status="borrowed")
+        request = json.loads((self.attempt / "request.json").read_bytes())
+        self.write("request.json", {**request, "session_id": session.name})
+        for relative in ("scan/result.json", "scan/prepared-result.json"):
+            inner = json.loads((self.attempt / relative).read_bytes())
+            inner["phone_journal"] = {"path": phone, "status": "running"}
+            inner["cleanup_order"].remove("candidate.finalize")
+            inner["cleanup_order"][-1] = "phone.borrowed"
+            self.write(relative, inner)
+        evidence.publish_scan_bundle(self.attempt, self.result, session_root=session)
+        self.assertEqual(
+            evidence.verify_android_session(session, [self.attempt]), release
+        )
+
+        path = session / "candidate/001-install.json"
+        receipt = json.loads(path.read_bytes())
+        receipt["use_root"] = True
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        with (
+            self.subTest("scene"),
+            self.assertRaisesRegex(evidence.ScanEvidenceError, "install"),
+        ):
+            evidence.verify_scan_bundle(self.attempt, session_root=session)
+        with (
+            self.subTest("session"),
+            self.assertRaisesRegex(evidence.ScanEvidenceError, "install"),
+        ):
+            evidence.verify_android_session(session, [self.attempt])
+        self.result.update(
+            status="failed", host_gate_status="failed", primary_error="late failure"
+        )
+        self.write("result.json", self.result)
+        self.reseal()
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "install"):
+            evidence.verify_scan_bundle(self.attempt, session_root=session)
 
     def test_success_replays_offline_and_survives_relocation(self) -> None:
         self.publish()
@@ -1011,7 +1070,7 @@ class ScanEvidenceTests(unittest.TestCase):
             zf.writestr("lib/armeabi-v7a/libjnidispatch.so", b"jna")
         with self.assertRaisesRegex(
             evidence.ScanEvidenceError,
-            "missing/empty formal Flutter BLeng native image",
+            "missing/empty Flutter BLEngine native image",
         ):
             evidence.require_flutter_android_apk(stray_abi, deadline)
 
@@ -1024,7 +1083,7 @@ class ScanEvidenceTests(unittest.TestCase):
             zf.writestr("lib/arm64-v8a/libBlengReactNative.so", b"legacy")
         with self.assertRaisesRegex(
             evidence.ScanEvidenceError,
-            "unexpected/legacy BleHub or BLeng native image in Flutter APK",
+            "unexpected/legacy native image in Flutter APK: libBlengReactNative.so",
         ):
             evidence.require_flutter_android_apk(legacy, deadline)
 

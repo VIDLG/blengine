@@ -9,8 +9,15 @@ from pathlib import Path
 import tomllib
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-LOCAL_CONFIG_PATH = PROJECT_ROOT / "blehub.local.toml"
-DEFAULT_TOOLCHAIN_ROOT = Path.home() / ".cache" / "blehub" / "toolchains"
+LOCAL_CONFIG_PATH = PROJECT_ROOT / "blengine.local.toml"
+DEFAULT_TOOLCHAIN_ROOT = Path.home() / ".cache" / "blengine" / "toolchains"
+MUTAGEN_SETTINGS = {
+    "executable": ("BLENG_MUTAGEN_EXE", "mutagen"),
+    "host": ("BLENG_MUTAGEN_HOST", None),
+    "user": ("BLENG_MUTAGEN_USER", None),
+    "remote_path": ("BLENG_MUTAGEN_REMOTE_PATH", None),
+    "session_name": ("BLENG_MUTAGEN_SESSION_NAME", "blengine"),
+}
 
 
 @dataclass(frozen=True)
@@ -97,7 +104,7 @@ def _standard_android_sdk_root() -> Path:
 
 
 def resolve_android_sdk_root() -> ConfiguredPath:
-    override = _toolchain_override("android", "BLEHUB_ANDROID_ROOT")
+    override = _toolchain_override("android", "BLENG_ANDROID_ROOT")
     if override is not None:
         return override
 
@@ -173,13 +180,13 @@ def report() -> None:
         print(f"{name}_root_source={configured.source}")
 
     for table, key, environment_variable in (
-        ("toolchains", "nrftest_root", "BLEHUB_NRFTEST_ROOT"),
-        ("tools", "nrfutil_home", "BLEHUB_NRFUTIL_HOME"),
-        ("peripheral_nrf52840", "port", "BLEHUB_NRF52840_PORT"),
+        ("toolchains", "nrftest_root", "BLENG_NRFTEST_ROOT"),
+        ("tools", "nrfutil_home", "BLENG_NRFUTIL_HOME"),
+        ("peripheral_nrf52840", "port", "BLENG_NRF52840_PORT"),
         (
             "peripheral_nrf52840",
             "sniffer_port",
-            "BLEHUB_NRF52840_SNIFFER_PORT",
+            "BLENG_NRF52840_SNIFFER_PORT",
         ),
     ):
         configured = resolve_local_value(table, key, environment_variable, None)
@@ -187,13 +194,7 @@ def report() -> None:
         print(f"{table}_{key}={value}")
         print(f"{table}_{key}_source={configured.source}")
 
-    for key, environment_variable, default in (
-        ("executable", "BLEHUB_MUTAGEN_EXE", "mutagen"),
-        ("host", "BLEHUB_MUTAGEN_HOST", None),
-        ("user", "BLEHUB_MUTAGEN_USER", None),
-        ("remote_path", "BLEHUB_MUTAGEN_REMOTE_PATH", None),
-        ("session_name", "BLEHUB_MUTAGEN_SESSION_NAME", "blengine"),
-    ):
+    for key, (environment_variable, default) in MUTAGEN_SETTINGS.items():
         configured = resolve_local_value("mutagen", key, environment_variable, default)
         value = configured.value if configured.value is not None else "<unset>"
         print(f"mutagen_{key}={value}")

@@ -125,6 +125,16 @@ pub(crate) fn discover_topology(
             "the seam's topology blob is truncated",
         )
     })?;
+    // Android callbacks identify a characteristic by instance alone, even across services.
+    let mut instances = std::collections::HashSet::new();
+    for node in raw.iter().flat_map(|service| &service.characteristics) {
+        if !instances.insert(node.instance) {
+            return Err(bleng_backend_kit::event_error(
+                BleErrorCategory::Internal,
+                "Android discovery returned a duplicate characteristic instance",
+            ));
+        }
+    }
     let mut topology = Topology {
         services: Vec::new(),
     };

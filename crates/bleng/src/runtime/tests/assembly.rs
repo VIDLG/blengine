@@ -30,7 +30,7 @@ fn lifecycle_rejects_admission_after_close_or_fault_without_running_foreign_work
 }
 
 #[test]
-fn owned_assembly_routes_production_hub_events_into_the_runtime() {
+fn assembly_routes_backend_events_through_the_gate_into_the_runtime() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([
         EventScenario::emit_before_return(
@@ -83,7 +83,7 @@ fn owned_assembly_routes_production_hub_events_into_the_runtime() {
 }
 
 #[test]
-fn rejected_owned_assembly_rolls_back_without_attaching_a_half_hub() {
+fn rejected_assembly_rolls_back_without_attaching_a_partial_gate() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted_with_capabilities(
         BackendCapabilities {
@@ -453,7 +453,7 @@ fn close_waits_for_admitted_foreign_attach_and_rejects_late_assembly() {
 }
 
 #[test]
-fn assembly_rejects_hub_when_phase_closes_before_cleanup_starts() {
+fn assembly_rejects_gate_when_phase_closes_before_cleanup_starts() {
     let owner = RuntimeOwner::new().unwrap();
     let port = owner.backend_port();
     let (backend, handle) = ScenarioBackend::scripted([]);

@@ -18,7 +18,7 @@ namespace jsi = facebook::jsi;
 extern "C" {
     typedef void
     (*UniffiRustFutureContinuationCallback)(
-    uint64_t data, 
+    uint64_t data,
     int8_t poll_result
     );
     typedef void
@@ -41,7 +41,7 @@ extern "C" {
     } UniffiForeignFutureResultU8;
     typedef void
     (*UniffiForeignFutureCompleteU8)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultU8 result
     );typedef struct UniffiForeignFutureResultI8 {
         int8_t return_value;
@@ -49,7 +49,7 @@ extern "C" {
     } UniffiForeignFutureResultI8;
     typedef void
     (*UniffiForeignFutureCompleteI8)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultI8 result
     );typedef struct UniffiForeignFutureResultU16 {
         uint16_t return_value;
@@ -57,7 +57,7 @@ extern "C" {
     } UniffiForeignFutureResultU16;
     typedef void
     (*UniffiForeignFutureCompleteU16)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultU16 result
     );typedef struct UniffiForeignFutureResultI16 {
         int16_t return_value;
@@ -65,7 +65,7 @@ extern "C" {
     } UniffiForeignFutureResultI16;
     typedef void
     (*UniffiForeignFutureCompleteI16)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultI16 result
     );typedef struct UniffiForeignFutureResultU32 {
         uint32_t return_value;
@@ -73,7 +73,7 @@ extern "C" {
     } UniffiForeignFutureResultU32;
     typedef void
     (*UniffiForeignFutureCompleteU32)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultU32 result
     );typedef struct UniffiForeignFutureResultI32 {
         int32_t return_value;
@@ -81,7 +81,7 @@ extern "C" {
     } UniffiForeignFutureResultI32;
     typedef void
     (*UniffiForeignFutureCompleteI32)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultI32 result
     );typedef struct UniffiForeignFutureResultU64 {
         uint64_t return_value;
@@ -89,7 +89,7 @@ extern "C" {
     } UniffiForeignFutureResultU64;
     typedef void
     (*UniffiForeignFutureCompleteU64)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultU64 result
     );typedef struct UniffiForeignFutureResultI64 {
         int64_t return_value;
@@ -97,7 +97,7 @@ extern "C" {
     } UniffiForeignFutureResultI64;
     typedef void
     (*UniffiForeignFutureCompleteI64)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultI64 result
     );typedef struct UniffiForeignFutureResultF32 {
         float return_value;
@@ -105,7 +105,7 @@ extern "C" {
     } UniffiForeignFutureResultF32;
     typedef void
     (*UniffiForeignFutureCompleteF32)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultF32 result
     );typedef struct UniffiForeignFutureResultF64 {
         double return_value;
@@ -113,7 +113,7 @@ extern "C" {
     } UniffiForeignFutureResultF64;
     typedef void
     (*UniffiForeignFutureCompleteF64)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultF64 result
     );typedef struct UniffiForeignFutureResultRustBuffer {
         RustBuffer return_value;
@@ -121,22 +121,22 @@ extern "C" {
     } UniffiForeignFutureResultRustBuffer;
     typedef void
     (*UniffiForeignFutureCompleteRustBuffer)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultRustBuffer result
     );typedef struct UniffiForeignFutureResultVoid {
         RustCallStatus call_status;
     } UniffiForeignFutureResultVoid;
     typedef void
     (*UniffiForeignFutureCompleteVoid)(
-    uint64_t callback_data, 
+    uint64_t callback_data,
     UniffiForeignFutureResultVoid result
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_central(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_central(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_constructor_central_native_android(RustCallStatus *uniffi_out_err
@@ -144,19 +144,19 @@ extern "C" {
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_constructor_central_native_apple(RustCallStatus *uniffi_out_err
     );
     RustBuffer uniffi_bleng_ffi_fn_method_central_active_owner_start(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     int8_t uniffi_bleng_ffi_fn_method_central_is_active(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     RustBuffer uniffi_bleng_ffi_fn_method_central_last_close(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     uint64_t uniffi_bleng_ffi_fn_method_central_owner_id(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_central_shutdown(
@@ -169,544 +169,548 @@ extern "C" {
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_central_adopt_peripheral(
-        /*handle*/ uint64_t ptr, 
-        RustBuffer key, 
+        /*handle*/ uint64_t ptr,
+        RustBuffer key,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_central_begin_adopt_platform(
-        /*handle*/ uint64_t ptr, 
-        RustBuffer platform_id, 
+        /*handle*/ uint64_t ptr,
+        RustBuffer platform_id,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_central_begin_observe_adapter(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_central_begin_query_devices(
-        /*handle*/ uint64_t ptr, 
-        RustBuffer kind, 
-        RustBuffer service_uuids, 
+        /*handle*/ uint64_t ptr,
+        RustBuffer kind,
+        RustBuffer service_uuids,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_central_begin_observe_companion_presence(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_central_begin_scan(
-        /*handle*/ uint64_t ptr, 
-        RustBuffer options, 
+        /*handle*/ uint64_t ptr,
+        RustBuffer options,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centraladapterobservation(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centraladapterobservation(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_method_centraladapterobservation_detach(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centraladapterobservation_next_observation(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centraldevicequery(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centraldevicequery(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centraldevicequery_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centraldevicequery_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralplatformadoption(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralplatformadoption(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralplatformadoption_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralplatformadoption_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralcompanionpresenceobservation(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralcompanionpresenceobservation(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_method_centralcompanionpresenceobservation_detach(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralcompanionpresenceobservation_next_observation(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralconnect(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralconnect(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnect_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnect_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralconnection(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralconnection(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_await_end(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_disconnect(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     int8_t uniffi_bleng_ffi_fn_method_centralconnection_is_connected(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     RustBuffer uniffi_bleng_ffi_fn_method_centralconnection_local_name(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     int8_t uniffi_bleng_ffi_fn_method_centralconnection_same_connection(
-        /*handle*/ uint64_t ptr, 
-        /*handle*/ uint64_t other, 
+        /*handle*/ uint64_t ptr,
+        /*handle*/ uint64_t other,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_discover_gatt(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_create_bond(
-        /*handle*/ uint64_t ptr, 
-        RustBuffer pin, 
+        /*handle*/ uint64_t ptr,
+        RustBuffer pin,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_query_mtu(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_refresh_gatt_cache(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_remove_bond(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu(
-        /*handle*/ uint64_t ptr, 
-        uint16_t mtu, 
+        /*handle*/ uint64_t ptr,
+        uint16_t mtu,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_set_connection_priority(
-        /*handle*/ uint64_t ptr, 
-        RustBuffer priority, 
+        /*handle*/ uint64_t ptr,
+        RustBuffer priority,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centraldisconnect(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centraldisconnect(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centraldisconnect_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centraldisconnect_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centraldescriptorread(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centraldescriptorread(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centraldescriptorread_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centraldescriptorread_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centraldescriptorwrite(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centraldescriptorwrite(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centraldescriptorwrite_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centraldescriptorwrite_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralgattdiscovery(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralgattdiscovery(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralgattdiscovery_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralgattdiscovery_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralgattsession(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralgattsession(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
+    /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralgattsession_await_invalidated(
+        /*handle*/ uint64_t ptr,
+        uint32_t timeout_ms
+    );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_characteristic(
-        /*handle*/ uint64_t ptr, 
-        uint64_t characteristic_id, 
+        /*handle*/ uint64_t ptr,
+        uint64_t characteristic_id,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_descriptor(
-        /*handle*/ uint64_t ptr, 
-        uint64_t characteristic_id, 
-        uint64_t descriptor_id, 
+        /*handle*/ uint64_t ptr,
+        uint64_t characteristic_id,
+        uint64_t descriptor_id,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralgattsession_begin_write_characteristic(
-        /*handle*/ uint64_t ptr, 
-        uint64_t characteristic_id, 
-        RustBuffer value, 
-        RustBuffer write_type, 
+        /*handle*/ uint64_t ptr,
+        uint64_t characteristic_id,
+        RustBuffer value,
+        RustBuffer write_type,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralgattsession_begin_write_descriptor(
-        /*handle*/ uint64_t ptr, 
-        uint64_t characteristic_id, 
-        uint64_t descriptor_id, 
-        RustBuffer value, 
+        /*handle*/ uint64_t ptr,
+        uint64_t characteristic_id,
+        uint64_t descriptor_id,
+        RustBuffer value,
         RustCallStatus *uniffi_out_err
     );
     int8_t uniffi_bleng_ffi_fn_method_centralgattsession_same_session(
-        /*handle*/ uint64_t ptr, 
-        /*handle*/ uint64_t other, 
+        /*handle*/ uint64_t ptr,
+        /*handle*/ uint64_t other,
         RustCallStatus *uniffi_out_err
     );
     RustBuffer uniffi_bleng_ffi_fn_method_centralgattsession_services(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralgattsession_begin_enable_notifications(
-        /*handle*/ uint64_t ptr, 
-        uint64_t characteristic_id, 
-        RustBuffer mode, 
+        /*handle*/ uint64_t ptr,
+        uint64_t characteristic_id,
+        RustBuffer mode,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralread(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralread(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralread_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralread_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralwrite(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralwrite(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralwrite_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralwrite_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralbond(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralbond(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralbond_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralbond_next_state(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralbond_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralconnectionpriority(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralconnectionpriority(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnectionpriority_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnectionpriority_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralmtu(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralmtu(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralmtu_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralmtu_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralrefreshgattcache(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralrefreshgattcache(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralrefreshgattcache_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralrefreshgattcache_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralrssi(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralrssi(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralrssi_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralrssi_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralnotificationdisable(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralnotificationdisable(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralnotificationdisable_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralnotificationdisable_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralnotifications(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralnotifications(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralnotifications_begin_disable(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralnotifications_cancel(
         /*handle*/ uint64_t ptr
     );
     RustBuffer uniffi_bleng_ffi_fn_method_centralnotifications_delivery_snapshot(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_method_centralnotifications_detach(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralnotifications_next_observation(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralnotifications_next_observations(
-        /*handle*/ uint64_t ptr, 
-        uint32_t max_values, 
+        /*handle*/ uint64_t ptr,
+        uint32_t max_values,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralnotifications_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralperipheral(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralperipheral(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralperipheral_begin_connect(
-        /*handle*/ uint64_t ptr, 
-        int8_t auto_connect, 
+        /*handle*/ uint64_t ptr,
+        int8_t auto_connect,
         RustCallStatus *uniffi_out_err
     );
     RustBuffer uniffi_bleng_ffi_fn_method_centralperipheral_key(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     RustBuffer uniffi_bleng_ffi_fn_method_centralperipheral_local_name(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     int8_t uniffi_bleng_ffi_fn_method_centralperipheral_same_peripheral(
-        /*handle*/ uint64_t ptr, 
-        /*handle*/ uint64_t other, 
+        /*handle*/ uint64_t ptr,
+        /*handle*/ uint64_t other,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralscan(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralscan(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralscan_begin_stop(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralscan_cancel_start(
         /*handle*/ uint64_t ptr
     );
     void uniffi_bleng_ffi_fn_method_centralscan_detach(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     int8_t uniffi_bleng_ffi_fn_method_centralscan_is_scanning(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralscan_next_observation(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralscan_next_observations(
-        /*handle*/ uint64_t ptr, 
-        uint32_t max_items, 
+        /*handle*/ uint64_t ptr,
+        uint32_t max_items,
         uint32_t timeout_ms
     );
     RustBuffer uniffi_bleng_ffi_fn_method_centralscan_observation_snapshot(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralscan_wait_started(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralscanstop(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void uniffi_bleng_ffi_fn_free_centralscanstop(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralscanstop_cancel(
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralscanstop_wait(
-        /*handle*/ uint64_t ptr, 
+        /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
     RustBuffer ffi_bleng_ffi_rustbuffer_alloc(
-        uint64_t size, 
+        uint64_t size,
         RustCallStatus *uniffi_out_err
     );
     RustBuffer ffi_bleng_ffi_rustbuffer_from_bytes(
-        ForeignBytes bytes, 
+        ForeignBytes bytes,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rustbuffer_free(
-        RustBuffer buf, 
+        RustBuffer buf,
         RustCallStatus *uniffi_out_err
     );
     RustBuffer ffi_bleng_ffi_rustbuffer_reserve(
-        RustBuffer buf, 
-        uint64_t additional, 
+        RustBuffer buf,
+        uint64_t additional,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_u8(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_u8(
@@ -716,12 +720,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     uint8_t ffi_bleng_ffi_rust_future_complete_u8(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_i8(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_i8(
@@ -731,12 +735,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     int8_t ffi_bleng_ffi_rust_future_complete_i8(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_u16(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_u16(
@@ -746,12 +750,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     uint16_t ffi_bleng_ffi_rust_future_complete_u16(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_i16(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_i16(
@@ -761,12 +765,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     int16_t ffi_bleng_ffi_rust_future_complete_i16(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_u32(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_u32(
@@ -776,12 +780,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     uint32_t ffi_bleng_ffi_rust_future_complete_u32(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_i32(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_i32(
@@ -791,12 +795,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     int32_t ffi_bleng_ffi_rust_future_complete_i32(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_u64(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_u64(
@@ -806,12 +810,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     uint64_t ffi_bleng_ffi_rust_future_complete_u64(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_i64(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_i64(
@@ -821,12 +825,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     int64_t ffi_bleng_ffi_rust_future_complete_i64(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_f32(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_f32(
@@ -836,12 +840,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     float ffi_bleng_ffi_rust_future_complete_f32(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_f64(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_f64(
@@ -851,12 +855,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     double ffi_bleng_ffi_rust_future_complete_f64(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_rust_buffer(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_rust_buffer(
@@ -866,12 +870,12 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     RustBuffer ffi_bleng_ffi_rust_future_complete_rust_buffer(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     void ffi_bleng_ffi_rust_future_poll_void(
-        /*handle*/ uint64_t handle, 
-        UniffiRustFutureContinuationCallback callback, 
+        /*handle*/ uint64_t handle,
+        UniffiRustFutureContinuationCallback callback,
         /*handle*/ uint64_t callback_data
     );
     void ffi_bleng_ffi_rust_future_cancel_void(
@@ -881,7 +885,7 @@ extern "C" {
         /*handle*/ uint64_t handle
     );
     void ffi_bleng_ffi_rust_future_complete_void(
-        /*handle*/ uint64_t handle, 
+        /*handle*/ uint64_t handle,
         RustCallStatus *uniffi_out_err
     );
     uint16_t uniffi_bleng_ffi_checksum_method_central_active_owner_start(
@@ -971,6 +975,8 @@ extern "C" {
     uint16_t uniffi_bleng_ffi_checksum_method_centralgattdiscovery_cancel(
     );
     uint16_t uniffi_bleng_ffi_checksum_method_centralgattdiscovery_wait(
+    );
+    uint16_t uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated(
     );
     uint16_t uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_characteristic(
     );
@@ -1430,9 +1436,9 @@ namespace uniffi::bleng_ffi::cb::rustfuturecontinuationcallback {
             auto uniffiResult = cb.call(rt, js_data, js_pollResult
             );
 
-            
 
-            
+
+
         } catch (const jsi::JSError &error) {
             std::cout << "Error in callback UniffiRustFutureContinuationCallback: "
                     << error.what() << std::endl;
@@ -1500,7 +1506,7 @@ namespace uniffi::bleng_ffi::cb::rustfuturecontinuationcallback {
                     , rs_pollResult);
             };
 
-            
+
             slot->callInvoker->invokeNonBlocking(std::move(jsLambda));
         } catch (...) {
             return;
@@ -1720,9 +1726,9 @@ namespace uniffi::bleng_ffi::cb::foreignfuturedroppedcallback {
             auto uniffiResult = cb.call(rt, js_handle
             );
 
-            
 
-            
+
+
         } catch (const jsi::JSError &error) {
             std::cout << "Error in callback UniffiForeignFutureDroppedCallback: "
                     << error.what() << std::endl;
@@ -1783,7 +1789,7 @@ namespace uniffi::bleng_ffi::cb::foreignfuturedroppedcallback {
                     , rs_handle);
             };
 
-            
+
             slot->callInvoker->invokeNonBlocking(std::move(jsLambda));
         } catch (...) {
             return;
@@ -1997,7 +2003,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteU8> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultU8>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2071,7 +2077,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteI8> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultI8>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2145,7 +2151,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteU16> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultU16>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2219,7 +2225,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteI16> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultI16>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2293,7 +2299,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteU32> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultU32>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2367,7 +2373,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteI32> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultI32>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2441,7 +2447,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteU64> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultU64>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2515,7 +2521,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteI64> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultI64>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2589,7 +2595,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteF32> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultF32>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2663,7 +2669,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteF64> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultF64>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2737,7 +2743,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteRustBuffer> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultRustBuffer>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -2807,7 +2813,7 @@ template <> struct Bridging<UniffiForeignFutureCompleteVoid> {
         func(uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<UniffiForeignFutureResultVoid>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return jsi::Value::undefined();
   }
 };
@@ -3433,6 +3439,14 @@ NativeBlengFfi::NativeBlengFfi(
         1,
         [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_bleng_ffi_fn_free_centralgattsession(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_bleng_ffi_fn_method_centralgattsession_await_invalidated"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_fn_method_centralgattsession_await_invalidated"),
+        2,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_fn_method_centralgattsession_await_invalidated(rt, thisVal, args, count);
         }
     );
     props["ubrn_uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_characteristic"] = jsi::Function::createFromHostFunction(
@@ -4723,6 +4737,14 @@ NativeBlengFfi::NativeBlengFfi(
             return this->cpp_uniffi_bleng_ffi_checksum_method_centralgattdiscovery_wait(rt, thisVal, args, count);
         }
     );
+    props["ubrn_uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated(rt, thisVal, args, count);
+        }
+    );
     props["ubrn_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_characteristic"] = jsi::Function::createFromHostFunction(
         rt,
         jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_characteristic"),
@@ -5673,22 +5695,22 @@ jsi::Value NativeBlengFfi::cpp_uniffi_internal_fn_func_ffi__read_string_from_buf
 // Methods calling directly into the uniffi generated C API of the Rust crate.
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_central(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_central(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_central(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_central(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_central(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_central(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_constructor_central_native_android(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -5697,7 +5719,7 @@ jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_constructor_central_native_an
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_constructor_central_native_apple(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -5706,1216 +5728,1223 @@ jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_constructor_central_native_ap
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_active_owner_start(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_central_active_owner_start(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_central_active_owner_start(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi::bleng_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_is_active(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_central_is_active(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_central_is_active(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<int8_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_last_close(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_central_last_close(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_central_last_close(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi::bleng_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_owner_id(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_central_owner_id(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_central_owner_id(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_shutdown(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_central_shutdown(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_shutdown_receipt(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_central_shutdown_receipt(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_start(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_central_start(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_adopt_peripheral(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_central_adopt_peripheral(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), 
+        auto value = uniffi_bleng_ffi_fn_method_central_adopt_peripheral(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_begin_adopt_platform(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_central_begin_adopt_platform(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), 
+        auto value = uniffi_bleng_ffi_fn_method_central_begin_adopt_platform(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_begin_observe_adapter(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_central_begin_observe_adapter(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_central_begin_observe_adapter(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_begin_query_devices(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_central_begin_query_devices(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[2]), 
+        auto value = uniffi_bleng_ffi_fn_method_central_begin_query_devices(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[2]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_begin_observe_companion_presence(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_central_begin_observe_companion_presence(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_central_begin_observe_companion_presence(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_central_begin_scan(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_central_begin_scan(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), 
+        auto value = uniffi_bleng_ffi_fn_method_central_begin_scan(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centraladapterobservation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centraladapterobservation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centraladapterobservation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centraladapterobservation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centraladapterobservation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centraladapterobservation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centraladapterobservation_detach(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_method_centraladapterobservation_detach(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_method_centraladapterobservation_detach(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centraladapterobservation_next_observation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centraladapterobservation_next_observation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centraldevicequery(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centraldevicequery(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centraldevicequery(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centraldevicequery(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centraldevicequery(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centraldevicequery(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centraldevicequery_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centraldevicequery_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centraldevicequery_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centraldevicequery_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralplatformadoption(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralplatformadoption(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralplatformadoption(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralplatformadoption(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralplatformadoption(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralplatformadoption(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralplatformadoption_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralplatformadoption_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralplatformadoption_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralplatformadoption_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralcompanionpresenceobservation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralcompanionpresenceobservation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralcompanionpresenceobservation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralcompanionpresenceobservation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralcompanionpresenceobservation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralcompanionpresenceobservation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralcompanionpresenceobservation_detach(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_method_centralcompanionpresenceobservation_detach(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_method_centralcompanionpresenceobservation_detach(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralcompanionpresenceobservation_next_observation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralcompanionpresenceobservation_next_observation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralconnect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralconnect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralconnect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralconnect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralconnect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralconnect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnect_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralconnect_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnect_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralconnect_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralconnection(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralconnection(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralconnection(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralconnection(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralconnection(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralconnection(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_await_end(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralconnection_await_end(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_disconnect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_disconnect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_disconnect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_is_connected(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_is_connected(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_is_connected(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<int8_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_local_name(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_local_name(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_local_name(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi::bleng_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_same_connection(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_same_connection(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[1]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_same_connection(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<int8_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_discover_gatt(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_discover_gatt(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_discover_gatt(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_create_bond(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_create_bond(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_create_bond(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_query_mtu(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_query_mtu(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_query_mtu(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_refresh_gatt_cache(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_refresh_gatt_cache(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_refresh_gatt_cache(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_remove_bond(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_remove_bond(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_remove_bond(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint16_t>::fromJs(rt, callInvoker, args[1]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint16_t>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_set_connection_priority(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_set_connection_priority(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_set_connection_priority(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centraldisconnect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centraldisconnect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centraldisconnect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centraldisconnect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centraldisconnect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centraldisconnect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centraldisconnect_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centraldisconnect_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centraldisconnect_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centraldisconnect_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centraldescriptorread(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centraldescriptorread(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centraldescriptorread(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centraldescriptorread(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centraldescriptorread(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centraldescriptorread(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centraldescriptorread_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centraldescriptorread_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centraldescriptorread_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centraldescriptorread_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centraldescriptorwrite(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centraldescriptorwrite(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centraldescriptorwrite(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centraldescriptorwrite(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centraldescriptorwrite(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centraldescriptorwrite(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centraldescriptorwrite_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centraldescriptorwrite_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centraldescriptorwrite_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centraldescriptorwrite_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralgattdiscovery(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralgattdiscovery(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralgattdiscovery(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralgattdiscovery(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralgattdiscovery(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralgattdiscovery(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralgattdiscovery_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralgattdiscovery_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralgattdiscovery_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralgattdiscovery_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralgattsession(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralgattsession(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralgattsession(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralgattsession(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralgattsession(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralgattsession(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
+}
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralgattsession_await_invalidated(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_await_invalidated(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
+        );
+
+
+        return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_characteristic(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_characteristic(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[1]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_characteristic(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_descriptor(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_descriptor(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[1]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[2]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_descriptor(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[1]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[2]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralgattsession_begin_write_characteristic(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_begin_write_characteristic(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[1]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[2]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[3]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_begin_write_characteristic(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[1]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[2]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[3]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralgattsession_begin_write_descriptor(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_begin_write_descriptor(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[1]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[2]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[3]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_begin_write_descriptor(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[1]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[2]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[3]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralgattsession_same_session(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_same_session(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[1]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_same_session(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<int8_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralgattsession_services(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_services(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_services(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi::bleng_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralgattsession_begin_enable_notifications(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_begin_enable_notifications(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[1]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[2]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralgattsession_begin_enable_notifications(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[1]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[2]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralread(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralread(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralread(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralread(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralread(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralread(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralread_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralread_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralread_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralread_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralwrite(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralwrite(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralwrite(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralwrite(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralwrite(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralwrite(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralwrite_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralwrite_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralwrite_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralwrite_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralbond(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralbond(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralbond(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralbond(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralbond(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralbond(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralbond_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralbond_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralbond_next_state(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralbond_next_state(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralbond_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralbond_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralconnectionpriority(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralconnectionpriority(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralconnectionpriority(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralconnectionpriority(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralconnectionpriority(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralconnectionpriority(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnectionpriority_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralconnectionpriority_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnectionpriority_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralconnectionpriority_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralmtu(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralmtu(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralmtu(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralmtu(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralmtu(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralmtu(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralmtu_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralmtu_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralmtu_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralmtu_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralrefreshgattcache(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralrefreshgattcache(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralrefreshgattcache(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralrefreshgattcache(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralrefreshgattcache(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralrefreshgattcache(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralrefreshgattcache_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralrefreshgattcache_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralrefreshgattcache_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralrefreshgattcache_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralrssi(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralrssi(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralrssi(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralrssi(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralrssi(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralrssi(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralrssi_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralrssi_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralrssi_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralrssi_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralnotificationdisable(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralnotificationdisable(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralnotificationdisable(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralnotificationdisable(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralnotificationdisable(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralnotificationdisable(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralnotificationdisable_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralnotificationdisable_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralnotificationdisable_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralnotificationdisable_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralnotifications(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralnotifications(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralnotifications(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralnotifications(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralnotifications(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralnotifications(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralnotifications_begin_disable(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralnotifications_begin_disable(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralnotifications_begin_disable(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralnotifications_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralnotifications_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralnotifications_delivery_snapshot(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralnotifications_delivery_snapshot(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralnotifications_delivery_snapshot(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi::bleng_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralnotifications_detach(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_method_centralnotifications_detach(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_method_centralnotifications_detach(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralnotifications_next_observation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralnotifications_next_observation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralnotifications_next_observations(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralnotifications_next_observations(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[2])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralnotifications_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralnotifications_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralperipheral(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralperipheral(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralperipheral(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralperipheral(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralperipheral(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralperipheral(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralperipheral_begin_connect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralperipheral_begin_connect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<int8_t>::fromJs(rt, callInvoker, args[1]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralperipheral_begin_connect(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<int8_t>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralperipheral_key(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralperipheral_key(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralperipheral_key(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi::bleng_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralperipheral_local_name(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralperipheral_local_name(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralperipheral_local_name(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi::bleng_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralperipheral_same_peripheral(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralperipheral_same_peripheral(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[1]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralperipheral_same_peripheral(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<int8_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralscan(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralscan(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralscan(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralscan(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralscan(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralscan(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralscan_begin_stop(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralscan_begin_stop(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralscan_begin_stop(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralscan_cancel_start(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralscan_cancel_start(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralscan_detach(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_method_centralscan_detach(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_method_centralscan_detach(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralscan_is_scanning(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralscan_is_scanning(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralscan_is_scanning(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<int8_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralscan_next_observation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralscan_next_observation(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralscan_next_observations(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralscan_next_observations(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[2])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralscan_observation_snapshot(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_method_centralscan_observation_snapshot(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_method_centralscan_observation_snapshot(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi::bleng_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralscan_wait_started(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralscan_wait_started(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralscanstop(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = uniffi_bleng_ffi_fn_clone_centralscanstop(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = uniffi_bleng_ffi_fn_clone_centralscanstop(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralscanstop(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        uniffi_bleng_ffi_fn_free_centralscanstop(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        uniffi_bleng_ffi_fn_free_centralscanstop(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralscanstop_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralscanstop_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralscanstop_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralscanstop_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
-        
+
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_u8(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -6931,7 +6960,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_u8(jsi::Runtime&
         ffi_bleng_ffi_rust_future_cancel_u8(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_u8(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -6942,12 +6971,12 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_u8(jsi::Runtime& r
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_u8(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = ffi_bleng_ffi_rust_future_complete_u8(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = ffi_bleng_ffi_rust_future_complete_u8(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<uint8_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_i8(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -6963,7 +6992,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_i8(jsi::Runtime&
         ffi_bleng_ffi_rust_future_cancel_i8(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_i8(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -6974,12 +7003,12 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_i8(jsi::Runtime& r
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_i8(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = ffi_bleng_ffi_rust_future_complete_i8(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = ffi_bleng_ffi_rust_future_complete_i8(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<int8_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_u16(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -6995,7 +7024,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_u16(jsi::Runtime
         ffi_bleng_ffi_rust_future_cancel_u16(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_u16(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7006,12 +7035,12 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_u16(jsi::Runtime& 
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_u16(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = ffi_bleng_ffi_rust_future_complete_u16(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = ffi_bleng_ffi_rust_future_complete_u16(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_i16(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7027,7 +7056,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_i16(jsi::Runtime
         ffi_bleng_ffi_rust_future_cancel_i16(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_i16(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7038,12 +7067,12 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_i16(jsi::Runtime& 
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_i16(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = ffi_bleng_ffi_rust_future_complete_i16(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = ffi_bleng_ffi_rust_future_complete_i16(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<int16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_u32(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7059,7 +7088,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_u32(jsi::Runtime
         ffi_bleng_ffi_rust_future_cancel_u32(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_u32(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7070,12 +7099,12 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_u32(jsi::Runtime& 
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_u32(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = ffi_bleng_ffi_rust_future_complete_u32(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = ffi_bleng_ffi_rust_future_complete_u32(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<uint32_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_i32(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7091,7 +7120,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_i32(jsi::Runtime
         ffi_bleng_ffi_rust_future_cancel_i32(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_i32(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7102,12 +7131,12 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_i32(jsi::Runtime& 
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_i32(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = ffi_bleng_ffi_rust_future_complete_i32(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = ffi_bleng_ffi_rust_future_complete_i32(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<int32_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_u64(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7123,7 +7152,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_u64(jsi::Runtime
         ffi_bleng_ffi_rust_future_cancel_u64(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_u64(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7134,12 +7163,12 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_u64(jsi::Runtime& 
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_u64(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = ffi_bleng_ffi_rust_future_complete_u64(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = ffi_bleng_ffi_rust_future_complete_u64(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<uint64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_i64(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7155,7 +7184,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_i64(jsi::Runtime
         ffi_bleng_ffi_rust_future_cancel_i64(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_i64(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7166,12 +7195,12 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_i64(jsi::Runtime& 
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_i64(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = ffi_bleng_ffi_rust_future_complete_i64(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = ffi_bleng_ffi_rust_future_complete_i64(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<int64_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_f32(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7187,7 +7216,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_f32(jsi::Runtime
         ffi_bleng_ffi_rust_future_cancel_f32(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_f32(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7198,12 +7227,12 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_f32(jsi::Runtime& 
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_f32(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = ffi_bleng_ffi_rust_future_complete_f32(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = ffi_bleng_ffi_rust_future_complete_f32(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<float>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_f64(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7219,7 +7248,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_f64(jsi::Runtime
         ffi_bleng_ffi_rust_future_cancel_f64(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_f64(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7230,12 +7259,12 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_f64(jsi::Runtime& 
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_f64(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = ffi_bleng_ffi_rust_future_complete_f64(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = ffi_bleng_ffi_rust_future_complete_f64(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi_jsi::Bridging<double>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_rust_buffer(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7251,7 +7280,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_rust_buffer(jsi:
         ffi_bleng_ffi_rust_future_cancel_rust_buffer(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_rust_buffer(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7262,12 +7291,12 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_rust_buffer(jsi::R
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_rust_buffer(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        auto value = ffi_bleng_ffi_rust_future_complete_rust_buffer(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        auto value = ffi_bleng_ffi_rust_future_complete_rust_buffer(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return uniffi::bleng_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_poll_void(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7283,7 +7312,7 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_cancel_void(jsi::Runtim
         ffi_bleng_ffi_rust_future_cancel_void(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
         );
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_void(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
@@ -7294,655 +7323,662 @@ jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_free_void(jsi::Runtime&
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_rust_future_complete_void(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
-        ffi_bleng_ffi_rust_future_complete_void(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), 
+        ffi_bleng_ffi_rust_future_complete_void(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
 
-        
+
         return jsi::Value::undefined();
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_active_owner_start(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_active_owner_start(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_is_active(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_is_active(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_last_close(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_last_close(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_owner_id(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_owner_id(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_shutdown(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_shutdown(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_shutdown_receipt(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_shutdown_receipt(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_start(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_start(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_adopt_peripheral(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_adopt_peripheral(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_begin_adopt_platform(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_begin_adopt_platform(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_begin_observe_adapter(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_begin_observe_adapter(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_begin_query_devices(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_begin_query_devices(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_begin_observe_companion_presence(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_begin_observe_companion_presence(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_central_begin_scan(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_central_begin_scan(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centraladapterobservation_detach(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centraladapterobservation_detach(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centraladapterobservation_next_observation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centraladapterobservation_next_observation(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centraldevicequery_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centraldevicequery_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centraldevicequery_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centraldevicequery_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralplatformadoption_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralplatformadoption_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralplatformadoption_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralplatformadoption_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralcompanionpresenceobservation_detach(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralcompanionpresenceobservation_detach(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralcompanionpresenceobservation_next_observation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralcompanionpresenceobservation_next_observation(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnect_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnect_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnect_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnect_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_await_end(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_await_end(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_disconnect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_disconnect(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_is_connected(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_is_connected(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_local_name(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_local_name(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_same_connection(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_same_connection(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_discover_gatt(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_discover_gatt(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_create_bond(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_create_bond(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_mtu(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_mtu(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_refresh_gatt_cache(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_refresh_gatt_cache(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_remove_bond(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_remove_bond(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_mtu(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_mtu(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_set_connection_priority(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_set_connection_priority(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centraldisconnect_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centraldisconnect_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centraldisconnect_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centraldisconnect_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centraldescriptorread_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centraldescriptorread_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centraldescriptorread_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centraldescriptorread_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centraldescriptorwrite_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centraldescriptorwrite_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centraldescriptorwrite_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centraldescriptorwrite_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralgattdiscovery_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralgattdiscovery_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralgattdiscovery_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralgattdiscovery_wait(
         );
 
-        
+
+        return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated(
+        );
+
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_characteristic(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_characteristic(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_descriptor(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_descriptor(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_write_characteristic(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralgattsession_begin_write_characteristic(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_write_descriptor(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralgattsession_begin_write_descriptor(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_same_session(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralgattsession_same_session(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_services(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralgattsession_services(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_enable_notifications(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralgattsession_begin_enable_notifications(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralread_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralread_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralread_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralread_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralwrite_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralwrite_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralwrite_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralwrite_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralbond_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralbond_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralbond_next_state(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralbond_next_state(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralbond_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralbond_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnectionpriority_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnectionpriority_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnectionpriority_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnectionpriority_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralmtu_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralmtu_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralmtu_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralmtu_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralrefreshgattcache_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralrefreshgattcache_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralrefreshgattcache_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralrefreshgattcache_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralrssi_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralrssi_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralrssi_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralrssi_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralnotificationdisable_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralnotificationdisable_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralnotificationdisable_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralnotificationdisable_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralnotifications_begin_disable(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralnotifications_begin_disable(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralnotifications_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralnotifications_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralnotifications_delivery_snapshot(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralnotifications_delivery_snapshot(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralnotifications_detach(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralnotifications_detach(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralnotifications_next_observation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralnotifications_next_observation(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralnotifications_next_observations(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralnotifications_next_observations(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralnotifications_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralnotifications_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralperipheral_begin_connect(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralperipheral_begin_connect(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralperipheral_key(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralperipheral_key(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralperipheral_local_name(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralperipheral_local_name(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralperipheral_same_peripheral(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralperipheral_same_peripheral(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralscan_begin_stop(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralscan_begin_stop(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralscan_cancel_start(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralscan_cancel_start(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralscan_detach(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralscan_detach(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralscan_is_scanning(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralscan_is_scanning(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralscan_next_observation(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralscan_next_observation(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralscan_next_observations(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralscan_next_observations(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralscan_observation_snapshot(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralscan_observation_snapshot(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralscan_wait_started(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralscan_wait_started(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralscanstop_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralscanstop_cancel(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralscanstop_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralscanstop_wait(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_constructor_central_native_android(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_constructor_central_native_android(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_constructor_central_native_apple(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_constructor_central_native_apple(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value NativeBlengFfi::cpp_ffi_bleng_ffi_uniffi_contract_version(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = ffi_bleng_ffi_uniffi_contract_version(
         );
 
-        
+
         return uniffi_jsi::Bridging<uint32_t>::toJs(rt, callInvoker, value);
 }

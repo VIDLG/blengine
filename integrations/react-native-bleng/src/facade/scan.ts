@@ -19,6 +19,7 @@ import type {
   ForeignScanBatch,
 } from '../generated/bleng_ffi'
 import { BlengOperationError } from '../operation'
+import { scanInteger } from '../shared-js'
 import { copyByteArray, copyUint8Array } from './bytes'
 import {
   bridgeFailure,
@@ -61,6 +62,9 @@ export function beginScan(owner: ScanOwner, options: BlengScanOptions = {}): Ble
     const scan = owner.central.beginScan(toScanOptions(options))
     return new CentralScanFacade(scan, owner.isAvailable)
   } catch (error) {
+    if (error instanceof BlengOperationError) {
+      throw error
+    }
     throw new BlengOperationError(toFfiFailure(error, SCAN_BRIDGE_MESSAGE))
   }
 }
@@ -69,7 +73,7 @@ class CentralScanFacade implements BlengScan {
   /** Items already pulled from native in a batch but not yet handed to the caller, in order. */
   private buffered: BlengScanEvent[] = []
   private detached = false
-  private generation = 0
+  private pulling = false
 
   constructor(
     private readonly scan: CentralScanLike,
@@ -118,13 +122,18 @@ class CentralScanFacade implements BlengScan {
     if (ready !== undefined) {
       return ready
     }
-    const generation = this.generation
+    // The native guard may be released while its batch is still crossing the bridge.
+    if (this.pulling) {
+      throw new BlengOperationError({
+        domain: 'delivery',
+        code: 'delivery.pull_busy',
+        message: 'another scan pull is pending',
+      })
+    }
+    this.pulling = true
     try {
-      const items = toScanBatch(
-        await this.scan.nextObservations(SCAN_BATCH, budget),
-        this.isOwnerAvailable,
-      )
-      if (this.detached || this.generation !== generation) {
+      const batch = await this.scan.nextObservations(SCAN_BATCH, budget)
+      if (this.detached) {
         throw new BlengOperationError({
           domain: 'delivery',
           code: 'delivery.detached',
@@ -135,14 +144,15 @@ class CentralScanFacade implements BlengScan {
         this.buffered = []
         return { kind: 'ended', ended: { reason: 'ownerClosed', failure: undefined } }
       }
-      const first = items.shift() as BlengScanEvent
-      this.buffered.push(...items)
-      return first
+      this.buffered = toScanBatch(batch, this.isOwnerAvailable)
+      return this.buffered.shift() as BlengScanEvent
     } catch (error) {
       if (error instanceof BlengOperationError) {
         throw error
       }
       throw new BlengOperationError(toFfiFailure(error, SCAN_BRIDGE_MESSAGE))
+    } finally {
+      this.pulling = false
     }
   }
 
@@ -164,7 +174,7 @@ class CentralScanFacade implements BlengScan {
 
   detach(): void {
     this.detached = true
-    this.generation += 1
+
     this.buffered = []
     try {
       this.scan.detach()
@@ -240,24 +250,25 @@ function androidScanPhyOf(phy: BlengAndroidScanPhy): AndroidScanPhy {
   }
 }
 
+
 function toScanOptions(options: BlengScanOptions): ScanOptions {
-  const android = options.android
+  const { android, companyId, minRssi, manufacturerData } = options
+  const reportDelayMs = android?.reportDelayMs
   return {
     serviceUuids: (options.serviceUuids ?? []).map((value) => ({ value })),
     namePrefix: options.namePrefix,
     exactName: options.exactName,
-    companyId: options.companyId,
-    minRssi: options.minRssi,
+    companyId: companyId === undefined ? undefined : scanInteger('companyId', companyId, BlengOperationError),
+    minRssi: minRssi === undefined ? undefined : scanInteger('minRssi', minRssi, BlengOperationError),
     manufacturerData:
-      options.manufacturerData === undefined
+      manufacturerData === undefined
         ? undefined
         : {
-            companyId: options.manufacturerData.companyId,
-            data: copyByteArray(options.manufacturerData.data),
-            mask:
-              options.manufacturerData.mask === undefined
-                ? undefined
-                : copyByteArray(options.manufacturerData.mask),
+            companyId: scanInteger(
+              'manufacturerData.companyId', manufacturerData.companyId, BlengOperationError,
+            ),
+            data: copyByteArray(manufacturerData.data),
+            mask: manufacturerData.mask === undefined ? undefined : copyByteArray(manufacturerData.mask),
           },
     android:
       android === undefined
@@ -266,7 +277,10 @@ function toScanOptions(options: BlengScanOptions): ScanOptions {
             scanMode:
               android.scanMode === undefined ? undefined : androidScanModeOf(android.scanMode),
             phy: android.phy === undefined ? undefined : androidScanPhyOf(android.phy),
-            reportDelayMs: android.reportDelayMs,
+            reportDelayMs:
+              reportDelayMs === undefined
+                ? undefined
+                : scanInteger('android.reportDelayMs', reportDelayMs, BlengOperationError),
             legacy: android.legacy,
           },
     allowDuplicates: options.allowDuplicates ?? false,

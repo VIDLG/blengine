@@ -1,4 +1,4 @@
-# BleHub concurrency case matrix and engineering guidance
+# BLEngine concurrency case matrix and engineering guidance
 
 Original evidence date: 2026-09-03. The current decision sections are aligned
 with the user-authorized lifecycle/platform/Tauri refactor; this update does not
@@ -6,23 +6,23 @@ add a test run or relabel historical passes.
 
 ## 1. Purpose
 
-This document is the practical concurrency checklist for BleHub core and platform backends. It complements the normative architecture in [the Plan](../../../.plan/PLAN.md) and the lower-level FFI ownership analysis in [FFI lifecycle and concurrency](../integrations/ffi-lifecycle-concurrency.md).
+This document is the practical concurrency checklist for `bleng-core` and platform backends. It complements the normative architecture in [the Plan](../../../.plan/PLAN.md) and the [current backend and FFI seams](backend-ffi-seams.md).
 
 The goal is not to make every possible recursive call legal. The goal is to support the concurrency that native BLE platforms and real applications cannot avoid, while keeping ownership, event ordering, and shutdown behavior reviewable.
 
 The current design deliberately distinguishes:
 
 - supported multi-threaded calls and native callback races;
-- unsupported synchronous reentry from the downstream sink into the same Hub;
+- unsupported synchronous reentry from the downstream sink into the same BackendGate;
 - caller-owned asynchronous follow-up work;
 - backend-owned native serialization and correlation;
-- Hub-owned assembly, ingress, and close boundaries.
+- BackendGate-owned assembly, ingress, and close boundaries.
 
 ## 2. Ground rules
 
 ### 2.1 Commands are dispatch requests
 
-A command method's synchronous `Result` only reports whether dispatch was accepted or rejected. Native/BLE completion is reported later through events.
+A command method's synchronous `Result` only reports whether dispatch was accepted or rejected. Completion travels through events and can arrive before dispatch returns.
 
 The backend acceptance point must atomically establish all correlation and cleanup ownership needed for future callbacks. Before that point, rejection must leave no callback source or later event path. After that point, native outcomes must not be converted back into a synchronous dispatch error.
 
@@ -34,12 +34,12 @@ The backend acceptance point must atomically establish all correlation and clean
 - perform only bounded validation, copying, or enqueueing;
 - avoid waiting for BLE progress, native callbacks, backend locks, UI work, disk, or network;
 - avoid panic and express expected rejection as `EventSinkError`;
-- never synchronously call a command or `dispose` on the same `BleHub`;
+- never synchronously call a command or `dispose` on the same `BackendGate`;
 - enqueue follow-up work onto caller-owned execution before returning.
 
 The sink may use a channel, actor, runtime task queue, UI dispatcher, or another application-owned mechanism. `Ok(())` means that mechanism accepted the delivery attempt; it does not mean business processing completed.
 
-Synchronous same-Hub sink reentry is a contract violation rather than a supported concurrency case. Supporting it would require recursive delivery semantics, callback-owner tracking, special close behavior, and additional cross-lock rules for little practical value.
+Synchronous sink reentry into the same BackendGate is a contract violation rather than a supported concurrency case. Supporting it would require recursive delivery semantics, callback-owner tracking, special close behavior, and additional cross-lock rules for little practical value.
 
 ### 2.3 Native late callbacks remain supported
 
@@ -47,31 +47,31 @@ Prohibiting sink reentry does not weaken native callback handling. BLE APIs may 
 
 ### 2.4 Core owns no execution runtime
 
-BleHub core does not add a worker thread, executor, mailbox, timer, retry loop, or public event pump. Native backends use unavoidable platform execution contexts. Downstream applications own business execution.
+`bleng-core` does not add a worker thread, executor, mailbox, timer, retry loop, or public event pump. Native backends use unavoidable platform execution contexts. Downstream applications own business execution.
 
 ## 3. Synchronization boundaries
 
 | Boundary | Ownership | Protects | Does not protect |
 |---|---|---|---|
-| Hub command/close gate | `BleHub` | Backend slot and command-versus-dispose exclusion | Full cleanup completion, event delivery, BLE state, downstream queue |
-| Lifecycle mutex and Condvar | `BleHub` | `Open -> Closing -> Closed(result)`, unique closer, concurrent waiters, cached cleanup result | Command dispatch, ingress, native cleanup execution, BLE state |
+| Command/close gate | `BackendGate` | Backend slot and command-versus-dispose exclusion | Full cleanup completion, event delivery, BLE state, downstream queue |
+| Lifecycle mutex and Condvar | `BackendGate` | `Open -> Closing -> Closed(result)`, unique closer, concurrent waiters, cached cleanup result | Command dispatch, ingress, native cleanup execution, BLE state |
 | Event ingress mutex | `EventIngressState` | Binding/active/closed phase, sink ownership, serial `on_event`, close drain | BLE correlation, command state, downstream business work |
-| Apple serial queue | `AppleBleBackend` | CoreBluetooth objects, delegate callbacks, Apple backend mutable state | Rust Hub ownership, downstream execution |
+| Apple delegate queue and state lock | `AppleBackend` | CoreBluetooth objects, delegate callbacks, Apple backend mutable state | Rust BackendGate ownership, downstream execution |
 | Connection/GATT/RSSI controllers | Platform backend | Native correlation, generations, FIFO ownership, retirement barriers | Caller timeout/retry/business state |
-| One-shot assembly registry mutex | `crates/blehub` assembly | Ticket/entry transitions and ownership extraction | Foreign construction, final sink/entry destruction, Hub cleanup, event routing |
-| Tauri emission gate and task ownership | Integration | Entered emission versus stop, bounded transport and task retirement | Core ingress/native cleanup, frontend processing or caller command state |
+| Observation lanes | Private `ObservationRouter` in `bleng` | Owner-scoped registration, bounded delivery and revocation | Operation admission and completion, native handle ownership |
+| Mobile retention | `bleng-ffi` | Host holds and retires a `Central` by process-local owner ID | BLE event routing, manager or connection identity |
 
 The supported lock/lifecycle order is:
 
 ```text
 command:
-  Hub read guard
+  BackendGate read guard
   -> short backend dispatch
   -> release read guard
 
 dispose owner:
   lifecycle mutex: claim Open -> Closing, then release mutex
-  -> Hub write guard waits for entered commands
+  -> BackendGate write guard waits for entered commands
   -> take backend slot and release write guard
   -> ingress close/drain and sink release
   -> backend dispose through local strong ownership
@@ -90,45 +90,41 @@ event:
   -> release ingress mutex
 ```
 
-Neither the Hub command gate nor lifecycle mutex crosses ingress drain or native cleanup. `Closing` claims cleanup ownership; taking the backend slot closes command admission; publishing `Closed(result)` proves cleanup completed. An empty slot is not a completion barrier. Condvar waiting adds no core runtime or execution queue. Event ingress does not acquire the command gate, so synchronous backend push during dispatch is allowed; same-Hub sink reentry is not. Platform teardown that may trigger callbacks occurs only after correlation retirement.
+Neither the BackendGate command gate nor lifecycle mutex crosses ingress drain or native cleanup. `Closing` claims cleanup ownership; taking the backend slot closes command admission; publishing `Closed(result)` proves cleanup completed. An empty slot is not a completion barrier. Condvar waiting adds no core runtime or execution queue. Event ingress does not acquire the command gate, so synchronous backend push during dispatch is allowed; sink reentry into the same BackendGate is not. Platform teardown that may trigger callbacks occurs only after correlation retirement.
 
-## 4. Core and Hub case matrix
+## 4. BackendGate case matrix
 
 | Case | Required behavior | Mechanism | Evidence or test shape |
 |---|---|---|---|
-| Multiple threads issue commands | Commands may overlap at the Hub boundary; backend sees valid calls without use-after-free | Shared Hub read guard plus backend-specific serialization | Concurrent dispatch stress; backend counters and lifecycle accounting |
+| Multiple threads issue commands | Commands may overlap at the BackendGate boundary; backend sees valid calls without use-after-free | Shared BackendGate read guard plus backend-specific serialization | Concurrent dispatch stress; backend counters and lifecycle accounting |
 | Two commands reuse an exclusive caller ID/resource | Exactly one is accepted according to backend policy; rejection occurs before native submission | Backend serialized validation and correlation registry | Same-ID and same-peripheral collision tests |
 | Command starts before dispose | Dispose waits until the entered backend method returns | Read/write exclusion on backend slot | Blocking backend command, concurrent dispose, completion ordering |
-| Dispose starts before a new command | Backend slot becomes `None`; the command returns `Closed` and never reaches backend | Slot `take()` under write guard | `dispose_releases_command_gate_before_waiting_for_ingress_drain` |
+| Backend slot removed before a valid dispatch | Backend slot becomes `None`; the command returns `Closed` and never reaches backend | Slot `take()` under write guard | `dispose_releases_command_gate_before_waiting_for_ingress_drain` |
 | Dispose waits on an active sink callback | Command gate is already released; close waits only on ingress mutex | Take slot, release write guard, then ingress close | Block sink, begin dispose, verify new command returns `Closed`, release sink |
 | Concurrent/repeated dispose during ingress drain | All callers wait until drain and cleanup finish; none returns success merely because the slot is empty | `Open -> Closing -> Closed(result)` and Condvar wait loop | Block sink, start two disposers, verify both wait for drain/cleanup |
 | Concurrent/repeated dispose during backend cleanup | One cleanup owner; every caller returns the same cached result after release | Lifecycle result published only after backend dispose/drop | Block cleanup, start second disposer, then verify common completion/result |
-| Backend cleanup returns an error | Hub remains closed, releases safely releasable ownership, and returns the same error on later dispose | `Closed(Some(error))` and notify-all, not `None -> Ok` | Failing-dispose and concurrent cleanup-result tests |
-| Backend has an extra external `Arc` owner | Hub still closes ingress and backend releases its root handle | Backend `dispose` contract, weak ingress state | Extra-backend-owner root-release test |
-| Hub drops without explicit dispose | Same close algorithm runs as fallback | `Drop` delegates to `dispose` | Lifecycle/drop stress |
+| Backend cleanup returns an error | BackendGate remains closed, releases safely releasable ownership, and returns the same error on later dispose | `Closed { error: Some(error), counts }` and notify-all, not `None -> Ok` | Failing-dispose and concurrent cleanup-result tests |
+| Backend has an extra external `Arc` owner | BackendGate still closes ingress and backend releases its root handle | Backend `dispose` contract, weak ingress state | Extra-backend-owner root-release test |
+| BackendGate drops without explicit dispose | Same close algorithm runs as fallback | `Drop` delegates to `dispose` | Lifecycle/drop stress |
 | Command gate is poisoned | Close continues safe cleanup; command returns backend-unavailable diagnostic | Poison recovery policy at narrow lock boundary | Focused poison injection where practical |
 | Constructor capability query fails | Backend is best-effort disposed; sink is released; no ingress bind remains | Constructor rollback | Assembly-failure tests |
-| Rust-owned host drops an assembly before attach | Remove the ticket under registry mutex; release the pending sink after unlocking | `BackendAssembly` RAII extracts the entry before destruction | Pending sink destructor that checks/reenters assembly registry |
-| Assembly finish/cancellation encounters an unexpected entry | Extract first; destroy entry/foreign ownership and dispose unclaimed Hub outside the registry mutex | Entry ownership, not just explicit dispose calls, obeys the lock boundary | Unexpected-entry/finish-failure destruction and rollback cases |
-| Assembly guard drops while foreign attach is constructing the Hub | Attach observes cancellation; any successfully constructed Hub is disposed outside the registry mutex | `Attaching -> Cancelled` transition plus post-construction check | Blocking attach/drop race test |
-| Assembly guard drops after attach but before finish | Unclaimed Hub is removed and disposed exactly once outside the registry mutex | `Attached` ownership remains in the guard-controlled slot | Drop-attached assembly test |
-| Assembly finishes successfully | `Arc<BleHub>` ownership transfers to the Rust caller; guard drop performs no cleanup | Consuming `finish()` marks the guard complete only after a successful take | Finish-transfer test |
-| Duplicate, unknown, or late foreign attach | Reject without replacing a live slot or aliasing an old Hub | Monotonic ticket plus explicit entry-state validation | Unknown/duplicate/late attach tests |
+| Startup is cancelled during assembly | Dispose exactly once, including cancellation before gate ownership transfers | `Central` startup guard and Rust assembly rollback | Cancel before admission and during bind |
+| Rollback fails or leaves nonzero counts | Preserve the primary error and report `BackendError::BackendCleanup` | Check counts after disposal | Fail bind with a retained resource |
 | Backend pushes while ingress is binding | Push returns `Closed`; activation fails; constructor rolls back | `Binding { push_attempted }` phase | Bind-time push test |
-| Bind fails after retaining handle incorrectly | Hub closes state and invokes backend cleanup; weak route dies | Constructor rollback and weak ingress state | Malicious/error backend assembly test |
+| Bind fails after retaining handle incorrectly | BackendGate closes state and invokes backend cleanup; weak route dies | Constructor rollback and weak ingress state | Malicious/error backend assembly test |
 
 ## 5. Event-ingress case matrix
 
 | Case | Required behavior | Mechanism | Important limitation |
 |---|---|---|---|
-| Multiple native callback threads push simultaneously | `on_event` calls for one Hub never run concurrently | One ingress mutex covers validation and sink call | Mutex acquisition order is observed delivery-attempt order, not a platform causal total order |
+| Multiple native callback threads push simultaneously | `on_event` calls for one BackendGate never run concurrently | One ingress mutex covers validation and sink call | Mutex acquisition order is observed delivery-attempt order, not a platform causal total order |
 | Push races with external close | An admitted callback finishes; close then marks closed and releases sink | Same mutex is delivery and close-drain boundary | Sink must return promptly |
 | Push after logical close | Return `Closed`; do not call sink | Closed phase | Backend stops the current event batch after `Closed` |
-| Push after Hub/state destruction | Weak upgrade fails and returns `Closed` | Handle owns only `Weak<EventIngressState>` | Late native handles are safe no-ops |
+| Push after BackendGate/state destruction | Weak upgrade fails and returns `Closed` | Handle owns only `Weak<EventIngressState>` | Late native handles are safe no-ops |
 | Invalid event reaches ingress | Reject current attempt as `InvalidEvent` | Wire-invariant validation under ingress mutex | Backend logs and continues later events; it does not retry |
 | Sink returns typed rejection | Return `DownstreamFailed` for that attempt | `EventSinkError` mapping | Rejection is not a BLE failure and does not restore correlation |
 | Sink panics | Contain panic at the exact sink-call boundary and return `DownstreamFailed` | Narrow `catch_unwind` | Panic remains a sink contract violation |
-| Sink synchronously reenters same Hub | Unsupported and prohibited | Contract and caller-owned handoff | Implementations must queue follow-up work instead |
+| Sink synchronously reenters same BackendGate | Unsupported and prohibited | Contract and caller-owned handoff | Implementations must queue follow-up work instead |
 | Sink blocks indefinitely | Violates contract and can block native callback progress and close | Contract, bounded downstream design | Use nonblocking/bounded enqueue with telemetry |
 | Domain event is rejected but terminal remains | Backend consumes rejection, completes local cleanup, and still attempts terminal | Per-event ingress status handling | Only `Closed` stops the rest of a batch |
 
@@ -150,13 +146,13 @@ Neither the Hub command gate nor lifecycle mutex crosses ingress drain or native
 | Adapter becomes unavailable during connect | Fail connect and terminal exactly once when state loss supplies completion evidence | Drain connection route and compose connect failure |
 | Adapter becomes unavailable during accepted disconnect | Preserve successful logical disconnect semantics | Emit successful `Disconnected`, then successful disconnect terminal |
 | Adapter loss with active scan | Stop native scan and emit one failed scan-stop result | Retire scan session before event push |
-| Adapter loss with pending GATT/RSSI | Retire each accepted operation once before native cleanup | Controller retirement under Apple serial queue |
+| Adapter loss with pending GATT/RSSI | Retire each accepted operation once before native cleanup | Controller retirement under Apple delegate queue and state lock |
 | Dispose races with CoreBluetooth callback | Whichever enters the Apple queue first owns the transition; later route lookup fails | Backend-owned serial queue and closed lifecycle |
-| Callback arrives from replacement object with same UUID | Ignore it | Exact `ObjectIdentifier` plus generation, not UUID alone |
+| Callback arrives from replacement object with same UUID | Ignore it | Exact native object identity plus generation, not UUID alone |
 | Connection generation/ID space exhausts | Fail closed without wrap or reuse | Monotonic allocator with explicit exhausted state |
 | Two Apple backend instances compete for controller ownership | Reject the second active owner | Process-level Apple backend lease |
 
-An accepted operation does not imply that every native platform will eventually call back. Caller-owned timeout policy remains necessary. When a concrete state transition such as adapter loss or route retirement gives the backend a completion point, the backend makes at most one terminal attempt. Hub disposal is different: it abandons pending projections and revokes not-yet-mature terminal obligations rather than manufacturing command events during shutdown.
+An accepted operation does not imply that every native platform will eventually call back. Caller-owned timeout policy remains necessary. When a concrete state transition such as adapter loss or route retirement gives the backend a completion point, the backend makes at most one terminal attempt. BackendGate disposal is different: it abandons pending projections and revokes not-yet-mature terminal obligations rather than manufacturing command events during shutdown.
 
 ## 7. GATT discovery and I/O case matrix
 
@@ -165,9 +161,9 @@ An accepted operation does not imply that every native platform will eventually 
 | Duplicate service/characteristic/descriptor UUIDs | Preserve every native instance | Native-object-backed opaque IDs; never UUID-key operation maps |
 | Discovery callback belongs to old connection generation | Ignore it | Connection generation and exact peripheral identity |
 | Partial aggregate discovery fails | Publish no partial replacement database | Draft hierarchy committed only after every level succeeds |
-| Services invalidate during pending discovery | Fail pending discovery and quarantine stale callbacks | Service-invalidation generation quarantine until connection retirement |
-| Rediscovery starts with active subscriptions | Native unsubscribe each route before replacing database | Shared FIFO emits ordered retirement actions |
-| Rediscovery unsubscribe callback fails | Do not keep ambiguous routes alive | Fail closed and cancel connection |
+| Services invalidate during pending discovery | Fail the pending operation and fence outstanding callbacks | A matching callback drains the fence. The watchdog retires the link if it never arrives. |
+| Rediscovery requested with active subscriptions | Refuse discovery until the caller disables those routes | L2 admission and independent native checks preserve the subscriptions |
+| Discovery succeeded but its receipt was claimed late | The result may describe an expired database | The lifetime signal stays revoked even without a notification reader |
 | Multiple GATT operations on one connection | Preserve FIFO and one native callback owner | Shared per-connection I/O/subscription queue |
 | Different connections have work | Progress independently | One queue per exact connection correlation |
 | Queue reaches capacity | Reject before mutation or native call | 1,024-operation per-connection admission cap |
@@ -178,14 +174,13 @@ An accepted operation does not imply that every native platform will eventually 
 | Payload exceeds wire hard limit | Reject synchronously before acceptance | Shared DTO validation |
 | Payload exceeds current platform write maximum | Produce accepted command terminal failure without native write | Separate with-response/without-response native limits |
 | `didUpdateValueFor` could be read or notification | Never guess using "next value" heuristics | Explicit read/subscription mutual exclusion and exact route arbitration |
-| Active notification value races with read | Route to subscription; disallow ambiguous read admission | Subscription route takes precedence while active/transitioning |
+| Stable subscription and explicit read | Allow only independent value snapshots (Android API 33+) | L1 and L2 apply `GattAccess::conflicts_with` to their own evidence. Reads and subscription transitions exclude one another. |
 | Notification enable callback reports wrong native state | Fail command without falsely publishing enabled | Compare requested state with `isNotifying` |
 | Disable fails | Preserve the still-active subscription route | Restore active phase and continue accepting values |
-| Disable succeeds then a stale value arrives | Preserve old correlation only for quarantine; never route to a new subscription/read | Value-route retirement barrier |
+| Apple disable followed by an unowned value | Drop the update and reject reads on the same native object, even after rediscovery | Weak object identity survives logical handle changes. Re-enabled notifications use the confirmed live route. The callback carries no send-generation tag. |
 | Disconnect/dispose with active notification | Retire logical route first, then best-effort native unsubscribe | Ordered identity-deduplicated cleanup characteristics |
 | Native unsubscribe itself triggers callbacks | Callback sees retired route/barrier and cannot resurrect state | Callback-first teardown |
-| Callback/value-route barriers exceed safe capacity | Emit one explicit internal safety fault and globally fail closed | Safe cap 128, retain 129th route, latch once, reject future admission |
-| Safety fault drains unrelated live routes | Fail each pending command once, stop scan, cancel connections, emit backend fault | Backend-wide safety handler after controller latch |
+| Apple notification source budget exhausted | Refuse a new distinct source on that link with `ResourceExhausted` | Reclaim dead weak identities and preserve live fences. See [`Connection::validate_subscription`](../../../backends/apple/src/model.rs). |
 
 ### Windows driver and cleanup ownership
 
@@ -252,9 +247,9 @@ For Apple, `setNotifyValue(false, for:)` is best effort during disconnect/dispos
 
 ### 11.1 Do not support unnecessary sink reentry
 
-Allowing `on_event -> same Hub command/dispose` creates recursive delivery, command/close lock-order, and callback-lifetime problems. A one-step caller-owned queue handoff removes the entire class without reducing real BLE capability.
+Allowing `on_event -> same BackendGate command/dispose` creates recursive delivery, command/close lock-order, and callback-lifetime problems. A one-step caller-owned queue handoff removes the entire class without reducing real BLE capability.
 
-### 11.2 Do not hold Hub ownership locks across ingress drain or native cleanup
+### 11.2 Do not hold BackendGate ownership locks across ingress drain or native cleanup
 
 Once the backend slot is `None`, new wire-valid commands can return `Closed`, but another disposer must still wait for `Closed(result)` through the lifecycle Condvar. Keeping the write guard while waiting for callbacks or foreign cleanup permits AB/BA cycles; removing that guard without adding a completion barrier permits premature success. Both boundaries are required.
 
@@ -276,7 +271,7 @@ No-response write completion is local submission. Logical disconnect does not gu
 
 ### 11.7 Keep lock roles disjoint
 
-A lock should protect one ownership domain. Hub ownership, event delivery, and native BLE state use separate boundaries with an explicit order. Avoid taking one while calling code that can acquire another unless the contract proves the call cannot reenter.
+A lock should protect one ownership domain. BackendGate ownership, event delivery, and native BLE state use separate boundaries with an explicit order. Avoid taking one while calling code that can acquire another unless the contract proves the call cannot reenter.
 
 ### 11.8 Prefer deterministic state-machine tests before RF
 
@@ -284,12 +279,12 @@ Most race invariants can be tested using exact fake object identities, scripted 
 
 ### 11.9 Tauri handoff and teardown are integration responsibilities
 
-The maintained plugin splits setup/lifecycle, commands, events, and projection
-into separate modules. Its sink uses bounded futures MPSC `channel(128)` plus
-one reserved slot for its single sender. Overflow closes the source, wakes the
-task, best-effort projects a transport error, and initiates Hub cleanup. It does
-not silently drop a terminal and continue, guarantee fault delivery, or inject
-a synthetic BLE fault into core ingress.
+The [current plugin](../../../integrations/tauri-plugin-bleng/src/lib.rs) opens `Bleng` directly.
+The active window/session owns its pulls and local handles. Test detach, cancellation and
+shutdown races against those handles. Reopening creates a fresh owner. The host retains the resource ID
+sequence across reopen. Old callbacks and peripheral handles remain invalid.
+
+The following cases document the retired event-emission plugin and its bounded channel.
 
 | Case | Required behavior | Boundary |
 |---|---|---|

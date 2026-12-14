@@ -2,7 +2,8 @@
 //! Subscription-local tests are mounted by subscription.rs in its own privacy boundary.
 
 use bleng_core::{
-    CommandId, ConnectionId, GattCharacteristicId, GattDescriptorId, GattSessionId, PeripheralId,
+    BondState, CommandId, ConnectionId, GattCharacteristicId, GattDescriptorId, GattSessionId,
+    PeripheralId,
 };
 
 use crate::waiter::WaiterError;
@@ -60,7 +61,7 @@ impl ReservationCoordinator {
         peripheral_id: PeripheralId,
         command_id: CommandId,
     ) {
-        self.reserve_io(peripheral_id, command_id, IoKind::CreateBond);
+        self.reserve_io(peripheral_id, command_id, IoKind::Bond(BondState::Bonded));
     }
 
     pub(in crate::runtime) fn reserve_remove_bond(
@@ -68,7 +69,7 @@ impl ReservationCoordinator {
         peripheral_id: PeripheralId,
         command_id: CommandId,
     ) {
-        self.reserve_io(peripheral_id, command_id, IoKind::RemoveBond);
+        self.reserve_io(peripheral_id, command_id, IoKind::Bond(BondState::None));
     }
 
     pub(in crate::runtime) fn reserve_refresh_gatt_cache(
@@ -180,7 +181,7 @@ impl ConnectionReservations {
         peripheral_id: PeripheralId,
         command_id: CommandId,
     ) {
-        self.reserve_io(peripheral_id, command_id, IoKind::CreateBond);
+        self.reserve_io(peripheral_id, command_id, IoKind::Bond(BondState::Bonded));
     }
 
     pub(in crate::runtime) fn reserve_read(

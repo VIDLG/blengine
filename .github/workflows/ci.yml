@@ -43,14 +43,17 @@ jobs:
       - name: Rust Workspace & Conformance Tests
         run: pixi run just test::all
 
-      - name: TypeScript Schema, 6-File API Snapshots & 3-Surface Parity
+      - name: TypeScript Schema, 6-File API Snapshots & Shared JS
         run: |
           pixi run just binding::ts-check
-          pixi run just binding::snapshot-check
+          pixi run just binding::snapshot-compare
           pixi run just binding::freeze-inventory-check
-          pixi run just binding::api-parity
+          pixi run just binding::shared-js-check
 
-      - name: Python Host Tooling & Scene Schema Suite
+      # The host suite includes tools/tests/abi. Keep diagnostics in the job log on ephemeral runners.
+      - name: Python Host Tooling, 3-Surface Parity & Scene Schema Suite
+        env:
+          BLENG_VERBOSE: "true"
         run: TMPDIR="$(realpath /tmp)" pixi run just test::tools
 
   apple-and-web:
@@ -61,7 +64,7 @@ jobs:
 
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
-          environments: default
+          environments: default apple-ci
           cache: true
 
       - uses: actions/cache@v6
@@ -79,7 +82,18 @@ jobs:
           pixi run just desktop::check-apple
           pixi run python -m unittest tools.tests.react_native.test_recipe_wiring -q
 
+      - name: Stage, Symbol-Audit & Smoke Test BlengFfi XCFramework
+        env:
+          BLENG_DIST: dist-apple
+        run: |
+          pixi run -e apple-ci just ffi::apple-bleng-package
+          pixi run -e apple-ci just package::apple
+          pixi run -e apple-ci just package::verify
+          pixi run -e apple-ci just package::apple-smoke
+
       - name: Shared Dashboard Typecheck, Unit Tests & React Compiler Build
+        env:
+          BLENG_VERBOSE: "true"
         run: |
           pixi run pnpm --dir frontends/dashboard install --frozen-lockfile
           pixi run just desktop::web-gate
@@ -96,8 +110,11 @@ jobs:
           pixi run just tauri::bundle-check
           pixi run just tauri::workbench-test
 
+      - name: In-memory lifecycle, lease and capacity stress
+        run: pixi run just test::offline-stress
+
   react-native:
-    name: React Native JSI Package & Consumer
+    name: React Native JSI Package, Consumer & Tauri Guest Contracts
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -127,6 +144,9 @@ jobs:
           npm --prefix integrations/react-native-bleng run typecheck
           npm --prefix tests/consumers/react-native-bleng run typecheck
           npm --prefix tests/consumers/react-native-bleng test -- --ci
+
+      - name: Tauri Guest Behavior (checkout, shared Jest toolchain)
+        run: npm --prefix tests/consumers/react-native-bleng test -- --ci --config ../../../tools/abi/tauri-guest.jest.cjs
 
       - name: Quickstart Typecheck & React Compiler Transform
         run: |

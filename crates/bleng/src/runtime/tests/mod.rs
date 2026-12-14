@@ -8,6 +8,7 @@ mod connection;
 mod gatt;
 mod id_allocation;
 mod initialization;
+mod inventory;
 mod lifecycle;
 mod multi_device;
 mod notifications;

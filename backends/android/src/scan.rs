@@ -22,6 +22,7 @@ use bleng_core::{
     StartScanCommand,
 };
 
+use crate::link::ClientId;
 use crate::model::State;
 
 /// How many starts Android admits inside one [`SCAN_START_WINDOW`] before it silently degrades.
@@ -66,10 +67,9 @@ impl ScanThrottle {
 /// Why a scan start whose framework call has not returned yet was aborted in flight.
 #[derive(Debug)]
 pub(crate) enum PendingScanFailure {
-    /// `ScanCallback.onScanFailed(errorCode)` arrived before `startScan()` returned; Android
-    /// already dropped the scan.
+    /// The Java callback already claimed cleanup before forwarding the failure.
     ScanFailed(i32),
-    /// The adapter left `PoweredOn` before `startScan()` returned; if `startScan()` still reports
+    /// Radio or scan access was lost before `startScan()` returned; if it still reports
     /// `Ok(())`, stop the orphaned platform scan.
     AdapterUnavailable(BleEventError),
 }
@@ -88,9 +88,17 @@ pub(crate) fn begin_start(
     state: &mut State,
     command: &StartScanCommand,
     now: Instant,
-) -> Result<(), CommandDispatchError> {
+) -> Result<ClientId, CommandDispatchError> {
     if state.scans.is_active() {
         return Err(invalid_state("an Android scan is already active"));
+    }
+    if state.adapter.as_ref().is_some_and(|snapshot| {
+        snapshot.state != bleng_core::AdapterState::PoweredOn
+            || snapshot.scan_authorization != bleng_core::AuthorizationState::Authorized
+    }) {
+        return Err(invalid_state(
+            "Android scan availability changed during start",
+        ));
     }
     if let Err(wait) = state.scan_throttle.admit(now) {
         return Err(CommandDispatchError::ResourceExhausted {
@@ -102,6 +110,10 @@ pub(crate) fn begin_start(
             ),
         });
     }
+    let client = ClientId::allocate().ok_or_else(|| CommandDispatchError::ResourceExhausted {
+        detail: "Android scan client ids exhausted".to_owned(),
+    })?;
+    state.scan_client = Some(client);
     state
         .scans
         .start(command.scan_session_id, command.options.clone());
@@ -109,7 +121,7 @@ pub(crate) fn begin_start(
         session: command.scan_session_id,
         failure: None,
     });
-    Ok(())
+    Ok(client)
 }
 
 /// Settles a start after its framework call returned.
@@ -136,6 +148,9 @@ pub(crate) fn finish_start(
         .scans
         .active()
         .is_some_and(|active| active.session_id == scan_id);
+    if started.is_err() || failure.is_some() || !ours {
+        state.scan_client = None;
+    }
     match (started, failure) {
         (Err(error), _) => {
             if ours {
@@ -187,7 +202,16 @@ pub(crate) fn finish_start(
 ///
 /// Inside a start's window the failure becomes that start's terminal; otherwise it retires the
 /// active scan with a typed `ScanStopped` error. The seam has already dropped its scanner.
-pub(crate) fn on_scan_failed(state: &mut State, error_code: i32, events: &mut Vec<BleEvent>) {
+pub(crate) fn on_scan_failed(
+    state: &mut State,
+    client: ClientId,
+    error_code: i32,
+    events: &mut Vec<BleEvent>,
+) {
+    if state.scan_client != Some(client) {
+        return;
+    }
+    state.scan_client = None;
     let active = state.scans.active().map(|active| active.session_id);
     if let Some(pending) = state.scan_start.as_mut()
         && active == Some(pending.session)

@@ -152,6 +152,15 @@ class CentralGattSessionFacade implements BlengGattSession {
     }
     return other === this
   }
+
+  async awaitInvalidated(timeoutMs?: number): Promise<void> {
+    const budget = resolveTimeoutMs(timeoutMs)
+    try {
+      await this.session.awaitInvalidated(budget)
+    } catch (error) {
+      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
+    }
+  }
 }
 
 class GattServiceFacade implements BlengGattService {
@@ -320,7 +329,7 @@ class CentralSubscriptionFacade implements BlengSubscription {
   /** Items already pulled from native but not yet handed to the caller, in order. */
   private buffered: BlengSubscriptionEvent[] = []
   private detached = false
-  private generation = 0
+  private pulling = false
 
   constructor(
     private readonly notifications: CentralNotificationsLike,
@@ -362,12 +371,18 @@ class CentralSubscriptionFacade implements BlengSubscription {
     if (ready !== undefined) {
       return ready
     }
-    const generation = this.generation
+    // The native pull guard can be released before its batch reaches JS.
+    if (this.pulling) {
+      throw new BlengOperationError({
+        domain: 'delivery',
+        code: 'delivery.pull_busy',
+        message: 'another notification pull is pending',
+      })
+    }
+    this.pulling = true
     try {
-      const items = toSubscriptionBatch(
-        await this.notifications.nextObservations(NOTIFICATION_BATCH, budget),
-      )
-      if (this.detached || this.generation !== generation) {
+      const batch = await this.notifications.nextObservations(NOTIFICATION_BATCH, budget)
+      if (this.detached) {
         throw new BlengOperationError({
           domain: 'delivery',
           code: 'delivery.detached',
@@ -378,14 +393,15 @@ class CentralSubscriptionFacade implements BlengSubscription {
         this.buffered = []
         return { kind: 'ended', ended: { reason: 'ownerClosed' } }
       }
-      const first = items.shift() as BlengSubscriptionEvent
-      this.buffered.push(...items)
-      return first
+      this.buffered = toSubscriptionBatch(batch)
+      return this.buffered.shift() as BlengSubscriptionEvent
     } catch (error) {
       if (error instanceof BlengOperationError) {
         throw error
       }
       throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
+    } finally {
+      this.pulling = false
     }
   }
 
@@ -411,7 +427,6 @@ class CentralSubscriptionFacade implements BlengSubscription {
 
   detach(): void {
     this.detached = true
-    this.generation += 1
     this.buffered = []
     try {
       this.notifications.detach()

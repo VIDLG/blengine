@@ -81,28 +81,15 @@ pub(crate) fn ble_failure(
     bleng::failure::ble_failure(domain, path, error)
 }
 
-const MAX_TIMEOUT_MS: u32 = 86_400_000;
-
 /// Validates a foreign timeout before any operation takes its result slot or installs a pull.
 pub(crate) fn validate_timeout(timeout_ms: u32) -> Result<u64, BlengFfiError> {
-    if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
+    if !(1..=bleng_core::MAX_OPERATION_TIMEOUT_MS).contains(&u64::from(timeout_ms)) {
         return Err(BlengFfiError::from(OperationFailure::input(
             "invalid_timeout",
             "timeout must be an integer between 1 ms and 24 hours",
         )));
     }
     Ok(u64::from(timeout_ms))
-}
-
-pub(crate) async fn wait_unit(
-    operation: &Operation<()>,
-    timeout_ms: u32,
-) -> Result<(), BlengFfiError> {
-    let timeout_ms = validate_timeout(timeout_ms)?;
-    operation
-        .wait(timeout_ms)
-        .await
-        .map_err(|error| BlengFfiError::from(bleng_failure(FailureDomain::Operation, error)))
 }
 
 pub(crate) async fn wait_value<T: Send + 'static>(

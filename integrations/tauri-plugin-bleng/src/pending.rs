@@ -12,6 +12,7 @@ use bleng_core::{OperationKind, ScanSessionId};
 use serde_json::Value;
 
 use crate::error::{Failure, FailureExt};
+use crate::host::ScanTimer;
 use crate::views::Project;
 
 /// Type-erased terminal view of one plain submitted [`Operation`] for `wait_operation`.
@@ -48,11 +49,11 @@ pub(crate) struct SubscriptionTarget {
     pub(crate) characteristic: u64,
 }
 
-/// Everything a scan start's typed wait needs: command handle, delivery lane, and auto-stop budget.
+/// The timer follows the delivery lane from its pending slot into the installed scan.
 pub(crate) struct ScanStartSubmission {
     pub(crate) command: Arc<StartScanOperation>,
     pub(crate) delivery: Arc<ScanDelivery>,
-    pub(crate) stop_after_ms: Option<u64>,
+    pub(crate) timer: Option<Arc<ScanTimer>>,
 }
 
 /// Everything an enable's typed wait installs.
@@ -74,6 +75,15 @@ pub(crate) enum GenericCompletion {
 #[derive(Clone)]
 pub(crate) enum Submitted {
     Plain(Arc<dyn Pending>),
+    DiscoverGatt {
+        command: Arc<bleng::DiscoverGattOperation>,
+        validity: bleng::lanes::GattSessionValidity,
+    },
+    RefreshGatt {
+        command: Arc<bleng::RefreshGattCacheOperation>,
+        connection: u64,
+        session: Option<u64>,
+    },
     Connect {
         command: Arc<ConnectOperation>,
         lane: Arc<ConnectionLane>,
@@ -81,7 +91,7 @@ pub(crate) enum Submitted {
     ScanStart {
         command: Arc<StartScanOperation>,
         delivery: Arc<ScanDelivery>,
-        stop_after_ms: Option<u64>,
+        timer: Option<Arc<ScanTimer>>,
     },
     StopScan {
         command: Arc<StopScanOperation>,
@@ -146,11 +156,11 @@ impl Submitted {
             Self::ScanStart {
                 command,
                 delivery,
-                stop_after_ms,
+                timer,
             } => Ok(ScanStartSubmission {
                 command,
                 delivery,
-                stop_after_ms,
+                timer,
             }),
             other => Err(other.kind()),
         }
@@ -174,6 +184,8 @@ impl Submitted {
     fn cancel_handle(&self) -> CancelHandle {
         match self {
             Self::Plain(pending) => pending.cancel_handle(),
+            Self::DiscoverGatt { command, .. } => command.cancel_handle(),
+            Self::RefreshGatt { command, .. } => command.cancel_handle(),
             Self::Connect { command, .. } => command.cancel_handle(),
             Self::ScanStart { command, .. } => command.cancel_handle(),
             Self::StopScan { command, .. } => command.cancel_handle(),

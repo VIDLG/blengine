@@ -9,14 +9,22 @@ import { tauriTransport } from "@/tauri";
  * difference: this module is the only place that knows which host it is talking to.
  */
 export interface Transport {
-  send(request: ClientRequest): void;
+  /** True only for local dispatch acceptance, never a remote acknowledgement. */
+  send(request: ClientRequest): boolean;
   close(): void;
 }
+
+/** A local observation failure carries its scope without inventing a wire invalidation. */
+export type TransportFrame = Exclude<ServerFrame, { type: "error" }> | (
+  Extract<ServerFrame, { type: "error" }> & {
+    lostGattObservation?: { connection: string; session: string };
+  }
+);
 
 /** Events a transport reports. They must not fire synchronously inside the factory. */
 export interface TransportEvents {
   onOpen: () => void;
-  onFrame: (frame: ServerFrame) => void;
+  onFrame: (frame: TransportFrame) => void;
   /** `opened` is false when the channel never came up (a refused handshake). */
   onClose: (opened: boolean) => void;
 }
@@ -55,9 +63,9 @@ export function webSocketTransport(token: string, events: TransportEvents): Tran
 
   return {
     send(request) {
-      if (socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify(request));
-      }
+      if (socket.readyState !== WebSocket.OPEN) return false;
+      socket.send(JSON.stringify(request));
+      return true;
     },
     close() {
       socket.close();

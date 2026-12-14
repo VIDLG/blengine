@@ -11,6 +11,8 @@ flowchart TD
     Fake -->|"完整实现"| Trait["bleng_core::BleBackend"]
 ```
 
+同一会话内，挂起的读取在取消或断连前阻止变更该特征的订阅。默认 `FakeBackend` 在订阅生效期间允许写入，拒绝读取。用 `FakeBackend::with_value_callbacks(ValueCallbackMode::IndependentSnapshots)` 可验证同一特征的独立读取与通知。冲突、重复启用或停用与当前订阅不匹配的目标均返回 `InvalidState`，不产生事件，也不改变 CCCD。订阅变更同步完成，成功停用后即可恢复读取。
+
 ## 为什么独立成后端 crate 且默认关闭
 
 `FakeBackend` 走标准 `BleBackend` 派发与事件回流边界，不走任何内部捷径；同时它在 `bleng::provider` 中受默认关闭的 `in-memory-backend` feature 门控，确保正式移动/生产构建绝不会意外打入模拟电台代码。

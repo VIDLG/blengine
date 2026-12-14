@@ -19,6 +19,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict
+from enum import Enum
 from pathlib import Path
 from traceback import format_exception_only
 
@@ -27,12 +28,23 @@ from tools.io.evidence_files import signature
 from tools.io.evidence_io import read_small
 from tools.platform.android import adb
 from tools.platform.android import sdk as android_sdk
+from tools.platform.android.permission_control import _start_ticks
 from tools.platform.android.state_control import AndroidRadioController
 from tools.platform.android.toolchain import PACKAGES, sdk_root
+
+_STOP_SETTLE_SECONDS = 2.0
+_STOP_POLL_SECONDS = 0.1
 
 
 class _DeadlineExceeded(TimeoutError):
     """Budget expiry alone does not revoke separately verified cleanup authority."""
+
+
+class PinnedCleanup(Enum):
+    """Single-launch cleanup constraints for a managed Android session."""
+
+    STOP_LAUNCH = "stop-launch"
+    REQUIRE_ABSENT = "require-absent"
 
 
 class AndroidCandidateOwner:
@@ -264,6 +276,7 @@ class AndroidCandidateOwner:
         runner: Callable[..., subprocess.CompletedProcess[str]],
         cleanup: bool = False,
         hash_apk: bool = True,
+        missing_output: str | None = None,
     ) -> str:
         guard = lambda: self._guard(deadline, cleanup=cleanup, hash_apk=hash_apk)
         guard()
@@ -326,7 +339,10 @@ class AndroidCandidateOwner:
                     f"Android {label} command failed", error
                 ) from error
             raise
-        if result.returncode:
+        expected_code = (
+            1 if missing_output is not None and output.strip() == missing_output else 0
+        )
+        if result.returncode != expected_code:
             error = android_sdk.AndroidSdkError(
                 f"Android {label} failed (exit={result.returncode}); log={log}"
             )
@@ -412,9 +428,9 @@ class AndroidCandidateOwner:
             raise RuntimeError("shared UID or non-primary App UID is unsupported")
         return uid
 
-    def _require_absent(
-        self, deadline: float, uid: int | None, *, cleanup: bool = False
-    ) -> None:
+    def _app_processes(
+        self, deadline: float, uid: int | None, *, cleanup: bool, pid: int | None = None
+    ) -> list[tuple[int, int, str]]:
         output = self._adb(
             "processes",
             deadline,
@@ -429,6 +445,7 @@ class AndroidCandidateOwner:
         if not lines or lines[0].split() != ["PID", "UID", "ARGS"]:
             raise RuntimeError("malformed process inventory header")
         seen: set[int] = set()
+        matches = []
         for line in lines[1:]:
             fields = line.split(maxsplit=2)
             if (
@@ -442,13 +459,67 @@ class AndroidCandidateOwner:
             seen.add(int(fields[0]))
             name = fields[2].split()[0]
             if (
-                int(fields[1]) == uid
+                int(fields[0]) == pid
+                or int(fields[1]) == uid
                 or name == self._package
                 or name.startswith(self._package + ":")
             ):
+                matches.append((int(fields[0]), int(fields[1]), name))
+        return matches
+
+    def _require_absent(
+        self, deadline: float, uid: int | None, *, cleanup: bool = False
+    ) -> None:
+        if self._app_processes(deadline, uid, cleanup=cleanup):
+            raise RuntimeError(
+                "Android App/UID already running; refusing takeover or incomplete cleanup"
+            )
+
+    def _await_stopped(
+        self, deadline: float, launch: android_sdk.AndroidAppIdentity
+    ) -> None:
+        # am force-stop can return while ps still shows the dying task's
+        # bracketed, 15-byte Linux comm. Only a clean inventory proves exit.
+        until = min(deadline, time.monotonic() + _STOP_SETTLE_SECONDS)
+        path = f"/proc/{launch.pid}/stat"
+        missing = f"cat: {path}: No such file or directory"
+        gone = False
+        while rows := self._app_processes(
+            until, launch.uid, cleanup=True, pid=launch.pid
+        ):
+            if (
+                gone
+                or len(rows) != 1
+                or rows[0][:2] != (launch.pid, launch.uid)
+                or rows[0][2] not in (launch.package, f"[{launch.package[-15:]}]")
+            ):
                 raise RuntimeError(
-                    "Android App/UID already running; refusing takeover or incomplete cleanup"
+                    "unexpected Android App/UID process after force-stop"
                 )
+            stat_output = self._command(
+                "exit-stat",
+                adb.adb_command(self._serial, "shell", "cat", path),
+                until,
+                runner=adb.run_command,
+                cleanup=True,
+                missing_output=missing,
+            )
+            # The task may disappear between ps and cat. Never follow a PID
+            # that appears again after an observed disappearance.
+            gone = stat_output.strip() == missing
+            if not gone and _start_ticks(stat_output, launch.pid) != launch.start_ticks:
+                raise RuntimeError("Android start_ticks changed after force-stop")
+            boot = self._adb(
+                "exit-boot",
+                until,
+                "shell",
+                "cat",
+                "/proc/sys/kernel/random/boot_id",
+                cleanup=True,
+            )
+            if boot.removesuffix("\n") != launch.boot_id:
+                raise RuntimeError("Android boot_id changed after force-stop")
+            time.sleep(min(_STOP_POLL_SECONDS, self._remaining(until)))
 
     def _require_installed_apk(
         self, deadline: float, *, cleanup: bool = False, detail: str = ""
@@ -817,6 +888,7 @@ class AndroidCandidateOwner:
         *,
         deadline: float,
         release_retained: bool = False,
+        pinned_cleanup: PinnedCleanup | None = None,
     ) -> None:
         """App-only callback for ``phone.finish_app_observation``; never releases it.
 
@@ -829,9 +901,10 @@ class AndroidCandidateOwner:
         should only take actions it was authorised to take.
 
         A lane whose driver runs inside the App's own process cannot retain that process:
-        the instrumentation host owns it and ends it. That lane always stops the package,
-        and proves ownership by the installation (uid + installed digest) rather than by
-        the pid observed at launch.
+        the instrumentation host owns it and ends it. By default that lane stops the
+        package by installation ownership (uid + installed digest). Single-launch
+        callers can require the original process at stop or verify absence without
+        issuing a stop, even on failure.
         """
         if self._finalization_started:
             raise RuntimeError("Android finalization is one-shot")
@@ -850,6 +923,15 @@ class AndroidCandidateOwner:
             "identity": None if self._identity is None else asdict(self._identity),
         }
         try:
+            if pinned_cleanup is not None:
+                if (
+                    not isinstance(pinned_cleanup, PinnedCleanup)
+                    or not release_retained
+                ):
+                    raise ValueError("expected a pinned cleanup mode for App release")
+                result["pinned_cleanup"] = pinned_cleanup.value
+                if pinned_cleanup is PinnedCleanup.REQUIRE_ABSENT:
+                    result["action"] = "require-absent"
             self._guard(deadline, cleanup=True)
             if self._started and not self._launch_dispatched:
                 if self._install_incomplete:
@@ -871,15 +953,22 @@ class AndroidCandidateOwner:
                 )
             if self._user_and_uid(deadline, cleanup=True) != self._uid:
                 raise RuntimeError("Android package UID changed before cleanup")
-            if self._driver_runs_in_app_process:
-                # The instrumented run replaced the launched process with its own, so the
-                # installation is the proof: same UID, same installed base APK digest.
-                self._require_installed_apk(
+            if self._driver_runs_in_app_process or pinned_cleanup is not None:
+                path = self._require_installed_apk(
                     deadline, cleanup=True, detail=" before cleanup"
                 )
+                if pinned_cleanup is not None and path != self._identity.base_apk_path:
+                    raise RuntimeError(
+                        "pinned installed APK path changed before cleanup"
+                    )
             else:
                 self._read_identity(deadline, cleanup=True)
-            if stop:
+            if pinned_cleanup is PinnedCleanup.REQUIRE_ABSENT:
+                # A stop could mask a surviving process or kill a replacement.
+                self._require_absent(deadline, self._uid, cleanup=True)
+            elif stop:
+                if pinned_cleanup is PinnedCleanup.STOP_LAUNCH:
+                    self._read_identity(deadline, cleanup=True)
                 # Package-wide stop is not atomic with the preceding process check.
                 # Avoid whole-APK hashing between the final snapshot and mutation.
                 self._adb(
@@ -894,7 +983,7 @@ class AndroidCandidateOwner:
                     cleanup=True,
                     hash_apk=False,
                 )
-                self._require_absent(deadline, self._uid, cleanup=True)
+                self._await_stopped(deadline, self._identity)
             self._guard(deadline, cleanup=True)
             result["status"] = "passed"
         except BaseException as error:

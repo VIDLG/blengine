@@ -12,8 +12,8 @@
 
 | component | rust | kotlin | swift |
 |---|---|---|---|
-| `bleng-core`（BLeng canonical shared DTOs） | 28 个声明 | 28 个声明 | 28 个声明 |
-| `bleng`（BLeng UniFFI surface (Central & views)） | 47 个声明 | 71 个声明 | 71 个声明 |
+| `bleng-core`（bleng_core · shared DTOs） | 28 个声明 | 28 个声明 | 28 个声明 |
+| `bleng`（bleng_ffi · Central & views） | 47 个声明 | 71 个声明 | 71 个声明 |
 
 ### `bleng-core` 逐符号
 
@@ -108,6 +108,7 @@
 - `BlengGattSession`
   - `readonly services: BlengGattService[]`
   - `sameSession(other: BlengGattSession): boolean`
+  - `awaitInvalidated(timeoutMs?: number): Promise<void>`
 - `BlengGattService`
   - `readonly uuid: string`
   - `readonly kind: BlengServiceKind`

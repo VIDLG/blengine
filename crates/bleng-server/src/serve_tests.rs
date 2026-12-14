@@ -5,6 +5,13 @@ use std::path::PathBuf;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio_util::codec::{FramedRead, FramedWrite};
 
+#[path = "disconnect_tests.rs"]
+mod disconnect;
+#[path = "gatt_tests.rs"]
+mod gatt;
+#[path = "retirement_tests.rs"]
+mod retirement;
+
 /// The in-memory backend, injected the same way a foreign platform host injects its own.
 fn fake() -> OwnerSource {
     OwnerSource::backend(
@@ -38,7 +45,10 @@ struct Conn {
 
 impl Conn {
     async fn open(path: &Path) -> Self {
-        let stream = UnixStream::connect(path).await.expect("connect");
+        Self::from_stream(UnixStream::connect(path).await.expect("connect"))
+    }
+
+    fn from_stream(stream: UnixStream) -> Self {
         let (read, write) = stream.into_split();
         Self {
             write: FramedWrite::new(write, ClientCodec::new()),
@@ -288,7 +298,9 @@ async fn scan_filters_reach_the_platform_predicate() {
         })
         .await;
     match client.recv().await {
-        ServerFrame::Error { category, failure } => {
+        ServerFrame::Error {
+            category, failure, ..
+        } => {
             assert_eq!(category, ErrorCategory::Request);
             assert!(
                 failure.message.contains("not a valid Bluetooth UUID"),
@@ -380,26 +392,32 @@ async fn a_client_can_cancel_the_operation_it_is_waiting_on() {
     let mut client = Conn::open(&socket).await;
     client.hello(None).await;
 
-    // This peer never answers, so the connect stays in flight; the request sent after it
-    // is queued and must run in arrival order once the operation ends.
-    client
-        .send(&ClientRequest::Connect {
+    // Flush once: cancellation must not overtake the first poll of connect, even when
+    // all three frames are already buffered. Status still waits for the terminal.
+    for request in [
+        ClientRequest::Connect {
+            request_id: Some("foreground".into()),
             peripheral: bleng_backend_in_memory::environment::BLOCKED_PERIPHERAL_ID.to_string(),
             auto_connect: false,
             timeout_ms: None,
-        })
-        .await;
-    client.send(&ClientRequest::Status).await;
-    // Let the daemon claim the operation before the cancel arrives.
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    client
-        .send(&ClientRequest::Cancel {
+        },
+        ClientRequest::Status,
+        ClientRequest::Cancel {
+            request_id: Some("foreground".into()),
             operation: Some(OperationKind::Connect),
-        })
-        .await;
+        },
+    ] {
+        client.write.feed(request).await.unwrap();
+    }
+    client.write.flush().await.unwrap();
 
     match client.recv().await {
-        ServerFrame::CancelResult { operation, outcome } => {
+        ServerFrame::CancelResult {
+            operation,
+            outcome,
+            request_id,
+        } => {
+            assert_eq!(request_id.as_deref(), Some("foreground"));
             assert_eq!(
                 operation.map(|kind| kind.to_string()).as_deref(),
                 Some("connect")
@@ -412,7 +430,13 @@ async fn a_client_can_cancel_the_operation_it_is_waiting_on() {
     // The operation's own terminal follows: the fake reports `Cancelled`, so this is the
     // engine's answer rather than a success the daemon made up.
     match client.recv().await {
-        ServerFrame::Error { category, failure } => {
+        ServerFrame::Error {
+            category,
+            failure,
+            request_id,
+            ..
+        } => {
+            assert_eq!(request_id.as_deref(), Some("foreground"));
             // One boundary, two paths: the terminal is the host/engine answering, and `domain`
             // says it was the operation path rather than a refused submission.
             assert_eq!(category, ErrorCategory::Host);
@@ -460,10 +484,15 @@ async fn cancel_with_nothing_in_flight_is_answered_not_ignored() {
     let mut client = Conn::open(&socket).await;
     client.hello(None).await;
     client
-        .send(&ClientRequest::Cancel { operation: None })
+        .send(&ClientRequest::Cancel {
+            request_id: None,
+            operation: None,
+        })
         .await;
     match client.recv().await {
-        ServerFrame::CancelResult { operation, outcome } => {
+        ServerFrame::CancelResult {
+            operation, outcome, ..
+        } => {
             assert_eq!(operation, None);
             assert_eq!(outcome, CancelOutcome::NotInFlight);
         }
@@ -492,6 +521,7 @@ async fn another_client_cannot_cancel_your_operation() {
     owner.hello(None).await;
     owner
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: bleng_backend_in_memory::environment::BLOCKED_PERIPHERAL_ID.to_string(),
             auto_connect: false,
             timeout_ms: None,
@@ -505,11 +535,14 @@ async fn another_client_cannot_cancel_your_operation() {
     other.hello(None).await;
     other
         .send(&ClientRequest::Cancel {
+            request_id: None,
             operation: Some(OperationKind::Connect),
         })
         .await;
     match other.recv().await {
-        ServerFrame::CancelResult { operation, outcome } => {
+        ServerFrame::CancelResult {
+            operation, outcome, ..
+        } => {
             assert_eq!(operation, None);
             assert_eq!(
                 outcome,
@@ -523,11 +556,14 @@ async fn another_client_cannot_cancel_your_operation() {
     // The owner can still cancel its own operation.
     owner
         .send(&ClientRequest::Cancel {
+            request_id: None,
             operation: Some(OperationKind::Connect),
         })
         .await;
     match owner.recv().await {
-        ServerFrame::CancelResult { operation, outcome } => {
+        ServerFrame::CancelResult {
+            operation, outcome, ..
+        } => {
             assert_eq!(
                 operation.map(|kind| kind.to_string()).as_deref(),
                 Some("connect")
@@ -570,7 +606,9 @@ async fn a_companion_association_reaches_the_backend_and_is_refused_honestly() {
         })
         .await;
     match client.recv().await {
-        ServerFrame::Error { category, failure } => {
+        ServerFrame::Error {
+            category, failure, ..
+        } => {
             assert_eq!(category, ErrorCategory::Request);
             assert!(
                 failure.message.contains("not a valid Bluetooth UUID"),
@@ -721,13 +759,14 @@ async fn a_reattached_lease_reports_every_connection_it_still_owns() {
     // First link: the peer an unfiltered scan reports.
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let first = match client.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
 
@@ -759,13 +798,14 @@ async fn a_reattached_lease_reports_every_connection_it_still_owns() {
     assert!(saw_second_peer, "the filtered scan reports the second peer");
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "97".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let second = match client.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
     assert_ne!(first, second, "two peers are two connections");
@@ -807,13 +847,14 @@ async fn a_reattached_lease_reports_its_connection_and_subscription() {
     let id = hello_client_id(&first.hello(None).await);
     first
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let connection = match first.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
     first
@@ -938,15 +979,18 @@ async fn handshake_requires_hello_and_rejects_version() {
         other => panic!("expected a protocol error, got {other:?}"),
     }
 
-    let mut bad = Conn::open(&socket).await;
-    bad.send(&ClientRequest::Hello {
-        protocol_version: PROTOCOL_VERSION + 1,
-        client_id: None,
-    })
-    .await;
-    match bad.recv().await {
-        ServerFrame::Error { category, .. } => assert_eq!(category, ErrorCategory::Protocol),
-        other => panic!("expected a protocol error, got {other:?}"),
+    // v10 silently discards requestId, turning a targeted cancel into a different operation.
+    for protocol_version in [10, PROTOCOL_VERSION + 1] {
+        let mut bad = Conn::open(&socket).await;
+        bad.send(&ClientRequest::Hello {
+            protocol_version,
+            client_id: None,
+        })
+        .await;
+        match bad.recv().await {
+            ServerFrame::Error { category, .. } => assert_eq!(category, ErrorCategory::Protocol),
+            other => panic!("expected a protocol error for v{protocol_version}, got {other:?}"),
+        }
     }
 
     server.abort();
@@ -1018,13 +1062,14 @@ async fn connect_discover_read_write_over_uds() {
 
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
 
@@ -1128,17 +1173,38 @@ async fn auto_connect_is_refused_by_the_fake_but_one_shot_connects() {
     let mut client = Conn::open(&socket).await;
     let _ = client.hello(None).await;
 
+    for (peripheral, timeout_ms) in [("invalid", None), ("1", Some(0))] {
+        client
+            .send(&ClientRequest::Connect {
+                request_id: Some(peripheral.into()),
+                peripheral: peripheral.into(),
+                auto_connect: true,
+                timeout_ms,
+            })
+            .await;
+        assert!(matches!(client.recv().await, ServerFrame::Error {
+            category: ErrorCategory::Request, request_id: Some(id), ..
+        } if id == peripheral));
+    }
+
     // A standing link is not something the fake models: a typed refusal, never a
     // silent one-shot connect.
     client
         .send(&ClientRequest::Connect {
+            request_id: Some("standing".into()),
             peripheral: "1".to_owned(),
             auto_connect: true,
             timeout_ms: None,
         })
         .await;
     match client.recv().await {
-        ServerFrame::Error { category, failure } => {
+        ServerFrame::Error {
+            category,
+            failure,
+            request_id,
+            ..
+        } => {
+            assert_eq!(request_id.as_deref(), Some("standing"));
             assert_eq!(category, ErrorCategory::Host);
             assert!(
                 failure.message.contains("auto-connect")
@@ -1153,13 +1219,14 @@ async fn auto_connect_is_refused_by_the_fake_but_one_shot_connects() {
     // The one-shot path still works: the flag is honoured, not dropped.
     client
         .send(&ClientRequest::Connect {
+            request_id: Some("once".into()),
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     assert!(
-        matches!(client.recv().await, ServerFrame::Connected { .. }),
+        matches!(client.recv().await, ServerFrame::Connected { request_id: Some(id), .. } if id == "once"),
         "a one-shot connect still succeeds"
     );
 
@@ -1187,13 +1254,14 @@ async fn subscribe_receives_notification_then_unsubscribe() {
 
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
 
@@ -1233,7 +1301,12 @@ async fn subscribe_receives_notification_then_unsubscribe() {
     };
 
     match client.recv().await {
-        ServerFrame::Notification { value, .. } => {
+        ServerFrame::Notification {
+            subscription: source,
+            value,
+            ..
+        } => {
+            assert_eq!(source, subscription);
             assert_eq!(
                 base64_decode(&value).as_deref(),
                 Some(b"notify".as_slice()),
@@ -1289,13 +1362,14 @@ async fn passive_disconnect_is_pushed() {
     // it without any disconnect command.
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "99".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
     match client.recv().await {
@@ -1350,10 +1424,8 @@ async fn overflowed_observer_is_evicted_fail_closed() {
                 hello_completed: true,
                 observing: true,
                 owner: false,
-                connected: true,
                 grace_since: None,
-                generation: 0,
-                connections: HashSet::new(),
+                connections: HashMap::new(),
                 subscriptions: HashMap::new(),
                 auto_connects: HashMap::new(),
             },
@@ -1428,13 +1500,14 @@ async fn a_client_can_cancel_an_in_flight_gatt_read() {
 
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
 
@@ -1462,18 +1535,23 @@ async fn a_client_can_cancel_an_in_flight_gatt_read() {
 
     client
         .send(&ClientRequest::Cancel {
+            request_id: None,
             operation: Some(OperationKind::ReadCharacteristic),
         })
         .await;
     match client.recv().await {
-        ServerFrame::CancelResult { operation, outcome } => {
+        ServerFrame::CancelResult {
+            operation, outcome, ..
+        } => {
             assert_eq!(operation, Some(OperationKind::ReadCharacteristic));
             assert_eq!(outcome, CancelOutcome::Requested);
         }
         other => panic!("expected cancel_result, got {other:?}"),
     }
     match client.recv().await {
-        ServerFrame::Error { category, failure } => {
+        ServerFrame::Error {
+            category, failure, ..
+        } => {
             assert_eq!(category, ErrorCategory::Host);
             assert_eq!(failure.domain, FailureDomain::Operation);
             assert!(
@@ -1505,14 +1583,22 @@ struct ControllableFakeBackend {
     inner: Arc<bleng_backend_in_memory::FakeBackend>,
     ingress: StdMutex<Option<Arc<bleng_core::BackendEventIngressHandle>>>,
     parked_auto_connects: StdMutex<Vec<bleng_core::ConnectCommand>>,
+    auto_submissions: std::sync::atomic::AtomicUsize,
+    notification_commands: StdMutex<Vec<bleng_core::SetNotificationsCommand>>,
+    notification_changed: tokio::sync::Notify,
     auto_connect_arrived: tokio::sync::Notify,
     hold_scan_start: std::sync::atomic::AtomicBool,
     parked_scan_start: StdMutex<Option<bleng_core::StartScanCommand>>,
     scan_start_arrived: tokio::sync::Notify,
+    invalidate_discovery: std::sync::atomic::AtomicBool,
     hold_connect: std::sync::atomic::AtomicBool,
     parked_connect: StdMutex<Option<bleng_core::ConnectCommand>>,
     connect_arrived: tokio::sync::Notify,
     ignore_connect_cancel: std::sync::atomic::AtomicBool,
+    hold_disconnect: StdMutex<Option<tokio::sync::oneshot::Sender<bleng_core::DisconnectCommand>>>,
+    reject_cancel: StdMutex<Option<tokio::sync::oneshot::Sender<bleng_core::CommandId>>>,
+    disposal_error: StdMutex<Option<BackendError>>,
+    residual_resources: StdMutex<Vec<(String, u64)>>,
 }
 
 impl ControllableFakeBackend {
@@ -1521,15 +1607,37 @@ impl ControllableFakeBackend {
             inner: Arc::new(bleng_backend_in_memory::FakeBackend::new()),
             ingress: StdMutex::new(None),
             parked_auto_connects: StdMutex::new(Vec::new()),
+            auto_submissions: Default::default(),
+            notification_commands: Default::default(),
+            notification_changed: tokio::sync::Notify::new(),
             auto_connect_arrived: tokio::sync::Notify::new(),
             hold_scan_start: std::sync::atomic::AtomicBool::new(false),
             parked_scan_start: StdMutex::new(None),
             scan_start_arrived: tokio::sync::Notify::new(),
+            invalidate_discovery: Default::default(),
             hold_connect: std::sync::atomic::AtomicBool::new(false),
             parked_connect: StdMutex::new(None),
             connect_arrived: tokio::sync::Notify::new(),
             ignore_connect_cancel: std::sync::atomic::AtomicBool::new(false),
+            hold_disconnect: StdMutex::new(None),
+            reject_cancel: StdMutex::new(None),
+            disposal_error: StdMutex::new(None),
+            residual_resources: StdMutex::new(Vec::new()),
         })
+    }
+
+    fn hold_next_disconnect(
+        &self,
+    ) -> tokio::sync::oneshot::Receiver<bleng_core::DisconnectCommand> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(self.hold_disconnect.lock().unwrap().replace(tx).is_none());
+        rx
+    }
+
+    fn reject_next_cancel(&self) -> tokio::sync::oneshot::Receiver<bleng_core::CommandId> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(self.reject_cancel.lock().unwrap().replace(tx).is_none());
+        rx
     }
 
     fn arm_hold_scan_start(&self) {
@@ -1640,7 +1748,40 @@ impl BleBackend for ControllableFakeBackend {
         command: bleng_core::BleCommand,
     ) -> Result<(), bleng_core::CommandDispatchError> {
         match command {
+            bleng_core::BleCommand::DiscoverGatt(cmd)
+                if self
+                    .invalidate_discovery
+                    .swap(false, std::sync::atomic::Ordering::AcqRel) =>
+            {
+                self.inner
+                    .dispatch(bleng_core::BleCommand::DiscoverGatt(cmd))?;
+                let ingress = self.ingress.lock().unwrap().clone().unwrap();
+                assert_eq!(
+                    ingress.push(bleng_core::BleEvent::GattInvalidated {
+                        connection_id: cmd.connection_id,
+                        gatt_session_id: cmd.gatt_session_id,
+                    }),
+                    bleng_core::EventIngressStatus::Delivered
+                );
+                Ok(())
+            }
+            bleng_core::BleCommand::Disconnect(cmd) => {
+                if let Some(tx) = self.hold_disconnect.lock().unwrap().take() {
+                    tx.send(cmd).expect("disconnect receiver");
+                    return Ok(());
+                }
+                self.inner.dispatch(bleng_core::BleCommand::Disconnect(cmd))
+            }
+            bleng_core::BleCommand::SetNotifications(cmd) => {
+                self.inner
+                    .dispatch(bleng_core::BleCommand::SetNotifications(cmd))?;
+                self.notification_commands.lock().unwrap().push(cmd);
+                self.notification_changed.notify_one();
+                Ok(())
+            }
             bleng_core::BleCommand::Connect(cmd) if cmd.auto_connect => {
+                self.auto_submissions
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.parked_auto_connects.lock().unwrap().push(cmd);
                 self.auto_connect_arrived.notify_waiters();
                 Ok(())
@@ -1671,6 +1812,12 @@ impl BleBackend for ControllableFakeBackend {
         &self,
         request: bleng_core::CancelOperationRequest,
     ) -> Result<CancelOutcome, bleng_core::CommandDispatchError> {
+        if let Some(tx) = self.reject_cancel.lock().unwrap().take() {
+            tx.send(request.target_command_id).expect("cancel receiver");
+            return Err(bleng_core::CommandDispatchError::InvalidState {
+                detail: "fixture refused cancellation".into(),
+            });
+        }
         let removed = {
             let mut parked = self.parked_auto_connects.lock().unwrap();
             parked
@@ -1719,12 +1866,451 @@ impl BleBackend for ControllableFakeBackend {
         self.parked_auto_connects.lock().unwrap().clear();
         *self.parked_scan_start.lock().unwrap() = None;
         *self.parked_connect.lock().unwrap() = None;
-        self.inner.dispose()
+        self.inner.dispose()?;
+        self.disposal_error
+            .lock()
+            .unwrap()
+            .take()
+            .map_or(Ok(()), Err)
     }
 
     fn active_resource_counts(&self) -> Vec<(String, u64)> {
-        self.inner.active_resource_counts()
+        let mut counts = self.inner.active_resource_counts();
+        counts.extend(self.residual_resources.lock().unwrap().iter().cloned());
+        counts
     }
+}
+
+async fn expect_id_rejection(client: &mut Conn, code: &str) {
+    match client.recv().await {
+        ServerFrame::Error {
+            category: ErrorCategory::Request,
+            failure,
+            request_id: None,
+            cancel_request_id: None,
+        } => {
+            assert_eq!(failure.domain, FailureDomain::Input);
+            assert_eq!(failure.code, code);
+        }
+        other => panic!("expected nonterminal {code}, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn request_ids_are_bounded_and_reserved_while_dispatching_or_queued() {
+    let socket = socket_path("queued-ids");
+    let server_socket = socket.clone();
+    let server = tokio::spawn(async move { serve_once(fake(), &server_socket).await });
+    wait_for_socket(&socket).await;
+    let mut client = Conn::open(&socket).await;
+    client.hello(None).await;
+    let connect = |id: &str, peripheral: &str| ClientRequest::Connect {
+        request_id: Some(id.into()),
+        peripheral: peripheral.into(),
+        auto_connect: false,
+        timeout_ms: None,
+    };
+    let cancel = |id: &str| ClientRequest::Cancel {
+        request_id: Some(id.into()),
+        operation: Some(OperationKind::Connect),
+    };
+    let full = "é".repeat(32);
+    let oversized = format!("{full}x");
+    for id in ["", oversized.as_str()] {
+        client.send(&connect(id, "1")).await;
+        expect_id_rejection(&mut client, "invalid_request_id").await;
+    }
+    let blocked = bleng_backend_in_memory::environment::BLOCKED_PERIPHERAL_ID.to_string();
+    client.send(&connect(&full, &blocked)).await;
+    client.send(&connect(&full, "1")).await;
+    expect_id_rejection(&mut client, "duplicate_request_id").await;
+    client.send(&connect("queued", "1")).await;
+    client.send(&connect("queued", "2")).await;
+    expect_id_rejection(&mut client, "duplicate_request_id").await;
+    client.send(&cancel(&oversized)).await;
+    expect_id_rejection(&mut client, "invalid_request_id").await;
+    client.send(&cancel(&full)).await;
+    assert!(matches!(client.recv().await, ServerFrame::CancelResult {
+        request_id: Some(id), outcome: CancelOutcome::Requested, ..
+    } if id == full));
+    assert!(matches!(client.recv().await, ServerFrame::Error {
+        request_id: Some(id), category: ErrorCategory::Host, ..
+    } if id == full));
+    assert!(matches!(client.recv().await, ServerFrame::Connected {
+        request_id: Some(id), ..
+    } if id == "queued"));
+    client.send(&ClientRequest::Quit).await;
+    assert_eq!(client.recv().await, ServerFrame::Bye);
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn hello_omits_invalidated_subscriptions_before_backlog_is_drained() {
+    let backend = ControllableFakeBackend::new();
+    let daemon = Daemon::new(
+        OwnerSource::backend(backend.clone(), "fake"),
+        ServeOptions::default(),
+    )
+    .await
+    .unwrap();
+    let (tx, mut rx) = mpsc::channel(8);
+    let (owner, lease_id, _, _) = daemon.open_lease(&tx).unwrap();
+    let link = daemon
+        .bleng
+        .begin_connect(1.into())
+        .unwrap()
+        .wait(2000)
+        .await
+        .unwrap();
+    let db = daemon
+        .bleng
+        .begin_discover_gatt(link)
+        .unwrap()
+        .wait(2000)
+        .await
+        .unwrap();
+    let attribute = db.services[0].characteristics[0].id;
+    let target = Attribute {
+        connection: link.value,
+        session: db.gatt_session_id.value,
+        characteristic: attribute.value,
+    };
+    let handoff = daemon
+        .bleng
+        .begin_enable_notifications_lane(
+            link,
+            db.gatt_session_id,
+            attribute,
+            NotificationModeRequest::PlatformDefault,
+        )
+        .unwrap();
+    let id = handoff
+        .operation
+        .wait(2000)
+        .await
+        .unwrap()
+        .subscription
+        .value;
+    // Hold back the notification pump so status must not rely on it having consumed Ended.
+    daemon.finish_connect(
+        &owner,
+        lease_id,
+        None,
+        Some(link.value),
+        ServerFrame::Connected {
+            connection: link.value.to_string(),
+            request_id: None,
+        },
+    );
+    daemon.record_subscription_and_send(
+        &owner,
+        lease_id,
+        id,
+        LeaseSubscription {
+            target,
+            delivery: Arc::clone(&handoff.delivery),
+        },
+        ServerFrame::Subscribed {
+            connection: link.value.to_string(),
+            session: target.session.to_string(),
+            characteristic: attribute.value.to_string(),
+            subscription: id.to_string(),
+            actual_mode: None,
+        },
+    );
+    daemon.send_hello(&tx, &owner, lease_id, true).await;
+    assert!(
+        matches!(rx.try_recv(), Ok(ServerFrame::Hello { subscriptions, .. }) if subscriptions.len() == 1)
+    );
+    let ingress = backend.ingress.lock().unwrap().clone().unwrap();
+    let _ = ingress.push(bleng_core::BleEvent::GattInvalidated {
+        connection_id: link,
+        gatt_session_id: db.gatt_session_id,
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !handoff.delivery.is_native_ended() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("invalidation reached notification lane");
+    assert!(!daemon.owns_subscription(&owner, lease_id, id));
+    daemon.send_hello(&tx, &owner, lease_id, false).await;
+    assert!(
+        matches!(rx.try_recv(), Ok(ServerFrame::Hello { subscriptions, .. }) if subscriptions.is_empty())
+    );
+    assert!(matches!(
+        handoff.delivery.next_event().await,
+        Ok(NotificationEvent::Value { .. })
+    ));
+    assert!(
+        matches!(handoff.delivery.next_event().await, Ok(NotificationEvent::Ended(end)) if end.reason == bleng_core::NotificationEndReason::GattInvalidated)
+    );
+    daemon.shutdown_host().await.unwrap();
+}
+
+#[tokio::test]
+async fn dropped_subscribe_reaps_the_completed_enable_without_publishing() {
+    let backend = ControllableFakeBackend::new();
+    let daemon = Daemon::new(
+        OwnerSource::backend(backend.clone(), "fake"),
+        ServeOptions::default(),
+    )
+    .await
+    .unwrap();
+    let (tx, mut rx) = mpsc::channel(8);
+    let (mut current, mut lease_id, session_token, close) = daemon.open_lease(&tx).unwrap();
+    let slot = OperationSlot::new();
+    let mut hello = false;
+    let mut session = SessionContext {
+        daemon: &daemon,
+        slot: &slot,
+        current: &mut current,
+        lease_id: &mut lease_id,
+        session_token,
+        close: &close,
+        tx: &tx,
+        hello: &mut hello,
+    };
+    session
+        .dispatch(ClientRequest::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_id: None,
+        })
+        .await;
+    assert!(matches!(rx.recv().await, Some(ServerFrame::Hello { .. })));
+    session
+        .dispatch(ClientRequest::Connect {
+            peripheral: "1".into(),
+            request_id: None,
+            auto_connect: false,
+            timeout_ms: None,
+        })
+        .await;
+    let Some(ServerFrame::Connected { connection, .. }) = rx.recv().await else {
+        panic!("expected connection")
+    };
+    session
+        .dispatch(ClientRequest::DiscoverGatt {
+            connection: connection.clone(),
+        })
+        .await;
+    let Some(ServerFrame::Gatt {
+        session: gatt,
+        services,
+        ..
+    }) = rx.recv().await
+    else {
+        panic!("expected gatt")
+    };
+    let mut subscribe = Box::pin(session.dispatch(ClientRequest::Subscribe {
+        connection,
+        session: gatt,
+        characteristic: services[0].characteristics[0].id.value.to_string(),
+        mode: NotificationModeRequest::RequireNotification,
+    }));
+    // Poll through submission only. The tracked waiter, not the carrier, owns the result.
+    assert!(futures_util::poll!(&mut subscribe).is_pending());
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        backend.notification_changed.notified(),
+    )
+    .await
+    .expect("enable completed");
+    drop(subscribe);
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        backend.notification_changed.notified(),
+    )
+    .await
+    .expect("late subscription disabled");
+    {
+        let commands = backend.notification_commands.lock().unwrap();
+        assert_eq!(commands.len(), 2);
+        assert!(matches!(
+            commands[0].action,
+            bleng_core::NotificationAction::Enable { .. }
+        ));
+        assert_eq!(commands[1].action, bleng_core::NotificationAction::Disable);
+        assert_eq!(commands[0].subscription_id, commands[1].subscription_id);
+        assert_eq!(commands[0].connection_id, commands[1].connection_id);
+        assert_eq!(commands[0].gatt_session_id, commands[1].gatt_session_id);
+    }
+    assert!(slot.current().is_none());
+    assert!(
+        daemon.lock_state().leases[&current]
+            .subscriptions
+            .is_empty()
+    );
+    assert!(rx.try_recv().is_err());
+    daemon.shutdown_host().await.unwrap();
+}
+
+#[tokio::test]
+async fn targeted_cancel_removes_only_the_named_queued_connect() {
+    let socket = socket_path("cancel-queued");
+    let server_socket = socket.clone();
+    let server = tokio::spawn(async move { serve_once(fake(), &server_socket).await });
+    wait_for_socket(&socket).await;
+    let mut client = Conn::open(&socket).await;
+    client.hello(None).await;
+    let blocked = bleng_backend_in_memory::environment::BLOCKED_PERIPHERAL_ID.to_string();
+    for (id, peripheral) in [("busy", blocked.as_str()), ("skip", "1"), ("keep", "1")] {
+        client
+            .send(&ClientRequest::Connect {
+                request_id: Some(id.into()),
+                peripheral: peripheral.into(),
+                auto_connect: false,
+                timeout_ms: None,
+            })
+            .await;
+    }
+    let cancel = |id: &str| ClientRequest::Cancel {
+        operation: Some(OperationKind::Connect),
+        request_id: Some(id.into()),
+    };
+    client.send(&cancel("skip")).await;
+    for expected in ["skip", "busy"] {
+        let reply = client.recv().await;
+        assert!(
+            matches!(&reply, ServerFrame::CancelResult { operation: Some(OperationKind::Connect), outcome: CancelOutcome::Requested, request_id: Some(id) } if id == expected),
+            "{reply:?}"
+        );
+        assert!(
+            matches!(client.recv().await, ServerFrame::Error { request_id: Some(id), failure, .. } if id == expected && failure.code == OperationFailure::from(BlengError::Cancelled).code)
+        );
+        if expected == "skip" {
+            client.send(&cancel("skip")).await;
+            assert!(matches!(
+                client.recv().await,
+                ServerFrame::CancelResult {
+                    outcome: CancelOutcome::NotInFlight,
+                    ..
+                }
+            ));
+            client.send(&cancel("busy")).await;
+        }
+    }
+    assert!(
+        matches!(client.recv().await, ServerFrame::Connected { request_id: Some(id), .. } if id == "keep")
+    );
+    client.send(&ClientRequest::Quit).await;
+    assert_eq!(client.recv().await, ServerFrame::Bye);
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn auto_connect_limit_refuses_before_backend_submission() {
+    let socket = socket_path("auto-limit");
+    let backend = ControllableFakeBackend::new();
+    let server_backend = Arc::clone(&backend);
+    let server_socket = socket.clone();
+    let server = tokio::spawn(async move {
+        serve_once(OwnerSource::backend(server_backend, "fake"), &server_socket).await
+    });
+    wait_for_socket(&socket).await;
+    let mut client = Conn::open(&socket).await;
+    client.hello(None).await;
+    for n in 1..=MAX_AUTO_CONNECTS_PER_LEASE + 1 {
+        client
+            .send(&ClientRequest::Connect {
+                request_id: Some(n.to_string()),
+                peripheral: n.to_string(),
+                auto_connect: true,
+                timeout_ms: None,
+            })
+            .await;
+    }
+    assert!(
+        matches!(client.recv().await, ServerFrame::Error { category: ErrorCategory::Request, request_id: Some(id), .. } if id == (MAX_AUTO_CONNECTS_PER_LEASE + 1).to_string())
+    );
+    // A subsequent completed operation fences the backend command stream.
+    client
+        .send(&ClientRequest::QueryDevices {
+            kind: crate::protocol::DeviceQueryKind::Connected,
+            services: Vec::new(),
+        })
+        .await;
+    assert!(matches!(client.recv().await, ServerFrame::Devices { .. }));
+    assert_eq!(
+        backend
+            .auto_submissions
+            .load(std::sync::atomic::Ordering::Relaxed),
+        MAX_AUTO_CONNECTS_PER_LEASE
+    );
+    client.send(&ClientRequest::Quit).await;
+    assert_eq!(client.recv().await, ServerFrame::Bye);
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn targeted_cancel_only_ends_the_named_auto_connect() {
+    let socket = socket_path("auto-ids");
+    let backend = ControllableFakeBackend::new();
+    let server_backend = Arc::clone(&backend);
+    let server_socket = socket.clone();
+    let server = tokio::spawn(async move {
+        serve_once(OwnerSource::backend(server_backend, "fake"), &server_socket).await
+    });
+    wait_for_socket(&socket).await;
+    let mut client = Conn::open(&socket).await;
+    client.hello(None).await;
+    for (id, peripheral) in [("first", "97"), ("second", "1")] {
+        client
+            .send(&ClientRequest::Connect {
+                request_id: Some(id.into()),
+                peripheral: peripheral.into(),
+                auto_connect: true,
+                timeout_ms: None,
+            })
+            .await;
+    }
+    // Status is a dispatch barrier: both connects must be registered without blocking it.
+    client.send(&ClientRequest::Status).await;
+    assert!(matches!(client.recv().await, ServerFrame::Hello { .. }));
+    for auto_connect in [true, false] {
+        client
+            .send(&ClientRequest::Connect {
+                request_id: Some("first".into()),
+                peripheral: "2".into(),
+                auto_connect,
+                timeout_ms: None,
+            })
+            .await;
+        expect_id_rejection(&mut client, "duplicate_request_id").await;
+    }
+    let cancel = |id: &str| ClientRequest::Cancel {
+        request_id: Some(id.into()),
+        operation: Some(OperationKind::Connect),
+    };
+    client.send(&cancel("unknown")).await;
+    assert!(matches!(client.recv().await, ServerFrame::CancelResult {
+        request_id: Some(id), outcome: CancelOutcome::NotInFlight, operation: None,
+    } if id == "unknown"));
+    client.send(&cancel("first")).await;
+    let replies = [client.recv().await, client.recv().await];
+    assert!(replies.iter().any(|frame| matches!(frame, ServerFrame::CancelResult {
+        request_id: Some(id), outcome: CancelOutcome::Requested, operation: Some(OperationKind::Connect),
+    } if id == "first")), "{replies:?}");
+    assert!(
+        replies
+            .iter()
+            .any(|frame| matches!(frame, ServerFrame::Error {
+        request_id: Some(id), category: ErrorCategory::Host, ..
+    } if id == "first")),
+        "{replies:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(3), backend.wait_for_auto_connect())
+        .await
+        .expect("second still pending");
+    backend.release_next_auto_connect();
+    assert!(
+        matches!(client.recv().await, ServerFrame::Connected { request_id: Some(id), .. } if id == "second")
+    );
+    client.send(&ClientRequest::Quit).await;
+    assert_eq!(client.recv().await, ServerFrame::Bye);
+    server.await.unwrap().unwrap();
+    let _ = std::fs::remove_file(&socket);
 }
 
 #[tokio::test]
@@ -1751,6 +2337,7 @@ async fn auto_connect_survives_grace_reattach_and_delivers_connected() {
     let id = hello_client_id(&first.hello(None).await);
     first
         .send(&ClientRequest::Connect {
+            request_id: Some("retained".into()),
             peripheral: "1".to_owned(),
             auto_connect: true,
             timeout_ms: None,
@@ -1770,10 +2357,23 @@ async fn auto_connect_survives_grace_reattach_and_delivers_connected() {
         other => panic!("expected hello on reattach, got {other:?}"),
     }
 
+    reattached
+        .send(&ClientRequest::Connect {
+            request_id: Some("retained".into()),
+            peripheral: "2".into(),
+            auto_connect: false,
+            timeout_ms: None,
+        })
+        .await;
+    expect_id_rejection(&mut reattached, "duplicate_request_id").await;
+
     // Now the peer connects: the reattached client must receive `Connected` and own the link.
     backend.release_next_auto_connect();
     let connection = match reattached.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected {
+            connection,
+            request_id: Some(id),
+        } if id == "retained" => connection,
         other => panic!("expected connected after reattach, got {other:?}"),
     };
 
@@ -1821,6 +2421,7 @@ async fn expired_lease_auto_connect_never_injects_into_reused_custom_client_id()
     ));
     first
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: true,
             timeout_ms: None,
@@ -2033,13 +2634,14 @@ async fn cancel_connect_reaches_background_auto_connect_during_foreground_op() {
     // Open a real link so we can hold a foreground GATT read while an auto-connect is pending.
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
     client
@@ -2057,6 +2659,7 @@ async fn cancel_connect_reaches_background_auto_connect_during_foreground_op() {
     // Start a pending background auto-connect on peripheral 97.
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "97".to_owned(),
             auto_connect: true,
             timeout_ms: None,
@@ -2080,6 +2683,7 @@ async fn cancel_connect_reaches_background_auto_connect_during_foreground_op() {
     // Explicitly cancelling Connect must still reach the background auto-connect!
     client
         .send(&ClientRequest::Cancel {
+            request_id: None,
             operation: Some(OperationKind::Connect),
         })
         .await;
@@ -2087,7 +2691,9 @@ async fn cancel_connect_reaches_background_auto_connect_during_foreground_op() {
     let mut saw_auto_error = false;
     while !(saw_cancel_requested && saw_auto_error) {
         match client.recv().await {
-            ServerFrame::CancelResult { operation, outcome } => {
+            ServerFrame::CancelResult {
+                operation, outcome, ..
+            } => {
                 assert_eq!(operation, Some(OperationKind::Connect));
                 assert_eq!(outcome, CancelOutcome::Requested);
                 saw_cancel_requested = true;
@@ -2103,12 +2709,14 @@ async fn cancel_connect_reaches_background_auto_connect_during_foreground_op() {
     // Cancel the foreground read as well to finish cleanly.
     client
         .send(&ClientRequest::Cancel {
+            request_id: None,
             operation: Some(OperationKind::ReadCharacteristic),
         })
         .await;
     assert!(matches!(
         client.recv().await,
         ServerFrame::CancelResult {
+            request_id: None,
             operation: Some(OperationKind::ReadCharacteristic),
             outcome: CancelOutcome::Requested
         }
@@ -2139,6 +2747,56 @@ async fn partial_startup_failure_unlinks_bound_uds_socket() {
         !socket.exists(),
         "bound UDS socket must be unlinked on partial startup failure"
     );
+}
+
+async fn check_grace_churn(rounds: usize) {
+    let daemon = Daemon::new(
+        fake(),
+        ServeOptions {
+            grace: Duration::from_secs(3600),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (tx, _rx) = mpsc::channel(1);
+    let (id, lease_id, mut token, _) = daemon.open_lease(&tx).unwrap();
+    let baseline = daemon.tasks.lock().unwrap().len();
+    for _ in 0..rounds {
+        daemon.begin_grace(&id, lease_id, token);
+        let (mut current, temporary, next_token, close) = daemon.open_lease(&tx).unwrap();
+        let attached = daemon
+            .reattach(&mut current, temporary, next_token, &close, &tx, &id)
+            .unwrap();
+        assert_eq!(attached, lease_id);
+        // An old carrier can finish concurrently with the new one.
+        daemon.release_now(&id, token);
+        daemon.begin_grace(&id, lease_id, token);
+        let state = daemon.lock_state();
+        assert_eq!(state.leases.len(), 1);
+        assert!(state.leases[&id].grace_since.is_none());
+        token = next_token;
+    }
+    tokio::task::yield_now().await;
+    assert_eq!(
+        daemon.tasks.lock().unwrap().len(),
+        baseline,
+        "reattach retained background tasks"
+    );
+    daemon.release_now(&id, token);
+    assert!(daemon.lock_state().leases.is_empty());
+    daemon.shutdown_host().await.unwrap();
+}
+
+#[tokio::test]
+async fn grace_tracking_is_bounded_by_live_leases() {
+    check_grace_churn(32).await;
+}
+
+#[tokio::test]
+#[ignore = "offline daemon lease churn; run with just test::offline-stress"]
+async fn offline_stress_reattach_does_not_accumulate_grace_tasks() {
+    check_grace_churn(4096).await;
 }
 
 #[tokio::test]
@@ -2209,6 +2867,7 @@ async fn reattach_before_hello_blocks_scan_events_done_and_send_to_lease() {
                 connection: "1".to_owned(),
                 session: "1".to_owned(),
                 characteristic: "1".to_owned(),
+                subscription: "1".to_owned(),
                 value: base64_encode(b"early"),
             },
         ),
@@ -2242,6 +2901,7 @@ async fn reattach_before_hello_blocks_scan_events_done_and_send_to_lease() {
                 connection: "1".to_owned(),
                 session: "1".to_owned(),
                 characteristic: "1".to_owned(),
+                subscription: "1".to_owned(),
                 value: base64_encode(b"after"),
             },
         ),
@@ -2376,6 +3036,7 @@ async fn connect_timeout_reaps_late_completed_connection() {
     backend.arm_hold_connect(true);
     framed
         .send(ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: Some(50),

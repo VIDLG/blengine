@@ -5,8 +5,10 @@ from __future__ import annotations
 import unittest
 
 from tools.rf.evidence import render_gatt_value
+from tools.rf.plans import plans
 from tools.rf.targets import LARGE_MTU_PAYLOAD
 from tools.tests.support.scene_semantics_harness import (
+    DESCRIPTOR_IO_GATT,
     DESCRIPTOR_IO_LEDGER,
     DESCRIPTOR_IO_SCENE,
     LINK_FACTS_SCENE,
@@ -250,6 +252,7 @@ class SceneSemanticsGattTests(SceneSemanticsMixin, unittest.TestCase):
         self,
         *,
         mode: str = "notification",
+        gatt: dict[str, str] | None = None,
         projections: dict[str, dict] | None = None,
         ledger: str | None = None,
     ) -> tuple[_ScriptedDriver, _Peer, dict[str, Any]]:
@@ -258,7 +261,7 @@ class SceneSemanticsGattTests(SceneSemanticsMixin, unittest.TestCase):
             DESCRIPTOR_IO_SCENE,
             projections or _descriptor_io_projection(mode),
             subscription={**SUBSCRIPTION, "mode": mode},
-            gatt={"uuid": SUBSCRIPTION["uuid"]},
+            gatt=DESCRIPTOR_IO_GATT if gatt is None else gatt,
             ledgers={"descriptor": ledger or _descriptor_io_ledger()},
         )
         fixture = _Peer()
@@ -275,6 +278,78 @@ class SceneSemanticsGattTests(SceneSemanticsMixin, unittest.TestCase):
         # Nothing here is the host's: every reading is the peer's own answer to a command
         # the App submitted, so the peer is never asked to act.
         self.assertEqual(fixture.calls, [])
+
+    def test_descriptor_plan_and_receipt_follow_the_declared_cud(self) -> None:
+        target = {
+            **DESCRIPTOR_IO_GATT,
+            "cud_initial_hex": b"Ready".hex(),
+            "cud_write": "Updated",
+        }
+        projections = _descriptor_io_projection()
+        for name in ("cud-initial", "cud-written"):
+            projections["descriptor"][name]["descriptorValue"] = b"Ready".hex()
+        projections["descriptor"]["cud-readback"]["descriptorValue"] = b"Updated".hex()
+        driver, _, options = self._descriptor_io(gatt=target, projections=projections)
+        steps = driver._plans()["descriptor-io"]
+        inputs = {step["id"]: step["text"] for step in steps if step["op"] == "setText"}
+        self.assertEqual(inputs["gatt-target"], SUBSCRIPTION["uuid"])
+        self.assertEqual(
+            inputs["descriptor-target"], "00002901-0000-1000-8000-00805f9b34fb"
+        )
+        self.assertEqual(inputs["gatt-write-value"], "Updated")
+        reads = [
+            step["until"]["status"]["descriptorValue"]
+            for step in steps
+            if step.get("id") == "descriptor-read"
+        ]
+        self.assertEqual(reads[-2:], [b"Ready".hex(), b"Updated".hex()])
+        driver.drive(DESCRIPTOR_IO_SCENE, options)
+        self.assertEqual(options["observations"], list(DESCRIPTOR_IO_SCENE.trace))
+
+    def test_disconnect_target_does_not_supply_a_cud(self) -> None:
+        target = {"uuid": SUBSCRIPTION["uuid"]}
+        available = plans(subscription=SUBSCRIPTION, gatt=target)
+        self.assertIn("disconnect.open", available)
+        self.assertNotIn("descriptor-io", available)
+        with self.assertRaisesRegex(ValueError, "profile-derived"):
+            self._descriptor_io(gatt=target)
+
+    def test_invalid_or_unchanged_cud_targets_are_refused(self) -> None:
+        for key, value in (
+            ("uuid", "fff30000-0000-4000-8000-000000000000"),
+            ("cud_uuid", "00002902-0000-1000-8000-00805f9b34fb"),
+            ("cud_initial_hex", ""),
+            ("cud_initial_hex", "20"),
+            ("cud_initial_hex", "457"),
+            ("cud_initial_hex", "45 76"),
+            ("cud_initial_hex", "45junk"),
+            ("cud_initial_hex", "ff"),
+            ("cud_write", ""),
+            ("cud_write", "Events"),
+            ("cud_write", "Changed\x00"),
+            ("cud_write", b"Changed"),
+            ("extra", "junk"),
+        ):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                self._driver(
+                    scene=DESCRIPTOR_IO_SCENE, gatt={**DESCRIPTOR_IO_GATT, key: value}
+                )
+
+    def test_stale_or_inexact_cud_receipts_are_refused(self) -> None:
+        for name, key, value in (
+            ("topology", "gattTarget", DESCRIPTOR_IO_GATT["cud_uuid"]),
+            ("cud-initial", "descriptorValue", b"READ_1".hex()),
+            ("cud-initial", "descriptorValue", b"Events\x00".hex()),
+            ("cud-readback", "descriptorValue", b"Events".hex()),
+            ("cud-readback", "descriptorValue", b"Changed".hex() + "junk"),
+            ("cud-readback", "descriptorReadTotal", "5"),
+        ):
+            with self.subTest(name=name, key=key, value=value):
+                projections = _descriptor_io_projection()
+                projections["descriptor"][name][key] = value
+                driver, _, options = self._descriptor_io(projections=projections)
+                with self.assertRaisesRegex(RuntimeError, key):
+                    driver.drive(DESCRIPTOR_IO_SCENE, options)
 
     def test_a_read_retried_until_it_settled_is_still_one_command(self) -> None:
         # `tapUntil` re-taps whenever the condition is not yet visible, so the App can record
@@ -357,112 +432,70 @@ class SceneSemanticsGattTests(SceneSemanticsMixin, unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "descriptorValue is '0100'"):
             driver.drive(DESCRIPTOR_IO_SCENE, options)
 
-    def test_a_platform_that_refuses_the_write_as_itself_still_passes(self) -> None:
-        # CoreBluetooth refuses a direct CCCD write: the answer is the platform's own typed
-        # refusal, and the bytes must still be the ones the disable left behind.
-        projections = _descriptor_io_projection()
-        projections["descriptor"]["cccd-written"] = _frame(
-            state="started",
-            link="connected",
-            descriptor="done",
-            descriptorValue="0000",
-            descriptorWrite="unsupported",
-            failure="submission/" + UNSUPPORTED_CODE,
-        )
-        ledger = _ledger_from(
-            [
-                ("start", "succeeded", ""),
-                ("begin-scan", "succeeded", ""),
-                ("scan-start-wait", "succeeded", ""),
-                ("scan-pull", "succeeded", ""),
-                ("scan-stop", "succeeded", ""),
-                ("connect", "succeeded", ""),
-                ("connect-wait", "succeeded", ""),
-                ("gatt-discover", "succeeded", ""),
-                ("gatt-discover-wait", "succeeded", ""),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                ("notify-enable", "succeeded", ""),
-                ("notify-enable-wait", "succeeded", ""),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                ("notify-disable", "succeeded", ""),
-                ("notify-disable-wait", "succeeded", ""),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                (
-                    "descriptor-write",
-                    "failed",
-                    UNSUPPORTED_CODE + ": use setNotifyValue",
-                ),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                ("descriptor-write", "succeeded", ""),
-                ("descriptor-write-wait", "succeeded", ""),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                ("close", "succeeded", ""),
-            ]
-        )
-        driver, _, options = self._descriptor_io(projections=projections, ledger=ledger)
-        driver.drive(DESCRIPTOR_IO_SCENE, options)
-        self.assertEqual(options["observations"], list(DESCRIPTOR_IO_SCENE.trace))
-
-    def test_a_refusal_reported_for_the_queued_operation_also_passes(self) -> None:
-        # The other boundary the same refusal can arrive at: the engine accepts the submission
-        # and the backend's `not_supported` is the operation's terminal, so both rows exist.
-        projections = _descriptor_io_projection()
-        projections["descriptor"]["cccd-written"] = _frame(
-            state="started",
-            link="connected",
-            descriptor="done",
-            descriptorValue="0000",
-            descriptorWrite="unsupported",
-            failure="operation/" + UNSUPPORTED_CODE,
-        )
-        ledger = _ledger_from(
-            [
-                ("start", "succeeded", ""),
-                ("begin-scan", "succeeded", ""),
-                ("scan-start-wait", "succeeded", ""),
-                ("scan-pull", "succeeded", ""),
-                ("scan-stop", "succeeded", ""),
-                ("connect", "succeeded", ""),
-                ("connect-wait", "succeeded", ""),
-                ("gatt-discover", "succeeded", ""),
-                ("gatt-discover-wait", "succeeded", ""),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                ("notify-enable", "succeeded", ""),
-                ("notify-enable-wait", "succeeded", ""),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                ("notify-disable", "succeeded", ""),
-                ("notify-disable-wait", "succeeded", ""),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                ("descriptor-write", "succeeded", ""),
-                (
-                    "descriptor-write-wait",
-                    "failed",
-                    UNSUPPORTED_CODE + ": use setNotifyValue",
-                ),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                ("descriptor-write", "succeeded", ""),
-                ("descriptor-write-wait", "succeeded", ""),
-                ("descriptor-read", "succeeded", ""),
-                ("descriptor-read-wait", "succeeded", ""),
-                ("close", "succeeded", ""),
-            ]
-        )
-        driver, _, options = self._descriptor_io(projections=projections, ledger=ledger)
-        driver.drive(DESCRIPTOR_IO_SCENE, options)
-        self.assertEqual(options["observations"], list(DESCRIPTOR_IO_SCENE.trace))
+    def test_direct_cccd_write_refusal_at_submission_or_completion(self) -> None:
+        # CoreBluetooth leaves the disabled CCCD unchanged. Only an accepted submission
+        # has a wait row for the operation's terminal refusal.
+        before_write = [
+            ("start", "succeeded", ""),
+            ("begin-scan", "succeeded", ""),
+            ("scan-start-wait", "succeeded", ""),
+            ("scan-pull", "succeeded", ""),
+            ("scan-stop", "succeeded", ""),
+            ("connect", "succeeded", ""),
+            ("connect-wait", "succeeded", ""),
+            ("gatt-discover", "succeeded", ""),
+            ("gatt-discover-wait", "succeeded", ""),
+            ("descriptor-read", "succeeded", ""),
+            ("descriptor-read-wait", "succeeded", ""),
+            ("notify-enable", "succeeded", ""),
+            ("notify-enable-wait", "succeeded", ""),
+            ("descriptor-read", "succeeded", ""),
+            ("descriptor-read-wait", "succeeded", ""),
+            ("notify-disable", "succeeded", ""),
+            ("notify-disable-wait", "succeeded", ""),
+            ("descriptor-read", "succeeded", ""),
+            ("descriptor-read-wait", "succeeded", ""),
+        ]
+        after_write = [
+            ("descriptor-read", "succeeded", ""),
+            ("descriptor-read-wait", "succeeded", ""),
+            ("descriptor-read", "succeeded", ""),
+            ("descriptor-read-wait", "succeeded", ""),
+            ("descriptor-write", "succeeded", ""),
+            ("descriptor-write-wait", "succeeded", ""),
+            ("descriptor-read", "succeeded", ""),
+            ("descriptor-read-wait", "succeeded", ""),
+            ("close", "succeeded", ""),
+        ]
+        refusal = UNSUPPORTED_CODE + ": use setNotifyValue"
+        for boundary, write in (
+            ("submission", [("descriptor-write", "failed", refusal)]),
+            (
+                "operation",
+                [
+                    ("descriptor-write", "succeeded", ""),
+                    ("descriptor-write-wait", "failed", refusal),
+                ],
+            ),
+        ):
+            with self.subTest(boundary=boundary):
+                projections = _descriptor_io_projection()
+                projections["descriptor"]["cccd-written"] = _frame(
+                    state="started",
+                    link="connected",
+                    descriptor="done",
+                    descriptorValue="0000",
+                    descriptorWrite="unsupported",
+                    failure=f"{boundary}/{UNSUPPORTED_CODE}",
+                )
+                driver, _, options = self._descriptor_io(
+                    projections=projections,
+                    ledger=_ledger_from([*before_write, *write, *after_write]),
+                )
+                driver.drive(DESCRIPTOR_IO_SCENE, options)
+                self.assertEqual(
+                    options["observations"], list(DESCRIPTOR_IO_SCENE.trace)
+                )
 
     def test_an_unsupported_write_must_name_the_platforms_code(self) -> None:
         projections = _descriptor_io_projection()

@@ -24,6 +24,23 @@ use tokio::sync::watch;
 /// Native resource counters reported after backend retirement.
 pub type ResourceSnapshot = BTreeMap<String, u64>;
 
+/// Verifies a retirement receipt without consuming it. Only residual resources
+/// are returned on failure, so callers can still report the full snapshot.
+pub fn verify_resource_zero<'a>(
+    counts: impl IntoIterator<Item = (&'a String, &'a u64)>,
+) -> Result<(), Vec<(String, u64)>> {
+    let remaining: Vec<_> = counts
+        .into_iter()
+        .filter(|(_, count)| **count != 0)
+        .map(|(name, count)| (name.clone(), *count))
+        .collect();
+    if remaining.is_empty() {
+        Ok(())
+    } else {
+        Err(remaining)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CleanupError {
     Backend(BackendError),
@@ -221,17 +238,41 @@ impl CleanupCoordinator {
     }
 }
 
+pub(crate) fn backend_detail(error: &mut BackendError) -> &mut String {
+    match error {
+        BackendError::BackendAssembly { detail }
+        | BackendError::BackendCleanup { detail, .. }
+        | BackendError::ResourceBusy { detail }
+        | BackendError::InvalidConfiguration { detail, .. }
+        | BackendError::ContractViolation { detail } => detail,
+    }
+}
+
 fn dispose_owned_gate(gate: Arc<BackendGate>) -> Result<ResourceSnapshot, CleanupError> {
     match catch_unwind(AssertUnwindSafe(|| {
         let result = gate.dispose();
-        let counts: ResourceSnapshot = gate.active_resource_counts().into_iter().collect();
+        let mut counts = ResourceSnapshot::new();
+        for (name, count) in gate.active_resource_counts() {
+            // A repeated counter name must never let a later zero hide a leak.
+            let reported = counts.entry(name).or_default();
+            *reported = (*reported).max(count);
+        }
         (result, counts)
     })) {
         Ok((result, counts)) => {
             if catch_unwind(AssertUnwindSafe(|| drop(gate))).is_err() {
                 return Err(CleanupError::WorkerStopped);
             }
-            result.map(|()| counts).map_err(CleanupError::Backend)
+            let Err(mut error) = result else {
+                return Ok(counts);
+            };
+            if let Err(remaining) = verify_resource_zero(&counts) {
+                // Keep the original failure code and any platform status alongside the leak.
+                backend_detail(&mut error).push_str(&format!(
+                    ", native resources remained after disposal: {remaining:?}"
+                ));
+            }
+            Err(CleanupError::Backend(error))
         }
         Err(_) => {
             let _ = catch_unwind(AssertUnwindSafe(|| drop(gate)));

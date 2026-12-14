@@ -8,7 +8,12 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from tools.local_config import PROJECT_ROOT, resolve_local_value
+from tools.local_config import (
+    LOCAL_CONFIG_PATH,
+    MUTAGEN_SETTINGS,
+    PROJECT_ROOT,
+    resolve_local_value,
+)
 
 GITIGNORE = PROJECT_ROOT / ".gitignore"
 PROJECT_FILE = PROJECT_ROOT / ".work" / "mutagen" / "mutagen.yml"
@@ -34,17 +39,12 @@ def gitignore_patterns() -> list[str]:
     return patterns
 
 
-def _configured_value(
-    arguments: argparse.Namespace,
-    argument_name: str,
-    environment_variable: str,
-    default: str | None,
-) -> str | None:
+def _configured_value(arguments: argparse.Namespace, argument_name: str) -> str | None:
     explicit = getattr(arguments, argument_name)
     if explicit is not None and explicit.strip():
         return explicit.strip()
     return resolve_local_value(
-        "mutagen", argument_name, environment_variable, default
+        "mutagen", argument_name, *MUTAGEN_SETTINGS[argument_name]
     ).value
 
 
@@ -52,8 +52,8 @@ def _required_value(value: str | None, name: str) -> str:
     if value is None:
         raise RuntimeError(
             f"Mutagen {name} is not configured; set mutagen.{name} in "
-            "blehub.local.toml, use the corresponding BLEHUB_MUTAGEN_* "
-            "environment variable, or pass an explicit Just argument"
+            f"{LOCAL_CONFIG_PATH.name}, set {MUTAGEN_SETTINGS[name][0]}, "
+            "or pass an explicit Just argument"
         )
     return value
 
@@ -73,34 +73,23 @@ def _resolve_executable(value: str) -> str:
     if resolved is None:
         raise RuntimeError(
             f"Mutagen executable {value!r} was not found on PATH; configure "
-            "mutagen.executable in blehub.local.toml or BLEHUB_MUTAGEN_EXE"
+            f"mutagen.executable in {LOCAL_CONFIG_PATH.name} or {MUTAGEN_SETTINGS['executable'][0]}"
         )
     return resolved
 
 
 def resolve_settings(arguments: argparse.Namespace) -> MutagenSettings:
     executable = _required_value(
-        _configured_value(arguments, "executable", "BLEHUB_MUTAGEN_EXE", "mutagen"),
+        _configured_value(arguments, "executable"),
         "executable",
     )
     return MutagenSettings(
         executable=_resolve_executable(executable),
-        host=_configured_value(arguments, "host", "BLEHUB_MUTAGEN_HOST", None),
-        user=_configured_value(arguments, "user", "BLEHUB_MUTAGEN_USER", None),
-        remote_path=_configured_value(
-            arguments,
-            "remote_path",
-            "BLEHUB_MUTAGEN_REMOTE_PATH",
-            None,
-        ),
+        host=_configured_value(arguments, "host"),
+        user=_configured_value(arguments, "user"),
+        remote_path=_configured_value(arguments, "remote_path"),
         session_name=_required_value(
-            _configured_value(
-                arguments,
-                "session_name",
-                "BLEHUB_MUTAGEN_SESSION_NAME",
-                "blengine",
-            ),
-            "session_name",
+            _configured_value(arguments, "session_name"), "session_name"
         ),
     )
 

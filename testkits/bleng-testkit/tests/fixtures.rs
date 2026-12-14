@@ -31,7 +31,7 @@ fn unified_event_catalog_crosses_the_production_ingress_unchanged() {
     let expected = unified_event_catalog_fixture();
     let (backend, handle) = ScenarioBackend::scripted([]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
     let statuses = expected
         .iter()
@@ -41,14 +41,14 @@ fn unified_event_catalog_crosses_the_production_ingress_unchanged() {
 
     assert_eq!(sink.events(), expected);
     assert_eq!(statuses, vec![EventIngressStatus::Delivered; 17]);
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
 }
 
 #[test]
 fn ingress_rejects_noncanonical_uuids_and_duplicate_gatt_ids() {
     let (backend, handle) = ScenarioBackend::scripted([]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
     let mut advertisement = advertisement_observation_fixture();
     advertisement.advertised_services[0].value = "180D".to_owned();
     assert_eq!(
@@ -70,7 +70,7 @@ fn ingress_rejects_noncanonical_uuids_and_duplicate_gatt_ids() {
         }
     );
     assert!(sink.events().is_empty());
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
 }
 
 #[test]

@@ -299,13 +299,14 @@ async fn websocket_connects_reads_writes_and_subscribes() {
 
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
 
@@ -427,13 +428,14 @@ async fn websocket_reads_link_rssi_and_the_peers_cccd() {
 
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
 
@@ -554,13 +556,14 @@ async fn websocket_reports_link_facts() {
 
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
 
@@ -653,13 +656,14 @@ async fn websocket_bonds_and_lists_inventories() {
 
     client
         .send(&ClientRequest::Connect {
+            request_id: None,
             peripheral: "1".to_owned(),
             auto_connect: false,
             timeout_ms: None,
         })
         .await;
     let connection = match client.recv().await {
-        ServerFrame::Connected { connection } => connection,
+        ServerFrame::Connected { connection, .. } => connection,
         other => panic!("expected connected, got {other:?}"),
     };
 

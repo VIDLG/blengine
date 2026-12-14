@@ -14,7 +14,7 @@ from unittest.mock import patch
 from tools.io import host_command
 from tools.platform.android import adb
 from tools.platform.android import sdk as android_sdk
-from tools.platform.android.candidate import AndroidCandidateOwner
+from tools.platform.android.candidate import AndroidCandidateOwner, PinnedCleanup
 from tools.platform.android.state_control import AndroidRadioController
 
 
@@ -105,7 +105,7 @@ class AndroidCandidateTests(unittest.TestCase):
                 self.assertEqual(args[1], str(self.apk))
                 self.assertRegex(
                     args[2],
-                    r"^/data/local/tmp/blehub-instrumentation-[0-9a-f]{32}\.apk$",
+                    r"^/data/local/tmp/bleng-instrumentation-[0-9a-f]{32}\.apk$",
                 )
             elif args[:3] == ["shell", "pm", "install"] or args[:3] == [
                 "shell",
@@ -119,7 +119,7 @@ class AndroidCandidateTests(unittest.TestCase):
             elif args[:3] == ["shell", "rm", "-f"]:
                 self.assertRegex(
                     args[3],
-                    r"^/data/local/tmp/blehub-instrumentation-[0-9a-f]{32}\.apk$",
+                    r"^/data/local/tmp/bleng-instrumentation-[0-9a-f]{32}\.apk$",
                 )
             elif args[:3] == ["shell", "am", "force-stop"] and args[-1] in (
                 "com.android.packageinstaller",
@@ -188,14 +188,17 @@ class AndroidCandidateTests(unittest.TestCase):
         binding = owner.bind_native(require_owner=lambda: None)
         return owner, binding
 
-    def finish(self, owner, primary=None, *, release_retained=True):
-        # The scene lane runs inside the App's own instrumentation process, so the App
-        # cannot outlive the run: finalization always stops the package it installed.
+    def finish(
+        self, owner, primary=None, *, release_retained=True, pinned_cleanup=None
+    ):
         self.deadline = 210.0
         return self.phone.finish_app_observation(
             primary,
             finalize_owned=lambda: owner.finalize(
-                primary, deadline=210.0, release_retained=release_retained
+                primary,
+                deadline=210.0,
+                release_retained=release_retained,
+                pinned_cleanup=pinned_cleanup,
             ),
         )
 
@@ -466,7 +469,7 @@ class AndroidCandidateTests(unittest.TestCase):
         self.assertEqual(len(installs), 1)
         self.assertRegex(
             installs[0][-1],
-            r"^pm install -r -t /data/local/tmp/blehub-instrumentation-[0-9a-f]{32}\.apk$",
+            r"^pm install -r -t /data/local/tmp/bleng-instrumentation-[0-9a-f]{32}\.apk$",
         )
         self.assertEqual(sum(c[3:4] == ["push"] for c in self.calls), 1)
         self.assertFalse(any(c[3:4] == ["install"] for c in self.calls))
@@ -649,6 +652,256 @@ class AndroidCandidateTests(unittest.TestCase):
             binding()
         with self.assertRaisesRegex(RuntimeError, "one-shot"):
             owner.finalize(None, deadline=210.0)
+
+    def test_sequence_cleanup_allows_instrumentation_to_replace_the_launch(self):
+        owner, _ = self.launch()
+        self.ticks += 1
+        self.assertEqual(self.finish(owner), [])
+        self.assertEqual(self.rows, [])
+        self.assertEqual(sum("force-stop" in c for c in self.calls), 1)
+
+    def test_pinned_stop_checks_process_after_last_hash_and_proves_absence(self):
+        owner, _ = self.launch()
+        self.calls.clear()
+        self.assertEqual(
+            self.finish(owner, pinned_cleanup=PinnedCleanup.STOP_LAUNCH), []
+        )
+        commands = [c[3:] for c in self.calls]
+        digest = max(i for i, c in enumerate(commands) if "sha256sum" in c)
+        stop = next(i for i, c in enumerate(commands) if "force-stop" in c)
+        self.assertIn(["shell", "cat", "/proc/321/stat"], commands[digest + 1 : stop])
+        self.assertIn(["shell", "ps", "-A", "-o", "PID,UID,ARGS"], commands[stop + 1 :])
+        self.assertEqual(self.rows, [])
+
+    # Service Changed -d (2026-12-14): the sole post-stop ps showed the launch
+    # PID/UID with [ngine.workbench]. Use the mock package's truncated comm.
+    def test_pinned_stop_settles_transient_exit_without_stopping_twice(self):
+        owner, _ = self.launch()
+        self.calls.clear()
+        original = owner.identity
+
+        def linger(argv, code, output):
+            if "force-stop" in argv:
+                self.rows = [(321, 10123, f"[{self.package[-15:]}]")]
+            elif "ps" in argv:
+                self.rows.clear()
+            return code, output
+
+        self.hook = linger
+        with patch("time.sleep"):
+            errors = self.finish(owner, pinned_cleanup=PinnedCleanup.STOP_LAUNCH)
+        self.assertEqual(errors, [])
+        self.assertIs(owner.identity, original)
+        self.assertEqual(sum("force-stop" in c for c in self.calls), 1)
+        self.assertEqual(sum("ps" in c for c in self.calls), 2)
+        self.assertFalse(self.phone.lock.exists())
+
+    def test_stop_refuses_reused_pid_even_if_next_inventory_would_be_empty(self):
+        owner, _ = self.launch()
+        self.calls.clear()
+
+        def replace(argv, code, output):
+            if "force-stop" in argv:
+                self.rows = [(321, 10123, self.package)]
+                self.ticks += 1
+            elif "ps" in argv:
+                self.rows.clear()
+            return code, output
+
+        self.hook = replace
+        errors = self.finish(owner, pinned_cleanup=PinnedCleanup.STOP_LAUNCH)
+        self.assertIn("start_ticks", str(errors))
+        self.assertEqual(sum("force-stop" in c for c in self.calls), 1)
+        self.assertEqual(sum("ps" in c for c in self.calls), 1)
+        self.assertEqual(self.phone.document["status"], "quarantined")
+
+    def test_stop_refuses_replacement_pid_without_waiting_for_it(self):
+        owner, _ = self.launch()
+        self.calls.clear()
+
+        def replace(argv, code, output):
+            if "force-stop" in argv:
+                self.rows = [(456, 10123, self.package)]
+            elif "ps" in argv:
+                self.rows.clear()
+            return code, output
+
+        self.hook = replace
+        with patch("time.sleep") as sleep:
+            errors = self.finish(owner, pinned_cleanup=PinnedCleanup.STOP_LAUNCH)
+        self.assertTrue(errors)
+        sleep.assert_not_called()
+        self.assertEqual(sum("force-stop" in c for c in self.calls), 1)
+        self.assertEqual(sum("ps" in c for c in self.calls), 1)
+        self.assertTrue(self.phone.lock.exists())
+
+    def test_stop_requires_clean_inventory_after_proc_disappears(self):
+        owner, _ = self.launch()
+        self.calls.clear()
+
+        def vanish(argv, code, output):
+            if "force-stop" in argv:
+                self.rows = [(321, 10123, self.package)]
+            elif (
+                self.rows
+                and argv[-1] == "/proc/321/stat"
+                and any("ps" in c for c in self.calls)
+            ):
+                self.rows.clear()
+                return 1, "cat: /proc/321/stat: No such file or directory\n"
+            return code, output
+
+        self.hook = vanish
+        with patch("time.sleep"):
+            self.assertEqual(
+                self.finish(owner, pinned_cleanup=PinnedCleanup.STOP_LAUNCH), []
+            )
+        self.assertEqual(sum("ps" in c for c in self.calls), 2)
+        self.assertEqual(sum("force-stop" in c for c in self.calls), 1)
+        (receipt,) = (self.root / "attempt").glob("*-exit-stat.json")
+        self.assertEqual(json.loads(receipt.read_bytes())["returncode"], 1)
+
+    def test_stop_does_not_treat_proc_read_error_as_exit(self):
+        owner, _ = self.launch()
+        self.calls.clear()
+
+        def deny(argv, code, output):
+            if "force-stop" in argv:
+                self.rows = [(321, 10123, self.package)]
+            elif argv[-1] == "/proc/321/stat" and any("ps" in c for c in self.calls):
+                self.rows.clear()
+                return 1, "cat: /proc/321/stat: Permission denied\n"
+            return code, output
+
+        self.hook = deny
+        errors = self.finish(owner, pinned_cleanup=PinnedCleanup.STOP_LAUNCH)
+        self.assertIn("exit-stat failed", str(errors))
+        self.assertEqual(sum("ps" in c for c in self.calls), 1)
+        self.assertEqual(self.phone.document["status"], "quarantined")
+
+    def _linger_after_stop(self, argv, code, output):
+        if "force-stop" in argv:
+            self.rows = [(321, 10123, self.package)]
+        return code, output
+
+    def test_stop_settle_is_bounded_even_with_long_cleanup_budget(self):
+        owner, _ = self.launch()
+        self.calls.clear()
+        self.hook = self._linger_after_stop
+
+        def advance(seconds):
+            self.clock += seconds
+
+        start = self.clock
+        with patch("time.sleep", side_effect=advance):
+            errors = self.finish(owner, pinned_cleanup=PinnedCleanup.STOP_LAUNCH)
+        self.assertIn("deadline exceeded", str(errors))
+        self.assertLess(self.clock - start, 3.0)
+        self.assertGreater(sum("ps" in c for c in self.calls), 1)
+        self.assertEqual(sum("force-stop" in c for c in self.calls), 1)
+        self.assertTrue(self.phone.lock.exists())
+
+    def test_stop_settle_obeys_shorter_cleanup_deadline(self):
+        owner, _ = self.launch()
+        self.calls.clear()
+
+        def almost_expired(argv, code, output):
+            if "force-stop" in argv:
+                self.clock = 209.94
+            return self._linger_after_stop(argv, code, output)
+
+        def advance(seconds):
+            self.assertLessEqual(seconds, self.deadline - self.clock)
+            self.clock += seconds
+
+        self.hook = almost_expired
+        with patch("time.sleep", side_effect=advance) as sleep:
+            errors = self.finish(owner, pinned_cleanup=PinnedCleanup.STOP_LAUNCH)
+        self.assertIn("deadline exceeded", str(errors))
+        sleep.assert_called_once()
+        self.assertEqual(sum("ps" in c for c in self.calls), 1)
+        self.assertEqual(sum("force-stop" in c for c in self.calls), 1)
+        self.assertTrue(self.phone.lock.exists())
+
+    def test_stop_settle_owner_loss_blocks_next_poll(self):
+        owner, _ = self.launch()
+        self.calls.clear()
+        self.hook = self._linger_after_stop
+
+        def lose_owner(seconds):
+            (self.phone.lock / "owner.json").write_bytes(b"foreign")
+
+        with patch("time.sleep", side_effect=lose_owner):
+            errors = self.finish(owner, pinned_cleanup=PinnedCleanup.STOP_LAUNCH)
+        self.assertIn("ownership changed", str(errors))
+        self.assertEqual(sum("ps" in c for c in self.calls), 1)
+        self.assertEqual(sum("force-stop" in c for c in self.calls), 1)
+        self.assertEqual(self.phone.document["status"], "quarantined")
+
+    def test_pinned_stop_refuses_pid_reuse_during_apk_verification(self):
+        owner, _ = self.launch()
+
+        def restart(argv, code, output):
+            if "sha256sum" in argv:
+                self.ticks += 1
+            return code, output
+
+        self.hook = restart
+        errors = self.finish(owner, pinned_cleanup=PinnedCleanup.STOP_LAUNCH)
+        self.assertIn("start_ticks", " ".join(errors))
+        self.assertFalse(any("force-stop" in c for c in self.calls))
+        final = json.loads((self.root / "attempt/finalization.json").read_bytes())
+        self.assertEqual(final["status"], "failed")
+        self.assertIn("start_ticks", final["error"])
+        with self.assertRaisesRegex(RuntimeError, "one-shot"):
+            owner.finalize(None, deadline=210.0, release_retained=True)
+
+    def test_pinned_absence_verifies_installation_without_stopping_after_exit(self):
+        owner, _ = self.launch()
+        self.rows.clear()
+        self.calls.clear()
+        errors = self.finish(
+            owner,
+            RuntimeError("death proof failed"),
+            pinned_cleanup=PinnedCleanup.REQUIRE_ABSENT,
+        )
+        self.assertEqual(errors, [])
+        self.assertTrue(any("sha256sum" in c for c in self.calls))
+        self.assertTrue(any("ps" in c for c in self.calls))
+        self.assertFalse(any("force-stop" in c for c in self.calls))
+        final = json.loads((self.root / "attempt/finalization.json").read_bytes())
+        self.assertEqual(final["action"], "require-absent")
+        self.assertEqual(final["status"], "passed")
+        self.assertEqual(
+            self.phone.document["primary_error"], "RuntimeError: death proof failed"
+        )
+
+    def test_pinned_absence_refuses_a_surviving_worker_without_stopping(self):
+        owner, _ = self.launch()
+        self.rows = [(500, 10123, self.package + ":worker")]
+        errors = self.finish(owner, pinned_cleanup=PinnedCleanup.REQUIRE_ABSENT)
+        self.assertIn("already running", " ".join(errors))
+        self.assertFalse(any("force-stop" in c for c in self.calls))
+        final = json.loads((self.root / "attempt/finalization.json").read_bytes())
+        self.assertEqual(final["action"], "require-absent")
+        self.assertEqual(final["status"], "failed")
+        self.assertTrue(self.phone.lock.exists())
+
+    def test_pinned_absence_refuses_uid_drift_even_if_absent(self):
+        owner, _ = self.launch()
+        self.rows.clear()
+        self.packages = [(self.package, 10124)]
+        errors = self.finish(owner, pinned_cleanup=PinnedCleanup.REQUIRE_ABSENT)
+        self.assertIn("UID changed", " ".join(errors))
+        self.assertFalse(any("force-stop" in c for c in self.calls))
+
+    def test_pinned_absence_refuses_reinstall_with_same_uid_and_digest(self):
+        owner, _ = self.launch()
+        self.rows.clear()
+        self.installed_apk = self.installed_apk.replace("token", "replacement")
+        errors = self.finish(owner, pinned_cleanup=PinnedCleanup.REQUIRE_ABSENT)
+        self.assertIn("APK path changed", " ".join(errors))
+        self.assertFalse(any("force-stop" in c for c in self.calls))
 
     def test_expired_scenario_does_not_disable_owned_failure_cleanup(self):
         owner, binding = self.launch()

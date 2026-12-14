@@ -1,0 +1,93 @@
+{
+  "timeoutMs": {
+    "default": 10000,
+    "valid": [1, 3500, 86400000],
+    "invalid": [-1, 0, 0.5, 1.5, 86400000.5, 86400001],
+    "failure": { "domain": "input", "code": "invalid_timeout" }
+  },
+  "mtu": {
+    "valid": [23, 247, 517],
+    "invalid": [-1, 0, 22, 518, 65559],
+    "failure": { "domain": "input", "code": "invalid_mtu" },
+    "snapshot": { "mtu": 23, "maximumWriteWithResponse": 20, "maximumWriteWithoutResponse": 20 }
+  },
+  "waitFailures": [
+    {
+      "isTimeout": true,
+      "failure": { "domain": "operation", "code": "bleng.timeout", "message": "Caller deadline" }
+    },
+    {
+      "isTimeout": false,
+      "failure": {
+        "domain": "operation",
+        "code": "bleng.operation.gatt",
+        "message": "ATT failure",
+        "platform": {
+          "platform": "apple", "code": "CBATTError", "name": "insufficientAuthentication",
+          "message": "Authentication required", "status": 5, "attCode": 5
+        }
+      }
+    },
+    {
+      "isTimeout": false,
+      "failure": {
+        "domain": "operation",
+        "code": "bleng.operation.timeout",
+        "message": "Link timeout",
+        "platform": {
+          "platform": "android", "code": "GATT", "name": "GATT_CONNECTION_TIMEOUT",
+          "message": "Peer did not respond", "status": 147
+        }
+      }
+    },
+    {
+      "isTimeout": false,
+      "failure": { "domain": "delivery", "code": "delivery.pull_busy", "message": "Busy" }
+    }
+  ],
+  "cancelOutcomes": ["requested", "alreadyTerminal", "notInFlight", "notCancellable", "ownerUnavailable"],
+  "pendingWait": [
+    {
+      "receipt": "requested",
+      "terminalFailure": { "domain": "operation", "code": "bleng.cancelled", "message": "Cancelled" }
+    },
+    { "receipt": "alreadyTerminal", "terminalFailure": null }
+  ],
+  "afterTerminal": {
+    "ffi": { "domain": "operation", "code": "bleng.operation_result_consumed", "message": "Already consumed" },
+    "ipc": { "domain": "operation", "code": "unknown_operation", "message": "Operation no longer pending" }
+  },
+  "notifications": {
+    "limit": 64,
+    "pollMs": 271,
+    "idle": { "domain": "observation", "code": "bleng.timeout", "message": "Quiet subscription" },
+    "bursts": [
+      { "values": 63, "sizes": [64] },
+      { "values": 64, "sizes": [64, 1] },
+      { "values": 65, "sizes": [64, 2] },
+      { "values": 129, "sizes": [64, 64, 2] }
+    ],
+    "end": "gattInvalidated",
+    "payload": [0, 128, 255],
+    "busy": { "domain": "delivery", "code": "delivery.pull_busy" },
+    "detached": { "domain": "delivery", "code": "delivery.detached" },
+    "emptyBatch": { "domain": "delivery", "code": "bridge_failure" },
+    "overflow": {
+      "ffi": "overflowed",
+      "ipc": { "domain": "delivery", "code": "delivery.value_overflow", "message": "Notification backlog exhausted" }
+    }
+  },
+  "scan": {
+    "pollMs": 137,
+    "batch": { "names": ["first", "tail"], "limit": 3, "end": "requested" },
+    "emptyBatch": { "domain": "delivery", "code": "bridge_failure" },
+    "idle": { "domain": "observation", "code": "bleng.timeout", "message": "Quiet window" },
+    "detached": { "domain": "delivery", "code": "delivery.detached", "message": "Detached" },
+    "busy": { "domain": "delivery", "code": "delivery.pull_busy", "message": "Another pull is pending" },
+    "streams": [
+      { "pulls": ["idle", "idle", "advertisement", "ended"], "seen": ["advertisement", "requested"], "breakEarly": false, "detaches": 0 },
+      { "pulls": ["advertisement"], "seen": ["advertisement"], "breakEarly": true, "detaches": 1 },
+      { "pulls": ["idle", "detached"], "seen": [], "breakEarly": false, "detaches": 0 }
+    ]
+  }
+}

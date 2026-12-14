@@ -101,6 +101,39 @@ class UnifiedRfCliTests(unittest.TestCase):
             "host_gate=pending rf=scan-ui-observation", self.stdout.getvalue()
         )
 
+    def test_sequence_exception_keeps_close_failure_details(self) -> None:
+        primary = RuntimeError("sequence interrupted")
+        with (
+            patch.object(android_runner, "open_android_session"),
+            patch.object(android_runner.seq, "run_sequence", side_effect=primary),
+            patch.object(
+                android_runner,
+                "close_android_session",
+                return_value={"status": "failed", "cleanup_errors": ["release denied"]},
+            ),
+            self.assertRaises(RuntimeError) as raised,
+        ):
+            android_runner.run_android_sequence_cli("rn", self._android_args())
+        self.assertIs(raised.exception, primary)
+        self.assertIn("release denied", str(primary.__notes__))
+
+    def test_close_exception_cannot_replace_sequence_interruption(self) -> None:
+        primary = KeyboardInterrupt("sequence interrupted")
+        with (
+            patch.object(android_runner, "open_android_session"),
+            patch.object(android_runner.seq, "run_sequence", side_effect=primary),
+            patch.object(
+                android_runner,
+                "close_android_session",
+                side_effect=OSError("close failed"),
+            ) as close,
+            self.assertRaises(KeyboardInterrupt) as raised,
+        ):
+            android_runner.run_android_sequence_cli("rn", self._android_args())
+        self.assertIs(raised.exception, primary)
+        self.assertIn("close failed", str(primary.__notes__))
+        close.assert_called_once()
+
     def test_ios_release_always_is_idempotent(self) -> None:
         first = ios_runner.release_always(["--device", "00008110-001234567890ABCD"])
         self.assertIn(ios_runner.RELEASE_FLAG, first)

@@ -8,7 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tests.peripherals.nrf52840 import fixture_contract, fixture_session
+from tests.peripherals.nrftest_fixture import fixture_contract, fixture_session
+
 from tools.rf import fixture as api
 
 ROOT = Path(__file__).resolve().parents[3]

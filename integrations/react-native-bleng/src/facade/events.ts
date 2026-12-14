@@ -1,5 +1,6 @@
 import type { BlengEventsOptions } from '../types/BlengOperation'
-import { BlengOperationError, isBlengTimeout } from '../operation'
+import { isBlengError } from '../operation'
+import { pullEvents } from '../shared-js'
 import { resolveTimeoutMs } from './errors'
 
 const DEFAULT_EVENTS_POLL_TIMEOUT_MS = 30_000
@@ -16,38 +17,12 @@ export function pullLaneEvents<TEvent extends { readonly kind: string }>(
   detach: () => void,
   options: BlengEventsOptions = {},
 ): AsyncIterable<TEvent> {
-  // Validate eagerly so an invalid timeout throws at `events()` call time, matching `nextEvent()`.
-  const pollTimeoutMs = resolveTimeoutMs(options.timeoutMs ?? DEFAULT_EVENTS_POLL_TIMEOUT_MS)
-  return {
-    async *[Symbol.asyncIterator](): AsyncIterator<TEvent> {
-      let ended = false
-      try {
-        while (true) {
-          let event: TEvent
-          try {
-            event = await nextEvent(pollTimeoutMs)
-          } catch (error) {
-            if (isBlengTimeout(error)) {
-              continue
-            }
-            if (error instanceof BlengOperationError && error.code === 'delivery.detached') {
-              ended = true
-              return
-            }
-            throw error
-          }
-          if (event.kind === 'ended') {
-            ended = true
-            yield event
-            return
-          }
-          yield event
-        }
-      } finally {
-        if (!ended) {
-          detach()
-        }
-      }
-    },
-  }
+  const { timeoutMs = DEFAULT_EVENTS_POLL_TIMEOUT_MS } = options
+  const pollTimeoutMs = resolveTimeoutMs(timeoutMs)
+  return pullEvents(
+    () => nextEvent(pollTimeoutMs),
+    (event) => event.kind === 'ended',
+    detach,
+    isBlengError,
+  )
 }

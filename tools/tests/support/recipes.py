@@ -19,8 +19,10 @@ def dry_run(
     command = ["just", "--dry-run"]
     if not include_dependencies:
         command.append("--no-deps")
+    if module:
+        command.append(module)
     result = subprocess.run(
-        [*command, module, recipe, *arguments],
+        [*command, recipe, *arguments],
         cwd=ROOT,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,

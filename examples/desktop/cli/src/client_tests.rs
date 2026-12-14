@@ -32,6 +32,64 @@ async fn wait_for_socket(path: &Path) {
 }
 
 #[tokio::test]
+async fn gatt_invalidation_does_not_consume_a_reply_or_a_subscription_terminal() {
+    let (client, server) = UnixStream::pair().unwrap();
+    let mut writer = Framed::new(server, bleng_server::frame::ServerCodec::new());
+    let mut session = Session {
+        wire: Wire::Socket(Framed::new(client, ClientCodec::new())),
+        hello: HelloReport {
+            client_id: "owner".into(),
+            platform: Platform::Apple,
+            adapter: AdapterSnapshot {
+                state: AdapterState::Unknown,
+                scan_authorization: bleng_wire::AuthorizationState::NotRequired,
+                connection_authorization: bleng_wire::AuthorizationState::NotRequired,
+                name: None,
+            },
+            scan_session: None,
+            connections: vec!["1".into()],
+        },
+    };
+    for frame in [
+        ServerFrame::GattInvalidated {
+            connection: "1".into(),
+            session: "10".into(),
+        },
+        ServerFrame::Gatt {
+            connection: "1".into(),
+            session: "11".into(),
+            services: vec![],
+        },
+        ServerFrame::GattInvalidated {
+            connection: "1".into(),
+            session: "11".into(),
+        },
+        ServerFrame::NotificationEnded {
+            subscription: "3".into(),
+            reason: NotificationEndReason::GattInvalidated,
+        },
+    ] {
+        writer.send(frame).await.unwrap();
+    }
+    let timeout = Duration::from_secs(2);
+    assert_eq!(
+        discover_gatt(&mut session, "1", timeout)
+            .await
+            .unwrap()
+            .session,
+        "11"
+    );
+    assert_eq!(
+        next_subscription_event(&mut session, timeout)
+            .await
+            .unwrap(),
+        SubscriptionEvent::Ended {
+            reason: NotificationEndReason::GattInvalidated
+        }
+    );
+}
+
+#[tokio::test]
 async fn status_reports_a_running_daemon() {
     let socket = socket_path("client");
     let path = socket.clone();
@@ -180,7 +238,7 @@ async fn a_session_drives_the_whole_front_end_flow() {
 }
 
 /// A short UUID spelling must resolve both the Bluetooth base alias and a custom
-/// 128-bit UUID's leading 32 bits. BleHub's own fixture advertises `fff10000-…`, which the
+/// 128-bit UUID's leading 32 bits. The nRF fixture advertises `fff10000-…`, which the
 /// first implementation refused (measured on the real DK).
 #[test]
 fn short_uuids_resolve_base_aliases_and_custom_prefixes() {
@@ -301,6 +359,8 @@ fn descriptors_resolve_by_short_or_full_uuid_and_never_guess() {
 #[test]
 fn an_error_frame_renders_the_platform_identity_the_engine_uses() {
     let frame = ServerFrame::Error {
+        request_id: None,
+        cancel_request_id: None,
         category: ErrorCategory::Adapter,
         failure: OperationFailure {
             domain: FailureDomain::Operation,

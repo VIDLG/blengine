@@ -47,7 +47,7 @@ flowchart LR
 | 平台 | 宿主如何证明被测进程确系当前受审二进制 |
 |---|---|
 | **Android** | 每次检查实时读取唯一包 UID、`--user 0` 与已安装单文件 `base.apk` 的 SHA-256 并比对 `--apk-sha256`（权限拒绝、Split APK、哈希不符或已有残留进程均直接失败拒绝接管）。 |
-| **iOS** | 绑定受管 `devicectl` 安装/启动回执（`--app-tree-sha256`）、CoreDevice PID/可执行路径与纯原生挑战-响应随机数（启动参数 `--blehub-formal-identity-run-id <UUID>`，经 `Documents/blehub-formal-identity/<runId>/` 与命名空间 Darwin 通知握手，不向 JS 暴露且跨 RN 重载保持不变）。批量序列开启单一 `IosRadioLease`（`SCAN_OBSERVATION_SCOPE`），结束时由 `verify_ios_session` 联合核验会话与各场景证据包。 |
+| **iOS** | 绑定受管 `devicectl` 安装/启动回执（`--app-tree-sha256`）、CoreDevice PID/可执行路径与纯原生挑战-响应随机数（启动参数 `--bleng-test-run-id <UUID>`，经 `Documents/bleng-test-identity/<runId>/` 与命名空间 Darwin 通知握手，不向 JS 暴露且跨 RN 重载保持不变）。批量序列开启单一 `IosRadioLease`（`SCAN_OBSERVATION_SCOPE`），结束时由 `verify_ios_session` 联合核验会话与各场景证据包。 |
 
 ## 托管 18 场景真机射频目录
 

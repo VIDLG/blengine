@@ -12,7 +12,8 @@ import time
 import unittest
 from pathlib import Path
 
-from .. import fault_control as fault
+from tests.peripherals.nrftest_fixture import fault_control as fault
+
 from ..support.fault_emulator import PEER
 from ..support.hold_fixture import ROLE, VALUE_HANDLE, bind
 

@@ -27,6 +27,50 @@ pub enum Platform {
     Test,
 }
 
+/// Whether read completions and unsolicited updates carry independently identified value snapshots.
+/// A distinct callback without an immutable value argument is insufficient.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ValueCallbackMode {
+    #[default]
+    Exclusive,
+    IndependentSnapshots,
+}
+
+/// Characteristic-local conflicts, evaluated independently over actor and native evidence.
+/// Descriptor operations and writes use the FIFO without consuming a value callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GattAccess {
+    Read(ValueCallbackMode),
+    Write,
+    EnableNotifications,
+    DisableNotifications,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GattActivity {
+    Reading,
+    Transitioning,
+    Subscribed,
+}
+
+impl GattAccess {
+    /// Route identity, duplicate subscriptions and queue capacity are checked separately.
+    pub const fn conflicts_with(self, activity: GattActivity) -> bool {
+        use GattActivity::{Reading, Subscribed, Transitioning};
+        match self {
+            Self::Read(mode) => match activity {
+                Reading => false,
+                Transitioning => true,
+                Subscribed => matches!(mode, ValueCallbackMode::Exclusive),
+            },
+            Self::Write => false,
+            Self::EnableNotifications | Self::DisableNotifications => {
+                matches!(activity, Reading | Transitioning)
+            }
+        }
+    }
+}
+
 /// Static backend metadata, queried once during assembly.
 ///
 /// `platform` is the single platform identity of an assembled [`crate::BackendGate`], and
@@ -37,6 +81,7 @@ pub enum Platform {
 pub struct BackendCapabilities {
     pub platform: Platform,
     pub contract_version: u32,
+    pub value_callbacks: ValueCallbackMode,
 }
 
 impl BackendCapabilities {
@@ -44,6 +89,7 @@ impl BackendCapabilities {
         Self {
             platform,
             contract_version: BLENG_CONTRACT_VERSION,
+            value_callbacks: ValueCallbackMode::Exclusive,
         }
     }
 

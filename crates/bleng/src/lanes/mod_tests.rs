@@ -8,12 +8,30 @@ use std::{
 use bleng_core::{AdapterSnapshot, AdapterState, AuthorizationState, BleEvent};
 
 use super::{
-    AdapterDelivery, CompanionPresenceDelivery, LaneSet, LaneSubmissionError, ObservationHub,
+    AdapterDelivery, CompanionPresenceDelivery, LaneSet, LaneSubmissionError, ObservationRouter,
     OwnerLane, StreamDeliveryError,
 };
 
 fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+impl ObservationRouter {
+    pub(crate) fn install_connection_for_test(
+        &self,
+        connect: bleng_core::CommandId,
+    ) -> std::sync::Arc<super::ConnectionLane> {
+        let lane = std::sync::Arc::new(super::ConnectionLane::new(connect));
+        self.connections.lock().unwrap().install(&lane);
+        lane
+    }
+
+    pub(crate) fn install_notification_for_test(
+        &self,
+        lane: &std::sync::Arc<super::NotificationDelivery>,
+    ) {
+        self.notifications.lock().unwrap().install(lane);
+    }
 }
 
 #[derive(Default)]
@@ -59,6 +77,25 @@ fn one_event_reaches_every_live_lane_and_never_only_the_newest() {
 }
 
 #[test]
+fn idle_notification_routes_are_reclaimed_across_session_churn() {
+    let router = ObservationRouter::new();
+    for id in 1u64..=1024 {
+        let lane = std::sync::Arc::new(super::NotificationDelivery::new(
+            id.into(),
+            super::NotificationSource {
+                connection: 1.into(),
+                session: id.into(),
+                characteristic: 3.into(),
+            },
+        ));
+        router.install_notification_for_test(&lane);
+        assert_eq!(router.notifications.lock().unwrap().0.len(), 1);
+    }
+    router.revoke();
+    assert!(router.notifications.lock().unwrap().0.is_empty());
+}
+
+#[test]
 fn a_lane_nobody_holds_is_pruned_instead_of_becoming_a_tombstone() {
     let mut lanes = LaneSet::default();
     let kept = std::sync::Arc::new(CountingLane::default());
@@ -92,12 +129,12 @@ fn a_poisoned_set_fails_every_lane_and_offers_nothing() {
 
 #[test]
 fn adapter_watch_and_lanes_observe_snapshot_updates_and_revoke_closes() {
-    let hub = ObservationHub::new();
-    assert_eq!(hub.adapter_snapshot().state, AdapterState::Unknown);
-    let mut watch = hub.watch_adapter();
-    let adapter_lane: std::sync::Arc<AdapterDelivery> = hub.observe_adapter().unwrap();
+    let router = ObservationRouter::new();
+    assert_eq!(router.adapter_snapshot().state, AdapterState::Unknown);
+    let mut watch = router.watch_adapter();
+    let adapter_lane: std::sync::Arc<AdapterDelivery> = router.observe_adapter().unwrap();
     let presence_lane: std::sync::Arc<CompanionPresenceDelivery> =
-        hub.observe_companion_presence().unwrap();
+        router.observe_companion_presence().unwrap();
 
     let snap = AdapterSnapshot {
         state: AdapterState::PoweredOn,
@@ -105,11 +142,11 @@ fn adapter_watch_and_lanes_observe_snapshot_updates_and_revoke_closes() {
         connection_authorization: AuthorizationState::Authorized,
         name: Some("central".to_owned()),
     };
-    hub.publish_event(&BleEvent::AdapterSnapshotChanged {
+    router.publish_event(&BleEvent::AdapterSnapshotChanged {
         command_id: None,
         snapshot: snap.clone(),
     });
-    hub.publish_event(&BleEvent::CompanionPresenceChanged {
+    router.publish_event(&BleEvent::CompanionPresenceChanged {
         present: true,
         key: "7".to_owned(),
         local_name: Some("peer".to_owned()),
@@ -126,7 +163,7 @@ fn adapter_watch_and_lanes_observe_snapshot_updates_and_revoke_closes() {
         Poll::Ready(Ok(p)) if p.present && p.key == "7"
     ));
 
-    hub.revoke();
+    router.revoke();
     let mut closed_adapter = std::pin::pin!(adapter_lane.next_event());
     assert_eq!(
         poll_once(closed_adapter.as_mut()),
@@ -138,7 +175,7 @@ fn adapter_watch_and_lanes_observe_snapshot_updates_and_revoke_closes() {
         Poll::Ready(Err(StreamDeliveryError::OwnerRetired))
     );
     assert!(matches!(
-        hub.observe_adapter(),
+        router.observe_adapter(),
         Err(LaneSubmissionError::OwnerRetired)
     ));
 }

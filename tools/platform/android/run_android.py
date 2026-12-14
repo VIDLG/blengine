@@ -9,7 +9,7 @@ from tools.platform.android.toolchain import select_test_device, toolchain_envir
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run a command with BleHub's verified Android toolchain environment."
+        description="Run a command with BLEngine's verified Android toolchain environment."
     )
     parser.add_argument(
         "--device",

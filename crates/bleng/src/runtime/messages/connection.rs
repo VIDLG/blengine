@@ -24,6 +24,7 @@ pub(crate) struct BeginDisconnect {
 
 pub(crate) struct BeginDiscoverGatt {
     pub(crate) submission: OperationSubmission<GattSessionId>,
+    pub(crate) validity: Option<tokio_util::sync::DropGuard>,
     pub(crate) connection: ConnectionId,
 }
 
@@ -47,6 +48,15 @@ pub(crate) struct BeginSetConnectionPriority {
 pub(crate) enum BondAction {
     Create { pin: Option<String> },
     Remove,
+}
+
+impl BondAction {
+    pub(crate) fn success_state(&self) -> BondState {
+        match self {
+            Self::Create { .. } => BondState::Bonded,
+            Self::Remove => BondState::None,
+        }
+    }
 }
 
 pub(crate) struct BeginBond {
@@ -148,8 +158,8 @@ impl OperationSpec for BeginDisconnect {
                 &self.submission,
                 command_id,
                 move |reservations| {
-                    observations.expect_operator_disconnect(connection);
-                    reservations.reserve_disconnect(peripheral_id, command_id);
+                    let connect = reservations.reserve_disconnect(peripheral_id, command_id);
+                    observations.expect_operator_disconnect(connect, connection);
                 },
                 DisconnectCommand {
                     command_id,
@@ -203,7 +213,12 @@ impl OperationSpec for BeginDiscoverGatt {
                 &self.submission,
                 command_id,
                 |reservations| {
-                    reservations.reserve_gatt_discovery(peripheral_id, command_id, session_id);
+                    reservations.reserve_gatt_discovery(
+                        peripheral_id,
+                        command_id,
+                        session_id,
+                        self.validity,
+                    );
                 },
                 DiscoverGattCommand {
                     command_id,
@@ -285,7 +300,11 @@ impl OperationSpec for BeginMtu {
         actor.admit_connection_io(
             self.submission,
             self.connection,
-            IoKind::Mtu,
+            if self.request.is_none() {
+                IoKind::MtuSnapshot
+            } else {
+                IoKind::Mtu
+            },
             |command_id| MtuCommand {
                 command_id,
                 connection_id: self.connection,
@@ -365,10 +384,7 @@ impl OperationSpec for BeginBond {
 
     fn handle_begin(self, actor: &mut BlengActor) {
         let connection_id = self.connection;
-        let kind = match &self.action {
-            BondAction::Create { .. } => IoKind::CreateBond,
-            BondAction::Remove => IoKind::RemoveBond,
-        };
+        let kind = IoKind::Bond(self.action.success_state());
         actor.admit_connection_io(
             self.submission,
             connection_id,
@@ -420,7 +436,11 @@ impl OperationSpec for BeginRefreshGattCache {
         actor.admit_validated_io(
             self.submission,
             self.connection,
-            |actor| actor.validate_gatt_discovery(self.connection),
+            |actor| {
+                actor.validate_gatt_discovery(self.connection)?;
+                // Refresh shares the discovery barrier and also allocates an I/O slot.
+                actor.validate_connection_io(self.connection)
+            },
             IoKind::Refresh,
             |command_id| RefreshGattCacheCommand {
                 command_id,

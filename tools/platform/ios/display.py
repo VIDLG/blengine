@@ -127,7 +127,7 @@ def display_state(
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         raise DisplayUnavailableError("display timeout must be finite and positive")
     runner = subprocess.run if run is None else run
-    with tempfile.TemporaryDirectory(prefix="blehub-ios-display-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="bleng-ios-display-") as scratch:
         root = Path(scratch)
         shot, sample = root / "screen.png", root / "sample.bmp"
         remaining = max(1.0, float(timeout) / 2)

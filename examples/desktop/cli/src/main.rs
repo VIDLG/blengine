@@ -2,11 +2,11 @@
 //!
 //! One binary, two shapes: a one-shot CLI (`scan`, `doctor`, `status`) and a
 //! `serve` daemon (Unix socket, stdio, and/or loopback HTTP + WebSocket) that
-//! reuses the same host core.
+//! reuses the same `Bleng` engine.
 //!
 //! The app-facing surface is `bleng::Bleng`; this binary never touches
 //! `BackendGate` or the UniFFI layer directly. `status` is a pure front end: it talks to
-//! a running daemon over its socket instead of assembling a second host.
+//! a running daemon over its socket without opening a second engine.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -55,8 +55,8 @@ const DEFAULT_GRACE_MS: u64 = 15_000;
 #[command(
     name = "bleng-desktop",
     about = "Desktop BLE CLI/server sample (macOS-first)",
-    long_about = "One binary: one-shot commands that assemble their own host, and a \
-                  `serve` daemon that owns one host and exposes it to local clients.
+    long_about = "`scan` and `doctor` open their own BLE engine. The `serve` daemon shares one \
+                  engine with local clients such as `discover` and `gatt`.
 
 Carriers: a Unix domain socket (default), stdin/stdout for editor plugins, and a \
 loopback dashboard + WebSocket for browsers. Every carrier speaks the same typed \
@@ -72,11 +72,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Assemble the host, scan for a bounded window, print advertisements
+    /// Scan locally for a bounded window and print advertisements
     Scan(ScanArgs),
-    /// Assemble the host and print capabilities and the adapter snapshot
+    /// Print local backend capabilities and the adapter snapshot
     Doctor(DoctorArgs),
-    /// Ask an already-running daemon for its state (does not assemble a host)
+    /// Ask a running daemon for its state
     Status(StatusArgs),
     /// List advertisements as a running daemon reports them (daemon client)
     #[cfg(unix)]
@@ -120,7 +120,7 @@ enum Command {
     /// Remove a bond
     #[cfg(unix)]
     Unbond(UnbondArgs),
-    /// Serve one host over a local carrier
+    /// Share one BLE engine with local clients
     Serve(ServeArgs),
     /// Manage the macOS launchd agent that owns the daemon (writes the plist only)
     #[cfg(unix)]
@@ -235,7 +235,7 @@ pub struct ClientArgs {
 #[cfg(unix)]
 #[derive(Args)]
 struct PeerArgs {
-    /// Peripheral id from `bleng-desktop scan --json`
+    /// Peripheral ID from `bleng-desktop discover --json` on the same daemon
     #[arg(long, conflicts_with = "name")]
     peripheral: Option<String>,
     /// Local-name substring; scans until one peer matches
@@ -623,7 +623,7 @@ impl From<ProviderError> for CliError {
 
 impl From<BlengError> for CliError {
     fn from(error: BlengError) -> Self {
-        Self::Engine(format!("BLeng: {error}"))
+        Self::Engine(format!("Bleng: {error}"))
     }
 }
 
@@ -689,7 +689,7 @@ async fn assemble_bleng(
     let backend = bleng::provider::backend(choice)?;
     let (bleng, _) = Bleng::open(backend, Duration::from_secs(10)).await?;
     let Some(capabilities) = bleng.capabilities() else {
-        let _ = bleng.shutdown().await;
+        bleng.shutdown_checked().await?;
         return Err(CliError::Engine(
             BackendError::BackendAssembly {
                 detail: "an opened owner reported no backend capabilities".to_owned(),
@@ -701,18 +701,27 @@ async fn assemble_bleng(
 }
 
 async fn cmd_scan(args: ScanArgs) -> Result<(), CliError> {
-    let (bleng, capabilities) = assemble_bleng(args.backend).await?;
-    print_host_banner(&bleng, &capabilities, args.json);
-
     let options = args.scan_options()?;
-    let scan = bleng.begin_scan_lane(options)?;
-    let session = match scan.operation.wait(OPERATION_TIMEOUT_MS).await {
-        Ok(session) => session,
-        Err(error) => {
-            let _ = bleng.shutdown().await;
-            return Err(error.into());
+    let (bleng, capabilities) = assemble_bleng(args.backend).await?;
+    print_engine_banner(&bleng, &capabilities, args.json);
+    let result = scan_once(&bleng, &args, options).await;
+    match (result, bleng.shutdown_checked().await) {
+        (result, Ok(resources)) => {
+            if !args.json {
+                println!("cleanup: {resources:?}");
+            }
+            result
         }
-    };
+        (Ok(()), Err(cleanup)) => Err(cleanup.into()),
+        (Err(error), Err(cleanup)) => Err(CliError::Engine(format!(
+            "{error}, shutdown failed: {cleanup}"
+        ))),
+    }
+}
+
+async fn scan_once(bleng: &Bleng, args: &ScanArgs, options: ScanOptions) -> Result<(), CliError> {
+    let scan = bleng.begin_scan_lane(options)?;
+    let session = scan.operation.wait(OPERATION_TIMEOUT_MS).await?;
     if !args.json {
         println!("scan started (session {})", session.value);
     }
@@ -742,10 +751,6 @@ async fn cmd_scan(args: ScanArgs) -> Result<(), CliError> {
         .begin_stop_scan(session)?
         .wait(OPERATION_TIMEOUT_MS)
         .await?;
-    let resources = bleng.shutdown().await?;
-    if !args.json {
-        println!("cleanup: {resources:?}");
-    }
     Ok(())
 }
 
@@ -766,7 +771,7 @@ async fn cmd_doctor(args: DoctorArgs) -> Result<(), CliError> {
     println!("adapter name: {:?}", snapshot.name);
     println!("backend label: {}", args.backend.label());
 
-    let resources = bleng.shutdown().await?;
+    let resources = bleng.shutdown_checked().await?;
     println!("cleanup: {resources:?}");
     Ok(())
 }
@@ -798,7 +803,7 @@ async fn cmd_status(args: StatusArgs) -> Result<(), CliError> {
 }
 
 /// Lists what the running daemon's radio reports, with the same filters a browser or
-/// editor plugin sends. No host is assembled here: this is a pure client.
+/// editor plugin sends. The daemon owns the BLE engine.
 async fn cmd_discover(args: DiscoverArgs) -> Result<(), CliError> {
     let socket = args
         .client
@@ -879,7 +884,7 @@ async fn cmd_discover(args: DiscoverArgs) -> Result<(), CliError> {
                     "the daemon's scan is owned by {owner}; stop it (or wait for it) before `discover`"
                 )));
             }
-            Ok(ServerFrame::Adapter { .. }) => {}
+            Ok(ServerFrame::Adapter { .. } | ServerFrame::GattInvalidated { .. }) => {}
             Ok(other) => {
                 session.close().await;
                 return Err(CliError::Serve(format!(
@@ -1360,7 +1365,7 @@ fn runtime_dir() -> Option<PathBuf> {
     None
 }
 
-fn print_host_banner(bleng: &Bleng, capabilities: &BackendCapabilities, json: bool) {
+fn print_engine_banner(bleng: &Bleng, capabilities: &BackendCapabilities, json: bool) {
     if json {
         return;
     }
@@ -1417,7 +1422,7 @@ fn print_advertisement(advertisement: &AdvertisementObservation, json: bool) {
 // ---------------------------------------------------------------------------
 // Daemon-client commands: one lease, one bounded flow, clean disconnect.
 //
-// These are front ends: they never assemble a host and never touch BLE
+// These are front ends: they never open an engine and never touch BLE
 // semantics. `--name` scans, resolves and connects inside the same lease, so a
 // script has no state to keep between invocations.
 // ---------------------------------------------------------------------------

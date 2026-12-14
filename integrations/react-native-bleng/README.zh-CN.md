@@ -52,7 +52,7 @@ flowchart TD
 
 | 平台 | 消费的预编译原生产物 | 本地构建与准备命令 |
 |---|---|---|
-| **Android** (minSdk 31) | 本地 Maven `dev.blengine:bleng:0.2.1` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | 本地 Maven `dev.blengine:bleng:0.3.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
 | **iOS**（SwiftPM） | `BlengFfiNative.xcframework` 二进制目标（`.work/staged/apple-bleng`） | `pixi run just react-native::stage-apple-bleng` |
 
 Apple 端将纯 Rust CoreBluetooth 后端 `backends/apple`（`objc2`）直接静态编译进 `libbleng_ffi.a`，由 `Central.nativeApple` 进程内装配；Android 端将 `backends/android` 与 `BlengSeam.java` 统一打包在单一 `dev.blengine:bleng` AAR 中，由 `Central.nativeAndroid` 装配。
@@ -90,7 +90,7 @@ sequenceDiagram
 | **轻量 `AbortSignal` 辅助（`run`）** | `run(op, { timeoutMs?, signal? })` 仅将 `AbortSignal` 绑定到 `op.cancel()` 并等待 `op.wait(timeoutMs)`，**不新增任何第二套执行模型**；丢弃 Promise 不会取消底层在途蓝牙操作。 |
 | **有界扫描游标（`BlengScan`）** | 基于 `nextEvent(timeoutMs)` 单挂起拉取，底层维护 64 条 / 256 KiB 有界队列；消费过慢触发溢出时以 `reason: 'overflowed'` 显式终结该流，不隐式停扫或关闭会话。 |
 | **能力句柄树（无裸 ID 暴露）** | `BlengPeripheral` → `BlengConnection` → `BlengGattSession` → `BlengGattService` → `BlengGattCharacteristic` / `BlengGattDescriptor` 在 Rust 内绑定精确的会话与拓扑代次；重新执行 `beginDiscoverGatt()` 后，旧拓扑句柄会被准入层以 `bleng.not_ready.gatt_not_ready` 安全拒绝。 |
-| **有界通知订阅流（`BlengSubscription`）** | 在提交底层 CCCD 使能前原子挂载 64 条 / 16 KiB 有界通道，杜绝首包竞态丢失；`waitUntilEnabled` 返回平台真实生效的 `{ mode? }`，`nextEvent` 交付数据或保留型终态（`disabled`、`connectionClosed`、`gattInvalidated`、`overflowed`、`ownerClosed`）。 |
+| **有界通知订阅流（`BlengSubscription`）** | 提交启用请求前挂载观察通道。`waitUntilEnabled` 返回实际协商的 `{ mode? }`。原生队列最多容纳 512 条或 128 KiB，`nextEvent` 每次从原生层最多拉取 64 项。 |
 
 ## 绑定重生成与离线门禁命令
 

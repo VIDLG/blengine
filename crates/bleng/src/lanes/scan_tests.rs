@@ -64,13 +64,48 @@ fn next_ready(delivery: &ScanDelivery) -> Result<ScanEvent, ScanDeliveryError> {
 }
 
 #[test]
+fn bound_and_staged_advertisements_transfer_the_owned_payload() {
+    for early in [false, true] {
+        let delivery = delivery();
+        let event = advertisement(7, 9, 64);
+        let ScanEvent::Advertisement {
+            advertisement: input,
+        } = &event
+        else {
+            unreachable!()
+        };
+        let payload = input.manufacturer_data[0].payload.as_ptr();
+        if !early {
+            delivery.offer(started(41, 7));
+        }
+        delivery.offer(event);
+        if early {
+            delivery.offer(started(41, 7));
+        }
+        let ScanEvent::Advertisement {
+            advertisement: output,
+        } = next_ready(&delivery).unwrap()
+        else {
+            panic!("missing advertisement");
+        };
+        assert_eq!(
+            output.manufacturer_data[0].payload.as_ptr(),
+            payload,
+            "early={early}"
+        );
+        assert_eq!(output.manufacturer_data[0].payload, [9; 64]);
+        assert_eq!(delivery.snapshot().queued_bytes, 0);
+    }
+}
+
+#[test]
 fn start_stages_matching_events_drains_ads_and_retains_stop() {
     let delivery = delivery();
     assert!(!delivery.is_scanning());
-    delivery.offer(&advertisement(7, 1, 2));
-    delivery.offer(&advertisement(99, 2, 2));
-    delivery.offer(&stopped(7));
-    delivery.offer(&started(41, 7));
+    delivery.offer(advertisement(7, 1, 2));
+    delivery.offer(advertisement(99, 2, 2));
+    delivery.offer(stopped(7));
+    delivery.offer(started(41, 7));
 
     assert!(delivery.observed_scan_id() == Some(7.into()));
     assert!(!delivery.is_scanning(), "already stopped when bound");
@@ -92,7 +127,7 @@ fn start_stages_matching_events_drains_ads_and_retains_stop() {
 #[test]
 fn mark_start_failed_latches_start_failed_and_clears_buffer() {
     let delivery = delivery();
-    delivery.offer(&advertisement(7, 1, 8));
+    delivery.offer(advertisement(7, 1, 8));
     delivery.mark_start_failed();
     assert_eq!(next_ready(&delivery), Err(ScanDeliveryError::StartFailed));
     assert_eq!(next_ready(&delivery), Err(ScanDeliveryError::StartFailed));
@@ -100,14 +135,35 @@ fn mark_start_failed_latches_start_failed_and_clears_buffer() {
 }
 
 #[test]
+fn staged_stops_do_not_spend_the_64_advertisement_budget() {
+    let delivery = delivery();
+    for i in 0..64 {
+        delivery.offer(stopped(99));
+        delivery.offer(advertisement(7, i, 1));
+    }
+    assert_eq!(delivery.snapshot().queued_advertisements, 64);
+    delivery.offer(started(41, 7));
+    assert_eq!(delivery.snapshot().queued_advertisements, 64);
+    delivery.offer(advertisement(7, 64, 1));
+    assert_eq!(
+        next_ready(&delivery),
+        Err(ScanDeliveryError::AdvertisementOverflow)
+    );
+    assert!(!delivery.is_native_ended());
+    delivery.offer(stopped(7));
+    assert!(delivery.is_native_ended());
+    assert_eq!(delivery.snapshot().queued_bytes, 0);
+}
+
+#[test]
 fn overflow_does_not_allow_slot_replacement_until_detached() {
     let delivery = delivery();
-    delivery.offer(&started(41, 7));
+    delivery.offer(started(41, 7));
     for i in 0..MAX_SCAN_ADVERTISEMENTS {
-        delivery.offer(&advertisement(7, i as u8, 1));
+        delivery.offer(advertisement(7, i as u8, 1));
     }
     assert!(!delivery.can_replace());
-    delivery.offer(&advertisement(7, 255, 1));
+    delivery.offer(advertisement(7, 255, 1));
     assert_eq!(
         next_ready(&delivery),
         Err(ScanDeliveryError::AdvertisementOverflow)
@@ -124,13 +180,13 @@ fn overflow_does_not_allow_slot_replacement_until_detached() {
 #[test]
 fn byte_and_stop_data_budgets_fail_closed() {
     let d1 = delivery();
-    d1.offer(&started(41, 7));
-    d1.offer(&advertisement(7, 1, MAX_SCAN_DATA_BYTES + 1));
+    d1.offer(started(41, 7));
+    d1.offer(advertisement(7, 1, MAX_SCAN_DATA_BYTES + 1));
     assert_eq!(next_ready(&d1), Err(ScanDeliveryError::ByteOverflow));
 
     let d2 = delivery();
-    d2.offer(&started(41, 7));
-    d2.offer(&ScanEvent::Stopped {
+    d2.offer(started(41, 7));
+    d2.offer(ScanEvent::Stopped {
         scan_id: 7.into(),
         result: ScanStopResult::Err {
             error: bleng_core::BleEventError {
@@ -146,8 +202,8 @@ fn byte_and_stop_data_budgets_fail_closed() {
 #[test]
 fn conflicting_start_fails_closed() {
     let delivery = delivery();
-    delivery.offer(&started(41, 7));
-    delivery.offer(&started(41, 8));
+    delivery.offer(started(41, 7));
+    delivery.offer(started(41, 8));
     assert_eq!(
         next_ready(&delivery),
         Err(ScanDeliveryError::ConflictingStart)
@@ -167,7 +223,7 @@ fn pre_bind_overflow_then_pre_bind_stop_then_start_allows_replacement() {
     let delivery = delivery();
     // Overflow while still Pending (before ScanStarted binds the route).
     for i in 0..=MAX_SCAN_ADVERTISEMENTS {
-        delivery.offer(&advertisement(7, i as u8, 1));
+        delivery.offer(advertisement(7, i as u8, 1));
     }
     assert_eq!(
         next_ready(&delivery),
@@ -176,9 +232,9 @@ fn pre_bind_overflow_then_pre_bind_stop_then_start_allows_replacement() {
     assert!(!delivery.can_replace());
 
     // ScanStopped arrives while route is still Pending, then ScanStarted binds it.
-    delivery.offer(&stopped(7));
+    delivery.offer(stopped(7));
     assert!(!delivery.can_replace());
-    delivery.offer(&started(41, 7));
+    delivery.offer(started(41, 7));
 
     assert!(
         delivery.can_replace(),
@@ -193,9 +249,9 @@ fn pre_bind_overflow_then_pre_bind_stop_then_start_allows_replacement() {
 #[test]
 fn mark_start_failed_after_stopped_preserves_buffered_ads_and_stopped_terminal() {
     let delivery = delivery();
-    delivery.offer(&started(41, 7));
-    delivery.offer(&advertisement(7, 1, 8));
-    delivery.offer(&stopped(7));
+    delivery.offer(started(41, 7));
+    delivery.offer(advertisement(7, 1, 8));
+    delivery.offer(stopped(7));
 
     // Late start_failed signal must not wipe buffered ads or overwrite Stopped.
     delivery.mark_start_failed();

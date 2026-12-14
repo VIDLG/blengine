@@ -1,5 +1,6 @@
 {
   "prefix": "bleng: ",
+  "scene_claim": "bleng-scene-claim.txt",
   "facts": ["bootstrap", "backend", "adapter"],
   "verdicts": ["passed", "failed", "plan-error"],
   "receipt": {

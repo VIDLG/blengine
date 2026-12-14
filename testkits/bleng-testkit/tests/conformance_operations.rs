@@ -200,11 +200,11 @@ fn full_success_flow_uses_every_non_notification_command_through_the_real_ingres
         ),
     ]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(initialize).unwrap();
+    gate.dispatch(initialize).unwrap();
     advance_success(&handle, initialize_id);
-    hub.dispatch(start.clone()).unwrap();
+    gate.dispatch(start.clone()).unwrap();
     advance_success(&handle, start_id);
     let mut advertisement = advertisement_observation_fixture();
     advertisement.scan_session_id = scan_session_id;
@@ -213,21 +213,21 @@ fn full_success_flow_uses_every_non_notification_command_through_the_real_ingres
         handle.emit(BleEvent::AdvertisementObserved { advertisement }),
         EventIngressStatus::Delivered
     );
-    hub.dispatch(stop).unwrap();
+    gate.dispatch(stop).unwrap();
     advance_success(&handle, stop_id);
-    hub.dispatch(connect).unwrap();
+    gate.dispatch(connect).unwrap();
     advance_success(&handle, connect_id);
-    hub.dispatch(discover).unwrap();
+    gate.dispatch(discover).unwrap();
     advance_success(&handle, discover_id);
-    hub.dispatch(read).unwrap();
+    gate.dispatch(read).unwrap();
     advance_success(&handle, read_id);
-    hub.dispatch(write_with_response.clone()).unwrap();
+    gate.dispatch(write_with_response.clone()).unwrap();
     advance_success(&handle, write_with_response_id);
-    hub.dispatch(write_without_response.clone()).unwrap();
+    gate.dispatch(write_without_response.clone()).unwrap();
     advance_success(&handle, write_without_response_id);
-    hub.dispatch(read_rssi).unwrap();
+    gate.dispatch(read_rssi).unwrap();
     advance_success(&handle, rssi_id);
-    hub.dispatch(disconnect).unwrap();
+    gate.dispatch(disconnect).unwrap();
     advance_success(&handle, disconnect_id);
 
     assert_eq!(sink.events().len(), 21);
@@ -255,20 +255,20 @@ fn initialization_requires_one_successful_attempt_and_reports_the_initial_snapsh
     let initialize_id = scenario.initialize.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
     assert_eq!(
-        hub.dispatch(scenario.pre_initialize_scan),
+        gate.dispatch(scenario.pre_initialize_scan),
         Err(scenario.rejection.clone())
     );
     assert!(sink.events().is_empty());
 
-    hub.dispatch(scenario.initialize).unwrap();
+    gate.dispatch(scenario.initialize).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(initialize_id, CompletionExpectation::SucceededWithDomain);
 
     assert_eq!(
-        hub.dispatch(scenario.repeated_initialize),
+        gate.dispatch(scenario.repeated_initialize),
         Err(scenario.rejection)
     );
     assert_eq!(
@@ -284,13 +284,13 @@ fn failed_initialization_cannot_be_retried_in_the_same_backend_lifecycle() {
     let initialize_id = scenario.initialize.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(scenario.initialize).unwrap();
+    gate.dispatch(scenario.initialize).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered]);
     handle.finish_completion(initialize_id, CompletionExpectation::Failed);
 
-    assert_eq!(hub.dispatch(scenario.retry), Err(scenario.retry_rejection));
+    assert_eq!(gate.dispatch(scenario.retry), Err(scenario.retry_rejection));
     assert_eq!(sink.events(), vec![scenario.terminal]);
     assert!(handle.contract_violations().is_empty());
 }
@@ -303,19 +303,19 @@ fn scan_exclusivity_allows_dispatch_rejection_or_terminal_failure_and_passive_st
     let accepted_conflict_id = scenario.accepted_conflict.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(scenario.first).unwrap();
+    gate.dispatch(scenario.first).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(first_id, CompletionExpectation::SucceededWithDomain);
 
     assert_eq!(
-        hub.dispatch(scenario.rejected_conflict),
+        gate.dispatch(scenario.rejected_conflict),
         Err(scenario.rejection)
     );
     assert_eq!(sink.events().len(), 2);
 
-    hub.dispatch(scenario.accepted_conflict).unwrap();
+    gate.dispatch(scenario.accepted_conflict).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered]);
     handle.finish_completion(accepted_conflict_id, CompletionExpectation::Failed);
 
@@ -343,9 +343,9 @@ fn advertisement_identity_is_stable_across_scans_without_merging_observations() 
     let second_start_id = scenario.second_start.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(scenario.first_start).unwrap();
+    gate.dispatch(scenario.first_start).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(first_start_id, CompletionExpectation::SucceededWithDomain);
     assert_eq!(
@@ -355,11 +355,11 @@ fn advertisement_identity_is_stable_across_scans_without_merging_observations() 
         EventIngressStatus::Delivered
     );
 
-    hub.dispatch(scenario.first_stop).unwrap();
+    gate.dispatch(scenario.first_stop).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(first_stop_id, CompletionExpectation::SucceededWithDomain);
 
-    hub.dispatch(scenario.second_start).unwrap();
+    gate.dispatch(scenario.second_start).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(second_start_id, CompletionExpectation::SucceededWithDomain);
     assert_eq!(
@@ -411,19 +411,19 @@ fn one_peripheral_connection_preserves_ids_across_both_conflict_paths() {
     ];
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(scenario.first).unwrap();
+    gate.dispatch(scenario.first).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(first_id, CompletionExpectation::SucceededWithDomain);
 
     assert_eq!(
-        hub.dispatch(scenario.rejected_conflict),
+        gate.dispatch(scenario.rejected_conflict),
         Err(scenario.rejection)
     );
     assert_eq!(sink.events().len(), 2);
 
-    hub.dispatch(scenario.accepted_conflict).unwrap();
+    gate.dispatch(scenario.accepted_conflict).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered]);
     handle.finish_completion(accepted_conflict_id, CompletionExpectation::Failed);
 
@@ -446,12 +446,12 @@ fn proven_pending_connect_cancellation_uses_cancelled_for_the_original_command()
     let disconnect_id = scenario.disconnect.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(scenario.connect).unwrap();
+    gate.dispatch(scenario.connect).unwrap();
     assert!(handle.advance_all().is_empty());
 
-    hub.dispatch(scenario.disconnect).unwrap();
+    gate.dispatch(scenario.disconnect).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 3]);
     handle.finish_completion(connect_id, CompletionExpectation::Failed);
     handle.finish_completion(disconnect_id, CompletionExpectation::SucceededWithDomain);
@@ -484,10 +484,10 @@ fn independent_pending_connect_failure_is_not_relabelled_as_cancelled() {
     let disconnect_id = scenario.disconnect.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(scenario.connect).unwrap();
-    hub.dispatch(scenario.disconnect).unwrap();
+    gate.dispatch(scenario.connect).unwrap();
+    gate.dispatch(scenario.disconnect).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 4]);
     handle.finish_completion(connect_id, CompletionExpectation::Failed);
     handle.finish_completion(disconnect_id, CompletionExpectation::SucceededWithDomain);
@@ -521,13 +521,13 @@ fn unconfirmed_connect_cancellation_leaves_the_connect_pending_and_late() {
     let disconnect_id = scenario.disconnect.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
     let mut projection = ReferenceProjection::default();
     assert!(projection.register(RecordedCommand::Connect(scenario.connect)));
     assert!(projection.register(RecordedCommand::Disconnect(scenario.disconnect)));
 
-    hub.dispatch(scenario.connect).unwrap();
-    hub.dispatch(scenario.disconnect).unwrap();
+    gate.dispatch(scenario.connect).unwrap();
+    gate.dispatch(scenario.disconnect).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(disconnect_id, CompletionExpectation::SucceededWithDomain);
     assert_eq!(
@@ -580,17 +580,17 @@ fn completed_repeated_and_unknown_disconnects_have_distinct_dispatch_results() {
     let disconnect_id = scenario.disconnect.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(scenario.disconnect).unwrap();
+    gate.dispatch(scenario.disconnect).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(disconnect_id, CompletionExpectation::SucceededWithDomain);
 
     assert_eq!(
-        hub.dispatch(scenario.repeated),
+        gate.dispatch(scenario.repeated),
         Err(scenario.rejection.clone())
     );
-    assert_eq!(hub.dispatch(scenario.unknown), Err(scenario.rejection));
+    assert_eq!(gate.dispatch(scenario.unknown), Err(scenario.rejection));
     assert_eq!(
         sink.events(),
         vec![scenario.disconnected, succeeded(disconnect_id)]
@@ -605,13 +605,13 @@ fn repeated_stop_succeeds_without_a_second_scan_stopped_event() {
     let repeated_id = scenario.repeated.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(scenario.first).unwrap();
+    gate.dispatch(scenario.first).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(first_id, CompletionExpectation::SucceededWithDomain);
 
-    hub.dispatch(scenario.repeated).unwrap();
+    gate.dispatch(scenario.repeated).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered]);
     handle.finish_completion(repeated_id, CompletionExpectation::SucceededWithoutDomain);
 
@@ -633,13 +633,13 @@ fn gatt_discovery_is_complete_database_or_terminal_only_failure() {
     let failure_id = scenario.failure.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(scenario.success).unwrap();
+    gate.dispatch(scenario.success).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(success_id, CompletionExpectation::SucceededWithDomain);
 
-    hub.dispatch(scenario.failure).unwrap();
+    gate.dispatch(scenario.failure).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered]);
     handle.finish_completion(failure_id, CompletionExpectation::Failed);
 
@@ -670,9 +670,9 @@ fn invalidated_gatt_handle_rejects_before_acceptance_with_zero_events() {
         error.clone(),
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    assert_eq!(hub.dispatch(command), Err(error));
+    assert_eq!(gate.dispatch(command), Err(error));
     assert!(sink.events().is_empty());
     assert_eq!(
         handle.commands(),
@@ -689,20 +689,20 @@ fn read_and_subscription_lifecycles_are_mutually_exclusive_until_disable_complet
     let disable_id = scenario.disable.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(scenario.pending_read).unwrap();
+    gate.dispatch(scenario.pending_read).unwrap();
     assert_eq!(
-        hub.dispatch(scenario.enable_during_pending_read),
+        gate.dispatch(scenario.enable_during_pending_read),
         Err(scenario.overlap_rejection.clone())
     );
     assert!(sink.events().is_empty());
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(pending_read_id, CompletionExpectation::SucceededWithDomain);
 
-    hub.dispatch(scenario.enable).unwrap();
+    gate.dispatch(scenario.enable).unwrap();
     assert_eq!(
-        hub.dispatch(scenario.read_during_pending_enable),
+        gate.dispatch(scenario.read_during_pending_enable),
         Err(scenario.overlap_rejection.clone())
     );
     assert_eq!(sink.events().len(), 2);
@@ -710,14 +710,14 @@ fn read_and_subscription_lifecycles_are_mutually_exclusive_until_disable_complet
     handle.finish_completion(enable_id, CompletionExpectation::SucceededWithDomain);
 
     assert_eq!(
-        hub.dispatch(scenario.read_during_active_subscription),
+        gate.dispatch(scenario.read_during_active_subscription),
         Err(scenario.overlap_rejection.clone())
     );
     assert_eq!(sink.events().len(), 4);
 
-    hub.dispatch(scenario.disable).unwrap();
+    gate.dispatch(scenario.disable).unwrap();
     assert_eq!(
-        hub.dispatch(scenario.read_during_pending_disable),
+        gate.dispatch(scenario.read_during_pending_disable),
         Err(scenario.overlap_rejection)
     );
     assert_eq!(sink.events().len(), 4);
@@ -725,11 +725,11 @@ fn read_and_subscription_lifecycles_are_mutually_exclusive_until_disable_complet
     handle.finish_completion(disable_id, CompletionExpectation::SucceededWithDomain);
 
     assert_eq!(
-        hub.dispatch(scenario.repeated_disable),
+        gate.dispatch(scenario.repeated_disable),
         Err(scenario.inactive_rejection.clone())
     );
     assert_eq!(
-        hub.dispatch(scenario.unknown_disable),
+        gate.dispatch(scenario.unknown_disable),
         Err(scenario.inactive_rejection)
     );
     assert_eq!(
@@ -753,10 +753,10 @@ fn read_after_disable_may_be_allowed_or_conservatively_rejected() {
     let (allowed_backend, allowed_handle) =
         ScenarioBackend::scripted(scenario.allowed_backend_scenarios.clone());
     let allowed_sink = RecordingSink::new();
-    let allowed_hub =
+    let allowed_gate =
         BackendGate::new(Arc::new(allowed_backend), Arc::new(allowed_sink.clone())).unwrap();
 
-    allowed_hub.dispatch(scenario.allowed).unwrap();
+    allowed_gate.dispatch(scenario.allowed).unwrap();
     assert_eq!(
         allowed_handle.advance_all(),
         vec![EventIngressStatus::Delivered; 2]
@@ -771,14 +771,14 @@ fn read_after_disable_may_be_allowed_or_conservatively_rejected() {
     let (conservative_backend, conservative_handle) =
         ScenarioBackend::scripted(scenario.conservative_backend_scenarios.clone());
     let conservative_sink = RecordingSink::new();
-    let conservative_hub = BackendGate::new(
+    let conservative_gate = BackendGate::new(
         Arc::new(conservative_backend),
         Arc::new(conservative_sink.clone()),
     )
     .unwrap();
 
     assert_eq!(
-        conservative_hub.dispatch(scenario.conservative),
+        conservative_gate.dispatch(scenario.conservative),
         Err(scenario.conservative_rejection)
     );
     assert!(conservative_sink.events().is_empty());
@@ -850,21 +850,21 @@ fn capability_dependent_operations_use_terminal_events_instead_of_dispatch_rejec
         ],
     );
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
-    assert_eq!(hub.capabilities(), capabilities);
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    assert_eq!(gate.capabilities(), capabilities);
 
-    hub.dispatch(unsupported_rssi).unwrap();
+    gate.dispatch(unsupported_rssi).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered]);
     handle.finish_completion(unsupported_rssi.command_id, CompletionExpectation::Failed);
 
-    hub.dispatch(strict_notification).unwrap();
+    gate.dispatch(strict_notification).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered]);
     handle.finish_completion(
         strict_notification.command_id,
         CompletionExpectation::Failed,
     );
 
-    hub.dispatch(default_notification).unwrap();
+    gate.dispatch(default_notification).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     handle.finish_completion(
         default_notification.command_id,

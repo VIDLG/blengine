@@ -16,7 +16,8 @@
 
 - 总体架构与阶段准出权威：[`.plan/PLAN.md`](../.plan/PLAN.md)
 - 工程协作规则与证据导航：[`AGENTS.md`](../AGENTS.md)
-- BLeng 运行时架构走读教程：[`research/bleng/bleng-runtime-review-tutorial-2026-10-30.zh-CN.md`](research/bleng/bleng-runtime-review-tutorial-2026-10-30.zh-CN.md)
+- [维护者手册](architecture/README.zh-CN.md) · [跟踪一次读取](architecture/read-path.zh-CN.md) · [修改与排障](architecture/maintenance.zh-CN.md)
+- 早期 `Bleng` 运行时走读记录：[`research/bleng/bleng-runtime-review-tutorial-2026-10-30.zh-CN.md`](research/bleng/bleng-runtime-review-tutorial-2026-10-30.zh-CN.md)
 - ABI 冻结就绪度与闭环手册：[`research/abi-freeze/abi-freeze-readiness.md`](research/abi-freeze/abi-freeze-readiness.md)、[`research/abi-freeze/abi-freeze-closed-loop-runbook.md`](research/abi-freeze/abi-freeze-closed-loop-runbook.md)
 - Flutter 集成架构与评估：[`research/integrations/flutter-integration-assessment.md`](research/integrations/flutter-integration-assessment.md)
 - 测试执行总指南：[`testing/README.zh-CN.md`](testing/README.zh-CN.md)

@@ -28,7 +28,7 @@ from tools.platform.ios.native_common import (
     tree_sha256,
 )
 
-MARKER_TAG = "BLEHUB_RN_MULTI"
+MARKER_TAG = "BLENG_RN_MULTI"
 PROBE_TAG = f"{MARKER_TAG}_SYNC"
 
 
@@ -47,11 +47,11 @@ class MarkerParsingTests(unittest.TestCase):
         capture = self.capture(
             [
                 (
-                    "Nov 21 12:00:00 iPhone BleHubBlengHost[4242] <Notice>: "
+                    "Nov 21 12:00:00 iPhone BlengHost[4242] <Notice>: "
                     f"{MARKER_TAG}: started"
                 ),
                 (
-                    "Nov 21 12:00:01 iPhone BleHubBlengHost[4242] <Notice>: "
+                    "Nov 21 12:00:01 iPhone BlengHost[4242] <Notice>: "
                     f"{MARKER_TAG}: subscribed:0"
                 ),
             ]
@@ -95,9 +95,7 @@ class ProbeChannelTests(unittest.TestCase):
         return capture
 
     def test_a_probe_line_is_captured_but_is_not_a_stage(self):
-        line = (
-            f"Nov 21 12:00:00 iPhone BleHubBlengHost[1] <Notice>: {PROBE_TAG}: probe:0"
-        )
+        line = f"Nov 21 12:00:00 iPhone BlengHost[1] <Notice>: {PROBE_TAG}: probe:0"
         capture = self.capture([line])
         self.assertEqual(capture.stages(), [])
         self.assertEqual(capture.lines_containing(PROBE_TAG), 1)
@@ -111,13 +109,13 @@ class ProbeChannelTests(unittest.TestCase):
 class XctestrunStagingTests(unittest.TestCase):
     def document(self, *, extra: dict[str, str] | None = None) -> dict:
         return {
-            "BleHubBlengHostNativeTests": {
-                "TestBundlePath": "/products/Debug-iphoneos/BleHubBlengHostNativeTests.xctest",
-                "TestHostPath": "/products/Debug-iphoneos/BleHubBlengHost.app",
+            "BlengHostNativeTests": {
+                "TestBundlePath": "/products/Debug-iphoneos/BlengHostNativeTests.xctest",
+                "TestHostPath": "/products/Debug-iphoneos/BlengHost.app",
                 "EnvironmentVariables": dict(extra or {}),
             },
-            "BleHubBlengHostUITests": {
-                "TestBundlePath": "/products/Debug-iphoneos/BleHubBlengHostUITests.xctest",
+            "BlengHostUITests": {
+                "TestBundlePath": "/products/Debug-iphoneos/BlengHostUITests.xctest",
             },
         }
 
@@ -125,7 +123,7 @@ class XctestrunStagingTests(unittest.TestCase):
         source = root / "source.xctestrun"
         source.write_bytes(plistlib.dumps(document))
         arguments = {
-            "test_bundle": "BleHubBlengHostNativeTests.xctest",
+            "test_bundle": "BlengHostNativeTests.xctest",
             "environment": {
                 MARKER_TAG_VARIABLE: "multi-link",
                 DECLARATION_VARIABLE: "[]",
@@ -138,8 +136,8 @@ class XctestrunStagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             document = self.document()
-            document["BleHubBlengHostNativeTests"]["UITargetAppPath"] = (
-                "__TESTROOT__/Debug-iphoneos/BleHubBlengHost.app"
+            document["BlengHostNativeTests"]["UITargetAppPath"] = (
+                "__TESTROOT__/Debug-iphoneos/BlengHost.app"
             )
             staged = self.stage(root, document)
             self.assertNotIn("__TESTROOT__", staged.read_text())
@@ -149,9 +147,9 @@ class XctestrunStagingTests(unittest.TestCase):
             root = Path(directory)
             staged = self.stage(root, self.document())
             document = plistlib.loads(staged.read_bytes())
-            native = document["BleHubBlengHostNativeTests"]
+            native = document["BlengHostNativeTests"]
             self.assertEqual(native["EnvironmentVariables"][DECLARATION_VARIABLE], "[]")
-            self.assertNotIn("EnvironmentVariables", document["BleHubBlengHostUITests"])
+            self.assertNotIn("EnvironmentVariables", document["BlengHostUITests"])
 
     def test_an_existing_value_is_never_silently_repaired(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -171,7 +169,7 @@ class XctestrunStagingTests(unittest.TestCase):
     def test_a_manifest_naming_this_app_is_accepted(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            app = Path("/products/Debug-iphoneos/BleHubBlengHost.app")
+            app = Path("/products/Debug-iphoneos/BlengHost.app")
             staged = self.stage(root, self.document(), expected_app=app)
             self.assertTrue(staged.is_file())
 
@@ -181,21 +179,21 @@ class XctestrunStagingTests(unittest.TestCase):
         # missing test product.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            app = root / "Debug-iphoneos/BleHubBlengHost.app"
+            app = root / "Debug-iphoneos/BlengHost.app"
             app.mkdir(parents=True)
             document = {
-                "BleHubBlengHostNativeTests": {
-                    "TestHostPath": "__TESTROOT__/Debug-iphoneos/BleHubBlengHost.app",
-                    "TestBundlePath": "__TESTHOST__/PlugIns/BleHubBlengHostNativeTests.xctest",
+                "BlengHostNativeTests": {
+                    "TestHostPath": "__TESTROOT__/Debug-iphoneos/BlengHost.app",
+                    "TestBundlePath": "__TESTHOST__/PlugIns/BlengHostNativeTests.xctest",
                 }
             }
             staged = self.stage(root, document, expected_app=app)
             staged_document = plistlib.loads(staged.read_bytes())
-            target = staged_document["BleHubBlengHostNativeTests"]
+            target = staged_document["BlengHostNativeTests"]
             self.assertEqual(Path(target["TestHostPath"]), app.resolve())
             self.assertEqual(
                 Path(target["TestBundlePath"]),
-                (app.resolve() / "PlugIns/BleHubBlengHostNativeTests.xctest"),
+                (app.resolve() / "PlugIns/BlengHostNativeTests.xctest"),
             )
 
     def test_a_manifest_without_the_target_is_refused(self):
@@ -223,14 +221,14 @@ class XctestrunResolutionTests(unittest.TestCase):
 
     def manifest(self, root: Path, **overrides: object) -> Path:
         target = {
-            "TestHostPath": "__TESTROOT__/Debug-iphoneos/BleHubBlengHost.app",
-            "TestBundlePath": "__TESTHOST__/PlugIns/BleHubBlengHostDeviceTests.xctest",
+            "TestHostPath": "__TESTROOT__/Debug-iphoneos/BlengHost.app",
+            "TestBundlePath": "__TESTHOST__/PlugIns/BlengHostDeviceTests.xctest",
             "TestHostBundleIdentifier": self.BUNDLE_ID,
             "EnvironmentVariables": {},
         }
         target.update(overrides)
-        source = root / "BleHubBlengHost_iphoneos27.2-arm64.xctestrun"
-        source.write_bytes(plistlib.dumps({"BleHubBlengHostDeviceTests": target}))
+        source = root / "BlengHost_iphoneos27.2-arm64.xctestrun"
+        source.write_bytes(plistlib.dumps({"BlengHostDeviceTests": target}))
         return source
 
     def test_a_ui_target_app_path_is_expanded_against_the_source_products(self):
@@ -242,29 +240,27 @@ class XctestrunResolutionTests(unittest.TestCase):
             source.write_bytes(
                 plistlib.dumps(
                     {
-                        "BleHubBlengHostUITests": {
+                        "BlengHostUITests": {
                             "TestHostPath": (
                                 "__TESTROOT__/Debug-iphoneos/"
-                                "BleHubBlengHostUITests-Runner.app"
+                                "BlengHostUITests-Runner.app"
                             ),
                             "TestBundlePath": (
-                                "__TESTHOST__/PlugIns/BleHubBlengHostUITests.xctest"
+                                "__TESTHOST__/PlugIns/BlengHostUITests.xctest"
                             ),
                             "TestHostBundleIdentifier": self.BUNDLE_ID + ".xctrunner",
                             "UITargetAppPath": (
-                                "__TESTROOT__/Debug-iphoneos/BleHubBlengHost.app"
+                                "__TESTROOT__/Debug-iphoneos/BlengHost.app"
                             ),
                         }
                     }
                 )
             )
-            resolved = resolve_xctestrun(
-                source, test_bundle="BleHubBlengHostUITests.xctest"
-            )
-            target = resolved.document["BleHubBlengHostUITests"]
+            resolved = resolve_xctestrun(source, test_bundle="BlengHostUITests.xctest")
+            target = resolved.document["BlengHostUITests"]
             self.assertEqual(
                 target["UITargetAppPath"],
-                str(root.resolve() / "Debug-iphoneos/BleHubBlengHost.app"),
+                str(root.resolve() / "Debug-iphoneos/BlengHost.app"),
             )
             self.assertNotIn("__TESTROOT__", json.dumps(target))
 
@@ -273,31 +269,31 @@ class XctestrunResolutionTests(unittest.TestCase):
         # spelling. Reading the key back is what keeps the two from drifting apart.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            app = root / "Debug-iphoneos/BleHubBlengHost.app"
+            app = root / "Debug-iphoneos/BlengHost.app"
             app.mkdir(parents=True)
             resolved = resolve_xctestrun(
                 self.manifest(root),
-                test_bundle="BleHubBlengHostDeviceTests.xctest",
+                test_bundle="BlengHostDeviceTests.xctest",
                 expected_app=app,
                 expected_host_bundle_id=self.BUNDLE_ID,
             )
-            self.assertEqual(resolved.name, "BleHubBlengHostDeviceTests")
+            self.assertEqual(resolved.name, "BlengHostDeviceTests")
             self.assertEqual(resolved.host_app, app.resolve())
             self.assertEqual(
                 resolved.bundle,
-                app.resolve() / "PlugIns/BleHubBlengHostDeviceTests.xctest",
+                app.resolve() / "PlugIns/BlengHostDeviceTests.xctest",
             )
 
     def test_a_manifest_hosting_another_bundle_identifier_is_refused(self):
         # Similar path, different product: the host identity is what the installed App answers to.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            app = root / "Debug-iphoneos/BleHubBlengHost.app"
+            app = root / "Debug-iphoneos/BlengHost.app"
             app.mkdir(parents=True)
             with self.assertRaises(ValueError):
                 resolve_xctestrun(
                     self.manifest(root),
-                    test_bundle="BleHubBlengHostDeviceTests.xctest",
+                    test_bundle="BlengHostDeviceTests.xctest",
                     expected_app=app,
                     expected_host_bundle_id="TEAM123456.other-host",
                 )
@@ -309,18 +305,16 @@ class XctestrunResolutionTests(unittest.TestCase):
             source.write_bytes(
                 plistlib.dumps(
                     {
-                        "BleHubBlengHostDeviceTests": {
+                        "BlengHostDeviceTests": {
                             "TestBundlePath": (
-                                "/products/PlugIns/BleHubBlengHostDeviceTests.xctest"
+                                "/products/PlugIns/BlengHostDeviceTests.xctest"
                             )
                         }
                     }
                 )
             )
             with self.assertRaises(ValueError):
-                resolve_xctestrun(
-                    source, test_bundle="BleHubBlengHostDeviceTests.xctest"
-                )
+                resolve_xctestrun(source, test_bundle="BlengHostDeviceTests.xctest")
 
 
 class RelayWarmupTests(unittest.TestCase):
@@ -385,7 +379,7 @@ class AppTreeDigestTests(unittest.TestCase):
 
 class SignedAppFactsTests(unittest.TestCase):
     def app(self, root: Path, *, bundle_id: str | None) -> Path:
-        app = root / "BleHubBlengHost.app"
+        app = root / "BlengHost.app"
         app.mkdir()
         info = {} if bundle_id is None else {"CFBundleIdentifier": bundle_id}
         (app / "Info.plist").write_bytes(plistlib.dumps(info))

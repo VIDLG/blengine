@@ -1,5 +1,7 @@
 # BleHub FFI 生命周期与并发竞态设计
 
+> **早期设计记录**。下文保留当时的类型和代码。当前接纳边界为 `BackendGate`，契约版本取自 `bleng_core::BLENG_CONTRACT_VERSION`。现行分层与生命周期见[架构说明](../../architecture/README.zh-CN.md)。
+
 - 状态：架构调研与推荐；最终约束以 [`.plan/PLAN.md`](../../../.plan/PLAN.md) 为准
 - 日期：2026-08-29
 - 适用范围：Rust-owned `BackendGate` / `Bleng`、FFI 生命周期与并发竞态设计（早期 Phase 0 的 BoltFFI 评估与 token-ingress workaround 调研已随方案退役，保留在 Git 历史）

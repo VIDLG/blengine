@@ -1,8 +1,8 @@
 //! One typed session: one protocol, one BLE owner, several local carriers.
 //!
-//! A front end — the sample CLI or an editor host — uses it as the single-client
-//! state machine: it assembles a `serve::Daemon` and then supplies one transport —
-//! a Unix domain socket, stdio, or loopback HTTP + WebSocket. Leases, scan fan-out,
+//! A front end supplies a [`serve::OwnerSource`] and chooses a Unix domain socket,
+//! stdio, or loopback HTTP + WebSocket. The daemon shares one `Bleng` engine
+//! across client sessions. Leases, scan fan-out,
 //! notification delivery, pending-operation timeouts, reattach on `hello`, and
 //! resource-zero teardown are the code every carrier runs; no front end re-implements
 //! a BLE operation.

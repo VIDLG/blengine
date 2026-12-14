@@ -38,7 +38,7 @@ fn scan_filters_convert_to_validated_platform_predicates() {
             "1815".to_owned(),
             "fd600000-0000-4000-8000-000000000000".to_owned(),
         ],
-        name_prefix: Some("BleHub".to_owned()),
+        name_prefix: Some("Sensor".to_owned()),
         exact_name: None,
         min_rssi: Some(-70),
         company_id: Some(0x0059),
@@ -65,7 +65,7 @@ fn scan_filters_convert_to_validated_platform_predicates() {
         options.service_uuids[1].value,
         "fd600000-0000-4000-8000-000000000000"
     );
-    assert_eq!(options.name_prefix.as_deref(), Some("BleHub"));
+    assert_eq!(options.name_prefix.as_deref(), Some("Sensor"));
     assert_eq!(options.min_rssi, Some(-70));
     assert_eq!(options.company_id, Some(0x0059));
     assert!(options.allow_duplicates);

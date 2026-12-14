@@ -26,6 +26,7 @@ struct ConstructorBackend {
     capabilities: Result<BackendCapabilities, BackendError>,
     bind_result: Result<(), BackendError>,
     dispose_result: Result<(), BackendError>,
+    resource_counts: Vec<(String, u64)>,
     push_during_bind: bool,
     dispose_barriers: Option<(Arc<Barrier>, Arc<Barrier>)>,
     blocking_initialize: Option<BlockingCommand>,
@@ -85,6 +86,7 @@ impl ConstructorBackend {
                 capabilities,
                 bind_result,
                 dispose_result,
+                resource_counts: Vec::new(),
                 push_during_bind,
                 dispose_barriers: None,
                 blocking_initialize: None,
@@ -195,6 +197,10 @@ impl BleBackend for ConstructorBackend {
         self.state.ingress.lock().unwrap().take();
         self.dispose_result.clone()
     }
+
+    fn active_resource_counts(&self) -> Vec<(String, u64)> {
+        self.resource_counts.clone()
+    }
 }
 
 struct DropTrackingSink {
@@ -282,21 +288,21 @@ fn dispose_waits_for_backend_command_exit_without_closing_its_ingress_early() {
         release: Mutex::new(release_rx),
         order: Arc::clone(&order),
     });
-    let hub = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
+    let gate = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
     let late_ingress = state.ingress.lock().unwrap().clone().unwrap();
     let command = InitializeCommand {
         command_id: CommandId { value: 71 },
     };
-    let dispatch_hub = Arc::clone(&hub);
-    let dispatch = thread::spawn(move || dispatch_hub.dispatch(command));
+    let dispatch_gate = Arc::clone(&gate);
+    let dispatch = thread::spawn(move || dispatch_gate.dispatch(command));
     entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
 
     let (disposed_tx, disposed_rx) = mpsc::channel();
-    let dispose_hub = Arc::clone(&hub);
-    let dispose = thread::spawn(move || disposed_tx.send(dispose_hub.dispose()).unwrap());
+    let dispose_gate = Arc::clone(&gate);
+    let dispose = thread::spawn(move || disposed_tx.send(dispose_gate.dispose()).unwrap());
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let lifecycle = hub.lifecycle.0.lock().unwrap();
+        let lifecycle = gate.lifecycle.0.lock().unwrap();
         if matches!(*lifecycle, super::LifecycleState::Closing) {
             break;
         }
@@ -314,7 +320,7 @@ fn dispose_waits_for_backend_command_exit_without_closing_its_ingress_early() {
     // Closing is observed, but the entered backend command still owns a read
     // guard. Deadlines only bound failed handshakes; they do not prove ordering.
     assert!(matches!(
-        hub.backend.try_write(),
+        gate.backend.try_write(),
         Err(std::sync::TryLockError::WouldBlock)
     ));
     assert_eq!(state.dispose_count.load(Ordering::Acquire), 0);
@@ -339,7 +345,7 @@ fn dispose_waits_for_backend_command_exit_without_closing_its_ingress_early() {
         Ok(())
     );
     dispose.join().unwrap();
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
     assert_eq!(state.dispatch_count.load(Ordering::Acquire), 1);
     assert_eq!(state.dispose_count.load(Ordering::Acquire), 1);
     assert_eq!(
@@ -359,7 +365,7 @@ fn dispose_waits_for_backend_command_exit_without_closing_its_ingress_early() {
 fn facade_rejects_invalid_scan_and_write_without_dispatch_or_events_at_utf8_boundary() {
     let (backend, state) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
     let (event_tx, event_rx) = mpsc::channel();
-    let hub = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
+    let gate = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
     let name_at_limit = format!("{}ab", "测".repeat(82));
     assert_eq!(name_at_limit.len(), MAX_LOCAL_NAME_BYTES);
     let name_over_limit = format!("{name_at_limit}x");
@@ -392,7 +398,7 @@ fn facade_rejects_invalid_scan_and_write_without_dispatch_or_events_at_utf8_boun
     .enumerate()
     {
         assert!(matches!(
-            hub.dispatch(StartScanCommand {
+            gate.dispatch(StartScanCommand {
                 command_id: CommandId {
                     value: index as u64 + 1
                 },
@@ -410,7 +416,7 @@ fn facade_rejects_invalid_scan_and_write_without_dispatch_or_events_at_utf8_boun
         .enumerate()
     {
         assert!(matches!(
-            hub.dispatch(WriteCharacteristicCommand {
+            gate.dispatch(WriteCharacteristicCommand {
                 command_id: CommandId {
                     value: index as u64 + 20
                 },
@@ -444,12 +450,12 @@ fn facade_rejects_invalid_scan_and_write_without_dispatch_or_events_at_utf8_boun
     let backend_rejection = CommandDispatchError::InvalidState {
         detail: "constructor test backend does not dispatch commands".to_owned(),
     };
-    // These controls must reach the rejecting backend, not fail the Hub guard.
+    // These controls must reach the rejecting backend, not fail validation in `BackendGate`.
     assert_eq!(
-        hub.dispatch(valid_scan.clone()),
+        gate.dispatch(valid_scan.clone()),
         Err(backend_rejection.clone())
     );
-    assert_eq!(hub.dispatch(valid_write.clone()), Err(backend_rejection));
+    assert_eq!(gate.dispatch(valid_write.clone()), Err(backend_rejection));
     assert_eq!(*state.scan_commands.lock().unwrap(), vec![valid_scan]);
     assert_eq!(*state.write_commands.lock().unwrap(), vec![valid_write]);
     assert_eq!(state.dispatch_count.load(Ordering::Acquire), 2);
@@ -460,7 +466,7 @@ fn facade_rejects_invalid_scan_and_write_without_dispatch_or_events_at_utf8_boun
 fn facade_validates_mtu_range_before_dispatch_and_preserves_query_and_bounds() {
     let (backend, state) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
     let (event_tx, event_rx) = mpsc::channel();
-    let hub = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
+    let gate = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
 
     // Out-of-range requests never reach a backend: the range is a contract, not platform policy.
     for (index, request) in [Some(MIN_MTU - 1), Some(MAX_MTU + 1)]
@@ -468,7 +474,7 @@ fn facade_validates_mtu_range_before_dispatch_and_preserves_query_and_bounds() {
         .enumerate()
     {
         assert!(matches!(
-            hub.dispatch(MtuCommand {
+            gate.dispatch(MtuCommand {
                 command_id: CommandId {
                     value: index as u64 + 1
                 },
@@ -487,7 +493,7 @@ fn facade_validates_mtu_range_before_dispatch_and_preserves_query_and_bounds() {
         .enumerate()
     {
         assert!(matches!(
-            hub.dispatch(MtuCommand {
+            gate.dispatch(MtuCommand {
                 command_id: CommandId {
                     value: index as u64 + 10
                 },
@@ -505,7 +511,7 @@ fn facade_validates_mtu_range_before_dispatch_and_preserves_query_and_bounds() {
 fn facade_validates_bond_pin_and_descriptor_write_before_dispatch() {
     let (backend, state) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
     let (event_tx, event_rx) = mpsc::channel();
-    let hub = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
+    let gate = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
 
     // A PIN shape no platform can consume is refused by the contract, not by one backend.
     for (index, pin) in ["", "12345678901234567", "12a456", "12 456"]
@@ -513,7 +519,7 @@ fn facade_validates_bond_pin_and_descriptor_write_before_dispatch() {
         .enumerate()
     {
         assert!(matches!(
-            hub.dispatch(CreateBondCommand {
+            gate.dispatch(CreateBondCommand {
                 command_id: CommandId {
                     value: index as u64 + 1
                 },
@@ -524,7 +530,7 @@ fn facade_validates_bond_pin_and_descriptor_write_before_dispatch() {
         ));
     }
     assert!(matches!(
-        hub.dispatch(WriteDescriptorCommand {
+        gate.dispatch(WriteDescriptorCommand {
             command_id: CommandId { value: 10 },
             connection_id: ConnectionId { value: 20 },
             gatt_session_id: GattSessionId { value: 21 },
@@ -540,7 +546,7 @@ fn facade_validates_bond_pin_and_descriptor_write_before_dispatch() {
     // The same commands with a valid shape do reach the backend, which then refuses them.
     for (index, pin) in [None, Some("123456")].into_iter().enumerate() {
         assert!(matches!(
-            hub.dispatch(CreateBondCommand {
+            gate.dispatch(CreateBondCommand {
                 command_id: CommandId {
                     value: index as u64 + 20
                 },
@@ -551,7 +557,7 @@ fn facade_validates_bond_pin_and_descriptor_write_before_dispatch() {
         ));
     }
     assert!(matches!(
-        hub.dispatch(WriteDescriptorCommand {
+        gate.dispatch(WriteDescriptorCommand {
             command_id: CommandId { value: 30 },
             connection_id: ConnectionId { value: 20 },
             gatt_session_id: GattSessionId { value: 21 },
@@ -614,6 +620,50 @@ fn assembly_rollback_dispose_failure_is_reported() {
 }
 
 #[test]
+fn assembly_rollback_keeps_disposal_status_and_residual_counts() {
+    let platform = Box::new(crate::PlatformErrorDetails {
+        platform: Platform::Test,
+        code: Some("E_RELEASE".into()),
+        name: None,
+        message: Some("native release rejected".into()),
+        status: Some(42),
+        att_code: None,
+    });
+    for (failed, callbacks) in [(true, 0), (true, 2), (false, 2)] {
+        let (mut backend, state) = ConstructorBackend::new(
+            Ok(BackendCapabilities::new(Platform::Test)),
+            Err(BackendError::BackendAssembly {
+                detail: "bind rejected".into(),
+            }),
+            if failed {
+                Err(BackendError::BackendCleanup {
+                    detail: "release failed".into(),
+                    platform_details: Some(platform.clone()),
+                })
+            } else {
+                Ok(())
+            },
+            false,
+        );
+        backend.resource_counts = vec![("callbacks".into(), callbacks), ("timers".into(), 0)];
+        let (sink, _) = tracking_sink();
+        let Err(BackendError::BackendCleanup {
+            detail,
+            platform_details,
+        }) = BackendGate::new(Arc::new(backend), sink)
+        else {
+            panic!("incomplete rollback must be a cleanup failure");
+        };
+        assert_eq!(state.dispose_count.load(Ordering::Acquire), 1);
+        assert!(detail.contains("bind rejected"), "{detail}");
+        assert_eq!(detail.contains("release failed"), failed, "{detail}");
+        assert_eq!(detail.contains("callbacks"), callbacks != 0, "{detail}");
+        assert!(!detail.contains("timers"), "{detail}");
+        assert_eq!(platform_details, failed.then(|| platform.clone()));
+    }
+}
+
+#[test]
 fn bind_failure_does_not_retain_ingress_root() {
     let (backend, state) = backend(
         Ok(BackendCapabilities::new(Platform::Test)),
@@ -658,22 +708,22 @@ fn invalid_contract_version_rolls_back_before_binding() {
 #[test]
 fn cancel_operation_returns_the_backend_answer_unchanged() {
     let (backend, _) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
-    let hub = BackendGate::new(backend, tracking_sink().0).unwrap();
+    let gate = BackendGate::new(backend, tracking_sink().0).unwrap();
 
     assert_eq!(
-        hub.cancel_operation(CommandId { value: 42 }),
+        gate.cancel_operation(CommandId { value: 42 }),
         Ok(crate::CancelOutcome::NotCancellable)
     );
 }
 
 #[test]
-fn cancel_operation_on_a_retired_hub_answers_owner_unavailable() {
+fn cancel_operation_on_a_retired_gate_answers_owner_unavailable() {
     let (backend, _) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
-    let hub = BackendGate::new(backend, tracking_sink().0).unwrap();
-    hub.dispose().unwrap();
+    let gate = BackendGate::new(backend, tracking_sink().0).unwrap();
+    gate.dispose().unwrap();
 
     assert_eq!(
-        hub.cancel_operation(CommandId { value: 1 }),
+        gate.cancel_operation(CommandId { value: 1 }),
         Ok(crate::CancelOutcome::OwnerUnavailable)
     );
 }
@@ -707,12 +757,12 @@ fn push_during_bind_is_closed_and_rejects_construction() {
 fn successful_dispose_releases_backend_ingress_root() {
     let (backend, state) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
     let (sink, sink_drop_count) = tracking_sink();
-    let hub = BackendGate::new(backend, sink).unwrap();
+    let gate = BackendGate::new(backend, sink).unwrap();
     let ingress = observed_ingress(&state);
     assert!(ingress.upgrade().is_some());
 
-    hub.dispose().unwrap();
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
+    gate.dispose().unwrap();
 
     assert!(ingress.upgrade().is_none());
     assert_eq!(state.dispose_count.load(Ordering::Acquire), 1);
@@ -720,7 +770,7 @@ fn successful_dispose_releases_backend_ingress_root() {
 }
 
 #[test]
-fn last_hub_drop_disposes_once_and_releases_sink_and_ingress_root() {
+fn last_gate_drop_disposes_once_and_releases_sink_and_ingress_root() {
     for cleanup_result in [
         Ok(()),
         Err(BackendError::BackendCleanup {
@@ -736,26 +786,26 @@ fn last_hub_drop_disposes_once_and_releases_sink_and_ingress_root() {
         let extra_backend = Arc::clone(&backend);
         let (sink, sink_drop_count) = tracking_sink();
         let sink_weak = Arc::downgrade(&sink);
-        let hub = BackendGate::new(backend, sink).unwrap();
-        let last_hub = Arc::clone(&hub);
-        let hub_weak = Arc::downgrade(&hub);
-        let ingress_state = Arc::downgrade(&hub.ingress);
+        let gate = BackendGate::new(backend, sink).unwrap();
+        let last_gate = Arc::clone(&gate);
+        let gate_weak = Arc::downgrade(&gate);
+        let ingress_state = Arc::downgrade(&gate.ingress);
         let ingress_root = observed_ingress(&state);
         assert_eq!(
             ingress_root.upgrade().unwrap().push(scan_started()),
             EventIngressStatus::Delivered
         );
 
-        drop(hub);
+        drop(gate);
         assert_eq!(state.dispose_count.load(Ordering::Acquire), 0);
         assert_eq!(sink_drop_count.load(Ordering::Acquire), 0);
         assert!(ingress_root.upgrade().is_some());
 
-        drop(last_hub);
+        drop(last_gate);
 
         assert_eq!(state.dispose_count.load(Ordering::Acquire), 1);
         assert_eq!(sink_drop_count.load(Ordering::Acquire), 1);
-        assert!(hub_weak.upgrade().is_none());
+        assert!(gate_weak.upgrade().is_none());
         assert!(sink_weak.upgrade().is_none());
         assert!(ingress_state.upgrade().is_none());
         assert!(ingress_root.upgrade().is_none());
@@ -778,10 +828,10 @@ fn failing_dispose_still_releases_backend_ingress_root() {
         Err(cleanup_error.clone()),
     );
     let (sink, sink_drop_count) = tracking_sink();
-    let hub = BackendGate::new(backend, sink).unwrap();
+    let gate = BackendGate::new(backend, sink).unwrap();
     let ingress = observed_ingress(&state);
 
-    assert_eq!(hub.dispose(), Err(cleanup_error));
+    assert_eq!(gate.dispose(), Err(cleanup_error));
 
     assert!(ingress.upgrade().is_none());
     assert_eq!(state.dispose_count.load(Ordering::Acquire), 1);
@@ -792,10 +842,10 @@ fn failing_dispose_still_releases_backend_ingress_root() {
 fn late_temporary_callback_is_closed_after_dispose() {
     let (backend, state) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
     let (sink, sink_drop_count) = tracking_sink();
-    let hub = BackendGate::new(backend, sink).unwrap();
+    let gate = BackendGate::new(backend, sink).unwrap();
     let callback = state.ingress.lock().unwrap().clone().unwrap();
 
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
 
     assert_eq!(callback.push(scan_started()), EventIngressStatus::Closed);
     assert_eq!(sink_drop_count.load(Ordering::Acquire), 1);
@@ -805,7 +855,7 @@ fn late_temporary_callback_is_closed_after_dispose() {
 fn nested_invalid_events_are_rejected_without_sink_delivery() {
     let (backend, state) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
     let (event_tx, event_rx) = mpsc::channel();
-    let hub = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
+    let gate = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
     let ingress = observed_ingress(&state).upgrade().unwrap();
     let uuid = BluetoothUuid::canonicalize("180d").unwrap();
     let advertisement = AdvertisementObservation {
@@ -930,14 +980,14 @@ fn nested_invalid_events_are_rejected_without_sink_delivery() {
         );
     }
     assert_eq!(event_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
 }
 
 #[test]
 fn inventory_and_presence_keys_are_validated_at_ingress() {
     let (backend, state) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
     let (event_tx, event_rx) = mpsc::channel();
-    let hub = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
+    let gate = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
     let ingress = observed_ingress(&state).upgrade().unwrap();
 
     let record = |key: &str| crate::DeviceRecord {
@@ -1004,7 +1054,7 @@ fn inventory_and_presence_keys_are_validated_at_ingress() {
         );
     }
     assert_eq!(event_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
 }
 
 #[test]
@@ -1012,7 +1062,7 @@ fn dispose_releases_command_gate_before_waiting_for_ingress_drain() {
     let (backend, state) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Barrier::new(2));
-    let hub = BackendGate::new(
+    let gate = BackendGate::new(
         backend,
         Arc::new(BlockingSink {
             entered: Arc::clone(&entered),
@@ -1024,11 +1074,11 @@ fn dispose_releases_command_gate_before_waiting_for_ingress_drain() {
     let push = thread::spawn(move || callback.push(scan_started()));
     entered.wait();
 
-    let dispose_hub = Arc::clone(&hub);
-    let dispose = thread::spawn(move || dispose_hub.dispose());
+    let dispose_gate = Arc::clone(&gate);
+    let dispose = thread::spawn(move || dispose_gate.dispose());
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
-        if let Ok(backend_slot) = hub.backend.try_read()
+        if let Ok(backend_slot) = gate.backend.try_read()
             && backend_slot.is_none()
         {
             break;
@@ -1054,7 +1104,7 @@ fn dispose_releases_command_gate_before_waiting_for_ingress_drain() {
             allow_duplicates: false,
         },
     };
-    assert_eq!(hub.dispatch(command), Err(CommandDispatchError::Closed));
+    assert_eq!(gate.dispatch(command), Err(CommandDispatchError::Closed));
     assert_eq!(state.dispose_count.load(Ordering::Acquire), 0);
 
     release.wait();
@@ -1068,7 +1118,7 @@ fn concurrent_dispose_waits_for_the_first_cleanup() {
     let (backend, state) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Barrier::new(2));
-    let hub = BackendGate::new(
+    let gate = BackendGate::new(
         backend,
         Arc::new(BlockingSink {
             entered: Arc::clone(&entered),
@@ -1080,12 +1130,12 @@ fn concurrent_dispose_waits_for_the_first_cleanup() {
     let push = thread::spawn(move || callback.push(scan_started()));
     entered.wait();
 
-    let first_hub = Arc::clone(&hub);
-    let first = thread::spawn(move || first_hub.dispose());
-    let second_hub = Arc::clone(&hub);
+    let first_gate = Arc::clone(&gate);
+    let first = thread::spawn(move || first_gate.dispose());
+    let second_gate = Arc::clone(&gate);
     let (done_tx, done_rx) = mpsc::channel();
     let second = thread::spawn(move || {
-        let result = second_hub.dispose();
+        let result = second_gate.dispose();
         done_tx.send(result).unwrap();
     });
 
@@ -1108,19 +1158,19 @@ fn concurrent_dispose_waits_during_backend_cleanup() {
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Barrier::new(2));
     let (backend, state) = blocking_dispose_backend(Arc::clone(&entered), Arc::clone(&release));
-    let hub = BackendGate::new(
+    let gate = BackendGate::new(
         backend,
         Arc::new(DropTrackingSink {
             drop_count: Arc::new(AtomicUsize::new(0)),
         }),
     )
     .unwrap();
-    let first_hub = Arc::clone(&hub);
-    let first = thread::spawn(move || first_hub.dispose());
+    let first_gate = Arc::clone(&gate);
+    let first = thread::spawn(move || first_gate.dispose());
     entered.wait();
-    let second_hub = Arc::clone(&hub);
+    let second_gate = Arc::clone(&gate);
     let (done_tx, done_rx) = mpsc::channel();
-    let second = thread::spawn(move || done_tx.send(second_hub.dispose()).unwrap());
+    let second = thread::spawn(move || done_tx.send(second_gate.dispose()).unwrap());
     assert!(done_rx.recv_timeout(Duration::from_millis(50)).is_err());
     assert_eq!(state.dispose_count.load(Ordering::Acquire), 1);
     release.wait();
@@ -1143,18 +1193,18 @@ fn multiple_close_observers_receive_the_first_cleanup_error() {
         Ok(()),
         Err(cleanup_error.clone()),
     );
-    let hub = BackendGate::new(
+    let gate = BackendGate::new(
         backend,
         Arc::new(DropTrackingSink {
             drop_count: Arc::new(AtomicUsize::new(0)),
         }),
     )
     .unwrap();
-    assert_eq!(hub.dispose(), Err(cleanup_error.clone()));
+    assert_eq!(gate.dispose(), Err(cleanup_error.clone()));
     let observers: Vec<_> = (0..4)
         .map(|_| {
-            let hub = Arc::clone(&hub);
-            thread::spawn(move || hub.dispose())
+            let gate = Arc::clone(&gate);
+            thread::spawn(move || gate.dispose())
         })
         .collect();
     for observer in observers {
@@ -1167,10 +1217,10 @@ fn extra_backend_arc_does_not_keep_ingress_root_after_dispose() {
     let (backend, state) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
     let extra_backend = Arc::clone(&backend);
     let (sink, _) = tracking_sink();
-    let hub = BackendGate::new(backend, sink).unwrap();
+    let gate = BackendGate::new(backend, sink).unwrap();
     let ingress = observed_ingress(&state);
 
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
 
     assert!(ingress.upgrade().is_none());
     assert_eq!(Arc::strong_count(&extra_backend), 1);
@@ -1204,14 +1254,14 @@ fn dispose_panic_transitions_lifecycle_to_closed_instead_of_deadlocking() {
     }
 
     let (sink, _) = tracking_sink();
-    let hub = BackendGate::new(Arc::new(PanicDisposeBackend), sink).unwrap();
-    let first_hub = Arc::clone(&hub);
-    let panicked = thread::spawn(move || first_hub.dispose()).join();
+    let gate = BackendGate::new(Arc::new(PanicDisposeBackend), sink).unwrap();
+    let first_gate = Arc::clone(&gate);
+    let panicked = thread::spawn(move || first_gate.dispose()).join();
     assert!(panicked.is_err());
 
-    let second_hub = Arc::clone(&hub);
+    let second_gate = Arc::clone(&gate);
     let (done_tx, done_rx) = mpsc::channel();
-    let second = thread::spawn(move || done_tx.send(second_hub.dispose()).unwrap());
+    let second = thread::spawn(move || done_tx.send(second_gate.dispose()).unwrap());
     let outcome = done_rx
         .recv_timeout(Duration::from_secs(1))
         .expect("concurrent waiter must not hang after dispose panic");

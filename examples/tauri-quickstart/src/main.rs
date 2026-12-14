@@ -1,6 +1,6 @@
 //! The desktop entry: parse the window's options, then run the shared app.
 //!
-//! Everything else — the owner choice, the window, the exit-time release — lives in `lib.rs`, so
+//! Everything else — backend selection, the window, the exit-time release — lives in `lib.rs`, so
 //! the same crate is also the mobile library.
 
 use clap::Parser;
@@ -11,11 +11,11 @@ use tauri_plugin_bleng::BackendChoice;
 #[derive(Parser)]
 #[command(name = "bleng-tauri-quickstart", version)]
 struct Args {
-    /// Owner to build.
+    /// BLE backend to use.
     ///
-    /// `apple` is the real CoreBluetooth backend (`apple`/`macos`/`rust` are accepted
-    /// spellings); `fake` is the in-memory owner, which never touches a radio and is not RF
-    /// evidence. Defaults to `apple` when this build links it, else to `fake`.
+    /// `apple` (alias `macos`) uses CoreBluetooth. `fake` (aliases `in-memory` and
+    /// `in_memory`) simulates a radio and provides no RF evidence. Defaults to `apple`
+    /// when this build links it, else to `fake`.
     #[arg(
         long,
         env = "BLENG_DESKTOP_BACKEND",

@@ -15,6 +15,9 @@ use bleng_core::{
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
+#[path = "interleavings.rs"]
+mod interleavings;
+
 type ResultReceiver = oneshot::Receiver<WaiterOutcome>;
 
 fn fixture() -> (BlengActor, mpsc::Receiver<BleEvent>, Arc<RuntimeLifecycle>) {
@@ -23,10 +26,11 @@ fn fixture() -> (BlengActor, mpsc::Receiver<BleEvent>, Arc<RuntimeLifecycle>) {
     let (internal_tx, _) = mpsc::unbounded_channel();
     (
         BlengActor::new(
-            Arc::new(crate::lanes::ObservationHub::new()),
+            Arc::new(crate::lanes::ObservationRouter::new()),
             Some(tx),
             internal_tx,
             Arc::clone(&lifecycle),
+            Arc::default(),
             Arc::new(IdGenerator::default()),
         ),
         rx,
@@ -115,6 +119,105 @@ fn reserve_connect(
     );
     actor.reservations.resolve_dispatch(id, &Ok(()));
     (id, result)
+}
+
+#[test]
+fn connected_publication_requires_the_reserved_command_and_link() {
+    for replay in [false, true] {
+        for foreign_first in [true, false] {
+            let (mut actor, mut events, lifecycle) = fixture();
+            let (a, mut result_a) = reserve_connect(&mut actor, 20, 10);
+            let (b, mut result_b) = actor
+                .register_waiter(CommandRoute::Connection {
+                    connection_id: 11.into(),
+                })
+                .unwrap();
+            actor
+                .reservations
+                .reserve_connection(21.into(), b, 11.into());
+            let lane_a = actor.observations.install_connection_for_test(a);
+            let lane_b = actor.observations.install_connection_for_test(b);
+            if !replay {
+                actor.handle_dispatch_result(b, Ok(()));
+            }
+            let valid = connected(a, 10.into());
+            if !foreign_first {
+                actor.handle_ingress_event(valid.clone());
+            }
+            actor.handle_ingress_event(connected(a, 11.into()));
+            if replay {
+                actor.handle_dispatch_result(b, Ok(()));
+            }
+            if foreign_first {
+                actor.handle_ingress_event(valid.clone());
+            }
+            actor.handle_ingress_event(terminal(a));
+            actor.handle_ingress_event(connected(b, 11.into()));
+            actor.handle_ingress_event(terminal(b));
+            assert_eq!(
+                result_a.try_recv(),
+                Ok(Ok(WaiterSuccess::Connected(10.into())))
+            );
+            assert_eq!(
+                result_b.try_recv(),
+                Ok(Ok(WaiterSuccess::Connected(11.into())))
+            );
+            actor.handle_ingress_event(lost(11.into()));
+            assert!(
+                lane_a.is_connected(),
+                "replay={replay}, foreign_first={foreign_first}"
+            );
+            assert!(!lane_b.is_connected());
+            assert_eq!(actor.validate_gatt_discovery(10.into()), Ok(20.into()));
+            assert_eq!(
+                drain(&mut events),
+                vec![
+                    valid,
+                    terminal(a),
+                    connected(b, 11.into()),
+                    terminal(b),
+                    lost(11.into())
+                ]
+            );
+            actor.handle_ingress_event(lost(10.into()));
+            assert!(!lane_a.is_connected());
+            assert!(lifecycle.is_open());
+        }
+    }
+}
+
+#[test]
+fn foreign_connected_cannot_contradict_another_links_rejected_dispatch() {
+    let (mut actor, mut events, lifecycle) = fixture();
+    let (a, mut result_a) = reserve_connect(&mut actor, 20, 10);
+    let (b, mut result_b) = actor
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 11.into(),
+        })
+        .unwrap();
+    actor
+        .reservations
+        .reserve_connection(21.into(), b, 11.into());
+    actor.handle_ingress_event(connected(a, 11.into()));
+    let rejection = bleng_core::CommandDispatchError::InvalidState {
+        detail: "second link rejected".into(),
+    };
+    actor.handle_dispatch_result(b, Err(rejection.clone()));
+    assert!(lifecycle.is_open());
+    assert_eq!(
+        result_b.try_recv(),
+        Ok(Err(WaiterError::DispatchRejected(rejection)))
+    );
+    actor.handle_ingress_event(connected(a, 10.into()));
+    actor.handle_ingress_event(terminal(a));
+    assert_eq!(
+        result_a.try_recv(),
+        Ok(Ok(WaiterSuccess::Connected(10.into())))
+    );
+    assert_eq!(
+        drain(&mut events),
+        vec![connected(a, 10.into()), terminal(a)]
+    );
 }
 
 fn ready_connection(actor: &mut BlengActor) {

@@ -7,6 +7,7 @@ import type {
   BlengPeripheral, BlengScan, BlengScanAdvertisement, BlengScanEvent, BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
+import { mockGattSession } from './mockGattSession'
 
 // Only the native factory is replaced: the package's own error/helper layer is the real one, so
 // the App's own error and ledger text is exercised exactly as it ships.
@@ -157,7 +158,7 @@ function acceptDiscovery(services?: BlengGattService[]) {
 
 /** Discovers exactly these services; the discovery capability itself always succeeds. */
 function acceptTopology(services: BlengGattService[]) {
-  const session = { services } as unknown as BlengGattSession
+  const session = mockGattSession(services)
   const discovery = {
     wait: current.discoveryWait, cancel: current.discoveryCancel,
   } as unknown as BlengOperation<BlengGattSession>
@@ -262,7 +263,7 @@ function deferred<T>() {
 
 // The exact vocabulary the Rust engine projects for `BlengError::Cancelled`.
 const CANCELLED = {
-  domain: 'operation', code: 'bleng.cancelled', message: 'BLeng operation was cancelled',
+  domain: 'operation', code: 'bleng.cancelled', message: 'Bleng operation was cancelled',
 } as unknown as BlengFailureInfo
 
 it('cancels an outstanding read, reports the cancelled terminal, and reads again', async () => {

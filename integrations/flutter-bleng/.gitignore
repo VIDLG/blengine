@@ -8,3 +8,4 @@ pubspec.lock
 .flutter-plugins
 .flutter-plugins-dependencies
 ios/flutter_bleng/apple/
+macos/flutter_bleng/apple/

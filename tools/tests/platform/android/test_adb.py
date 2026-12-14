@@ -96,6 +96,7 @@ class AdbRunCommandTests(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env=None,
         )
 
     def test_a_streaming_command_that_cannot_start_is_a_typed_failure(self) -> None:

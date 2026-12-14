@@ -16,34 +16,47 @@ use super::{
 /// to sibling owners; this is not an umbrella for every GATT operation.
 #[derive(Default)]
 pub(super) struct GattReservation {
-    database: Option<GattDatabase>,
+    database: Option<CommittedDatabase>,
     discovery: Option<GattDiscoveryReservation>,
 }
 
+/// Keeping the guard on the database makes every removal path revoke the same capability.
+struct CommittedDatabase {
+    database: GattDatabase,
+    _validity: Option<tokio_util::sync::DropGuard>,
+}
+
 impl GattReservation {
-    pub(super) fn reserve_discovery(&mut self, command_id: CommandId, session_id: GattSessionId) {
-        self.discovery = Some(GattDiscoveryReservation::new(command_id, session_id));
+    pub(super) fn reserve_discovery(
+        &mut self,
+        command_id: CommandId,
+        session_id: GattSessionId,
+        validity: Option<tokio_util::sync::DropGuard>,
+    ) {
+        self.discovery = Some(GattDiscoveryReservation::new(
+            command_id, session_id, validity,
+        ));
+    }
+
+    fn current(&self, session_id: GattSessionId) -> Result<&GattDatabase, WaiterError> {
+        self.database
+            .as_ref()
+            .map(|entry| &entry.database)
+            .filter(|database| database.gatt_session_id == session_id)
+            .ok_or(WaiterError::GattNotReady)
     }
 
     pub(super) fn require_characteristic(
         &self,
         session_id: GattSessionId,
         characteristic_id: GattCharacteristicId,
-    ) -> Result<(), WaiterError> {
-        let database = self
-            .database
-            .as_ref()
-            .filter(|database| database.gatt_session_id == session_id)
-            .ok_or(WaiterError::GattNotReady)?;
-        if !database.services.iter().any(|service| {
-            service
-                .characteristics
-                .iter()
-                .any(|characteristic| characteristic.id == characteristic_id)
-        }) {
-            return Err(WaiterError::GattNotReady);
-        }
-        Ok(())
+    ) -> Result<&bleng_core::GattCharacteristic, WaiterError> {
+        self.current(session_id)?
+            .services
+            .iter()
+            .flat_map(|service| &service.characteristics)
+            .find(|characteristic| characteristic.id == characteristic_id)
+            .ok_or(WaiterError::GattNotReady)
     }
 
     pub(super) fn require_descriptor(
@@ -52,17 +65,7 @@ impl GattReservation {
         characteristic_id: GattCharacteristicId,
         descriptor_id: GattDescriptorId,
     ) -> Result<(), WaiterError> {
-        let database = self
-            .database
-            .as_ref()
-            .filter(|database| database.gatt_session_id == session_id)
-            .ok_or(WaiterError::GattNotReady)?;
-        let characteristic = database
-            .services
-            .iter()
-            .flat_map(|service| &service.characteristics)
-            .find(|characteristic| characteristic.id == characteristic_id)
-            .ok_or(WaiterError::GattNotReady)?;
+        let characteristic = self.require_characteristic(session_id, characteristic_id)?;
         if !characteristic
             .descriptors
             .iter()
@@ -85,14 +88,22 @@ impl GattReservation {
         self.database = None;
     }
 
-    /// Drops the committed database when the platform invalidated exactly that session. A
-    /// discovery in flight commits a *new* session and is left to its own terminal.
+    pub(super) fn end_link(&mut self) {
+        self.clear_committed();
+        if let Some(discovery) = &mut self.discovery {
+            discovery.revoke();
+        }
+    }
+
+    /// A native commit can precede engine retirement while a cancellation receipt is
+    /// pending. Keep its evidence for the waiter, but never reinstall a revoked session.
     pub(super) fn invalidate(&mut self, session_id: GattSessionId) {
-        if self
-            .database
-            .as_ref()
-            .is_some_and(|database| database.gatt_session_id == session_id)
+        if let Some(discovery) = &mut self.discovery
+            && discovery.session_id == session_id
         {
+            discovery.revoke();
+        }
+        if self.current(session_id).is_ok() {
             self.database = None;
         }
     }
@@ -169,7 +180,15 @@ impl GattReservation {
         discovery.progress.confirm_completed();
         let command_id = discovery.progress.command_id();
         if discovery.is_successful() {
-            self.database = discovery.draft_database;
+            // Successful rediscovery supersedes the previous session even if the new
+            // one was already invalidated before we could publish it.
+            self.database = discovery
+                .draft_database
+                .filter(|_| !discovery.invalidated)
+                .map(|database| CommittedDatabase {
+                    database,
+                    _validity: discovery.validity,
+                });
         }
         Some(command_id)
     }
@@ -182,14 +201,27 @@ struct GattDiscoveryReservation {
     /// Database drafted by this discovery; it becomes committed only after
     /// accepted dispatch and successful terminal, following waiter settlement.
     draft_database: Option<GattDatabase>,
+    validity: Option<tokio_util::sync::DropGuard>,
+    invalidated: bool,
 }
 
 impl GattDiscoveryReservation {
-    fn new(command_id: CommandId, session_id: GattSessionId) -> Self {
+    fn revoke(&mut self) {
+        self.invalidated = true;
+        self.validity = None;
+    }
+
+    fn new(
+        command_id: CommandId,
+        session_id: GattSessionId,
+        validity: Option<tokio_util::sync::DropGuard>,
+    ) -> Self {
         Self {
+            validity,
             progress: CommandProgress::new(command_id),
             session_id,
             draft_database: None,
+            invalidated: false,
         }
     }
 

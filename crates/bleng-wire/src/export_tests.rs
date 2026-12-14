@@ -84,7 +84,7 @@ fn render() -> String {
             {
                 continue;
             }
-            module.push_str(line);
+            module.push_str(line.trim_end());
             module.push('\n');
         }
         module.push('\n');

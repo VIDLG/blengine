@@ -1,14 +1,14 @@
 package dev.blengine.bleng.rust;
 
 /**
- * Retains and retires a JS-owned BLeng {@code Central} across a React Native engine teardown.
+ * Retains and retires a JS-owned Bleng {@code Central} across a React Native engine teardown.
  *
  * <p>A UniFFI object handle belongs to the process and image that created it, so the image — not
  * the bridge — owns this lifetime. The bridge passes the raw handle, keeps the returned token, and
  * presents the same token when the engine goes away. A token from an older engine is refused rather
  * than closing the newer engine's owner.
  *
- * <p>This class lives with the {@code bleng-ffi} crate whose image exports the symbols; the BLeng
+ * <p>This class lives with the {@code bleng-ffi} crate whose image exports the symbols; the Bleng
  * AAR adds {@code crates/bleng-ffi/java} as a source root. It is not part of the BLE backend's
  * seam, and the Tauri plugin (which links the backend directly and never loads this image) does not
  * compile it.

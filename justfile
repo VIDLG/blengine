@@ -25,7 +25,7 @@ mod package "just/package/mod.just"
 # Test Peripheral providers (nRF52840) and host BLE sniffer/scan utilities.
 mod peripheral "just/peripheral/mod.just"
 
-# React Native BLeng integration and formal consumer gates.
+# React Native BLEngine integration and formal consumer gates.
 mod react-native "just/react-native/mod.just"
 
 # Tauri plugin, workbench, quickstart, macOS radio, and 2x2 mobile RF lanes.
@@ -38,38 +38,39 @@ default:
     @just --list --list-submodules
 
 fmt:
-    rtk cargo fmt --all
+    cargo fmt --all
     # The plugin, the quickstart and the workbench are separate workspaces, so `--all` above does
     # not reach them.
-    rtk cargo fmt --manifest-path integrations/tauri-plugin-bleng/Cargo.toml
-    rtk cargo fmt --manifest-path examples/tauri-quickstart/Cargo.toml
-    rtk cargo fmt --manifest-path tests/consumers/tauri-bleng/Cargo.toml
+    cargo fmt --manifest-path integrations/tauri-plugin-bleng/Cargo.toml
+    cargo fmt --manifest-path examples/tauri-quickstart/Cargo.toml
+    cargo fmt --manifest-path tests/consumers/tauri-bleng/Cargo.toml
 
     ruff check --fix tools tests/peripherals/nrf52840
     ruff format tools tests/peripherals/nrf52840
     just --fmt
 
 check:
-    rtk cargo check --workspace
+    cargo check --workspace
 
 [private]
 lint-common:
     just --fmt --check
-    rtk cargo fmt --all -- --check
-    rtk cargo fmt --manifest-path integrations/tauri-plugin-bleng/Cargo.toml -- --check
-    rtk cargo fmt --manifest-path examples/tauri-quickstart/Cargo.toml -- --check
-    rtk cargo fmt --manifest-path tests/consumers/tauri-bleng/Cargo.toml -- --check
+    cargo fmt --all -- --check
+    cargo fmt --manifest-path integrations/tauri-plugin-bleng/Cargo.toml -- --check
+    cargo fmt --manifest-path examples/tauri-quickstart/Cargo.toml -- --check
+    cargo fmt --manifest-path tests/consumers/tauri-bleng/Cargo.toml -- --check
 
-    rtk cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets -- -D warnings
     ruff check tools tests/peripherals/nrf52840
     just peripheral::profiles-check
     # The tier rules (`crates/`, `backends/`, `integrations/`, `frontends/`, `examples/`,
     # `tests/consumers/`, `testkits/`) are declared Cargo edges, not prose.
-    python -m unittest tools.tests.test_layering -q
+    python -m unittest tools.tests.test_layering tools.tests.test_naming -q
 
 lint: lint-common
 
-verify: check lint test::all tauri::plugin-test tauri::plugin-lint desktop::web-test desktop::tool-test binding::snapshot-check binding::freeze-inventory-check package::gate
+# desktop::tool-test includes all of tools/tests/abi, including parity and the snapshot checker.
+verify: check lint test::all tauri::plugin-test tauri::plugin-lint desktop::web-test desktop::tool-test test::facade-contract binding::shared-js-check binding::ts-check binding::snapshot-compare binding::freeze-inventory-check package::gate
 
 docs-update:
     python -m tools.abi.platform_docs

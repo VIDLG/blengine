@@ -2,6 +2,7 @@ import type {
   BlengCharacteristicProperties, BlengGattCharacteristic, BlengGattService, BlengGattSession,
 } from '@blengine/react-native-bleng'
 import { GATT_ADDRESSABLE_LIMIT, projectGatt } from './gattProjection'
+import { mockGattSession } from './mockGattSession'
 
 const properties: BlengCharacteristicProperties = {
   readable: true,
@@ -27,13 +28,10 @@ function service(uuid: string, uuids: string[]): BlengGattService {
   } as unknown as BlengGattService
 }
 
-function session(services: BlengGattService[]): BlengGattSession {
-  return { services } as unknown as BlengGattSession
-}
 
 /** GAP-like, GATT-like, Device-Information-like, then the application's own service. */
 function transportFirst(applicationUuids: string[]): BlengGattSession {
-  return session([
+  return mockGattSession([
     service('00001800', ['00002a00']),
     service('00001801', ['00002a05', '00002a06', '00002a07', '00002a08']),
     service('0000180a', ['00002a29', '00002a24', '00002a25', '00002a27']),

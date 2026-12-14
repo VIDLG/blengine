@@ -1,4 +1,4 @@
-//! A typed Tauri adapter over one BLeng owner.
+//! A typed Tauri adapter over one Bleng owner.
 //!
 //! The webview calls **named commands** and gets **typed answers**: `begin_*` submits and answers
 //! with an opaque operation id, the matching `wait_*` resolves with the operation's own terminal,
@@ -27,8 +27,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bleng::Bleng;
-use bleng_core::{BackendCapabilities, BackendError};
+use bleng::{Bleng, BlengError};
+use bleng_core::{BackendCapabilities, BackendError, BleBackend};
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -68,7 +68,15 @@ pub(crate) fn retire_on_exit<R: Runtime>(app: &AppHandle<R>) {
         let _ = tx.send(outcome);
     });
     match rx.recv_timeout(EXIT_SHUTDOWN_TIMEOUT) {
-        Ok(Ok(Ok(_))) => {}
+        Ok(Ok(Ok(counts))) => {
+            if let Err(remaining) = bleng::verify_resource_zero(&counts) {
+                tracing::warn!(
+                    target: "tauri_plugin_bleng::lifecycle",
+                    nonzero_counters = remaining.len(),
+                    "BLE owner still held native resources on app exit"
+                );
+            }
+        }
         Ok(Ok(Err(error))) => {
             tracing::warn!(
                 target: "tauri_plugin_bleng::lifecycle",
@@ -136,8 +144,10 @@ pub fn init<R: Runtime>(choice: BackendChoice) -> TauriPlugin<R> {
             // `setup` is not a runtime thread, so assembly blocks here: the one moment every
             // platform creates the owner, after the platform's app object exists and before any
             // webview command can arrive.
-            let (bleng, capabilities) = tauri::async_runtime::block_on(assemble_owner(choice))?;
-            install(app, bleng, capabilities, ask_permission, Some(choice));
+            let scope = bleng::ResourceScope::default();
+            let (bleng, capabilities) =
+                tauri::async_runtime::block_on(assemble_owner(choice, &scope))?;
+            install(app, bleng, capabilities, ask_permission, choice, scope);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -159,6 +169,7 @@ pub fn init<R: Runtime>(choice: BackendChoice) -> TauriPlugin<R> {
             commands::connection_end,
             commands::begin_disconnect,
             commands::begin_discover_gatt,
+            commands::gatt_invalidated,
             commands::begin_read_characteristic,
             commands::begin_write_characteristic,
             commands::begin_read_descriptor,
@@ -203,16 +214,37 @@ pub fn init<R: Runtime>(choice: BackendChoice) -> TauriPlugin<R> {
 /// so a snapshot offered between assembly and the first pull is recorded rather than lost.
 pub(crate) async fn assemble_owner(
     choice: BackendChoice,
+    scope: &bleng::ResourceScope,
 ) -> Result<(Arc<Bleng>, BackendCapabilities), Box<dyn std::error::Error>> {
     let backend = bleng::provider::backend(choice)?;
-    let (bleng, _) = Bleng::open(backend, Duration::from_secs(10)).await?;
+    Ok(open_owner(backend, scope).await?)
+}
+
+async fn open_owner(
+    backend: Arc<dyn BleBackend>,
+    scope: &bleng::ResourceScope,
+) -> Result<(Arc<Bleng>, BackendCapabilities), BlengError> {
+    let (bleng, _) = scope.open(backend, Duration::from_secs(10)).await?;
     let Some(capabilities) = bleng.capabilities() else {
-        let _ = bleng.shutdown().await;
-        return Err(Box::new(BackendError::BackendAssembly {
-            detail: "an opened owner reported no backend capabilities".to_owned(),
-        }));
+        let detail = "an opened owner reported no backend capabilities".to_owned();
+        return Err(rollback_owner(&bleng, detail).await);
     };
     Ok((bleng, capabilities))
+}
+
+async fn rollback_owner(bleng: &Bleng, detail: String) -> BlengError {
+    let Err(error) = bleng.shutdown_checked().await else {
+        return BlengError::Assembly {
+            error: BackendError::BackendAssembly { detail },
+        };
+    };
+    let failure = Failure::host(error);
+    BlengError::Cleanup {
+        error: BackendError::BackendCleanup {
+            detail: format!("{detail}, owner rollback failed: {}", failure.message),
+            platform_details: failure.platform_details.map(Box::new),
+        },
+    }
 }
 
 fn spawn_adapter_watcher(
@@ -239,13 +271,13 @@ fn install<R: Runtime>(
     bleng: Arc<Bleng>,
     capabilities: BackendCapabilities,
     ask_permission: Arc<dyn Fn() + Send + Sync>,
-    choice: Option<BackendChoice>,
+    choice: BackendChoice,
+    scope: bleng::ResourceScope,
 ) {
     let watch = bleng.watch_adapter();
-    let mut state = HostState::new(bleng, capabilities).with_permission_ask(ask_permission);
-    if let Some(choice) = choice {
-        state = state.with_choice(choice);
-    }
+    let state = HostState::new(bleng, capabilities)
+        .with_permission_ask(ask_permission)
+        .with_choice(choice, scope);
     let state = Arc::new(state);
     let generation = state.owner_generation();
     spawn_adapter_watcher(&state, watch, generation);
@@ -316,20 +348,62 @@ pub async fn reopen<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String>
     let state = host::try_shared(app).ok_or_else(|| {
         "cannot reopen plugin state before the plugin has been installed".to_owned()
     })?;
-    let _reopen_guard = state.lock_reopen().await;
-    // Always await `retire()` even if `is_retired()` is already true: an earlier shutdown may
-    // still be completing `owner.shutdown().await`, and `install_reopened` must not reset
-    // `retirement` before that task has finished and recorded its outcome.
-    let _ = state.retire().await.map_err(|error| error.message)?;
-    let choice = state.choice().ok_or_else(|| {
+    reopen_with(&state, bleng::provider::backend).await
+}
+
+async fn reopen_with(
+    state: &Arc<HostState>,
+    make_backend: impl FnOnce(BackendChoice) -> Result<Arc<dyn BleBackend>, bleng::ProviderError>,
+) -> Result<(), String> {
+    let mut blocked = state.lock_reopen().await?;
+    // Closed admission does not prove cleanup: wait for the old owner before reusing its scope.
+    let counts = state.retire().await.map_err(|error| error.message)?;
+    bleng::verify_resource_zero(&counts).map_err(|remaining| {
+        format!("cannot reopen while native resources remain: {remaining:?}")
+    })?;
+    let (choice, scope) = state.reopen_config().ok_or_else(|| {
         "cannot reopen plugin state that was installed without a BackendChoice".to_owned()
     })?;
-    let (bleng, _capabilities) = assemble_owner(choice)
-        .await
-        .map_err(|error| format!("cannot assemble reopened BLE owner: {error}"))?;
-    let watch = bleng.watch_adapter();
-    let generation = state.install_reopened(bleng)?;
-    spawn_adapter_watcher(&state, watch, generation);
+    let backend = make_backend(*choice).map_err(|error| {
+        let reason = format!("cannot assemble reopened BLE owner: {error}");
+        if matches!(
+            error,
+            bleng::ProviderError::Apple(BackendError::BackendCleanup { .. })
+                | bleng::ProviderError::Android(BackendError::BackendCleanup { .. })
+        ) {
+            *blocked = Some(reason.clone());
+        }
+        reason
+    })?;
+    // Cancellation after this point can leave a candidate disposing in the background.
+    // The previous owner's receipt cannot establish that the candidate reached zero.
+    *blocked = Some("cannot reopen: replacement cleanup is unverified".to_owned());
+    let result = async {
+        let (bleng, _) = open_owner(backend, scope).await?;
+        let watch = bleng.watch_adapter();
+        let generation = match state.install_reopened(Arc::clone(&bleng)) {
+            Ok(generation) => generation,
+            Err(detail) => return Err(rollback_owner(&bleng, detail).await),
+        };
+        spawn_adapter_watcher(state, watch, generation);
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        let reason = format!("cannot assemble reopened BLE owner: {error}");
+        let unverified = matches!(
+            error,
+            BlengError::Cleanup { .. }
+                | BlengError::WorkerStopped
+                | BlengError::RollbackWorkerStopped { .. }
+                | BlengError::Assembly {
+                    error: BackendError::BackendCleanup { .. }
+                }
+        );
+        *blocked = unverified.then(|| reason.clone());
+        return Err(reason);
+    }
+    *blocked = None;
     Ok(())
 }
 

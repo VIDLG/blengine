@@ -30,53 +30,96 @@ adapter 快照，以及链路的保留终点）。只有一处不同：webview �
 
 ## 快速开始
 
-六步，无隐藏状态。与 React Native 包同一流程、同一动词、同一词序。
+授予蓝牙权限后，查找名称以 `Sensor` 开头的设备。示例会等待每个已提交的操作完成。
+等待回执遇到 `bleng.timeout` 时，继续等待同一个操作。每次拉取事件只等十秒。
 
 ```ts
 import * as bleng from "@blengine/tauri-bleng";
 
-// 1. owner 已存在，adapter 快照已知。关闭或被拒的电台同样会 resolve：读快照，不要假设。
-const start = await bleng.initialize();
-
-// 2. 观察 adapter。链路终点按链路单独读取（见“连接”）。
-const stopAdapter = await bleng.watchAdapter((adapter) => console.log(adapter.state));
-
-// 3. 扫描。`beginScan` 只是提交；`waitUntilStarted` 是回执，并交回 cursor。
-const scan = await bleng.beginScan({ millis: 5_000, filters: { name_prefix: "BleHub" } });
-await scan.waitUntilStarted(5_000);
-let found;
-for (;;) {
-  const event = await scan.nextEvent(10_000);   // 一个事件；安静的电台是 `bleng.timeout`
-  if (event.kind === "advertisement") { found = event; break; }
-  if (event.kind === "ended") throw new Error("扫描结束却什么都没发现");
+async function receipt<T>(wait: () => Promise<T>): Promise<T> {
+  for (;;) {
+    try { return await wait(); }
+    catch (error) { if (!bleng.isBlengTimeout(error)) throw error; }
+  }
 }
 
-// 4. 连接。提交很便宜；`wait` 才是答案。
-const connect = await bleng.beginConnect(found.peripheral);
-const { connection } = await connect.wait(10_000);
+async function sample() {
+  const start = await bleng.initialize();
+  if (start.adapter.state !== "poweredOn") return;
+  const stopAdapter = await bleng.watchAdapter(
+    adapter => console.log(adapter.state), start.adapterVersion, console.error,
+  );
+  try {
+    const scan = await bleng.beginScan({ filters: { namePrefix: "Sensor" } });
+    await receipt(() => scan.waitUntilStarted(5_000));
+    let found: bleng.ScanEvent | undefined;
+    try {
+      found = await scan.nextEvent(10_000);
+    } finally {
+      if (found?.kind !== "ended") {
+        const stop = await scan.beginStop();
+        await receipt(() => stop.wait(5_000));
+        await scan.detach();
+      }
+    }
+    if (found.kind === "ended") {
+      if (found.reason === "failed") throw new bleng.BlengError(found.failure);
+      return;
+    }
+    if (found.connectable === false) return;
 
-// 5. 发现并读取。每次发现都是一份新拓扑。
-const discovery = await bleng.beginDiscoverGatt(connection);
-const gatt = await discovery.wait(10_000);
-const where = {
-  connection,
-  session: gatt.session,
-  characteristic: gatt.services[0].characteristics[0].id,
-};
-const read = await bleng.beginReadCharacteristic(where);
-const value = await read.wait(5_000);            // Uint8Array（已在边界从 IPC base64 解码）
+    const connect = await bleng.beginConnect(found.peripheral);
+    const { connection } = await receipt(() => connect.wait(10_000));
+    let linkClosed = false;
+    try {
+      const discovery = await bleng.beginDiscoverGatt(connection);
+      const gatt = await receipt(() => discovery.wait(10_000));
+      const target = gatt.services.flatMap(s => s.characteristics).find(({ properties: p }) =>
+        p.readable && (p.notifiable || p.indicatable),
+      );
+      if (!target) return;
+      const where = { connection, session: gatt.session, characteristic: target.id };
+      const read = await bleng.beginReadCharacteristic(where);
+      console.log(await receipt(() => read.wait(5_000)));
 
-// 6. 订阅并拉取值；`beginDisable` 是终止。
-const subscription = await bleng.beginSubscription(where, "platformDefault");
-await subscription.waitUntilEnabled(5_000);
-for (;;) {
-  const item = await subscription.nextEvent(10_000);
-  if (item.kind === "value") console.log(item.value);   // Uint8Array
-  if (item.kind === "ended") break;
+      const sub = await bleng.beginSubscription(where, "platformDefault");
+      await receipt(() => sub.waitUntilEnabled(5_000));
+      let ended = false;
+      try {
+        const item = await sub.nextEvent(10_000);
+        if (item.kind === "ended") {
+          ended = true;
+          linkClosed = item.reason === "connectionClosed" || item.reason === "ownerClosed";
+          return;
+        }
+        console.log(item.value);
+      } finally {
+        if (!ended) {
+          const disable = await sub.beginDisable();
+          await receipt(() => disable.wait(5_000));
+        }
+      }
+    } finally {
+      if (!linkClosed) {
+        const disconnect = await bleng.beginDisconnect(connection);
+        await receipt(() => disconnect.wait(5_000));
+      }
+    }
+  } finally {
+    stopAdapter();
+  }
 }
-const disable = await subscription.beginDisable();
-await disable.wait(5_000);
+
+try {
+  await sample();
+} catch (error) {
+  if (!bleng.isBlengError(error)) throw error;
+  console.warn(error.domain, error.code, error.message);
+}
 ```
+
+读到 `ended` 后，宿主已移除该订阅。只有提前退出时才需要停用订阅，例如收到一个值或拉取超时后。
+断开回执仅确认已提交断开请求。如需链路结束原因，请调用 `connectionEnd`。应用退出时由 Rust 宿主关闭共享的 owner。
 
 ## 模型：三种形状，一个契约
 
@@ -93,17 +136,18 @@ flowchart LR
 
 | 形状 | 例子 | 如何等待 |
 |---|---|---|
-| **capability** | `beginConnect`、`beginReadCharacteristic`、`beginBond` | `wait(ms)` 一次，`cancel()` 任意时刻 |
+| **capability** | `beginConnect`、`beginReadCharacteristic`、`beginBond` | `wait(ms)` 只能消费一次终态结果；遇到 `bleng.timeout` 可再次等待，也可在操作挂起时请求 `cancel()` |
 | **cursor（游标 / lane）** | `beginScan`、`beginSubscription`、`adapterNext`、`connectionEnd` | `nextEvent(ms)` / 拉取本身，同一时刻只允许一个 |
-| **保留型** | `connectionEnd`、`bondNext` | 可重复读取；事实不会消失 |
+| **保留型** | `connectionEnd`、`awaitGattInvalidated`、`bondNext` | 保留期内可重复等待读取同一结果 |
 
 每个 `begin*()` 都是**提交**，resolve 为 `{ operation }`（或带有同一 `operation` 的 lane）。它
 从不等待，也从不表示 BLE 操作成功：
 
 ```ts
 const submission = await bleng.beginReadCharacteristic(where);
-const value = await submission.wait(5_000);   // 终止
-// submission.cancel() 在终止之前仍然可用
+const pending = submission.wait(5_000);
+// 等待期间，取消按钮可以独立调用 submission.cancel()。
+const value = await pending;
 ```
 
 为什么是 id 而不是对象：一个 Tauri 命令就是一次 `invoke`，所以插件保存提交，交给窗口一个
@@ -111,7 +155,7 @@ const value = await submission.wait(5_000);   // 终止
 与 React Native 完全一致。这个编号在 webview 重载后失去意义，正如 RN 的 native handle 在 JS
 运行时重启后一样。
 
-**取消是请求，不是回滚。** `cancel()` resolve 为 `outcome`；只有 `"requested"` 表示控制器接受了
+**取消是请求，不是回滚。** `cancel()` 返回 `CancelOutcome` 字符串；只有 `"requested"` 表示控制器接受了
 请求，操作自己的终止仍会到来，对端也可能仍然完成了写入或配对。
 
 ## 命令参考
@@ -142,6 +186,7 @@ const value = await submission.wait(5_000);   // 终止
 **GATT**
 
 - `begin_discover_gatt`
+- `gatt_invalidated` —— 等待某次发现得到的数据库失效
 - `begin_read_characteristic`、`begin_write_characteristic`
 - `begin_read_descriptor`、`begin_write_descriptor`
 - `begin_read_rssi`、`begin_query_mtu`、`begin_request_mtu`
@@ -189,7 +234,7 @@ const { actualMode } = await lane.waitUntilEnabled(5_000);
 for (;;) {
   const item = await lane.nextEvent(10_000);
   if (item.kind === "value") handle(item.value);
-  if (item.kind === "ended") break;          // 'requested' | 'connectionClosed' | 'ownerClosed'
+  if (item.kind === "ended") break;          // 'disabled' | 'connectionClosed' | 'gattInvalidated' | 'ownerClosed'
 }
 ```
 
@@ -304,18 +349,29 @@ const started = await scan.waitUntilStarted(5_000);  // { session }
 const next = await scan.nextEvent(5_000);            // { kind: "advertisement" } | { kind: "ended" }
 ```
 
-- 过滤器直达平台的扫描谓词，被电台排除的对端永远不会被投递；不可用的过滤器以
-  `invalid_filter` 拒绝，且什么都没提交。
-- `isScanning` 是**本 lane 自己**的知识：只有在该 lane 确认过开始、且尚未观察到终止时为
-  `true`。`beginScanStop` 的回执不会清掉它——lane 的 `ended` 事件才会，这与 React Native 和 Flutter 的
-  `scan.isScanning` 完全一致。
+- 设置 `millis` 时，宿主从引擎确认启动后开始计时，到期请求停止该扫描。延迟调用 `waitUntilStarted()` 不会延长扫描时间。
+- `beginScan` 在 IPC 前检查数值过滤条件，非法值会触发 `BlengError`（`input/invalid_scan_options`）。
+  `companyId` 和 `manufacturerData.companyId` 必须为 0–65535 的整数，`minRssi` 为 −32768–32767 的整数，
+  `android.reportDelayMs` 为 0–4294967295 的整数。可空字段允许传 `null`。提供 `manufacturerData` 时，
+  必须指定其中的 `companyId`。宿主会检查过滤条件的语义，并以 `invalid_filter` 拒绝不可用的过滤条件。
+- 在 Android 上，省略 `android.reportDelayMs` 或设为 `0` 时，扫描结果立即上报。BLEngine 原样传递正值。
+  Android 取请求的延迟与 5,000 毫秒中的较大值作为批量上报间隔，缓冲区满时可能提前上报。
+- `isScanning` 描述本地观察状态，不代表底层是否还在扫描。`detach()` 成功后它变为 `false`，
+  迟到的成功响应会被丢弃并报告 `delivery.detached`。分离失败不影响在途拉取。要停扫请调用
+  `beginStop()` 并等待回执。
 - `for await (const event of scan.events())` 自动跳过 `bleng.timeout`，提前跳出时仅调用 `detach()`（不停扫）。
-- 已有一个待决 `nextEvent` 时再拉取，会以 `delivery` 域的 `delivery.pull_busy` 拒绝；待决拉取与
-  原生扫描都不受影响。
+  如果 `next()` 仍在等待，调用迭代器的 `return()` 会在当前拉取结束后退出，不会在空闲超时后再次轮询。
+  迭代器交付一次终态事件后结束；遇到 `delivery.detached` 则正常结束。两者都不会再次发送分离请求。
+  并发拉取被拒的迭代器会抛出 `delivery.pull_busy`，不会分离已有的挂起拉取。
+- `nextEvent()` 与 `nextEvents(maxItems, timeoutMs)` 共享游标，重叠拉取会报 `delivery.pull_busy`。
+  每批返回 1 到 `maxItems` 项（默认 64，上限 256），剩余空间足够时包含终态。空批次报 `bridge_failure`。
 - `bleng.timeout` 是你自己的空闲上界，它从不停止原生扫描。
 - 扫描 lane 有界（64 个事件）；停止拉取的消费者会让下一次拉取以
   `delivery.advertisement_overflow`（或 `delivery.byte_overflow`）拒绝，lane fail-closed，而不是
-  静默丢失广告。`ended.reason` 为 `"requested" | "systemSuspended" | "failed"`。
+  静默丢失广告。
+- 启动确认后的 BLE 失败会以 `reason: "failed"` 的 `ended` 事件返回。请根据 `failure.domain` 和
+  `failure.code` 分支处理，原生诊断信息（如有）位于 `failure.platform`。`error` 仅用于显示，内容与
+  `failure.message` 相同。`"requested"` 和 `"systemSuspended"` 终态省略 `failure`，并返回 `error: null`。
 - `cancelStart()` 可以撤回尚未落定的开始。停止是拆除的权威，因此不可取消。
 
 ## 连接
@@ -335,12 +391,20 @@ const stop = await bleng.watchEnd(connection, onEnd);
 
 ## 通知
 
+Android API 33+ 在订阅稳定后允许主动读取同一特征。较早的 Android 和 Apple 保留互斥。
+待完成读取与订阅切换双向互斥，写入可进入原生队列。Apple 停用后重新发现仍可能返回原对象。
+若读取仍被拒绝，请显式重连并重新发现后再读取。原对象仍可显式重新订阅。
+
 ```ts
 const lane = await bleng.beginSubscription(where, "indication");
 const { actualMode } = await lane.waitUntilEnabled(5_000);   // 'notification' | 'indication' | null
-const item = await lane.nextEvent(5_000);                     // { kind: "value" } | { kind: "ended" }
-const disable = await lane.beginDisable();
-await disable.wait(5_000);                                    // 同时也是 lane 的终止
+let item: bleng.NotificationEvent | undefined;
+try {
+  item = await lane.nextEvent(5_000);
+  if (item.kind === "value") console.log(item.value);
+} finally {
+  if (item?.kind !== "ended") await (await lane.beginDisable()).wait(5_000);
+}
 ```
 
 - 请求模式为 `"platformDefault"`（缺省默认值） | `"notification"` | `"indication"`；结果里的 `actualMode` 是平台的
@@ -348,8 +412,15 @@ await disable.wait(5_000);                                    // 同时也是 la
 - 值 lane 在**提交时**就已注册，因此对端在 `waitUntilEnabled` 待决期间发送的值已经可读。
 - `nextEvent` 需要已确认的订阅：先调用 `waitUntilEnabled`。在此之前拉取或 disable 是调用方
   的 bug，以 `subscription_not_enabled` 拒绝。
-- 终点在 `beginDisable` 退休订阅之前一直保留。停止拉取的消费者会让下一次拉取以
-  `delivery.value_overflow`（或 `delivery.byte_overflow`）拒绝；原生订阅继续运行。
+- 即使缓存值尚未读完，`status()` 也不再列出原生会话已结束的订阅。所有连接合计最多保留 64 条
+  已结束的订阅供继续读取，超出时先淘汰最旧的。仅分离仍活跃的观察流不会关闭通知。
+- `nextEvents(maxValues, timeoutMs)` 返回 1 到 `maxValues` 项（默认 64，上限 256）。终态占一项，
+  排在所有值之后，读取后宿主回收该订阅 ID。空批次会报 `bridge_failure`，零字节的值合法。
+  `nextEvent()` 和 `nextEvents()` 共享游标，并发拉取会收到 `delivery.pull_busy`。
+- `detach()` 成功后，在途拉取会丢弃迟到的成功响应并以 `delivery.detached` 拒绝。
+  分离失败不会使原有响应失效。
+- 原生积压溢出时，拉取会以 `delivery.value_overflow` 或 `delivery.byte_overflow` 拒绝。
+  这会结束观察，不会停用仍活跃的订阅。
 
 ## GATT、MTU 与配对
 
@@ -367,8 +438,23 @@ const rssi = await (await bleng.beginReadRssi(connection)).wait(5_000);   // 0 �
 - 写回执**不是**回读，两种写类型也都不保证对端已应用。
 - 本 API 不做分块：超过协商上限的负载必须由 App 自行拆分。
 - Apple 上 `beginRequestMtu` 会被拒绝（`not_supported`）；`beginQueryMtu` 在那里只报告最大写入长度。
-- 每次发现（以及 `beginGattCacheRefresh` 之后）都会产生新的 session id，因此不要跨 session
-  复用 characteristic id。
+- 每次成功发现都会返回新的会话 ID。请配对使用该次发现的 `connection` 和 `gatt.session`。
+  会话失效后，丢弃该会话的属性 ID，并在可用的链路上重新发现服务。
+
+`awaitGattInvalidated(connection: string, session: string, timeoutMs?: number): Promise<void>`
+在原生服务发生变化、新数据库提交、GATT 缓存成功刷新、链路断开或 owner 关闭时完成。
+无需订阅通知，等待也不会消耗已排队的通知。即使数据库在 `discovery.wait()` 返回前就已失效，
+仍可读取这一结果。
+
+```ts
+await bleng.awaitGattInvalidated(connection, gatt.session, 30_000);
+```
+
+默认等待 10 秒，可传入 1 到 86,400,000 之间的整数毫秒数。`bleng.timeout` 仅结束本次等待，
+可用同一对 ID 重试。宿主保留每条活跃链路的最新发现，以及所有链路合计最多 32 条历史发现记录。
+owner 关闭后仍可读取保留的失效记录，重新打开时会清空这些记录。未知连接返回 `unknown_connection`。
+已知链路上的会话不匹配或记录已被淘汰时返回 `bleng.not_ready.gatt_not_ready`。自定义 ACL 可授予
+`bleng:allow-gatt-invalidated`，`default`、`read-only` 和 `admin` 预设均包含此权限。
 
 ```ts
 const bond = await bleng.beginBond(connection, "123456");   // pin 仅 Android，永不记录日志
@@ -393,11 +479,16 @@ const { peripheral } = await bleng.adoptPeripheral(devices[0].key);
 
 - 清单记录是数据，不是 capability；adopt 是显式的，`beginConnect` 之前不会连接任何东西。
 - `kind` 为 `"connected" | "bonded" | "companion"`。Android 三者都支持；Apple 只支持 `connected`。
-- `beginCompanionPresence` 是针对已 opt-in 伴侣关联的边沿触发 lane；不再观察时调用
-  `detachCompanionPresence`。
+- `beginCompanionPresence` 为已选择加入的伴侣关联打开边沿触发的观察流。新流会替换旧流。
+  清理时调用 `lane.detach()`：旧句柄不会关闭新流，旧句柄的 `nextEvent()` 会以
+  `delivery.detached` 拒绝。顶层函数 `companionPresenceNext()` 和 `detachCompanionPresence()`
+  始终操作当前观察流。
 - 适配器电源状态为只读观察（`adapter_next` / `watchAdapter`）：Apple 与现代 Android 均不向应用提供切换系统蓝牙开关的公开 API。
 
 ## 失败、边界与生命周期
+
+Rust 宿主在同一个插件实例内调用 `reopen()` 时，不会复用扫描、连接、GATT 会话和订阅 ID。
+重开后请丢弃旧句柄并重新发现外设；外设键由后端分配，不是持久化的设备身份。
 
 被拒绝的 promise 是一个 `Failure`，字段与 React Native 的投影相同：
 
@@ -410,18 +501,25 @@ interface Failure {
 }
 ```
 
-- 这个投影与 React Native 桥使用的是**同一张表**（`bleng_host::OperationFailure`，由 `bleng::failure`
+- 这个投影与 React Native 桥使用的是**同一张表**（`bleng_core::OperationFailure`，由 `bleng::failure`
   构建），所以同一个 code 在两边的含义不可能不同：`bleng.timeout`、`bleng.cancelled`、
   `bleng.dispatch_rejected.not_supported`、`delivery.pull_busy`、`central.busy` 都是共享词汇。
 - `domain` 指明边界；`code` 稳定。`platform` 携带 `{ platform, code?, name?, message?, status?,
-  att_code? }`——供日志使用，永不用于控制流。
+  attCode? }`——供日志使用，永不用于控制流。
 - 窗口记账有自己的一套 code，因为 React Native 持有对象，而这里持有 id：`unknown_operation`、
   `wrong_operation`、`unknown_connection`、`no_scan`、`no_subscription`、`scan_active`。
-- 命令与参数校验统一抛出 `BlengError`（`extends Error implements Failure`，自带 `.isTimeout`）；`isBlengError(error)` / `isBlengTimeout(error)`（及别名 `isFailure` / `isIdle`）用于收窄捕获到的拒绝，`run(capability, { timeoutMs, signal })` 可将 `AbortSignal` 转发到 `cancel()`。
+- 命令会把序列化的失败包装成 `BlengError`（`extends Error implements Failure`），参数校验也抛出
+  该类型。`isBlengError` 检查实例；`isFailure` 和 `isBlengTimeout`（别名 `isIdle`）也接受普通失败对象。
+  `run(capability, { timeoutMs, signal })` 可将 `AbortSignal` 转发到 `cancel()`。
 - 每次等待都显式传入 `timeoutMs`（缺省为 `DEFAULT_OPERATION_TIMEOUT_MS = 10_000`）；没有全局 deadline，也没有隐式重试。
-- **等待是一次性的，而超时不是终止。** 超时结束的是这一次等待，操作仍在进行：
-  `cancel_operation` 仍可撤回它，重试会得到 `bleng.operation_result_consumed`，而真正的终止会花掉
-  这个 id（之后再问就是 `unknown_operation`）。用错了 `wait_*`（`wrong_operation`）不会花掉任何东西。
+- **终态结果只能领取一次。** 调用方超时（`bleng.timeout`）只结束本次等待。
+  可以对同一操作再次等待，也可以请求取消。领取终态结果（包括 `bleng.cancelled`）后，
+  该 id 才会失效（后续返回 `unknown_operation`）。用错 `wait_*`（`wrong_operation`）不消耗结果。
+- 宿主最多保留 256 个提交。满载时，已确认失败或原生资源已结束的连接、订阅提交，
+  在无人等待且空闲五分钟后可被回收。已结束的扫描可更早回收。仅凭空闲超时不会释放
+  仍在进行或仍持有资源的提交。请领取结果或关闭 owner，否则新提交可能被拒绝。
+- 已开始等待的资源即使 IPC 调用方离开，仍可能成功并登记句柄。可通过 `status()` 恢复控制。
+  分离游标或观察溢出不代表扫描已停止或远端订阅已禁用。
 - 每条 lane 最多一个待决拉取。第二次拉取是契约违反，不是队列。
 - `close()`（即 `shutdown` 命令）退休 owner；它不能替代 `beginDisconnect` 或 `beginDisable`，
   除它返回的快照外，也不证明原生资源为零。
@@ -431,8 +529,8 @@ interface Failure {
 
 由于 Tauri 的 `invoke` 原生即返回会 reject 的 `Promise`，`@blengine/tauri-bleng` 与
 `@blengine/react-native-bleng`、`flutter_bleng` 共享完全一致的“直接返回能力 + 失败抛错”心智模型。每个单次 `begin*()` 只是把 Rust 返回的数字操作 id 包装成
-一个透明的 `Capability<T>` 对象，而 `run()` 也只是一段把 `AbortSignal` 接到 `cancel()` 的十余行薄封装
-（源码位于 `guest-js/index.ts`）：
+一个 `Capability<T>` 对象。`run()` 先校验预算，再处理信号，即使信号已中止也一样。非法预算不会触发
+等待或取消。本次等待结束后（包括调用方超时），旧信号不会取消后续重试。
 
 ```ts
 export interface Capability<T> {
@@ -458,6 +556,7 @@ export async function run<T>(
   options: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<T> {
   const { timeoutMs, signal } = options;
+  validateOptionalDuration(timeoutMs, "timeoutMs");
   const onAbort = () => { void cap.cancel().catch(() => undefined); };
   if (signal !== undefined) {
     if (signal.aborted) onAbort();
@@ -470,7 +569,11 @@ export async function run<T>(
   }
 }
 
-export function isBlengError(error: unknown): error is Failure {
+export function isBlengError(error: unknown): error is BlengError {
+  return error instanceof BlengError;
+}
+
+export function isFailure(error: unknown): error is Failure {
   return typeof error === "object" && error !== null
     && typeof (error as Failure).code === "string"
     && typeof (error as Failure).domain === "string"
@@ -478,10 +581,9 @@ export function isBlengError(error: unknown): error is Failure {
 }
 
 export function isBlengTimeout(error: unknown): boolean {
-  return isBlengError(error) && error.code === "bleng.timeout";
+  return isFailure(error) && error.code === "bleng.timeout";
 }
 
-export const isFailure = isBlengError;
 export const isIdle = isBlengTimeout;
 ```
 

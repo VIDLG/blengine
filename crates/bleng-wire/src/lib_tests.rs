@@ -25,11 +25,23 @@ fn frames_are_tagged_by_type_and_scan_filters_default_cleanly() {
 }
 
 #[test]
+fn gatt_invalidation_names_the_exact_connection_and_session() {
+    let frame = ServerFrame::GattInvalidated {
+        connection: "18446744073709551615".into(),
+        session: "9007199254740993".into(),
+    };
+    let json = r#"{"type":"gattInvalidated","connection":"18446744073709551615","session":"9007199254740993"}"#;
+    assert_eq!(to_json(&frame), json);
+    assert_eq!(serde_json::from_str::<ServerFrame>(json).unwrap(), frame);
+}
+
+#[test]
 fn connect_cancel_and_bond_round_trip() {
     let one_shot: ClientRequest = parse_request(r#"{"type":"connect","peripheral":"7"}"#).unwrap();
     assert_eq!(
         one_shot,
         ClientRequest::Connect {
+            request_id: None,
             peripheral: "7".to_owned(),
             auto_connect: false,
             timeout_ms: None,
@@ -37,6 +49,7 @@ fn connect_cancel_and_bond_round_trip() {
     );
 
     let standing = ClientRequest::Connect {
+        request_id: Some("attempt-1".into()),
         peripheral: "7".to_owned(),
         auto_connect: true,
         timeout_ms: Some(45_000),
@@ -44,19 +57,41 @@ fn connect_cancel_and_bond_round_trip() {
     assert_eq!(parse_request(&to_json(&standing)).unwrap(), standing);
 
     let bare: ClientRequest = parse_request(r#"{"type":"cancel"}"#).unwrap();
-    assert_eq!(bare, ClientRequest::Cancel { operation: None });
+    assert_eq!(
+        bare,
+        ClientRequest::Cancel {
+            request_id: None,
+            operation: None
+        }
+    );
+    assert!(!to_json(&bare).contains("requestId"));
     let named = ClientRequest::Cancel {
+        request_id: Some("attempt-1".into()),
         operation: Some(OperationKind::Connect),
     };
     assert_eq!(parse_request(&to_json(&named)).unwrap(), named);
 
     let answer = ServerFrame::CancelResult {
+        request_id: Some("attempt-1".into()),
         operation: Some(OperationKind::Connect),
         outcome: CancelOutcome::NotInFlight,
     };
     let json = to_json(&answer);
     assert_eq!(serde_json::from_str::<ServerFrame>(&json).unwrap(), answer);
     assert!(json.contains(r#""outcome":"notInFlight""#));
+
+    for frame in [
+        answer,
+        ServerFrame::Connected {
+            request_id: Some("attempt-1".into()),
+            connection: "11".into(),
+        },
+        ServerFrame::request_error("invalid peripheral").with_connect_id(Some("attempt-1".into())),
+    ] {
+        let json = to_json(&frame);
+        assert!(json.contains(r#""requestId":"attempt-1""#));
+        assert_eq!(serde_json::from_str::<ServerFrame>(&json).unwrap(), frame);
+    }
 
     let bond = ClientRequest::CreateBond {
         connection: "9".to_owned(),
@@ -128,6 +163,8 @@ fn typed_frames_serialize_with_canonical_wire_shapes() {
     );
 
     let error = ServerFrame::Error {
+        request_id: None,
+        cancel_request_id: None,
         category: ErrorCategory::Adapter,
         failure: OperationFailure::new(
             FailureDomain::Submission,
@@ -143,7 +180,7 @@ fn typed_frames_serialize_with_canonical_wire_shapes() {
     let event = ServerFrame::Event {
         peripheral: "1".to_owned(),
         rssi: Some(-52),
-        name: Some("BleHub".to_owned()),
+        name: Some("Sensor".to_owned()),
         services: vec!["0000180d-0000-1000-8000-00805f9b34fb".to_owned()],
         manufacturer_data: vec![WireManufacturerData {
             company_id: 0x0059,

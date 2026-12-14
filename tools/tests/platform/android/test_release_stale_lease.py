@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,18 +32,14 @@ class StaleLeaseReleaseTests(unittest.TestCase):
     @staticmethod
     def dead_pid() -> int:
         """A pid that existed and is gone (a reaped child), never a live process."""
-        child = os.fork()
-        if child == 0:  # pragma: no cover -- the child exits immediately
-            os._exit(0)
-        os.waitpid(child, 0)
-        deadline = 0
-        while deadline < 100:
-            try:
-                os.kill(child, 0)
-            except ProcessLookupError:
-                return child
-            deadline += 1
-        raise RuntimeError("could not obtain a provably dead pid")
+        # The parallel test runner has threads; never fork into Python code here.
+        with subprocess.Popen([sys.executable, "-I", "-S", "-c", "pass"]) as child:
+            child.wait(timeout=10)
+        try:
+            os.kill(child.pid, 0)
+        except ProcessLookupError:
+            return child.pid
+        raise RuntimeError("the reaped child's PID was reused")
 
     def test_releases_a_dead_owner_and_keeps_the_receipt(self):
         pid = self.dead_pid()

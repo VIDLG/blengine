@@ -17,7 +17,7 @@ fn a_bleng_terminal_keeps_its_own_code_in_the_domain_that_saw_it() {
     assert_eq!(failure.code, "bleng.timeout");
     assert_eq!(
         failure.to_string(),
-        "operation/bleng.timeout: BLeng operation timed out"
+        "operation/bleng.timeout: Bleng operation timed out"
     );
 }
 

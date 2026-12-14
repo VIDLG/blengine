@@ -15,55 +15,147 @@ use crate::model::{
 use crate::native::NativeRetained;
 use crate::shared::command_completed;
 
-pub(crate) fn handle_discovered_services(
+#[derive(Clone, Copy)]
+pub(crate) enum DiscoveryReply<'a> {
+    Services,
+    Characteristics(&'a CBService),
+    Descriptors(&'a CBCharacteristic),
+}
+
+pub(crate) fn handle_native_reply(
     state: &mut State,
     connection_id: ConnectionId,
     peripheral: &CBPeripheral,
+    reply: DiscoveryReply<'_>,
     error: Option<&NSError>,
     events: &mut Vec<BleEvent>,
 ) {
-    let timers = state.timers.clone();
-    let Some(link) = state.connection_mut(connection_id) else {
-        return;
-    };
-    if matches!(link.orphan_discovery, Some(OrphanDiscovery::Services)) {
-        link.clear_orphan_discovery(timers.as_ref());
+    // The services callback has no attribute identity. Never release a replacement peer's lane.
+    let current = state
+        .connection(connection_id)
+        .and_then(|link| state.peripheral(link.peripheral_id));
+    if !current.is_some_and(|native| std::ptr::eq(native.as_ref(), peripheral)) {
         return;
     }
-    let Some(mut discovery) = take_discovery_for(
-        link,
-        timers.as_ref(),
-        |draft| matches!(draft.stage, DiscoveryStage::Services),
+    handle_discovery_reply(
+        state,
+        connection_id,
+        reply,
         error,
-        "CoreBluetooth service discovery failed",
         events,
-    ) else {
+        |mut draft, state, events| {
+            match reply {
+                DiscoveryReply::Services => collect_services(&mut draft, state, peripheral)?,
+                DiscoveryReply::Characteristics(service) => {
+                    collect_characteristics(&mut draft, state, service)?;
+                }
+                DiscoveryReply::Descriptors(characteristic) => {
+                    collect_descriptors(&mut draft, state, characteristic)?;
+                }
+            }
+            if matches!(draft.stage, DiscoveryStage::Complete) {
+                finish_discovery(draft, state, events);
+            } else {
+                drive_discovery(draft, state, peripheral);
+            }
+            Ok(())
+        },
+    );
+}
+
+/// A matched reply either consumes an orphan, retires the command, or advances the draft.
+/// Always recheck the lane after the step, including early returns on local validation errors.
+pub(crate) fn handle_discovery_reply(
+    state: &mut State,
+    connection_id: ConnectionId,
+    reply: DiscoveryReply<'_>,
+    error: Option<&NSError>,
+    events: &mut Vec<BleEvent>,
+    advance: impl FnOnce(Discovery, &mut State, &mut Vec<BleEvent>) -> Result<(), &'static str>,
+) {
+    let timers = state.timers.clone();
+    let Some(link) = state.connected_connection_mut(connection_id) else {
         return;
     };
+    if let Some(orphan) = &link.orphan_discovery {
+        let matches = match (orphan, reply) {
+            (OrphanDiscovery::Services, DiscoveryReply::Services) => true,
+            (
+                OrphanDiscovery::Characteristics(expected),
+                DiscoveryReply::Characteristics(service),
+            ) => std::ptr::eq(expected.as_ref(), service),
+            (
+                OrphanDiscovery::Descriptors(expected),
+                DiscoveryReply::Descriptors(characteristic),
+            ) => std::ptr::eq(expected.as_ref(), characteristic),
+            _ => false,
+        };
+        if !matches {
+            return;
+        }
+        link.clear_orphan_discovery(timers.as_ref());
+    } else {
+        let Some(stage) = link.discovery.as_ref().map(|draft| draft.stage) else {
+            return;
+        };
+        let context = match reply {
+            DiscoveryReply::Services => "CoreBluetooth service discovery failed",
+            DiscoveryReply::Characteristics(_) => "CoreBluetooth characteristic discovery failed",
+            DiscoveryReply::Descriptors(_) => "CoreBluetooth descriptor discovery failed",
+        };
+        let matches = |draft: &Discovery| match (stage, reply) {
+            (DiscoveryStage::Services, DiscoveryReply::Services) => true,
+            (
+                DiscoveryStage::Characteristics { service },
+                DiscoveryReply::Characteristics(native),
+            ) => draft
+                .services
+                .get(service)
+                .is_some_and(|entry| std::ptr::eq(entry.native.as_ref(), native)),
+            (
+                DiscoveryStage::Descriptors {
+                    service,
+                    characteristic,
+                },
+                DiscoveryReply::Descriptors(native),
+            ) => draft
+                .services
+                .get(service)
+                .and_then(|entry| entry.characteristics.get(characteristic))
+                .is_some_and(|entry| std::ptr::eq(entry.native.as_ref(), native)),
+            _ => false,
+        };
+        if let Some(draft) =
+            take_discovery_for(link, timers.as_ref(), matches, error, context, events)
+        {
+            let command = draft.command;
+            if let Err(detail) = advance(draft, state, events) {
+                state.cancel_watchdog(connection_id);
+                events.push(command_completed(
+                    command,
+                    Some(mapper::internal_error(detail)),
+                ));
+            }
+        }
+    }
+    crate::gatt::drive_io(state, connection_id, events);
+}
+
+fn collect_services(
+    discovery: &mut Discovery,
+    state: &mut State,
+    peripheral: &CBPeripheral,
+) -> Result<(), &'static str> {
     let services = unsafe { peripheral.services() };
     let service_count = services.as_ref().map_or(0, |list| list.len());
     if service_count > MAXIMUM_DISCOVERED_SERVICES {
-        state.cancel_watchdog(connection_id);
-        events.push(command_completed(
-            discovery.command,
-            Some(mapper::internal_error(
-                "CoreBluetooth returned more services than this backend accepts",
-            )),
-        ));
-        return;
+        return Err("CoreBluetooth returned more services than this backend accepts");
     }
     if let Some(services) = services {
         for service in &*services {
-            let Some(value) = state.allocate_attribute_id() else {
-                state.cancel_watchdog(connection_id);
-                events.push(command_completed(
-                    discovery.command,
-                    Some(mapper::internal_error(
-                        "Apple attribute id space is exhausted",
-                    )),
-                ));
-                return;
-            };
+            let value = state
+                .allocate_attribute_id()
+                .ok_or("Apple attribute id space is exhausted")?;
             let native_uuid = unsafe { service.UUID() };
             let uuid = mapper::canonical_uuid(&native_uuid);
             let primary = unsafe { service.isPrimary() };
@@ -76,81 +168,35 @@ pub(crate) fn handle_discovered_services(
             });
         }
     }
-    if discovery.services.is_empty() {
-        finish_discovery(discovery, state, events);
-        return;
-    }
-    discovery.stage = DiscoveryStage::Characteristics { service: 0 };
-    drive_discovery(discovery, state, peripheral);
+    discovery.stage = if discovery.services.is_empty() {
+        DiscoveryStage::Complete
+    } else {
+        DiscoveryStage::Characteristics { service: 0 }
+    };
+    Ok(())
 }
 
-pub(crate) fn handle_discovered_characteristics(
+fn collect_characteristics(
+    discovery: &mut Discovery,
     state: &mut State,
-    connection_id: ConnectionId,
-    peripheral: &CBPeripheral,
     service: &CBService,
-    error: Option<&NSError>,
-    events: &mut Vec<BleEvent>,
-) {
-    let timers = state.timers.clone();
-    let Some(link) = state.connection_mut(connection_id) else {
-        return;
-    };
-    if matches!(
-        link.orphan_discovery,
-        Some(OrphanDiscovery::Characteristics(ref orphan_service))
-            if std::ptr::eq(orphan_service.as_ref(), service)
-    ) {
-        link.clear_orphan_discovery(timers.as_ref());
-        return;
-    }
-    let Some(DiscoveryStage::Characteristics { service: index }) =
-        link.discovery.as_ref().map(|draft| draft.stage)
-    else {
-        return;
-    };
-    let Some(mut discovery) = take_discovery_for(
-        link,
-        timers.as_ref(),
-        |draft| {
-            draft
-                .services
-                .get(index)
-                .is_some_and(|entry| std::ptr::eq(entry.native.as_ref(), service))
-        },
-        error,
-        "CoreBluetooth characteristic discovery failed",
-        events,
-    ) else {
-        return;
+) -> Result<(), &'static str> {
+    let DiscoveryStage::Characteristics { service: index } = discovery.stage else {
+        return Err("unexpected characteristic discovery stage");
     };
     let characteristics = unsafe { service.characteristics() };
     let characteristic_len = characteristics.as_ref().map_or(0, |list| list.len());
     let total = discovery.characteristic_count + characteristic_len;
     if total > MAXIMUM_DISCOVERED_CHARACTERISTICS {
-        state.cancel_watchdog(connection_id);
-        events.push(command_completed(
-            discovery.command,
-            Some(mapper::internal_error(
-                "CoreBluetooth returned more characteristics than this backend accepts",
-            )),
-        ));
-        return;
+        return Err("CoreBluetooth returned more characteristics than this backend accepts");
     }
     discovery.characteristic_count = total;
     let mut drafts = Vec::with_capacity(characteristic_len);
     if let Some(characteristics) = characteristics {
         for characteristic in &*characteristics {
-            let Some(value) = state.allocate_attribute_id() else {
-                state.cancel_watchdog(connection_id);
-                events.push(command_completed(
-                    discovery.command,
-                    Some(mapper::internal_error(
-                        "Apple attribute id space is exhausted",
-                    )),
-                ));
-                return;
-            };
+            let value = state
+                .allocate_attribute_id()
+                .ok_or("Apple attribute id space is exhausted")?;
             let native_uuid = unsafe { characteristic.UUID() };
             let uuid = mapper::canonical_uuid(&native_uuid);
             let properties = mapper::properties(unsafe { characteristic.properties() });
@@ -168,90 +214,41 @@ pub(crate) fn handle_discovered_characteristics(
         service.characteristics = drafts;
     }
     if empty {
-        advance_after_characteristics(&mut discovery, index);
+        advance_after_characteristics(discovery, index);
     } else {
         discovery.stage = DiscoveryStage::Descriptors {
             service: index,
             characteristic: 0,
         };
     }
-    if matches!(discovery.stage, DiscoveryStage::Complete) {
-        finish_discovery(discovery, state, events);
-    } else {
-        drive_discovery(discovery, state, peripheral);
-    }
+    Ok(())
 }
 
-pub(crate) fn handle_discovered_descriptors(
+fn collect_descriptors(
+    discovery: &mut Discovery,
     state: &mut State,
-    connection_id: ConnectionId,
-    peripheral: &CBPeripheral,
     characteristic: &CBCharacteristic,
-    error: Option<&NSError>,
-    events: &mut Vec<BleEvent>,
-) {
-    let timers = state.timers.clone();
-    let Some(link) = state.connection_mut(connection_id) else {
-        return;
-    };
-    if matches!(
-        link.orphan_discovery,
-        Some(OrphanDiscovery::Descriptors(ref orphan_char))
-            if std::ptr::eq(orphan_char.as_ref(), characteristic)
-    ) {
-        link.clear_orphan_discovery(timers.as_ref());
-        return;
-    }
-    let Some(DiscoveryStage::Descriptors {
+) -> Result<(), &'static str> {
+    let DiscoveryStage::Descriptors {
         service: service_index,
         characteristic: characteristic_index,
-    }) = link.discovery.as_ref().map(|draft| draft.stage)
+    } = discovery.stage
     else {
-        return;
-    };
-    let Some(mut discovery) = take_discovery_for(
-        link,
-        timers.as_ref(),
-        |draft| {
-            draft
-                .services
-                .get(service_index)
-                .and_then(|service| service.characteristics.get(characteristic_index))
-                .is_some_and(|entry| std::ptr::eq(entry.native.as_ref(), characteristic))
-        },
-        error,
-        "CoreBluetooth descriptor discovery failed",
-        events,
-    ) else {
-        return;
+        return Err("unexpected descriptor discovery stage");
     };
     let descriptors = unsafe { characteristic.descriptors() };
     let descriptor_len = descriptors.as_ref().map_or(0, |list| list.len());
     let total = discovery.descriptor_count + descriptor_len;
     if total > MAXIMUM_DISCOVERED_DESCRIPTORS {
-        state.cancel_watchdog(connection_id);
-        events.push(command_completed(
-            discovery.command,
-            Some(mapper::internal_error(
-                "CoreBluetooth returned more descriptors than this backend accepts",
-            )),
-        ));
-        return;
+        return Err("CoreBluetooth returned more descriptors than this backend accepts");
     }
     discovery.descriptor_count = total;
     let mut drafts = Vec::with_capacity(descriptor_len);
     if let Some(descriptors) = descriptors {
         for descriptor in &*descriptors {
-            let Some(value) = state.allocate_attribute_id() else {
-                state.cancel_watchdog(connection_id);
-                events.push(command_completed(
-                    discovery.command,
-                    Some(mapper::internal_error(
-                        "Apple attribute id space is exhausted",
-                    )),
-                ));
-                return;
-            };
+            let value = state
+                .allocate_attribute_id()
+                .ok_or("Apple attribute id space is exhausted")?;
             let native_uuid = unsafe { descriptor.UUID() };
             let uuid = mapper::canonical_uuid(&native_uuid);
             drafts.push(DescriptorDraft {
@@ -276,15 +273,10 @@ pub(crate) fn handle_discovered_descriptors(
             service: service_index,
             characteristic: next_characteristic,
         };
-        drive_discovery(discovery, state, peripheral);
-        return;
-    }
-    advance_after_characteristics(&mut discovery, service_index);
-    if matches!(discovery.stage, DiscoveryStage::Complete) {
-        finish_discovery(discovery, state, events);
     } else {
-        drive_discovery(discovery, state, peripheral);
+        advance_after_characteristics(discovery, service_index);
     }
+    Ok(())
 }
 
 pub(crate) fn take_discovery_for(
@@ -363,9 +355,7 @@ pub(crate) fn finish_discovery(
         return;
     };
     connection.gatt_session = Some(discovery.gatt_session);
-    connection.characteristics.clear();
-    connection.descriptors.clear();
-    connection.subscriptions.clear();
+    connection.clear_database();
     let mut services = Vec::with_capacity(discovery.services.len());
     for service in discovery.services {
         let ServiceDraft {

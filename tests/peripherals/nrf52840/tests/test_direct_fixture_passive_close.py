@@ -9,31 +9,38 @@ import unittest
 from builtins import BaseExceptionGroup
 from collections import deque
 from contextlib import contextmanager
+from importlib.resources import files
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tests.peripherals.nrf52840 import (
+from tests.peripherals.nrftest_fixture import (
     direct_fixture,
     doctor,
     fixture_session,
     resource_lease,
 )
-from tests.peripherals.nrf52840.btp_commands import GAP, BtpCommandError
-from tests.peripherals.nrf52840.btp_protocol import BtpFrame, BtpSessionError
-from tests.peripherals.nrf52840.btp_session import BtpSession
-from tests.peripherals.nrf52840.btp_transport import BtpTransportError, FramedTransport
-from tests.peripherals.nrf52840.fault_control import FaultWireError
-from tests.peripherals.nrf52840.fixture_attestation import parse_attestation
-from tests.peripherals.nrf52840.fixture_attestation_wire import encode_attestation
-from tests.peripherals.nrf52840.gap_commands import (
+from tests.peripherals.nrftest_fixture.btp_commands import GAP, BtpCommandError
+from tests.peripherals.nrftest_fixture.btp_protocol import BtpFrame, BtpSessionError
+from tests.peripherals.nrftest_fixture.btp_session import BtpSession
+from tests.peripherals.nrftest_fixture.btp_transport import (
+    BtpTransportError,
+    FramedTransport,
+)
+from tests.peripherals.nrftest_fixture.fault_control import FaultWireError
+from tests.peripherals.nrftest_fixture.fixture_attestation import parse_attestation
+from tests.peripherals.nrftest_fixture.fixture_attestation_wire import (
+    encode_attestation,
+)
+from tests.peripherals.nrftest_fixture.gap_commands import (
     CONTROLLER_INFO,
     GAP_DEVICE_CONNECTED,
     GAP_DEVICE_DISCONNECTED,
     GapCommands,
 )
-from tests.peripherals.nrf52840.profile import load_profile
-from tests.peripherals.nrf52840.resource_lease import ResourceLeaseError
-from tests.peripherals.nrf52840.serial_transport import SerialByteTransport
+from tests.peripherals.nrftest_fixture.profile import load_profile
+from tests.peripherals.nrftest_fixture.resource_lease import ResourceLeaseError
+from tests.peripherals.nrftest_fixture.serial_transport import SerialByteTransport
+
 from tests.peripherals.nrf52840.support.direct_fixture_resources import (
     ServiceWire,
     resources,
@@ -111,7 +118,12 @@ class PassiveCloseTests(unittest.TestCase):
         profile_path = firmware / "profiles/multifunction-rf-v2-b.json"
         profile = load_profile(profile_path)
         declaration = json.loads(
-            (firmware / "images/multifunction-rf-v2-b.json").read_bytes()
+            (
+                files("tests.peripherals.nrftest_fixture")
+                / "firmware"
+                / "images"
+                / "multifunction-rf-v2-b.json"
+            ).read_bytes()
         )
         declaration.pop("settings")
         declaration.update(
@@ -465,7 +477,7 @@ class PassiveCloseTests(unittest.TestCase):
         self.provision.assert_not_called()
         self.assert_resource_only_closed()
 
-    def test_start_broker_check_cannot_grant_an_expired_write_budget(self) -> None:
+    def test_start_lease_check_cannot_grant_an_expired_write_budget(self) -> None:
         self.clock = [100.0]
 
         def late_guard(*args) -> None:
@@ -580,8 +592,8 @@ class PassiveCloseTests(unittest.TestCase):
 
     def test_lost_lease_never_sends_stop(self) -> None:
         self.start()
-        self.resources.owner.require.side_effect = ResourceLeaseError("broker lost")
-        with self.assertRaisesRegex(ResourceLeaseError, "broker lost"):
+        self.resources.owner.require.side_effect = ResourceLeaseError("lease lost")
+        with self.assertRaisesRegex(ResourceLeaseError, "lease lost"):
             self.close()
         self.assert_closed_once(stops=0)
 
@@ -605,6 +617,20 @@ class PassiveCloseTests(unittest.TestCase):
         with self.assertRaisesRegex(FaultWireError, "busy|quarantined"):
             self.close()
         self.assert_closed_once(stops=0)
+
+    def test_transport_eof_revokes_active_session_without_a_new_wire_request(
+        self,
+    ) -> None:
+        self.fixture.start()
+        self.port.read.side_effect = EOFError("unplugged")
+        with self.assertRaises(EOFError):
+            self.fixture.local_address()
+        calls = self.port.write.call_count
+        with self.assertRaisesRegex(RuntimeError, "not active"):
+            self.fixture.require_active_session(self.plan)
+        self.fixture.stop()
+        self.assertEqual(self.port.write.call_count, calls)
+        self.port.close.assert_called_once_with()
 
     def test_boot_changed_since_start_is_refused(self) -> None:
         self.start()
@@ -643,6 +669,24 @@ class PassiveCloseTests(unittest.TestCase):
         receipt = self.close()
         self.assertIsInstance(receipt, direct_fixture.AdvertisingCloseReceipt)
         self.assert_closed_once(stops=1)
+
+    def test_settle_checks_the_connection_after_a_full_event_batch(self) -> None:
+        self.start()
+        for _ in range(64):
+            self.wire.frames.append(BtpFrame(GAP, 0x81, 0, b""))
+        self.wire.frames.append(BtpFrame(GAP, GAP_DEVICE_CONNECTED, 0, bytes(7)))
+        with self.assertRaisesRegex(RuntimeError, "peer never disconnected"):
+            self.fixture.settle_no_peer(deadline=time.monotonic() + 5)
+        self.assertTrue(self.fixture.observed_peers())
+
+    def test_settle_checks_events_arriving_during_the_last_limits_query(self) -> None:
+        self.start()
+        self.wire.on_limits = lambda: self.wire.frames.appendleft(
+            BtpFrame(GAP, GAP_DEVICE_CONNECTED, 0, bytes(7))
+        )
+        with self.assertRaisesRegex(RuntimeError, "peer never disconnected"):
+            self.fixture.settle_no_peer(deadline=time.monotonic() + 5)
+        self.assertTrue(self.fixture.observed_peers())
 
     def test_settle_clears_a_cached_peer_whose_disconnect_was_queued(self) -> None:
         """The cached peer is evidence this owner has not read its own queue yet."""
@@ -782,9 +826,9 @@ class PassiveCloseTests(unittest.TestCase):
         self.wire.on_limits = lambda: setattr(
             self.resources.owner.require,
             "side_effect",
-            ResourceLeaseError("broker lost"),
+            ResourceLeaseError("lease lost"),
         )
-        with self.assertRaisesRegex(ResourceLeaseError, "broker lost"):
+        with self.assertRaisesRegex(ResourceLeaseError, "lease lost"):
             self.close()
         self.assert_closed_once(stops=0)
 
@@ -806,12 +850,13 @@ class PassiveCloseTests(unittest.TestCase):
     def test_borrowed_lease_scope_closes_without_releasing_external_owner(self) -> None:
         self.fixture._resources.close()
         self.wire.events[:] = ["acquire"]
-        lease = resource_lease.DeviceLease(
-            "jlink", "123456", purpose="synthetic borrowed owner"
+        lock_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(resource_lease, "RESOURCE_LOCK_ROOT", lock_root))
+        lease = self.enterContext(
+            resource_lease.DeviceLease(
+                "jlink", "123456", purpose="synthetic borrowed owner"
+            )
         )
-        lease._pid, lease._held = os.getpid(), True
-        lease._process = Mock()
-        lease._process.poll.return_value = None
         identity = resource_lease.PortIdentity("jlink", "123456", 0x1366, 0x1061, None)
         self.serial = SerialByteTransport(self.port)
         with (
@@ -848,16 +893,46 @@ class PassiveCloseTests(unittest.TestCase):
             self.fixture.stop_advertising_and_close(deadline=101.0)
         self.assert_closed_once(stops=1)
 
-    def test_legacy_stop_keeps_best_effort_btp_behavior(self) -> None:
+    def test_stop_surfaces_tester_refusal_after_local_resources_close(self) -> None:
         self.start()
         self.wire.stop_status = b"\x01"
-        with patch.object(self.fixture, "_disconnect_connected_peers") as disconnect:
+        with (
+            patch.object(self.fixture, "_disconnect_connected_peers") as disconnect,
+            self.assertRaisesRegex(BtpCommandError, "status 0x01"),
+        ):
             self.fixture.stop()
         disconnect.assert_called_once()
         self.assertEqual(self.wire.events[-1], "release")
         self.port.close.assert_called_once()
 
     # -- advertising withdrawal: the mirror of resume, on the same live owner ---------
+
+    def test_late_event_drain_cannot_grant_a_new_withdrawal_budget(self) -> None:
+        self.start()
+        sent = len(self.wire.sent)
+        clock = [100.0]
+
+        def late_drain(**_kwargs):
+            clock[0] = 100.05
+            return 0
+
+        with (
+            patch.object(
+                direct_fixture.time, "monotonic", side_effect=lambda: clock[0]
+            ),
+            patch.object(self.fixture, "drain_events", side_effect=late_drain),
+            self.assertRaises(TimeoutError),
+        ):
+            self.fixture.withdraw_advertising(deadline=100.045)
+        self.assertTrue(self.wire.sent[sent:])
+        self.assertFalse(any(frame.service == GAP for frame in self.wire.sent[sent:]))
+        self.fixture.require_active_session(self.plan)
+
+    def test_expired_ccc_lookup_does_not_read_the_inventory(self) -> None:
+        self.start()
+        with self.assertRaises(TimeoutError):
+            self.fixture.require_ccc_handle("updates", deadline=time.monotonic() - 1)
+        self.resources.gatt.get_attributes.assert_not_called()
 
     def test_withdrawal_stops_advertising_and_leaves_the_session_live(self) -> None:
         self.start()

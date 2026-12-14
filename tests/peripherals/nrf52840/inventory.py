@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import tomllib
+from tests.peripherals.nrftest_fixture.jlink_probe import (
+    EnumeratedProbe,
+    ProbeDetectionError,
+    canonical_probe_serial,
+    enumerate_probes,
+)
 
 from tools.local_config import LOCAL_CONFIG_PATH
-from tools.rf.sniffer import enumerate_ports
-
-from .jlink_probe import EnumeratedProbe, ProbeDetectionError, enumerate_probes
 
 
 @dataclass(frozen=True)
@@ -27,10 +31,35 @@ class ConfiguredDevice:
     profile: str | None
 
 
+@dataclass(frozen=True)
+class LiveDevice:
+    """Machine-local identity and profile selection for one physical DK."""
+
+    name: str
+    probe_serial: str
+    port: str
+    profile: Path
+
+
+def _device_field(name: str, field: str, configured: object) -> str | None:
+    variable = f"BLENG_NRF52840_{name.upper()}_{field.upper()}"
+    if variable in os.environ:
+        value = os.environ[variable].strip()
+        if not value:
+            raise ValueError(f"{variable} must be a non-empty string")
+        return value
+    if configured is None:
+        return None
+    if not isinstance(configured, str):
+        raise TypeError(f"peripheral_nrf52840.devices.{name}.{field} must be a string")
+    return configured if field == "probe_serial" else configured.strip()
+
+
 def _canonical_serial(value: str) -> str:
-    if not value.isdigit() or not value:
-        raise ValueError("probe_serial must be a non-empty decimal string")
-    return value.lstrip("0") or "0"
+    try:
+        return canonical_probe_serial(value)
+    except ValueError as error:
+        raise ValueError("probe_serial must be a positive decimal string") from error
 
 
 def load_configured_devices(
@@ -55,26 +84,41 @@ def load_configured_devices(
             raise ValueError("configured device names must be non-empty strings")
         if not isinstance(raw, dict):
             raise TypeError(f"peripheral_nrf52840.devices.{name} must be a TOML table")
-        serial = raw.get("probe_serial")
-        port = raw.get("port")
-        profile = raw.get("profile")
-        if not isinstance(serial, str):
-            raise TypeError(
-                f"peripheral_nrf52840.devices.{name}.probe_serial must be a string"
+        serial = _device_field(name, "probe_serial", raw.get("probe_serial"))
+        if serial is None:
+            raise ValueError(
+                f"peripheral_nrf52840.devices.{name}.probe_serial is required"
             )
+        # J-Link canonicalizes leading zeros. CDC verification needs the exact USB spelling.
         canonical_serial = _canonical_serial(serial)
         if canonical_serial in serials:
             raise ValueError(f"duplicate configured probe_serial: {serial}")
         serials.add(canonical_serial)
-        if port is not None and not isinstance(port, str):
-            raise ValueError(
-                f"peripheral_nrf52840.devices.{name}.port must be a string"
-            )
-        if profile is not None and not isinstance(profile, str):
-            raise ValueError(
-                f"peripheral_nrf52840.devices.{name}.profile must be a string"
-            )
+        port = _device_field(name, "port", raw.get("port"))
+        profile = _device_field(name, "profile", raw.get("profile"))
         result.append(ConfiguredDevice(name, serial, port, profile))
+    return tuple(result)
+
+
+def load_live_devices(
+    path: Path, *, names: tuple[str, ...], project_root: Path
+) -> tuple[LiveDevice, ...]:
+    """Check physical identities globally and require live inputs for selected slots."""
+    configured = {device.name: device for device in load_configured_devices(path)}
+    result: list[LiveDevice] = []
+    for name in names:
+        key = f"peripheral_nrf52840.devices.{name}"
+        device = configured.get(name)
+        if device is None:
+            raise ValueError(f"{key} is required for this gate")
+        if not device.port:
+            raise ValueError(f"{key}.port must be a non-empty string")
+        if not device.profile:
+            raise ValueError(f"{key}.profile must be a non-empty string")
+        profile = (project_root / Path(device.profile).expanduser()).resolve()
+        if not profile.is_file():
+            raise ValueError(f"{key} profile does not exist: {profile}")
+        result.append(LiveDevice(name, device.probe_serial, device.port, profile))
     return tuple(result)
 
 
@@ -132,14 +176,14 @@ def inspect(path: Path = LOCAL_CONFIG_PATH) -> dict[str, Any]:
         if probe.serial_number not in expected_serials
     ]
     sniffer_port = _configured_sniffer_port(path)
-    serial_ports = enumerate_ports()
-    sniffer_observed = (
-        next((port for port in serial_ports if port["device"] == sniffer_port), None)
-        if sniffer_port is not None
-        else None
-    )
+    sniffer_observed = None
     sniffer_status = "not-configured"
     if sniffer_port is not None:
+        from tools.rf.sniffer import enumerate_ports
+
+        sniffer_observed = next(
+            (port for port in enumerate_ports() if port["device"] == sniffer_port), None
+        )
         if sniffer_observed is None:
             sniffer_status = "missing"
         elif "sniffer" not in str(sniffer_observed.get("description", "")).lower():

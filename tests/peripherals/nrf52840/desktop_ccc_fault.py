@@ -27,12 +27,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from tools.scenes import handoffs
-
-from .cancellation_control import require_multifunction, write_document
-from .fault_control import (
+from tests.peripherals.nrftest_fixture.fault_control import (
     Decision,
-    FaultController,
+    Operation,
     cleanup_ready,
     injected_reject,
     mutation_committed,
@@ -40,18 +37,37 @@ from .fault_control import (
     ticket_document,
 )
 
+from tools.io.document import write_document
+from tools.scenes import handoffs
+
+from .cancellation_control import require_multifunction
+from .desktop_fault import (
+    ARM_SECONDS,
+    HOLD_SECONDS,
+    RECEIPT_SCHEMA_VERSION,
+    _record_reluctant_status,
+    check_running,
+    fault_commands,
+    read_fault_document,
+    resolve_when_held,
+    step_deadline,
+    verify_write_status,
+    wait_for_peer,
+)
+
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a runtime import cycle
-    from .direct_fixture import ArmedHold, DirectFixture
+    from tests.peripherals.nrftest_fixture.direct_fixture import (
+        ArmedHold,
+        DirectFixture,
+    )
 
 SCHEMA_VERSION = 1
 ROLE = "updates"
 CONTROL_NAME = "desktop-ccc-reject-control.json"
 RECEIPT_NAME = "desktop-ccc-reject-receipt.json"
-REQUIRED_CAPABILITIES = frozenset({"att-write-fault-v2"})
+REQUIRED_CAPABILITIES = frozenset({"att-ccc-fault-v2"})
 POLL_SECONDS = 0.05
-CONNECT_SECONDS = 90.0
 MARKER_SECONDS = 120.0
-HOLD_SECONDS = 20.0
 
 
 @dataclass(frozen=True)
@@ -101,27 +117,38 @@ def _require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def load_control(coordination_path: Path) -> Case:
+def load_control(coordination_path: Path, *, expected_mode: str | None = None) -> Case:
     """Read and strictly validate the declared case; a typo fails before anything is armed."""
+    declared, _ = _load_control(coordination_path, expected_mode=expected_mode)
+    return declared
+
+
+def _load_control(
+    coordination_path: Path, *, expected_mode: str | None = None
+) -> tuple[Case, str]:
     path = coordination_path / CONTROL_NAME
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document, digest = read_fault_document(path)
     except FileNotFoundError as error:
         raise ValueError(
             f"desktop CCC fault requires the control document {path}"
         ) from error
     except json.JSONDecodeError as error:
         raise ValueError(f"malformed desktop CCC control document: {error}") from error
-    _require(type(document) is dict, "desktop CCC control must be a JSON object")
+
     _require(
         set(document) == {"schema_version", "mode", "scenario", "role", "request_hex"},
         "desktop CCC control has unexpected fields",
     )
     _require(
-        document["schema_version"] == SCHEMA_VERSION,
+        type(document["schema_version"]) is int
+        and document["schema_version"] == SCHEMA_VERSION,
         f"desktop CCC control schema_version must be {SCHEMA_VERSION}",
     )
+    _require(isinstance(document["mode"], str), "desktop CCC mode must be a string")
     declared = case(document["mode"])
+    if expected_mode is not None:
+        _require(declared.mode == expected_mode, "desktop CCC control mode mismatch")
     _require(
         document["scenario"] == declared.scenario,
         "desktop CCC control scenario mismatch",
@@ -131,7 +158,7 @@ def load_control(coordination_path: Path) -> Case:
         document["request_hex"] == declared.request.hex(),
         "desktop CCC control request does not match the declared case",
     )
-    return declared
+    return declared, digest
 
 
 def write_control(coordination_path: Path, mode: str) -> Path:
@@ -149,47 +176,35 @@ def write_control(coordination_path: Path, mode: str) -> Path:
             "request_hex": declared.request.hex(),
         },
     )
-    _ = load_control(coordination_path)
+    _ = load_control(coordination_path, expected_mode=mode)
     return path
 
 
-def wait_for_peer(fixture: DirectFixture, *, deadline: float | None = None) -> None:
-    """Block until the fault engine reports a live peer channel (the ARM precondition)."""
-    plan = require_multifunction(
-        fixture._fixture_session, required_capabilities=REQUIRED_CAPABILITIES
-    )
-    fault = FaultController(fixture._session, plan.session_id)
-    limit = time.monotonic() + CONNECT_SECONDS if deadline is None else deadline
+def wait_for_marker(
+    path: Path, *, fixture: DirectFixture, deadline: float | None = None
+) -> None:
+    """Stop takes precedence even if the handoff arrives in the same poll."""
+    limit = step_deadline(MARKER_SECONDS, deadline)
+    action = f"desktop CCC wait for {path.name}"
     while True:
-        if fixture._stop_requested:
-            raise RuntimeError(
-                "desktop CCC fault: fixture stop requested before a peer"
-            )
-        if time.monotonic() >= limit:
-            raise TimeoutError(
-                "desktop CCC fault: timed out waiting for a connected peer"
-            )
-        if fault.get_limits(timeout=POLL_SECONDS).peer_present:
+        check_running(fixture, limit, action)
+        present = path.is_file()
+        remaining = check_running(fixture, limit, action)
+        if present:
             return
-        time.sleep(POLL_SECONDS)
-
-
-def wait_for_marker(path: Path, *, deadline: float | None = None) -> None:
-    """Block until the App-side plan wrote its handoff marker."""
-    limit = time.monotonic() + MARKER_SECONDS if deadline is None else deadline
-    while True:
-        if time.monotonic() >= limit:
-            raise TimeoutError(f"desktop CCC fault: timed out waiting for {path.name}")
-        if path.is_file():
-            return
-        time.sleep(POLL_SECONDS)
+        time.sleep(min(POLL_SECONDS, remaining))
 
 
 def run(
-    fixture: DirectFixture, coordination_path: Path, handles: dict[str, int]
+    fixture: DirectFixture,
+    coordination_path: Path,
+    handles: dict[str, int],
+    *,
+    mode: str,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     """Hold the declared CCC write, refuse it, and publish the peer's receipt."""
-    declared = load_control(coordination_path)
+    declared, digest = _load_control(coordination_path, expected_mode=mode)
     plan = require_multifunction(
         fixture._fixture_session, required_capabilities=REQUIRED_CAPABILITIES
     )
@@ -197,7 +212,8 @@ def run(
         raise ValueError(f"installed profile has no {ROLE!r} handle")
     receipt_path = coordination_path / RECEIPT_NAME
     evidence: dict[str, Any] = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": RECEIPT_SCHEMA_VERSION,
+        "control_sha256": digest,
         "scenario": declared.scenario,
         "coordination_mode": declared.mode,
         "session_id": plan.session_id,
@@ -212,13 +228,23 @@ def run(
         "status": "waiting-for-peer",
     }
     write_document(receipt_path, evidence)
+    hold: ArmedHold | None = None
     try:
-        wait_for_peer(fixture)
-        if declared.marker:
-            wait_for_marker(coordination_path / declared.marker)
-        hold: ArmedHold = fixture.arm_ccc_hold(
-            ROLE, declared.request, before=declared.before
+        wait_for_peer(
+            fixture,
+            required_capabilities=REQUIRED_CAPABILITIES,
+            label=declared.mode,
+            deadline=deadline,
         )
+        if declared.marker:
+            wait_for_marker(
+                coordination_path / declared.marker, fixture=fixture, deadline=deadline
+            )
+        arm_by = step_deadline(ARM_SECONDS, deadline)
+        with fault_commands(fixture, arm_by, "CCC ARM"):
+            hold = fixture.arm_ccc_hold(
+                ROLE, declared.request, before=declared.before, deadline=arm_by
+            )
         evidence.update(
             status="armed",
             target_handle=hold.handle,
@@ -226,9 +252,17 @@ def run(
             peer=hold.peer.hex(),
             ticket=ticket_document(hold.ticket),
         )
+        check_running(fixture, arm_by, "CCC ARM")
+        hold_by = step_deadline(HOLD_SECONDS, deadline)
         write_document(receipt_path, evidence)
-        fixture.require_hold_held(hold, deadline=time.monotonic() + HOLD_SECONDS)
-        status = fixture.release_hold(hold, Decision.REJECT)
+        status = resolve_when_held(
+            fixture,
+            hold,
+            Decision.REJECT,
+            evidence=evidence,
+            deadline=hold_by,
+            release_timeout=None,
+        )
         refused = injected_reject(status)
         if not refused:
             raise RuntimeError("desktop CCC fault: the peer did not refuse the write")
@@ -246,10 +280,13 @@ def run(
             cleanup_ready=cleanup_ready(status),
             firmware=status_document(status),
         )
+        _verify_receipt(evidence, declared, digest)
         write_document(receipt_path, evidence)
         return evidence
     except BaseException as error:
         evidence.update(status="failed", error=str(error))
+        if hold is not None and "firmware" not in evidence:
+            _record_reluctant_status(fixture, hold, evidence)
         try:
             write_document(receipt_path, evidence)
         except BaseException as publication_error:  # noqa: BLE001 - keep the scenario failure
@@ -261,34 +298,35 @@ def run(
 
 def verify_receipt(coordination_path: Path) -> dict[str, Any]:
     """Check the peer's receipt against what the declared case promised."""
-    declared = load_control(coordination_path)
+    declared, digest = _load_control(coordination_path)
     path = coordination_path / RECEIPT_NAME
     try:
-        receipt = json.loads(path.read_text(encoding="utf-8"))
+        receipt, _ = read_fault_document(path)
     except FileNotFoundError as error:
         raise ValueError(f"desktop CCC fault wrote no receipt at {path}") from error
+    _verify_receipt(receipt, declared, digest)
+    return receipt
+
+
+def _verify_receipt(receipt: dict[str, Any], declared: Case, digest: str) -> None:
     _require(
-        receipt.get("status") == "rejected",
-        f"desktop CCC receipt status is {receipt.get('status')!r}, expected 'rejected'",
+        receipt.get("scenario") == declared.scenario
+        and receipt.get("coordination_mode") == declared.mode
+        and receipt.get("role") == ROLE
+        and receipt.get("marker") == declared.marker,
+        "desktop CCC receipt does not match the declared case",
+    )
+    status = verify_write_status(
+        receipt,
+        operation=Operation.CCC_WRITE,
+        control_sha256=digest,
+        request=declared.request,
+        decision="reject",
     )
     _require(
-        receipt.get("requested_hex") == declared.request.hex(),
-        "desktop CCC receipt bound a different request",
-    )
-    _require(
-        receipt.get("observed_hex") == declared.request.hex(),
-        "desktop CCC receipt captured another write",
-    )
-    _require(
-        receipt.get("before_hex") == declared.before.hex(),
+        status.before == declared.before,
         "desktop CCC receipt captured a different pre-state",
     )
-    _require(receipt.get("refused") is True, "desktop CCC receipt is not a refusal")
-    _require(
-        receipt.get("after_hex") == receipt.get("before_hex"),
-        "desktop CCC refused write changed the stored CCC",
-    )
-    return receipt
 
 
 def main(argv: list[str] | None = None) -> int:

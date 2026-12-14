@@ -40,7 +40,7 @@ class MethodChannelBlengLifecycleBridge implements BlengLifecycleBridge {
           BlengFailureInfo(
             domain: core.FailureDomain.lifecycle,
             code: 'lifecycle.platform_unavailable',
-            message: 'Native BLeng lifecycle plugin reported platform unavailable.',
+            message: 'Native BLEngine lifecycle plugin reported platform unavailable.',
           ),
         );
       }
@@ -50,7 +50,7 @@ class MethodChannelBlengLifecycleBridge implements BlengLifecycleBridge {
       throw BlengOperationException(
         bridgeFailure(
           core.FailureDomain.lifecycle,
-          'Native BLeng lifecycle bootstrap failed: $error',
+          'Native BLEngine lifecycle bootstrap failed: $error',
         ),
       );
     }
@@ -63,7 +63,7 @@ class MethodChannelBlengLifecycleBridge implements BlengLifecycleBridge {
         BlengFailureInfo(
           domain: core.FailureDomain.lifecycle,
           code: 'lifecycle.invalid_owner_id',
-          message: 'Native BLeng owner id must be positive.',
+          message: 'Native BLEngine owner id must be positive.',
         ),
       );
     }
@@ -77,7 +77,7 @@ class MethodChannelBlengLifecycleBridge implements BlengLifecycleBridge {
           BlengFailureInfo(
             domain: core.FailureDomain.lifecycle,
             code: 'lifecycle.hold_failed',
-            message: 'Native BLeng lifecycle plugin refused to retain central owner.',
+            message: 'Native BLEngine lifecycle plugin refused to retain central owner.',
           ),
         );
       }
@@ -87,7 +87,7 @@ class MethodChannelBlengLifecycleBridge implements BlengLifecycleBridge {
       throw BlengOperationException(
         bridgeFailure(
           core.FailureDomain.lifecycle,
-          'Native BLeng hold failed: $error',
+          'Native BLEngine hold failed: $error',
         ),
       );
     }
@@ -104,7 +104,7 @@ class MethodChannelBlengLifecycleBridge implements BlengLifecycleBridge {
       throw BlengOperationException(
         bridgeFailure(
           core.FailureDomain.lifecycle,
-          'Native BLeng retire failed: $error',
+          'Native BLEngine retire failed: $error',
         ),
       );
     }

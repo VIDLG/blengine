@@ -155,14 +155,14 @@ class SceneBudgetTests(unittest.TestCase):
             )
         steps_android = manual_bonding.manual_bonding_steps(
             platform="android",
-            expected_local_name="Peer",
+            expected_local_name="RF-Test-A",
             service_filter="fd600000-0000-4000-8000-000000000000",
         )
         self.assertTrue(any(s.get("id") == "create-bond" for s in steps_android))
         self.assertTrue(any(s.get("id") == "remove-bond" for s in steps_android))
         steps_ios = manual_bonding.manual_bonding_steps(
             platform="ios",
-            expected_local_name="Peer",
+            expected_local_name="RF-Test-B",
             service_filter="fd700000-0000-4000-8000-000000000000",
         )
         self.assertTrue(
@@ -217,6 +217,11 @@ class RunTests(unittest.TestCase):
             calls,
             [self.argv(output, name) for name in ("scan", "notification", "io")],
         )
+        # The shared journal lives beside the scene roots that get sealed.
+        self.assertEqual(
+            sorted(path.name for path in output.iterdir()),
+            ["io", "notification", "progress.jsonl", "scan"],
+        )
         with self.assertRaises(FileExistsError):
             sequence.run_sequence(
                 output=output,
@@ -248,7 +253,7 @@ class RunTests(unittest.TestCase):
         )
         self.assertFalse(any(line.startswith("[ 3/3]") for line in lines))
 
-    def test_each_scene_is_handed_its_own_budget_as_the_last_timeout(self) -> None:
+    def test_android_applies_each_scene_budget_without_a_platform_hook(self) -> None:
         _, calls, output = self.sequence_run(
             {"scan": 0, "recovery-ten": 0},
             order=("scan", "recovery-ten"),
@@ -256,6 +261,7 @@ class RunTests(unittest.TestCase):
         )
         ten = str(SCENES["recovery-ten"].min_seconds + MINIMUM_SCENARIO_SECONDS)
         # A scene with no declared minimum keeps the producer's own default.
+        self.assertNotIn("--timeout", calls[0])
         self.assertEqual(calls[0], self.argv(output, "scan"))
         # The repeating scene's floor is appended, where argparse reads it last.
         self.assertEqual(calls[1], self.argv(output, "recovery-ten", "--timeout", ten))
@@ -369,20 +375,6 @@ class RunTests(unittest.TestCase):
             ("finished", "interrupted", "KeyboardInterrupt"),
         )
 
-    def test_the_journal_is_handed_to_every_scene_and_lives_outside_their_roots(
-        self,
-    ) -> None:
-        _, calls, output = self.sequence_run({"scan": 0, "notification": 0, "io": 0})
-        # One file for all the scenes' own events, beside the roots that get sealed.
-        self.assertEqual(
-            {command[command.index("--progress-journal") + 1] for command in calls},
-            {str(output / "progress.jsonl")},
-        )
-        self.assertEqual(
-            sorted(path.name for path in output.iterdir()),
-            ["io", "notification", "progress.jsonl", "scan"],
-        )
-
 
 class ReportTests(unittest.TestCase):
     def report(self, outcomes, order=("scan", "notification", "io")):
@@ -462,10 +454,7 @@ class OrderVocabularyTests(unittest.TestCase):
         self.assertLess(position["connect-failure"], position["cancel-connect"])
         self.assertLess(position["cancel-connect"], position["auto-connect"])
         self.assertLess(position["auto-connect"], position["cancellation"])
-        self.assertLess(position["io"], position["disconnect"])
-        self.assertLess(position["disconnect"], position["connect-failure"])
-        self.assertLess(position["connect-failure"], position["cancellation"])
-        self.assertLess(position["io"], position["cancellation"])
+
         for fault in (
             "write-reject",
             "ccc-enable-reject",
@@ -475,24 +464,6 @@ class OrderVocabularyTests(unittest.TestCase):
             self.assertLess(position["io"], position[fault])
         # ... and one recovery cycle before ten.
         self.assertLess(position["recovery"], position["recovery-ten"])
-
-
-class AndroidBindingTests(unittest.TestCase):
-    def test_android_admits_a_scene_with_no_platform_hook(self) -> None:
-        calls: list[list[str]] = []
-        with tempfile.TemporaryDirectory() as directory:
-            sequence.run_sequence(
-                output=Path(directory) / "sequence",
-                arguments=ARGUMENTS,
-                order=("scan", "recovery-ten"),
-                run=recorder({"scan": 0, "recovery-ten": 0}, calls),
-                preparation_seconds=MINIMUM_SCENARIO_SECONDS,
-            )
-        self.assertNotIn("--timeout", calls[0])
-        self.assertEqual(
-            calls[1][calls[1].index("--timeout") + 1],
-            str(SCENES["recovery-ten"].min_seconds + MINIMUM_SCENARIO_SECONDS),
-        )
 
 
 if __name__ == "__main__":

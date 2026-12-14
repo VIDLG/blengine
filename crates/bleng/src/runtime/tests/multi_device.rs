@@ -6,11 +6,11 @@ use super::support::{
     ScanOptions, ScanSessionId, ScanStopReason, ScanStopResult, ScenarioBackend,
     SetNotificationsCommand, StartScanCommand, StopScanCommand, SubscriptionId, WaiterError,
     WriteCharacteristicCommand, WriteType, command_completed, connect_scenario, disconnected_event,
-    init_command, init_snapshot, init_snapshot_event, read_database,
+    init_command, init_snapshot, init_snapshot_event, read_database, wait_for_dispatch,
 };
 
 #[test]
-fn one_hub_two_peripherals_keep_gatt_operations_and_notification_routes_independent() {
+fn one_gate_two_peripherals_keep_gatt_operations_and_notification_routes_independent() {
     let owner = RuntimeOwner::new().unwrap();
     let mut database_a = read_database();
     database_a.connection_id = ConnectionId { value: 2 };
@@ -215,7 +215,7 @@ fn one_hub_two_peripherals_keep_gatt_operations_and_notification_routes_independ
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -336,27 +336,18 @@ fn one_hub_two_peripherals_keep_gatt_operations_and_notification_routes_independ
                 deadline,
             );
             tokio::pin!(write_b);
-            tokio::select! {
-                result = &mut write_b => panic!("B write completed before callbacks: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 11, &mut write_b).await;
             let read_a = owner.read_characteristic(connection_a, session_a, a, deadline);
             tokio::pin!(read_a);
-            tokio::select! {
-                result = &mut read_a => panic!("A read completed before callbacks: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
-            assert_eq!(handle.commands().len(), 12);
+            wait_for_dispatch(&handle, 12, &mut read_a).await;
             assert_eq!(
                 handle.emit(disconnected_event(None, 2)),
                 EventIngressStatus::Delivered
             );
             assert_eq!(read_a.await, Err(WaiterError::Disconnected));
-            assert!(
-                tokio::time::timeout(Duration::from_millis(20), &mut write_b)
-                    .await
-                    .is_err()
-            );
+            owner
+                .assert_pending(write_b.as_mut(), "A's disconnect completed B's write")
+                .await;
             assert_eq!(
                 handle.emit(BleEvent::CharacteristicWritten {
                     command_id: CommandId { value: 13 },
@@ -386,16 +377,7 @@ fn one_hub_two_peripherals_keep_gatt_operations_and_notification_routes_independ
             value: vec![0xb2],
         };
         assert_eq!(handle.emit(value_b.clone()), EventIngressStatus::Delivered);
-        tokio::time::timeout(deadline, async {
-            loop {
-                if owner.next_event(Duration::from_secs(2)).await.unwrap() == Some(value_b.clone())
-                {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        owner.wait_for_event(value_b).await;
         assert_eq!(
             owner.connect(PeripheralId { value: 10 }, deadline).await,
             Ok(ConnectionId { value: 7 })

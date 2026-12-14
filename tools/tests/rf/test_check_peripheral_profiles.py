@@ -39,6 +39,43 @@ class MultifunctionProfileIsolationTests(unittest.TestCase):
         self.assertEqual(len(live), 2)
         self.assertTrue(all("multifunction-v2-" in line for line in live))
 
+    def test_historical_indication_pair_keeps_its_original_roles_and_distinct_identity(
+        self,
+    ) -> None:
+        from tests.peripherals.nrftest_fixture.profile import load_profile
+
+        a, b = (
+            load_profile(
+                checker.SCENARIO_ROOT / f"blehub-nrf-indication-v2{suffix}.json"
+            )
+            for suffix in ("", "-b")
+        )
+        self.assertEqual(
+            {item.role for item in a.characteristics},
+            {"read-write", "updates", "indications", "read-only", "write-only"},
+        )
+        self.assertEqual(a.characteristics, b.characteristics)
+        self.assertEqual(
+            (b.profile_id, b.local_name, b.service_uuid),
+            (
+                "blehub-nrf52840-indication-v2-b",
+                "BleHubNrf52840B",
+                "fd200000-0000-4000-8000-000000000000",
+            ),
+        )
+        live = [
+            load_profile(path)
+            for path in (
+                checker.NRF_MULTIFUNCTION_A_PATH,
+                checker.NRF_MULTIFUNCTION_PATH,
+            )
+        ]
+        for field in ("profile_id", "local_name", "service_uuid"):
+            with self.subTest(field=field):
+                self.assertEqual(
+                    len({getattr(item, field) for item in (a, b, *live)}), 4
+                )
+
     def test_a_cannot_reuse_b_profile_name_or_service_identity(self) -> None:
         profile_b = checker.load_profile(checker.NRF_MULTIFUNCTION_PATH)
         for field in ("profile_id", "local_name", "service_uuid"):
@@ -63,6 +100,18 @@ class MultifunctionProfileIsolationTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "distinct"),
                 ):
                     checker.main()
+
+    def test_identical_semantics_with_different_frozen_bytes_require_a_review(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "a.json"
+            path.write_bytes(checker.NRF_MULTIFUNCTION_A_PATH.read_bytes() + b"\n")
+            with (
+                patch.object(checker, "NRF_MULTIFUNCTION_A_PATH", path),
+                self.assertRaisesRegex(ValueError, "pinned nrftest inputs"),
+            ):
+                checker.main()
 
     def test_a_identity_gatt_and_authorization_drift_fail_closed(self) -> None:
         for field in (

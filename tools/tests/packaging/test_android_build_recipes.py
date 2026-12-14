@@ -1,4 +1,4 @@
-"""Protect Android BLeng AAR build recipes and confirm standalone native consumer retirement."""
+"""Protect Android BLEngine AAR build recipes and confirm standalone native consumer retirement."""
 
 from __future__ import annotations
 

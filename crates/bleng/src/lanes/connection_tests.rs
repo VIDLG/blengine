@@ -106,7 +106,7 @@ fn the_first_terminal_wins_over_a_later_operator_request() {
     let lane = lane();
     lane.offer(&connected(Some(CONNECT), CONNECTION));
     lane.offer(&error(None, CONNECTION));
-    lane.expect_operator_disconnect(CONNECTION.into());
+    lane.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
     lane.offer(&disconnected(Some(CONNECT + 1), CONNECTION));
 
     let end = next_ready(&lane).expect("retained end");
@@ -122,7 +122,7 @@ fn the_first_terminal_wins_over_a_later_operator_request() {
 fn a_submitted_disconnect_attributes_the_terminal_to_the_operator() {
     let lane = lane();
     lane.offer(&connected(Some(CONNECT), CONNECTION));
-    lane.expect_operator_disconnect(CONNECTION.into());
+    lane.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
     lane.offer(&disconnected(Some(CONNECT + 4), CONNECTION));
     let end = next_ready(&lane).expect("retained end");
     assert_eq!(end.reason, ConnectionEndReason::Requested);
@@ -133,7 +133,7 @@ fn a_submitted_disconnect_attributes_the_terminal_to_the_operator() {
 fn a_disconnect_mark_for_another_connection_is_ignored() {
     let lane = lane();
     lane.offer(&connected(Some(CONNECT), CONNECTION));
-    lane.expect_operator_disconnect((CONNECTION + 1).into());
+    lane.expect_operator_disconnect(CONNECT.into(), (CONNECTION + 1).into());
     lane.offer(&disconnected(None, CONNECTION));
     assert_eq!(
         next_ready(&lane).expect("retained end").reason,
@@ -144,7 +144,7 @@ fn a_disconnect_mark_for_another_connection_is_ignored() {
 #[test]
 fn a_disconnect_marked_while_connecting_attributes_only_the_matching_link() {
     let marked = lane();
-    marked.expect_operator_disconnect(CONNECTION.into());
+    marked.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
     marked.offer(&connected(Some(CONNECT), CONNECTION));
     marked.offer(&disconnected(None, CONNECTION));
     assert_eq!(
@@ -153,7 +153,7 @@ fn a_disconnect_marked_while_connecting_attributes_only_the_matching_link() {
     );
 
     let other = lane();
-    other.expect_operator_disconnect(CONNECTION.into());
+    other.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
     other.offer(&connected(Some(CONNECT), CONNECTION + 1));
     other.offer(&disconnected(None, CONNECTION + 1));
     assert_eq!(
@@ -222,10 +222,27 @@ fn poisoned_lane_reports_unavailable_fail_closed() {
 }
 
 #[test]
+fn unbound_lane_does_not_retain_other_links_disconnects() {
+    let lane = lane();
+    for id in 10..1010 {
+        lane.expect_operator_disconnect((id + 1).into(), id.into());
+        lane.offer(&disconnected(None, id));
+    }
+    assert_eq!(lane.lock().operator_disconnect, None);
+    lane.expect_operator_disconnect((CONNECT - 1).into(), CONNECTION.into());
+    lane.offer(&connected(Some(CONNECT), CONNECTION));
+    lane.offer(&disconnected(None, CONNECTION));
+    assert_eq!(
+        next_ready(&lane).unwrap().reason,
+        ConnectionEndReason::Unrequested
+    );
+}
+
+#[test]
 fn unrelated_disconnect_while_connecting_does_not_clobber_own_operator_disconnect() {
     let lane = lane();
-    lane.expect_operator_disconnect(CONNECTION.into());
-    lane.expect_operator_disconnect((CONNECTION + 1).into());
+    lane.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
+    lane.expect_operator_disconnect((CONNECT + 1).into(), (CONNECTION + 1).into());
     lane.clear_operator_disconnect((CONNECTION + 1).into());
 
     lane.offer(&connected(Some(CONNECT), CONNECTION));

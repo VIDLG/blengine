@@ -6,10 +6,12 @@ This directory contains project-authored design research, ABI freeze inventories
 boundaries, and dated implementation decisions. It supports the approved
 [`.plan/PLAN.md`](../../.plan/PLAN.md) and does not create an independent architecture or release gate.
 
+Read the [maintainer guide](../architecture/README.md) first. Older studies retain the names used by their source revisions. Today `bleng-core` defines the contract, `BackendGate` handles synchronous admission, `Bleng` owns the runtime, and `ObservationRouter` routes events. The backend owns its native handles. Firmware IDs, advertisement names and readback bytes remain part of the fixture protocol.
+
 ## Topics
 
-- [`abi-freeze/`](abi-freeze/): human-readable ABI freeze inventory (generated from `api-snapshots/`), signed review packet, readiness checklist, and closed-loop runbook.
-- [`bleng/`](bleng/): BLeng runtime architecture — actor/reservation model, waiter completion, cleanup ownership, scan reservations, cancellation, native-queue reconciliation, and runtime review tutorial.
+- [`abi-freeze/`](abi-freeze/): human-readable ABI freeze inventory (generated from `api-snapshots/`), review decisions and outstanding checks, readiness checklist, and closed-loop runbook.
+- [`bleng/`](bleng/): `Bleng` runtime architecture — actor/reservation model, waiter completion, cleanup ownership, scan reservations, cancellation, native-queue reconciliation, and runtime review tutorial.
 - [`cross-cutting/`](cross-cutting/): multi-layer topics spanning backend/FFI seams, testing responsibilities, concurrency cases, device identity, scene plans, and desktop cancellation.
 - [`integrations/`](integrations/): packaging layout, package naming, native delivery channels, Tauri / React Native / Flutter adapter boundaries, and FFI lifecycle concurrency.
 - [`peripheral/`](peripheral/): nRF52840 Multifunction Fault v2 firmware contract, provider independence, and peripheral ownership.

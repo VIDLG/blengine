@@ -35,7 +35,7 @@ class IosSessionEvidenceTests(unittest.TestCase):
         app = self.session / "candidate.app"
         app.mkdir()
         (app / "Info.plist").write_bytes(b"<plist/>")
-        (app / "BleHubBlengHost").write_bytes(b"executable")
+        (app / "BlengHost").write_bytes(b"executable")
         self.sha = fingerprint(app)
         self.scene = self.root / "scan" / RUN_ID
         self.scene.mkdir(parents=True)

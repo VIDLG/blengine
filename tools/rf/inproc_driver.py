@@ -16,6 +16,7 @@ from tools.io.capture import publish_new_json
 from tools.io.digest import sha256_file
 from tools.platform.android import app_ipc as android_ipc
 from tools.platform.android.state_control import AndroidRadioController
+from tools.platform.handoff_bridge import plan_deadline, remaining
 from tools.platform.ios import app_ipc as ios_ipc
 from tools.platform.ios.app_artifact import fingerprint
 from tools.platform.ios.radio_lease import IosRadioLease
@@ -157,6 +158,7 @@ class InProcessIosSceneDriver(NativeSceneDriver):
         timeout: float,
         on_handoff: Callable[[str], None],
     ) -> dict[str, Any]:
+        deadline = plan_deadline(timeout, options["deadline"])
         steps = list(self._merged_steps())
         name = self._scene.name
         plan_doc = build_harness_plan(
@@ -169,7 +171,8 @@ class InProcessIosSceneDriver(NativeSceneDriver):
             device=self._device,
             bundle_id=self._app_id,
             plan=plan_doc,
-            timeout=timeout,
+            timeout=remaining(deadline),
+            deadline=deadline,
             on_handoff=on_handoff,
             launch=False,
         )
@@ -283,13 +286,14 @@ class InProcessAndroidSceneDriver(NativeSceneDriver):
         timeout: float,
         on_handoff: Callable[[str], None],
     ) -> dict[str, Any]:
+        deadline = plan_deadline(timeout, options["deadline"])
         steps = list(self._merged_steps())
         name = self._scene.name
         has_scan = any(
             step.get("op") == "tap" and step.get("id") == "start-scan" for step in steps
         )
         if has_scan:
-            _pace_android_scan_start(self._device, self._app_id)
+            _pace_android_scan_start(self._device, self._app_id, deadline=deadline)
         # Only pace `resume` handoffs in scenes that actually start another scan afterwards
         # (repeating `recovery` cycles); `cancel-connect`, `auto-connect`, and `inventory-adopt`
         # never start a scan after `resume`.
@@ -298,7 +302,8 @@ class InProcessAndroidSceneDriver(NativeSceneDriver):
         def paced_handoff(action: str) -> None:
             on_handoff(action)
             if action == "resume" and pace_resume:
-                _pace_android_scan_start(self._device, self._app_id)
+                _pace_android_scan_start(self._device, self._app_id, deadline=deadline)
+                remaining(deadline)
 
         plan_doc = build_harness_plan(
             name,
@@ -309,7 +314,8 @@ class InProcessAndroidSceneDriver(NativeSceneDriver):
         receipt_doc = android_ipc.run_harness_plan(
             serial=self._device,
             plan=plan_doc,
-            timeout=timeout,
+            timeout=remaining(deadline),
+            deadline=deadline,
             on_handoff=paced_handoff,
             app_id=self._app_id,
             activity=f"{self._app_id}/{self._activity}",

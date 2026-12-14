@@ -2,7 +2,7 @@
 //
 // It proves a live native boot (process identity + a challenge answered from the App's own
 // process), not a BLE owner and not successful cleanup. The host tooling opens
-// `Documents/blehub-formal-identity/<runId>/`, posts the Darwin notification and reads the
+// `Documents/bleng-test-identity/<runId>/`, posts the Darwin notification and reads the
 // response; nothing here touches the radio or the RN bridge.
 //
 // Foundation only on purpose. This file used to live in the Apple HIL probe's support

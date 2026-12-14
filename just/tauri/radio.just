@@ -87,48 +87,13 @@ apple-scene-coordinated name="radio-indication": apple-window-build
         --scene {{ scene_root }}/{{ name }}.json \
         --scene-out .work/desktop-scenes/{{ name }}.json
 
-# One self-contained real-radio indication run (starts & stops its own coordinated fixture).
+# Verify indication delivery and the disable handshake with a fresh DK-A session.
 radio-indication: apple-window-build
-    #!/usr/bin/env sh
-    set -eu
-    directory=.work/desktop-radio/indication
-    rm -rf "$directory"
-    request=$(python -m tests.peripherals.nrf52840.desktop_session --slot a | tail -1)
-    echo "fixture session: $request"
-    python -m tests.peripherals.nrf52840.provider direct-start \
-        --fixture-request "$request" \
-        --coordination-mode indication \
-        --coordination-path "$directory"
-    trap 'python -m tests.peripherals.nrf52840.provider stop || true' EXIT
-    status=0
-    BLENG_SCENE_COORDINATION="$directory" BLENG_DESKTOP_BACKEND=apple \
-        {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} \
-        --scene {{ scene_root }}/radio-indication.json \
-        --scene-out .work/desktop-scenes/radio-indication.json || status=1
-    test -f "$directory/value-applied" || status=1
-    exit "$status"
+    python -m tools.desktop.faults --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --mode indication
 
-# A peer-initiated end on real RF, then a re-link (starts & stops its own coordinated fixture).
+# Verify a peer-initiated end and a fresh GATT read on a new link to DK-A.
 radio-recovery: apple-window-build
-    #!/usr/bin/env sh
-    set -eu
-    directory=.work/desktop-radio/recovery
-    rm -rf "$directory"
-    request=$(python -m tests.peripherals.nrf52840.desktop_session --slot a | tail -1)
-    echo "fixture session: $request"
-    python -m tests.peripherals.nrf52840.provider direct-start \
-        --fixture-request "$request" \
-        --coordination-mode passive-disconnect \
-        --coordination-path "$directory"
-    trap 'python -m tests.peripherals.nrf52840.provider stop || true' EXIT
-    status=0
-    BLENG_SCENE_COORDINATION="$directory" BLENG_DESKTOP_BACKEND=apple \
-        {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} \
-        --scene {{ scene_root }}/radio-recovery.json \
-        --scene-out .work/desktop-scenes/radio-recovery.json || status=1
-    test -f "$directory/fault-triggered" || status=1
-    test -f "$directory/recovery-ready" || status=1
-    exit "$status"
+    python -m tools.desktop.faults --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --mode passive-disconnect
 
 # Two-peer radio plans in the workbench window against both DKs (managed & released on exit).
 [macos]
@@ -155,37 +120,20 @@ apple-two-peers: apple-window-build
     done
     exit "$status"
 
+# Drop DK-A over BTP and prove a fresh read on the original DK-B link. Optional 0–300 s total dwell.
+[macos]
+apple-peer-loss soak_seconds="0": apple-window-build
+    python -m tools.desktop.peer_loss --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --soak-seconds {{ quote(soak_seconds) }}
+
 # All three peer-side fault plans in the workbench window (write-reject, ccc-enable/disable-reject).
 [macos]
 apple-radio-faults: apple-window-build
-    #!/usr/bin/env sh
-    set -eu
-    root=$(pwd)
-    directory="$root/.work/apple-coordination-a"
-    status=0
-    for pair in \
-        "desktop-write-reject:radio-write-reject" \
-        "desktop-ccc-enable-reject:radio-ccc-enable-reject" \
-        "desktop-ccc-disable-reject:radio-ccc-disable-reject"
-    do
-        mode=${pair%%:*}
-        scene=${pair##*:}
-        just desktop::apple-fixture a "$mode" >/dev/null
-        BLENG_DESKTOP_BACKEND=apple BLENG_SCENE_COORDINATION="$directory" \
-            {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} \
-            --scene {{ scene_root }}/$scene.json \
-            --scene-out .work/desktop-scenes/$scene.json || status=1
-        case "$mode" in
-            desktop-write-reject)
-                python -m tests.peripherals.nrf52840.desktop_fault verify --directory "$directory" || status=1
-                ;;
-            *)
-                python -m tests.peripherals.nrf52840.desktop_ccc_fault verify --directory "$directory" || status=1
-                ;;
-        esac
-        python -m tests.peripherals.nrf52840.provider stop >/dev/null 2>&1 || true
-    done
-    exit "$status"
+    python -m tools.desktop.faults --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }}
+
+# Verify a caller-selected response-write refusal on both sides of the link.
+[macos]
+apple-radio-write-reject code="0x03": apple-window-build
+    python -m tools.desktop.faults --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --write-error {{ quote(code) }}
 
 # Build the workbench as an unsigned debug macOS `.app` bundle.
 workbench-bundle:

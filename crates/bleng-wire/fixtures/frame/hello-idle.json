@@ -1,6 +1,6 @@
 {
   "type": "hello",
-  "protocolVersion": 10,
+  "protocolVersion": 11,
   "contractVersion": 1,
   "platform": "test",
   "adapter": {

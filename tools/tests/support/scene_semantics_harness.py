@@ -30,7 +30,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from tests.peripherals.nrf52840.fault_control import REJECT_ATT_RESULT
+from tests.peripherals.nrftest_fixture.fault_control import REJECT_ATT_RESULT, Operation
+
+from tests.peripherals.nrf52840.support.hold_fixture import bind
 from tools.rf import run_status
 from tools.rf.driver import (
     _RECOVERY_CYCLE_LEDGER,
@@ -75,7 +77,7 @@ from tools.rf.evidence import (
     render_gatt_value,
 )
 
-LOCAL_NAME = "BleHubMultiRfV2DKA"
+LOCAL_NAME = "RF-Test-A"
 DEVICE = "00000000-0000-0000-0000-000000000000"
 # The one frame shape every read is decoded as; this test is about slicing, not about
 # which facts a scene asserts.
@@ -85,6 +87,12 @@ SUBSCRIPTION = {
     "uuid": "fd600000-0000-4000-8000-000000000001",
     "mode": "notification",
     "value": "ef",
+}
+DESCRIPTOR_IO_GATT = {
+    "uuid": SUBSCRIPTION["uuid"],
+    "cud_uuid": "00002901-0000-1000-8000-00805f9b34fb",
+    "cud_initial_hex": b"Events".hex(),
+    "cud_write": "Changed",
 }
 ADVERTISED = f'exists label=name="{LOCAL_NAME}"; rssi=-50'
 # The one read/write target these tests declare, and the capabilities the profile reports for
@@ -462,14 +470,14 @@ def _descriptor_io_projection(
                 state="started",
                 link="connected",
                 descriptor="done",
-                descriptorValue="426c65487562",
+                descriptorValue=DESCRIPTOR_IO_GATT["cud_initial_hex"],
                 descriptorReadTotal="5",
             ),
             "cud-written": _frame(
                 state="started",
                 link="connected",
                 descriptor="done",
-                descriptorValue="426c65487562",
+                descriptorValue=DESCRIPTOR_IO_GATT["cud_initial_hex"],
                 descriptorWrite="done",
                 descriptorReadTotal="5",
                 failure="none",
@@ -478,7 +486,7 @@ def _descriptor_io_projection(
                 state="started",
                 link="connected",
                 descriptor="done",
-                descriptorValue="426c656e674f4b",
+                descriptorValue=DESCRIPTOR_IO_GATT["cud_write"].encode("utf-8").hex(),
                 descriptorReadTotal="6",
             ),
             "closed": _frame(state="closed", link="connected"),
@@ -557,7 +565,7 @@ def _cancel_connect_projection(
 def _cancel_connect_ledger(
     *,
     wait_outcome: str = "failed",
-    detail: str = "operation/bleng.cancelled: BLeng operation was cancelled",
+    detail: str = "operation/bleng.cancelled: Bleng operation was cancelled",
     swapped: bool = False,
 ) -> str:
     """The App's record of one connect cancelled while in-flight."""
@@ -716,32 +724,55 @@ class _Peer:
         self.calls.append(f"publish:{role}")
         return self.value
 
-    def drop_peer(self) -> bytes:
+    def drop_peer(self, *, deadline: float) -> bytes:
         self.calls.append("drop")
         return b"\x11\x22"
 
-    def resume_advertising(self, *, expect_adoption: bool = False) -> None:
+    def settle_no_peer(self, *, deadline: float) -> None:
+        self.calls.append("settle")
+
+    def resume_advertising(
+        self, *, expect_adoption: bool = False, deadline: float
+    ) -> None:
         # The fake records the declaration too, so a scene that asks for the strict answer and
         # one that states adoption are distinguishable without a device.
         self.calls.append(
             "resume" if not expect_adoption else "resume:adoption-expected"
         )
 
-    def withdraw_advertising(self) -> None:
+    def withdraw_advertising(self, *, deadline: float) -> None:
         self.calls.append("withdraw")
 
-    def arm_hold(self, operation, role, requested, *, before=None):
+
+class _FaultPeer(_Peer):
+    def __init__(self, root: Path, scene, mode: str = "notification") -> None:
+        super().__init__(bytes.fromhex(SUBSCRIPTION["value"]))
+        root.mkdir(parents=True)
+        self.board = bind(root, role=scene.characteristic_role)
+        if scene is CCC_DISABLE_REJECT_SCENE:
+            self.board.wire.ccc_value = (
+                b"\x02\x00" if mode == "indication" else b"\x01\x00"
+            )
+
+    def arm_hold(self, operation, role, requested, *, before=None, deadline: float):
         self.calls.append(f"arm:{operation.name}:{role}:{requested.hex()}")
         if before is not None:
             self.calls.append(f"before:{before.hex()}")
-        return "armed"
+        return self.board.fixture.arm_hold(
+            operation, role, requested, before=before, deadline=deadline
+        )
 
-    def require_hold_held(self, armed) -> None:
-        self.calls.append(f"held:{armed}")
+    def require_hold_held(self, armed, *, deadline: float) -> None:
+        if armed.operation is Operation.READ:
+            self.board.wire.capture_read()
+        else:
+            self.board.wire.capture_write(armed.requested)
+        self.board.fixture.require_hold_held(armed, deadline=deadline)
+        self.calls.append("held:armed")
 
-    def release_hold(self, armed, decision) -> str:
+    def release_hold(self, armed, decision, *, deadline: float):
         self.calls.append(f"release:{decision.name}")
-        return "receipt"
+        return self.board.fixture.release_hold(armed, decision, deadline=deadline)
 
 
 def _write_reject_projection() -> dict[str, dict[str, dict[str, str]]]:
@@ -861,7 +892,7 @@ def _cancellation_projection() -> dict[str, dict[str, dict[str, str]]]:
 def _cancellation_ledger(
     *,
     cancel: bool = True,
-    detail: str = "operation/bleng.cancelled: BLeng operation was cancelled",
+    detail: str = "operation/bleng.cancelled: Bleng operation was cancelled",
 ) -> str:
     """The App's own record: three read submissions, exactly one cancelled wait, one close.
 
@@ -1263,14 +1294,17 @@ class SceneSemanticsMixin:
         if scene.kind in SUBSCRIPTION_KINDS:
             extra["subscription"] = SUBSCRIPTION
         required = GATT_TARGET_KEYS.get(scene.kind)
-        if required is not None:
-            pool = {**IO, "expected_hex": "426c65487562"}
+        if scene.kind == "descriptor-io":
+            extra["gatt"] = DESCRIPTOR_IO_GATT.copy()
+        elif required is not None:
+            pool = {**IO, "expected_hex": b"READ_1".hex()}
             extra["gatt"] = {key: pool[key] for key in required}
         return self._driver(scene=scene, **extra)
 
     def _options(self) -> dict[str, Any]:
         return {
             "timeout": 30.0,
+            "deadline": time.monotonic() + 30.0,
             "observations": [],
             "require_app_authority": lambda: None,
             "fixture": None,
@@ -1413,6 +1447,7 @@ __all__ = [
     "CCC_ENABLE_REJECT_SCENE",
     "CONNECT_FAILURE_LEDGER",
     "CONNECT_FAILURE_SCENE",
+    "DESCRIPTOR_IO_GATT",
     "DESCRIPTOR_IO_LEDGER",
     "DESCRIPTOR_IO_SCENE",
     "DEVICE",

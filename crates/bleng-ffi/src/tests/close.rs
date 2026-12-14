@@ -1,7 +1,8 @@
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::atomic::AtomicU64,
+    sync::atomic::{AtomicU64, Ordering},
     sync::{Arc, Mutex, mpsc},
+    task::{Context, Waker},
     time::Duration,
 };
 
@@ -128,10 +129,11 @@ fn lifecycle_start_shutdown_and_resource_count_enforcement() {
             self.0.dispose()
         }
         fn active_resource_counts(&self) -> Vec<(String, u64)> {
-            vec![(
-                "callbacks".to_owned(),
-                self.1.load(std::sync::atomic::Ordering::Relaxed),
-            )]
+            vec![
+                ("callbacks".to_owned(), self.1.load(Ordering::Relaxed)),
+                ("timers".to_owned(), 0),
+                ("callbacks".to_owned(), 0),
+            ]
         }
     }
 
@@ -164,7 +166,16 @@ fn lifecycle_start_shutdown_and_resource_count_enforcement() {
     )));
     rt.block_on(leaky.start()).unwrap();
     let err = rt.block_on(leaky.shutdown()).unwrap_err();
-    assert!(matches!(err, CentralFfiError::ResourcesNotZero { .. }));
+    assert_eq!(
+        err,
+        CentralFfiError::ResourcesNotZero {
+            resources: vec![super::ForeignResourceCount {
+                name: "callbacks".to_owned(),
+                count: 2,
+            }],
+        }
+    );
+    assert_eq!(rt.block_on(leaky.shutdown()), Err(err));
     let close_view = rt.block_on(leaky.shutdown_receipt());
     assert!(close_view.owner_closed);
     assert_eq!(
@@ -244,6 +255,7 @@ fn retirement_cleanup_failure_reports_owner_closed_with_failure() {
     rt.block_on(running.start()).unwrap();
     let err = rt.block_on(running.shutdown()).unwrap_err();
     assert!(matches!(err, CentralFfiError::RetirementCleanup { .. }));
+    assert_eq!(rt.block_on(running.shutdown()), Err(err));
     let receipt = rt.block_on(running.shutdown_receipt());
     assert!(receipt.owner_closed);
     let failure = receipt.failure.expect("retirement cleanup failure");
@@ -262,61 +274,452 @@ fn retirement_cleanup_failure_reports_owner_closed_with_failure() {
     ));
 }
 
-#[test]
-fn startup_cleanup_failure_reports_owner_closed_with_failure() {
-    struct FailingStartupAndDisposeBackend(FakeBackend);
+#[derive(Default)]
+struct StartupBackend {
+    inner: FakeBackend,
+    counts: StartupCounts,
+    pause_capabilities: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
+    fail_bind: bool,
+    fail_dispose: bool,
+    callbacks: u64,
+    disposing: tokio::sync::Notify,
+    resume: Option<Mutex<mpsc::Receiver<()>>>,
+}
 
-    impl BleBackend for FailingStartupAndDisposeBackend {
-        fn capabilities(
-            &self,
-        ) -> Result<bleng_core::BackendCapabilities, bleng_core::BackendError> {
-            self.0.capabilities()
-        }
-        fn bind_event_ingress(
-            &self,
-            _ingress: Arc<bleng_core::BackendEventIngressHandle>,
-        ) -> Result<(), bleng_core::BackendError> {
-            Err(bleng_core::BackendError::BackendAssembly {
-                detail: "simulated bind failure".to_owned(),
-            })
-        }
-        fn dispatch(
-            &self,
-            cmd: bleng_core::BleCommand,
-        ) -> Result<(), bleng_core::CommandDispatchError> {
-            self.0.dispatch(cmd)
-        }
-        fn cancel_operation(
-            &self,
-            req: bleng_core::CancelOperationRequest,
-        ) -> Result<bleng_core::CancelOutcome, bleng_core::CommandDispatchError> {
-            self.0.cancel_operation(req)
-        }
-        fn dispose(&self) -> Result<(), bleng_core::BackendError> {
-            Err(bleng_core::BackendError::BackendCleanup {
-                detail: "simulated cleanup failure".to_owned(),
-                platform_details: None,
-            })
-        }
-        fn active_resource_counts(&self) -> Vec<(String, u64)> {
-            self.0.active_resource_counts()
+#[derive(Default)]
+struct StartupCounts {
+    capabilities_calls: AtomicU64,
+    disposals: AtomicU64,
+    final_counts: Option<mpsc::Sender<(u64, u64)>>,
+}
+
+impl Drop for StartupCounts {
+    fn drop(&mut self) {
+        if let Some(tx) = &self.final_counts {
+            let _ = tx.send((
+                *self.capabilities_calls.get_mut(),
+                *self.disposals.get_mut(),
+            ));
         }
     }
+}
 
+impl BleBackend for StartupBackend {
+    fn capabilities(&self) -> Result<bleng_core::BackendCapabilities, bleng_core::BackendError> {
+        self.counts
+            .capabilities_calls
+            .fetch_add(1, Ordering::Relaxed);
+        if let Some((entered, release)) = &self.pause_capabilities {
+            entered.send(()).unwrap();
+            release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+        }
+        self.inner.capabilities()
+    }
+    fn bind_event_ingress(
+        &self,
+        ingress: Arc<bleng_core::BackendEventIngressHandle>,
+    ) -> Result<(), bleng_core::BackendError> {
+        if self.fail_bind {
+            return Err(bleng_core::BackendError::BackendAssembly {
+                detail: "simulated bind failure".to_owned(),
+            });
+        }
+        self.inner.bind_event_ingress(ingress)
+    }
+    fn dispatch(&self, _: bleng_core::BleCommand) -> Result<(), bleng_core::CommandDispatchError> {
+        Err(bleng_core::CommandDispatchError::InvalidState {
+            detail: "simulated init failure".to_owned(),
+        })
+    }
+    fn cancel_operation(
+        &self,
+        req: bleng_core::CancelOperationRequest,
+    ) -> Result<bleng_core::CancelOutcome, bleng_core::CommandDispatchError> {
+        self.inner.cancel_operation(req)
+    }
+    fn dispose(&self) -> Result<(), bleng_core::BackendError> {
+        self.counts.disposals.fetch_add(1, Ordering::Relaxed);
+        self.disposing.notify_one();
+        if let Some(resume) = &self.resume {
+            resume
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+        }
+        self.inner.dispose()?;
+        if self.fail_dispose {
+            return Err(bleng_core::BackendError::BackendCleanup {
+                detail: "simulated cleanup failure".to_owned(),
+                platform_details: None,
+            });
+        }
+        Ok(())
+    }
+    fn active_resource_counts(&self) -> Vec<(String, u64)> {
+        vec![("callbacks".to_owned(), self.callbacks)]
+    }
+}
+
+fn track_startup(mut backend: StartupBackend) -> (Arc<Central>, mpsc::Receiver<(u64, u64)>) {
+    let (tx, counts) = mpsc::channel();
+    backend.counts.final_counts = Some(tx);
+    (Central::from_backend(Arc::new(backend)), counts)
+}
+
+#[test]
+fn startup_rollback_only_schedules_unclaimed_backends_and_never_runs_a_queued_job_inline() {
+    for claimed in [false, true] {
+        let backend = Arc::new(StartupBackend::default());
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let mut candidate = super::AssemblyBackend {
+            backend: backend.clone(),
+            rollback: Mutex::new(Some(tx)),
+        };
+        if claimed {
+            candidate.capabilities().unwrap();
+        }
+        let mut scheduled = None;
+        candidate.rollback_with(|job| {
+            scheduled = Some(job);
+            Ok(())
+        });
+        drop(candidate);
+        assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 0);
+        assert_eq!(scheduled.is_some(), !claimed);
+        if let Some(job) = scheduled {
+            job();
+            assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
+        }
+        assert_eq!(rx.try_recv().unwrap(), Ok(()));
+    }
+}
+
+#[test]
+fn startup_rollback_spawn_failure_disposes_once_even_after_cancellation() {
+    for (cancelled, fail_dispose, callbacks) in [
+        (true, false, 0),
+        (false, false, 0),
+        (false, true, 0),
+        (false, false, 2),
+    ] {
+        let backend = Arc::new(StartupBackend {
+            fail_dispose,
+            callbacks,
+            ..Default::default()
+        });
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut candidate = super::AssemblyBackend {
+            backend: backend.clone(),
+            rollback: Mutex::new(Some(tx)),
+        };
+        let receiver = (!cancelled).then_some(rx);
+        candidate.rollback_with(|_| Err(std::io::ErrorKind::WouldBlock.into()));
+        drop(candidate);
+        assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
+        if let Some(mut receiver) = receiver {
+            let result = receiver.try_recv().expect("rollback result");
+            if fail_dispose {
+                assert!(result.unwrap_err().contains("simulated cleanup failure"));
+            } else if callbacks != 0 {
+                assert!(result.unwrap_err().contains("callbacks"));
+            } else {
+                assert_eq!(result, Ok(()));
+            }
+        }
+    }
+}
+
+#[test]
+fn startup_cancel_before_gate_disposes_once_even_when_close_beats_admission() {
+    let (central, counts) = track_startup(StartupBackend::default());
+    // Retain the queued work across cancellation, then run real admission after close.
+    let (queued, worker) = mpsc::channel();
+    let mut start = Box::pin(central.start_with(async move |bleng, backend| {
+        queued.send((bleng, backend)).unwrap();
+        std::future::pending().await
+    }));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(start.as_mut().poll(&mut cx).is_pending());
+    let (bleng, backend) = worker.try_recv().unwrap();
+    drop(start);
     let rt = runtime();
-    let central = Central::from_backend(Arc::new(FailingStartupAndDisposeBackend(
-        FakeBackend::new(),
-    )));
-    let err = rt.block_on(central.start()).unwrap_err();
-    assert!(matches!(err, CentralFfiError::StartupCleanup { .. }));
+    rt.block_on(bleng.shutdown()).unwrap();
+    assert!(rt.block_on(bleng.assemble_backend(backend)).is_err());
+    assert_eq!(counts.recv_timeout(Duration::from_secs(5)).unwrap(), (0, 1));
     let receipt = rt.block_on(central.shutdown_receipt());
+    assert!(receipt.owner_closed && receipt.failure.is_some());
+    assert_eq!(central.last_close(), Some(receipt));
+    assert_eq!(rt.block_on(central.start()), Err(CentralFfiError::Closed));
+}
+
+#[test]
+fn startup_cancel_inside_gate_leaves_disposal_to_gate() {
+    let (entered, paused) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let (central, counts) = track_startup(StartupBackend {
+        pause_capabilities: Some((entered, Mutex::new(resume))),
+        ..Default::default()
+    });
+    let mut start = Box::pin(central.start());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(start.as_mut().poll(&mut cx).is_pending());
+    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(start);
+    release.send(()).unwrap();
+    assert_eq!(counts.recv_timeout(Duration::from_secs(5)).unwrap(), (1, 1));
+    let receipt = runtime().block_on(central.shutdown_receipt());
+    assert!(receipt.owner_closed && receipt.failure.is_some());
+    assert_eq!(central.last_close(), Some(receipt));
+}
+
+#[tokio::test]
+async fn startup_duplicate_assembly_cannot_dispose_the_live_backend() {
+    let backend = Arc::new(StartupBackend::default());
+    let central = Central::from_backend(backend.clone());
+    let err = central
+        .start_with(async |bleng, candidate| {
+            bleng.assemble_backend(Arc::clone(&candidate)).await?;
+            let duplicate = bleng.assemble_backend(candidate).await;
+            assert!(matches!(duplicate, Err(bleng::BlengError::Busy { .. })));
+            assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 0);
+            duplicate
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CentralFfiError::Platform { .. }));
+    assert_eq!(backend.counts.capabilities_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
+    assert!(central.shutdown_receipt().await.failure.is_none());
+}
+
+#[tokio::test]
+async fn startup_rejection_before_gate_reports_disposal_failure() {
+    let backend = Arc::new(StartupBackend {
+        fail_dispose: true,
+        ..Default::default()
+    });
+    let central = Central::from_backend(backend.clone());
+    let err = central
+        .start_with(async |bleng, backend| {
+            bleng.shutdown().await?;
+            bleng.assemble_backend(backend).await
+        })
+        .await
+        .unwrap_err();
+    let CentralFfiError::StartupCleanup { primary, cleanup } = &err else {
+        panic!("expected rejection and cleanup failure: {err}");
+    };
+    assert_eq!(primary, &bleng::BlengError::Closed.to_string());
+    assert!(cleanup.contains("simulated cleanup failure"));
+    assert_eq!(backend.counts.capabilities_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        central.shutdown_receipt().await,
+        super::ForeignOwnerClose::from_error(true, &err)
+    );
+}
+
+#[test]
+fn startup_cleanup_failure_reports_owner_closed_with_failure() {
+    let rt = runtime();
+    let backend = Arc::new(StartupBackend {
+        fail_bind: true,
+        fail_dispose: true,
+        ..Default::default()
+    });
+    let central = Central::from_backend(backend.clone());
+    let err = rt.block_on(central.start()).unwrap_err();
+    let CentralFfiError::StartupCleanup { primary, cleanup } = &err else {
+        panic!("expected both startup and rollback failures: {err}");
+    };
+    assert!(primary.contains("simulated bind failure"));
+    assert!(primary.contains("simulated cleanup failure"));
+    assert!(cleanup.contains("rollback failed during assembly"));
+    let receipt = rt.block_on(central.shutdown_receipt());
+    assert_eq!(receipt, rt.block_on(central.shutdown_receipt()));
+    assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
     assert!(receipt.owner_closed);
     let failure = receipt.failure.expect("startup cleanup failure");
     assert_eq!(failure.code, "central.startup_cleanup_failed");
+    for cause in ["simulated bind failure", "simulated cleanup failure"] {
+        assert_eq!(
+            failure.message.matches(cause).count(),
+            1,
+            "{}",
+            failure.message
+        );
+    }
     assert!(matches!(
         rt.block_on(central.start()),
         Err(CentralFfiError::Closed)
     ));
+}
+
+#[test]
+fn startup_bind_failure_with_clean_rollback_disposes_once() {
+    let rt = runtime();
+    let backend = Arc::new(StartupBackend {
+        fail_bind: true,
+        ..Default::default()
+    });
+    let central = Central::from_backend(backend.clone());
+    let err = rt.block_on(central.start()).unwrap_err();
+    assert!(
+        matches!(err, CentralFfiError::Platform { detail } if detail.contains("simulated bind failure"))
+    );
+    assert!(rt.block_on(central.shutdown()).unwrap().is_empty());
+    assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn startup_bind_failure_with_nonzero_counts_seals_cleanup_failure() {
+    let rt = runtime();
+    let backend = Arc::new(StartupBackend {
+        fail_bind: true,
+        callbacks: 2,
+        ..Default::default()
+    });
+    let central = Central::from_backend(backend.clone());
+    let err = rt.block_on(central.start()).unwrap_err();
+    let CentralFfiError::StartupCleanup { primary, cleanup } = &err else {
+        panic!("expected bind failure and leaked callbacks: {err}");
+    };
+    assert!(primary.contains("simulated bind failure"));
+    assert!(primary.contains("callbacks"));
+    assert!(cleanup.contains("rollback failed during assembly"));
+    assert_eq!(err.to_string().matches("callbacks").count(), 1);
+    let receipt = super::ForeignOwnerClose::from_error(true, &err);
+    assert_eq!(central.last_close(), Some(receipt.clone()));
+    assert_eq!(rt.block_on(central.shutdown_receipt()), receipt);
+    assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn startup_rollback_keeps_init_failure_and_nonzero_counts() {
+    let rt = runtime();
+    let backend = Arc::new(StartupBackend {
+        callbacks: 2,
+        ..Default::default()
+    });
+    let central = Central::from_backend(backend.clone());
+    let err = rt.block_on(central.start()).unwrap_err();
+    let CentralFfiError::StartupCleanup { primary, cleanup } = &err else {
+        panic!("expected init failure and leaked callbacks: {err}");
+    };
+    assert!(primary.contains("simulated init failure"));
+    assert!(cleanup.contains("callbacks"));
+    let receipt = super::ForeignOwnerClose::from_error(true, &err);
+    assert_eq!(central.last_close(), Some(receipt.clone()));
+    assert_eq!(rt.block_on(central.shutdown()), Err(err));
+    assert_eq!(rt.block_on(central.shutdown_receipt()), receipt);
+    assert_eq!(rt.block_on(central.start()), Err(CentralFfiError::Closed));
+    assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn disposal_error_keeps_residual_counts_on_startup_and_unstarted_close() {
+    for start in [false, true] {
+        let backend = Arc::new(StartupBackend {
+            fail_dispose: true,
+            callbacks: 2,
+            ..Default::default()
+        });
+        let central = Central::from_backend(backend.clone());
+        let error = if start {
+            central.start().await.unwrap_err()
+        } else {
+            central.shutdown().await.unwrap_err()
+        };
+        let detail = match &error {
+            CentralFfiError::StartupCleanup { primary, cleanup } if start => {
+                assert!(primary.contains("simulated init failure"));
+                cleanup
+            }
+            CentralFfiError::RetirementCleanup { additional, .. } if !start => additional,
+            _ => panic!("unexpected cleanup failure {error}"),
+        };
+        assert!(detail.contains("simulated cleanup failure"), "{detail}");
+        assert!(detail.contains("callbacks"), "{detail}");
+        assert!(detail.contains('2'), "{detail}");
+        assert_eq!(
+            central.shutdown_receipt().await,
+            super::ForeignOwnerClose::from_error(true, &error)
+        );
+        assert_eq!(central.shutdown().await, Err(error));
+        assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[tokio::test]
+async fn cancelled_shutdown_seals_unverified_cleanup_and_never_disposes_twice() {
+    let (resume, paused) = mpsc::channel();
+    let (central, counts) = track_startup(StartupBackend {
+        resume: Some(Mutex::new(paused)),
+        ..Default::default()
+    });
+    let mut shutdown = Box::pin(central.shutdown());
+    assert!(
+        shutdown
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert_eq!(central.shutdown().await, Err(CentralFfiError::Busy));
+    drop(shutdown);
+    let receipt = central
+        .last_close()
+        .expect("cancelled shutdown is terminal");
+    assert!(receipt.owner_closed);
+    let failure = receipt.failure.as_ref().expect("interrupted cleanup");
+    assert!(failure.message.contains("unverified"));
+    resume.send(()).unwrap();
+    assert_eq!(counts.recv_timeout(Duration::from_secs(5)).unwrap(), (0, 1));
+    assert_eq!(central.shutdown_receipt().await, receipt);
+    let error = central.shutdown().await.unwrap_err();
+    assert_eq!(super::ForeignOwnerClose::from_error(true, &error), receipt);
+}
+
+#[tokio::test]
+async fn startup_cancel_during_rollback_preserves_primary_and_rejects_concurrent_close() {
+    let (resume, paused) = mpsc::channel();
+    let backend = Arc::new(StartupBackend {
+        resume: Some(Mutex::new(paused)),
+        ..Default::default()
+    });
+    let central = Central::from_backend(backend.clone());
+    let mut start = Box::pin(central.start());
+    tokio::select! {
+        result = &mut start => panic!("rollback should still be pending: {result:?}"),
+        () = async {
+            // The actor can begin disposal before the init error reaches Central.
+            backend.disposing.notified().await;
+            while matches!(*central.inner.lock().unwrap(), CentralState::Starting) {
+                tokio::task::yield_now().await;
+            }
+        } => (),
+        () = tokio::time::sleep(Duration::from_secs(2)) => panic!("rollback did not start"),
+    }
+    assert_eq!(
+        central.shutdown_receipt().await,
+        super::ForeignOwnerClose::busy()
+    );
+    assert_eq!(central.shutdown().await, Err(CentralFfiError::Busy));
+    assert_eq!(central.start().await, Err(CentralFfiError::Busy));
+    drop(start);
+    resume.send(()).unwrap();
+    let receipt = central.shutdown_receipt().await;
+    assert!(receipt.owner_closed);
+    assert_eq!(receipt, central.shutdown_receipt().await);
+    assert_eq!(central.start().await, Err(CentralFfiError::Closed));
+    assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
+    let message = receipt.failure.unwrap().message;
+    assert!(message.contains("simulated init failure"), "{message}");
+    assert!(message.contains("interrupted"), "{message}");
 }
 
 #[test]

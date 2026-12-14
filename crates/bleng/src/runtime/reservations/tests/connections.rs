@@ -114,7 +114,7 @@ fn install_ready_connection(connections: &mut ConnectionReservations) {
         connections.validate_gatt_discovery(CONNECTION),
         Ok(PERIPHERAL)
     );
-    connections.reserve_gatt_discovery(PERIPHERAL, 2.into(), SESSION);
+    connections.reserve_gatt_discovery(PERIPHERAL, 2.into(), SESSION, None);
     accept(connections, 2.into());
     record(
         connections,
@@ -154,7 +154,7 @@ fn reserve_operation(connections: &mut ConnectionReservations, operation: Operat
                 connections.validate_gatt_discovery(CONNECTION),
                 Ok(PERIPHERAL)
             );
-            connections.reserve_gatt_discovery(PERIPHERAL, command_id, 21.into());
+            connections.reserve_gatt_discovery(PERIPHERAL, command_id, 21.into(), None);
         }
         Operation::Rssi => {
             assert_eq!(connections.validate_rssi(CONNECTION), Ok(PERIPHERAL));
@@ -167,7 +167,7 @@ fn reserve_operation(connections: &mut ConnectionReservations, operation: Operat
                     SESSION,
                     CHARACTERISTIC,
                     if matches!(operation, Operation::Read) {
-                        GattAccess::Read
+                        GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive)
                     } else {
                         GattAccess::Write
                     },
@@ -324,6 +324,31 @@ fn state_gate_prefers_affected_connection_when_both_connects_match() {
             .unwrap();
         assert_eq!(affected_connect.events_to_replay, vec![completed, event]);
     }
+}
+
+#[test]
+fn connection_errors_allow_passive_loss_and_both_pending_lifecycle_commands() {
+    let mut connections = ConnectionReservations::default();
+    connections.reserve_connection(PERIPHERAL, 1.into(), CONNECTION);
+    accept(&mut connections, 1.into());
+    connections.reserve_disconnect(PERIPHERAL, 2.into());
+    let error = |command_id| BleEvent::ConnectionStateChanged {
+        command_id,
+        connection_id: CONNECTION,
+        result: ConnectionStateResult::Err {
+            error: BleEventError {
+                category: BleErrorCategory::Connection,
+                message: "native error".into(),
+                platform_details: None,
+            },
+        },
+    };
+    for command in [None, Some(1.into()), Some(2.into())] {
+        assert!(!connections.is_foreign_disconnect(&error(command)));
+    }
+    assert!(connections.is_foreign_disconnect(&error(Some(99.into()))));
+    accept(&mut connections, 2.into());
+    assert!(!connections.is_foreign_disconnect(&error(Some(2.into()))));
 }
 
 #[test]
@@ -611,7 +636,7 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
                         CONNECTION,
                         SESSION,
                         CHARACTERISTIC,
-                        GattAccess::Read,
+                        GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive),
                     ),
                     Ok(PERIPHERAL),
                     "{case:?}: rejection changed the committed database or left a busy slot"
@@ -653,6 +678,85 @@ fn pre_ack_connect_fallback_is_broad_but_replayed_evidence_is_exact() {
 }
 
 #[test]
+fn gatt_validity_tracks_the_committed_database_even_when_receipts_arrive_late() {
+    use crate::lanes::GattSessionValidity;
+    let mut connections = ready_connections();
+    let discover = |links: &mut ConnectionReservations, id: u64, session: u64| {
+        let (validity, guard) = GattSessionValidity::pair();
+        links.reserve_gatt_discovery(PERIPHERAL, id.into(), session.into(), Some(guard));
+        accept(links, id.into());
+        record(
+            links,
+            BleEvent::GattDiscovered {
+                command_id: id.into(),
+                database: GattDatabase {
+                    gatt_session_id: session.into(),
+                    ..database()
+                },
+            },
+        );
+        validity
+    };
+    let active = discover(&mut connections, 3, 21);
+    terminal(&mut connections, 3.into(), Ok(()));
+    connections.retire_completed();
+    let rejected = discover(&mut connections, 4, 22);
+    terminal(
+        &mut connections,
+        4.into(),
+        Err(BleEventError {
+            category: BleErrorCategory::Gatt,
+            message: "discovery failed".into(),
+            platform_details: None,
+        }),
+    );
+    connections.retire_completed();
+    assert!(rejected.is_invalidated());
+    assert!(!active.is_invalidated());
+    let revoked = discover(&mut connections, 5, 23);
+    record(
+        &mut connections,
+        BleEvent::GattInvalidated {
+            connection_id: CONNECTION,
+            gatt_session_id: 23.into(),
+        },
+    );
+    assert!(revoked.is_invalidated());
+    terminal(&mut connections, 5.into(), Ok(()));
+    connections.retire_completed();
+    assert!(active.is_invalidated());
+    assert_eq!(
+        connections.validate_notification_enable(CONNECTION, 23.into(), CHARACTERISTIC),
+        Err(WaiterError::GattNotReady)
+    );
+}
+
+#[test]
+fn descriptors_do_not_conflict_with_characteristic_value_callbacks() {
+    use crate::runtime::reservations::IoKind;
+    for kind in [
+        IoKind::DescriptorRead {
+            session_id: SESSION,
+            characteristic_id: CHARACTERISTIC,
+            descriptor_id: DESCRIPTOR,
+        },
+        IoKind::DescriptorWrite {
+            session_id: SESSION,
+            characteristic_id: CHARACTERISTIC,
+            descriptor_id: DESCRIPTOR,
+        },
+    ] {
+        let mut links = ready_connections();
+        links.reserve_io(PERIPHERAL, 3.into(), kind);
+        accept(&mut links, 3.into());
+        assert_eq!(
+            links.validate_notification_enable(CONNECTION, SESSION, CHARACTERISTIC),
+            Ok(PERIPHERAL)
+        );
+    }
+}
+
+#[test]
 fn gatt_admission_checks_stale_targets_and_preserves_native_lane_barriers() {
     for operation in [
         Operation::Discovery,
@@ -676,7 +780,7 @@ fn gatt_admission_checks_stale_targets_and_preserves_native_lane_barriers() {
             ),
         ] {
             for access in [
-                GattAccess::Read,
+                GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive),
                 GattAccess::Write,
                 GattAccess::EnableNotifications,
             ] {
@@ -693,44 +797,30 @@ fn gatt_admission_checks_stale_targets_and_preserves_native_lane_barriers() {
             );
         }
 
-        let expected_access = match operation {
-            Operation::Discovery => [
-                (GattAccess::Read, WaiterError::GattBusy),
-                (GattAccess::Write, WaiterError::GattBusy),
-                (GattAccess::EnableNotifications, WaiterError::GattBusy),
-            ],
-            Operation::Read | Operation::Write => [
-                (GattAccess::Read, WaiterError::OperationBusy),
-                (GattAccess::Write, WaiterError::OperationBusy),
-                (GattAccess::EnableNotifications, WaiterError::OperationBusy),
-            ],
-            Operation::Subscription | Operation::Rssi => [
-                (GattAccess::Read, WaiterError::OperationBusy),
-                (GattAccess::Write, WaiterError::OperationBusy),
-                (GattAccess::EnableNotifications, WaiterError::OperationBusy),
-            ],
-        };
-        for (access, expected) in expected_access {
-            let actual =
-                connections.validate_gatt_access(CONNECTION, SESSION, CHARACTERISTIC, access);
-            if matches!(operation, Operation::Read | Operation::Write)
-                && matches!(access, GattAccess::Read | GattAccess::Write)
-            {
-                assert_eq!(actual, Ok(PERIPHERAL), "{operation:?}, access={access:?}");
-            } else {
-                assert_eq!(actual, Err(expected), "{operation:?}, access={access:?}");
+        let read = GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive);
+        for access in [read, GattAccess::Write, GattAccess::EnableNotifications] {
+            let expected = match (operation, access) {
+                (Operation::Discovery, _) => Err(WaiterError::GattBusy),
+                (Operation::Read, GattAccess::EnableNotifications)
+                | (
+                    Operation::Subscription,
+                    GattAccess::Read(_) | GattAccess::EnableNotifications,
+                ) => Err(WaiterError::OperationBusy),
+                _ => Ok(PERIPHERAL),
+            };
+            assert_eq!(
+                connections.validate_gatt_access(CONNECTION, SESSION, CHARACTERISTIC, access),
+                expected,
+                "{operation:?}, access={access:?}"
+            );
+            if matches!(access, GattAccess::EnableNotifications) {
+                assert_eq!(
+                    connections.validate_notification_enable(CONNECTION, SESSION, CHARACTERISTIC),
+                    expected,
+                    "{operation:?} notification enable"
+                );
             }
         }
-        let expected_enable = if matches!(operation, Operation::Discovery) {
-            WaiterError::GattBusy
-        } else {
-            WaiterError::OperationBusy
-        };
-        assert_eq!(
-            connections.validate_notification_enable(CONNECTION, SESSION, CHARACTERISTIC),
-            Err(expected_enable),
-            "{operation:?} notification enable"
-        );
     }
 }
 
@@ -739,7 +829,12 @@ fn characteristic_admission_keeps_pre_dispatch_handoff_exclusive() {
     let mut connections = ready_connections();
     connections.reserve_read(PERIPHERAL, 4.into(), SESSION, CHARACTERISTIC);
     assert_eq!(
-        connections.validate_gatt_access(CONNECTION, SESSION, CHARACTERISTIC, GattAccess::Read),
+        connections.validate_gatt_access(
+            CONNECTION,
+            SESSION,
+            CHARACTERISTIC,
+            GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive)
+        ),
         Err(WaiterError::OperationBusy)
     );
     assert_eq!(
@@ -749,12 +844,179 @@ fn characteristic_admission_keeps_pre_dispatch_handoff_exclusive() {
 
     accept(&mut connections, 4.into());
     assert_eq!(
-        connections.validate_gatt_access(CONNECTION, SESSION, CHARACTERISTIC, GattAccess::Read),
+        connections.validate_gatt_access(
+            CONNECTION,
+            SESSION,
+            CHARACTERISTIC,
+            GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive)
+        ),
         Ok(PERIPHERAL)
     );
     assert_eq!(
         connections.validate_gatt_access(CONNECTION, SESSION, CHARACTERISTIC, GattAccess::Write),
         Ok(PERIPHERAL)
+    );
+}
+
+#[test]
+fn immediate_receipts_keep_dispatch_and_cancellation_barriers_for_discovery() {
+    use crate::runtime::reservations::IoKind;
+
+    for kind in [IoKind::MtuSnapshot, IoKind::Priority] {
+        let mut connections = ready_connections();
+        let command = 4.into();
+        connections.reserve_io(PERIPHERAL, command, kind);
+        assert_eq!(
+            connections.validate_gatt_discovery(CONNECTION),
+            Err(WaiterError::OperationBusy)
+        );
+        accept(&mut connections, command);
+        assert_eq!(
+            connections.validate_gatt_discovery(CONNECTION),
+            Ok(PERIPHERAL)
+        );
+
+        assert!(matches!(
+            connections.request_cancellation_for_conn(CONNECTION, command),
+            Some(CancellationDecision::Accepted(_))
+        ));
+        assert_eq!(
+            connections.validate_gatt_discovery(CONNECTION),
+            Err(WaiterError::GattBusy)
+        );
+        connections
+            .progress_for_conn_mut(CONNECTION, command)
+            .unwrap()
+            .resolve_cancellation(Ok(CancelOutcome::Requested));
+        assert_eq!(
+            connections.validate_gatt_discovery(CONNECTION),
+            Err(WaiterError::GattBusy)
+        );
+        terminal(
+            &mut connections,
+            command,
+            Err(BleEventError {
+                category: BleErrorCategory::Cancelled,
+                message: "cancelled".into(),
+                platform_details: None,
+            }),
+        );
+        assert_eq!(connections.retire_completed(), vec![command]);
+        assert_eq!(
+            connections.validate_gatt_discovery(CONNECTION),
+            Ok(PERIPHERAL)
+        );
+    }
+}
+
+#[test]
+fn immediate_receipts_never_hide_native_discovery_blockers() {
+    use crate::runtime::reservations::IoKind;
+
+    for kind in [
+        IoKind::Mtu,
+        IoKind::Rssi,
+        IoKind::Refresh,
+        IoKind::Bond(bleng_core::BondState::Bonded),
+        IoKind::Read {
+            session_id: SESSION,
+            characteristic_id: CHARACTERISTIC,
+        },
+        IoKind::Write {
+            session_id: SESSION,
+            characteristic_id: CHARACTERISTIC,
+        },
+        IoKind::DescriptorRead {
+            session_id: SESSION,
+            characteristic_id: CHARACTERISTIC,
+            descriptor_id: DESCRIPTOR,
+        },
+        IoKind::DescriptorWrite {
+            session_id: SESSION,
+            characteristic_id: CHARACTERISTIC,
+            descriptor_id: DESCRIPTOR,
+        },
+    ] {
+        let mut connections = ready_connections();
+        connections.reserve_io(PERIPHERAL, 3.into(), IoKind::MtuSnapshot);
+        accept(&mut connections, 3.into());
+        connections.reserve_io(PERIPHERAL, 4.into(), kind);
+        accept(&mut connections, 4.into());
+        assert_eq!(
+            connections.validate_gatt_discovery(CONNECTION),
+            Err(WaiterError::GattBusy),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn immediate_receipts_still_consume_the_full_caller_io_budget() {
+    use crate::runtime::reservations::IoKind;
+
+    let mut connections = ready_connections();
+    for offset in 0..bleng_core::MAX_PENDING_IO_PER_CONNECTION {
+        let command = CommandId::from(3 + offset as u64);
+        let kind = [IoKind::Priority, IoKind::MtuSnapshot][offset % 2];
+        assert_eq!(
+            connections.validate_connection_io(CONNECTION),
+            Ok(PERIPHERAL)
+        );
+        connections.reserve_io(PERIPHERAL, command, kind);
+        accept(&mut connections, command);
+    }
+    assert_eq!(
+        connections.validate_gatt_discovery(CONNECTION),
+        Ok(PERIPHERAL)
+    );
+    assert_eq!(
+        connections.validate_connection_io(CONNECTION),
+        Err(WaiterError::OperationBusy)
+    );
+    assert_eq!(
+        connections.validate_notification_enable(CONNECTION, SESSION, CHARACTERISTIC),
+        Err(WaiterError::OperationBusy)
+    );
+    terminal(&mut connections, 3.into(), Ok(()));
+    assert_eq!(connections.retire_completed(), vec![3.into()]);
+    assert_eq!(
+        connections.validate_connection_io(CONNECTION),
+        Ok(PERIPHERAL)
+    );
+}
+
+#[test]
+fn active_subscription_permits_snapshot_reads_but_cannot_disable_until_a_read_settles() {
+    let mut links = ready_connections();
+    reserve_operation(&mut links, Operation::Subscription);
+    accept(&mut links, 4.into());
+    record(&mut links, enabled(4.into(), None));
+    terminal(&mut links, 4.into(), Ok(()));
+    links.retire_completed();
+    let access = GattAccess::Read(bleng_core::ValueCallbackMode::IndependentSnapshots);
+    assert_eq!(
+        links.validate_gatt_access(CONNECTION, SESSION, CHARACTERISTIC, access),
+        Ok(PERIPHERAL)
+    );
+    links.reserve_read(PERIPHERAL, 5.into(), SESSION, CHARACTERISTIC);
+    accept(&mut links, 5.into());
+    assert_eq!(
+        links.validate_notification_disable(CONNECTION, SESSION, SUBSCRIPTION),
+        Err(WaiterError::OperationBusy)
+    );
+    terminal(
+        &mut links,
+        5.into(),
+        Err(BleEventError {
+            category: BleErrorCategory::Cancelled,
+            message: "read cancelled".into(),
+            platform_details: None,
+        }),
+    );
+    links.retire_completed();
+    assert_eq!(
+        links.validate_notification_disable(CONNECTION, SESSION, SUBSCRIPTION),
+        Ok((PERIPHERAL, CHARACTERISTIC))
     );
 }
 
@@ -1105,7 +1367,7 @@ fn io_callbacks_isolate_commands_and_identity_before_ordered_dispatch_replay() {
                                 SESSION,
                                 CHARACTERISTIC,
                                 if matches!(operation, Operation::Read) {
-                                    GattAccess::Read
+                                    GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive)
                                 } else {
                                     GattAccess::Write
                                 },
@@ -1817,7 +2079,12 @@ fn disconnect_dispatch_rejection_replays_pending_connect_failure_without_fault()
 fn gatt_invalidated_is_withheld_behind_unresolved_gatt_io_dispatch_and_replayed_on_rejection() {
     let mut connections = ready_connections();
     assert_eq!(
-        connections.validate_gatt_access(CONNECTION, SESSION, CHARACTERISTIC, GattAccess::Read),
+        connections.validate_gatt_access(
+            CONNECTION,
+            SESSION,
+            CHARACTERISTIC,
+            GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive)
+        ),
         Ok(PERIPHERAL)
     );
     connections.reserve_read(PERIPHERAL, 4.into(), SESSION, CHARACTERISTIC);

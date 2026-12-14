@@ -13,7 +13,8 @@ ubrn（`uniffi-bindgen-react-native`）JSI 桥接将其投影到 TypeScript，�
 > 从源码 specs 自动生成 TypeDoc 站点（参见 [`typedoc-site.md`](../../docs/research/react-native/typedoc-site.md)）。
 
 **一句话总览** — 全包只有三种形态：**单次操作**（`BlengOperation<T>`，带 `.wait(timeoutMs?)` 与
-`.cancel()`）、**拉取流**（`nextEvent(timeoutMs?)`）与**保留型终态**（`awaitEnd(timeoutMs?)`）。
+`.cancel()`）、**拉取流**（`nextEvent(timeoutMs?)`）与**保留型终态**（`awaitEnd(timeoutMs?)` 或
+`awaitInvalidated(timeoutMs?)`）。
 `begin*()` 直接返回能力对象（被拒同步抛出 `BlengOperationError`）；`wait()` / `nextEvent()`
 直接返回干净的值或带 `kind` 标签的事件（超时或失败 reject 为 `BlengOperationError`）。
 
@@ -112,7 +113,7 @@ try {
 | 写入与描述符 | `characteristic.beginWrite(value, writeType)` 与描述符 `descriptor.beginRead()` / `beginWrite(value)`。 | [GATT](#gatt) |
 | 通知订阅流 | `beginSubscription(mode?)` 返回有界拉取流，支持 `nextEvent(ms?)` 或 `for await (const e of lane.events())`，用 `beginDisable().wait(ms?)` 停用。 | [通知订阅](#通知订阅) |
 | 失败与错误码 | 所有同步拒绝与异步失败均抛出 `BlengOperationError`，通过 `error.code`、`isBlengError`、`isBlengTimeout` 判断。 | [失败与错误码](#失败与错误码) |
-| 取消与超时预算 | `op.cancel()` 与 `run(op, { timeoutMs?, signal? })` 走同一原生取消请求并返回 `BlengCancelOutcome`。 | [哪些 `cancel()` 真正有效](#哪些-cancel-真正有效) |
+| 取消与超时预算 | `op.cancel()` 返回 `BlengCancelOutcome` 回执。`run(op, { timeoutMs?, signal? })` 将中止信号转发给 `cancel()`，但仍以 `wait()` 的结果结算。 | [哪些 `cancel()` 真正有效](#哪些-cancel-真正有效) |
 | 多组件共享一条流 | 每条流同时只允许一个挂起 pull，多处消费请用 `shareLane`。 | [共享一条拉取流](#共享一条拉取流) |
 | 回调风格包装 | `watchAdapter` / `watchEnd` 是基于拉取流的纯 JS 语法糖。 | [回调风格辅助函数](#回调风格辅助函数) |
 | 应用与 Fast Refresh 接入 | `getBlengCentral()` / `closeBlengCentral()` / `BlengProvider` / `useBlengCentral()`。 | [会话与应用接入](#会话与应用接入) |
@@ -376,9 +377,9 @@ flowchart TD
 
 | 形态 | 代表类型 | 生命周期 | 等待方式 |
 |---|---|---|---|
-| **单次操作** | `BlengOperation<T>`、`BlengBond` | 单次有界请求/响应 | `wait(timeoutMs?)` 消费一次（或 `run(op, { timeoutMs?, signal? })`） |
+| **单次操作** | `BlengOperation<T>`、`BlengBond` | 终态结果只能消费一次 | `wait(timeoutMs?)` 或 `run(op, { timeoutMs?, signal? })`；遇到 `bleng.timeout` 可对同一操作再次等待 |
 | **拉取流** | `BlengScan`、`BlengSubscription`、`BlengAdapterObservation`、`BlengCompanionPresence` | 长生命周期，按 `kind` 区分事件 | `nextEvent(timeoutMs?)` 或 `for await (const e of lane.events())` |
-| **保留型终态** | `BlengConnection` | 长生命周期连接，终态可重读 | `awaitEnd(timeoutMs?)` |
+| **保留型终态** | `BlengConnection`、`BlengGattSession` | 连接结束或 GATT 会话失效后，终态可重读 | `awaitEnd(timeoutMs?)` 或 `awaitInvalidated(timeoutMs?)` |
 
 ## 能力一览
 
@@ -405,7 +406,7 @@ flowchart TD
 
 **GATT 与通知订阅**
 
-- `BlengGattSession` — `connection.beginDiscoverGatt().wait()` — `services`、`sameSession`
+- `BlengGattSession` — `connection.beginDiscoverGatt().wait()` — `services`、`sameSession`、`awaitInvalidated`
 - `BlengGattService` — `session.services` — `uuid`、`kind`、`characteristics`
 - `BlengGattCharacteristic` — `service.characteristics` — `uuid`、`properties`、`descriptors`、
   `beginRead`、`beginWrite`、`beginSubscription`
@@ -512,10 +513,19 @@ const next = await scan.nextEvent(5_000) // { kind: 'advertisement', advertiseme
 
 - 选项：`serviceUuids`、`namePrefix`、`exactName`、`companyId`、`minRssi`、`manufacturerData`、
   `android`（仅 Android，Apple 传入会以 `not_supported` 拒绝）、`allowDuplicates`（默认 `false`）。
+- 数值选项：`beginScan` 在原生编码前要求以下字段为有限整数：`companyId` 和 `manufacturerData.companyId`
+  为 `0..65535`，`minRssi` 为 `-32768..32767`，`android.reportDelayMs` 为 `0..4294967295`。
+  不符合要求时同步抛出 `BlengOperationError`（`input` / `invalid_scan_options`）。
+- Android 批量上报。省略 `android.reportDelayMs` 或设为 `0` 时，扫描结果立即上报。
+  BLEngine 原样传递正值。Android 取请求的延迟与 5,000 毫秒中的较大值作为批量上报间隔，
+  缓冲区满时可能提前上报。
 - 终态原因：`ended.reason` 为 `'requested'`、`'systemSuspended'`、`'failed'`、`'ownerClosed'` 或
   `'overflowed'`（64 条有界 FIFO 溢出仅结束当前观察通道，不停扫）。
 - 流式遍历：`for await (const event of scan.events())` 自动跳过 `bleng.timeout`，提前跳出时仅调用 `detach()`（不停扫）。
-- 显式停扫：`await scan.beginStop().wait(5_000)`；`scan.detach()` 仅解除本地观察。
+  如果 `next()` 仍在等待，调用迭代器的 `return()` 会在当前拉取结束后退出，不会在空闲超时后再次轮询。
+  每次遍历交付一次终态事件后结束；遇到 `delivery.detached` 则正常结束。并发拉取被拒的迭代器会抛出
+  `delivery.pull_busy`，不会分离已有的挂起拉取。
+- 显式停扫：`await scan.beginStop().wait(5_000)`；`scan.detach()` 丢弃未读项和迟到批次，不会停扫。
 
 ## 连接
 
@@ -578,7 +588,13 @@ for (const service of session.services) {
 | `connection.beginReadRssi()` | `number`（dBm） |
 
 - 本包**不自动分包**：超过协商写入上限的载荷需由业务层自行切分。
-- 重新调用 `beginDiscoverGatt()` 会生成新一轮拓扑会话，旧会话句柄将安全失效。
+- `session.awaitInvalidated(timeoutMs?: number): Promise<void>` 等待本次发现的 GATT 数据库失效。
+  即使连接仍然有效，也可能发生这种情况（例如收到 Service Changed）。若会话已经失效，等待会立即完成。
+  与 `connection.awaitEnd()` 一样，默认等待 `10_000` ms。超时会抛出 `BlengOperationError`
+  （`bleng.timeout`），之后仍可在同一会话上再次等待。
+- 会话失效后，调用 `connection.beginDiscoverGatt().wait()` 获取新会话并重新选择特征。
+  使用旧句柄执行 I/O 会收到 `bleng.not_ready.gatt_not_ready`。BLEngine 不会自动重新订阅，
+  如需恢复通知，请在新特征上调用 `beginSubscription()`。
 
 ## MTU
 
@@ -587,7 +603,9 @@ const info = await connection.beginQueryMtu().wait(5_000)
 const negotiated = await connection.beginRequestMtu(247).wait(5_000)
 ```
 
-- `mtu` 合法范围为 `23…517`。Android 支持协商与查询；Apple 仅在 `beginQueryMtu()` 中返回写入上限
+- `mtu` 必须为 `23…517` 范围内的整数。非法值在提交到原生层之前同步抛出
+  `BlengOperationError`（`input` / `invalid_mtu`）。
+- Android 支持协商与查询；Apple 仅在 `beginQueryMtu()` 中返回写入上限
   （`mtu` 为 `undefined`），并对 `beginRequestMtu` 返回 `bleng.dispatch_rejected.not_supported`。
 
 ## 连接优先级
@@ -625,12 +643,18 @@ const notifications = characteristic.beginSubscription('requireNotification')
 const mode = await notifications.waitUntilEnabled(5_000) // 'notification' | 'indication' | undefined
 
 const next = await notifications.nextEvent(5_000) // { kind: 'value', value: Uint8Array } | { kind: 'ended', ended }
-await notifications.beginDisable().wait(5_000)
+await notifications.beginDisable().wait(5_000)    // 停用回执，不是游标拉取
 ```
 
 - `mode` 默认 `'platformDefault'`；`ended.reason` 可为 `'requested'`、`'connectionClosed'`、
   `'ownerClosed'`、`'overflowed'` 或 `'gattInvalidated'`。
-- `detach()` 仅断开本地观察，不会向对端发送关闭 CCCD。
+- 仅 **Android API 33+** 支持在通知已稳定启用时对同一特征调用 `beginRead()` 显式读取。
+  在旧版 Android 和 Apple 平台上，同一特征的读取与通知互斥。启用或停用通知期间，
+  所有平台都会拒绝对该特征的读取，并将写入与启停操作串行执行。Apple 停用后重新发现仍可能
+  返回原对象，读取保护继续生效。此时请显式重连并重新发现后再读取，原对象仍可重新订阅。
+- `nextEvent()` 每次从原生层最多取 64 项，按序交付，终态在最后一个值之后。各值的字节相互独立。
+  一批尚未返回时再次拉取会收到 `delivery.pull_busy`。
+- `detach()` 丢弃未读项和迟到批次，不会停用远端订阅。需要停用时另行调用 `beginDisable()`。
 
 ## 单次操作、`run()` 与取消
 
@@ -659,7 +683,8 @@ const conn = await run(peripheral.beginConnect(), {
 
 ### 底层实现：`BlengOperation<T>`、`run()` 与返回对象结构（零魔法）
 
-`src/operation.ts` 里没有任何隐藏状态，整个 `run()` 只有十几行代码：
+`src/operation.ts` 的 `run()` 先校验超时，再处理信号，即使信号已中止也一样。非法预算不会触发等待，
+也不会取消已提交的操作。等待超时后，旧信号不会取消后续重试。以下展示校验后的监听逻辑：
 
 ```ts
 export async function run<T>(
@@ -778,7 +803,7 @@ const stopEnd = watchEnd(
 | `bleng.dispatch_rejected.not_supported` | submission | 平台无对应能力 | 不重试，切换策略 |
 | `bleng.dispatch_rejected.invalid_state` | submission | 当前状态不允许 | 修正调用顺序 |
 | `bleng.dispatch_rejected.invalid_request` / `invalid_timeout` | submission / input | 参数非法 | 修正调用入参 |
-| `bleng.operation_result_consumed` | operation | 单次 `wait` 已被消费 | 重新提交新操作 |
+| `bleng.operation_result_consumed` | operation | 原生结果已被领取 | 不要为了再次读取结果而重复提交命令 |
 | `central.busy` | lifecycle | 存在并发的 `initialize` / `close` | 待当前调用结束后重试 |
 | `delivery.pull_busy` | delivery | 同一条流并发调用了两次 `nextEvent` | 保持单挂起拉取或用 `shareLane` |
 

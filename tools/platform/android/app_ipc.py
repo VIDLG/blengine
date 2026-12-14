@@ -29,6 +29,7 @@ from typing import Any
 
 from tools.platform import handoff_bridge
 from tools.platform.android import adb as android_adb
+from tools.platform.handoff_bridge import plan_deadline, remaining, wait
 from tools.scenes import receipts
 
 APP = "dev.blengine.workbench"
@@ -169,10 +170,19 @@ def push_plan(serial: str, plan: Path) -> None:
 
 
 def set_backend(
-    serial: str, backend: str, *, app_id: str = APP, use_run_as: bool | None = None
+    serial: str,
+    backend: str,
+    *,
+    app_id: str = APP,
+    use_run_as: bool | None = None,
+    deadline: float | None = None,
 ) -> None:
     """Select a non-default backend, and always clear a previous run's choice."""
-    resolved_run_as = _can_run_as(serial, app_id) if use_run_as is None else use_run_as
+    resolved_run_as = (
+        _can_run_as(serial, app_id, deadline=deadline)
+        if use_run_as is None
+        else use_run_as
+    )
     marker = BACKEND_MARKER
     _app_shell(
         serial,
@@ -180,6 +190,7 @@ def set_backend(
         f"rm -f {_sh_quote(marker)}",
         use_run_as=resolved_run_as,
         check=False,
+        deadline=deadline,
     )
     if backend == REAL_BACKEND:
         return
@@ -187,19 +198,28 @@ def set_backend(
         handle.write(f"{backend}\n")
         local = Path(handle.name)
     try:
-        _adb(serial, "push", str(local), STAGED_BACKEND)
+        _adb(
+            serial, "push", str(local), STAGED_BACKEND, timeout=remaining(deadline, 30)
+        )
         copy_cmd = f"cp {_sh_quote(STAGED_BACKEND)} {_sh_quote(marker)}"
         if not resolved_run_as:
             copy_cmd += f" && chown $(stat -c %u:%g .) {_sh_quote(marker)}"
-        _app_shell(serial, app_id, copy_cmd, use_run_as=resolved_run_as, check=True)
+        _app_shell(
+            serial,
+            app_id,
+            copy_cmd,
+            use_run_as=resolved_run_as,
+            check=True,
+            deadline=deadline,
+        )
     finally:
         local.unlink(missing_ok=True)
 
 
-def _can_run_as(serial: str, app_id: str) -> bool:
+def _can_run_as(serial: str, app_id: str, *, deadline: float | None = None) -> bool:
     result = android_adb.run_command(
         android_adb.adb_command(serial, "shell", "run-as", app_id, "true"),
-        timeout=15.0,
+        timeout=remaining(deadline, 15),
         check=False,
     )
     return result.returncode == 0
@@ -210,7 +230,13 @@ def _sh_quote(text: str) -> str:
 
 
 def _app_shell(
-    serial: str, app_id: str, command: str, *, use_run_as: bool, check: bool = False
+    serial: str,
+    app_id: str,
+    command: str,
+    *,
+    use_run_as: bool,
+    check: bool = False,
+    deadline: float | None = None,
 ) -> str:
     """Execute one shell command inside `app_data_dir()` (debug via `run-as`, release via `su`)."""
     if use_run_as:
@@ -219,6 +245,7 @@ def _app_shell(
             "shell",
             f"run-as {_sh_quote(app_id)} sh -c {_sh_quote(command)}",
             check=check,
+            timeout=remaining(deadline, 30),
         )
     data_dir = f"/data/user/0/{app_id}"
     return _adb(
@@ -226,6 +253,7 @@ def _app_shell(
         "shell",
         f"su -c {_sh_quote(f'cd {_sh_quote(data_dir)} && {command}')}",
         check=check,
+        timeout=remaining(deadline, 30),
     )
 
 
@@ -236,15 +264,32 @@ def _now_ms() -> int:
 POST_BACKGROUND_PUBLISH_SETTLE_SECONDS = 1.5
 
 
-def _background_app(serial: str, seconds: float) -> None:
+def _background_app(serial: str, seconds: float, *, deadline: float) -> None:
     """Send the app to background and wait `seconds` without resuming it."""
-    _adb(serial, "shell", "input", "keyevent", "KEYCODE_HOME", check=True)
+    _adb(
+        serial,
+        "shell",
+        "input",
+        "keyevent",
+        "KEYCODE_HOME",
+        check=True,
+        timeout=remaining(deadline, 30),
+    )
     print(f"android_background=home seconds={seconds:.1f} at={_now_ms()}", flush=True)
-    time.sleep(seconds)
+    wait(seconds, deadline)
 
 
-def _activate_app(serial: str, activity: str = ACTIVITY) -> None:
-    _adb(serial, "shell", "am", "start", "-n", activity, check=True)
+def _activate_app(serial: str, activity: str = ACTIVITY, *, deadline: float) -> None:
+    _adb(
+        serial,
+        "shell",
+        "am",
+        "start",
+        "-n",
+        activity,
+        check=True,
+        timeout=remaining(deadline, 30),
+    )
     print(f"android_activate=resumed at={_now_ms()}", flush=True)
 
 
@@ -256,6 +301,7 @@ def _ack_app_handoff(
     *,
     use_run_as: bool,
     remove_req: bool,
+    deadline: float | None = None,
 ) -> None:
     tmp_ack = f"{HANDOFF_DIR}/{ack_name}.tmp"
     final_ack = f"{HANDOFF_DIR}/{ack_name}"
@@ -268,7 +314,14 @@ def _ack_app_handoff(
     if not use_run_as:
         parts.append(f"chown $(stat -c %u:%g .) {tmp_ack}")
     parts.append(f"mv {tmp_ack} {final_ack}")
-    _app_shell(serial, app_id, " && ".join(parts), use_run_as=use_run_as, check=True)
+    _app_shell(
+        serial,
+        app_id,
+        " && ".join(parts),
+        use_run_as=use_run_as,
+        check=True,
+        deadline=deadline,
+    )
 
 
 def run_harness_plan(
@@ -276,6 +329,7 @@ def run_harness_plan(
     serial: str,
     plan: dict[str, Any],
     timeout: float,
+    deadline: float | None = None,
     on_handoff: Callable[[str], None],
     app_id: str = APP,
     activity: str = ACTIVITY,
@@ -288,7 +342,8 @@ def run_harness_plan(
     already-launched `AndroidCandidateOwner`); the in-app watcher picks up `bleng-scene.json`
     and writes the run-scoped receipt `bleng-scene-receipt-<run_id>.json`.
     """
-    use_run_as = _can_run_as(serial, app_id)
+    deadline = plan_deadline(timeout, deadline)
+    use_run_as = _can_run_as(serial, app_id, deadline=deadline)
     run_id = plan.get("run_id") if isinstance(plan.get("run_id"), str) else None
     receipt_name = receipts.TAURI.receipt_for(run_id)
     cleanup_targets = [HANDOFF_DIR, PLAN_NAME, receipt_name]
@@ -307,9 +362,12 @@ def run_harness_plan(
         setup_cmd,
         use_run_as=use_run_as,
         check=True,
+        deadline=deadline,
     )
     if backend != REAL_BACKEND:
-        set_backend(serial, backend, app_id=app_id, use_run_as=use_run_as)
+        set_backend(
+            serial, backend, app_id=app_id, use_run_as=use_run_as, deadline=deadline
+        )
     elif launch:
         _app_shell(
             serial,
@@ -317,6 +375,7 @@ def run_harness_plan(
             f"rm -f {_sh_quote(BACKEND_MARKER)}",
             use_run_as=use_run_as,
             check=False,
+            deadline=deadline,
         )
 
     staged_plan = f"/data/local/tmp/{app_id}-{PLAN_NAME}"
@@ -327,29 +386,74 @@ def run_harness_plan(
         handle.write("\n")
         local_plan = Path(handle.name)
     try:
-        _adb(serial, "push", str(local_plan), staged_plan)
+        _adb(
+            serial,
+            "push",
+            str(local_plan),
+            staged_plan,
+            timeout=remaining(deadline, 30),
+        )
         copy_cmd = f"cp {_sh_quote(staged_plan)} {_sh_quote(PLAN_NAME + '.tmp')}"
         if not use_run_as:
             copy_cmd += f" && chown $(stat -c %u:%g .) {_sh_quote(PLAN_NAME + '.tmp')}"
         copy_cmd += f" && mv {_sh_quote(PLAN_NAME + '.tmp')} {_sh_quote(PLAN_NAME)}"
-        _app_shell(serial, app_id, copy_cmd, use_run_as=use_run_as, check=True)
+        _app_shell(
+            serial,
+            app_id,
+            copy_cmd,
+            use_run_as=use_run_as,
+            check=True,
+            deadline=deadline,
+        )
     finally:
         local_plan.unlink(missing_ok=True)
 
+    remaining(deadline)
     if launch:
-        _adb(serial, "shell", "am", "force-stop", app_id, check=False)
-        _adb(serial, "shell", "am", "start", "-n", activity)
+        _adb(
+            serial,
+            "shell",
+            "am",
+            "force-stop",
+            app_id,
+            check=False,
+            timeout=remaining(deadline, 30),
+        )
+        _adb(
+            serial,
+            "shell",
+            "am",
+            "start",
+            "-n",
+            activity,
+            timeout=remaining(deadline, 30),
+        )
 
     handled_sequenced: set[str] = set()
     poll_cmd = (
         f"ls {_sh_quote(HANDOFF_DIR)} 2>/dev/null || true; "
         f"[ -f {_sh_quote(receipt_name)} ] && echo {_RECEIPT_SENTINEL} || true"
     )
+
+    def remove_plan() -> None:
+        # The next plan clears stale files before staging. Do not issue device
+        # commands past the scene deadline, even for this best-effort removal.
+        if time.monotonic() < deadline:
+            _app_shell(
+                serial,
+                app_id,
+                f"rm -rf {PLAN_NAME} {HANDOFF_DIR}",
+                use_run_as=use_run_as,
+                check=False,
+                deadline=deadline,
+            )
+
     try:
-        deadline = time.monotonic() + timeout
         document: dict[str, Any] | None = None
         while time.monotonic() < deadline:
-            output = _app_shell(serial, app_id, poll_cmd, use_run_as=use_run_as)
+            output = _app_shell(
+                serial, app_id, poll_cmd, use_run_as=use_run_as, deadline=deadline
+            )
             tokens = output.split()
             receipt_ready = _RECEIPT_SENTINEL in tokens
             names = [token for token in tokens if token != _RECEIPT_SENTINEL]
@@ -373,6 +477,7 @@ def run_harness_plan(
                     app_id,
                     f"cat {HANDOFF_DIR}/{name} 2>/dev/null || true",
                     use_run_as=use_run_as,
+                    deadline=deadline,
                 )
                 if not handoff_bridge.request_matches_run(raw_body, run_id):
                     continue
@@ -381,12 +486,18 @@ def run_harness_plan(
                     action=action,
                     raw_body=raw_body,
                     on_handoff=on_handoff,
-                    on_background=lambda seconds: _background_app(serial, seconds),
-                    on_activate=lambda: _activate_app(serial, activity=activity),
-                    post_publish_settle=lambda: time.sleep(
-                        POST_BACKGROUND_PUBLISH_SETTLE_SECONDS
+                    on_background=lambda seconds: _background_app(
+                        serial, seconds, deadline=deadline
                     ),
+                    on_activate=lambda: _activate_app(
+                        serial, activity=activity, deadline=deadline
+                    ),
+                    post_publish_settle=lambda: wait(
+                        POST_BACKGROUND_PUBLISH_SETTLE_SECONDS, deadline
+                    ),
+                    deadline=deadline,
                 )
+                remaining(deadline)
                 _ack_app_handoff(
                     serial,
                     app_id,
@@ -394,6 +505,7 @@ def run_harness_plan(
                     ack_name,
                     use_run_as=use_run_as,
                     remove_req=remove_req,
+                    deadline=deadline,
                 )
                 if sequenced is not None:
                     handled_sequenced.add(name)
@@ -407,6 +519,7 @@ def run_harness_plan(
                     app_id,
                     f"cat {_sh_quote(receipt_name)} 2>/dev/null || true",
                     use_run_as=use_run_as,
+                    deadline=deadline,
                 )
                 if text.strip():
                     try:
@@ -421,20 +534,20 @@ def run_harness_plan(
                         document = parsed
                         break
 
-            time.sleep(POLL)
+            wait(POLL, deadline)
         if document is None:
             raise ReceiptMissing(
                 f"the Android harness did not write {receipt_name} within {timeout:.0f}s"
             )
-        return document
-    finally:
-        _app_shell(
-            serial,
-            app_id,
-            f"rm -rf {PLAN_NAME} {HANDOFF_DIR}",
-            use_run_as=use_run_as,
-            check=False,
-        )
+    except BaseException as primary:
+        try:
+            remove_plan()
+        except Exception as cleanup:  # noqa: BLE001 -- keep the host action error primary.
+            primary.add_note(f"Android IPC cleanup failed: {cleanup}")
+        raise
+    remove_plan()
+    remaining(deadline)
+    return document
 
 
 def run(

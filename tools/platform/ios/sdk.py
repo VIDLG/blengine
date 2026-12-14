@@ -27,6 +27,7 @@ from tools.io.document import read_document
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 XCRUN = "xcrun"
+TEST_RUN_ID_FLAG = "--bleng-test-run-id"
 # How long a launched App gets to publish its native identity for the current run. It writes
 # it during launch, so this only ever waits out a slow start — never a stale instance.
 NATIVE_IDENTITY_WAIT_SECONDS = 30.0
@@ -746,7 +747,7 @@ def read_app_identity(
     )
     launch_document, _ = _identity_json(launch_receipt, 1024 * 1024)
     arguments = launch_document["info"]["arguments"]
-    flag = "--blehub-formal-identity-run-id"
+    flag = TEST_RUN_ID_FLAG
     process = launched.get("process")
     rows = installed.get("installedApplications")
     if (
@@ -862,7 +863,7 @@ def read_app_identity(
             raise ValueError("pinned_only requires the pinned identity")
         return expected_identity
 
-    remote = f"Documents/blehub-formal-identity/{run_id}/"
+    remote = f"Documents/bleng-test-identity/{run_id}/"
 
     def pull(
         filename: str, receipt: str, *, local_name: str | None = None

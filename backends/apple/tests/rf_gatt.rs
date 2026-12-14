@@ -34,9 +34,9 @@ fn uuid(value: &str) -> bleng_core::BluetoothUuid {
 #[ignore = "needs the nRF52840 multifunction fixture and a human-granted privacy permission"]
 fn drives_the_multifunction_fixture() {
     let backend = AppleBackend::new().expect("the process must not already own a backend");
-    let (hub, events) = common::assemble(backend);
+    let (gate, events) = common::assemble(backend);
 
-    hub.dispatch(InitializeCommand {
+    gate.dispatch(InitializeCommand {
         command_id: CommandId { value: 1 },
     })
     .expect("initialize");
@@ -52,7 +52,7 @@ fn drives_the_multifunction_fixture() {
     assert_eq!(snapshot.state, AdapterState::PoweredOn);
 
     let scan_session = ScanSessionId { value: 2 };
-    hub.dispatch(StartScanCommand {
+    gate.dispatch(StartScanCommand {
         command_id: CommandId { value: 3 },
         scan_session_id: scan_session,
         options: ScanOptions {
@@ -75,14 +75,14 @@ fn drives_the_multifunction_fixture() {
         advertisement.local_name, advertisement.rssi, advertisement.advertised_services
     );
     let peripheral_id = advertisement.peripheral_id;
-    hub.dispatch(StopScanCommand {
+    gate.dispatch(StopScanCommand {
         command_id: CommandId { value: 4 },
         scan_session_id: scan_session,
     })
     .expect("stop scan");
 
     let connection = ConnectionId { value: 5 };
-    hub.dispatch(bleng_core::ConnectCommand {
+    gate.dispatch(bleng_core::ConnectCommand {
         command_id: CommandId { value: 6 },
         connection_id: connection,
         peripheral_id,
@@ -106,7 +106,7 @@ fn drives_the_multifunction_fixture() {
     println!("connected: {connected:?}");
 
     let gatt_session = GattSessionId { value: 7 };
-    hub.dispatch(DiscoverGattCommand {
+    gate.dispatch(DiscoverGattCommand {
         command_id: CommandId { value: 8 },
         connection_id: connection,
         gatt_session_id: gatt_session,
@@ -151,7 +151,7 @@ fn drives_the_multifunction_fixture() {
     let read_write = find(common::READ_WRITE_UUID);
     let updates = find(common::UPDATES_UUID);
 
-    hub.dispatch(ReadCharacteristicCommand {
+    gate.dispatch(ReadCharacteristicCommand {
         command_id: CommandId { value: 9 },
         connection_id: connection,
         gatt_session_id: gatt_session,
@@ -167,10 +167,10 @@ fn drives_the_multifunction_fixture() {
         unreachable!()
     };
     println!("read-only={value:02x?}");
-    assert_eq!(value, b"BleHub");
+    assert_eq!(value, b"READ_1");
 
     let echo = vec![0x5a_u8];
-    hub.dispatch(WriteCharacteristicCommand {
+    gate.dispatch(WriteCharacteristicCommand {
         command_id: CommandId { value: 10 },
         connection_id: connection,
         gatt_session_id: gatt_session,
@@ -185,7 +185,7 @@ fn drives_the_multifunction_fixture() {
         })
         .expect("write receipt");
 
-    hub.dispatch(ReadCharacteristicCommand {
+    gate.dispatch(ReadCharacteristicCommand {
         command_id: CommandId { value: 11 },
         connection_id: connection,
         gatt_session_id: gatt_session,
@@ -203,7 +203,7 @@ fn drives_the_multifunction_fixture() {
     println!("read-back={value:02x?}");
     assert_eq!(value, echo);
 
-    hub.dispatch(SetNotificationsCommand {
+    gate.dispatch(SetNotificationsCommand {
         command_id: CommandId { value: 12 },
         connection_id: connection,
         gatt_session_id: gatt_session,
@@ -249,7 +249,7 @@ fn drives_the_multifunction_fixture() {
     println!("notification={value:02x?}");
     assert_eq!(value, vec![0xef]);
 
-    hub.dispatch(ReadRssiCommand {
+    gate.dispatch(ReadRssiCommand {
         command_id: CommandId { value: 14 },
         connection_id: connection,
     })
@@ -261,7 +261,7 @@ fn drives_the_multifunction_fixture() {
         .expect("RSSI result");
     println!("rssi={rssi:?}");
 
-    hub.dispatch(MtuCommand {
+    gate.dispatch(MtuCommand {
         command_id: CommandId { value: 15 },
         connection_id: connection,
         request: None,
@@ -274,7 +274,7 @@ fn drives_the_multifunction_fixture() {
         .expect("MTU result");
     println!("mtu={mtu:?}");
 
-    hub.dispatch(QueryDevicesCommand {
+    gate.dispatch(QueryDevicesCommand {
         command_id: CommandId { value: 16 },
         kind: DeviceQueryKind::Connected,
         service_uuids: vec![uuid(&fixture_service)],
@@ -291,7 +291,7 @@ fn drives_the_multifunction_fixture() {
     println!("connected inventory={devices:?}");
 
     println!("disconnecting");
-    hub.dispatch(bleng_core::DisconnectCommand {
+    gate.dispatch(bleng_core::DisconnectCommand {
         command_id: CommandId { value: 17 },
         connection_id: connection,
     })
@@ -313,6 +313,6 @@ fn drives_the_multifunction_fixture() {
         .expect("disconnected");
     println!("disconnected");
 
-    hub.dispose().expect("dispose");
+    gate.dispose().expect("dispose");
     println!("disposed");
 }

@@ -13,6 +13,7 @@ produced a document. The writers cannot share code (Rust, Kotlin, Swift), so thi
 from __future__ import annotations
 
 import ast
+import json
 import re
 import unittest
 from pathlib import Path
@@ -118,6 +119,22 @@ class ReceiptContractTests(unittest.TestCase):
         for path in sorted(PLUGIN_SRC.glob("*.rs")):
             found |= _declared(_rust_literals(path), TAURI_NAMES)
         self.assertEqual(found, {receipts.TAURI.marker_name})
+
+    def test_scene_claim_name_matches_each_mobile_watcher(self) -> None:
+        claim = json.loads(receipts.SPEC_PATH.read_text(encoding="utf-8"))[
+            "scene_claim"
+        ]
+        self.assertEqual(Path(claim).name, claim)
+        self.assertNotIn(claim, TAURI_NAMES | REACT_NATIVE_NAMES)
+        self.assertNotIn(claim, _rust_literals(WORKBENCH / "lib.rs"))
+        flutter = (
+            PROJECT_ROOT / "tests/consumers/flutter-bleng/lib/scene/scene_runner.dart"
+        )
+        for path, variable in (
+            (RN_INPROC_RUNNER, "CLAIM_NAME"),
+            (flutter, "_claimName"),
+        ):
+            self.assertIn(f"{variable} = '{claim}'", path.read_text(encoding="utf-8"))
 
     def test_the_workbench_embeds_the_spec_instead_of_repeating_names(self) -> None:
         found: set[str] = set()

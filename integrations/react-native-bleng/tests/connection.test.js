@@ -355,6 +355,7 @@ describe('GATT discovery and capabilities', () => {
     }
     const session = {
       sameSession: (other) => other === session,
+      awaitInvalidated: jest.fn().mockResolvedValue(undefined),
       services: () => [service],
       beginReadCharacteristic: jest.fn(() => makeOperation(readSource)),
       beginWriteCharacteristic: jest.fn(() => makeOperation()),
@@ -366,6 +367,52 @@ describe('GATT discovery and capabilities', () => {
     }
     return { session, service, characteristic, descriptor }
   }
+
+  function discover(session) {
+    const connection = wrapConnection(makeConnection({
+      beginDiscoverGatt: () => makeOperation(session),
+    }))
+    return connection.beginDiscoverGatt().wait()
+  }
+
+  it('can wait again on the same GATT generation after a deadline and after invalidation', async () => {
+    const native = makeTopology().session
+    native.awaitInvalidated.mockRejectedValueOnce(ffiError({
+      domain: 3, code: 'bleng.timeout', message: 'GATT observation timed out',
+    }))
+    const session = await discover(native)
+
+    const first = session.awaitInvalidated(25)
+    await expect(first).rejects.toBeInstanceOf(BlengOperationError)
+    await expect(first).rejects.toMatchObject({
+      domain: 'observation', code: 'bleng.timeout', isTimeout: true, message: 'GATT observation timed out',
+    })
+    await expect(session.awaitInvalidated()).resolves.toBeUndefined()
+    await expect(session.awaitInvalidated(1)).resolves.toBeUndefined()
+    expect(native.awaitInvalidated.mock.calls).toEqual([[25], [10_000], [1]])
+  })
+
+  it('validates the invalidation wait budget before calling native', async () => {
+    const native = makeTopology().session
+    const session = await discover(native)
+
+    for (const timeout of [0, 1.5, 86_400_001]) {
+      await expect(session.awaitInvalidated(timeout)).rejects.toMatchObject({
+        failure: { domain: 'input', code: 'invalid_timeout' },
+      })
+    }
+    expect(native.awaitInvalidated).not.toHaveBeenCalled()
+  })
+
+  it('reports an unexpected invalidation failure through the GATT bridge error', async () => {
+    const native = makeTopology().session
+    native.awaitInvalidated.mockRejectedValueOnce(new Error('unexpected native error'))
+    const session = await discover(native)
+
+    await expect(session.awaitInvalidated()).rejects.toMatchObject({
+      failure: { domain: 'delivery', code: 'bridge_failure', message: 'Native GATT bridge failed.' },
+    })
+  })
 
   it('projects services and characteristics with stable ids and copied values', async () => {
     const readSource = new Uint8Array([0x42, 0x6c, 0x65]).buffer
@@ -450,6 +497,135 @@ describe('GATT discovery and capabilities', () => {
     expect(descriptorWritten).not.toBe(descriptorBytes)
     expect(new Uint8Array(descriptorWritten)).toEqual(new Uint8Array([0x01, 0x00]))
     await expect(descriptorOp.wait(1_000)).resolves.toBeUndefined()
+  })
+
+  describe('shared facade contract: notification batches', () => {
+    const { notifications: spec } = require('../../../testkits/facade-contract.json')
+    const { ForeignNotificationEndReason: End } = require('../src/generated/bleng_ffi')
+    const { limit, pollMs, payload } = spec
+    let native, lane
+
+    beforeEach(async () => {
+      native = makeNotifications({ nextObservations: jest.fn() })
+      const topology = makeTopology(new ArrayBuffer(0), new ArrayBuffer(0))
+      topology.session.beginEnableNotifications.mockReturnValue(native)
+      const connection = wrapConnection(makeConnection({
+        beginDiscoverGatt: () => makeOperation(topology.session),
+      }))
+      const session = await connection.beginDiscoverGatt().wait()
+      lane = session.services[0].characteristics[0].beginSubscription()
+      await lane.waitUntilEnabled()
+    })
+
+    it.each(spec.bursts)('drains $values values before the end', async ({ values, sizes }) => {
+      const expected = Array.from({ length: values }, (_, i) => i)
+      const queue = expected.map((i) => Uint8Array.of(i).buffer)
+      native.nextObservations.mockImplementation(async (max) => {
+        const batch = queue.splice(0, max)
+        return { values: batch, ended: batch.length < max ? End.GattInvalidated : undefined }
+      })
+      const seen = []
+      for await (const event of lane.events({ timeoutMs: pollMs })) {
+        seen.push(event.kind === 'value' ? event.value[0] : event.ended.reason)
+        if (seen.length > values + 1) throw new Error('Unexpected extra notification')
+      }
+      expect(seen).toEqual([...expected, spec.end])
+      expect(native.nextObservations.mock.calls).toEqual(sizes.map(() => [limit, pollMs]))
+      expect(native.detach).not.toHaveBeenCalled()
+    })
+
+    it('retries idle between full and partial batches without recopying the tail', async () => {
+      const { FailureDomain } = require('../src/generated/bleng_core')
+      const values = Array.from({ length: limit }, (_, i) => Uint8Array.of(i).buffer)
+      const copy = jest.spyOn(values[limit - 1], 'slice')
+      native.nextObservations.mockResolvedValueOnce({ values })
+        .mockRejectedValueOnce(ffiError({ ...spec.idle, domain: FailureDomain.Observation }))
+        .mockResolvedValueOnce({ values: [Uint8Array.of(limit).buffer], ended: End.GattInvalidated })
+      const seen = []
+      for await (const event of lane.events({ timeoutMs: pollMs })) {
+        seen.push(event.kind === 'value' ? event.value[0] : event.ended.reason)
+      }
+      expect(seen).toEqual([...Array.from({ length: limit + 1 }, (_, i) => i), spec.end])
+      expect(copy).toHaveBeenCalledTimes(1)
+      expect(native.nextObservations.mock.calls).toEqual(Array(3).fill([limit, pollMs]))
+    })
+
+    it('isolates repeated byte windows and keeps the unread tail across invalid waits', async () => {
+      const source = Uint8Array.of(77, ...payload, 88).subarray(1, 1 + payload.length)
+      native.nextObservations.mockResolvedValueOnce({ values: [source, source, new ArrayBuffer(0)] })
+      const first = await lane.nextEvent(pollMs)
+      expect([...first.value]).toEqual(payload)
+      first.value.fill(1)
+      expect([...source]).toEqual(payload)
+      source.fill(2)
+      await expect(lane.nextEvent(0)).rejects.toMatchObject({ code: 'invalid_timeout' })
+      expect([...(await lane.nextEvent(pollMs)).value]).toEqual(payload)
+      expect((await lane.nextEvent(pollMs)).value).toHaveLength(0)
+      expect(native.nextObservations).toHaveBeenCalledTimes(1)
+    })
+
+    it('rejects an overlapping pull before a later batch can overtake the first', async () => {
+      let finish
+      native.nextObservations
+        .mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+        .mockResolvedValueOnce({ values: [Uint8Array.of(3).buffer] })
+      const first = lane.nextEvent(pollMs)
+      const other = lane.nextEvent(pollMs)
+      finish({ values: [Uint8Array.of(1).buffer, Uint8Array.of(2).buffer] })
+      await expect(other).rejects.toMatchObject({ failure: spec.busy })
+      expect((await first).value[0]).toBe(1)
+      expect((await lane.nextEvent(pollMs)).value[0]).toBe(2)
+      expect((await lane.nextEvent(pollMs)).value[0]).toBe(3)
+      expect(native.nextObservations).toHaveBeenCalledTimes(2)
+    })
+
+    it('discards an unread tail and its end on detach, without disabling', async () => {
+      native.nextObservations.mockResolvedValueOnce({
+        values: [Uint8Array.of(1).buffer, Uint8Array.of(2).buffer], ended: End.GattInvalidated,
+      })
+      expect((await lane.nextEvent()).value[0]).toBe(1)
+      lane.detach()
+      await expect(lane.nextEvent()).rejects.toMatchObject({ failure: spec.detached })
+      expect(native.nextObservations).toHaveBeenCalledTimes(1)
+      expect(native.beginDisable).not.toHaveBeenCalled()
+    })
+
+    it('return discards a pending notification without disabling', async () => {
+      let finish
+      native.nextObservations.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      const iterator = lane.events({ timeoutMs: 10 })[Symbol.asyncIterator]()
+      const pending = iterator.next()
+      const closing = iterator.return()
+      finish({ values: [Uint8Array.of(1).buffer] })
+      await expect(pending).resolves.toEqual({ done: true, value: undefined })
+      await expect(closing).resolves.toMatchObject({ done: true })
+      expect(native.nextObservations.mock.calls).toEqual([[limit, 10]])
+      expect(native.detach).toHaveBeenCalledTimes(1)
+      expect(native.beginDisable).not.toHaveBeenCalled()
+    })
+
+    it('drops a late batch before copying its payload', async () => {
+      let finish
+      native.nextObservations.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      const pending = lane.nextEvent(pollMs)
+      lane.detach()
+      const bytes = Uint8Array.from(payload).buffer
+      const copy = jest.spyOn(bytes, 'slice')
+      finish({ values: [bytes], ended: End.ConnectionClosed })
+      await expect(pending).rejects.toMatchObject({ failure: spec.detached })
+      expect(copy).not.toHaveBeenCalled()
+      expect(native.detach).toHaveBeenCalledTimes(1)
+      expect(native.beginDisable).not.toHaveBeenCalled()
+    })
+
+    it('distinguishes a broken empty batch from an overflow terminal', async () => {
+      native.nextObservations.mockResolvedValueOnce({ values: [] })
+        .mockResolvedValueOnce({ values: [], ended: End.Overflow })
+      await expect(lane.nextEvent()).rejects.toMatchObject({ failure: spec.emptyBatch })
+      await expect(lane.nextEvent()).resolves.toMatchObject({
+        kind: 'ended', ended: { reason: spec.overflow.ffi },
+      })
+    })
   })
 
   it('projects the spec subscription lane on a characteristic', async () => {
@@ -709,6 +885,7 @@ describe('cancel receipts', () => {
     const read = makeOperation(new Uint8Array([1]).buffer)
     const session = {
       sameSession: () => true,
+      awaitInvalidated: jest.fn().mockResolvedValue(undefined),
       services: () => [
         {
           id: 10n,

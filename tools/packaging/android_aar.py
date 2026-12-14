@@ -1,4 +1,4 @@
-"""Formal two-component (`bleng_core` + `bleng_ffi`) BLeng Android AAR build and ELF audit."""
+"""Formal two-component (`bleng_core` + `bleng_ffi`) BLEngine Android AAR build and ELF audit."""
 
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ REQUIRED_CONSUMER_RULES = (
 
 
 def run_step(label: str, command: list[str], environment: dict[str, str]) -> None:
-    """Keep build output in BLeng logs, retaining failure status and detail."""
+    """Keep build output in BLEngine logs, retaining failure status and detail."""
     log = WORK_ROOT / "logs" / f"{label}.log"
     print(f"[android-bleng] {label}; log={log}", flush=True)
     result = subprocess.run(
@@ -103,7 +103,7 @@ def validate_bindings(root: Path) -> set[str]:
     }
     actual = {path.relative_to(root) for path in root.rglob("*.kt")}
     if actual != expected:
-        raise RuntimeError(f"unexpected BLeng Kotlin files: {sorted(actual)}")
+        raise RuntimeError(f"unexpected BLEngine Kotlin files: {sorted(actual)}")
     symbols: set[str] = set()
     for relative, package in (
         (Path("dev/bleng_core/bleng_core.kt"), "dev.bleng_core"),
@@ -152,10 +152,10 @@ def validate_symbols(symbols: set[str], expected: set[str]) -> None:
     if components != known_components:
         raise RuntimeError(f"unexpected UniFFI components: {sorted(components)}")
     if any(token in symbol.lower() for symbol in symbols for token in FORBIDDEN):
-        raise RuntimeError("probe/test export in BLeng ELF")
+        raise RuntimeError("probe/test export in BLEngine ELF")
     if exports != expected:
         raise RuntimeError(
-            f"BLeng FFI export mismatch: missing={sorted(expected - exports)}, extra={sorted(exports - expected)}"
+            f"BLEngine FFI export mismatch: missing={sorted(expected - exports)}, extra={sorted(exports - expected)}"
         )
 
 
@@ -180,7 +180,7 @@ def audit_aar(
         images = {name for name in names if name.endswith(".so")}
         if images != expected_images or any(names.count(name) != 1 for name in images):
             raise RuntimeError(
-                f"AAR must contain one BLeng Rust image per ABI: {sorted(images)}"
+                f"AAR must contain one BLEngine Rust image per ABI: {sorted(images)}"
             )
         with zipfile.ZipFile(io.BytesIO(archive.read("classes.jar"))) as classes:
             class_names = classes.namelist()
@@ -192,7 +192,7 @@ def audit_aar(
             if any(
                 token in name.lower() for name in class_names for token in FORBIDDEN
             ):
-                raise RuntimeError("probe/test class in BLeng AAR")
+                raise RuntimeError("probe/test class in BLEngine AAR")
         for target in TARGETS:
             image = WORK_ROOT / "audit" / target.abi / library_name
             image.parent.mkdir(parents=True, exist_ok=True)
@@ -223,7 +223,6 @@ def audit_aar(
 
 def gradle(project: Path, *tasks: str) -> list[str]:
     return [
-        "rtk",
         "gradle",
         "-p",
         str(project),
@@ -239,7 +238,7 @@ def main() -> int:
     parser.add_argument(
         "--audit-only",
         action="store_true",
-        help="audit the already staged BLeng AAR",
+        help="audit the already staged BLEngine AAR",
     )
     args = parser.parse_args()
     try:
@@ -265,7 +264,7 @@ def main() -> int:
                 library_name=BLENG_LIBRARY_NAME,
             )
             return 0
-        # Only this BLeng lane's generated and published outputs are replaced.
+        # Only this BLEngine lane's generated and published outputs are replaced.
         print("[android-bleng] resetting staging", flush=True)
         for root in (GENERATED_ROOT, MAVEN_ROOT):
             if root.exists():
@@ -273,7 +272,6 @@ def main() -> int:
         run_step(
             "host-library",
             [
-                "rtk",
                 "cargo",
                 "build",
                 "--quiet",
@@ -301,7 +299,6 @@ def main() -> int:
         run_step(
             "generate-kotlin",
             [
-                "rtk",
                 "cargo",
                 "run",
                 "--quiet",
@@ -363,7 +360,7 @@ def main() -> int:
         )
         staged = MAVEN_ROOT / ARTIFACT_PATH
         if staged.read_bytes() != built.read_bytes():
-            raise RuntimeError("published BLeng AAR differs from audited build")
+            raise RuntimeError("published BLEngine AAR differs from audited build")
         audit_aar(staged, nm, expected, library_name=BLENG_LIBRARY_NAME)
         print(f"bleng_android_aar={staged}")
         return 0

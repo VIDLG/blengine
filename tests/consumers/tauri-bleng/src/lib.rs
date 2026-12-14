@@ -16,12 +16,15 @@ use std::error::Error;
 
 use tauri_plugin_bleng::BackendChoice;
 
+#[cfg(any(target_os = "ios", test))]
+mod restoration;
+
 /// The receipt contract the host tools read (one declaration: `tests/scenes/spec/receipts.json`).
 ///
 /// The workbench is a test host, so it embeds the spec rather than repeating a lane's file names:
 /// the path the device writes and the path the host reads are the same string, and a rename is one
 /// diff plus a rebuild.
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 mod contract {
     use std::collections::BTreeMap;
     use std::sync::OnceLock;
@@ -30,6 +33,7 @@ mod contract {
 
     #[derive(serde::Deserialize)]
     struct Document {
+        scene_claim: String,
         lanes: BTreeMap<String, Lane>,
     }
 
@@ -45,6 +49,7 @@ mod contract {
     /// `bootstrap_receipt` on Android; `scene_receipt` on both).
     #[allow(dead_code)]
     pub struct Names {
+        pub scene_claim: String,
         pub plan: String,
         pub scene_receipt: String,
         pub bootstrap_receipt: String,
@@ -57,6 +62,7 @@ mod contract {
                 serde_json::from_str(SPEC).expect("tests/scenes/spec/receipts.json is malformed");
             let lane = &document.lanes["tauri"];
             Names {
+                scene_claim: document.scene_claim,
                 plan: lane.plan.clone().expect("the tauri lane declares a plan"),
                 scene_receipt: lane.scene_receipt.clone(),
                 bootstrap_receipt: lane
@@ -131,17 +137,25 @@ fn requested_owner() -> Result<Option<BackendChoice>, Box<dyn Error>> {
 /// the default (`info`). A second call (desktop `main`, then a mobile entry point) is a no-op
 /// instead of a panic.
 pub fn init_logging() {
+    #[cfg(not(target_os = "ios"))]
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
 
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    #[cfg(target_os = "ios")]
+    {
+        let documents =
+            std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join("Documents"));
+        let _ = restoration::subscriber(documents.as_deref(), filter).try_init();
+    }
+    #[cfg(not(target_os = "ios"))]
     let registry = tracing_subscriber::registry().with(filter);
     #[cfg(target_os = "android")]
     let _ = registry
         .with(tracing_android::layer("blengine").expect("logcat must be reachable"))
         .try_init();
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let _ = registry
         .with(
             tracing_subscriber::fmt::layer()
@@ -381,6 +395,66 @@ fn observe_adapter<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     });
 }
 
+// The watcher is serial. One durable claim covers a crash before publication,
+// while a run-specific receipt covers older completed runs.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn claim_scene(
+    plan: &std::path::Path,
+    run_id: Option<&str>,
+    receipt: &std::path::Path,
+) -> std::io::Result<bool> {
+    use std::fs;
+    let Some(id) = run_id.filter(|id| !id.is_empty()) else {
+        return Ok(true);
+    };
+    let scoped = plan.with_file_name(format!("bleng-scene-receipt-{id}.json"));
+    if scoped.try_exists()? || (receipt != scoped && scene_has_run_id(receipt, id)) {
+        return Ok(false);
+    }
+    let claim = plan.with_file_name(&contract::names().scene_claim);
+    match fs::read_to_string(&claim) {
+        Ok(last) if last.trim() == id => return Ok(false),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let pending = claim.with_extension("txt.tmp");
+    fs::write(&pending, id)?;
+    fs::rename(pending, claim)?;
+    Ok(true)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn scene_has_run_id(path: &std::path::Path, id: &str) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|value| value["run_id"].as_str() == Some(id))
+}
+
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn remove_current_plan(path: &std::path::Path, id: &str) {
+    if scene_has_run_id(path, id) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn admit_scene(path: &std::path::Path, plan: &scene::Plan, out: &std::path::Path) -> bool {
+    match claim_scene(path, plan.run_id.as_deref(), out) {
+        Ok(fresh) => fresh,
+        Err(error) => {
+            scene::write_plan_error(
+                out,
+                &plan.scene,
+                plan.run_id.as_deref(),
+                &format!("cannot claim scene: {error}"),
+            );
+            false
+        }
+    }
+}
+
 /// Runs the plan the host tool left beside the receipt.
 ///
 /// Watches `directory` for `bleng-scene.json`, reopening a freshly retired BLE owner between
@@ -420,13 +494,15 @@ fn spawn_plan_watcher<R: tauri::Runtime>(
                             .run_id
                             .as_ref()
                             .is_some_and(|id| seen_run_ids.contains(id));
-                        if already_ran {
-                            let _ = std::fs::remove_file(&plan_path);
+                        let out = target_dir.join(match &plan.run_id {
+                            Some(id) => format!("bleng-scene-receipt-{id}.json"),
+                            None => default_receipt_name.clone(),
+                        });
+                        if already_ran || !admit_scene(&plan_path, &plan, &out) {
+                            if let Some(id) = &plan.run_id {
+                                remove_current_plan(&plan_path, id);
+                            }
                         } else {
-                            let receipt_name = match &plan.run_id {
-                                Some(id) => format!("bleng-scene-receipt-{id}.json"),
-                                None => default_receipt_name.clone(),
-                            };
                             if let Some(id) = &plan.run_id {
                                 if seen_run_ids.len() >= 256 {
                                     seen_run_ids.clear();
@@ -435,7 +511,6 @@ fn spawn_plan_watcher<R: tauri::Runtime>(
                             } else {
                                 let _ = std::fs::remove_file(&plan_path);
                             }
-                            let out = target_dir.join(receipt_name);
                             if tauri_plugin_bleng::is_retired(&app) {
                                 if let Err(error) = tauri_plugin_bleng::reopen(&app).await {
                                     scene::write_plan_error(
@@ -444,8 +519,8 @@ fn spawn_plan_watcher<R: tauri::Runtime>(
                                         plan.run_id.as_deref(),
                                         &error,
                                     );
-                                    if plan.run_id.is_some() {
-                                        let _ = std::fs::remove_file(&plan_path);
+                                    if let Some(id) = &plan.run_id {
+                                        remove_current_plan(&plan_path, id);
                                     }
                                     continue;
                                 }
@@ -454,8 +529,8 @@ fn spawn_plan_watcher<R: tauri::Runtime>(
                             scene::run(&app, &plan, &out).await;
                             // Delete run-scoped plan only AFTER the receipt is published so an
                             // in-flight `devicectl device copy to` never sees the file vanish.
-                            if plan.run_id.is_some() {
-                                let _ = std::fs::remove_file(&plan_path);
+                            if let Some(id) = &plan.run_id {
+                                remove_current_plan(&plan_path, id);
                             }
                         }
                     }
@@ -500,7 +575,7 @@ fn run_scene_in<R: tauri::Runtime>(app: &tauri::AppHandle<R>, directory: &std::p
 }
 
 /// Runs the plan the launch named, or watches `Documents/bleng-scene.json` when launched
-/// under a formal managed identity (`--blehub-formal-identity-run-id <uuid>`).
+/// under a formal managed identity (`--bleng-test-run-id <uuid>`).
 #[cfg(target_os = "ios")]
 fn run_requested_scene<R: tauri::Runtime>(app: &tauri::AppHandle<R>, formal_session: bool) {
     if let Some(plan_path) = scene_plan_from_environment() {
@@ -513,6 +588,9 @@ fn run_requested_scene<R: tauri::Runtime>(app: &tauri::AppHandle<R>, formal_sess
             .unwrap_or_else(|| plan_path.with_file_name(&contract::names().scene_receipt));
         match scene::read_plan(&plan_path) {
             Ok(plan) => {
+                if !admit_scene(&plan_path, &plan, &out) {
+                    return;
+                }
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     scene::run(&app, &plan, &out).await;
@@ -551,7 +629,7 @@ fn start_ios_formal_identity(bundle_id: &str) -> bool {
     let bundle_id = bundle_id.to_owned();
     let root = std::path::PathBuf::from(home)
         .join("Documents")
-        .join("blehub-formal-identity")
+        .join("bleng-test-identity")
         .join(&run_id);
     if std::fs::create_dir_all(&root).is_err() {
         return false;
@@ -612,7 +690,7 @@ where
     S: AsRef<str>,
 {
     let items: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
-    let flag = "--blehub-formal-identity-run-id";
+    let flag = "--bleng-test-run-id";
     if items
         .iter()
         .any(|item| item.starts_with(&format!("{flag}=")))

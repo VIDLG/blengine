@@ -14,11 +14,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import direct_fixture
-from ..btp_session import BtpSession
-from ..fault_control import FaultController
-from ..gap_commands import GapCommands
-from ..gatt_commands import GattAttribute, GattAttributeValue
+from tests.peripherals.nrftest_fixture import direct_fixture
+from tests.peripherals.nrftest_fixture.btp_session import BtpSession
+from tests.peripherals.nrftest_fixture.fault_control import FaultController
+from tests.peripherals.nrftest_fixture.gap_commands import GapCommands
+from tests.peripherals.nrftest_fixture.gatt_commands import (
+    GattAttribute,
+    GattAttributeValue,
+)
+
 from .fault_emulator import Clock, Wire
 from .session_receipts import fake_attempt
 

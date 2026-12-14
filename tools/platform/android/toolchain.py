@@ -13,6 +13,7 @@ from pathlib import Path
 from tools.local_config import ConfiguredPath, resolve_android_sdk_root
 
 ANDROID_CLI_VERSION_POLICY = "official-current"
+ANDROID_SERIAL_ENV = "BLENG_ANDROID_SERIAL"
 AVD_NAME = "medium_phone"
 AVD_PROFILE = "medium_phone"
 
@@ -369,7 +370,7 @@ def adb_executable() -> Path:
     return Path(resolved).resolve() if resolved is not None else managed
 
 
-def adb_environment() -> dict[str, str]:
+def adb_environment(*, serial: str | None = None) -> dict[str, str]:
     executable = adb_executable()
     if not executable.is_file():
         raise RuntimeError(
@@ -390,6 +391,8 @@ def adb_environment() -> dict[str, str]:
     environment["PATH"] = os.pathsep.join(
         (str(executable.parent), environment.get("PATH", ""))
     )
+    if serial:
+        environment[ANDROID_SERIAL_ENV] = serial
     return environment
 
 
@@ -439,7 +442,7 @@ def select_test_device(
 
     environment = environment or toolchain_environment()
     devices = _connected_devices(environment)
-    explicit_serial = environment.get("BLEHUB_ANDROID_SERIAL") or environment.get(
+    explicit_serial = environment.get(ANDROID_SERIAL_ENV) or environment.get(
         "ANDROID_SERIAL"
     )
     if explicit_serial:
@@ -474,7 +477,7 @@ def select_test_device(
         serials = ", ".join(device.serial for device in candidates)
         raise RuntimeError(
             f"multiple ready Android {candidates[0].kind} devices found: {serials}; "
-            "set BLEHUB_ANDROID_SERIAL to select one explicitly"
+            f"set {ANDROID_SERIAL_ENV} to select one explicitly"
         )
     if mode == "physical":
         raise RuntimeError(
@@ -488,7 +491,7 @@ def select_test_device(
         serials = ", ".join(device.serial for device in emulators)
         raise RuntimeError(
             f"multiple ready Android emulators found: {serials}; "
-            "set BLEHUB_ANDROID_SERIAL to select one explicitly"
+            f"set {ANDROID_SERIAL_ENV} to select one explicitly"
         )
 
     start_emulator()
@@ -636,7 +639,7 @@ def report(*, require_complete: bool) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Install and verify BleHub's pinned Android SDK/NDK toolchain."
+        description="Install and verify BLEngine's pinned Android SDK/NDK toolchain."
     )
     parser.add_argument(
         "command",

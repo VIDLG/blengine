@@ -23,12 +23,13 @@ from pathlib import Path
 from traceback import format_exception_only
 from typing import Any, Protocol
 
-from tests.peripherals.nrf52840 import fixture_session
-from tests.peripherals.nrf52840.direct_fixture import (
+from tests.peripherals.nrftest_fixture import fixture_session
+from tests.peripherals.nrftest_fixture.direct_fixture import (
     AdvertisingCloseReceipt,
     DirectFixture,
 )
-from tests.peripherals.nrf52840.fixture_session import FixtureSession
+from tests.peripherals.nrftest_fixture.fixture_session import FixtureSession
+
 from tools.io.capture import publish_new_json
 from tools.platform.android.candidate import AndroidCandidateOwner
 from tools.platform.android.state_control import AndroidRadioController
@@ -117,6 +118,46 @@ class SceneDriver(Protocol):
     def require_closed(self) -> None: ...
 
     def close(self, deadline: float) -> None: ...
+
+
+def cleanup_scene_fixture(
+    fixture: DirectFixture,
+    *,
+    session_id: str,
+    resource_identity: str,
+    deadline: float,
+    cleanup: Callable[[str, Callable[[], None]], object],
+    started: bool = True,
+    start_attempted: bool = True,
+) -> dict[str, Any] | None:
+    """Retire one owned fixture, on either side of prepared scene admission."""
+    closed = None
+
+    def close_fixture() -> None:
+        nonlocal closed
+        if not started:
+            if start_attempted:
+                raise RuntimeError(
+                    "failed fixture startup has no verified advertising-inactive receipt"
+                )
+            return
+        # The App's disconnect can still be queued. Only a settled fixture may
+        # attempt the one-shot passive close, even after phone ownership is lost.
+        fixture.settle_no_peer(deadline=deadline)
+        receipt = fixture.stop_advertising_and_close(deadline=deadline)
+        if (
+            type(receipt) is not AdvertisingCloseReceipt
+            or receipt.session_id != session_id
+            or receipt.resource_identity != resource_identity
+        ):
+            raise RuntimeError("foreign passive fixture close receipt")
+        closed = asdict(receipt)
+
+    cleanup("fixture.close", close_fixture)
+    if closed is None:
+        # Record local release independently. It never retries a wire mutation.
+        cleanup("fixture.resources", fixture.close_resources)
+    return closed
 
 
 def run_prepared_scene(
@@ -287,6 +328,7 @@ def run_prepared_scene(
         def require_app_authority() -> None:
             http_budget(deadline)
             candidate.require_scan_authority()
+            require_fixture()
             http_budget(deadline)
 
         def require_app_identity() -> None:
@@ -315,6 +357,7 @@ def run_prepared_scene(
             "require_app_identity": require_app_identity,
             "require_click_identity": require_click_identity,
             "require_app_authority": require_app_authority,
+            "deadline": deadline,
             "timeout": min(_remaining(deadline), MAX_SCENE_SECONDS),
             "observations": observations,
             "startup_snapshot": result["startup_snapshot"],
@@ -330,8 +373,14 @@ def run_prepared_scene(
                 f"the {scene.name} scene needs at least {scene.min_seconds}s of scenario "
                 f"budget; this run declares {scene_options['timeout']:.0f}s"
             )
-        with phase_scope(progress, "scene", kind=scene.kind):
+        # The pinned fixture's notification publisher has no deadline argument.
+        # Bound its BTP requests too, and leave this scope before owned cleanup.
+        with (
+            phase_scope(progress, "scene", kind=scene.kind),
+            fixture._session.budget(deadline),
+        ):
             scene_driver.drive(scene, scene_options)
+            _remaining(deadline)
         if result["observations"] != list(scene.trace):
             raise RuntimeError(f"incomplete formal {scene.name} observation trace")
         result["scenario_status"] = "passed"
@@ -355,21 +404,6 @@ def run_prepared_scene(
             if not isinstance(error, Exception):
                 interruptions.append(error)
 
-    def close_fixture() -> None:
-        # Even after phone loss/expiry, the independently owned fixture must release
-        # its own resources. Its passive close checks its lease and wire deadline.
-        # The disconnect is the App's act, not ours, and its GAP events are still queued
-        # here; the fixture settles that itself before the one-shot close.
-        fixture.settle_no_peer(deadline=cleanup_deadline)
-        receipt = fixture.stop_advertising_and_close(deadline=cleanup_deadline)
-        if (
-            type(receipt) is not AdvertisingCloseReceipt
-            or receipt.session_id != plan.session_id
-            or receipt.resource_identity != plan.resource_identity
-        ):
-            raise RuntimeError("foreign passive fixture close receipt")
-        result["fixture_close"] = asdict(receipt)
-
     cleanup("driver.close", lambda: scene_driver.close(deadline=cleanup_deadline))
     if not session_owned:
         cleanup(
@@ -380,7 +414,13 @@ def run_prepared_scene(
                 release_retained=release_retained_app,
             ),
         )
-    cleanup("fixture.close", close_fixture)
+    result["fixture_close"] = cleanup_scene_fixture(
+        fixture,
+        session_id=plan.session_id,
+        resource_identity=plan.resource_identity,
+        deadline=cleanup_deadline,
+        cleanup=cleanup,
+    )
     cleanup("fixture.evidence", require_snapshots)
     prepared_sha: str | None = None
 

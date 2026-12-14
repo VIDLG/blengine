@@ -1,22 +1,21 @@
-# 对外坐标系命名（2026-12-06 对齐四层架构）
+# 对外坐标系命名
 
-> **2026-12-06 更新**：2026-12-05 四层架构与命名大一统已彻底退役历史 `blehub*` / `bleng-protocol` /
-> `BleHubUniFfi` / `BleHubApple` / `blehub-android` / `blehub-uniffi` 名称。当前生效的对外坐标系以下表为准；
-> §1–§3 保留 2026-11-29 坐标迁移的历史决策脉络供追溯。
+§0 列出 BLEngine 当前使用的包名和标识。§1–§3 保留 2026-11-29 坐标迁移时的名称与决策。
 
 ## 0. 当前生效结论
 
-| 层 | 当前命名 | 状态 |
+| 用途 | 当前命名 | 状态 |
 |---|---|---|
 | npm scope（对外 `dist/` 三条线） | `@blengine/bleng-core`、`@blengine/react-native-bleng`、`@blengine/tauri-bleng` | **已执行** |
 | npm（内部守护进程线协议，不进 `dist/`） | `@blengine/bleng-wire`（`crates/bleng-wire/ts`） | **已执行** |
-| Maven group & artifact（单 AAR） | **`dev.blengine:bleng`**（含 Rust Android 后端、`BlengSeam`、Kotlin UniFFI 绑定） | **已执行** |
-| `dist/` 目录名 | npm 用 npm 名；原生包用产品标签 `bleng-android` / `bleng-apple` | **已执行** |
-| 版本 / license | 根 `VERSION` = `0.0.1`；MIT（由 `tools/tests/packaging/test_versions.py` 守卫） | **已执行** |
-| RN 适配器 pod / SPM 包 | **`BlengReactNative`**（iOS ObjC++ TurboModule；Android `dev.blengine.reactnative` + `dev.blengine.reactnative.bridge`） | **已执行** |
-| Apple UniFFI 镜像 pod / SPM 包（单包） | **`BlengFfi`**（+ `BlengFfiNative.xcframework`；原 `BleHubUniFfi` / `BleHubApple` 已合并并退役） | **已执行** |
-| Android Java seam & Kotlin 绑定包名 | Java seam：`dev.blengine.bleng.rust.*`；AAR Kotlin 绑定：`dev.bleng_core` / `dev.bleng_ffi` | **已执行** |
-| Tauri 插件（Rust crate + Android 插件半） | `tauri-plugin-bleng`（`publish = false`）；Android Gradle namespace `dev.blengine.bleng` | **已执行** |
+| Flutter pub 包 | [`flutter_bleng`](../../../integrations/flutter-bleng/pubspec.yaml)（`publish_to: none`），iOS 和 macOS 的 SwiftPM 产品名为 `flutter-bleng` | **已执行** |
+| Maven group & artifact（RN 与 Flutter 共用的单个 AAR） | **`dev.blengine:bleng`**（含 `libbleng_ffi.so`、Java 接缝、生命周期支持和 Kotlin UniFFI 绑定） | **已执行** |
+| `dist/` 目录名 | npm 和 pub 沿用包名，原生包用产品标签 `bleng-android` / `bleng-apple` | **已执行** |
+| 版本 / license | 版本取自根目录的 [`VERSION`](../../../VERSION)，许可证为 MIT。由 `tools/tests/packaging/test_versions.py` 校验 | **已执行** |
+| RN 适配器 | iOS SwiftPM 包名为 [`BlengReactNative`](../../../integrations/react-native-bleng/Package.swift)，`BlengReactNative.podspec` 仅供 CLI 自动链接发现。Android 使用 `dev.blengine.reactnative` 和 `dev.blengine.reactnative.bridge` | **已执行** |
+| Apple 原生包与二进制目标 | [`BlengFfi`](../../../crates/bleng-ffi/apple/Package.swift) 包含生成的 Swift 封装。RN 和 Flutter 的 SwiftPM 清单直接引用 `BlengFfiNative`，共用 `BlengFfiNative-<v>.xcframework.zip` | **已执行** |
+| Android Java 接缝与 Kotlin 绑定 | Java 接缝位于 `dev.blengine.bleng.rust`，AAR 中的 Kotlin 绑定位于 `dev.bleng_core` 和 `dev.bleng_ffi` | **已执行** |
+| Tauri 插件（Rust crate 和 Android 子工程） | `tauri-plugin-bleng`（`publish = false`），Android Gradle namespace 为 `dev.blengine.bleng` | **已执行** |
 | App / bundle 身份（样例与测试宿主） | `dev.blengine.<role>`（测试宿主、取证 App、Tauri 应用、桌面 launchd job） | **已执行**（见 §3.2） |
 
 > 历史背景（2026-11-29 迁移记录，保留供审计）：下方 §1–§3 记录了最初从 `dev.blehub` 迁到 `dev.blengine` 时的分析与边界取舍；其中提到的 `blehub-*`、`BleHubApple`、`platforms/*` 均已在 2026-12-05 重构中进一步收敛为上述单层命名。

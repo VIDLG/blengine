@@ -32,7 +32,10 @@ from tools.platform.handoff_bridge import (
     FAST_POLL_SECONDS,
     dispatch_handoff_request,
     parse_request_name,
+    plan_deadline,
+    remaining,
     request_matches_run,
+    wait,
 )
 from tools.scenes import handoffs, receipts
 
@@ -85,10 +88,11 @@ def copy_to_container(
     *,
     timeout: float = 10.0,
     attempts: int = 3,
+    deadline: float | None = None,
 ) -> None:
     last_error: BaseException | None = None
-    sdk_timeout = _devicectl_timeout_arg(timeout)
     for attempt in range(max(1, attempts)):
+        sdk_timeout = _devicectl_timeout_arg(remaining(deadline, timeout))
         try:
             _devicectl(
                 "device",
@@ -106,13 +110,14 @@ def copy_to_container(
                 str(source),
                 "--destination",
                 destination,
-                timeout=timeout + 2.0,
+                timeout=remaining(deadline, timeout + 2.0),
             )
+            remaining(deadline)
             return
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             last_error = error
             if attempt + 1 < attempts:
-                time.sleep(0.3 * (attempt + 1))
+                wait(0.3 * (attempt + 1), deadline)
     assert last_error is not None
     raise last_error
 
@@ -125,6 +130,7 @@ def copy_from_container(
     *,
     check: bool = False,
     timeout: float = 10.0,
+    deadline: float | None = None,
 ) -> bool:
     try:
         result = _devicectl(
@@ -134,7 +140,7 @@ def copy_from_container(
             "--device",
             device,
             "--timeout",
-            _devicectl_timeout_arg(timeout),
+            _devicectl_timeout_arg(remaining(deadline, timeout)),
             "--domain-type",
             "appDataContainer",
             "--domain-identifier",
@@ -144,8 +150,9 @@ def copy_from_container(
             "--destination",
             str(destination),
             check=check,
-            timeout=timeout + 2.0,
+            timeout=remaining(deadline, timeout + 2.0),
         )
+        remaining(deadline)
     except subprocess.TimeoutExpired:
         if check:
             raise
@@ -180,7 +187,9 @@ def activate_app(device: str, bundle_id: str, *, timeout: float = 30.0) -> None:
     launch_app(device, bundle_id, env=None, terminate_existing=False, timeout=timeout)
 
 
-def background_app(device: str, seconds: float, *, timeout: float = 30.0) -> None:
+def background_app(
+    device: str, seconds: float, *, timeout: float = 30.0, deadline: float | None = None
+) -> None:
     """Move our app to the background by activating Settings, and hold for `seconds`.
 
     Leaves our app backgrounded so subsequent host `publish` actions happen while backgrounded;
@@ -194,12 +203,14 @@ def background_app(device: str, seconds: float, *, timeout: float = 30.0) -> Non
         device,
         BACKGROUND_HOST_BUNDLE_ID,
         check=True,
-        timeout=timeout,
+        timeout=remaining(deadline, timeout),
     )
-    time.sleep(seconds)
+    wait(seconds, deadline)
 
 
-def _ack_handoff(device: str, bundle_id: str, ack_name: str, scratch: Path) -> None:
+def _ack_handoff(
+    device: str, bundle_id: str, ack_name: str, scratch: Path, *, deadline: float | None
+) -> None:
     ack_file = scratch / ack_name
     ack_file.write_text("ready\n", encoding="ascii")
     last_error: BaseException | None = None
@@ -211,12 +222,13 @@ def _ack_handoff(device: str, bundle_id: str, ack_name: str, scratch: Path) -> N
                 ack_file,
                 f"{HANDOFF_DIR}/{ack_name}",
                 attempts=1,
+                deadline=deadline,
             )
             return
-        except BaseException as exc:  # noqa: BLE001
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             last_error = exc
             if attempt < 2:
-                time.sleep(0.25)
+                wait(0.25, deadline)
     assert last_error is not None
     raise last_error
 
@@ -232,12 +244,13 @@ def _poll_ios_handoffs_once(
     handled: set[str],
     scratch: Path,
     run_id: str | None = None,
+    deadline: float | None = None,
 ) -> None:
     """Pull `Documents/handoff/` once, execute any new host request once, and push its ack."""
     shutil.rmtree(local_handoff, ignore_errors=True)
     local_handoff.mkdir(parents=True, exist_ok=True)
     pulled = copy_from_container(
-        device, bundle_id, HANDOFF_DIR, local_handoff, check=False
+        device, bundle_id, HANDOFF_DIR, local_handoff, check=False, deadline=deadline
     )
     if not pulled:
         return
@@ -251,12 +264,12 @@ def _poll_ios_handoffs_once(
     bg_fn = (
         on_background
         if on_background is not None
-        else lambda seconds: background_app(device, seconds)
+        else lambda seconds: background_app(device, seconds, deadline=deadline)
     )
     act_fn = (
         on_activate
         if on_activate is not None
-        else lambda: activate_app(device, bundle_id)
+        else lambda: activate_app(device, bundle_id, timeout=remaining(deadline, 30))
     )
     for entry in entries:
         name = entry.name
@@ -272,13 +285,15 @@ def _poll_ios_handoffs_once(
             on_handoff=on_handoff,
             on_background=bg_fn,
             on_activate=act_fn,
-            post_publish_settle=lambda: time.sleep(
-                POST_BACKGROUND_PUBLISH_SETTLE_SECONDS
+            post_publish_settle=lambda: wait(
+                POST_BACKGROUND_PUBLISH_SETTLE_SECONDS, deadline
             ),
+            deadline=deadline,
         )
         if dispatched:
             handled.add(name)
-            _ack_handoff(device, bundle_id, ack_name, scratch)
+            remaining(deadline)
+            _ack_handoff(device, bundle_id, ack_name, scratch, deadline=deadline)
 
 
 def _serve_ios_handoffs(
@@ -328,6 +343,7 @@ def run_harness_plan(
     bundle_id: str,
     plan: dict[str, Any],
     timeout: float,
+    deadline: float | None = None,
     on_handoff: Callable[[str], None],
     on_background: Callable[[float], None] | None = None,
     on_activate: Callable[[], None] | None = None,
@@ -341,8 +357,9 @@ def run_harness_plan(
     All `devicectl` container copies run sequentially on one loop so concurrent house_arrest
     sessions never contend on the same app container.
     """
+    deadline = plan_deadline(timeout, deadline)
     if app_path is not None:
-        install_app(device, app_path)
+        install_app(device, app_path, timeout=remaining(deadline, 120))
 
     run_id = plan.get("run_id") if isinstance(plan.get("run_id"), str) else None
     remote_receipt = receipt_container_path(run_id)
@@ -351,7 +368,8 @@ def run_harness_plan(
         scratch = Path(tmp)
         plan_file = scratch / receipts.TAURI.plan_name
         plan_file.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
-        copy_to_container(device, bundle_id, plan_file, PLAN_NAME)
+        copy_to_container(device, bundle_id, plan_file, PLAN_NAME, deadline=deadline)
+        remaining(deadline)
 
         if launch:
             launch_app(
@@ -363,6 +381,7 @@ def run_harness_plan(
                     "BLENG_BOOTSTRAP_RECEIPT": BOOTSTRAP_RECEIPT,
                 },
                 terminate_existing=True,
+                timeout=remaining(deadline, 60),
             )
 
         local_handoff = scratch / "pulled-handoff"
@@ -373,7 +392,6 @@ def run_harness_plan(
             for step in raw_steps
         )
         receipt_local = scratch / Path(remote_receipt).name
-        deadline = time.monotonic() + timeout
         document: dict[str, Any] | None = None
         while time.monotonic() < deadline:
             if has_handoffs:
@@ -387,11 +405,18 @@ def run_harness_plan(
                     handled=handled,
                     scratch=scratch,
                     run_id=run_id,
+                    deadline=deadline,
                 )
+            remaining(deadline)
             receipt_local.unlink(missing_ok=True)
             if (
                 copy_from_container(
-                    device, bundle_id, remote_receipt, receipt_local, check=False
+                    device,
+                    bundle_id,
+                    remote_receipt,
+                    receipt_local,
+                    check=False,
+                    deadline=deadline,
                 )
                 and receipt_local.is_file()
             ):
@@ -406,9 +431,10 @@ def run_harness_plan(
                 ):
                     document = parsed
                     break
-            time.sleep(POLL)
+            wait(POLL, deadline)
         if document is None:
             raise IosDeviceSceneError(
                 f"the iOS harness did not write {remote_receipt} within {timeout:.0f}s"
             )
+        remaining(deadline)
         return document

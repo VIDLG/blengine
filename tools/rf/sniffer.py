@@ -47,14 +47,14 @@ def resolve_port(argument: str | None = None) -> str:
         configured = resolve_local_value(
             "peripheral_nrf52840",
             "sniffer_port",
-            "BLEHUB_NRF52840_SNIFFER_PORT",
+            "BLENG_NRF52840_SNIFFER_PORT",
             None,
         )
         value = _non_empty(configured.value)
     if value is None:
         raise BleSnifferError(
             "sniffer port is unset; pass --port or configure "
-            "peripheral_nrf52840.sniffer_port / BLEHUB_NRF52840_SNIFFER_PORT"
+            "peripheral_nrf52840.sniffer_port / BLENG_NRF52840_SNIFFER_PORT"
         )
     return value
 
@@ -63,13 +63,13 @@ def resolve_nrfutil_home(argument: str | None = None) -> Path:
     value = _non_empty(argument)
     if value is None:
         configured = resolve_local_value(
-            "tools", "nrfutil_home", "BLEHUB_NRFUTIL_HOME", None
+            "tools", "nrfutil_home", "BLENG_NRFUTIL_HOME", None
         )
         value = _non_empty(configured.value)
     if value is None:
         raise BleSnifferError(
             "nrfutil home is unset; pass --nrfutil-home or configure "
-            "tools.nrfutil_home / BLEHUB_NRFUTIL_HOME"
+            "tools.nrfutil_home / BLENG_NRFUTIL_HOME"
         )
     home = Path(os.path.expandvars(value)).expanduser()
     if not home.is_absolute():

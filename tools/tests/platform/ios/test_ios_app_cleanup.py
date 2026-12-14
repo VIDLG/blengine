@@ -103,7 +103,7 @@ class ProcessesInsideTests(unittest.TestCase):
             running(7),
             # A different container of the same bundle is not this installation.
             {
-                "executable": "file:///private/var/containers/Bundle/Application/9999/candidate.app/BleHubBlengHost",
+                "executable": "file:///private/var/containers/Bundle/Application/9999/candidate.app/BlengHost",
                 "processIdentifier": 8,
             },
             # A nested executable inside the App is not the App's own process.
@@ -121,8 +121,8 @@ class ProcessesInsideTests(unittest.TestCase):
     def test_a_malformed_inventory_is_a_refusal(self) -> None:
         for processes in (
             ["not-a-row"],
-            [{"executable": DIRECTORY + "/BleHubBlengHost", "processIdentifier": 0}],
-            [{"executable": DIRECTORY + "/BleHubBlengHost"}],
+            [{"executable": DIRECTORY + "/BlengHost", "processIdentifier": 0}],
+            [{"executable": DIRECTORY + "/BlengHost"}],
         ):
             with (
                 self.subTest(processes=processes),

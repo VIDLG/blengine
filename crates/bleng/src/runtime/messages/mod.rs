@@ -1,5 +1,7 @@
 //! Actor mailbox protocol: command requests, asynchronous inputs, and waiter control.
 
+use std::sync::Arc;
+
 use bleng_core::{CommandDispatchError, CommandId};
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
@@ -67,10 +69,11 @@ pub(crate) struct BeginItem {
 /// Items placed in the actor's single FIFO inbox.
 ///
 /// Using one FIFO preserves exact causality between synchronous callbacks pushed during native
-/// `dispatch(hub)` (`InboxItem::Ingress`) and the subsequent dispatch result (`InboxItem::Internal`),
+/// `dispatch(gate)` (`InboxItem::Ingress`) and the subsequent dispatch result (`InboxItem::Internal`),
 /// while bounded permits on `Begin` (64) and `Ingress` (512) enforce backpressure independently.
 pub(crate) enum InboxItem {
-    Begin(BeginItem, OwnedSemaphorePermit),
+    Begin(BeginItem, Arc<OwnedSemaphorePermit>),
+    WithdrawParked(Arc<OwnedSemaphorePermit>),
     RequestCancellation {
         command_id: CommandId,
         reply: oneshot::Sender<Result<CancellationStart, WaiterError>>,

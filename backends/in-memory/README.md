@@ -19,6 +19,13 @@ flowchart TD
     Fake -->|"implements"| Trait["bleng_core::BleBackend"]
 ```
 
+A held read blocks changing notifications on its characteristic until cancellation or disconnect.
+The default `FakeBackend` blocks reads on a stable subscription and permits writes.
+Use `FakeBackend::with_value_callbacks(ValueCallbackMode::IndependentSnapshots)` to exercise
+independent reads and updates on the same handle. Conflicts, duplicate enables and disables
+without a matching owner return `InvalidState` with no events or CCCD changes. Subscription changes
+complete synchronously, so a successful disable immediately permits reads again.
+
 ## Reading order
 
 | Step | File | What to look for |

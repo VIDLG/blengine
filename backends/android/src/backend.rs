@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bleng_backend_kit::lease::ProcessLease;
-use bleng_backend_kit::notifications::is_client_configuration;
+use bleng_backend_kit::notifications::{self, PendingAccess, is_client_configuration};
 use bleng_backend_kit::scan::StopScanCheck;
 use bleng_backend_kit::timer::TimerService;
 use bleng_backend_kit::{command_completed, event_error, invalid_state, not_supported};
@@ -62,6 +62,7 @@ impl AndroidBackend {
             &LEASE,
             "another Android backend already owns this process's BLE seam",
         )?;
+        let api = jni_bridge::sdk_int().map_err(BridgeError::into_backend_error)?;
         let shared = Arc::new(Shared::new(State::default()));
         jni_bridge::register_backend(Arc::downgrade(&shared)).map_err(|()| {
             BackendError::ResourceBusy {
@@ -73,10 +74,13 @@ impl AndroidBackend {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 jni_bridge::unregister_backend(&shared);
-                return Err(error.into_hub_error());
+                return Err(error.into_backend_error());
             }
         };
-        shared.act(|state, _events| state.adapter = Some(snapshot));
+        shared.act(|state, _events| {
+            state.adapter = Some(snapshot);
+            state.value_callbacks = value_callback_mode(api);
+        });
         let timers = TimerService::start({
             let shared = shared.clone();
             move |connection, token| crate::model::expire(&shared, connection, token)
@@ -133,8 +137,8 @@ impl AndroidBackend {
                 "cannot release the bond-state receiver"
             );
         }
-        if cleanup.scanning {
-            let _ = jni_bridge::stop_scan();
+        if let Some(client) = cleanup.scan_client {
+            let _ = jni_bridge::stop_scan(client);
         }
         if let Ok(mut lease) = self.lease.lock()
             && let Some(mut lease) = lease.take()
@@ -146,7 +150,16 @@ impl AndroidBackend {
 
     /// Reads the live adapter snapshot outside the state lock and folds any transition into state.
     fn refresh_adapter(&self) -> Option<AdapterSnapshot> {
-        let read = match jni_bridge::adapter_snapshot() {
+        Self::refresh_adapter_with(&self.shared, jni_bridge::adapter_snapshot)
+    }
+
+    fn refresh_adapter_with(
+        shared: &Shared,
+        read: impl FnOnce() -> Result<AdapterSnapshot, BridgeError>,
+    ) -> Option<AdapterSnapshot> {
+        // JNI may re-enter through the adapter receiver. Never hold the state lock across it.
+        let revision = shared.lock().adapter_revision;
+        let read = match read() {
             Ok(snapshot) => Some(snapshot),
             Err(error) => {
                 tracing::warn!(
@@ -157,10 +170,13 @@ impl AndroidBackend {
                 None
             }
         };
-        let (adapter, actions) = self
-            .shared
-            .act(|state, events| adopt_adapter_with_actions(state, events, read));
-        jni_bridge::execute_actions(&self.shared, &actions);
+        let (adapter, actions) = shared.act(|state, events| {
+            if state.adapter_revision != revision || state.disposed {
+                return (state.adapter.clone(), Vec::new());
+            }
+            adopt_adapter_with_actions(state, events, read)
+        });
+        jni_bridge::execute_actions(shared, &actions);
         adapter
     }
 }
@@ -450,7 +466,6 @@ impl AndroidBackend {
             .unwrap_or(-1);
         let report_delay_ms = android
             .and_then(|options| options.report_delay_ms)
-            .map(|delay| i32::try_from(delay).unwrap_or(i32::MAX))
             .unwrap_or(0);
         let legacy = android
             .and_then(|options| options.legacy)
@@ -458,13 +473,14 @@ impl AndroidBackend {
             .unwrap_or(-1);
 
         // Register the scan before JNI so fast scan callbacks cannot be dropped.
-        self.shared.act(|state, _events| {
+        let client = self.shared.act(|state, _events| {
             require_ready(state)?;
             crate::scan::begin_start(state, &command, Instant::now())
         })?;
 
-        let started = jni_bridge::start_scan(&services, scan_mode, phy, report_delay_ms, legacy)
-            .map_err(BridgeError::into_event_error);
+        let started =
+            jni_bridge::start_scan(client, &services, scan_mode, phy, report_delay_ms, legacy)
+                .map_err(BridgeError::into_event_error);
         let orphaned = self.shared.act(|state, events| {
             crate::scan::finish_start(
                 state,
@@ -476,33 +492,36 @@ impl AndroidBackend {
             )
         });
         if orphaned {
-            let _ = jni_bridge::stop_scan();
+            let _ = jni_bridge::stop_scan(client);
         }
         Ok(())
     }
 
     fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError> {
         let _scan = self.scan_gate();
-        let should_stop = self.shared.act(|state, events| {
+        let client = self.shared.act(|state, events| {
             require_ready(state)?;
             match state.scans.stop_check(command.scan_session_id) {
                 StopScanCheck::AlreadyStopped => {
                     events.push(command_completed(command.command_id, None));
-                    Ok(false)
+                    Ok(None)
                 }
                 StopScanCheck::NotActive => Err(invalid_state(
                     "the requested Android scan session is not active",
                 )),
                 StopScanCheck::Active => {
+                    let client = state.scan_client.take().ok_or_else(|| {
+                        invalid_state("the Android scan has no native callback owner")
+                    })?;
                     state.scans.finish_stop(command.scan_session_id);
-                    Ok(true)
+                    Ok(Some(client))
                 }
             }
         })?;
-        if !should_stop {
+        let Some(client) = client else {
             return Ok(());
-        }
-        let stopped = jni_bridge::stop_scan();
+        };
+        let stopped = jni_bridge::stop_scan(client);
         self.shared.act(|_state, events| {
             match stopped {
                 Ok(()) => {
@@ -580,6 +599,15 @@ impl AndroidBackend {
         }
         let client = self.shared.act(|state, events| {
             require_ready(state)?;
+            // The adapter callback can retire the preflight snapshot before registration.
+            if state.adapter.as_ref().is_some_and(|snapshot| {
+                snapshot.state != AdapterState::PoweredOn
+                    || snapshot.connection_authorization != AuthorizationState::Authorized
+            }) {
+                return Err(invalid_state(
+                    "Android connection availability changed during connect",
+                ));
+            }
             if state.links.values().any(|link| link.address == address) {
                 return Err(invalid_state(
                     "the peripheral already has an active connection lifecycle",
@@ -641,7 +669,7 @@ impl AndroidBackend {
                     PostConnectAction::None => {}
                     PostConnectAction::Release => jni_bridge::release_client(client),
                     PostConnectAction::Disconnect => {
-                        let _ = jni_bridge::disconnect_gatt(client);
+                        jni_bridge::disconnect_gatt(&self.shared, client);
                     }
                 }
             }
@@ -756,52 +784,7 @@ impl AndroidBackend {
             jni_bridge::release_client(client);
             return Ok(());
         }
-        if let Err(error) = jni_bridge::disconnect_gatt(client) {
-            let error = error.into_event_error();
-            let (clear_pin, unwatch_bonds) = self.shared.act(|state, events| {
-                let timers = state.timers.clone();
-                let Some(mut link) = state.remove_link(command.connection_id.value) else {
-                    return (None, false);
-                };
-                if let LinkPhase::Disconnecting {
-                    pending_connect: true,
-                    ..
-                } = link.phase
-                    && let Some(connect_cmd) = link.connect_command
-                {
-                    events.push(command_completed(connect_cmd, Some(error.clone())));
-                }
-                link.retire_all(
-                    command.connection_id.value,
-                    timers.as_ref(),
-                    &error,
-                    &error,
-                    events,
-                );
-                events.push(BleEvent::ConnectionStateChanged {
-                    command_id: None,
-                    connection_id: command.connection_id,
-                    result: ConnectionStateResult::Err {
-                        error: error.clone(),
-                    },
-                });
-                events.push(command_completed(command.command_id, Some(error.clone())));
-                if let Some(pending) = state.remove_pending_bond(&link.address) {
-                    events.push(command_completed(pending.command, Some(error)));
-                    return (Some(link.address), state.pending_bonds.is_empty());
-                }
-                (None, false)
-            });
-            if let Some(address) = clear_pin
-                && jni_bridge::is_current_backend(&self.shared)
-            {
-                jni_bridge::clear_pending_pin(&address);
-            }
-            if unwatch_bonds {
-                let _ = jni_bridge::sync_bond_watch(&self.shared);
-            }
-            jni_bridge::release_client(client);
-        }
+        jni_bridge::disconnect_gatt(&self.shared, client);
         Ok(())
     }
 
@@ -816,8 +799,13 @@ impl AndroidBackend {
             if link.phase != LinkPhase::Connected {
                 return Err(invalid_state("the Android link is not connected"));
             }
-            if link.pending_discovery.is_some() || link.orphan_discovery {
+            if link.discovery_blocks_io() {
                 return Err(invalid_state("a GATT discovery is pending on this link"));
+            }
+            if !link.subscriptions.is_empty() {
+                return Err(invalid_state(
+                    "disable active Android subscriptions before rediscovering GATT",
+                ));
             }
             if link.has_pending_io() || link.orphan.is_some() {
                 return Err(invalid_state(
@@ -831,33 +819,17 @@ impl AndroidBackend {
             Ok(client)
         })?;
         if let Err(error) = jni_bridge::discover_services(client) {
-            let error = error.into_event_error();
-            let drive = self.shared.act(|state, events| {
-                if let Some(link) = state.links.get_mut(&command.connection_id.value) {
-                    if link
-                        .pending_discovery
-                        .is_some_and(|(cmd, _)| cmd == command.command_id)
-                    {
-                        link.pending_discovery = None;
-                        state.cancel_watchdog(command.connection_id.value);
-                        events.push(command_completed(command.command_id, Some(error)));
-                        return true;
-                    } else if link.orphan_discovery {
-                        // A concurrent `onServiceChanged` moved this failed start to `orphan_discovery`
-                        // and already settled `command_id`; clear the orphan fence so the 30s watchdog
-                        // does not kill the link waiting for a callback that will never arrive.
-                        link.clear_orphan_discovery(
-                            command.connection_id.value,
-                            state.timers.as_ref(),
-                        );
-                        return true;
-                    }
-                }
-                false
+            let actions = self.shared.act(|state, events| {
+                crate::link::on_discovery_dispatch_failed(
+                    state,
+                    command.connection_id.value,
+                    client,
+                    command.command_id,
+                    error.into_event_error(),
+                    events,
+                )
             });
-            if drive {
-                jni_bridge::drive_io_loop(&self.shared, command.connection_id.value);
-            }
+            jni_bridge::execute_actions(&self.shared, &actions);
         }
         Ok(())
     }
@@ -995,7 +967,7 @@ impl AndroidBackend {
             if link.phase != LinkPhase::Connected {
                 return Err(invalid_state("the Android link is not connected"));
             }
-            if link.pending_discovery.is_some() || link.orphan_discovery {
+            if link.discovery_blocks_io() {
                 return Err(invalid_state("a GATT discovery is pending on this link"));
             }
             if link.gatt_session != Some(command.gatt_session_id) {
@@ -1013,6 +985,11 @@ impl AndroidBackend {
                     "the characteristic id is not part of this GATT session",
                 ));
             };
+            notifications::validate_subscription(
+                &command,
+                link.subscriptions.iter().map(|(&id, route)| (id, route.id)),
+                pending_access(link),
+            )?;
             let Some(index) = characteristic
                 .descriptors
                 .iter()
@@ -1173,7 +1150,12 @@ impl AndroidBackend {
             .map(BridgeError::into_event_error);
         let actions = self.shared.act(|state, events| {
             let actions = if terminal.is_none() {
-                crate::link::on_gatt_cache_refreshed(state, command.connection_id.value, events)
+                crate::link::on_gatt_cache_refreshed(
+                    state,
+                    command.connection_id.value,
+                    client,
+                    events,
+                )
             } else {
                 Vec::new()
             };
@@ -1187,7 +1169,10 @@ impl AndroidBackend {
 
 impl BleBackend for AndroidBackend {
     fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
-        Ok(BackendCapabilities::new(Platform::Android))
+        Ok(BackendCapabilities {
+            value_callbacks: self.shared.lock().value_callbacks,
+            ..BackendCapabilities::new(Platform::Android)
+        })
     }
 
     fn bind_event_ingress(
@@ -1381,6 +1366,27 @@ impl AndroidBackend {
     }
 }
 
+// API 33 added byte[] snapshots to both callbacks. Older callbacks read a shared mutable value.
+fn value_callback_mode(api: i32) -> bleng_core::ValueCallbackMode {
+    if api >= 33 {
+        bleng_core::ValueCallbackMode::IndependentSnapshots
+    } else {
+        bleng_core::ValueCallbackMode::Exclusive
+    }
+}
+
+fn pending_access(link: &Link) -> impl Iterator<Item = PendingAccess> {
+    link.io.pending().filter_map(|op| match op {
+        Io::Read { characteristic, .. } => Some(PendingAccess::Read(*characteristic)),
+        Io::Subscribe {
+            characteristic,
+            subscription,
+            ..
+        } => Some(PendingAccess::Transition(*characteristic, *subscription)),
+        _ => None,
+    })
+}
+
 fn enqueue_io(
     state: &mut State,
     connection: u64,
@@ -1393,11 +1399,24 @@ fn enqueue_io(
     if link.phase != LinkPhase::Connected {
         return Err(invalid_state("the Android link is not connected"));
     }
-    if link.pending_discovery.is_some() || link.orphan_discovery {
+    if link.orphan.is_some() || link.orphan_discovery.is_some() {
+        return Err(invalid_state(
+            "the Android link is draining a native callback",
+        ));
+    }
+    // Link-level work can wait in the FIFO. Discovery still owns the dispatch slot and deadline.
+    if link.pending_discovery.is_some() && operation.is_session_bound() {
         return Err(invalid_state("a GATT discovery is pending on this link"));
     }
-    link.io.push_back(operation);
-    Ok(())
+    if let Io::Read { characteristic, .. } = &operation {
+        notifications::validate_read(
+            state.value_callbacks,
+            *characteristic,
+            link.subscriptions.contains_key(characteristic),
+            pending_access(link),
+        )?;
+    }
+    link.io.try_push_back(operation)
 }
 
 pub(crate) fn resolve_characteristic(
@@ -1415,7 +1434,7 @@ pub(crate) fn resolve_characteristic(
     if link.phase != LinkPhase::Connected {
         return Err(invalid_state("the Android link is not connected"));
     }
-    if link.pending_discovery.is_some() || link.orphan_discovery {
+    if link.discovery_blocks_io() {
         return Err(invalid_state("a GATT discovery is pending on this link"));
     }
     if link.gatt_session != Some(gatt_session) {
@@ -1452,7 +1471,7 @@ fn resolve_descriptor_target(
     if link.phase != LinkPhase::Connected {
         return Err(invalid_state("the Android link is not connected"));
     }
-    if link.pending_discovery.is_some() || link.orphan_discovery {
+    if link.discovery_blocks_io() {
         return Err(invalid_state("a GATT discovery is pending on this link"));
     }
     if link.gatt_session != Some(gatt_session) {
@@ -1534,8 +1553,7 @@ pub(crate) fn on_adapter_state_changed(
     actions
 }
 
-/// Folds a live adapter snapshot into state, retiring active scan, connections, and pending bonds
-/// when the radio leaves `PoweredOn` (matching Apple CoreBluetooth's fail-closed availability contract).
+/// Radio loss retires all work. While powered on, SCAN and CONNECT authorize independent work.
 pub(crate) fn adopt_adapter_with_actions(
     state: &mut State,
     events: &mut Vec<BleEvent>,
@@ -1545,6 +1563,7 @@ pub(crate) fn adopt_adapter_with_actions(
     let Some(snapshot) = read else {
         return (state.adapter.clone(), actions);
     };
+    state.adapter_revision = state.adapter_revision.wrapping_add(1);
     let changed = state.adapter.as_ref() != Some(&snapshot);
     if changed {
         state.adapter = Some(snapshot.clone());
@@ -1553,11 +1572,22 @@ pub(crate) fn adopt_adapter_with_actions(
             snapshot: snapshot.clone(),
         });
     }
-    if snapshot.state != AdapterState::PoweredOn {
-        let scan_error = event_error(
-            BleErrorCategory::AdapterUnavailable,
-            "the Android Bluetooth adapter became unavailable",
-        );
+    let radio_lost = snapshot.state != AdapterState::PoweredOn;
+    let denied = |authorization| {
+        !matches!(
+            authorization,
+            AuthorizationState::Authorized | AuthorizationState::NotRequired
+        )
+    };
+    if radio_lost || denied(snapshot.scan_authorization) {
+        let scan_error = if radio_lost {
+            event_error(
+                BleErrorCategory::AdapterUnavailable,
+                "the Android Bluetooth adapter became unavailable",
+            )
+        } else {
+            event_error(BleErrorCategory::Permission, "Android scan permission lost")
+        };
         if let Some(pending) = state.scan_start.as_mut()
             && state.scans.active().map(|scan| scan.session_id) == Some(pending.session)
         {
@@ -1575,12 +1605,23 @@ pub(crate) fn adopt_adapter_with_actions(
                     error: scan_error.clone(),
                 },
             });
-            actions.push(crate::io::NativeAction::StopScan);
+            if let Some(client) = state.scan_client.take() {
+                actions.push(crate::io::NativeAction::StopScan(client));
+            }
         }
-        let link_error = event_error(
-            BleErrorCategory::Connection,
-            "the Android Bluetooth adapter became unavailable during the link",
-        );
+    }
+    if radio_lost || denied(snapshot.connection_authorization) {
+        let link_error = if radio_lost {
+            event_error(
+                BleErrorCategory::Connection,
+                "the Android Bluetooth adapter became unavailable during the link",
+            )
+        } else {
+            event_error(
+                BleErrorCategory::Permission,
+                "Android connection permission lost",
+            )
+        };
         let timers = state.timers.clone();
         let link_ids: Vec<u64> = state.links.keys().copied().collect();
         for id in link_ids {

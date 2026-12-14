@@ -24,7 +24,7 @@ use crate::connection::{
 };
 use crate::gatt::{cancel_operation, handle_characteristic_value};
 use crate::model::{
-    Connection, ConnectionPhase, IoOperation, PendingReconnect, State, Subscription, WatchdogKind,
+    Connection, ConnectionPhase, IoOperation, PendingReconnect, State, WatchdogKind,
     select_notification_mode,
 };
 use crate::native::NativeRetained;
@@ -219,7 +219,9 @@ fn cancel_withdraws_queued_operation_and_disarms_write_capacity_watchdog() {
 
     let link = state.connection_mut(conn_id).unwrap();
     link.io.set_active(rssi_op(conn_id, active_cmd.value));
-    link.io.push_back(rssi_op(conn_id, queued_cmd.value));
+    link.io
+        .try_push_back(rssi_op(conn_id, queued_cmd.value))
+        .unwrap();
 
     let mut events = Vec::new();
     assert_eq!(
@@ -243,7 +245,9 @@ fn cancel_withdraws_queued_operation_and_disarms_write_capacity_watchdog() {
     let cap_cmd = CommandId { value: 12 };
     let link = state.connection_mut(conn_id).unwrap();
     let _ = link.io.take_active();
-    link.io.push_back(rssi_op(conn_id, cap_cmd.value));
+    link.io
+        .try_push_back(rssi_op(conn_id, cap_cmd.value))
+        .unwrap();
     link.waiting_for_capacity = true;
     state.arm_watchdog(conn_id, WatchdogKind::WriteCapacity(cap_cmd));
 
@@ -263,8 +267,12 @@ fn expire_write_capacity_watchdog_fails_only_the_parked_write_and_keeps_the_link
     let front_cmd = CommandId { value: 20 };
     let tail_cmd = CommandId { value: 21 };
     let link = state.connection_mut(conn_id).unwrap();
-    link.io.push_back(rssi_op(conn_id, front_cmd.value));
-    link.io.push_back(rssi_op(conn_id, tail_cmd.value));
+    link.io
+        .try_push_back(rssi_op(conn_id, front_cmd.value))
+        .unwrap();
+    link.io
+        .try_push_back(rssi_op(conn_id, tail_cmd.value))
+        .unwrap();
     link.waiting_for_capacity = true;
     state.arm_watchdog(conn_id, WatchdogKind::WriteCapacity(front_cmd));
     let (token, _) = state
@@ -307,7 +315,7 @@ fn expire_io_watchdog_still_retires_the_link_fail_closed() {
     let conn_id = connected_link(&mut state, 1);
     let link = state.connection_mut(conn_id).unwrap();
     link.io.set_active(rssi_op(conn_id, 22));
-    link.io.push_back(rssi_op(conn_id, 23));
+    link.io.try_push_back(rssi_op(conn_id, 23)).unwrap();
     state.arm_watchdog(conn_id, WatchdogKind::Io);
     let (token, _) = state
         .connection(conn_id)
@@ -329,7 +337,7 @@ fn expire_io_watchdog_still_retires_the_link_fail_closed() {
     ));
 }
 
-fn native_characteristic() -> NativeRetained<CBCharacteristic> {
+pub(crate) fn native_characteristic() -> NativeRetained<CBCharacteristic> {
     let uuid = unsafe { CBUUID::UUIDWithString(&NSString::from_str("FFF1")) };
     let characteristic = unsafe {
         CBMutableCharacteristic::initWithType_properties_value_permissions(
@@ -345,7 +353,7 @@ fn native_characteristic() -> NativeRetained<CBCharacteristic> {
     NativeRetained(Retained::into_super(characteristic))
 }
 
-fn read_op(
+pub(crate) fn read_op(
     connection_id: ConnectionId,
     command: u64,
     characteristic_id: GattCharacteristicId,
@@ -394,14 +402,482 @@ fn link_with_session(
     link.gatt_session = Some(GattSessionId { value: 5 });
     link.characteristics
         .insert(characteristic_id, native.clone());
-    link.subscriptions.insert(
-        characteristic_id,
-        Subscription {
-            id: SubscriptionId { value: 3 },
-            mode: NotificationMode::Notification,
-        },
-    );
+    link.subscriptions
+        .insert(characteristic_id, SubscriptionId { value: 3 });
     (conn_id, characteristic_id)
+}
+
+// Same UUID as the subscribed characteristic, but a distinct handle and native object.
+fn start_sibling_read(
+    link: &mut Connection,
+    command: u64,
+) -> (GattCharacteristicId, NativeRetained<CBCharacteristic>) {
+    let id = GattCharacteristicId { value: 10 };
+    let native = native_characteristic();
+    link.characteristics.insert(id, native.clone());
+    link.validate_read(id).unwrap();
+    link.io.set_active(read_op(link.id, command, id, &native));
+    (id, native)
+}
+
+#[test]
+fn reads_and_pending_enables_exclude_each_other_until_cancel_or_completion() {
+    use bleng_core::{NotificationAction, SetNotificationsCommand};
+
+    let mut state = State::new(Duration::from_secs(30));
+    let native = native_characteristic();
+    let (connection_id, characteristic_id) = link_with_session(&mut state, &native);
+    let enable = SetNotificationsCommand {
+        command_id: CommandId { value: 20 },
+        connection_id,
+        gatt_session_id: GattSessionId { value: 5 },
+        subscription_id: SubscriptionId { value: 4 },
+        characteristic_id,
+        action: NotificationAction::Enable {
+            mode: NotificationModeRequest::PlatformDefault,
+        },
+    };
+    let link = state.connection_mut(connection_id).unwrap();
+    assert!(link.validate_subscription(&enable).is_err());
+    link.subscriptions.clear();
+    link.io.set_active(rssi_op(connection_id, 18));
+    link.io
+        .try_push_back(read_op(connection_id, 19, characteristic_id, &native))
+        .unwrap();
+    assert!(link.validate_subscription(&enable).is_err());
+    let mut events = Vec::new();
+    assert_eq!(
+        cancel_operation(&mut state, CommandId { value: 19 }, &mut events),
+        CancelOutcome::Requested
+    );
+    events.clear();
+    let link = state.connection_mut(connection_id).unwrap();
+    link.validate_subscription(&enable).unwrap();
+    link.io
+        .try_push_back(IoOperation::SetNotifications {
+            command: enable,
+            characteristic_id,
+            characteristic: native.clone(),
+            enable: true,
+            mode: Some(NotificationMode::Notification),
+        })
+        .unwrap();
+    assert!(link.validate_read(characteristic_id).is_err());
+    link.io.take_active();
+    let operation = link.io.pop_front().unwrap();
+    link.io.set_active(operation);
+    assert!(link.validate_read(characteristic_id).is_err());
+    handle_characteristic_value(
+        &mut state,
+        connection_id,
+        native.as_ref(),
+        None,
+        &mut events,
+    );
+    assert!(events.is_empty());
+    // The offline characteristic still reports isNotifying=false, so this enable fails.
+    crate::gatt::handle_notification_state(
+        &mut state,
+        connection_id,
+        native.as_ref(),
+        None,
+        &mut events,
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [BleEvent::CommandCompleted { error: Some(_), .. }]
+    ));
+    state
+        .connection(connection_id)
+        .unwrap()
+        .validate_read(characteristic_id)
+        .unwrap();
+}
+
+#[test]
+fn successful_disable_fences_late_values_only_on_the_same_native_object() {
+    use bleng_core::{CommandDispatchError, NotificationAction, SetNotificationsCommand};
+
+    let mut state = State::new(Duration::from_secs(30));
+    let native = native_characteristic();
+    let (connection_id, characteristic_id) = link_with_session(&mut state, &native);
+    let disable = SetNotificationsCommand {
+        command_id: CommandId { value: 20 },
+        connection_id,
+        gatt_session_id: GattSessionId { value: 5 },
+        subscription_id: SubscriptionId { value: 3 },
+        characteristic_id,
+        action: NotificationAction::Disable,
+    };
+    let link = state.connection_mut(connection_id).unwrap();
+    assert!(matches!(
+        link.validate_read(characteristic_id),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
+    link.validate_subscription(&disable).unwrap();
+    link.io.set_active(IoOperation::SetNotifications {
+        command: disable,
+        characteristic_id,
+        characteristic: native.clone(),
+        enable: false,
+        mode: None,
+    });
+    assert!(link.validate_subscription(&disable).is_err());
+    let mut events = Vec::new();
+    handle_characteristic_value(
+        &mut state,
+        connection_id,
+        native.as_ref(),
+        None,
+        &mut events,
+    );
+    assert!(
+        matches!(events.as_slice(), [BleEvent::NotificationReceived { subscription_id, .. }] if *subscription_id == disable.subscription_id)
+    );
+    events.clear();
+    crate::gatt::handle_notification_state(
+        &mut state,
+        connection_id,
+        native.as_ref(),
+        None,
+        &mut events,
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [
+            BleEvent::NotificationStateChanged {
+                state: bleng_core::NotificationState::Disabled,
+                ..
+            },
+            BleEvent::CommandCompleted { error: None, .. }
+        ]
+    ));
+    events.clear();
+    let link = state.connection_mut(connection_id).unwrap();
+    assert!(link.validate_subscription(&disable).is_err());
+    assert!(matches!(
+        link.validate_read(characteristic_id),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
+    let (other, other_native) = start_sibling_read(link, 21);
+    handle_characteristic_value(
+        &mut state,
+        connection_id,
+        native.as_ref(),
+        None,
+        &mut events,
+    );
+    assert!(events.is_empty());
+    handle_characteristic_value(
+        &mut state,
+        connection_id,
+        other_native.as_ref(),
+        None,
+        &mut events,
+    );
+    assert!(
+        matches!(events.first(), Some(BleEvent::CharacteristicRead { characteristic_id, .. }) if *characteristic_id == other)
+    );
+    handle_services_modified(&mut state, connection_id, &mut events);
+    events.clear();
+    let link = state.connection_mut(connection_id).unwrap();
+    let fresh_id = GattCharacteristicId { value: 11 };
+    let fresh = native_characteristic();
+    link.gatt_session = Some(GattSessionId { value: 6 });
+    link.characteristics.insert(fresh_id, fresh.clone());
+    link.validate_read(fresh_id).unwrap();
+    link.subscriptions
+        .insert(fresh_id, SubscriptionId { value: 4 });
+    handle_characteristic_value(
+        &mut state,
+        connection_id,
+        native.as_ref(),
+        None,
+        &mut events,
+    );
+    assert!(events.is_empty());
+    handle_characteristic_value(&mut state, connection_id, fresh.as_ref(), None, &mut events);
+    assert!(
+        matches!(events.as_slice(), [BleEvent::NotificationReceived {
+        gatt_session_id, characteristic_id, subscription_id, ..
+    }] if gatt_session_id.value == 6 && *characteristic_id == fresh_id && subscription_id.value == 4)
+    );
+}
+
+fn rediscover_characteristic(
+    state: &mut State,
+    connection_id: ConnectionId,
+    native: &NativeRetained<CBCharacteristic>,
+) -> GattCharacteristicId {
+    use crate::model::{CharacteristicDraft, DiscoveryStage, ServiceDraft};
+    use objc2_core_bluetooth::CBMutableService;
+
+    state
+        .begin_discovery(bleng_core::DiscoverGattCommand {
+            command_id: 21.into(),
+            connection_id,
+            gatt_session_id: 6.into(),
+        })
+        .unwrap();
+    let mut draft = state
+        .connection_mut(connection_id)
+        .unwrap()
+        .discovery
+        .take()
+        .unwrap();
+    let uuid = unsafe { CBUUID::UUIDWithString(&NSString::from_str("FFF0")) };
+    let service =
+        unsafe { CBMutableService::initWithType_primary(CBMutableService::alloc(), &uuid, true) };
+    let id = GattCharacteristicId { value: 11 };
+    draft.services.push(ServiceDraft {
+        id: 10.into(),
+        native: NativeRetained(service.into_super()),
+        uuid: crate::mapper::canonical_uuid(&uuid),
+        primary: true,
+        characteristics: vec![CharacteristicDraft {
+            id,
+            native: native.clone(),
+            uuid: crate::mapper::canonical_uuid(&*unsafe { native.as_ref().UUID() }),
+            properties: crate::mapper::properties(unsafe { native.as_ref().properties() }),
+            descriptors: Vec::new(),
+        }],
+    });
+    draft.stage = DiscoveryStage::Complete;
+    crate::discovery::finish_discovery(draft, state, &mut Vec::new());
+    id
+}
+
+fn disabled_characteristic() -> (State, ConnectionId, NativeRetained<CBCharacteristic>) {
+    let mut state = State::new(Duration::from_secs(30));
+    let native = native_characteristic();
+    let (connection_id, characteristic_id) = link_with_session(&mut state, &native);
+    let command = bleng_core::SetNotificationsCommand {
+        command_id: 20.into(),
+        connection_id,
+        gatt_session_id: 5.into(),
+        subscription_id: 3.into(),
+        characteristic_id,
+        action: bleng_core::NotificationAction::Disable,
+    };
+    let link = state.connection_mut(connection_id).unwrap();
+    link.validate_subscription(&command).unwrap();
+    link.io.set_active(IoOperation::SetNotifications {
+        command,
+        characteristic_id,
+        characteristic: native.clone(),
+        enable: false,
+        mode: None,
+    });
+    crate::gatt::handle_notification_state(
+        &mut state,
+        connection_id,
+        native.as_ref(),
+        None,
+        &mut Vec::new(),
+    );
+    assert!(
+        state
+            .connection(connection_id)
+            .unwrap()
+            .subscriptions
+            .is_empty()
+    );
+    unsafe {
+        native
+            .as_ref()
+            .downcast_ref::<CBMutableCharacteristic>()
+            .unwrap()
+            .setValue(Some(&objc2_foundation::NSData::with_bytes(&[0xab])));
+    }
+    (state, connection_id, native)
+}
+
+#[test]
+fn reused_native_after_disable_cannot_turn_a_late_value_into_a_new_read() {
+    let (mut state, id, native) = disabled_characteristic();
+    let characteristic_id = rediscover_characteristic(&mut state, id, &native);
+    let link = state.connection_mut(id).unwrap();
+    assert!(!unsafe { native.as_ref().isNotifying() });
+    assert!(matches!(
+        link.validate_read(characteristic_id),
+        Err(bleng_core::CommandDispatchError::InvalidState { .. })
+    ));
+    // A real sibling read must survive the old object's callback even with the same UUID.
+    let (other, fresh) = start_sibling_read(link, 22);
+    state.arm_watchdog(id, WatchdogKind::Io);
+    let mut events = Vec::new();
+    handle_characteristic_value(&mut state, id, native.as_ref(), None, &mut events);
+    assert!(events.is_empty(), "{events:?}");
+    handle_characteristic_value(&mut state, id, fresh.as_ref(), None, &mut events);
+    assert!(
+        matches!(events.first(), Some(BleEvent::CharacteristicRead { characteristic_id, command_id, .. }) if *characteristic_id == other && command_id.value == 22)
+    );
+}
+
+#[test]
+fn reused_native_after_service_invalidation_keeps_the_read_fence() {
+    for disabled in [false, true] {
+        let (mut state, id, native) = if disabled {
+            disabled_characteristic()
+        } else {
+            let mut state = State::new(Duration::from_secs(30));
+            let native = native_characteristic();
+            let (id, _) = link_with_session(&mut state, &native);
+            (state, id, native)
+        };
+        handle_services_modified(&mut state, id, &mut Vec::new());
+        let handle = rediscover_characteristic(&mut state, id, &native);
+        let link = state.connection(id).unwrap();
+        assert!(
+            matches!(
+                link.validate_read(handle),
+                Err(bleng_core::CommandDispatchError::InvalidState { .. })
+            ),
+            "disabled={disabled}"
+        );
+    }
+}
+
+#[test]
+fn reused_native_on_reenable_routes_the_first_value_to_the_active_owner() {
+    for rediscover in [false, true] {
+        let (mut state, id, native) = disabled_characteristic();
+        if rediscover {
+            handle_services_modified(&mut state, id, &mut Vec::new());
+            rediscover_characteristic(&mut state, id, &native);
+        }
+        let link = state.connection_mut(id).unwrap();
+        let handle = link.characteristic_id(native.as_ref()).unwrap();
+        let session = link.gatt_session.unwrap();
+        let owner = SubscriptionId { value: 4 };
+        link.validate_subscription(&bleng_core::SetNotificationsCommand {
+            command_id: 22.into(),
+            connection_id: id,
+            gatt_session_id: session,
+            subscription_id: owner,
+            characteristic_id: handle,
+            action: bleng_core::NotificationAction::Enable {
+                mode: NotificationModeRequest::PlatformDefault,
+            },
+        })
+        .unwrap();
+        // Offline CBMutableCharacteristic has no central. Seed the post-success route.
+        link.subscriptions.insert(handle, owner);
+        let mut events = Vec::new();
+        handle_characteristic_value(&mut state, id, native.as_ref(), None, &mut events);
+        assert_eq!(
+            events,
+            [BleEvent::NotificationReceived {
+                connection_id: id,
+                gatt_session_id: session,
+                subscription_id: owner,
+                characteristic_id: handle,
+                value: vec![0xab],
+            }]
+        );
+    }
+}
+
+#[test]
+fn notification_identity_budget_reclaims_dead_objects_without_evicting_live_sources() {
+    let mut state = State::new(Duration::from_secs(30));
+    let id = connected_link(&mut state, 1);
+    let link = state.connection_mut(id).unwrap();
+    let mut sources: Vec<_> = (0..crate::model::MAXIMUM_DISCOVERED_CHARACTERISTICS)
+        .map(|_| native_characteristic())
+        .collect();
+    for source in &sources {
+        link.read_fences.remember(source.as_ref());
+    }
+    let handle = GattCharacteristicId { value: 9 };
+    let enable = bleng_core::SetNotificationsCommand {
+        command_id: 22.into(),
+        connection_id: id,
+        gatt_session_id: 6.into(),
+        subscription_id: 4.into(),
+        characteristic_id: handle,
+        action: bleng_core::NotificationAction::Enable {
+            mode: NotificationModeRequest::PlatformDefault,
+        },
+    };
+    link.gatt_session = Some(6.into());
+    link.characteristics.insert(handle, sources[0].clone());
+    link.validate_subscription(&enable).unwrap();
+    assert!(link.validate_read(handle).is_err());
+    link.characteristics.insert(handle, native_characteristic());
+    link.validate_read(handle).unwrap();
+    assert!(matches!(
+        link.validate_subscription(&enable),
+        Err(bleng_core::CommandDispatchError::ResourceExhausted { .. })
+    ));
+    drop(sources.pop());
+    link.validate_subscription(&enable).unwrap();
+    link.clear_database();
+    assert!(link.read_fences.contains(sources[0].as_ref()));
+    assert_eq!(link.read_fences.len(), sources.len());
+}
+
+#[test]
+fn rediscovery_after_cancelled_disable_preserves_the_live_ccc_owner() {
+    let mut state = State::new(Duration::from_secs(30));
+    let native = native_characteristic();
+    let (id, characteristic) = link_with_session(&mut state, &native);
+    let disable = bleng_core::SetNotificationsCommand {
+        command_id: CommandId { value: 20 },
+        connection_id: id,
+        gatt_session_id: GattSessionId { value: 5 },
+        subscription_id: SubscriptionId { value: 3 },
+        characteristic_id: characteristic,
+        action: bleng_core::NotificationAction::Disable,
+    };
+    let link = state.connection_mut(id).unwrap();
+    link.io.set_active(rssi_op(id, 19));
+    link.io
+        .try_push_back(IoOperation::SetNotifications {
+            command: disable,
+            characteristic_id: characteristic,
+            characteristic: native.clone(),
+            enable: false,
+            mode: None,
+        })
+        .unwrap();
+    let mut events = Vec::new();
+    assert_eq!(
+        cancel_operation(&mut state, CommandId { value: 20 }, &mut events),
+        CancelOutcome::Requested
+    );
+    crate::gatt::handle_rssi(
+        &mut state,
+        id,
+        &objc2_foundation::NSNumber::new_i16(-45),
+        None,
+        &mut events,
+    );
+    events.clear();
+    let discovery = bleng_core::DiscoverGattCommand {
+        command_id: CommandId { value: 21 },
+        connection_id: id,
+        gatt_session_id: GattSessionId { value: 6 },
+    };
+    assert!(state.begin_discovery(discovery).is_err());
+    let link = state.connection(id).unwrap();
+    assert!(link.discovery.is_none() && link.watchdog.active().is_none());
+    handle_characteristic_value(&mut state, id, native.as_ref(), None, &mut events);
+    assert!(
+        matches!(events.as_slice(), [BleEvent::NotificationReceived {
+        subscription_id, gatt_session_id, characteristic_id, ..
+    }] if subscription_id.value == 3 && gatt_session_id.value == 5 && *characteristic_id == characteristic)
+    );
+    handle_services_modified(&mut state, id, &mut events);
+    state.begin_discovery(discovery).unwrap();
+    assert_eq!(
+        cancel_operation(&mut state, discovery.command_id, &mut events),
+        CancelOutcome::NotCancellable
+    );
+    events.clear();
+    handle_characteristic_value(&mut state, id, native.as_ref(), None, &mut events);
+    assert!(events.is_empty());
+    assert!(state.connection(id).unwrap().discovery.is_some());
 }
 
 #[test]
@@ -410,11 +886,11 @@ fn did_modify_services_retires_session_io_then_publishes_gatt_invalidated_once()
     let native = native_characteristic();
     let (conn_id, characteristic_id) = link_with_session(&mut state, &native);
     let link = state.connection_mut(conn_id).unwrap();
+    start_sibling_read(link, 30);
     link.io
-        .set_active(read_op(conn_id, 30, characteristic_id, &native));
-    link.io
-        .push_back(write_op(conn_id, 31, characteristic_id, &native));
-    link.io.push_back(rssi_op(conn_id, 32));
+        .try_push_back(write_op(conn_id, 31, characteristic_id, &native))
+        .unwrap();
+    link.io.try_push_back(rssi_op(conn_id, 32)).unwrap();
     state.arm_watchdog(conn_id, WatchdogKind::Io);
 
     let mut events = Vec::new();
@@ -467,18 +943,21 @@ fn did_modify_services_retires_session_io_then_publishes_gatt_invalidated_once()
 fn late_value_updates_after_invalidation_are_absorbed_or_dropped_never_delivered() {
     let mut state = State::new(Duration::from_secs(30));
     let native = native_characteristic();
-    let (conn_id, characteristic_id) = link_with_session(&mut state, &native);
+    let (conn_id, _) = link_with_session(&mut state, &native);
     let link = state.connection_mut(conn_id).unwrap();
-    link.io
-        .set_active(read_op(conn_id, 40, characteristic_id, &native));
-    link.io.push_back(rssi_op(conn_id, 41));
+    let (_, read_native) = start_sibling_read(link, 40);
+    link.io.try_push_back(rssi_op(conn_id, 41)).unwrap();
     state.arm_watchdog(conn_id, WatchdogKind::Io);
     let mut events = Vec::new();
     handle_services_modified(&mut state, conn_id, &mut events);
 
-    // The old read's native reply is absorbed by the fence, which then restarts the lane.
+    // A late notification must not release the read's fence, even with the same UUID.
     events.clear();
     handle_characteristic_value(&mut state, conn_id, native.as_ref(), None, &mut events);
+    assert!(events.is_empty());
+
+    // Only the old read's native reply restarts the lane.
+    handle_characteristic_value(&mut state, conn_id, read_native.as_ref(), None, &mut events);
     let link = state.connection(conn_id).unwrap();
     assert!(link.orphan.is_none());
     assert!(link.orphan_watchdog.active().is_none());
@@ -498,6 +977,76 @@ fn late_value_updates_after_invalidation_are_absorbed_or_dropped_never_delivered
     events.clear();
     handle_characteristic_value(&mut state, conn_id, native.as_ref(), None, &mut events);
     assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
+fn orphan_discovery_timeout_and_missing_disconnect_keep_the_identifier_fenced() {
+    let mut state = State::new(Duration::from_secs(30));
+    let id = connected_link(&mut state, 1);
+    let command = bleng_core::DiscoverGattCommand {
+        command_id: CommandId { value: 50 },
+        connection_id: id,
+        gatt_session_id: GattSessionId { value: 6 },
+    };
+    state.begin_discovery(command).unwrap();
+    let mut events = Vec::new();
+    handle_services_modified(&mut state, id, &mut events);
+    let token = state
+        .connection(id)
+        .unwrap()
+        .orphan_watchdog
+        .active()
+        .unwrap()
+        .0;
+    events.clear();
+    expire_locked(&mut state, id.value, token, &mut events);
+    assert!(state.begin_discovery(command).is_err());
+    assert!(events.is_empty());
+    let (token, kind) = state.connection(id).unwrap().watchdog.active().unwrap();
+    assert_eq!(kind, WatchdogKind::Disconnect);
+    expire_locked(&mut state, id.value, token, &mut events);
+    assert!(state.connection(id).is_none());
+    assert!(state.admit_new_link("peer-1").is_err());
+    assert_eq!(state.route_link_terminal("peer-1"), None);
+    assert!(state.admit_new_link("peer-1").is_ok());
+}
+
+#[test]
+fn adapter_loss_during_watchdog_retirement_does_not_reopen_the_identifier() {
+    let mut state = State::new(Duration::from_secs(30));
+    let id = connected_link(&mut state, 1);
+    state.arm_watchdog(id, WatchdogKind::Io);
+    let token = state.connection(id).unwrap().watchdog.active().unwrap().0;
+    let mut events = Vec::new();
+    expire_locked(&mut state, id.value, token, &mut events);
+    handle_adapter_state_change(
+        &mut state,
+        CBManagerState::PoweredOff,
+        CBManagerAuthorization::AllowedAlways,
+        &mut events,
+    );
+    assert!(state.connection(id).is_none());
+    assert!(state.admit_new_link("peer-1").is_err());
+    assert_eq!(state.route_link_terminal("peer-1"), None);
+    assert!(state.admit_new_link("peer-1").is_ok());
+}
+
+#[test]
+fn quarantine_reserves_space_for_live_links_and_never_evicts_undrained_peers() {
+    let mut state = State::new(Duration::from_secs(30));
+    for index in 1..=bleng_backend_kit::identity::DEFAULT_MAX_ENTRIES as u64 {
+        let id = connected_link(&mut state, index);
+        state.quarantine_connection(id).unwrap();
+    }
+    assert!(matches!(
+        state.admit_new_link("new"),
+        Err(bleng_core::CommandDispatchError::ResourceExhausted { .. })
+    ));
+    assert!(state.is_quarantined("peer-1"));
+    assert_eq!(state.route_link_terminal("peer-2"), None);
+    assert!(state.admit_new_link("new").is_ok());
+    let _ = state.remove_all_connections();
+    assert!(!state.is_quarantined("peer-1"));
 }
 
 #[test]
@@ -527,14 +1076,13 @@ fn did_modify_services_during_first_discovery_retires_it_without_an_invalidation
 }
 
 #[test]
-fn an_orphan_fence_that_never_hears_back_lifts_on_its_own_deadline_and_keeps_the_link() {
+fn orphan_io_timeout_retires_the_link_and_aborts_surviving_work() {
     let mut state = State::new(Duration::from_secs(30));
     let native = native_characteristic();
-    let (conn_id, characteristic_id) = link_with_session(&mut state, &native);
+    let (conn_id, _) = link_with_session(&mut state, &native);
     let link = state.connection_mut(conn_id).unwrap();
-    link.io
-        .set_active(read_op(conn_id, 60, characteristic_id, &native));
-    link.io.push_back(rssi_op(conn_id, 61));
+    start_sibling_read(link, 60);
+    link.io.try_push_back(rssi_op(conn_id, 61)).unwrap();
     state.arm_watchdog(conn_id, WatchdogKind::Io);
     let mut events = Vec::new();
     handle_services_modified(&mut state, conn_id, &mut events);
@@ -549,12 +1097,15 @@ fn an_orphan_fence_that_never_hears_back_lifts_on_its_own_deadline_and_keeps_the
     expire_locked(&mut state, conn_id.value, token, &mut events);
 
     let link = state.connection(conn_id).unwrap();
-    assert!(matches!(link.phase, ConnectionPhase::Connected));
+    assert!(matches!(link.phase, ConnectionPhase::Retiring));
     assert!(link.orphan.is_none());
-    assert!(events.iter().any(|event| matches!(
-        event,
-        BleEvent::CommandCompleted { command_id, .. } if command_id.value == 61
-    )));
+    assert!(matches!(
+        link.watchdog.active(),
+        Some((_, WatchdogKind::Disconnect))
+    ));
+    assert!(matches!(events.as_slice(), [
+        BleEvent::CommandCompleted { command_id, error: Some(error) }
+    ] if command_id.value == 61 && error.category == BleErrorCategory::OperationAborted));
     assert!(
         !events
             .iter()
@@ -637,6 +1188,37 @@ fn a_contained_delegate_panic_reports_a_backend_error_and_retires_nothing_withou
         &mut events,
     );
     assert!(events.is_empty(), "a disposed backend reports nothing");
+}
+
+#[test]
+fn delegate_panic_quarantines_connecting_peer_until_native_terminal() {
+    for parked in [false, true] {
+        let mut state = State::new(Duration::from_secs(30));
+        let mut events = Vec::new();
+        let mut link = Connection::new(1.into(), 9.into(), "peer-9".into(), 51.into());
+        if parked {
+            link.phase = ConnectionPhase::CancellingConnect {
+                pending_reconnect: Some(PendingReconnect {
+                    connection_id: 2.into(),
+                    peripheral_id: 9.into(),
+                    connect_command: 52.into(),
+                }),
+            };
+        }
+        state.insert_connection(link);
+        fail_closed_after_panic(&mut state, "didConnect", Some("peer-9"), &mut events);
+        let expected = if parked { 52 } else { 51 };
+        assert!(matches!(events.as_slice(), [
+            BleEvent::BackendError { .. },
+            BleEvent::ConnectionStateChanged { result: ConnectionStateResult::Err { .. }, .. },
+            BleEvent::CommandCompleted { command_id, error: Some(_) }
+        ] if command_id.value == expected));
+        assert!(state.connections.is_empty());
+        assert!(state.admit_new_link("peer-9").is_err(), "parked={parked}");
+        assert!(state.admit_new_link("other").is_ok());
+        assert_eq!(state.route_link_terminal("peer-9"), None);
+        assert!(state.admit_new_link("peer-9").is_ok());
+    }
 }
 
 #[test]
@@ -791,6 +1373,84 @@ fn connect_failure_and_disconnect_during_connecting_settle_both_commands() {
 }
 
 #[test]
+fn adapter_loss_retires_ccc_and_orphan_work_once_without_reopening_old_callbacks() {
+    let mut state = State::new(Duration::from_secs(30));
+    let native = native_characteristic();
+    let (a, _) = link_with_session(&mut state, &native);
+    let b = connected_link(&mut state, 2);
+    let mut events = Vec::new();
+    state
+        .begin_discovery(bleng_core::DiscoverGattCommand {
+            command_id: CommandId { value: 70 },
+            connection_id: b,
+            gatt_session_id: GattSessionId { value: 12 },
+        })
+        .unwrap();
+    handle_services_modified(&mut state, b, &mut events);
+    let orphan = state
+        .connection(b)
+        .unwrap()
+        .orphan_watchdog
+        .active()
+        .unwrap()
+        .0;
+    let link = state.connection_mut(a).unwrap();
+    let (_, read_native) = start_sibling_read(link, 71);
+    link.io.try_push_back(rssi_op(a, 72)).unwrap();
+    state.arm_watchdog(a, WatchdogKind::Io);
+    let active = state.connection(a).unwrap().watchdog.active().unwrap().0;
+    events.clear();
+    handle_adapter_state_change(
+        &mut state,
+        CBManagerState::Unauthorized,
+        CBManagerAuthorization::Denied,
+        &mut events,
+    );
+    assert!(state.connections.is_empty() && state.connection_by_identifier.is_empty());
+    let mut commands = Vec::new();
+    let mut lost = Vec::new();
+    for event in &events {
+        match event {
+            BleEvent::CommandCompleted {
+                command_id,
+                error: Some(error),
+            } => {
+                commands.push(command_id.value);
+                assert_eq!(error.category, BleErrorCategory::Permission);
+            }
+            BleEvent::ConnectionStateChanged {
+                connection_id,
+                result: ConnectionStateResult::Err { error },
+                ..
+            } => {
+                lost.push(connection_id.value);
+                assert_eq!(error.category, BleErrorCategory::Permission);
+            }
+            BleEvent::AdapterSnapshotChanged { .. } => {}
+            other => panic!("unexpected retirement: {other:?}"),
+        }
+    }
+    lost.sort_unstable();
+    assert_eq!(lost, [1, 2]);
+    assert_eq!(commands, [71, 72]);
+    handle_adapter_state_change(
+        &mut state,
+        CBManagerState::PoweredOn,
+        CBManagerAuthorization::AllowedAlways,
+        &mut events,
+    );
+    events.clear();
+    expire_locked(&mut state, a.value, active, &mut events);
+    expire_locked(&mut state, b.value, orphan, &mut events);
+    handle_characteristic_value(&mut state, a, native.as_ref(), None, &mut events);
+    handle_characteristic_value(&mut state, a, read_native.as_ref(), None, &mut events);
+    assert!(events.is_empty());
+    assert!(state.admit_new_link("peer-2").is_err());
+    assert_eq!(state.route_link_terminal("peer-2"), None);
+    assert!(state.admit_new_link("peer-2").is_ok());
+}
+
+#[test]
 fn adapter_power_off_stops_scan_idempotently_and_retires_connections() {
     let mut state = State::new(Duration::from_secs(30));
     let scan_id = ScanSessionId { value: 7 };
@@ -836,7 +1496,8 @@ fn active_resource_counts_reflect_live_state_and_drop_to_zero() {
         .connection_mut(conn_id)
         .unwrap()
         .io
-        .push_back(rssi_op(conn_id, 1));
+        .try_push_back(rssi_op(conn_id, 1))
+        .unwrap();
     let counts: std::collections::HashMap<_, _> =
         state.active_resource_counts().into_iter().collect();
     assert_eq!(counts["callbacks"], 0);
@@ -954,7 +1615,7 @@ fn stale_disconnect_and_fail_to_connect_promote_parked_reconnect_instead_of_kill
 }
 
 #[test]
-fn cancel_connect_drain_watchdog_promotes_parked_reconnect_and_cancel_or_power_off_settles_it() {
+fn cancel_connect_drain_timeout_fails_parked_reconnect_and_quarantines_until_terminal() {
     let mut state = State::new(Duration::from_secs(30));
     let conn1 = ConnectionId { value: 10 };
     let conn2 = ConnectionId { value: 11 };
@@ -984,14 +1645,26 @@ fn cancel_connect_drain_watchdog_promotes_parked_reconnect_and_cancel_or_power_o
     };
     events.clear();
 
-    // If CoreBluetooth omits the cancel callback, the short drain watchdog promotes conn2.
+    // A racing didConnect must reissue cancellation without extending the original deadline.
+    assert_eq!(
+        handle_connected(&mut state, conn1, &mut events),
+        ConnectTransition::CancelLink
+    );
+    assert!(events.is_empty());
+    expire_locked(&mut state, conn1.value, token, &mut events);
+    assert!(matches!(events.as_slice(), [
+        BleEvent::ConnectionStateChanged { command_id: Some(id), connection_id, result: ConnectionStateResult::Err { .. } },
+        BleEvent::CommandCompleted { command_id, error: Some(error) }
+    ] if *id == cmd2 && *connection_id == conn2 && *command_id == cmd2 && error.category == BleErrorCategory::Timeout));
+    assert!(state.connection(conn1).is_none());
+    assert!(state.connection(conn2).is_none());
+    assert!(state.admit_new_link("peer-9").is_err());
+    assert!(state.admit_new_link("other").is_ok());
+    events.clear();
     expire_locked(&mut state, conn1.value, token, &mut events);
     assert!(events.is_empty());
-    assert!(state.connection(conn1).is_none());
-    assert!(matches!(
-        state.connection(conn2).unwrap().phase,
-        ConnectionPhase::Connecting
-    ));
+    assert_eq!(state.route_link_terminal("peer-9"), None);
+    assert!(state.admit_new_link("peer-9").is_ok());
 
     // Cancelling a parked reconnect settles it immediately while leaving conn1 draining.
     let mut state = State::new(Duration::from_secs(30));
@@ -1030,7 +1703,7 @@ fn cancel_connect_drain_watchdog_promotes_parked_reconnect_and_cancel_or_power_o
             if *command_id == cmd2 && err.category == BleErrorCategory::Cancelled
     )));
 
-    // Adapter loss settles a parked reconnect too.
+    // Adapter loss settles a parked reconnect too, but does not drain the native cancel.
     state.connection_mut(conn1).unwrap().phase = ConnectionPhase::CancellingConnect {
         pending_reconnect: Some(PendingReconnect {
             connection_id: conn2,
@@ -1050,4 +1723,7 @@ fn cancel_connect_drain_watchdog_promotes_parked_reconnect_and_cancel_or_power_o
         e,
         BleEvent::CommandCompleted { command_id, error: Some(_) } if *command_id == cmd2
     )));
+    assert!(state.admit_new_link("peer-9").is_err());
+    assert_eq!(state.route_link_terminal("peer-9"), None);
+    assert!(state.admit_new_link("peer-9").is_ok());
 }

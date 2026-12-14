@@ -7,7 +7,8 @@ use bleng_core::OperationKind;
 
 #[derive(Clone)]
 pub(super) struct InFlightOperation {
-    cancel: CancelHandle,
+    pub(super) cancel: CancelHandle,
+    pub(super) request_id: Option<String>,
 }
 
 impl InFlightOperation {
@@ -36,7 +37,11 @@ impl OperationSlot {
         Self::default()
     }
 
-    pub(super) fn record<T>(&self, operation: &Operation<T>) -> SlotGuard {
+    pub(super) fn record<T>(
+        &self,
+        operation: &Operation<T>,
+        request_id: Option<String>,
+    ) -> SlotGuard {
         let cancel = operation.cancel_handle();
         let mut cell = self
             .inner
@@ -44,7 +49,7 @@ impl OperationSlot {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let token = cell.next_token;
         cell.next_token += 1;
-        cell.current = Some((token, InFlightOperation { cancel }));
+        cell.current = Some((token, InFlightOperation { cancel, request_id }));
         drop(cell);
         SlotGuard {
             slot: self.clone(),
@@ -61,7 +66,7 @@ impl OperationSlot {
         timeout_ms: u64,
     ) -> Result<T, BlengError> {
         let operation = submission?;
-        let recorded = self.record(&operation);
+        let recorded = self.record(&operation, None);
         let result = operation.wait(timeout_ms).await;
         drop(recorded);
         if matches!(result, Err(BlengError::Timeout)) {

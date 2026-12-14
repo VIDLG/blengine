@@ -23,7 +23,7 @@ from tools.io.evidence_io import freeze_file
 from tools.platform.android.bluetooth_permissions import (
     AndroidBluetoothPermissionScope,
 )
-from tools.platform.android.candidate import AndroidCandidateOwner
+from tools.platform.android.candidate import AndroidCandidateOwner, PinnedCleanup
 from tools.platform.android.native_host import validate_android_inputs
 from tools.platform.android.state_control import AndroidRadioController
 from tools.rf.evidence import (
@@ -45,7 +45,13 @@ _ANDROID_SCAN_WINDOW_SECONDS = 32.0
 _ANDROID_SCAN_STARTS: dict[tuple[str, str], deque[float]] = {}
 
 
-def pace_android_scan_start(device: str, app_id: str) -> None:
+def pace_android_scan_start(
+    device: str, app_id: str, *, deadline: float | None = None
+) -> None:
+    if deadline is not None and (
+        type(deadline) not in (int, float) or not math.isfinite(deadline)
+    ):
+        raise ValueError("finite absolute scan deadline required")
     key = (device, app_id)
     starts = _ANDROID_SCAN_STARTS.setdefault(key, deque())
     now = time.monotonic()
@@ -53,11 +59,15 @@ def pace_android_scan_start(device: str, app_id: str) -> None:
         starts.popleft()
     if len(starts) >= _ANDROID_SCAN_LIMIT:
         wait = _ANDROID_SCAN_WINDOW_SECONDS - (now - starts[0])
+        if deadline is not None and now + wait >= deadline:
+            raise TimeoutError("Android scan pacing would exceed the scene deadline")
         if wait > 0:
             time.sleep(wait)
         now = time.monotonic()
         while starts and now - starts[0] >= _ANDROID_SCAN_WINDOW_SECONDS:
             starts.popleft()
+    if deadline is not None and now >= deadline:
+        raise TimeoutError("Android scan pacing exceeded the scene deadline")
     starts.append(now)
 
 
@@ -80,6 +90,53 @@ class AndroidSceneSession:
 
 def _error(error: BaseException) -> str:
     return "".join(format_exception_only(error, show_group=True)).strip()
+
+
+def _finish_phone(
+    phone: AndroidRadioController,
+    candidate: AndroidCandidateOwner | None,
+    permissions: AndroidBluetoothPermissionScope | None,
+    primary: BaseException | None,
+    *,
+    deadline: float,
+    pinned_cleanup: PinnedCleanup | None = None,
+) -> list[str]:
+    def finalize_owned() -> None:
+        # The controller checks ownership before this callback and retains the
+        # lock if it raises. Always attempt restoration even if the App moved.
+        failures: list[str] = []
+        if candidate is not None:
+            try:
+                candidate.finalize(
+                    primary,
+                    deadline=deadline,
+                    release_retained=True,
+                    pinned_cleanup=pinned_cleanup,
+                )
+            except BaseException as error:  # noqa: BLE001 -- still restore permissions
+                failures.append("candidate.finalize: " + _error(error))
+        if permissions is not None:
+            try:
+                if permissions.finished:
+                    if permissions.document["status"] != "passed":
+                        failures.append(
+                            f"permissions.restore: {permissions.document['status']}"
+                        )
+                else:
+                    failures.extend(
+                        f"permissions.restore: {item}"
+                        for item in permissions.finish(primary)
+                    )
+            except BaseException as error:  # noqa: BLE001 -- quarantine on interruption
+                failures.append("permissions.restore: " + _error(error))
+        if failures:
+            raise RuntimeError("\n".join(failures))
+
+    try:
+        errors = phone.finish_app_observation(primary, finalize_owned=finalize_owned)
+    except BaseException as error:  # noqa: BLE001 -- retain the startup failure or close receipt
+        return ["phone.finish: " + _error(error)]
+    return [f"phone.finish: {item}" for item in errors]
 
 
 def open_android_session(
@@ -110,6 +167,7 @@ def open_android_session(
         )
     if type(use_root) is not bool:
         raise ValueError("root must be an explicit bool")
+
     if (
         type(timeout) not in (int, float)
         or not math.isfinite(timeout)
@@ -174,28 +232,20 @@ def open_android_session(
             cwd=cwd,
             deadline=deadline,
             test_only=False,
-            use_root=use_root,
+            # Root authorization covers test-host permissions and scene IPC only.
+            use_root=False,
             driver_runs_in_app_process=True,
         )
         candidate.install_and_launch()
     except BaseException as exc:
-        cleanup_deadline = time.monotonic() + MAX_CLEANUP_SECONDS
-        if candidate is not None:
-            try:
-                candidate.finalize(
-                    exc, deadline=cleanup_deadline, release_retained=True
-                )
-            except BaseException:  # noqa: BLE001, S110
-                pass
-        if permission_scope is not None and not permission_scope.finished:
-            try:
-                permission_scope.finish(exc)
-            except BaseException:  # noqa: BLE001, S110
-                pass
-        try:
-            phone.finish_app_observation(exc, finalize_owned=lambda: None)
-        except BaseException:  # noqa: BLE001, S110
-            pass
+        for failure in _finish_phone(
+            phone,
+            candidate,
+            permission_scope,
+            exc,
+            deadline=time.monotonic() + MAX_CLEANUP_SECONDS,
+        ):
+            exc.add_note(failure)
         raise
 
     return AndroidSceneSession(
@@ -213,30 +263,20 @@ def open_android_session(
 
 
 def close_android_session(
-    session: AndroidSceneSession, *, cleanup_seconds: float = MAX_CLEANUP_SECONDS
+    session: AndroidSceneSession,
+    *,
+    cleanup_seconds: float = MAX_CLEANUP_SECONDS,
+    pinned_cleanup: PinnedCleanup | None = None,
 ) -> dict[str, Any]:
-    """Stop the session's App, restore permissions, and release its lease once."""
-    deadline = time.monotonic() + cleanup_seconds
-    errors: list[str] = []
-    try:
-        session.candidate.finalize(None, deadline=deadline, release_retained=True)
-    except BaseException as error:  # noqa: BLE001
-        errors.append("candidate.finalize: " + _error(error))
-    if not session.permission_scope.finished:
-        try:
-            perm_errors = session.permission_scope.finish(None)
-            if perm_errors:
-                errors.extend(f"permissions.restore: {item}" for item in perm_errors)
-        except BaseException as error:  # noqa: BLE001
-            errors.append("permissions.restore: " + _error(error))
-    try:
-        phone_errors = session.phone.finish_app_observation(
-            None, finalize_owned=lambda: None
-        )
-        if phone_errors:
-            errors.extend(f"phone.finish: {item}" for item in phone_errors)
-    except BaseException as error:  # noqa: BLE001
-        errors.append("phone.finish: " + _error(error))
+    """Finalize the App, restore permissions, and release the session lease once."""
+    errors = _finish_phone(
+        session.phone,
+        session.candidate,
+        session.permission_scope,
+        None,
+        deadline=time.monotonic() + cleanup_seconds,
+        pinned_cleanup=pinned_cleanup,
+    )
     journal = session.phone.document
     document = {
         "schema_version": 1,
@@ -254,5 +294,10 @@ def close_android_session(
             "status": journal.get("status"),
         },
     }
-    publish_new_json(session.attempt / "session.json", document)
+    try:
+        publish_new_json(session.attempt / "session.json", document)
+    except BaseException as publication:
+        for failure in errors:
+            publication.add_note(failure)
+        raise
     return document

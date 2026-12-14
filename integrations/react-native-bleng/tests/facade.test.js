@@ -362,6 +362,37 @@ describe('scan submission', () => {
     })
   })
 
+  it.each([
+    ['companyId', 0, 0xffff, (companyId) => ({ companyId })],
+    ['manufacturerData.companyId', 0, 0xffff, (companyId) => ({
+      manufacturerData: { companyId, data: new Uint8Array([1]) },
+    })],
+    ['minRssi', -32768, 32767, (minRssi) => ({ minRssi })],
+    ['android.reportDelayMs', 0, 0xffffffff, (reportDelayMs) => ({ android: { reportDelayMs } })],
+  ])('checks %s before fixed-width encoding', async (field, min, max, options) => {
+    const { central } = await createStartedCentral()
+    for (const value of [min - 1, max + 1, 0.5, NaN, Infinity, -Infinity, null]) {
+      let caught
+      try {
+        central.beginScan(options(value))
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(BlengOperationError)
+      expect(caught.failure).toMatchObject({
+        domain: 'input',
+        code: 'invalid_scan_options',
+        message: expect.stringContaining(field),
+      })
+    }
+    expect(mockControl.central.beginScan).not.toHaveBeenCalled()
+
+    for (const value of [min, max]) {
+      central.beginScan(options(value))
+      expect(mockControl.central.beginScan.mock.lastCall[0]).toHaveProperty(field, value)
+    }
+  })
+
   it('forwards scan options to the generated DTO without aliasing caller bytes', async () => {
     const { central } = await createStartedCentral()
     const data = new Uint8Array([1, 2, 3]).buffer
@@ -709,6 +740,129 @@ describe('scan observations', () => {
     expect(seen[0].advertisement.localName).toBe('First')
     expect(scan.nextObservations).toHaveBeenCalledWith(64, 2_000)
     expect(scan.detach).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('shared facade contract: scan cursor', () => {
+  const { scan } = require('../../../testkits/facade-contract.json')
+  const { FailureDomain } = require('../src/generated/bleng_core')
+  const { ForeignScanEndReason } = require('../src/generated/bleng_ffi')
+  const ended = { advertisements: [], ended: { reason: ForeignScanEndReason.Requested } }
+  const failure = (input) => ffiError({
+    ...input,
+    domain: input.domain === 'observation' ? FailureDomain.Observation : FailureDomain.Delivery,
+  })
+  let native, lane
+
+  beforeEach(async () => {
+    native = makeScan()
+    mockControl.central.beginScan.mockReturnValue(native)
+    const { central } = await createStartedCentral()
+    lane = central.beginScan()
+    await lane.waitUntilStarted()
+  })
+
+  it.each(scan.streams)('iterates $pulls', async ({ pulls, seen, breakEarly, detaches }) => {
+    for (const step of pulls) {
+      if (step === 'advertisement') {
+        native.nextObservations.mockResolvedValueOnce({
+          advertisements: [{ peripheral: {}, advertisedServices: [], manufacturerData: [], serviceData: [] }],
+        })
+      } else if (step === 'ended') {
+        native.nextObservations.mockResolvedValueOnce(ended)
+      } else {
+        native.nextObservations.mockRejectedValueOnce(failure(scan[step]))
+      }
+    }
+    const received = []
+    for await (const event of lane.events({ timeoutMs: scan.pollMs })) {
+      received.push(event.kind === 'ended' ? event.ended.reason : event.kind)
+      if (breakEarly) break
+    }
+    expect(received).toEqual(seen)
+    expect(native.detach).toHaveBeenCalledTimes(detaches)
+    if (breakEarly) {
+      await expect(lane.nextEvent()).rejects.toMatchObject({ failure: { code: scan.detached.code } })
+    }
+    expect(native.nextObservations.mock.calls).toEqual(pulls.map(() => [64, scan.pollMs]))
+    expect(native.beginStop).not.toHaveBeenCalled()
+    expect(native.cancelStart).not.toHaveBeenCalled()
+  })
+
+  it.each(['return', 'throw'])('%s closes a quiet pending scan without retrying', async (exit) => {
+    const events = lane.events({ timeoutMs: 10 })
+    await events[Symbol.asyncIterator]().return()
+    const iterator = events[Symbol.asyncIterator]()
+    expect(native.nextObservations).not.toHaveBeenCalled()
+    expect(native.detach).not.toHaveBeenCalled()
+
+    let expire
+    native.nextObservations.mockReturnValueOnce(new Promise((_, reject) => { expire = reject }))
+      .mockRejectedValueOnce(failure(scan.idle))
+      .mockResolvedValueOnce(ended) // Bound a broken retry loop.
+    const pending = iterator.next()
+    const error = new Error('consumer stopped')
+    const closing = exit === 'throw'
+      ? expect(iterator.throw(error)).rejects.toBe(error)
+      : expect(iterator.return()).resolves.toEqual({ done: true, value: undefined })
+    expire(failure(scan.idle))
+    await closing
+    const results = await Promise.all([pending, iterator.return(), iterator.next()])
+    expect(native.nextObservations.mock.calls).toEqual([[64, 10]])
+    expect(results).toEqual(Array(3).fill({ done: true, value: undefined }))
+    expect(native.detach).toHaveBeenCalledTimes(1)
+    expect(native.beginStop).not.toHaveBeenCalled()
+    expect(native.cancelStart).not.toHaveBeenCalled()
+  })
+
+  it('rejects overlap before native and preserves the entire original batch', async () => {
+    let finish
+    native.nextObservations.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      .mockResolvedValueOnce(ended)
+    const pending = lane.nextEvent(scan.pollMs)
+    const other = lane.nextEvent(scan.pollMs)
+    finish({ ...ended, advertisements: scan.batch.names.map((localName) => ({
+      localName, peripheral: {}, advertisedServices: [], manufacturerData: [], serviceData: [],
+    })) })
+    await expect(other).rejects.toMatchObject({ failure: { code: scan.busy.code } })
+    expect((await pending).advertisement.localName).toBe(scan.batch.names[0])
+    await expect(lane.nextEvent(0)).rejects.toMatchObject({ code: 'invalid_timeout' })
+    expect((await lane.nextEvent()).advertisement.localName).toBe(scan.batch.names[1])
+    await expect(lane.nextEvent()).resolves.toMatchObject({ ended: { reason: scan.batch.end } })
+    expect(native.nextObservations).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards a late scan reply before decoding it, keeping stop independent', async () => {
+    let finish
+    native.nextObservations.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    const pending = lane.nextEvent(scan.pollMs)
+    lane.detach()
+    finish({ advertisements: [] })
+    await expect(pending).rejects.toMatchObject({ code: scan.detached.code })
+    expect(native.beginStop).not.toHaveBeenCalled()
+    await lane.beginStop().wait()
+    expect(native.beginStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not detach the pending pull when another iterator is refused', async () => {
+    let finish
+    native.nextObservations
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      .mockRejectedValueOnce(failure(scan.busy))
+    const first = lane.nextEvent(scan.pollMs)
+    const other = lane.events({ timeoutMs: scan.pollMs })[Symbol.asyncIterator]()
+    const refused = other.next()
+    const closing = other.return()
+    await expect(refused).rejects.toBeInstanceOf(BlengOperationError)
+    await expect(refused).rejects.toMatchObject({ code: scan.busy.code })
+    await expect(closing).resolves.toMatchObject({ done: true })
+    expect(native.nextObservations).toHaveBeenCalledTimes(1)
+    finish({ advertisements: [{ peripheral: {}, advertisedServices: [], manufacturerData: [], serviceData: [] }] })
+    await expect(first).resolves.toMatchObject({ kind: 'advertisement' })
+    const retry = lane.events({ timeoutMs: scan.pollMs })[Symbol.asyncIterator]()
+    await expect(retry.next()).rejects.toMatchObject({ failure: scan.busy })
+    expect(native.detach).not.toHaveBeenCalled()
+    expect(native.nextObservations).toHaveBeenCalledTimes(2)
   })
 })
 

@@ -25,7 +25,7 @@ pixi run just tauri::quickstart-run
 pixi run just tauri::quickstart-run apple
 ```
 
-桌面二进制支持通过 `--backend <fake|apple>` 或环境变量 `BLENG_DESKTOP_BACKEND` 显式指定后端（传入未知后端名直接以退出码 `2` 报错，绝不静默回退）：
+桌面二进制可通过 `--backend <fake|apple>` 或环境变量 `BLENG_DESKTOP_BACKEND` 选择已链接的后端。`apple` 的别名为 `macos`，`fake` 的别名为 `in-memory` 和 `in_memory`。未知后端名会触发退出码 `2`。
 
 | 构建形态 | 默认装配后端 | 运行时覆盖方式 |
 |---|---|---|
@@ -36,7 +36,7 @@ pixi run just tauri::quickstart-run apple
 
 `src/lib.rs` 同时声明了 `#[cfg_attr(mobile, tauri::mobile_entry_point)]`，使同一套代码支持桌面、iOS 与 Android：
 
-| 目标平台 | 装配的 Owner | 说明 |
+| 目标平台 | 选择的后端 | 说明 |
 |---|---|---|
 | **Desktop (macOS)** | `--backend` / `BLENG_DESKTOP_BACKEND` | 单实例保护（`tauri-plugin-single-instance`），二次启动自动聚焦现有窗口 |
 | **Android** | `init(BackendChoice::Android)` | 由插件内置的 Android 模块完成 `BlengSeam` 初始化并装配 `backends/android` |

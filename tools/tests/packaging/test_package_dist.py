@@ -13,15 +13,13 @@ import zipfile
 from pathlib import Path
 
 from tools.packaging import dist as package_dist
-
-
-def write_tarball(path: Path, files: dict[str, str]) -> None:
-    with tarfile.open(path, "w:gz") as archive:
-        for name, content in files.items():
-            data = content.encode("utf-8")
-            info = tarfile.TarInfo(f"package/{name}")
-            info.size = len(data)
-            archive.addfile(info, io.BytesIO(data))
+from tools.tests.packaging.release_fixtures import write_release_apple
+from tools.tests.support.maven import write_maven_repo
+from tools.tests.support.packaging import (
+    read_tar_text,
+    write_swift_package,
+    write_tarball,
+)
 
 
 def declared(**overrides: object) -> dict:
@@ -259,24 +257,6 @@ class PackageTests(unittest.TestCase):
         self.assertIn("pnpm is not on PATH", str(raised.exception))
 
 
-def write_maven_repo(root: Path, coordinates: list[tuple[str, str, str]]) -> None:
-    """A minimal on-disk Maven layout: `<group path>/<artifact>/<version>/<artifact>-<version>.*`."""
-    for group, artifact, version in coordinates:
-        directory = root.joinpath(*group.split("."), artifact, version)
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / f"{artifact}-{version}.pom").write_text(
-            f"<project><artifactId>{artifact}</artifactId></project>\n",
-            encoding="utf-8",
-        )
-        (directory / f"{artifact}-{version}.module").write_text(
-            "{}\n", encoding="utf-8"
-        )
-        (directory / f"{artifact}-{version}.aar").write_bytes(b"not really an aar")
-        (directory / f"{artifact}-{version}.aar.sha256").write_text(
-            "0" * 64, encoding="utf-8"
-        )
-
-
 class DiscoverCoordinatesTests(unittest.TestCase):
     def test_coordinates_come_from_the_path_itself(self) -> None:
         repo = Path(tempfile.mkdtemp())
@@ -332,10 +312,13 @@ class PackageMavenTests(unittest.TestCase):
         package_dist.verify_package(packed.manifest.parent)
 
     def test_staging_leftovers_at_the_repository_root_are_not_shipped(self) -> None:
-        (self.repo_a / ".blehub-fingerprint.json").write_text("{}\n", encoding="utf-8")
+        markers = (".bleng-fingerprint.json", ".blehub-fingerprint.json")
+        for marker in markers:
+            (self.repo_a / marker).write_text("{}\n", encoding="utf-8")
         packed = package_dist.package_maven([self.repo_a], self.dist)
         payload = packed.manifest.parent / "repo"
-        self.assertFalse((payload / ".blehub-fingerprint.json").exists())
+        for marker in markers:
+            self.assertFalse((payload / marker).exists())
 
     def test_host_metadata_in_staging_is_not_shipped(self) -> None:
         (self.repo_a / ".DS_Store").write_text("finder\n", encoding="utf-8")
@@ -412,47 +395,6 @@ class PackageMavenTests(unittest.TestCase):
         with self.assertRaises(package_dist.PackageError) as raised:
             package_dist.verify_package(directory)
         self.assertIn("unknown manifest kind", str(raised.exception))
-
-
-def write_swift_package(
-    directory: Path,
-    name: str = "BlengFfi",
-    framework: str | None = "BlengFfiNative.xcframework",
-    slices: tuple[str, ...] = ("ios-arm64",),
-) -> Path:
-    """A staged SwiftPM package directory: `Package.swift` (+ optional XCFramework and Swift sources)."""
-    directory.mkdir(parents=True, exist_ok=True)
-    targets = []
-    if framework:
-        stem = framework.removesuffix(".xcframework")
-        targets.append(
-            f'        .binaryTarget(\n            name: "{stem}",\n            path: "{framework}"\n        ),'
-        )
-    targets.append(f'        .target(name: "{name}", path: "Sources/{name}"),')
-    manifest = (
-        "// swift-tools-version: 5.9\n"
-        "import PackageDescription\n"
-        "let package = Package(\n"
-        f'    name: "{name}",\n'
-        "    targets: [\n" + "\n".join(targets) + "\n    ]\n)\n"
-    )
-    (directory / "Package.swift").write_text(manifest, encoding="utf-8")
-    (directory / "Sources" / name).mkdir(parents=True, exist_ok=True)
-    (directory / "Sources" / name / "source.swift").write_text(
-        "// swift\n", encoding="utf-8"
-    )
-    (directory / ".swiftpm" / "xcode").mkdir(parents=True, exist_ok=True)
-    (directory / ".swiftpm" / "xcode" / "cache.db").write_bytes(b"cache")
-    if framework:
-        for identifier in slices:
-            slice_dir = directory / framework / identifier
-            slice_dir.mkdir(parents=True, exist_ok=True)
-            (slice_dir / "libfake.a").write_bytes(b"static library")
-        (directory / framework).mkdir(parents=True, exist_ok=True)
-        (directory / framework / "Info.plist").write_text(
-            "<plist/>\n", encoding="utf-8"
-        )
-    return directory
 
 
 class SwiftPmTests(unittest.TestCase):
@@ -734,11 +676,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_swiftpm_release_emits_deterministic_xcframework_zip(self) -> None:
         source = Path(tempfile.mkdtemp())
-        write_swift_package(
-            source,
-            "BlengFfi",
-            framework="BlengFfiNative.xcframework",
-        )
+        write_release_apple(source)
         package_dist.package_swiftpm(
             source, self.dist, name="bleng-apple", version="1.2.3"
         )
@@ -1102,9 +1040,53 @@ class PubPackageTests(unittest.TestCase):
             verdict, reasons = package_dist.stale_package(packed.manifest.parent)
             self.assertEqual((verdict, reasons), ("fresh", []))
 
+            original = packed.tarball.read_bytes()
+            apple = write_release_apple(Path(scratch) / "apple")
+            package_dist.package_swiftpm(apple, dist, version=packed.version)
             release = package_dist.build_release(dist)
             self.assertTrue((release / packed.tarball.name).is_file())
-            self.assertEqual(package_dist.verify_release(dist)["assets"], 1)
+            self.assertEqual(package_dist.verify_release(dist)["assets"], 3)
+            published = release / packed.tarball.name
+            native = release / f"BlengFfiNative-{packed.version}.xcframework.zip"
+            url = (
+                "https://github.com/VIDLG/blengine/releases/download/"
+                f"v{packed.version}/{native.name}"
+            )
+            for platform in ("ios", "macos"):
+                root = f"flutter_bleng/{platform}/flutter_bleng"
+                member = f"{root}/Package.swift"
+                path = 'path: "apple/BlengFfiNative.xcframework"'
+                self.assertIn(path, read_tar_text(packed.tarball, member))
+                rendered = read_tar_text(published, member)
+                self.assertIn(f'url: "{url}"', rendered)
+                self.assertIn(f'checksum: "{package_dist.sha256(native)}"', rendered)
+                self.assertNotIn(path, rendered)
+                anchor = f"{root}/Sources/CBlengFfiAnchor/bleng_ffi_anchor.c"
+                self.assertEqual(
+                    read_tar_text(published, anchor),
+                    (source / anchor.removeprefix("flutter_bleng/")).read_text("utf-8"),
+                )
+            self.assertEqual(packed.tarball.read_bytes(), original)
+
+            first = {p.name: p.read_bytes() for p in release.iterdir()}
+            rebuilt = package_dist.build_release(dist)
+            self.assertEqual(first, {p.name: p.read_bytes() for p in rebuilt.iterdir()})
+            self.assertEqual(packed.tarball.read_bytes(), original)
+
+    def test_flutter_release_requires_exactly_one_native_zip(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            dist = Path(scratch) / "dist"
+            source = package_dist.PROJECT_ROOT / "integrations" / "flutter-bleng"
+            packed = package_dist.package_pub(source, dist)
+            with self.assertRaises(package_dist.PackageError):
+                package_dist.build_release(dist)
+            apple = write_release_apple(Path(scratch) / "apple")
+            for name in ("bleng-apple", "second-apple"):
+                package_dist.package_swiftpm(
+                    apple, dist, name=name, version=packed.version
+                )
+            with self.assertRaises(package_dist.PackageError):
+                package_dist.build_release(dist)
 
 
 if __name__ == "__main__":

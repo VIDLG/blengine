@@ -23,28 +23,53 @@ enum LifecycleState {
     },
 }
 
+fn dispose_and_count(backend: &dyn BleBackend) -> (Result<(), BackendError>, Vec<(String, u64)>) {
+    let result = backend.dispose();
+    // A failed disposal can still release some resources. Always sample after it returns.
+    (result, backend.active_resource_counts())
+}
+
 fn dispose_after_assembly_failure(
     backend: &dyn BleBackend,
     stage: &'static str,
     primary: BackendError,
 ) -> BackendError {
-    match backend.dispose() {
-        Ok(()) => primary,
-        Err(cleanup) => {
-            tracing::error!(
-                target: "bleng_core::lifecycle",
-                diagnostic = "assembly_rollback_failed",
-                stage,
-                error_class = "backend_cleanup",
-                "backend cleanup failed while rolling back BackendGate assembly"
-            );
+    let (disposed, mut remaining) = dispose_and_count(backend);
+    remaining.retain(|(_, count)| *count != 0);
+    if disposed.is_ok() && remaining.is_empty() {
+        return primary;
+    }
+    let mut detail = format!("assembly rollback at {stage} failed after `{primary}`");
+    if let Err(error) = &disposed {
+        detail.push_str(&format!(": `{error}`"));
+    }
+    if !remaining.is_empty() {
+        detail.push_str(&format!(
+            ", native resources remained after disposal: {remaining:?}"
+        ));
+    }
+    let platform_details = match disposed {
+        Err(BackendError::BackendCleanup {
+            platform_details: Some(details),
+            ..
+        }) => Some(details),
+        _ => match primary {
             BackendError::BackendCleanup {
-                detail: format!(
-                    "assembly rollback at {stage} failed after `{primary}`: `{cleanup}`"
-                ),
-                platform_details: None,
-            }
-        }
+                platform_details, ..
+            } => platform_details,
+            _ => None,
+        },
+    };
+    tracing::error!(
+        target: "bleng_core::lifecycle",
+        diagnostic = "assembly_rollback_failed",
+        stage,
+        error_class = "backend_cleanup",
+        "backend cleanup failed while rolling back BackendGate assembly"
+    );
+    BackendError::BackendCleanup {
+        detail,
+        platform_details,
     }
 }
 
@@ -244,8 +269,7 @@ impl BackendGate {
         };
 
         self.ingress.close();
-        let backend_result = backend.dispose();
-        let counts = backend.active_resource_counts();
+        let (backend_result, counts) = dispose_and_count(backend.as_ref());
         if let Err(_error) = &backend_result {
             tracing::error!(
                 target: "bleng_core::lifecycle",

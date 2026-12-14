@@ -70,6 +70,10 @@ RENAMED = {
         "subscription_next",
         "the lane is one pull command",
     ),
+    "BlengGattSession.awaitInvalidated": (
+        "gatt_invalidated",
+        "a retained session invalidation can be observed independently of notification subscriptions",
+    ),
     "BlengConnection.awaitEnd": (
         "connection_end",
         "a link's retained end is a pull the webview can take late (a reload still learns it)",

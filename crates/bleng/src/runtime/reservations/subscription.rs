@@ -112,6 +112,7 @@ impl SubscriptionReservation {
         command_id: CommandId,
         result: &Result<(), CommandDispatchError>,
         connection_id: ConnectionId,
+        subscription_id: SubscriptionId,
     ) -> Option<(DispatchResolution, SubscriptionDisposition)> {
         let progress = self
             .progress_mut()
@@ -127,6 +128,16 @@ impl SubscriptionReservation {
             // Unlike ordinary I/O, subscription rejection also permits commanded loss and
             // session invalidation (Service Changed racing the dispatch).
             if is_connection_lost(event, connection_id)
+                // A sibling value following invalidation says nothing about this dispatch.
+                // A value on the transition itself still contradicts rejection.
+                || matches!(
+                    event,
+                    BleEvent::NotificationReceived {
+                        connection_id: link,
+                        subscription_id: sub,
+                        ..
+                    } if *link == connection_id && *sub != subscription_id
+                )
                 || matches!(
                     event,
                     BleEvent::GattInvalidated {

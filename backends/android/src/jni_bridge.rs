@@ -27,7 +27,7 @@ use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue, JVal
 use jni::sys::{jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
 
-use crate::io::{IoDispatch, IoNativeCall, NativeAction};
+use crate::io::{IoDispatch, IoNativeCall, NativeAction, NotificationTicket};
 use crate::link::ClientId;
 use crate::mapper;
 use crate::model::{ScanObservation, Shared, scan_event};
@@ -55,7 +55,7 @@ impl BridgeError {
         bleng_backend_kit::event_error(category, message)
     }
 
-    pub(crate) fn into_hub_error(self) -> BackendError {
+    pub(crate) fn into_backend_error(self) -> BackendError {
         let detail = match self {
             Self::Missing(message) | Self::Failed(message) => message,
         };
@@ -180,12 +180,12 @@ pub fn install_context(
     let vm = env
         .get_java_vm()
         .map_err(|error| BridgeError::Failed(format!("cannot take the Java VM: {error}")))
-        .map_err(BridgeError::into_hub_error)?;
+        .map_err(BridgeError::into_backend_error)?;
     let class: &JObject<'_> = class;
     let class = env
         .new_global_ref(class)
         .map_err(|error| BridgeError::Failed(format!("cannot retain the seam class: {error}")))
-        .map_err(BridgeError::into_hub_error)?;
+        .map_err(BridgeError::into_backend_error)?;
     // Normalize to the process-scoped application Context so passing an Activity never leaks it.
     let app_context = env
         .call_method(
@@ -202,7 +202,7 @@ pub fn install_context(
     let context = env
         .new_global_ref(target)
         .map_err(|error| BridgeError::Failed(format!("cannot retain the app context: {error}")))
-        .map_err(BridgeError::into_hub_error)?;
+        .map_err(BridgeError::into_backend_error)?;
     let _ = CONTEXT.set(Context { vm, class, context });
     Ok(())
 }
@@ -244,15 +244,13 @@ pub(crate) fn execute_actions(shared: &Shared, actions: &[NativeAction]) {
     for action in actions {
         match action {
             NativeAction::ReleaseClient(client) => release_client(*client),
-            NativeAction::DisconnectGatt(client) => {
-                let _ = disconnect_gatt(*client);
-            }
-            NativeAction::SetCharacteristicNotification {
-                client,
-                instance,
-                enable,
-            } => {
-                let _ = set_characteristic_notification(*client, *instance, *enable);
+            NativeAction::DisconnectGatt(client) => disconnect_gatt(shared, *client),
+            NativeAction::ClearNotification(ticket) => {
+                if let Some(connection) =
+                    clear_notification(shared, *ticket, set_characteristic_notification)
+                {
+                    drive_io_loop(shared, connection);
+                }
             }
             NativeAction::UnwatchBonds => {
                 if let Err(error) = sync_bond_watch(shared) {
@@ -268,14 +266,24 @@ pub(crate) fn execute_actions(shared: &Shared, actions: &[NativeAction]) {
                     clear_pending_pin(address);
                 }
             }
-            NativeAction::StopScan => {
-                if is_current_backend(shared) {
-                    let _ = stop_scan();
-                }
+            NativeAction::StopScan(client) => {
+                let _ = stop_scan(*client);
             }
             NativeAction::DriveIo(connection) => drive_io_loop(shared, *connection),
         }
     }
+}
+
+fn clear_notification(
+    shared: &Shared,
+    ticket: NotificationTicket,
+    set: impl FnOnce(ClientId, i32, bool) -> Result<(), BridgeError>,
+) -> Option<u64> {
+    if !shared.act(|state, _| ticket.claim_cleanup(state)) {
+        return None;
+    }
+    let _ = set(ticket.client, ticket.instance, false);
+    shared.act(|state, _| ticket.finish_cleanup(state))
 }
 
 /// Pumps one link's serialized GATT lane completely outside the state mutex.
@@ -285,8 +293,15 @@ pub(crate) fn drive_io_loop(shared: &Shared, connection: u64) {
         let Some(dispatch) = next else {
             return;
         };
-        if let Err(error) = execute_io_dispatch(&dispatch) {
-            shared.act(|state, events| {
+        let result = execute_io_dispatch(shared, &dispatch);
+        if result.is_ok() && dispatch.notification.is_none() {
+            return;
+        }
+        let cleanup = shared.act(|state, events| {
+            if state.connection_for(dispatch.client) != Some(connection) {
+                return None;
+            }
+            if let Err(error) = result {
                 crate::io::on_dispatch_failed(
                     state,
                     connection,
@@ -294,14 +309,19 @@ pub(crate) fn drive_io_loop(shared: &Shared, connection: u64) {
                     error.into_event_error(),
                     events,
                 );
-            });
-            continue;
+            }
+            dispatch
+                .notification
+                .and_then(|ticket| ticket.finish_submission(state))
+        });
+        if let Some(ticket) = cleanup {
+            clear_notification(shared, ticket, set_characteristic_notification);
         }
-        return;
+        // A reentrant descriptor callback may have already tried to drive the fenced lane.
     }
 }
 
-fn execute_io_dispatch(dispatch: &IoDispatch) -> Result<(), BridgeError> {
+fn execute_io_dispatch(shared: &Shared, dispatch: &IoDispatch) -> Result<(), BridgeError> {
     match &dispatch.call {
         IoNativeCall::Read { instance } => read_characteristic(dispatch.client, *instance),
         IoNativeCall::Write {
@@ -337,12 +357,9 @@ fn execute_io_dispatch(dispatch: &IoDispatch) -> Result<(), BridgeError> {
                     target.descriptor_index,
                     value,
                 ) {
-                    // Roll back local notification registration when the CCCD write cannot start.
-                    let _ = set_characteristic_notification(
-                        dispatch.client,
-                        target.characteristic_instance,
-                        false,
-                    );
+                    // Invalidation may already have requested the same rollback while JNI ran.
+                    let ticket = dispatch.notification.expect("subscription holds a ticket");
+                    shared.act(|state, _| ticket.rollback_enable(state));
                     return Err(error);
                 }
                 Ok(())
@@ -360,6 +377,14 @@ fn execute_io_dispatch(dispatch: &IoDispatch) -> Result<(), BridgeError> {
         IoNativeCall::Rssi => read_rssi(dispatch.client),
         IoNativeCall::Mtu { request } => request_mtu(dispatch.client, *request),
     }
+}
+
+pub(crate) fn sdk_int() -> Result<i32, BridgeError> {
+    with_context("Android API level", |env, _, _| {
+        env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
+            .and_then(|value| value.i())
+            .map_err(|error| failure(env, "Build.VERSION.SDK_INT", error))
+    })
 }
 
 pub(crate) fn adapter_snapshot() -> Result<AdapterSnapshot, BridgeError> {
@@ -381,10 +406,11 @@ pub(crate) fn adapter_snapshot() -> Result<AdapterSnapshot, BridgeError> {
 }
 
 pub(crate) fn start_scan(
+    client: ClientId,
     service_uuids: &[String],
     scan_mode: i32,
     phy: i32,
-    report_delay_ms: i32,
+    report_delay_ms: u32,
     legacy: i32,
 ) -> Result<(), BridgeError> {
     with_context("start scan", |env, class, context| {
@@ -407,13 +433,14 @@ pub(crate) fn start_scan(
         if let Err(error) = env.call_static_method(
             class,
             "startScan",
-            "(Landroid/content/Context;[Ljava/lang/String;IIII)V",
+            "(Landroid/content/Context;J[Ljava/lang/String;IIJI)V",
             &[
                 JValue::Object(context),
+                JValue::Long(client.0),
                 JValue::Object(&array),
                 JValue::Int(scan_mode),
                 JValue::Int(phy),
-                JValue::Int(report_delay_ms),
+                JValue::Long(i64::from(report_delay_ms)),
                 JValue::Int(legacy),
             ],
         ) {
@@ -423,9 +450,11 @@ pub(crate) fn start_scan(
     })
 }
 
-pub(crate) fn stop_scan() -> Result<(), BridgeError> {
+pub(crate) fn stop_scan(client: ClientId) -> Result<(), BridgeError> {
     with_context("stop scan", |env, class, _context| {
-        if let Err(error) = env.call_static_method(class, "stopScan", "()V", &[]) {
+        if let Err(error) =
+            env.call_static_method(class, "stopScan", "(J)V", &[JValue::Long(client.0)])
+        {
             return Err(failure(env, "stopScan", error));
         }
         Ok(())
@@ -470,12 +499,40 @@ fn close_gatt(client: ClientId) -> Result<(), BridgeError> {
     })
 }
 
-pub(crate) fn disconnect_gatt(client: ClientId) -> Result<(), BridgeError> {
-    with_context("disconnect", |env, class, _context| {
-        env.call_static_method(class, "disconnectGatt", "(J)V", &[JValue::Long(client.0)])
-            .map_err(|error| failure(env, "disconnectGatt", error))?;
-        Ok(())
+fn disconnect_result(status: i32) -> Result<(), BleEventError> {
+    let (category, message) = match status {
+        0 => return Ok(()),
+        1 => (
+            BleErrorCategory::Permission,
+            "Android denied GATT disconnect",
+        ),
+        2 => (
+            BleErrorCategory::InvalidState,
+            "Android GATT client is absent or invalid",
+        ),
+        _ => (
+            BleErrorCategory::Backend,
+            "unknown Android GATT disconnect result",
+        ),
+    };
+    Err(bleng_backend_kit::event_error(category, message))
+}
+
+/// Both the original request and a reissue after a racing connect own the same terminal.
+pub(crate) fn disconnect_gatt(shared: &Shared, client: ClientId) {
+    let result = with_context("disconnect", |env, class, _context| {
+        env.call_static_method(class, "disconnectGatt", "(J)I", &[JValue::Long(client.0)])
+            .and_then(|value| value.i())
+            .map_err(|error| failure(env, "disconnectGatt", error))
     })
+    .map_err(BridgeError::into_event_error)
+    .and_then(disconnect_result);
+    if let Err(error) = result {
+        let actions = shared.act(|state, events| {
+            crate::link::on_disconnect_dispatch_failed(state, client, error, events)
+        });
+        execute_actions(shared, &actions);
+    }
 }
 
 pub(crate) fn discover_services(client: ClientId) -> Result<(), BridgeError> {
@@ -560,7 +617,7 @@ pub(crate) fn request_mtu(client: ClientId, mtu: u16) -> Result<(), BridgeError>
     })
 }
 
-pub(crate) fn set_characteristic_notification(
+fn set_characteristic_notification(
     client: ClientId,
     instance: i32,
     enable: bool,
@@ -965,6 +1022,7 @@ fn entry<'local>(
 pub extern "system" fn Java_dev_blengine_bleng_rust_BlengSeam_nativeScanResult(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
+    client: jlong,
     advertisement: JByteArray<'_>,
 ) {
     entry("nativeScanResult", &mut env, |env| {
@@ -985,7 +1043,7 @@ pub extern "system" fn Java_dev_blengine_bleng_rust_BlengSeam_nativeScanResult(
                 rssi: raw.rssi,
                 connectable: raw.connectable,
             };
-            if let Some(event) = scan_event(state, &observation) {
+            if let Some(event) = scan_event(state, ClientId(client), &observation) {
                 events.push(event);
             }
         });
@@ -996,10 +1054,11 @@ pub extern "system" fn Java_dev_blengine_bleng_rust_BlengSeam_nativeScanResult(
 pub extern "system" fn Java_dev_blengine_bleng_rust_BlengSeam_nativeScanFailed(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
+    client: jlong,
     error_code: jint,
 ) {
     entry("nativeScanFailed", &mut env, |_env| {
-        forward(|state, events| on_scan_failed(state, error_code, events));
+        forward(|state, events| on_scan_failed(state, ClientId(client), error_code, events));
     });
 }
 

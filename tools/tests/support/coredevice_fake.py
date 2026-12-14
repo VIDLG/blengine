@@ -36,7 +36,7 @@ def app(
 
 def running(pid: int = 7) -> dict[str, object]:
     """One process of this installation, as the process inventory reports it."""
-    return {"executable": DIRECTORY + "/BleHubBlengHost", "processIdentifier": pid}
+    return {"executable": DIRECTORY + "/BlengHost", "processIdentifier": pid}
 
 
 class Lease:

@@ -414,7 +414,7 @@ class IosCandidateOwner:
             installed_url[:-1], file_url=True
         )
         self._refuse_running(self._attempt / "03-before-launch.json")
-        arguments = ["--blehub-formal-identity-run-id", self._run_id]
+        arguments = [ios_sdk.TEST_RUN_ID_FLAG, self._run_id]
         launched = self._sdk(
             ios_sdk.devicectl_launch_once(
                 self._device,
@@ -596,7 +596,7 @@ class IosCandidateOwner:
         invalidated provenance. Only a previously bound native boot may be checked;
         unbound/uncertain launches are quarantined, never adopted during cleanup.
         Success retains the App. Failure requests one PID termination after fresh
-        identity proof and verifies absence; neither means BLeng resource-zero.
+        identity proof and verifies absence; neither means BLEngine resource-zero.
         `release_retained` terminates on success by the same verified path, for a
         caller running a sequence of scenes rather than inspecting one live result.
         """

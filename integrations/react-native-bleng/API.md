@@ -16,7 +16,8 @@ throwing mental model as `flutter_bleng` and `@blengine/tauri-bleng`.
 > and never hand-edited.
 
 **TL;DR** — three shapes: **operation** (`BlengOperation<T>` with `.wait(timeoutMs?)` & `.cancel()`),
-**lane** (a pull stream with `nextEvent(timeoutMs?)`), and **retained end** (`awaitEnd(timeoutMs?)`).
+**lane** (a pull stream with `nextEvent(timeoutMs?)`), and **retained end** (`awaitEnd(timeoutMs?)`
+or `awaitInvalidated(timeoutMs?)`).
 `begin*()` returns the capability directly (or throws `BlengOperationError`); `wait()`/`nextEvent()`
 resolves with the clean value/event (or rejects with `BlengOperationError`).
 
@@ -116,7 +117,7 @@ When you also want to bind an `AbortSignal`, pass the operation to `run(op, { ti
 | Writing and descriptors | Use `beginWrite(value, writeType)` and a descriptor's own `beginRead()` / `beginWrite(value)`. | [GATT](#gatt) |
 | Notifications | `beginSubscription(mode?)` returns a pull lane; pull with `nextEvent(ms?)` or iterate with `for await (const e of lane.events())`, and stop with `beginDisable().wait(ms?)`. | [Notifications](#notifications) |
 | Failure handling | All refusals and async failures raise `BlengOperationError`. Branch on `error.code` (or `isBlengError` / `isBlengTimeout`); never parse `message`. | [Failures](#failures) |
-| Cancellation and deadlines | `op.cancel()` and `run(op, { timeoutMs?, signal? })` submit the same native cancel and return `BlengCancelOutcome`; `bleng.timeout` is your bound, not a link-state claim. | [Which `cancel()` is real](#which-cancel-is-real) |
+| Cancellation and deadlines | `op.cancel()` returns a `BlengCancelOutcome` receipt. `run(op, { timeoutMs?, signal? })` forwards abort to `cancel()` but settles from `wait()`. | [Which `cancel()` is real](#which-cancel-is-real) |
 | Sharing one lane | A lane allows one pending pull. Several consumers use `shareLane` instead of racing two pulls. | [Sharing one lane](#sharing-one-lane) |
 | Push-style helpers | `watchAdapter` / `watchEnd` are JavaScript loops over the existing pulls, for one consumer that wants a callback. | [Push-style helpers](#push-style-helpers) |
 | App wiring | `getBlengCentral()` / `closeBlengCentral()` / `BlengProvider` / `useBlengCentral()`; mount/unmount never starts or closes BLE, and Fast Refresh keeps the owner. | [Session and app wiring](#session-and-app-wiring) |
@@ -398,9 +399,9 @@ Three shapes, and only three:
 
 | shape | examples | lifetime | how you wait |
 |---|---|---|---|
-| **operation** | `BlengOperation<T>`, `BlengBond` | one bounded request/response | `wait(timeoutMs?)`, once (or `run(op, { timeoutMs?, signal? })`) |
+| **operation** | `BlengOperation<T>`, `BlengBond` | one terminal result | `wait(timeoutMs?)` or `run(op, { timeoutMs?, signal? })`; retry the same operation after `bleng.timeout` |
 | **lane** | `BlengScan`, `BlengSubscription`, `BlengAdapterObservation`, `BlengCompanionPresence` | long-lived, streams discriminated `kind` events | `nextEvent(timeoutMs?)` or `for await (const e of lane.events())` |
-| **retained end** | `BlengConnection` | long-lived link, terminal stays readable | `awaitEnd(timeoutMs?)`, re-readable |
+| **retained end** | `BlengConnection`, `BlengGattSession` | Link end or GATT invalidation stays readable | `awaitEnd(timeoutMs?)` or `awaitInvalidated(timeoutMs?)` |
 
 ## Capabilities at a glance
 
@@ -432,7 +433,7 @@ plain `readonly` properties, and all four pull lanes also expose `events(options
 
 **GATT & Subscriptions**
 
-- `BlengGattSession` — `connection.beginDiscoverGatt().wait()` — `services`, `sameSession`
+- `BlengGattSession` — `connection.beginDiscoverGatt().wait()` — `services`, `sameSession`, `awaitInvalidated`
 - `BlengGattService` — `session.services` — `uuid`, `kind`, `characteristics`
 - `BlengGattCharacteristic` — `service.characteristics` — `uuid`, `properties`, `descriptors`,
   `beginRead`, `beginWrite`, `beginSubscription`
@@ -580,17 +581,26 @@ const next = await scan.nextEvent(5_000) // { kind: 'advertisement', advertiseme
   `manufacturerData` (`{ companyId, data, mask? }`), `android` (`scanMode`, `phy`, `reportDelayMs`,
   `legacy`), and `allowDuplicates` (default `false`). Apple refuses scans that set `android` with
   `bleng.dispatch_rejected.not_supported`.
+- **Numeric options.** Before native encoding, `beginScan` requires finite integers: `companyId` and
+  `manufacturerData.companyId` in `0..65535`, `minRssi` in `-32768..32767`, and `android.reportDelayMs`
+  in `0..4294967295`. Violations throw `BlengOperationError` synchronously (`input` / `invalid_scan_options`).
+- **Android scan batching.** Omit `android.reportDelayMs` or set it to `0` for immediate delivery.
+  BLEngine forwards positive values unchanged. Android batches results for the longer of the requested
+  delay and 5,000 ms, but may deliver them sooner if its buffers fill.
 - **Events.** `nextEvent(timeoutMs?)` resolves to `{ kind: 'advertisement', advertisement }` or
   `{ kind: 'ended', ended }`, or rejects with `BlengOperationError` on timeout/fault.
   For ergonomic iteration, `for await (const event of scan.events())` transparently skips
   `bleng.timeout` and calls `detach()` on early exit (without stopping the radio scan).
+  Calling the iterator’s `return()` during a pending `next()` exits once that pull settles, with no further idle retries.
+  Each iteration yields the terminal event once, then finishes. `delivery.detached` ends iteration
+  quietly. A competing iterator reports `delivery.pull_busy` without detaching the pending pull.
   `ended.reason` is `'requested'`, `'systemSuspended'`, `'failed'`, `'ownerClosed'`, or
   `'overflowed'`.
 - **Identity.** `peripheral.key` is an opaque, owner-scoped key stable across advertisements of
   the same peer (`peripheral.samePeripheral(other)` checks native identity).
 - **State and control.** `scan.isScanning` reflects this lane's confirmed start; `scan.beginStop()`
   returns `BlengOperation<void>`; `scan.cancelStart()` returns `Promise<BlengCancelOutcome>`;
-  `scan.detach()` ends local observation only.
+  `scan.detach()` discards unread items and late batches without stopping the radio scan.
 - **One pending pull.** A concurrent `nextEvent` rejects with `delivery.pull_busy`. Buffer is 64
   events FIFO; overflow ends the lane with `ended.reason === 'overflowed'`.
 
@@ -668,8 +678,15 @@ for (const service of session.services) {
 | `connection.beginReadRssi()` | `number` (dBm; `0` and negatives are real readings) |
 
 - The API **does not chunk**: split payloads larger than the negotiated write limit yourself.
-- Re-running `beginDiscoverGatt()` yields a new `BlengGattSession` generation; stale capabilities
-  reject with `bleng.not_ready.gatt_not_ready`.
+- `session.awaitInvalidated(timeoutMs?: number): Promise<void>` resolves when this discovered GATT
+  database becomes invalid, even if the link stays connected (for example, after Service Changed).
+  If it is already invalid, the wait resolves immediately. As with `connection.awaitEnd()`, the
+  default is `10_000` ms. A timeout rejects with `BlengOperationError` (`bleng.timeout`). You can
+  wait again on the same session.
+- After invalidation, use `connection.beginDiscoverGatt().wait()` to get a fresh session and select
+  the characteristics again. Stale handles reject I/O with `bleng.not_ready.gatt_not_ready`.
+  BLEngine does not automatically resubscribe. Call `beginSubscription()` on the new characteristic
+  to resume notifications.
 
 ## MTU
 
@@ -680,7 +697,9 @@ const info = await connection.beginQueryMtu().wait(5_000)
 const negotiated = await connection.beginRequestMtu(247).wait(5_000)
 ```
 
-- `mtu` accepts `23…517`. Android reports negotiated MTU and payload limits; Apple reports only
+- `mtu` must be an integer in `23…517`. Invalid values throw `BlengOperationError`
+  (`input` / `invalid_mtu`) synchronously before native submission.
+- Android reports negotiated MTU and payload limits; Apple reports only
   write limits (`mtu` is `undefined`) and refuses `beginRequestMtu` with
   `bleng.dispatch_rejected.not_supported`.
 
@@ -722,13 +741,22 @@ const notifications = characteristic.beginSubscription('requireNotification')
 const mode = await notifications.waitUntilEnabled(5_000) // 'notification' | 'indication' | undefined
 
 const next = await notifications.nextEvent(5_000) // { kind: 'value', value: Uint8Array } | { kind: 'ended', ended }
-await notifications.beginDisable().wait(5_000)    // also the stream's terminal
+await notifications.beginDisable().wait(5_000)    // disable receipt, not a cursor pull
 ```
 
 - `mode` defaults to `'platformDefault'` (`'platformDefault' | 'requireNotification' | 'requireIndication'`).
 - `ended.reason` is `'requested'`, `'connectionClosed'`, `'ownerClosed'`, `'overflowed'`, or
   `'gattInvalidated'`.
-- `detach()` ends local observation only; the native subscription stays until `beginDisable()`.
+- Only **Android API 33+** supports an explicit `beginRead()` on the same characteristic while
+  notifications are stably enabled. On older Android versions and Apple, reads and notifications
+  are mutually exclusive. During enable or disable, all platforms reject reads on that
+  characteristic and serialize writes with the transition. On Apple, rediscovery after disable
+  can return the same native object, which remains protected from reads. If so, reconnect and
+  discover again before reading. Explicit resubscription remains available.
+- `nextEvent()` drains up to 64 items per native pull, in order, with the end after the last value.
+  Each value owns its bytes. A second pull while a batch is pending rejects with `delivery.pull_busy`.
+- `detach()` discards unread items and late batches without disabling the remote subscription.
+  Use `beginDisable()` to request that separately.
 
 ## Operations, `run()`, and cancellation
 
@@ -758,7 +786,9 @@ const conn = await run(peripheral.beginConnect(), {
 
 ### Under the hood: `BlengOperation<T>`, `run()`, and object shapes
 
-There is zero magic in `src/operation.ts`. The entire `run()` helper is 15 lines:
+`run()` in `src/operation.ts` validates the timeout before handling even an already-aborted
+signal. An invalid budget neither waits nor cancels the submitted operation. After a deadline,
+the old signal cannot cancel a later wait. The listener lifecycle after validation is:
 
 ```ts
 export async function run<T>(
@@ -880,7 +910,7 @@ canonical Rust `BlengFailureInfo` (`{ domain, code, message, platform? }`):
 | `bleng.dispatch_rejected.not_supported` | submission | the platform has no equivalent | do not retry; change strategy |
 | `bleng.dispatch_rejected.invalid_state` | submission | not valid in the current state | fix the sequence |
 | `bleng.dispatch_rejected.invalid_request` / `invalid_timeout` | submission / input | caller bug | fix the argument |
-| `bleng.operation_result_consumed` | operation | the single wait was already consumed | submit a new operation |
+| `bleng.operation_result_consumed` | operation | the native result was already claimed | do not repeat the command just to read its result |
 | `central.busy` | lifecycle | another lifecycle call is in flight | retry after it finishes |
 | `delivery.pull_busy` | delivery | a second concurrent pull | one pull at a time, or `shareLane` |
 

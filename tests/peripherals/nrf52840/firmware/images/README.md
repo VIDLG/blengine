@@ -1,7 +1,9 @@
-# Image declarations and historical evidence
+# Historical v1 image declarations
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Fixture guide](../../README.md)
 
-Only `multifunction-rf-v2-{a,b}.json` are maintained image declarations. Select their matching build/exported contracts in `../contracts/` and profiles in `../profiles/` for current RF gates; declarations alone never prove an installed image.
+Keep the v1 JSON files here unchanged at their original paths so historical reports remain verifiable. Live sessions reject v1 contracts. There is no v1 fallback.
 
-The v1 JSON declarations remain byte-for-byte at these original paths solely to preserve historical report links. They are the unique evidence copies, not live defaults or a compatibility lane. Archived implementation/tests may inspect them offline; maintained live admission rejects v1 contracts. Ordinary runs do not flash or reset firmware.
+Maintain the unified 15-capability A/B v2 declarations only in `nrftest/host/nrftest_fixture/firmware/images/`. BLEngine consumes them through the [pinned test ZIP](../../../README.md) and keeps frozen [profiles](../profiles/) and [contracts](../contracts/) locally.
+
+Every RF session must verify the installed image over BTP under the physical lease. Neither a declaration nor a build proves installation. Ordinary runs never flash or reset a DK.

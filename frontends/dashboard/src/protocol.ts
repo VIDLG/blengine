@@ -11,7 +11,7 @@
  * `fn` are not part of the generated schema, which is why the version below is a literal.
  */
 
-import type { ScanFilters, ScanState, ServerFrame } from "@blengine/bleng-wire";
+import type { ClientRequest, ScanFilters, ScanState, ServerFrame } from "@blengine/bleng-wire";
 
 /**
  * The wire schema, re-exported under the names this dashboard uses. Every type here comes from
@@ -41,7 +41,30 @@ export type {
  * literal here — held equal to `crates/bleng-wire/src/lib.rs` by a test, not by memory.
  * A request is only dispatch acceptance, never a result.
  */
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
+export const MAX_REQUEST_ID_BYTES = 64;
+
+/** Admission errors must not carry the original connect's terminal requestId. */
+export function requestIdError(
+  request: ClientRequest,
+  inUse: (id: string) => boolean,
+): Extract<ServerFrame, { type: "error" }> | null {
+  if (request.type !== "connect" && request.type !== "cancel") return null;
+  const id = request.requestId;
+  if (id == null) return null;
+  const error = { type: "error", category: "request", domain: "input" } as const;
+  if (id.length === 0 || new TextEncoder().encode(id).length > MAX_REQUEST_ID_BYTES) {
+    return {
+      ...error,
+      code: "invalid_request_id",
+      message: `requestId must be 1..=${MAX_REQUEST_ID_BYTES} UTF-8 bytes`,
+    };
+  }
+  if (request.type === "connect" && inUse(id)) {
+    return { ...error, code: "duplicate_request_id", message: "requestId already in use on this lease" };
+  }
+  return null;
+}
 
 export function scanSession(scan: ScanState): string | null {
   return scan.state === "active" ? scan.session : null;

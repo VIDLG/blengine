@@ -1,4 +1,4 @@
-//! Unified foreign FFI image for BLeng (`libbleng_ffi` / `BlengFfi` / `dev.bleng_ffi`).
+//! Unified foreign FFI image for Bleng (`libbleng_ffi` / `BlengFfi` / `dev.bleng_ffi`).
 //!
 //! Strictly two UniFFI components live in this image:
 //! - `bleng_core`: shared canonical DTOs and facts (`AdapterSnapshot`, `OperationFailure`,

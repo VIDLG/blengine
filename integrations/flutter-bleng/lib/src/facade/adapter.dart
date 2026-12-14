@@ -34,12 +34,14 @@ class BlengAdapterObservation {
   BlengAdapterObservation(this._observation);
 
   final ffi.CentralAdapterObservationInterface _observation;
+  final _guard = LanePullGuard('another adapter pull is pending');
 
   /// Pulls the next adapter snapshot or terminal event within [timeout].
   Future<BlengAdapterEvent> nextEvent([
     Duration timeout = defaultOperationTimeout,
   ]) async {
     final timeoutMs = durationToTimeoutMs(timeout);
+    _guard.acquire();
     try {
       final obs = await _observation.nextObservation(timeoutMs: timeoutMs);
       if (obs is ffi.SnapshotForeignAdapterObservation) {
@@ -55,6 +57,8 @@ class BlengAdapterObservation {
       throw BlengOperationException(
         toFfiFailure(error, 'Native adapter bridge failed.'),
       );
+    } finally {
+      _guard.release();
     }
   }
 
@@ -65,6 +69,7 @@ class BlengAdapterObservation {
     Duration pollTimeout = defaultStreamPollTimeout,
   }) =>
       pullLaneStream<BlengAdapterEvent>(
+        guard: _guard,
         nextEvent: nextEvent,
         isTerminal: (event) => event is BlengAdapterEnded,
         onDetach: detach,

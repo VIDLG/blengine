@@ -94,6 +94,7 @@ class NativeBlengFfi : public jsi::HostObject {
     jsi::Value cpp_uniffi_bleng_ffi_fn_method_centralgattdiscovery_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_bleng_ffi_fn_clone_centralgattsession(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_bleng_ffi_fn_free_centralgattsession(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_bleng_ffi_fn_method_centralgattsession_await_invalidated(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_characteristic(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_descriptor(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_bleng_ffi_fn_method_centralgattsession_begin_write_characteristic(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
@@ -255,6 +256,7 @@ class NativeBlengFfi : public jsi::HostObject {
     jsi::Value cpp_uniffi_bleng_ffi_checksum_method_centraldescriptorwrite_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_bleng_ffi_checksum_method_centralgattdiscovery_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_bleng_ffi_checksum_method_centralgattdiscovery_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
+    jsi::Value cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_characteristic(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_descriptor(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);
     jsi::Value cpp_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_write_characteristic(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count);

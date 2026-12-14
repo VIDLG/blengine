@@ -64,6 +64,12 @@ for component in bleng_core bleng_ffi; do
     [ -s "$scratch/$file" ] || fail "generator omitted $file"
   done
 done
+# The pinned templates leave spaces after arguments and on blank lines. Canonicalize
+# generated code before both hashing and comparison, leaving the runtime headers intact.
+for source in "$scratch"/src/generated/*.ts "$scratch"/cpp/generated/*.cpp; do
+  sed 's/[[:blank:]]*$//' "$source" > "$source.trimmed"
+  mv "$source.trimmed" "$source"
+done
 for tree in src/generated cpp/generated cpp/includes; do
   (
     cd "$scratch/$tree"

@@ -1,6 +1,6 @@
 //! Bounded, single-pending-pull delivery for one notification subscription.
 //!
-//! Normal stream end (`Disabled` or `ConnectionClosed`) preserves buffered unread values so a
+//! Normal stream end (`Disabled`, `GattInvalidated`, `ConnectionClosed`) preserves unread values so a
 //! consumer drains every delivered notification in order before observing `Ended(reason)`.
 //! Failure (`Overflow`, `OwnerRetired`, `Detached`, `Unavailable`, `ConflictingSource`) clears the
 //! buffer and fails closed immediately.
@@ -52,7 +52,7 @@ pub enum NotificationDeliveryError {
 }
 
 /// Which attribute/session this lane observes. Known at submit time, unlike the subscription.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NotificationSource {
     pub connection: ConnectionId,
     pub session: GattSessionId,
@@ -89,11 +89,19 @@ struct DeliveryState {
     overflowed_before_bind: Vec<SubscriptionId>,
     values: VecDeque<Vec<u8>>,
     bytes: u64,
-    /// First terminal wins: a later disable or close must not erase an overflow.
+    /// Independent of delivery failure: a detached or overflowed lane can still need disable.
+    native_end: Option<NotificationEndReason>,
+    /// A later disable or close must not erase an overflow.
     terminal: Option<Result<NotificationEnd, NotificationDeliveryError>>,
 }
 
 impl DeliveryState {
+    fn pop_value(&mut self) -> Option<NotificationEvent> {
+        let value = self.values.pop_front()?;
+        self.bytes -= value.len() as u64;
+        Some(NotificationEvent::Value { value })
+    }
+
     fn clear(&mut self) {
         self.values.clear();
         self.bytes = 0;
@@ -107,6 +115,7 @@ impl DeliveryState {
     }
 
     fn end(&mut self, reason: NotificationEndReason) {
+        self.native_end.get_or_insert(reason);
         // Normal end preserves buffered values so consumers drain them in order before `Ended`.
         if self.terminal.is_none() {
             self.terminal = Some(Ok(NotificationEnd { reason }));
@@ -117,7 +126,7 @@ impl DeliveryState {
 /// One owner/subscription-bound observation endpoint.
 pub struct NotificationDelivery {
     enable_command_id: CommandId,
-    source: NotificationSource,
+    pub(super) source: NotificationSource,
     state: Mutex<DeliveryState>,
     changed: Notify,
     pulling: AtomicBool,
@@ -172,30 +181,31 @@ impl NotificationDelivery {
         self.lock().bound
     }
 
+    /// First confirmed end of this subscription identity, without pulling any event.
+    /// Local detach and delivery errors alone do not prove native retirement.
+    pub fn native_end_reason(&self) -> Option<NotificationEndReason> {
+        self.lock().native_end
+    }
+
+    /// Whether this subscription no longer needs native disable, independent of unread events.
+    pub fn is_native_ended(&self) -> bool {
+        self.native_end_reason().is_some()
+    }
+
     /// Offers one canonical event. Only this lane's own source and subscription are accepted.
     pub(crate) fn offer(&self, event: &BleEvent) {
-        let mut state = self.lock();
-        if state.terminal.is_some() {
-            // Even after observation is detached, bind the subscription ID from the enable state
-            // transition so an independent disable handle can still address the native subscription.
-            if let BleEvent::NotificationStateChanged {
-                command_id,
-                connection_id,
-                gatt_session_id,
-                subscription_id,
-                characteristic_id,
-                ..
-            } = event
-                && state.bound.is_none()
-                && *command_id == self.enable_command_id
-                && *connection_id == self.source.connection
-                && *gatt_session_id == self.source.session
-                && *characteristic_id == self.source.characteristic
-            {
-                state.bound = Some(*subscription_id);
-            }
+        // The source is immutable. A consumer draining another link must not stall this value.
+        if let BleEvent::NotificationReceived {
+            connection_id,
+            gatt_session_id,
+            characteristic_id,
+            ..
+        } = event
+            && !self.matches_source(*connection_id, *gatt_session_id, *characteristic_id)
+        {
             return;
         }
+        let mut state = self.lock();
         match event {
             BleEvent::NotificationStateChanged {
                 command_id,
@@ -205,11 +215,13 @@ impl NotificationDelivery {
                 characteristic_id,
                 state: notification,
             } => {
-                let identity_matches = *connection_id == self.source.connection
-                    && *gatt_session_id == self.source.session
-                    && *characteristic_id == self.source.characteristic;
+                let identity_matches =
+                    self.matches_source(*connection_id, *gatt_session_id, *characteristic_id);
                 if state.bound.is_none() {
-                    if *command_id != self.enable_command_id {
+                    // Even a locally detached observer must learn the native disable target.
+                    if *command_id != self.enable_command_id
+                        || !matches!(notification, bleng_core::NotificationState::Enabled { .. })
+                    {
                         return;
                     }
                     if !identity_matches {
@@ -227,7 +239,7 @@ impl NotificationDelivery {
                         return;
                     }
                     state.overflowed_before_bind.clear();
-                } else if state.bound != Some(*subscription_id) {
+                } else if !identity_matches || state.bound != Some(*subscription_id) {
                     return;
                 }
                 if matches!(notification, bleng_core::NotificationState::Disabled) {
@@ -235,17 +247,11 @@ impl NotificationDelivery {
                 }
             }
             BleEvent::NotificationReceived {
-                connection_id,
-                gatt_session_id,
                 subscription_id,
-                characteristic_id,
                 value,
+                ..
             } => {
-                if state.bound != Some(*subscription_id)
-                    || *connection_id != self.source.connection
-                    || *gatt_session_id != self.source.session
-                    || *characteristic_id != self.source.characteristic
-                {
+                if state.terminal.is_some() || state.bound != Some(*subscription_id) {
                     return;
                 }
                 if state.values.len() >= MAX_NOTIFICATION_VALUES {
@@ -293,6 +299,20 @@ impl NotificationDelivery {
         self.changed.notify_one();
     }
 
+    fn matches_source(
+        &self,
+        connection: ConnectionId,
+        session: GattSessionId,
+        characteristic: GattCharacteristicId,
+    ) -> bool {
+        self.source
+            == NotificationSource {
+                connection,
+                session,
+                characteristic,
+            }
+    }
+
     /// Fails this lane with an overflow when it is bound to `subscription` on `session`, or records
     /// the overflow for an unbound lane observing the same `(connection, session, characteristic)`
     /// so it fails closed as soon as `NotificationStateChanged(Enabled)` binds `subscription`.
@@ -303,8 +323,11 @@ impl NotificationDelivery {
         subscription: SubscriptionId,
         characteristic: GattCharacteristicId,
     ) {
+        if !self.matches_source(connection, session, characteristic) {
+            return;
+        }
         let mut state = self.lock();
-        if self.source.connection != connection || self.source.session != session {
+        if state.terminal.is_some() {
             return;
         }
         if state.bound == Some(subscription) {
@@ -313,17 +336,27 @@ impl NotificationDelivery {
             self.changed.notify_one();
             return;
         }
-        if state.bound.is_none()
-            && self.source.characteristic == characteristic
-            && !state.overflowed_before_bind.contains(&subscription)
-        {
+        if state.bound.is_none() && !state.overflowed_before_bind.contains(&subscription) {
+            if state.overflowed_before_bind.len() >= MAX_NOTIFICATION_VALUES {
+                // Losing an id here could silently accept a truncated stream after binding.
+                state.overflowed_before_bind.clear();
+                state.fail(NotificationDeliveryError::ValueOverflow);
+                drop(state);
+                self.changed.notify_one();
+                return;
+            }
             state.overflowed_before_bind.push(subscription);
         }
     }
 
     /// The owner retired: this subscription cannot outlive it.
     pub(crate) fn close(&self) {
-        self.lock().fail(NotificationDeliveryError::OwnerRetired);
+        let mut state = self.lock();
+        state
+            .native_end
+            .get_or_insert(NotificationEndReason::OwnerClosed);
+        state.fail(NotificationDeliveryError::OwnerRetired);
+        drop(state);
         self.changed.notify_one();
     }
 
@@ -340,8 +373,7 @@ impl NotificationDelivery {
 
     /// Cancel-safe pending pull. Dropping this future never cancels the subscription.
     pub async fn next_event(&self) -> Result<NotificationEvent, NotificationDeliveryError> {
-        let mut batch = self.next_events(1).await?;
-        Ok(batch.remove(0))
+        self.pull(|_, first| first).await
     }
 
     /// Cancel-safe batched pull: waits for at least one item, then takes up to `max` (≥ 1) in
@@ -355,6 +387,31 @@ impl NotificationDelivery {
         max: usize,
     ) -> Result<Vec<NotificationEvent>, NotificationDeliveryError> {
         let max = max.max(1);
+        self.pull(|state, first| {
+            let mut batch = Vec::with_capacity(max.min(state.values.len() + 2));
+            let ended = matches!(first, NotificationEvent::Ended(_));
+            batch.push(first);
+            if !ended {
+                while batch.len() < max {
+                    if let Some(value) = state.pop_value() {
+                        batch.push(value);
+                    } else {
+                        if let Some(Ok(end)) = state.terminal {
+                            batch.push(NotificationEvent::Ended(end));
+                        }
+                        break;
+                    }
+                }
+            }
+            batch
+        })
+        .await
+    }
+
+    async fn pull<T>(
+        &self,
+        take: impl FnOnce(&mut DeliveryState, NotificationEvent) -> T,
+    ) -> Result<T, NotificationDeliveryError> {
         let Some(_pull) = PullGuard::acquire(&self.pulling) else {
             return Err(NotificationDeliveryError::PullBusy);
         };
@@ -362,25 +419,11 @@ impl NotificationDelivery {
             let changed = self.changed.notified();
             {
                 let mut state = self.lock();
-                if !state.values.is_empty() {
-                    let mut batch = Vec::with_capacity(max.min(state.values.len() + 1));
-                    while batch.len() < max {
-                        let Some(value) = state.values.pop_front() else {
-                            break;
-                        };
-                        state.bytes -= value.len() as u64;
-                        batch.push(NotificationEvent::Value { value });
-                    }
-                    if batch.len() < max
-                        && state.values.is_empty()
-                        && let Some(Ok(end)) = state.terminal
-                    {
-                        batch.push(NotificationEvent::Ended(end));
-                    }
-                    return Ok(batch);
+                if let Some(first) = state.pop_value() {
+                    return Ok(take(&mut state, first));
                 }
                 if let Some(terminal) = state.terminal {
-                    return terminal.map(|end| vec![NotificationEvent::Ended(end)]);
+                    return Ok(take(&mut state, NotificationEvent::Ended(terminal?)));
                 }
             }
             changed.await;

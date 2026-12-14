@@ -17,10 +17,11 @@ fn explicit_cancellation_retains_pre_dispatch_reservation_until_dispatch_resolve
     let (event_tx, _event_rx) = channel(1);
     let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
     let mut actor = BlengActor::new(
-        Arc::new(crate::lanes::ObservationHub::new()),
+        Arc::new(crate::lanes::ObservationRouter::new()),
         Some(event_tx),
         internal_tx,
         lifecycle,
+        Arc::default(),
         Arc::new(IdGenerator::default()),
     );
     let connection_id = 10.into();
@@ -112,10 +113,11 @@ fn cancellation_receipt_survives_early_terminal(
     let (event_tx, mut event_rx) = channel(16);
     let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
     let mut actor = BlengActor::new(
-        Arc::new(crate::lanes::ObservationHub::new()),
+        Arc::new(crate::lanes::ObservationRouter::new()),
         Some(event_tx),
         internal_tx,
         Arc::clone(&lifecycle),
+        Arc::default(),
         Arc::new(IdGenerator::default()),
     );
     let connection_id = 10.into();
@@ -281,10 +283,11 @@ fn typed_boundary_pending_public_evidence_overflow_fails_closed() {
     let (event_tx, mut event_rx) = channel(1);
     let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
     let mut actor = BlengActor::new(
-        Arc::new(crate::lanes::ObservationHub::new()),
+        Arc::new(crate::lanes::ObservationRouter::new()),
         Some(event_tx),
         internal_tx,
         Arc::clone(&lifecycle),
+        Arc::default(),
         Arc::new(IdGenerator::default()),
     );
     let peripheral = PeripheralId { value: 20 };
@@ -351,10 +354,11 @@ fn event_publication_rejects_a_closed_or_faulted_gate_before_enqueueing() {
         let (event_tx, mut event_rx) = channel(1);
         let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
         let actor = BlengActor::new(
-            Arc::new(crate::lanes::ObservationHub::new()),
+            Arc::new(crate::lanes::ObservationRouter::new()),
             Some(event_tx),
             internal_tx,
             Arc::clone(&lifecycle),
+            Arc::default(),
             Arc::new(IdGenerator::default()),
         );
         if faulted {
@@ -363,7 +367,7 @@ fn event_publication_rejects_a_closed_or_faulted_gate_before_enqueueing() {
             lifecycle.mark_closed();
         }
         assert_eq!(
-            actor.publish_event(&BleEvent::CommandCompleted {
+            actor.publish_event(BleEvent::CommandCompleted {
                 command_id: 1.into(),
                 error: None,
             }),

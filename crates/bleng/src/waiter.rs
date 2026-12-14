@@ -125,26 +125,60 @@ impl From<WaiterCloseReason> for WaiterError {
 /// Shared access to one sender, never a second delivery channel. Local queued
 /// cancellation and actor settlement compete to take it exactly once.
 #[derive(Clone)]
-pub(crate) struct WaiterSender(Arc<Mutex<Option<oneshot::Sender<WaiterOutcome>>>>);
+pub(crate) struct WaiterSender(Arc<Mutex<SenderState>>);
+
+enum SenderState {
+    Pending(oneshot::Sender<WaiterOutcome>),
+    Failed,
+    Finished,
+}
 
 impl WaiterSender {
     pub(crate) fn new() -> (Self, oneshot::Receiver<WaiterOutcome>) {
         let (sender, receiver) = oneshot::channel();
-        (Self(Arc::new(Mutex::new(Some(sender)))), receiver)
+        (
+            Self(Arc::new(Mutex::new(SenderState::Pending(sender)))),
+            receiver,
+        )
     }
 
     pub(crate) fn send(&self, result: WaiterOutcome) {
-        if let Some(sender) = self.0.lock().expect("waiter sender lock").take() {
-            let _ = sender.send(result);
-        }
+        let sender = {
+            let mut state = self.0.lock().expect("waiter sender lock");
+            if !matches!(*state, SenderState::Pending(_)) {
+                return;
+            }
+            // A cancellation or loss of delivery does not prove that native work failed.
+            let outcome = match &result {
+                Ok(_)
+                | Err(
+                    WaiterError::Cancelled
+                    | WaiterError::Timeout
+                    | WaiterError::Closed
+                    | WaiterError::TransportFault,
+                ) => SenderState::Finished,
+                Err(_) => SenderState::Failed,
+            };
+            let SenderState::Pending(sender) = std::mem::replace(&mut *state, outcome) else {
+                unreachable!()
+            };
+            sender
+        };
+        let _ = sender.send(result);
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.0
-            .lock()
-            .expect("waiter sender lock")
-            .as_ref()
-            .is_none_or(oneshot::Sender::is_closed)
+        match &*self.0.lock().expect("waiter sender lock") {
+            SenderState::Pending(sender) => sender.is_closed(),
+            _ => true,
+        }
+    }
+
+    pub(crate) fn has_definitive_failure(&self) -> bool {
+        matches!(
+            *self.0.lock().expect("waiter sender lock"),
+            SenderState::Failed
+        )
     }
 }
 
@@ -156,7 +190,7 @@ struct WaiterEntry {
     deferred_result: Option<WaiterOutcome>,
 }
 
-/// Registry local to one actor / BLeng instance.
+/// Registry local to one actor / Bleng instance.
 #[derive(Default)]
 pub(crate) struct WaiterRegistry {
     pending: HashMap<CommandId, WaiterEntry>,

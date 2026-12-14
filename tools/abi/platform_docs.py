@@ -28,7 +28,7 @@ from tqdm import tqdm
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REFERENCE_ROOT = REPO_ROOT / "docs" / "platform-api-reference"
 LOCK_PATH = REFERENCE_ROOT / "sources.lock.json"
-CACHE_ROOT = pooch.os_cache("blehub") / "platform-api-reference"
+CACHE_ROOT = pooch.os_cache("blengine") / "platform-api-reference"
 CACHE_ROOT.mkdir(parents=True, exist_ok=True)
 PLATFORMS = ("windows", "android", "apple", "bluez")
 USER_AGENT = "blengine-platform-docs/0.1 (+https://github.com/VIDLG/blengine; API contract research)"
@@ -915,7 +915,7 @@ def install_staging(staging_root: Path) -> None:
 
 def update() -> None:
     REFERENCE_ROOT.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="blehub-platform-docs-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="blengine-platform-docs-") as temporary:
         staging_root = Path(temporary)
         for platform in PLATFORMS:
             (staging_root / platform).mkdir(parents=True)

@@ -3,13 +3,13 @@
 //! One crate, three targets — the platform decides which entry runs.
 //!
 //! * **Desktop** (`src/main.rs`, binary `bleng-tauri-quickstart`): the binary parses the window's
-//!   options into a `BackendChoice` and calls [`run`]; the plugin assembles that owner during
-//!   setup, so this sample builds nothing itself.
+//!   options into a `BackendChoice` and calls [`run`]. The plugin opens `Bleng` with the
+//!   selected backend during setup.
 //! * **Android** ([`run_mobile`], the `mobile_entry_point`): `init(BackendChoice::Android)`;
-//!   the plugin registers its shipped Kotlin class before assembling that owner.
+//!   the plugin registers its shipped Kotlin class before constructing the Android backend.
 //! * **iOS** ([`run_mobile`]): the Rust Apple backend creates its central in this process, so the
-//!   same owner the desktop window selects applies. A build without `apple-backend` falls back
-//!   to the in-memory owner, which never touches a radio.
+//!   same backend selection as on desktop applies. A build without `apple-backend` falls back
+//!   to the in-memory backend, which never touches a radio.
 //!
 //! The automated mobile lanes (scene plans, receipts) belong to `tests/consumers/tauri-bleng`;
 //! this sample only opens its own window (`ui/`), never the workbench's dashboard.
@@ -54,15 +54,15 @@ pub fn run(backend: Option<BackendChoice>) {
         }
     }));
 
-    // On Android the plugin ships that platform half, so the owner is the Android backend.
+    // The plugin supplies the Android platform bridge and initializes the backend.
     #[cfg(target_os = "android")]
     let builder = {
         let _ = backend;
         builder.plugin(tauri_plugin_bleng::init(BackendChoice::Android))
     };
-    // Elsewhere the plugin assembles the owner this app chose during setup, after the platform's
+    // Elsewhere the plugin constructs the selected backend during setup, after the platform's
     // app object exists. The demo's default is the real radio when this build links it, otherwise
-    // the in-memory owner — which is what lets the sample start on a machine with no Bluetooth and
+    // the in-memory backend — which lets the sample start on a machine with no Bluetooth and
     // no permission prompt. A build with neither answers the in-memory choice, so the plugin fails
     // in setup with `NotLinked` and names the feature to rebuild with.
     #[cfg(not(target_os = "android"))]
@@ -93,7 +93,7 @@ pub fn run(backend: Option<BackendChoice>) {
 
 /// The mobile entry point. The attribute — not the body — is what matters: it exports the
 /// `start_app` symbol the platform calls, and that symbol takes no arguments, so the body only
-/// hands the call to [`run`] with no owner choice.
+/// hands the call to [`run`] with no backend override.
 #[cfg(mobile)]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run_mobile() {

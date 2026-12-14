@@ -113,7 +113,7 @@ fn every_nested_bleng_reason_retains_a_distinct_stable_code() {
 }
 
 #[test]
-fn dispatch_and_hub_categories_preserve_the_original_detail_and_platform_fields() {
+fn dispatch_and_backend_categories_preserve_the_original_detail_and_platform_fields() {
     for (error, suffix, message, platform_details) in [
         (
             CommandDispatchError::Closed,

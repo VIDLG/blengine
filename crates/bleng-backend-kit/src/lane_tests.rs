@@ -16,8 +16,8 @@ impl QueuedOperation for Op {
 fn cancel_reports_not_cancellable_for_active_and_withdraws_queued() {
     let mut lane = OperationLane::new();
     lane.set_active(Op(1.into()));
-    lane.push_back(Op(2.into()));
-    lane.push_back(Op(3.into()));
+    lane.try_push_back(Op(2.into())).unwrap();
+    lane.try_push_back(Op(3.into())).unwrap();
     assert_eq!(lane.len(), 3);
 
     let mut events = Vec::new();
@@ -46,11 +46,41 @@ fn cancel_reports_not_cancellable_for_active_and_withdraws_queued() {
 }
 
 #[test]
+fn native_lane_cancellation_reopens_one_slot_without_reordering() {
+    let mut lane = OperationLane::new();
+    lane.set_active(Op(1.into()));
+    for id in 2..=1_024 {
+        lane.try_push_back(Op(id.into())).unwrap();
+    }
+    assert!(matches!(
+        lane.try_push_back(Op(1_025.into())),
+        Err(bleng_core::CommandDispatchError::ResourceExhausted { .. })
+    ));
+    let mut other = OperationLane::new();
+    other.try_push_back(Op(1_026.into())).unwrap();
+    let mut events = Vec::new();
+    assert_eq!(lane.cancel(1_025.into(), &mut events), None);
+    assert!(events.is_empty());
+    assert_eq!(
+        lane.cancel(2.into(), &mut events),
+        Some(CancelOutcome::Requested)
+    );
+    assert_eq!(events.len(), 1);
+    lane.try_push_back(Op(1_027.into())).unwrap();
+    assert_eq!(lane.len(), 1_024);
+    assert_eq!(lane.active(), Some(&Op(1.into())));
+    for id in 3..=1_024 {
+        assert_eq!(lane.pop_front(), Some(Op(id.into())));
+    }
+    assert_eq!(lane.pop_front(), Some(Op(1_027.into())));
+}
+
+#[test]
 fn retire_completes_active_and_queued_in_order() {
     let mut lane = OperationLane::new();
     lane.set_active(Op(10.into()));
-    lane.push_back(Op(11.into()));
-    lane.push_back(Op(12.into()));
+    lane.try_push_back(Op(11.into())).unwrap();
+    lane.try_push_back(Op(12.into())).unwrap();
 
     let mut events = Vec::new();
     lane.retire(
@@ -87,9 +117,9 @@ fn retire_completes_active_and_queued_in_order() {
 fn retire_where_retires_matching_active_and_queued_preserving_remaining_order() {
     let mut lane = OperationLane::new();
     lane.set_active(Op(10.into()));
-    lane.push_back(Op(11.into()));
-    lane.push_back(Op(12.into()));
-    lane.push_back(Op(13.into()));
+    lane.try_push_back(Op(11.into())).unwrap();
+    lane.try_push_back(Op(12.into())).unwrap();
+    lane.try_push_back(Op(13.into())).unwrap();
 
     let mut events = Vec::new();
     let retired = lane.retire_where(

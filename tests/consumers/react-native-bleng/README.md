@@ -62,7 +62,7 @@ native candidate binding (`*CandidateOwner.bind_native()`):
 | Platform | How the runner proves it is talking to the exact reviewed candidate |
 |---|---|
 | **Android** | Verifies unique package UID, `--user 0`, and the installed single `base.apk` SHA-256 against `--apk-sha256` on every check (procfs denial, split APKs, or digest mismatch fail closed; running foreign PIDs are refused rather than adopted). |
-| **iOS** | Binds managed `devicectl` install/launch receipts (`--app-tree-sha256`), CoreDevice PID/executable, and a native-only challenge-response nonce (`--blehub-formal-identity-run-id <UUID>` over `Documents/blehub-formal-identity/<runId>/` + namespaced Darwin notifications, isolated from JS and preserved across RN reloads). Batched sequences open one `IosRadioLease` (`SCAN_OBSERVATION_SCOPE`) and verify session + scene bundles together via `verify_ios_session`. |
+| **iOS** | Binds managed `devicectl` install/launch receipts (`--app-tree-sha256`), CoreDevice PID/executable, and a native-only challenge-response nonce (`--bleng-test-run-id <UUID>` over `Documents/bleng-test-identity/<runId>/` + namespaced Darwin notifications, isolated from JS and preserved across RN reloads). Batched sequences open one `IosRadioLease` (`SCAN_OBSERVATION_SCOPE`) and verify session + scene bundles together via `verify_ios_session`. |
 
 ## Managed 18-scene RF catalog
 

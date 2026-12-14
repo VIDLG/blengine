@@ -25,19 +25,19 @@ fn an_empty_filter_accepts_everything() {
 #[test]
 fn a_name_prefix_requires_a_name() {
     let mut filter = options();
-    filter.name_prefix = Some("BleHub".to_owned());
-    assert!(matches(&filter, facts(Some("BleHubMultiRfV2DKA"), None)));
+    filter.name_prefix = Some("Sensor".to_owned());
+    assert!(matches(&filter, facts(Some("Sensor-A"), None)));
     // An advertisement with no name at all is not a prefix match.
     assert!(!matches(&filter, facts(None, None)));
-    assert!(!matches(&filter, facts(Some("OtherHub"), None)));
+    assert!(!matches(&filter, facts(Some("OtherPeer"), None)));
 }
 
 #[test]
 fn an_exact_name_is_equality_not_a_prefix() {
     let mut filter = options();
-    filter.exact_name = Some("BleHub".to_owned());
-    assert!(matches(&filter, facts(Some("BleHub"), None)));
-    assert!(!matches(&filter, facts(Some("BleHub2"), None)));
+    filter.exact_name = Some("Sensor".to_owned());
+    assert!(matches(&filter, facts(Some("Sensor"), None)));
+    assert!(!matches(&filter, facts(Some("Sensor2"), None)));
     assert!(!matches(&filter, facts(None, None)));
 }
 
@@ -128,7 +128,7 @@ fn an_unparsed_manufacturer_section_matches_no_manufacturer_filter() {
     filter.company_id = Some(0x0059);
     // Android's seam does not parse the sections; the refusal happens at dispatch, and this is what
     // the predicate would answer if it ever saw one.
-    assert!(!matches(&filter, facts(Some("BleHub"), Some(-40))));
+    assert!(!matches(&filter, facts(Some("Sensor"), Some(-40))));
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn matches_advertisement_uses_any_service_and_and_between_filter_groups() {
     let observation = bleng_core::AdvertisementObservation {
         scan_session_id: bleng_core::ScanSessionId { value: 1 },
         peripheral_id: bleng_core::PeripheralId { value: 2 },
-        local_name: Some("BleHub Fixture".to_owned()),
+        local_name: Some("Sensor Fixture".to_owned()),
         advertised_services: vec![uuid("0000180d-0000-1000-8000-00805f9b34fb")],
         manufacturer_data: vec![ManufacturerData {
             company_id: 0x1234,
@@ -155,7 +155,7 @@ fn matches_advertisement_uses_any_service_and_and_between_filter_groups() {
             uuid("0000180f-0000-1000-8000-00805f9b34fb"),
             uuid("0000180d-0000-1000-8000-00805f9b34fb"),
         ],
-        name_prefix: Some("BleHub".to_owned()),
+        name_prefix: Some("Sensor".to_owned()),
         company_id: Some(0x1234),
         ..ScanOptions::default()
     };
@@ -195,7 +195,7 @@ fn scan_tracker_handles_deduplication_enrichment_and_idempotent_stop() {
         ..adv_ind.clone()
     };
     let scan_rsp = AdvertisementObservation {
-        local_name: Some("BleHubMultiRfV2DKB".to_owned()),
+        local_name: Some("Sensor-B".to_owned()),
         service_data: vec![bleng_core::ServiceData {
             service_uuid: bleng_core::BluetoothUuid {
                 value: "0000fe00-0000-1000-8000-00805f9b34fb".to_owned(),
@@ -242,7 +242,7 @@ fn has_software_predicates_matches_every_software_filter_field() {
         ..ScanOptions::default()
     }));
     assert!(has_software_predicates(&ScanOptions {
-        exact_name: Some("BleHub".to_owned()),
+        exact_name: Some("Sensor".to_owned()),
         ..ScanOptions::default()
     }));
     assert!(has_software_predicates(&ScanOptions {
@@ -337,8 +337,8 @@ fn shortened_and_complete_local_name_alternation_coalesces_without_oscillation()
     };
 
     // Shortened ADV_IND then complete SCAN_RSP: enrich once, then coalesce both directions.
-    let shortened = adv_with_name("BleHub");
-    let complete = adv_with_name("BleHubMultiRfV2DKA");
+    let shortened = adv_with_name("Sensor");
+    let complete = adv_with_name("Sensor-A");
     assert!(active.should_deliver_advertisement("PEER-A", &shortened));
     assert!(active.should_deliver_advertisement("PEER-A", &complete));
     assert!(!active.should_deliver_advertisement("PEER-A", &shortened));

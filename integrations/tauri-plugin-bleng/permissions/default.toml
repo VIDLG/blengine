@@ -1,5 +1,5 @@
 [default]
-description = "Default permissions for the Bleng (BLeng) plugin: the typed BLE command surface, excluding irreversible app-wide shutdown (grant `bleng:allow-shutdown` or `bleng:admin` explicitly when needed)."
+description = "Default permissions for the BLEngine plugin: the typed BLE command surface, excluding irreversible app-wide shutdown (grant `bleng:allow-shutdown` or `bleng:admin` explicitly when needed)."
 
 # One `allow-<command>` per line of `commands.txt` except `shutdown` (which retires the single
 # app-wide BLE owner irreversibly and must be opted into explicitly).
@@ -21,6 +21,7 @@ permissions = [
   "allow-connection-end",
   "allow-begin-disconnect",
   "allow-begin-discover-gatt",
+  "allow-gatt-invalidated",
   "allow-begin-read-characteristic",
   "allow-begin-write-characteristic",
   "allow-begin-read-descriptor",

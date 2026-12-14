@@ -1,4 +1,4 @@
-# BLeng quickstart（React Native）
+# BLEngine quickstart（React Native）
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 

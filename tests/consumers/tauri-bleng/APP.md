@@ -177,11 +177,11 @@ The host-internal state today:
 - **the Android plugin installs the owner and has real BLE evidence**: the debug APK installs on the
   OnePlus PHB110, the plugin's Kotlin class (`BlengPlugin`, registered from Rust) initializes
   `BlengSeam` and asks for the permissions, and Rust builds the backend and installs the owner —
-  `android_bootstrap=installed adapter=powered_on`. With a plan pushed by the host,
-  `pixi run just tauri::android-scene tests/scenes/radio-gatt.json` scans real
-  advertisements, connects, discovers 21 characteristics and reads the fixture's `BleHub` value
-  (`scene=passed`, report
-  [`2026-11-28-tauri-android-bootstrap.md`](../../../docs/testing/reports/2026-11/2026-11-28-tauri-android-bootstrap.md)).
+  `android_bootstrap=installed adapter=powered_on`. In the
+  [2026-11-28 run](../../../docs/testing/reports/2026-11/2026-11-28-tauri-android-bootstrap.md),
+  `pixi run just tauri::android-scene tests/scenes/radio-gatt.json` scanned real
+  advertisements, connected, discovered 21 characteristics and read the fixture's original
+  six-byte value (`scene=passed`). The current plan expects `READ_1` (`52 45 41 44 5f 31`).
 - **Android also runs the fake lane, on the device**: `pixi run just tauri::android-scenes` pushes
   a plan and a `bleng-scene-backend` marker in the app data directory; the marker's content is an
   owner name (`fake`), so the plugin assembles that owner instead of the real one. That is the same

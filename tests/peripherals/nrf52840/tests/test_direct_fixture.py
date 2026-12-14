@@ -6,31 +6,56 @@ import os
 import tempfile
 import unittest
 from builtins import BaseExceptionGroup
+from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
 from functools import partial
+from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.peripherals.nrf52840 import (
+from tests.peripherals.nrftest_fixture import (
     direct_fixture,
     doctor,
     fixture_session,
+    resource_lease,
 )
-from tests.peripherals.nrf52840.btp_commands import GAP, GATT, BtpCommandError
-from tests.peripherals.nrf52840.btp_session import BtpSession
-from tests.peripherals.nrf52840.btp_transport import FramedTransport
-from tests.peripherals.nrf52840.fault_control import FaultController, FaultWireError
-from tests.peripherals.nrf52840.fixture_attestation import (
+from tests.peripherals.nrftest_fixture.btp_commands import GAP, GATT, BtpCommandError
+from tests.peripherals.nrftest_fixture.btp_session import BtpSession
+from tests.peripherals.nrftest_fixture.btp_transport import FramedTransport
+from tests.peripherals.nrftest_fixture.fault_control import (
+    FaultController,
+    FaultWireError,
+)
+from tests.peripherals.nrftest_fixture.fixture_attestation import (
     FixtureAttestationError,
     parse_attestation,
 )
-from tests.peripherals.nrf52840.fixture_attestation_wire import encode_attestation
-from tests.peripherals.nrf52840.gap_commands import CONTROLLER_INFO
-from tests.peripherals.nrf52840.profile import load_profile
-from tests.peripherals.nrf52840.resource_lease import DeviceLease, ResourceLeaseError
-from tests.peripherals.nrf52840.serial_transport import SerialByteTransport
+from tests.peripherals.nrftest_fixture.fixture_attestation_wire import (
+    encode_attestation,
+)
+from tests.peripherals.nrftest_fixture.gap_commands import CONTROLLER_INFO
+from tests.peripherals.nrftest_fixture.gatt_commands import (
+    GattAttribute,
+    GattAttributeValue,
+    uuid_to_le_bytes,
+)
+from tests.peripherals.nrftest_fixture.gatt_commands import (
+    tester_characteristic_native_permissions as native_permissions,
+)
+from tests.peripherals.nrftest_fixture.profile import (
+    ProfileError,
+    load_profile,
+    multifunction_profile,
+)
+from tests.peripherals.nrftest_fixture.resource_lease import (
+    DeviceLease,
+    ResourceLeaseError,
+)
+from tests.peripherals.nrftest_fixture.serial_transport import SerialByteTransport
+
+from tests.peripherals.nrf52840 import direct_fixture as scene_fixture
 from tests.peripherals.nrf52840.support.direct_fixture_resources import (
     ServiceWire,
     bind_btp_session,
@@ -48,7 +73,12 @@ class DirectFixtureActiveSessionTests(unittest.TestCase):
         profile_path = firmware / "profiles/multifunction-rf-v2-b.json"
         profile = load_profile(profile_path)
         declaration = json.loads(
-            (firmware / "images/multifunction-rf-v2-b.json").read_bytes()
+            (
+                files("tests.peripherals.nrftest_fixture")
+                / "firmware"
+                / "images"
+                / "multifunction-rf-v2-b.json"
+            ).read_bytes()
         )
         declaration.pop("settings")
         declaration.update(
@@ -74,13 +104,12 @@ class DirectFixtureActiveSessionTests(unittest.TestCase):
         self.wire.attestation = encode_attestation(self.installed)
         self.resources = self.enterContext(fixture_resources(self.wire.events))
         self.resources.session.pop_event.return_value = None
-        # Exercise DeviceLease.require itself; only its subprocess observation is fake.
-        self.lease = DeviceLease("jlink", "123456", purpose="synthetic active guard")
-        self.lease._pid = os.getpid()
-        self.lease._held = True
-        self.broker = Mock()
-        self.broker.poll.return_value = None
-        self.lease._process = self.broker
+        self.enterContext(
+            patch.object(resource_lease, "RESOURCE_LOCK_ROOT", root / "locks")
+        )
+        self.lease = self.enterContext(
+            DeviceLease("jlink", "123456", purpose="synthetic active guard")
+        )
         self.resources.owner.require.side_effect = self.lease.require
         self.enterContext(
             patch.object(direct_fixture, "load_profile", wraps=load_profile)
@@ -142,6 +171,27 @@ class DirectFixtureActiveSessionTests(unittest.TestCase):
                     self.guard()
         self.resources.owner.require.assert_called_once()  # Constructor only.
         self.assertEqual(self.wire.sent, [])
+
+    def test_one_shot_overrides_persistent_policy_before_advertising(self) -> None:
+        self.wire.registered.update((GAP, GATT))
+        self.wire.advertising_policy = "persistent"
+        self.resources.gap.start_advertising.side_effect = lambda *_: self.assertEqual(
+            self.wire.advertising_policy, "one-shot"
+        )
+        self.fixture.start()
+        self.guard()
+        self.resources.gap.start_advertising.assert_called_once()
+
+    def test_policy_readback_mismatch_prevents_advertising_and_releases(self) -> None:
+        self.wire.registered.update((GAP, GATT))
+        self.wire.advertising_policy = "persistent"
+        self.wire.fault = "policy-stuck"
+        with self.assertRaisesRegex(BtpCommandError, "not one-shot"):
+            self.fixture.start(deadline=direct_fixture.time.monotonic() + 5)
+        self.resources.gap.start_advertising.assert_not_called()
+        self.assertEqual(
+            self.wire.events[-3:], ["session-close", "serial-close", "release"]
+        )
 
     def test_real_start_attests_advertises_then_guard_is_read_only_until_stop(
         self,
@@ -239,7 +289,7 @@ class DirectFixtureActiveSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "not active"):
                 fixture.require_active_session(self.plan)
 
-    def test_foreign_plan_and_local_identity_drift_fail_before_broker_check(
+    def test_foreign_plan_and_local_identity_drift_fail_before_lease_check(
         self,
     ) -> None:
         self.fixture.start()
@@ -266,21 +316,21 @@ class DirectFixtureActiveSessionTests(unittest.TestCase):
                 self.guard()
         self.resources.owner.require.assert_not_called()
 
-    def test_broker_loss_is_rejected_without_btp_or_serial_io(self) -> None:
+    def test_lease_loss_is_rejected_without_btp_or_serial_io(self) -> None:
         self.fixture.start()
-        for change in ("exited", "released", "inherited"):
-            with (
-                self.subTest(change=change),
-                patch.object(
-                    self.broker, "poll", return_value=9 if change == "exited" else None
-                ),
-                patch.object(self.lease, "_held", change != "released"),
-                patch.object(self.lease, "_pid", os.getpid() + (change == "inherited")),
-                self.assertRaisesRegex(ResourceLeaseError, "not active"),
-            ):
+        with (
+            patch.object(os, "getpid", return_value=os.getpid() + 1),
+            self.assertRaisesRegex(ResourceLeaseError, "not active"),
+        ):
+            self.guard()
+        self.lease.release()
+        try:
+            with self.assertRaisesRegex(ResourceLeaseError, "not active"):
                 self.guard()
+        finally:
+            self.lease.acquire()
 
-    def test_local_state_is_rechecked_after_broker_validation(self) -> None:
+    def test_local_state_is_rechecked_after_lease_validation(self) -> None:
         self.fixture.start()
         for target, field, value in (
             (self.fixture, "_fixture_session", None),
@@ -338,9 +388,14 @@ class DirectFixtureLeaseTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()) as output,
                     self.assertRaisesRegex(type(error), str(error)),
                 ):
-                    direct_fixture.serve("test-port", profile, fixture_session=plan)
+                    scene_fixture.serve("test-port", profile, fixture_session=plan)
+                resources.owner.pin_port.assert_called_once_with("test-port")
                 attest.assert_called_once_with(
-                    plan, resources.session, lease=resources.owner, port="test-port"
+                    plan,
+                    resources.session,
+                    lease=resources.owner,
+                    port="test-port",
+                    verify_port=resources.owner.pin_port.return_value,
                 )
                 doctor.assert_not_called()
                 self.assertEqual(resources.gap.mock_calls, [])
@@ -424,6 +479,7 @@ class DirectFixtureLeaseTests(unittest.TestCase):
                                 "controller",
                                 "provision",
                                 "advertising-stop",
+                                "policy-one-shot",
                                 "advertise",
                             ],
                         )
@@ -520,9 +576,9 @@ class DirectFixtureLeaseTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()) as output,
                     self.assertRaisesRegex(ResourceLeaseError, message),
                 ):
-                    direct_fixture.serve("test-port", profile, fixture_session=plan)
+                    scene_fixture.serve("test-port", profile, fixture_session=plan)
                 resources.port_lease.assert_called_once_with(
-                    "test-port", purpose="BleHub direct BTP fixture", lease=None
+                    "test-port", purpose="nrftest direct BTP fixture", lease=None
                 )
                 resources.open_serial.assert_not_called()
                 resources.serial.close.assert_not_called()
@@ -537,8 +593,8 @@ class DirectFixtureLeaseTests(unittest.TestCase):
         events: list[str] = []
         with fixture_resources(events) as resources:
             fixture = direct_fixture.DirectFixture("test-port", Path("test-profile"))
-            resources.owner.require.side_effect = ResourceLeaseError("broker exited")
-            with self.assertRaisesRegex(ResourceLeaseError, "broker exited"):
+            resources.owner.require.side_effect = ResourceLeaseError("lease expired")
+            with self.assertRaisesRegex(ResourceLeaseError, "lease expired"):
                 fixture.start()
             fixture.stop()
             resources.gap.stop_advertising.assert_not_called()
@@ -549,14 +605,16 @@ class DirectFixtureLeaseTests(unittest.TestCase):
     def test_lease_loss_blocks_each_serial_read_and_write_but_not_close(self) -> None:
         owner = Mock(spec=DeviceLease)
         owner.identity = "jlink:123456"
-        owner.require.side_effect = ResourceLeaseError("broker exited")
+        owner.require.side_effect = ResourceLeaseError("lease expired")
         serial = Mock()
-        transport = direct_fixture._LeasedTransport(serial, owner)
+        transport = direct_fixture.LeasedTransport(
+            serial, lambda: owner.require("jlink", "123456")
+        )
         for operation in (
             lambda: transport.write(b"command"),
             lambda: transport.read(1.0),
         ):
-            with self.assertRaisesRegex(ResourceLeaseError, "broker exited"):
+            with self.assertRaisesRegex(ResourceLeaseError, "lease expired"):
                 operation()
         serial.write.assert_not_called()
         serial.read.assert_not_called()
@@ -743,10 +801,141 @@ class DirectFixtureLeaseTests(unittest.TestCase):
                     self.assertEqual(resources.gap.mock_calls, [])
                     self.assertEqual(resources.gatt.mock_calls, [])
 
-    def test_stop_holds_lease_through_cleanup_and_releases_once(self) -> None:
+    @contextmanager
+    def sessionless_resources(
+        self, events: list[str], failures: tuple[str, ...] = ()
+    ) -> Iterator[SimpleNamespace]:
+        # Keep the real doctor, profile inspection and teardown on the same GATT mock.
+        profile = multifunction_profile("a")
+        ch = profile.characteristic_for_role("read-write")
+        profile = replace(profile, characteristics=(ch,))
+        with (
+            fixture_resources(events, failures) as resources,
+            patch.object(direct_fixture, "load_profile", return_value=profile),
+            patch.object(doctor.NrfDoctor, "ensure_services", return_value=(0, {})),
+            patch.object(doctor, "GapCommands", return_value=resources.gap),
+            patch.object(doctor, "GattCommands", return_value=resources.gatt),
+        ):
+            resources.session.pop_event.return_value = None
+            resources.session.poll_event.side_effect = AssertionError(
+                "unexpected event loop"
+            )
+            resources.gatt.get_attributes.return_value = (
+                GattAttribute(1, 1, "2800"),
+                GattAttribute(2, 1, "2803"),
+                GattAttribute(3, native_permissions(ch.permissions), ch.uuid),
+            )
+            resources.gatt.get_attribute_value.side_effect = {
+                1: GattAttributeValue(0, uuid_to_le_bytes(profile.service_uuid)),
+                2: GattAttributeValue(
+                    0, bytes((ch.properties, 3, 0)) + uuid_to_le_bytes(ch.uuid)
+                ),
+            }.__getitem__
+            yield resources
+
+    def test_unstarted_stop_releases_without_mutating_the_device(self) -> None:
         events: list[str] = []
         with fixture_resources(events) as resources:
+            resources.session.pop_event.return_value = None
             fixture = direct_fixture.DirectFixture("test-port", Path("test-profile"))
+            fixture.stop()
+            self.assertEqual(resources.gatt.mock_calls, [])
+            self.assertEqual(resources.gap.mock_calls, [])
+        self.assertEqual(events[-3:], ["session-close", "serial-close", "release"])
+
+    def test_sessionless_rejected_or_failed_attach_never_resets_resident_gatt(
+        self,
+    ) -> None:
+        for failure, message in (
+            ("inventory", "cannot inspect resident"),
+            ("wrong-slot", "outside the requested service"),
+            ("write", "write"),
+            ("advertise", "advertise"),
+        ):
+            with self.subTest(failure=failure):
+                events: list[str] = []
+                with self.sessionless_resources(events) as resources:
+                    gatt = resources.gatt
+                    if failure == "inventory":
+                        gatt.get_attributes.side_effect = BtpCommandError("inventory")
+                    elif failure == "wrong-slot":
+                        other = multifunction_profile("b")
+                        gatt.get_attribute_value.side_effect = None
+                        gatt.get_attribute_value.return_value = GattAttributeValue(
+                            0, uuid_to_le_bytes(other.service_uuid)
+                        )
+                    elif failure == "write":
+                        gatt.set_value.side_effect = BtpCommandError("write")
+                    else:
+                        resources.gap.start_advertising.side_effect = BtpCommandError(
+                            "advertise"
+                        )
+                    with self.assertRaisesRegex(
+                        (ProfileError, BtpCommandError), message
+                    ):
+                        scene_fixture.serve("test-port", Path("test-profile"))
+                    if failure != "advertise":
+                        gatt.get_attributes.assert_called_once()
+                        resources.gap.stop_advertising.assert_called_once()
+                    gatt.add_service.assert_not_called()
+                    gatt.reset_server.assert_not_called()
+                self.assertEqual(
+                    events[-3:], ["session-close", "serial-close", "release"]
+                )
+
+    def test_sessionless_rollback_needs_acknowledged_add_on_unshared_database(
+        self,
+    ) -> None:
+        for failure, message, resets in (
+            ("add", "add", 0),
+            ("initialize", "failed to initialize", 1),
+            ("shared", "failed to initialize", 0),
+            # An acknowledged START without the matching inventory no longer proves ownership.
+            ("post-start", "expected only the new primary service", 0),
+            ("advertise", "advertise", 1),
+        ):
+            with self.subTest(failure=failure):
+                events: list[str] = []
+                with self.sessionless_resources(events) as resources:
+                    gatt = resources.gatt
+                    if failure == "post-start":
+                        gatt.get_attributes.return_value = ()
+                    elif failure == "advertise":
+                        resident = gatt.get_attributes.return_value
+                        gatt.get_attributes.return_value = ()
+                        gatt.start_server.side_effect = partial(
+                            setattr, gatt.get_attributes, "return_value", resident
+                        )
+                        resources.gap.start_advertising.side_effect = BtpCommandError(
+                            "advertise"
+                        )
+                    else:
+                        gatt.get_attributes.return_value = (
+                            GattAttribute(1, 1, "2800"),
+                        )
+                        gatt.get_attribute_value.side_effect = None
+                        gatt.get_attribute_value.return_value = GattAttributeValue(
+                            0, b"\x0f\x18" if failure == "shared" else b"\x00\x18"
+                        )
+                        if failure == "add":
+                            gatt.add_service.side_effect = BtpCommandError("add")
+                        else:
+                            gatt.set_value.side_effect = BtpCommandError("initialize")
+                    with self.assertRaisesRegex(
+                        (ProfileError, BtpCommandError), message
+                    ):
+                        scene_fixture.serve("test-port", Path("test-profile"))
+                    gatt.add_service.assert_called_once()
+                    self.assertEqual(gatt.reset_server.call_count, resets)
+                self.assertEqual(
+                    events[-3:], ["session-close", "serial-close", "release"]
+                )
+
+    def test_stop_holds_lease_through_cleanup_and_releases_once(self) -> None:
+        events: list[str] = []
+        with self.sessionless_resources(events) as resources:
+            fixture = direct_fixture.DirectFixture("test-port", Path("test-profile"))
+            fixture.start()
             self.assertNotIn("release", events)
             with patch.object(
                 fixture,
@@ -767,7 +956,7 @@ class DirectFixtureLeaseTests(unittest.TestCase):
                 ],
             )
             resources.port_lease.assert_called_once_with(
-                "test-port", purpose="BleHub direct BTP fixture", lease=None
+                "test-port", purpose="nrftest direct BTP fixture", lease=None
             )
             resources.session.close.assert_called_once_with()
             resources.serial.close.assert_called_once_with()
@@ -783,10 +972,12 @@ class DirectFixtureLeaseTests(unittest.TestCase):
         ):
             with self.subTest(failure=failure):
                 events: list[str] = []
-                with fixture_resources(events, (failure,)) as resources:
+                with self.sessionless_resources(events, (failure,)) as resources:
                     fixture = direct_fixture.DirectFixture(
                         "test-port", Path("test-profile")
                     )
+                    with patch.object(resources.gap, "stop_advertising"):
+                        fixture.start()
                     with patch.object(
                         fixture,
                         "_disconnect_connected_peers",
@@ -814,7 +1005,7 @@ class DirectFixtureLeaseTests(unittest.TestCase):
             patch.object(direct_fixture.DirectFixture, "_disconnect_connected_peers"),
             self.assertRaisesRegex(RuntimeError, "start failed"),
         ):
-            direct_fixture.serve("test-port", Path("test-profile"))
+            scene_fixture.serve("test-port", Path("test-profile"))
         resources.port_lease.assert_called_once()
         resources.open_serial.assert_called_once_with("test-port")
         self.assertEqual(events[-3:], ["session-close", "serial-close", "release"])
@@ -870,7 +1061,7 @@ class DirectFixtureCycleTests(unittest.TestCase):
     def test_require_idle_drained_waits_for_transient_uart_busy(self) -> None:
         from types import SimpleNamespace
 
-        from tests.peripherals.nrf52840.fault_control import EngineFlags
+        from tests.peripherals.nrftest_fixture.fault_control import EngineFlags
 
         fixture = object.__new__(direct_fixture.DirectFixture)
         drained: list[str] = []
@@ -889,7 +1080,7 @@ class DirectFixtureCycleTests(unittest.TestCase):
     def test_require_idle_drained_fails_closed_immediately_on_quarantine(self) -> None:
         from types import SimpleNamespace
 
-        from tests.peripherals.nrf52840.fault_control import (
+        from tests.peripherals.nrftest_fixture.fault_control import (
             EngineFlags,
             FaultWireError,
         )
@@ -914,7 +1105,7 @@ class DirectFixtureCycleTests(unittest.TestCase):
     def test_require_idle_drained_fails_closed_if_busy_persists(self) -> None:
         from types import SimpleNamespace
 
-        from tests.peripherals.nrf52840.fault_control import (
+        from tests.peripherals.nrftest_fixture.fault_control import (
             EngineFlags,
             FaultWireError,
         )

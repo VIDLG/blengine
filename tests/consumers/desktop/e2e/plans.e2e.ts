@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -64,6 +64,16 @@ for (const plan of plans()) {
     await page.getByTestId("phase").waitFor();
 
     const receipt = await runPlan(page, plan);
+    const destination = process.env.BLENG_DESKTOP_SCENE_RECEIPT;
+    if (destination) {
+      const runId = process.env.BLENG_DESKTOP_SCENE_RUN_ID;
+      if (!runId) throw new Error("A managed desktop receipt requires a run ID");
+      const evidence = {
+        plan: { ...plan, run_id: runId },
+        receipt: { ...receipt, run_id: runId },
+      };
+      writeFileSync(destination, JSON.stringify(evidence, null, 2) + "\n", { flag: "wx" });
+    }
     await testInfo.attach(`${plan.scene}.receipt.json`, {
       body: JSON.stringify(receipt, null, 2),
       contentType: "application/json",

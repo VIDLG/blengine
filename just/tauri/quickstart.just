@@ -21,12 +21,12 @@ quickstart-ui-stale:
 # Type-check the quickstart.
 quickstart-check:
     just tauri::quickstart-ui
-    rtk cargo check --locked --manifest-path {{ quickstart_root }}/Cargo.toml
+    cargo check --locked --manifest-path {{ quickstart_root }}/Cargo.toml
 
 # Build the quickstart window binary (not bundled).
 quickstart-build:
     just tauri::quickstart-ui
-    rtk cargo build --locked --manifest-path {{ quickstart_root }}/Cargo.toml
+    cargo build --locked --manifest-path {{ quickstart_root }}/Cargo.toml
 
 # Build and then run the quickstart: it takes over your screen. Same target-directory rule as the
 # workbench: a backend that needs the Apple feature resolves the binary that has it.
@@ -42,7 +42,7 @@ quickstart-run backend="fake":
 # The quickstart with the production Apple backend linked (no bundle, no launch).
 quickstart-apple-build:
     just tauri::quickstart-ui
-    CARGO_TARGET_DIR={{ quote(apple_quickstart_dir) }} rtk cargo build --locked --manifest-path {{ quickstart_root }}/Cargo.toml --features apple-backend
+    CARGO_TARGET_DIR={{ quote(apple_quickstart_dir) }} cargo build --locked --manifest-path {{ quickstart_root }}/Cargo.toml --features apple-backend
 
 # Fail-closed check that the built quickstart carries its own front end.
 quickstart-window-verify:

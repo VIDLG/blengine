@@ -1,13 +1,13 @@
 [package]
 name = "tauri-plugin-bleng"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 publish = false
 # Tauri plugin convention: `links` must be set (the ACL build reads it).
 links = "tauri-plugin-bleng"
-description = "Tauri plugin that exposes one BLeng BLE owner to a webview"
+description = "Tauri plugin that exposes one Bleng owner to a webview"
 
 # A standalone workspace: the Tauri dependency graph (hundreds of crates) must not
 # leak into the repository's lean Cargo.lock. Build it with its own manifest path.

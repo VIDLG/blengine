@@ -64,7 +64,12 @@ describe("the dashboard surface", () => {
   });
 
   it("renders a pending connect with Cancel instead of an empty connection", () => {
-    const html = render(state({ phase: "connected", host: HOST, pending: "connect" }));
+    const html = render(state({
+      phase: "connected",
+      host: HOST,
+      pending: [{ requestId: "a", peripheral: "1" }, { requestId: "b", peripheral: "2" }],
+    }));
+    expect(html.match(/data-testid="pending-operation"/g)).toHaveLength(2);
     expect(html).toContain('data-testid="pending-operation"');
     expect(html).toContain("Cancel");
   });
@@ -74,7 +79,7 @@ describe("the dashboard surface", () => {
       state({
         phase: "connected",
         host: HOST,
-        pending: "connect",
+        pending: [{ requestId: "a", peripheral: "1" }],
         connections: {
           "2": {
             connection: "2",

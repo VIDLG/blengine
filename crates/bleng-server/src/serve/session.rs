@@ -5,16 +5,109 @@
 //! so a client that wants to cancel is never the client that has to wait.
 
 use super::*;
+use crate::protocol::{FailureDomain, MAX_REQUEST_ID_BYTES};
+
+fn connect_id(request: &ClientRequest) -> Option<&str> {
+    match request {
+        ClientRequest::Connect { request_id, .. } => request_id.as_deref(),
+        _ => None,
+    }
+}
+
+impl SessionContext<'_> {
+    pub(super) async fn handshake(&mut self, version: u32, client_id: Option<String>) -> Control {
+        let daemon = self.daemon;
+        let tx = self.tx;
+        if *self.hello {
+            send_frame(
+                tx,
+                &ServerFrame::protocol_error("hello handshake already completed"),
+            )
+            .await;
+            return Control::Close;
+        }
+        if version != PROTOCOL_VERSION {
+            send_frame(
+                tx,
+                &ServerFrame::protocol_error(format!(
+                    "unsupported protocol version {version}; server speaks {PROTOCOL_VERSION}"
+                )),
+            )
+            .await;
+            return Control::Close;
+        }
+        let reattach = client_id.is_some();
+        if let Some(requested) = client_id {
+            match daemon.reattach(
+                self.current,
+                *self.lease_id,
+                self.session_token,
+                self.close,
+                tx,
+                &requested,
+            ) {
+                Ok(id) => *self.lease_id = id,
+                Err(detail) => {
+                    send_frame(tx, &ServerFrame::identity_error(detail)).await;
+                    return Control::Close;
+                }
+            }
+        }
+        *self.hello = true;
+        daemon.log(
+            "client.hello",
+            &format!("id={} version={version} reattach={reattach}", self.current),
+        );
+        daemon
+            .send_hello(tx, self.current, *self.lease_id, true)
+            .await;
+        Control::Continue
+    }
+}
 
 impl Daemon {
-    /// One client session: the lease, the request loop, and the window in which one
-    /// operation is in flight.
-    ///
-    /// While a dispatch is waiting on an operation, the carrier is still being read. That
-    /// is what makes `cancel` answerable at all: `cancel` cancels the operation this client
-    /// owns, every other request is queued (bounded) and runs afterwards in arrival order,
-    /// and `quit` ends the session. A carrier that disappears meanwhile does not abandon the
-    /// operation — it finishes exactly as it did when dispatch awaited it inline.
+    // A lease has a single reader. Check at read time, before queuing, even if the
+    // current dispatch has not yet been polled or installed its cancellation slot.
+    fn request_id_error(
+        &self,
+        owner: &str,
+        lease_id: u64,
+        request: &ClientRequest,
+        dispatching: Option<&str>,
+        pending: &VecDeque<ClientRequest>,
+    ) -> Option<ServerFrame> {
+        let id = match request {
+            ClientRequest::Connect { request_id, .. }
+            | ClientRequest::Cancel { request_id, .. } => request_id.as_deref()?,
+            _ => return None,
+        };
+        let failure = if !(1..=MAX_REQUEST_ID_BYTES).contains(&id.len()) {
+            OperationFailure::new(
+                FailureDomain::Input,
+                "invalid_request_id",
+                format!("requestId must be 1..={MAX_REQUEST_ID_BYTES} UTF-8 bytes"),
+            )
+        } else if matches!(request, ClientRequest::Connect { .. })
+            && (dispatching == Some(id)
+                || pending.iter().any(|queued| connect_id(queued) == Some(id))
+                || self
+                    .latest_auto_connect(owner, lease_id, Some(id))
+                    .is_some())
+        {
+            OperationFailure::new(
+                FailureDomain::Input,
+                "duplicate_request_id",
+                "requestId already in use on this lease",
+            )
+        } else {
+            return None;
+        };
+        // Echoing the duplicate as error.requestId would terminate the original wait.
+        Some(ServerFrame::error(ErrorCategory::Request, failure))
+    }
+
+    /// Each session runs one foreground dispatch. Standing connects belong to the lease
+    /// and can survive a carrier loss; the bounded request queue cannot.
     pub(super) async fn run_session<S>(
         self: Arc<Self>,
         mut requests: S,
@@ -37,14 +130,12 @@ impl Daemon {
         let mut hello = false;
         let hello_deadline = tokio::time::Instant::now() + HELLO_TIMEOUT;
         let mut pending: VecDeque<ClientRequest> = VecDeque::new();
-        let mut ended = false;
-        let mut closed = false;
 
         let exit = 'session: loop {
             if self.is_shutting_down() {
                 break 'session Exit::Shutdown;
             }
-            if ended || closed || close.is_closed() || writer_closed.is_closed() {
+            if close.is_closed() || writer_closed.is_closed() {
                 break 'session Exit::Abrupt;
             }
             let request = match pending.pop_front() {
@@ -52,15 +143,18 @@ impl Daemon {
                 None => {
                     tokio::select! {
                         incoming = requests.next() => match incoming {
-                            Some(Ok(request)) => request,
+                            Some(Ok(request)) => {
+                                if hello && let Some(error) = self.request_id_error(&current, lease_id, &request, None, &pending) {
+                                    send_frame(&tx, &error).await;
+                                    continue;
+                                }
+                                request
+                            },
                             Some(Err(message)) => {
                                 send_frame(&tx, &ServerFrame::protocol_error(message)).await;
                                 break 'session Exit::Protocol;
                             }
-                            None => {
-                                ended = true;
-                                continue;
-                            }
+                            None => break 'session Exit::Abrupt,
                         },
                         _ = tokio::time::sleep_until(hello_deadline), if !hello => {
                             send_frame(
@@ -70,14 +164,8 @@ impl Daemon {
                             .await;
                             break 'session Exit::Protocol;
                         }
-                        _ = close.wait() => {
-                            closed = true;
-                            continue;
-                        }
-                        _ = writer_closed.wait() => {
-                            ended = true;
-                            continue;
-                        }
+                        _ = close.wait() => break 'session Exit::Abrupt,
+                        _ = writer_closed.wait() => break 'session Exit::Abrupt,
                         () = self.wait_shutdown() => {
                             break 'session Exit::Shutdown;
                         }
@@ -90,6 +178,7 @@ impl Daemon {
                 let allow_oob = hello;
                 let active_lease_id = lease_id;
                 let mut session = dispatch::SessionContext {
+                    daemon: &self,
                     slot: &slot,
                     current: &mut current,
                     lease_id: &mut lease_id,
@@ -98,52 +187,14 @@ impl Daemon {
                     tx: &tx,
                     hello: &mut hello,
                 };
-                let dispatch = self.dispatch(&mut session, request);
+                let dispatching = connect_id(&request).map(str::to_owned);
+                let dispatch = session.dispatch(request);
                 tokio::pin!(dispatch);
                 loop {
                     tokio::select! {
-                        control = &mut dispatch => break control,
-                        incoming = requests.next(), if !ended && allow_oob => match incoming {
-                            // Cancel is answered here, never queued: it addresses the
-                            // operation this session is waiting on.
-                            Some(Ok(ClientRequest::Cancel { operation })) => {
-                                self.cancel_operation(
-                                    &slot,
-                                    owner_id.as_str(),
-                                    active_lease_id,
-                                    &tx,
-                                    operation,
-                                )
-                                .await;
-                            }
-                            Some(Ok(ClientRequest::Quit)) => {
-                                cancel_in_flight(&slot);
-                                break 'session Exit::Quit;
-                            }
-                            Some(Ok(request)) => {
-                                if pending.len() >= MAX_PENDING_REQUESTS {
-                                    send_frame(
-                                        &tx,
-                                        &ServerFrame::request_error(format!(
-                                            "one operation is in flight; at most \
-                                             {MAX_PENDING_REQUESTS} further requests may wait"
-                                        )),
-                                    )
-                                    .await;
-                                } else {
-                                    pending.push_back(request);
-                                }
-                            }
-                            Some(Err(message)) => {
-                                send_frame(&tx, &ServerFrame::protocol_error(message)).await;
-                                cancel_in_flight(&slot);
-                                break 'session Exit::Protocol;
-                            }
-                            None => ended = true,
-                        },
-                        _ = close.wait(), if !closed => {
-                            // Lease was evicted fail-closed: abort waiting immediately so a long
-                            // auto-connect cannot trap this session or leak a late connection.
+                        // Install the foreground slot before a buffered cancel can overtake it.
+                        biased;
+                        _ = close.wait() => {
                             cancel_in_flight(&slot);
                             break 'session Exit::Abrupt;
                         }
@@ -155,19 +206,66 @@ impl Daemon {
                             cancel_in_flight(&slot);
                             break 'session Exit::Shutdown;
                         }
+                        control = &mut dispatch => break control,
+                        incoming = requests.next(), if allow_oob => match incoming {
+                            Some(Ok(ClientRequest::Quit)) => {
+                                cancel_in_flight(&slot);
+                                break 'session Exit::Quit;
+                            }
+                            Some(Ok(request)) => {
+                                if let Some(error) = self.request_id_error(
+                                    &owner_id, active_lease_id, &request, dispatching.as_deref(), &pending,
+                                ) {
+                                    send_frame(&tx, &error).await;
+                                } else if let ClientRequest::Cancel { operation, request_id } = request {
+                                    if let Some(id) = request_id.as_deref()
+                                        && operation.is_none_or(|kind| kind == OperationKind::Connect)
+                                        && let Some(index) = pending.iter().position(|r| connect_id(r) == Some(id))
+                                    {
+                                        // No native operation exists yet. Removal settles this request
+                                        // and frees its queue slot without cancelling the foreground.
+                                        pending.remove(index);
+                                        self.send_cancel_outcome(&tx, OperationKind::Connect, request_id.clone(), Ok(CancelOutcome::Requested)).await;
+                                        send_frame(&tx, &ServerFrame::error(ErrorCategory::Host, BlengError::Cancelled.into()).with_connect_id(request_id)).await;
+                                    } else {
+                                        self.cancel_operation(
+                                            &slot, &owner_id, active_lease_id, &tx, operation, request_id,
+                                        ).await;
+                                    }
+                                } else if pending.len() >= MAX_PENDING_REQUESTS {
+                                    let request_id = match request {
+                                        ClientRequest::Connect { request_id, .. } => request_id,
+                                        _ => None,
+                                    };
+                                    send_frame(
+                                        &tx,
+                                        &ServerFrame::request_error(format!(
+                                            "one operation is in flight; at most \
+                                             {MAX_PENDING_REQUESTS} further requests may wait"
+                                        )).with_connect_id(request_id),
+                                    )
+                                    .await;
+                                } else {
+                                    pending.push_back(request);
+                                }
+                            }
+                            Some(Err(message)) => {
+                                send_frame(&tx, &ServerFrame::protocol_error(message)).await;
+                                cancel_in_flight(&slot);
+                                break 'session Exit::Protocol;
+                            }
+                            None => {
+                                cancel_in_flight(&slot);
+                                break 'session Exit::Abrupt;
+                            }
+                        },
+
                     }
                 }
             };
 
             match control {
-                Control::Continue => {
-                    if self.is_shutting_down() {
-                        break 'session Exit::Shutdown;
-                    }
-                    if ended || closed || close.is_closed() || writer_closed.is_closed() {
-                        break 'session Exit::Abrupt;
-                    }
-                }
+                Control::Continue => {}
                 Control::Quit => break 'session Exit::Quit,
                 Control::Close => break 'session Exit::Protocol,
             }
@@ -211,78 +309,37 @@ impl Daemon {
         lease_id: u64,
         tx: &mpsc::Sender<ServerFrame>,
         requested: Option<OperationKind>,
+        request_id: Option<String>,
     ) {
-        let current_op = slot.current();
-        // Explicit `cancel{operation: connect}` also reaches a pending background `auto_connect`
-        // even when a different foreground operation is currently in `slot.current()`.
-        if requested == Some(OperationKind::Connect) {
-            if let Some(operation) = current_op.as_ref()
-                && operation.kind() == OperationKind::Connect
-            {
-                let accepted = operation.cancel().await;
-                self.send_cancel_outcome(tx, OperationKind::Connect, accepted)
-                    .await;
-                return;
-            }
-            if let Some(cancel) = self.latest_auto_connect(owner, lease_id) {
-                let kind = cancel.kind();
-                let accepted = cancel.cancel().await;
-                self.send_cancel_outcome(tx, kind, accepted).await;
-                return;
-            }
-            send_frame(
-                tx,
-                &ServerFrame::CancelResult {
-                    operation: current_op.map(|operation| operation.kind()),
-                    outcome: CancelOutcome::NotInFlight,
-                },
-            )
-            .await;
-            return;
-        }
-        if let Some(operation) = current_op {
-            let kind = operation.kind();
-            if let Some(requested) = requested
-                && requested != kind
-            {
-                send_frame(
-                    tx,
-                    &ServerFrame::CancelResult {
-                        operation: Some(kind),
-                        outcome: CancelOutcome::NotInFlight,
-                    },
-                )
+        // An id always targets a connect. Without one, prefer the foreground operation,
+        // except that an explicit connect can reach past a different foreground kind.
+        let current = slot
+            .current()
+            .filter(|op| request_id.is_none() || op.request_id == request_id);
+        let target = if current.is_none()
+            || (requested == Some(OperationKind::Connect)
+                && current
+                    .as_ref()
+                    .is_some_and(|op| op.kind() != OperationKind::Connect))
+        {
+            self.latest_auto_connect(owner, lease_id, request_id.as_deref())
+                .or(current)
+        } else {
+            current
+        };
+        if let Some(op) = &target
+            && requested.is_none_or(|kind| kind == op.kind())
+        {
+            let accepted = op.cancel().await;
+            self.send_cancel_outcome(tx, op.kind(), op.request_id.clone(), accepted)
                 .await;
-                return;
-            }
-            let accepted = operation.cancel().await;
-            self.send_cancel_outcome(tx, kind, accepted).await;
-            return;
-        }
-        // No foreground operation is in flight: check for a pending background auto-connect.
-        if let Some(cancel) = self.latest_auto_connect(owner, lease_id) {
-            let kind = cancel.kind();
-            if let Some(requested) = requested
-                && requested != kind
-            {
-                send_frame(
-                    tx,
-                    &ServerFrame::CancelResult {
-                        operation: Some(kind),
-                        outcome: CancelOutcome::NotInFlight,
-                    },
-                )
-                .await;
-                return;
-            }
-            let accepted = cancel.cancel().await;
-            self.send_cancel_outcome(tx, kind, accepted).await;
             return;
         }
         send_frame(
             tx,
             &ServerFrame::CancelResult {
-                operation: None,
+                request_id,
+                operation: target.map(|op| op.kind()),
                 outcome: CancelOutcome::NotInFlight,
             },
         )
@@ -293,6 +350,7 @@ impl Daemon {
         &self,
         tx: &mpsc::Sender<ServerFrame>,
         kind: OperationKind,
+        request_id: Option<String>,
         accepted: Result<CancelOutcome, BlengError>,
     ) {
         let outcome = match accepted {
@@ -309,13 +367,23 @@ impl Daemon {
             }
             Err(detail) => {
                 self.log("cancel.failed", &format!("operation={kind} error={detail}"));
-                send_host_error(tx, detail).await;
+                send_frame(
+                    tx,
+                    &ServerFrame::Error {
+                        category: ErrorCategory::Host,
+                        failure: detail.into(),
+                        request_id: None,
+                        cancel_request_id: request_id,
+                    },
+                )
+                .await;
                 return;
             }
         };
         send_frame(
             tx,
             &ServerFrame::CancelResult {
+                request_id,
                 operation: Some(kind),
                 outcome,
             },
@@ -337,7 +405,7 @@ impl Daemon {
                 let oldest_grace = state
                     .leases
                     .iter()
-                    .filter(|(_, lease)| !lease.connected)
+                    .filter(|(_, lease)| !lease.connected())
                     .min_by_key(|(_, lease)| (lease.grace_since, lease.lease_id))
                     .map(|(id, _)| id.clone());
                 let Some(evict_id) = oldest_grace else {
@@ -355,17 +423,7 @@ impl Daemon {
                     let overflowed = owned_session
                         .map(|session| Self::complete_scan_locked(&mut state, session))
                         .unwrap_or_default();
-                    let teardown = Teardown {
-                        connections: lease.connections.into_iter().collect(),
-                        subscriptions: lease
-                            .subscriptions
-                            .into_iter()
-                            .map(|(subscription, record)| {
-                                (subscription, record.connection, record.session)
-                            })
-                            .collect(),
-                        auto_connects: lease.auto_connects.into_values().collect(),
-                    };
+                    let teardown = Teardown::from(lease);
                     evicted = Some((evict_id, owned_session, overflowed, teardown));
                 }
             }
@@ -389,10 +447,8 @@ impl Daemon {
                     hello_completed: false,
                     observing: false,
                     owner: false,
-                    connected: true,
                     grace_since: None,
-                    generation: 0,
-                    connections: HashSet::new(),
+                    connections: HashMap::new(),
                     subscriptions: HashMap::new(),
                     auto_connects: HashMap::new(),
                 },
@@ -440,7 +496,7 @@ impl Daemon {
     pub(crate) async fn shutdown_host(&self) -> Result<ResourceSnapshot, BlengError> {
         self.begin_shutdown();
         self.abort_tracked_tasks();
-        self.bleng.shutdown().await
+        self.bleng.shutdown_checked().await
     }
 
     pub(super) async fn send_hello(
@@ -450,86 +506,54 @@ impl Daemon {
         lease_id: u64,
         mark_hello: bool,
     ) {
-        let platform = self.capabilities.platform;
-        let contract_version = self.capabilities.contract_version;
-        let adapter = self.bleng.adapter_snapshot();
-        let pending_send = {
-            let mut state = self.lock_state();
-            let scan = match &state.scan {
-                Some(active) => ScanState::Active {
-                    session: active.session.value.to_string(),
-                },
-                None => ScanState::Idle,
-            };
-            let lease = state
-                .leases
-                .get(client)
-                .filter(|lease| lease.lease_id == lease_id);
-            let mut connections: Vec<String> = lease
-                .map(|lease| lease.connections.iter().map(u64::to_string).collect())
-                .unwrap_or_default();
-            connections.sort();
-            let mut subscriptions: Vec<Subscription> = lease
-                .map(|lease| {
-                    lease
-                        .subscriptions
-                        .iter()
-                        .map(|(subscription_id, record)| Subscription {
-                            connection: record.connection.to_string(),
-                            session: record.session.to_string(),
-                            characteristic: record.characteristic.to_string(),
-                            subscription: subscription_id.to_string(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            subscriptions.sort_by(|left, right| left.subscription.cmp(&right.subscription));
-            let adapter = state.adapter.clone().unwrap_or(adapter);
-            let frame = ServerFrame::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                contract_version,
-                platform,
-                adapter,
-                client_id: client.to_owned(),
-                scan,
-                connections,
-                subscriptions,
-            };
-            if mark_hello {
-                // Enqueue `Hello` and flip `hello_completed = true` atomically under the state
-                // lock so `spawn_adapter_pump` can never enqueue `Adapter` ahead of `Hello`.
-                if let Some(lease) = state
-                    .leases
-                    .get_mut(client)
-                    .filter(|lease| lease.lease_id == lease_id)
-                {
-                    match lease.sender.try_send(frame) {
-                        Ok(()) => {
-                            lease.hello_completed = true;
-                            None
-                        }
-                        Err(mpsc::error::TrySendError::Full(frame)) => Some(frame),
-                        Err(mpsc::error::TrySendError::Closed(_)) => None,
-                    }
-                } else {
-                    Some(frame)
-                }
-            } else {
-                Some(frame)
-            }
+        // Reserve capacity before sampling. Enqueue under the same lock as link
+        // ends so a delayed status cannot resurrect a removed link.
+        let Ok(permit) = tx.reserve().await else {
+            return;
         };
-        if let Some(frame) = pending_send {
-            send_frame(tx, &frame).await;
-            if mark_hello {
-                let mut state = self.lock_state();
-                if let Some(lease) = state
-                    .leases
-                    .get_mut(client)
-                    .filter(|lease| lease.lease_id == lease_id)
-                {
-                    lease.hello_completed = true;
-                }
-            }
+        let mut state = self.lock_state();
+        let scan = match &state.scan {
+            Some(active) => ScanState::Active {
+                session: active.session.value.to_string(),
+            },
+            None => ScanState::Idle,
+        };
+        let adapter = state
+            .adapter
+            .clone()
+            .unwrap_or_else(|| self.bleng.adapter_snapshot());
+        let Some(lease) = state.leases.get_mut(client).filter(|lease| {
+            lease.lease_id == lease_id && lease.connected() && lease.sender.same_channel(tx)
+        }) else {
+            return;
+        };
+        let mut connections: Vec<_> = lease.connections.keys().map(u64::to_string).collect();
+        connections.sort();
+        let mut subscriptions: Vec<_> = lease
+            .subscriptions
+            .iter()
+            // The pump may still be draining values preceding a native end.
+            .filter(|(_, entry)| !entry.delivery.is_native_ended())
+            .map(|(subscription_id, entry)| Subscription {
+                connection: entry.target.connection.to_string(),
+                session: entry.target.session.to_string(),
+                characteristic: entry.target.characteristic.to_string(),
+                subscription: subscription_id.to_string(),
+            })
+            .collect();
+        subscriptions.sort_by(|left, right| left.subscription.cmp(&right.subscription));
+        permit.send(ServerFrame::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            contract_version: self.capabilities.contract_version,
+            platform: self.capabilities.platform,
+            adapter,
+            client_id: client.to_owned(),
+            scan,
+            connections,
+            subscriptions,
+        });
+        if mark_hello {
+            lease.hello_completed = true;
         }
     }
 
@@ -550,12 +574,7 @@ impl Daemon {
         }
         let mut state = self.lock_state();
         let active_lease_id = if state.leases.contains_key(requested) {
-            if state
-                .leases
-                .get(requested)
-                .map(|lease| lease.connected)
-                .unwrap_or(false)
-            {
+            if state.leases.get(requested).is_some_and(Lease::connected) {
                 return Err(format!("client {requested} is already connected"));
             }
             let temporary = current.clone();
@@ -567,9 +586,7 @@ impl Daemon {
             lease.close = Arc::clone(close);
             lease.session_token = session_token;
             lease.hello_completed = false;
-            lease.connected = true;
             lease.grace_since = None;
-            lease.generation += 1;
             lease.lease_id
         } else {
             // Do not allow a client to invent an unallocated auto-assigned id (`c-...` or `c<digits>`).

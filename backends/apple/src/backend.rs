@@ -13,7 +13,7 @@ use bleng_core::{
     CommandDispatchError, ConnectCommand, ConnectionId, ConnectionState, ConnectionStateResult,
     CreateBondCommand, DeviceQueryKind, DeviceRecord, DisconnectCommand, DiscoverGattCommand,
     GattCharacteristicId, GattDescriptorId, GattSessionId, InitializeCommand, MtuCommand, MtuInfo,
-    NotificationAction, NotificationMode, Platform, QueryDevicesCommand, ReadCharacteristicCommand,
+    NotificationAction, Platform, QueryDevicesCommand, ReadCharacteristicCommand,
     ReadDescriptorCommand, ReadRssiCommand, RefreshGattCacheCommand, RemoveBondCommand,
     SetConnectionPriorityCommand, SetNotificationsCommand, StartScanCommand, StopScanCommand,
     WriteCharacteristicCommand, WriteDescriptorCommand,
@@ -33,8 +33,8 @@ use crate::gatt::{cancel_operation, drive_io};
 use crate::lease;
 use crate::mapper;
 use crate::model::{
-    Connection, ConnectionPhase, DEFAULT_IO_TIMEOUT, IoOperation, PendingReconnect, State,
-    Subscription, select_notification_mode,
+    Connection, ConnectionPhase, DEFAULT_IO_TIMEOUT, IoOperation, PendingReconnect, Recovery,
+    State, select_notification_mode,
 };
 use crate::native::{NativeQueue, NativeRetained, serial_queue};
 use crate::shared::{Shared, command_completed, identifier_of};
@@ -45,10 +45,14 @@ use crate::shared::{Shared, command_completed, identifier_of};
 /// [`BackendError::ResourceBusy`] instead of competing for the same controller.
 pub struct AppleBackend {
     shared: Arc<Shared>,
-    delegate: NativeRetained<Delegate>,
-    queue: NativeQueue,
-    lease: Mutex<Option<Arc<ProcessLease>>>,
+    controller: Arc<Controller>,
     timers: TimerService,
+}
+
+pub(crate) struct Controller {
+    pub(crate) shared: Arc<Shared>,
+    queue: NativeQueue,
+    lease: Mutex<Option<ProcessLease>>,
     /// The iOS restore identity, when this process may request state restoration.
     restore_identifier: Option<String>,
 }
@@ -74,15 +78,17 @@ impl AppleBackend {
             let handle = timers.handle();
             shared.act(|state, _events| state.timers = Some(handle));
         }
-        let delegate = Delegate::new(shared.clone());
-        Ok(Self {
-            shared,
-            delegate: NativeRetained(delegate),
+        let controller = Arc::new(Controller {
+            shared: shared.clone(),
             queue: serial_queue("dev.blengine.bleng.apple"),
-            lease: Mutex::new(Some(Arc::new(lease))),
-            timers,
+            lease: Mutex::new(Some(lease)),
             // iOS only, and only when this app declared `bluetooth-central`: see `restore`.
             restore_identifier: crate::restore::identifier(),
+        });
+        Ok(Self {
+            shared,
+            controller,
+            timers,
         })
     }
 
@@ -121,7 +127,7 @@ impl AppleBackend {
             for peripheral in &peripherals {
                 unsafe { peripheral.native.as_ref().setDelegate(None) };
             }
-            Some((manager, connections, peripherals))
+            Some((manager, state.delegate.take(), connections, peripherals))
         }) else {
             // Another caller already claimed disposal; do not release the process lease early.
             return Ok(());
@@ -129,9 +135,11 @@ impl AppleBackend {
         // Never join the watchdog thread under the lock: an expiry may be waiting for it.
         self.timers.shutdown();
         drop(retired);
-        if let Ok(mut lease) = self.lease.lock() {
-            let _ = lease.take();
-        }
+        self.controller
+            .lease
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         Ok(())
     }
 }
@@ -142,12 +150,20 @@ impl Drop for AppleBackend {
     }
 }
 
-fn require_ready(state: &State) -> Result<(), CommandDispatchError> {
+fn require_owner(state: &State) -> Result<(), CommandDispatchError> {
     if state.disposed {
         return Err(CommandDispatchError::Closed);
     }
-    if state.manager.is_none() {
+    if state.manager.is_none() && state.recovery == Recovery::Idle {
         return Err(invalid_state("the Apple backend is not initialized"));
+    }
+    Ok(())
+}
+
+fn require_ready(state: &State) -> Result<(), CommandDispatchError> {
+    require_owner(state)?;
+    if state.recovery != Recovery::Idle {
+        return Err(unavailable());
     }
     Ok(())
 }
@@ -216,13 +232,13 @@ struct CharacteristicTarget {
     properties: CharacteristicProperties,
 }
 
-fn resolve_characteristic(
-    state: &mut State,
+fn resolve_characteristic<'a>(
+    state: &'a mut State,
     connection_id: ConnectionId,
     gatt_session: GattSessionId,
     characteristic_id: GattCharacteristicId,
     operation: &str,
-) -> Result<CharacteristicTarget, CommandDispatchError> {
+) -> Result<(&'a Connection, CharacteristicTarget), CommandDispatchError> {
     let connection = state
         .connected_connection_mut(connection_id)
         .ok_or_else(|| invalid_state("connection lifecycle is not connected"))?;
@@ -241,10 +257,13 @@ fn resolve_characteristic(
             ))
         })?;
     let properties = mapper::properties(unsafe { characteristic.as_ref().properties() });
-    Ok(CharacteristicTarget {
-        characteristic,
-        properties,
-    })
+    Ok((
+        connection,
+        CharacteristicTarget {
+            characteristic,
+            properties,
+        },
+    ))
 }
 
 struct DescriptorTarget {
@@ -292,15 +311,156 @@ fn enqueue(
     let connection = state
         .connected_connection_mut(connection_id)
         .ok_or_else(|| invalid_state("connection lifecycle is not connected"))?;
-    if connection.discovery.is_some() {
+    if connection.orphan.is_some() || connection.orphan_discovery.is_some() {
+        return Err(invalid_state(
+            "the Apple link is draining a native callback",
+        ));
+    }
+    // RSSI can wait in the FIFO while discovery owns the dispatch slot and deadline.
+    if connection.discovery.is_some() && operation.is_session_scoped() {
         return Err(invalid_state("an Apple GATT discovery is already active"));
     }
-    connection.io.push_back(operation);
-    Ok(())
+    connection.io.try_push_back(operation)
 }
 
-impl AppleBackend {
-    fn initialize(&self, command: InitializeCommand) -> Result<(), CommandDispatchError> {
+impl Controller {
+    /// Wait for the old manager callback to return before retiring its native objects.
+    /// A weak capture lets disposal win even if the serial queue has a backlog.
+    pub(crate) fn schedule_replacement(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.queue.0.exec_async(move || {
+            let Some(controller) = weak.upgrade() else {
+                return;
+            };
+            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                controller.replace_if_needed();
+            })) {
+                std::mem::forget(payload);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    controller.shared.act(|state, events| {
+                        crate::shared::fail_closed_after_panic(
+                            state,
+                            "manager replacement",
+                            None,
+                            events,
+                        );
+                    });
+                }));
+            }
+        });
+    }
+
+    fn replace_if_needed(self: &Arc<Self>) {
+        let Ok(lease) = self.lease_guard() else {
+            return;
+        };
+        let mut lease = Some(lease);
+        let mut released = Vec::new();
+        let retired = self.shared.act(|state, events| {
+            if state.disposed || state.recovery != Recovery::Queued {
+                return None;
+            }
+            let manager = state.manager.as_ref()?;
+            let code = unsafe { manager.as_ref().state() };
+            let auth = unsafe { CBManager::authorization_class() };
+            // A late terminal or a new loss may have arrived before this queue turn.
+            if !state.queue_recovery(code, auth) {
+                drop(lease.take());
+                released =
+                    crate::connection::handle_adapter_state_change(state, code, auth, events);
+                return None;
+            }
+            let manager = state.manager.take()?;
+            unsafe { manager.as_ref().setDelegate(None) };
+            state.recovery = Recovery::AwaitingState;
+            state.initializing = true;
+            released = state.clear_invalidated_peripherals();
+            Some((manager, state.delegate.take()))
+        });
+        drop(released);
+        let Some((old, delegate)) = retired else {
+            return;
+        };
+        // Never register an iOS restoration identifier twice. If CoreBluetooth
+        // still retains the old manager, keep the original quarantine intact.
+        let previous = objc2::rc::Weak::from_retained(&old.0);
+        drop(old);
+        if let Some(manager) = previous.load() {
+            let invalidated = self.shared.act(|state, events| {
+                if state.disposed {
+                    return Vec::new();
+                }
+                state.initializing = false;
+                state.delegate = delegate;
+                unsafe {
+                    manager.setDelegate(
+                        state
+                            .delegate
+                            .as_ref()
+                            .map(|d| ProtocolObject::from_ref(d.as_ref())),
+                    )
+                };
+                let code = unsafe { manager.state() };
+                let auth = unsafe { CBManager::authorization_class() };
+                state.manager = Some(NativeRetained(manager));
+                drop(lease.take());
+                crate::connection::handle_adapter_state_change(state, code, auth, events)
+            });
+            drop(invalidated);
+            return;
+        }
+        drop(delegate);
+        if let Some(lease) = lease
+            && let Err(error) = self.install(lease)
+        {
+            tracing::debug!(?error, "Apple manager replacement interrupted");
+        }
+    }
+
+    fn initialize(
+        self: &Arc<Self>,
+        command: InitializeCommand,
+    ) -> Result<(), CommandDispatchError> {
+        let lease = self.lease_guard()?;
+        self.shared.act(|state, _events| {
+            if state.disposed {
+                return Err(CommandDispatchError::Closed);
+            }
+            if state.ingress.is_none() {
+                return Err(invalid_state(
+                    "the Apple backend event ingress is not bound",
+                ));
+            }
+            if state.manager.is_some()
+                || state.init_command.is_some()
+                || state.initializing
+                || state.recovery != Recovery::Idle
+            {
+                return Err(invalid_state("the Apple backend is already initialized"));
+            }
+            state.initializing = true;
+            state.init_command = Some(command.command_id);
+            Ok(())
+        })?;
+        self.install(lease)
+    }
+
+    // Disposal waits outside the state lock for construction to finish. Release
+    // before delivering events so a sink can request shutdown without deadlock.
+    fn lease_guard(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<ProcessLease>>, CommandDispatchError> {
+        let guard = self.lease.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            return Err(CommandDispatchError::Closed);
+        }
+        Ok(guard)
+    }
+
+    fn install(
+        self: &Arc<Self>,
+        lease: std::sync::MutexGuard<'_, Option<ProcessLease>>,
+    ) -> Result<(), CommandDispatchError> {
         struct InitGuard<'a> {
             shared: &'a Shared,
             active: bool,
@@ -316,35 +476,18 @@ impl AppleBackend {
                 }
             }
         }
-        // Hold the backend's process lease clone BEFORE touching state so a concurrent
-        // `dispose_inner()` cannot release the process-wide CoreBluetooth slot between the first
-        // state check and `CBCentralManager` construction.
-        let lease_guard = self
-            .lease
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-            .ok_or(CommandDispatchError::Closed)?;
-        self.shared.act(|state, _events| {
-            if state.disposed {
-                return Err(CommandDispatchError::Closed);
-            }
-            if state.ingress.is_none() {
-                return Err(invalid_state(
-                    "the Apple backend event ingress is not bound",
-                ));
-            }
-            if state.manager.is_some() || state.init_command.is_some() || state.initializing {
-                return Err(invalid_state("the Apple backend is already initialized"));
-            }
-            state.initializing = true;
-            state.init_command = Some(command.command_id);
-            Ok(())
-        })?;
         let mut init_guard = InitGuard {
             shared: &self.shared,
             active: true,
         };
+        let delegate = NativeRetained(Delegate::new(Arc::downgrade(self)));
+        self.shared.act(|state, _| {
+            if state.disposed {
+                return Err(CommandDispatchError::Closed);
+            }
+            state.delegate = Some(delegate.clone());
+            Ok(())
+        })?;
         let mut released = Vec::new();
         // Create `CBCentralManager` outside the state mutex: on iOS background state restoration,
         // `initWithDelegate:queue:options:` can synchronously invoke `centralManager:willRestoreState:`
@@ -353,11 +496,12 @@ impl AppleBackend {
         let manager = unsafe {
             CBCentralManager::initWithDelegate_queue_options(
                 CBCentralManager::alloc(),
-                Some(ProtocolObject::from_ref(&*self.delegate.0)),
+                Some(ProtocolObject::from_ref(delegate.as_ref())),
                 Some(&*self.queue.0),
                 Some(&*options),
             )
         };
+        let mut lease = Some(lease);
         let discarded = self.shared.act(|state, events| {
             state.initializing = false;
             init_guard.active = false;
@@ -367,6 +511,10 @@ impl AppleBackend {
                 return Some(manager);
             }
             state.manager = Some(NativeRetained(manager));
+            drop(lease.take());
+            if state.recovery == Recovery::AwaitingState {
+                state.manager_replaced();
+            }
             if let Some((code, authorization)) = state.deferred_init_state.take() {
                 released = crate::connection::handle_adapter_state_change(
                     state,
@@ -385,14 +533,15 @@ impl AppleBackend {
         let was_disposed = discarded.is_some();
         drop(released);
         drop(discarded);
-        drop(lease_guard);
         if was_disposed {
             Err(CommandDispatchError::Closed)
         } else {
             Ok(())
         }
     }
+}
 
+impl AppleBackend {
     fn query_devices(&self, command: QueryDevicesCommand) -> Result<(), CommandDispatchError> {
         let result = self.shared.act(|state, events| {
             require_ready(state)?;
@@ -578,8 +727,7 @@ impl AppleBackend {
 
     fn stop_scan(&self, command: StopScanCommand) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
-            require_ready(state)?;
-            let manager = manager(state)?;
+            require_owner(state)?;
             match state.scans.stop_check(command.scan_session_id) {
                 StopScanCheck::AlreadyStopped => {
                     events.push(command_completed(command.command_id, None));
@@ -592,6 +740,7 @@ impl AppleBackend {
                 }
                 StopScanCheck::Active => {}
             }
+            let manager = manager(state)?;
             state.scans.finish_stop(command.scan_session_id);
             unsafe { manager.as_ref().stopScan() };
             events.push(BleEvent::ScanStopped {
@@ -644,8 +793,8 @@ impl AppleBackend {
                 });
                 if queued {
                     // Park behind the cancelling connect until CoreBluetooth's stale
-                    // `didDisconnectPeripheral:` / `didFailToConnectPeripheral:` drains (or the
-                    // short drain watchdog expires), then promote and invoke `connectPeripheral:`.
+                    // `didDisconnectPeripheral:` / `didFailToConnectPeripheral:` drains. A drain
+                    // timeout fails this command instead of reusing the same native identity.
                     let _ = command.auto_connect;
                     events.push(BleEvent::ConnectionStateChanged {
                         command_id: Some(command.command_id),
@@ -660,6 +809,7 @@ impl AppleBackend {
                     "the peripheral already has an active connection lifecycle",
                 ));
             }
+            state.admit_new_link(&identifier)?;
             state.insert_connection(Connection::new(
                 command.connection_id,
                 command.peripheral_id,
@@ -736,10 +886,10 @@ impl AppleBackend {
                     command: command.command_id,
                     pending_connect,
                 };
+                connection.retire_discovery(timers.as_ref(), &retirement, events);
                 connection.retire_io(timers.as_ref(), &retirement, &retirement, events);
                 connection.clear_orphan(timers.as_ref());
                 connection.subscriptions.clear();
-                connection.retire_discovery(timers.as_ref(), &retirement, events);
             }
             state.arm_watchdog(
                 command.connection_id,
@@ -769,11 +919,12 @@ impl AppleBackend {
                 events.push(command_completed(command.command_id, Some(error)));
                 return Ok(());
             }
+            let delegate = state.delegate.clone().ok_or_else(unavailable)?;
             state.begin_discovery(command)?;
             unsafe {
                 peripheral
                     .as_ref()
-                    .setDelegate(Some(ProtocolObject::from_ref(&*self.delegate.0)));
+                    .setDelegate(Some(ProtocolObject::from_ref(delegate.as_ref())));
                 peripheral.as_ref().discoverServices(None);
             }
             Ok(())
@@ -786,13 +937,20 @@ impl AppleBackend {
     ) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             require_ready(state)?;
-            let target = resolve_characteristic(
+            let (connection, target) = resolve_characteristic(
                 state,
                 command.connection_id,
                 command.gatt_session_id,
                 command.characteristic_id,
                 "read characteristic",
             )?;
+            connection.validate_read(command.characteristic_id)?;
+            // A surviving native registration can outlive the previous GATT database.
+            if unsafe { target.characteristic.as_ref().isNotifying() } {
+                return Err(invalid_state(
+                    "CoreBluetooth is still notifying on this characteristic",
+                ));
+            }
             enqueue(
                 state,
                 command.connection_id,
@@ -813,7 +971,7 @@ impl AppleBackend {
     ) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             require_ready(state)?;
-            let target = resolve_characteristic(
+            let (_, target) = resolve_characteristic(
                 state,
                 command.connection_id,
                 command.gatt_session_id,
@@ -905,13 +1063,14 @@ impl AppleBackend {
     ) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             require_ready(state)?;
-            let target = resolve_characteristic(
+            let (connection, target) = resolve_characteristic(
                 state,
                 command.connection_id,
                 command.gatt_session_id,
                 command.characteristic_id,
                 "set notifications",
             )?;
+            connection.validate_subscription(&command)?;
             let (enable, mode) = match command.action {
                 NotificationAction::Enable { mode: requested } => {
                     match select_notification_mode(requested, target.properties) {
@@ -921,44 +1080,7 @@ impl AppleBackend {
                 }
                 NotificationAction::Disable => (false, None),
             };
-            let is_notifying = unsafe { target.characteristic.as_ref().isNotifying() };
-            let can_fast_path = enable
-                && mode.is_some()
-                && is_notifying
-                && state
-                    .connection(command.connection_id)
-                    .is_some_and(|connection| {
-                        !connection.has_pending_io()
-                            && connection.discovery.is_none()
-                            && connection
-                                .subscriptions
-                                .get(&command.characteristic_id)
-                                .is_some_and(|subscription| Some(subscription.mode) == mode)
-                    });
-            if can_fast_path {
-                let mode = mode.unwrap_or(NotificationMode::Notification);
-                if let Some(connection) = state.connection_mut(command.connection_id) {
-                    connection.subscriptions.insert(
-                        command.characteristic_id,
-                        Subscription {
-                            id: command.subscription_id,
-                            mode,
-                        },
-                    );
-                }
-                events.push(BleEvent::NotificationStateChanged {
-                    command_id: command.command_id,
-                    connection_id: command.connection_id,
-                    gatt_session_id: command.gatt_session_id,
-                    subscription_id: command.subscription_id,
-                    characteristic_id: command.characteristic_id,
-                    state: bleng_core::NotificationState::Enabled {
-                        actual_mode: Some(mode),
-                    },
-                });
-                events.push(command_completed(command.command_id, None));
-                return Ok(());
-            }
+
             enqueue(
                 state,
                 command.connection_id,
@@ -1100,7 +1222,7 @@ impl BleBackend for AppleBackend {
 
     fn dispatch(&self, command: BleCommand) -> Result<(), CommandDispatchError> {
         match command {
-            BleCommand::Initialize(command) => self.initialize(command),
+            BleCommand::Initialize(command) => self.controller.initialize(command),
             BleCommand::QueryDevices(command) => self.query_devices(command),
             BleCommand::AdoptPlatform(command) => self.adopt_platform(command),
             BleCommand::StartScan(command) => self.start_scan(command),
@@ -1127,7 +1249,7 @@ impl BleBackend for AppleBackend {
         request: CancelOperationRequest,
     ) -> Result<CancelOutcome, CommandDispatchError> {
         self.shared.act(|state, events| {
-            require_ready(state)?;
+            require_owner(state)?;
             Ok(cancel_operation(state, request.target_command_id, events))
         })
     }
@@ -1141,3 +1263,11 @@ impl BleBackend for AppleBackend {
             .act(|state, _events| state.active_resource_counts())
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "recovery_rf_tests.rs"]
+mod recovery_rf_tests;
+
+#[cfg(test)]
+#[path = "recovery_tests.rs"]
+mod recovery_tests;

@@ -9,6 +9,9 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
+from pygments.lexers import RustLexer
+from pygments.token import Comment, String
+
 from tools.abi import snapshots as api_snapshots
 
 
@@ -276,6 +279,17 @@ class ApiSnapshotLayoutTests(unittest.TestCase):
             api_snapshots._swift_snapshot(bleng=True)
 
 
+def _timeout_code(source: str) -> str:
+    # Keep attributes (Comment.Preproc) and line breaks for the snapshot helpers.
+    code = "".join(
+        re.sub(r"[^\n]", " ", text)
+        if token in String or token in (Comment.Single, Comment.Multiline)
+        else text
+        for token, text in RustLexer().get_tokens(source)
+    )
+    return api_snapshots._without_rust_test_modules(code)
+
+
 class RustApiExtractionTests(unittest.TestCase):
     def test_bleng_core_rust_snapshot_excludes_non_ffi_types_and_test_modules(
         self,
@@ -299,40 +313,60 @@ class RustApiExtractionTests(unittest.TestCase):
         self.assertNotIn("mod tests", rendered)
 
     def test_every_exported_timeout_is_u32_and_validated(self) -> None:
-        failure_source = api_snapshots._without_rust_test_modules(
-            (
-                api_snapshots.PROJECT_ROOT
-                / "crates"
-                / "bleng-ffi"
-                / "src"
-                / "failure.rs"
-            ).read_text(encoding="utf-8")
+        failure = api_snapshots.PROJECT_ROOT / "crates/bleng-ffi/src/failure.rs"
+        checked_methods = self._check_timeouts(
+            failure.read_text(encoding="utf-8"),
+            [
+                path.read_text(encoding="utf-8")
+                for path in api_snapshots.BLENG_RUST_SOURCES
+            ],
         )
-        for helper in ("wait_unit", "wait_value"):
-            match = re.search(
-                rf"pub\(crate\)\s+async\s+fn\s+{helper}\b[^{{]*\{{", failure_source
-            )
-            self.assertIsNotNone(match, f"missing shared helper {helper}")
-            assert match is not None
-            closing = api_snapshots._find_matching(
-                failure_source, match.end() - 1, "{", "}"
-            )
-            helper_body = failure_source[match.end() : closing]
-            self.assertRegex(
-                helper_body,
-                r"\bvalidate_timeout\s*\(\s*timeout_ms\s*\)\?",
-                f"{helper} must gate timeout_ms via validate_timeout",
-            )
+        self.assertGreaterEqual(
+            checked_methods,
+            15,
+            "expected timeout_ms coverage across all exported wait/observation methods",
+        )
+
+    def test_timeout_checks_ignore_comments_and_strings(self) -> None:
+        helper = "pub(crate) async fn wait_value<T>() { %s\n }"
+        method = "#[uniffi::export]\nimpl Lane { pub async fn wait(timeout_ms: u32) { %s\n } }"
+        validate = "validate_timeout(timeout_ms)?"
+        wait = "wait_value(&self.operation, timeout_ms)"
+        for noise in (
+            "// %s",
+            "/* nested /* comment */ %s */",
+            'let _ = "%s";',
+            'let _ = r##"quoted " } %s"##;',
+        ):
+            with self.subTest(noise=noise):
+                with self.assertRaisesRegex(AssertionError, "wait_value must gate"):
+                    self._check_timeouts(helper % (noise % validate), [])
+                with self.assertRaisesRegex(AssertionError, "Lane::wait must validate"):
+                    self._check_timeouts(helper % validate, [method % (noise % wait)])
+
+    def _check_timeouts(self, failure_source: str, sources: list[str]) -> int:
+        failure_source = _timeout_code(failure_source)
+        match = re.search(
+            r"pub\(crate\)\s+async\s+fn\s+wait_value\b[^{]*\{", failure_source
+        )
+        self.assertIsNotNone(match, "missing shared helper wait_value")
+        assert match is not None
+        closing = api_snapshots._find_matching(
+            failure_source, match.end() - 1, "{", "}"
+        )
+        self.assertRegex(
+            failure_source[match.end() : closing],
+            r"\bvalidate_timeout\s*\(\s*timeout_ms\s*\)\?",
+            "wait_value must gate timeout_ms via validate_timeout",
+        )
 
         checked_methods = 0
         export_impl_pattern = re.compile(
             r"(?m)^[ \t]*#\[uniffi::export[^\n]*\]\s*\n[ \t]*impl\s+"
             r"(?P<type>[A-Za-z_][A-Za-z0-9_]*)\s*\{"
         )
-        for path in api_snapshots.BLENG_RUST_SOURCES:
-            source = api_snapshots._without_rust_test_modules(
-                path.read_text(encoding="utf-8")
-            )
+        for raw in sources:
+            source = _timeout_code(raw)
             for impl_match in export_impl_pattern.finditer(source):
                 type_name = impl_match.group("type")
                 impl_open = source.find("{", impl_match.start())
@@ -373,17 +407,13 @@ class RustApiExtractionTests(unittest.TestCase):
                             )
                             self.assertRegex(
                                 method_body,
-                                r"\b(?:validate_timeout\s*\(\s*timeout_ms\s*\)\?|(?:wait_unit|wait_value)\s*\([^)]*,\s*timeout_ms\s*\))",
+                                r"\b(?:validate_timeout\s*\(\s*timeout_ms\s*\)\?|wait_value\s*\([^)]*,\s*timeout_ms\s*\))",
                                 f"{method_label} must validate timeout_ms before awaiting",
                             )
                         index = method_close - body_offset + 1
                         continue
                     index += 1
-        self.assertGreaterEqual(
-            checked_methods,
-            15,
-            "expected timeout_ms coverage across all exported wait/observation methods",
-        )
+        return checked_methods
 
 
 class SnapshotRoundTripTests(unittest.TestCase):

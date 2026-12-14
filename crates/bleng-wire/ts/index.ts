@@ -23,22 +23,30 @@ export type AdoptSource = "key" | "platform";
  * set (`write` needs value + write type), so folding them together would trade an exhaustive
  * `switch` in every front end for a bag of optional fields.
  */
-export type ClientRequest = { "type": "hello", protocolVersion: number, clientId: string | null, } | { "type": "status" } | { "type": "cancel", operation: OperationKind | null, } | { "type": "scanStart", millis: number | null, 
+export type ClientRequest = { "type": "hello", protocolVersion: number, clientId: string | null, } | { "type": "status" } | { "type": "cancel",
+/**
+ * Target only the connect with this id on this lease; never fall back on a miss.
+ */
+requestId?: string | null, operation: OperationKind | null, } | { "type": "scanStart", millis: number | null,
 /**
  * Advertisement predicates the platform applies before delivery. Omitted
  * (or `{}`) is the unfiltered scan earlier clients sent.
  */
-filters: ScanFilters, } | { "type": "scanWatch" } | { "type": "scanStop" } | { "type": "connect", peripheral: string, 
+filters: ScanFilters, } | { "type": "scanWatch" } | { "type": "scanStop" } | { "type": "connect",
+/**
+ * Opaque client id, unique per attempt on this lease. Echoed on connected or error.
+ */
+requestId?: string | null, peripheral: string,
 /**
  * Ask for a standing "connect whenever the peer appears" link instead of a
  * one-shot attempt. A backend that cannot express it refuses with a typed
  * error rather than silently connecting once. Defaults to a one-shot connect.
  */
-autoConnect: boolean, 
+autoConnect: boolean,
 /**
  * Optional operation timeout in milliseconds (clamped to 1 ms..=24 h).
  */
-timeoutMs?: number | null, } | { "type": "disconnect", connection: string, } | { "type": "discoverGatt", connection: string, } | { "type": "readCharacteristic", connection: string, session: string, characteristic: string, } | { "type": "writeCharacteristic", connection: string, session: string, characteristic: string, value: string, writeType: WriteType, } | { "type": "readDescriptor", connection: string, session: string, characteristic: string, descriptor: string, } | { "type": "writeDescriptor", connection: string, session: string, characteristic: string, descriptor: string, value: string, } | { "type": "readRssi", connection: string, } | { "type": "queryMtu", connection: string, } | { "type": "requestMtu", connection: string, mtu: number, } | { "type": "setConnectionPriority", connection: string, priority: ConnectionPriority, } | { "type": "refreshGattCache", connection: string, } | { "type": "createBond", connection: string, pin: string | null, 
+timeoutMs?: number | null, } | { "type": "disconnect", connection: string, } | { "type": "discoverGatt", connection: string, } | { "type": "readCharacteristic", connection: string, session: string, characteristic: string, } | { "type": "writeCharacteristic", connection: string, session: string, characteristic: string, value: string, writeType: WriteType, } | { "type": "readDescriptor", connection: string, session: string, characteristic: string, descriptor: string, } | { "type": "writeDescriptor", connection: string, session: string, characteristic: string, descriptor: string, value: string, } | { "type": "readRssi", connection: string, } | { "type": "queryMtu", connection: string, } | { "type": "requestMtu", connection: string, mtu: number, } | { "type": "setConnectionPriority", connection: string, priority: ConnectionPriority, } | { "type": "refreshGattCache", connection: string, } | { "type": "createBond", connection: string, pin: string | null,
 /**
  * Optional operation timeout in milliseconds (defaults to 60 s for interactive pairing).
  */
@@ -60,45 +68,57 @@ export type ErrorCategory = "protocol" | "identity" | "request" | "host" | "adap
 /**
  * One server frame.
  */
-export type ServerFrame = { "type": "hello", protocolVersion: number, contractVersion: number, 
+export type ServerFrame = { "type": "hello", protocolVersion: number, contractVersion: number,
 /**
  * The backend's **platform**, not the adapter's assembly choice (`fake`, `apple` in
  * `bleng::provider`): a fake backend still reports a real platform, and a log line that
  * says "apple" may be either one. Keeping the two vocabularies separate is deliberate.
  */
-platform: Platform, 
+platform: Platform,
 /**
  * The adapter this daemon is driving — the same [`AdapterSnapshot`] the `adapter` frame
  * carries, so a client holds one shape for "what the radio is" and one handler for both.
  */
-adapter: AdapterSnapshot, clientId: string, scan: ScanState, 
+adapter: AdapterSnapshot, clientId: string, scan: ScanState,
 /**
  * Connections this lease still owns (non-empty after a reattach).
  */
-connections: Array<string>, 
+connections: Array<string>,
 /**
  * Subscriptions this lease still owns; the GATT topology itself is not
  * restorable and must be re-discovered.
  */
-subscriptions: Array<Subscription>, } | { "type": "scanStarted", session: string, } | { "type": "watching", session: string, } | { "type": "busy", owner: string, } | { "type": "event", peripheral: string, rssi: number | null, name: string | null, services: Array<string>, manufacturerData: Array<WireManufacturerData>, serviceData: Array<WireServiceData>, connectable: boolean | null, } | { "type": "scanDone", session: string, } | { "type": "stopRequested", session: string, } | { "type": "connected", connection: string, } | { "type": "disconnected", connection: string, } | { "type": "connectionEnded", connection: string, reason: ConnectionEndReason, message: string | null, } | { "type": "gatt", connection: string, session: string, services: Array<GattService>, } | { "type": "read", connection: string, session: string, characteristic: string, value: string, } | { "type": "written", connection: string, session: string, characteristic: string, } | { "type": "descriptorRead", connection: string, session: string, characteristic: string, descriptor: string, value: string, } | { "type": "descriptorWritten", connection: string, session: string, characteristic: string, descriptor: string, } | { "type": "rssi", connection: string, rssi: number, } | { "type": "mtu", connection: string, mtu: number | null, maximumWriteWithResponse: number | null, maximumWriteWithoutResponse: number | null, } | { "type": "prioritySet", connection: string, priority: ConnectionPriority, } | { "type": "gattCacheRefreshed", connection: string, } | { "type": "bondState", connection: string, state: BondState, } | { "type": "devices", kind: DeviceQueryKind, devices: Array<DeviceRecord>, } | { "type": "peripheralAdopted", peripheral: string, source: AdoptSource, } | { "type": "adapter", 
+subscriptions: Array<Subscription>, } | { "type": "scanStarted", session: string, } | { "type": "watching", session: string, } | { "type": "busy", owner: string, } | { "type": "event", peripheral: string, rssi: number | null, name: string | null, services: Array<string>, manufacturerData: Array<WireManufacturerData>, serviceData: Array<WireServiceData>, connectable: boolean | null, } | { "type": "scanDone", session: string, } | { "type": "stopRequested", session: string, } | { "type": "connected", requestId?: string | null, connection: string, } | { "type": "disconnected", connection: string, } | { "type": "connectionEnded", connection: string, reason: ConnectionEndReason, message: string | null, } | { "type": "gatt", connection: string, session: string, services: Array<GattService>, } | { "type": "gattInvalidated", connection: string, session: string, } | { "type": "read", connection: string, session: string, characteristic: string, value: string, } | { "type": "written", connection: string, session: string, characteristic: string, } | { "type": "descriptorRead", connection: string, session: string, characteristic: string, descriptor: string, value: string, } | { "type": "descriptorWritten", connection: string, session: string, characteristic: string, descriptor: string, } | { "type": "rssi", connection: string, rssi: number, } | { "type": "mtu", connection: string, mtu: number | null, maximumWriteWithResponse: number | null, maximumWriteWithoutResponse: number | null, } | { "type": "prioritySet", connection: string, priority: ConnectionPriority, } | { "type": "gattCacheRefreshed", connection: string, } | { "type": "bondState", connection: string, state: BondState, } | { "type": "devices", kind: DeviceQueryKind, devices: Array<DeviceRecord>, } | { "type": "peripheralAdopted", peripheral: string, source: AdoptSource, } | { "type": "adapter",
 /**
  * One adapter snapshot: the same struct `hello` carries and a host returns from
  * `initialize`.
  */
-adapter: AdapterSnapshot, } | { "type": "subscribed", connection: string, session: string, characteristic: string, subscription: string, 
+adapter: AdapterSnapshot, } | { "type": "subscribed", connection: string, session: string, characteristic: string, subscription: string,
 /**
  * What the peer actually enabled. `None` means the platform reported no mode; it can
  * never be `platformDefault`, which is a request-side choice, not an observation.
  */
-actualMode: NotificationMode | null, } | { "type": "unsubscribed", subscription: string, } | { "type": "notification", connection: string, session: string, characteristic: string, value: string, } | { "type": "notificationEnded", subscription: string, reason: NotificationEndReason, } | { "type": "cancelResult", operation: OperationKind | null, outcome: CancelOutcome, } | { "type": "error", category: ErrorCategory, domain: FailureDomain, 
+actualMode: NotificationMode | null, } | { "type": "unsubscribed", subscription: string, } | { "type": "notification", connection: string, session: string, characteristic: string,
+/**
+ * A disabled lane may still be draining after the same attribute is subscribed again.
+ */
+subscription: string, value: string, } | { "type": "notificationEnded", subscription: string, reason: NotificationEndReason, } | { "type": "cancelResult", requestId?: string | null, operation: OperationKind | null, outcome: CancelOutcome, } | { "type": "error",
+/**
+ * Terminal failure of this connect attempt.
+ */
+requestId?: string | null,
+/**
+ * A failed cancellation is not the connect's terminal.
+ */
+cancelRequestId?: string | null, category: ErrorCategory, domain: FailureDomain,
 /**
  * Stable and dotted (`bleng.timeout`, `delivery.pull_busy`, …). Branch on this.
  */
-code: string, 
+code: string,
 /**
  * Raw display text. Wording may change; never use it for control flow.
  */
-message: string, 
+message: string,
 /**
  * What the platform itself reported, when it reported anything.
  */

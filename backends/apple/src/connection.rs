@@ -8,7 +8,7 @@ use objc2_core_bluetooth::{CBManager, CBManagerAuthorization, CBManagerState};
 use objc2_foundation::NSError;
 
 use crate::mapper;
-use crate::model::{Connection, ConnectionPhase, PendingReconnect, State, WatchdogKind};
+use crate::model::{Connection, ConnectionPhase, PendingReconnect, Recovery, State};
 use crate::shared::command_completed;
 
 /// Action a delegate must perform on CoreBluetooth after `handle_connected`.
@@ -41,6 +41,14 @@ pub(crate) fn handle_adapter_state_change(
         state.deferred_init_state = Some((code, authorization));
         return Vec::new();
     }
+    // Until the replacement reports its first state, the snapshot belongs to its predecessor.
+    let previous = std::mem::take(&mut state.recovery);
+    let was_known = previous != Recovery::AwaitingState
+        && state.adapter.state != bleng_core::AdapterState::Unknown;
+    state.recovery_watchdog.disarm(state.timers.as_ref(), 0);
+    let recovering = matches!(previous, Recovery::Lost | Recovery::Queued);
+    let was_usable = state.adapter.state == bleng_core::AdapterState::PoweredOn
+        && state.adapter.connection_authorization == bleng_core::AuthorizationState::Authorized;
     let snapshot = mapper::adapter_snapshot(code, authorization);
     state.adapter = snapshot.clone();
     let init_command = state.init_command.take();
@@ -67,17 +75,25 @@ pub(crate) fn handle_adapter_state_change(
     let connection_ids: Vec<u64> = state.connections.keys().copied().collect();
     for id in connection_ids {
         let connection_id = ConnectionId { value: id };
-        let Some(mut connection) = state.remove_connection(connection_id) else {
+        // Even an idle link can have a queued didDisconnect. The callback identifies only
+        // the peer, so reusing it after power returns could retire the next connection.
+        let Some(mut connection) = state.quarantine_connection(connection_id) else {
             continue;
         };
         connection.retire_discovery(timers.as_ref(), &error, events);
-        let link_error = mapper::connection_error(
-            None,
-            "the CoreBluetooth adapter became unavailable during the link",
-        );
+        let link_error = if error.category == BleErrorCategory::Permission {
+            bleng_backend_kit::event_error(
+                BleErrorCategory::Permission,
+                "CoreBluetooth connection authorization lost",
+            )
+        } else {
+            mapper::connection_error(
+                None,
+                "the CoreBluetooth adapter became unavailable during the link",
+            )
+        };
         connection.retire_io(timers.as_ref(), &link_error, &link_error, events);
-        // Every command the link still owns gets its terminal here: CoreBluetooth sends no
-        // per-peripheral callback once the adapter is gone.
+        // A per-peripheral callback is not guaranteed once the adapter is gone.
         match connection.phase {
             ConnectionPhase::Connecting => push_connect_failure(&connection, link_error, events),
             ConnectionPhase::CancellingConnect { pending_reconnect } => {
@@ -112,12 +128,27 @@ pub(crate) fn handle_adapter_state_change(
             }
         }
     }
-    // CoreBluetooth invalidates every `CBPeripheral` on `Resetting` / `Unsupported`; do not purge
-    // restored peripherals on transient `Unknown` updates during startup or state restoration.
+    let authorized_loss = (was_usable || recovering)
+        && matches!(code, CBManagerState::PoweredOff | CBManagerState::Resetting)
+        && authorization == CBManagerAuthorization::AllowedAlways;
+    // Unknown can interrupt a loss or a queued replacement. Require a fresh authorized
+    // PoweredOn before queueing again, even if an earlier queue turn is still pending.
+    let transient_unknown = recovering
+        && code == CBManagerState::Unknown
+        && matches!(
+            authorization,
+            CBManagerAuthorization::AllowedAlways | CBManagerAuthorization::NotDetermined
+        );
+    if (authorized_loss || transient_unknown) && state.can_replace_manager() {
+        state.recovery = Recovery::Lost;
+    }
+    // CBCentralManager.h: a transition below PoweredOff invalidates every CBPeripheral.
+    // Initial Unknown is not a transition and may follow willRestoreState.
     if matches!(
         code,
-        CBManagerState::Resetting | CBManagerState::Unsupported
-    ) {
+        CBManagerState::Resetting | CBManagerState::Unsupported | CBManagerState::Unauthorized
+    ) || (code == CBManagerState::Unknown && was_known)
+    {
         state.clear_invalidated_peripherals()
     } else {
         Vec::new()
@@ -159,13 +190,10 @@ pub(crate) fn handle_connected(
             }
             ConnectTransition::SetDelegate
         }
-        ConnectionPhase::CancellingConnect { .. } => {
-            state.arm_watchdog(connection_id, WatchdogKind::CancelConnectDrain);
-            ConnectTransition::CancelLink
-        }
-        ConnectionPhase::Disconnecting { .. } | ConnectionPhase::Retiring => {
-            ConnectTransition::CancelLink
-        }
+        // Repeat the native cancel, but keep the deadline set by the original cancellation.
+        ConnectionPhase::CancellingConnect { .. }
+        | ConnectionPhase::Disconnecting { .. }
+        | ConnectionPhase::Retiring => ConnectTransition::CancelLink,
         ConnectionPhase::Connected => ConnectTransition::None,
     }
 }
@@ -382,9 +410,7 @@ pub(crate) fn handle_services_modified(
     let fenced_discovery =
         connection.retire_discovery_with_fence(timers.as_ref(), &invalidation, events);
     let fenced_io = connection.retire_session_io(timers.as_ref(), &invalidation, events);
-    connection.characteristics.clear();
-    connection.descriptors.clear();
-    connection.subscriptions.clear();
+    connection.clear_database();
     let invalidated = connection.gatt_session.take();
     if fenced_discovery || fenced_io {
         state.arm_orphan_watchdog(connection_id);

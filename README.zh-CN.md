@@ -9,7 +9,7 @@
 
 BLEngine 是以纯 Rust 为核心的跨平台低功耗蓝牙（BLE Central）协议栈，统一服务 **React Native**、**Flutter**、**Tauri 2** 与**桌面/守护进程**应用：一份规范契约（canonical contract）、一个异步运行时（async runtime）、纯 Rust 平台后端，以及极薄的自动生成跨语言绑定。上层业务代码只面对明确的命令、有界拉取流（bounded pull lanes）与结构化错误码，而各操作系统底层的回调、句柄、线程约束与超时看门狗全部收敛在各自的后端层内。
 
-> **当前状态：预发布（pre-release）。** 公共 API/ABI 尚未正式冻结，尚未对外发布包产物。任何编译通过、单元测试或模拟器结果都不能替代真实射频（RF）证据；每次候选实测均独立归档在 [`docs/testing/reports/`](docs/testing/reports/README.zh-CN.md)。
+> **当前处于 1.0 之前的开发阶段。** 公共 API/ABI 尚未冻结。请从 [GitHub Releases](https://github.com/VIDLG/blengine/releases) 下载配套的开发包和原生二进制。各候选版本实际验证的设备与场景见[测试报告](docs/testing/reports/README.zh-CN.md)。
 
 ## 按角色快速导览（从哪里开始读？）
 
@@ -19,6 +19,7 @@ BLEngine 是以纯 Rust 为核心的跨平台低功耗蓝牙（BLE Central）协
 | 在 **Flutter** 应用（Android / iOS / macOS）中接入蓝牙 | [`integrations/flutter-bleng/API.zh.md`](integrations/flutter-bleng/API.zh.md) | [`examples/flutter-bleng-quickstart/`](examples/flutter-bleng-quickstart/README.zh-CN.md) |
 | 在 **Tauri 2** 应用（macOS / iOS / Android）中接入蓝牙 | [`integrations/tauri-plugin-bleng/API.zh.md`](integrations/tauri-plugin-bleng/API.zh.md) | [`examples/tauri-quickstart/`](examples/tauri-quickstart/README.zh-CN.md) |
 | 通过 **CLI 命令行、编辑器扩展或本地浏览器** 调试蓝牙 | [`examples/desktop/README.zh-CN.md`](examples/desktop/README.zh-CN.md) | `examples/desktop/cli`（`bleng-desktop`） |
+| **第一次接手维护** | [架构与设计取舍](docs/architecture/README.zh-CN.md) · [跟踪一次 GATT 读取](docs/architecture/read-path.zh-CN.md) | [修改与排障](docs/architecture/maintenance.zh-CN.md) |
 | 深入理解或修改 **四层纯 Rust 核心引擎与平台后端** | [`crates/README.zh-CN.md`](crates/README.zh-CN.md) · [`backends/README.zh-CN.md`](backends/README.zh-CN.md) | `crates/bleng` + `backends/{apple,android}` |
 | 运行 **离线自动化门禁或 18 场景真机射频（RF）套件** | [`docs/testing/README.zh-CN.md`](docs/testing/README.zh-CN.md) · [`tests/consumers/README.zh-CN.md`](tests/consumers/README.zh-CN.md) | `tests/consumers/{react-native,flutter,tauri}-bleng` |
 
@@ -125,7 +126,7 @@ sequenceDiagram
 | [`frontends/`](frontends/README.zh-CN.md) | 共享前端层：[`dashboard`](frontends/dashboard/README.zh-CN.md)（React + Astryx 工作台面板）与 [`scene-contract`](frontends/scene-contract/README.zh-CN.md)（跨框架场景测试 ID 与状态投影契约）。 |
 | [`examples/`](examples/README.zh-CN.md) | 最小可运行示例（永不随包发布）：[`desktop/cli`](examples/desktop/README.zh-CN.md)、[`tauri-quickstart`](examples/tauri-quickstart/README.zh-CN.md)、[`react-native-bleng-quickstart`](examples/react-native-bleng-quickstart/README.zh-CN.md)、[`flutter-bleng-quickstart`](examples/flutter-bleng-quickstart/README.zh-CN.md)。 |
 | [`testkits/`](testkits/README.zh-CN.md) | 测试支撑层：[`bleng-testkit`](testkits/bleng-testkit/README.zh-CN.md)（脚本化后端探针与一致性检查器，仅限 `[dev-dependencies]` 引用）。 |
-| [`tests/`](tests/README.zh-CN.md) | 验证资产与测试宿主：Central 侧声明式场景 [`scenes/`](tests/scenes/README.zh-CN.md)、Peripheral 侧契约 [`conformance/`](tests/conformance/README.zh-CN.md)、隔离消费者宿主 [`consumers/`](tests/consumers/README.zh-CN.md)（RN / Flutter / Tauri / Desktop / Packaged）及硬件测试外设 [`peripherals/`](tests/peripherals/README.zh-CN.md)（nRF52840 Multifunction Fault v2 + BTP）。 |
+| [`tests/`](tests/README.zh-CN.md) | 验证资产与测试宿主：Central 侧声明式场景 [`scenes/`](tests/scenes/README.zh-CN.md)、历史外设契约 [`conformance/`](tests/conformance/README.zh-CN.md)、隔离消费者宿主 [`consumers/`](tests/consumers/README.zh-CN.md)（RN / Flutter / Tauri / Desktop / Packaged）及硬件测试外设 [`peripherals/`](tests/peripherals/README.zh-CN.md)（nRF52840 Multifunction Fault v2 + BTP）。 |
 | `api-snapshots/` | 经人工评审的 6 份公共 API 快照（`bleng-core-{rust,kotlin,swift}.txt` 与 `bleng-{rust,kotlin,swift}.txt`），作为 ABI 冻结的机械守卫。 |
 | `just/`、[`tools/`](tools/README.zh-CN.md) | 模块化 Just 命令集与无环分层 Python/Shell 宿主工具链（设备租约、统一 3×2 移动 RF 场景引擎、打包校验、ABI 对齐审计、`ubrn` 与 `uniffi-dart` 生成器构建）。 |
 | [`docs/`](docs/README.zh-CN.md) | 架构文档、专题设计研究、平台实测指南与按月归档的候选测试报告账本。 |
@@ -139,7 +140,7 @@ sequenceDiagram
 | `bleng-core` / `@blengine/bleng-core` | L0 规范 BLE 契约、`BackendGate` 及跨端共享 TS 基础类型包。 |
 | `bleng-backend-{apple,android,in-memory}` | L1 各平台与内存模拟 `BleBackend` 实现 crate。 |
 | `bleng` | L2 统一 Tokio 异步运行时、有界观察流、错误映射与后端装配器。 |
-| `bleng-ffi` | L3 统一原生 FFI 镜像（产出 Apple `BlengFfi` XCFramework、Android `dev.blengine:bleng` AAR 及 macOS `libbleng_ffi.dylib`）。 |
+| `bleng-ffi` | L3 统一原生 FFI 镜像，通过静态 `BlengFfiNative.xcframework` 和 `dev.blengine:bleng` AAR 交付。 |
 | `bleng-wire` / `@blengine/bleng-wire` | L3 桌面守护进程客户端/服务端 JSON 线协议。 |
 | `@blengine/react-native-bleng` | React Native 跨平台包（基于 `ubrn` JSI，支持 iOS + Android）。 |
 | `flutter_bleng` | Flutter 跨平台 FFI 插件（基于 `uniffi-dart` `dart:ffi`，支持 Android + iOS + macOS）。 |
@@ -158,22 +159,40 @@ pixi run just lint      # rustfmt、clippy -D warnings、ruff、just --fmt 与�
 pixi run just verify    # 一键运行编译 + Lint + 全量离线测试 + API 快照与打包门禁
 ```
 
-所有日常命令均遵守严格的安全边界：绝不静默安装外部软件、接受许可证、刷写开发板固件、切换手机蓝牙开关或强杀未知进程。真机代码签名、钥匙串解锁与 `sudo` 始终由人工显式执行。
+日常命令不会静默安装外部软件、接受许可证、刷写开发板固件、切换手机蓝牙或强杀未知进程。受管测试可使用已有凭据为测试宿主开发签名。钥匙串解锁、`sudo`、系统授权提示和分发签名仍由人工处理。
+
+本机 SDK、开发签名与实物夹具配置使用 Git 忽略的 `blengine.local.toml`，可从 [blengine.local.example.toml](blengine.local.example.toml) 复制。升级时请重命名原有本地配置，按模板将环境变量切换到 `BLENG_` 前缀，并为每块 DK 明确指定 profile。测试身份协议变更后需要一起重新构建各测试宿主。
+
+生成绑定与原生库应配套更新。文档注释变更也可能影响 UniFFI 方法校验值。诊断文案可能变化，业务判断请使用结构化错误码。
 
 ### 跨语言绑定、适配器门禁与本地打包
 
 ```bash
-pixi run just binding snapshot-check         # 校验 bleng-core + bleng 六份公共 API 快照无漂移
-pixi run just binding api-parity             # 校验 RN / Tauri / Flutter 三端方法面与错误码机械对齐
-pixi run just binding freeze-inventory-check # 校验人可读 ABI 冻结清单与快照一致
+pixi run just binding::snapshot-check         # 校验 bleng-core + bleng 六份公共 API 快照无漂移
+pixi run just binding::api-parity            # 核对三端接口成员与 Tauri 命令清单
+pixi run just test::facade-contract          # 用相同输入验证 RN、Tauri、Flutter 的实际行为
+pixi run just test::delivery-bench           # 本地扫描与通知交付的延迟、吞吐和分配统计
+pixi run just binding::freeze-inventory-check # 校验人可读 ABI 冻结清单与快照一致
 pixi run just package::smoke                 # 将 npm 产物打包至 dist/ 并在零源码引用的消费者中实跑验证
+pixi run just package::apple-smoke           # 在 macOS 上对已打包的 SwiftPM 工程执行无签名构建
+pixi run just package::release-smoke         # 离线验证最终导出的 npm 发布包
 
-pixi run just ffi android-bleng-build        # 构建并审计 Android dev.blengine:bleng AAR（纯静态构建）
-pixi run just ffi apple-bleng-package        # 构建并审计 Apple BlengFfi XCFramework（纯静态构建）
-pixi run just react-native formal-host-check # React Native 包类型检查与 Autolinking 校验
+pixi run just ffi::android-bleng-build        # 构建并审计 Android dev.blengine:bleng AAR（纯静态构建）
+pixi run just ffi::apple-bleng-package        # 构建并审计 Apple BlengFfi XCFramework（纯静态构建）
+pixi run just react-native::formal-host-check # React Native 包类型检查与 Autolinking 校验
 pixi run just flutter::gate                  # Flutter 生成绑定一致性 + 静态分析 + 单元与组件测试
 pixi run just tauri::gate                    # Tauri 插件、工作台、快速开始及场景计划对齐门禁
 ```
+
+本地候选先构建 Apple 和 Android 原生产物，再依次用 `pixi run just` 执行 `package::apple`、
+`package::maven`、`package::all`、`package::release` 和 `package::verify`。分发时使用
+`dist/release/<version>/` 下的压缩包，只有其中的 RN 和 Flutter 包才写入共享 XCFramework 的
+下载地址和校验和。开发包保留本地 SwiftPM 路径。首次缺少缓存时，`package::release-smoke --allow-registry`
+允许从 registry 获取第三方 npm 依赖，BLEngine 始终从导出目录安装。以上命令不会对外发布。
+
+React Native iOS 与 Flutter iOS、macOS 共用同一静态 `BlengFfiNative.xcframework`。Flutter 两个 SwiftPM 目标均通过生成的 `CBlengFfiAnchor` 保留 FFI 符号。macOS 切片支持 macOS 12+ 的 arm64 和 x86_64。仅独立测试显式加载 `libbleng_ffi.dylib`。
+
+[托管 macOS CI](.github/workflows/ci.yml) 运行软件检查并构建无签名 Apple 包。[本地 Apple 真机门禁](docs/testing/apple.zh-CN.md)在私有受管 Mac 上运行，iPhone 测试应用使用本地开发签名，设备和 RF 运行使用新租约。
 
 ## 分层测试与证据体系
 
@@ -220,6 +239,8 @@ flowchart LR
 | 编程触发配对 / 解绑（`CreateBond` / `RemoveBond`） | 返回 `NotSupported`（系统按需自动触发） | 支持（拉起系统配对确认弹窗） | 模拟支持 |
 | 已连接 / 已配对设备清点与无扫描认领（`adopt*`） | 支持 `connected` + Key/UUID 认领 | 支持 `connected` + `bonded` + Key/MAC 认领 | 支持 `connected` + `bonded` |
 | 后台状态恢复 / 伴随设备在场通知 | 支持 iOS `bluetooth-central` 状态恢复 | 支持 Android `CompanionDeviceService` 在场 | 返回 `NotSupported` |
+
+Android API 33 及以上允许在通知订阅稳定后读取同一特征。Apple 和 Android API 31–32 要求互斥访问。在 Apple 平台，重新发现 GATT 后若仍复用了此前订阅过的原生特征，读取可能继续受限，此时请重新连接并发现服务。详见[读取准入与 Android 清理](docs/architecture/read-path.zh-CN.md)。
 
 - **Apple（iOS + macOS CoreBluetooth）** 与 **Android（API 31+ Framework BLE）** 是当前活跃的生产后端，全面支撑 React Native、Flutter 与 Tauri 2。
 - **Desktop CLI / 守护进程 / 浏览器面板（macOS 优先）** 是活跃的本地工具与示例链路。

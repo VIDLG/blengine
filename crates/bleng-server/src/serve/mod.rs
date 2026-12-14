@@ -1,7 +1,6 @@
 //! Local daemon for the desktop host: one shared, carrier-agnostic session loop.
 //!
-//! One `bleng-desktop serve` process owns exactly one [`Host`] — therefore one
-//! [`bleng::Bleng`] owner and one backend. Clients arrive from any
+//! One `bleng-desktop serve` process owns one [`bleng::Bleng`] and one backend. Clients arrive from any
 //! enabled carrier and share the same typed protocol and lease state:
 //!
 //! - Unix domain socket: **length-prefixed JSON frames** (a `u32` big-endian
@@ -30,16 +29,15 @@
 //! | File | Owns |
 //! |---|---|
 //! | `mod.rs` (this file) | `Daemon` and its state, `new`, the carrier entry points, the wire helpers, the frame codec glue |
-//! | `dispatch.rs` | one `match` over every `ClientRequest`, i.e. the whole request vocabulary |
+//! | `dispatch.rs` | exhaustive request routing and failure projection |
+//! | `connection.rs`, `subscription.rs` | resource handoff, publication and late cleanup |
+//! | `gatt.rs`, `link.rs`, `devices.rs` | attribute I/O, link operations and device inventory |
+//! | `operation.rs` | foreground cancellation slot |
 //! | `session.rs` | one carrier session: the read loop, out-of-band `cancel`, `hello`, reattach |
 //! | `scan.rs` | start/watch/stop, broadcast, eviction, overflow |
 //! | `leases.rs` | what a lease owns, its bounded queue, connection/subscription bookkeeping, teardown |
-//!
-//! The split is by *reason to change*, not by size: a new request touches `dispatch.rs` (and the
-//! protocol), a lease policy change touches `leases.rs`, a carrier change touches this file. Nothing
-//! here is public API — `serve::*` re-exports what callers use.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -50,10 +48,10 @@ use bleng::lanes::{
     AdapterDelivery, ConnectionLane, LaneSubmissionError, NotificationDelivery, NotificationEvent,
     ScanEvent, ScanHandoff,
 };
-use bleng::{BackendChoice, Bleng, BlengError, CancelHandle, ProviderError, ResourceSnapshot};
+use bleng::{BackendChoice, Bleng, BlengError, ProviderError, ResourceSnapshot};
 use bleng_core::{
     AdapterSnapshot, AdvertisementObservation, BackendCapabilities, BackendError, BleBackend,
-    ConnectionEndReason, ConnectionId, GattCharacteristicId, GattDescriptorId, GattSessionId,
+    ConnectionId, GattCharacteristicId, GattDescriptorId, GattSessionId, MAX_OPERATION_TIMEOUT_MS,
     MtuInfo, OperationFailure, PeripheralId, ScanOptions, ScanSessionId, SubscriptionId,
 };
 use futures_util::stream::SplitSink;
@@ -70,19 +68,25 @@ use crate::protocol::{
     base64_encode, canonical_uuids, parse_id, parse_request, to_json,
 };
 
+mod connection;
+mod devices;
 mod dispatch;
+mod gatt;
 mod leases;
+mod link;
 mod operation;
 mod scan;
 mod session;
+mod subscription;
 
-use operation::OperationSlot;
+use dispatch::{RequestError, SessionContext, resolve_timeout};
+
+use operation::{InFlightOperation, OperationSlot};
 
 const OPERATION_TIMEOUT_MS: u64 = 10_000;
 const BOND_TIMEOUT_MS: u64 = 60_000;
 const AUTO_CONNECT_TIMEOUT_MS: u64 = 86_400_000;
 const MAX_SCAN_MILLIS: u64 = 86_400_000;
-const MAX_OPERATION_TIMEOUT_MS: u64 = 86_400_000;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONCURRENT_SESSIONS: usize = 64;
 const MAX_TOTAL_LEASES: usize = 128;
@@ -144,10 +148,10 @@ impl OwnerSource {
         };
         let (bleng, _) = Bleng::open(backend, Duration::from_secs(10)).await?;
         let Some(capabilities) = bleng.capabilities() else {
-            let _ = bleng.shutdown().await;
-            return Err(ServeError::Capabilities(BackendError::BackendAssembly {
+            let error = ServeError::Capabilities(BackendError::BackendAssembly {
                 detail: "an opened owner reported no backend capabilities".to_owned(),
-            }));
+            });
+            return with_shutdown(Err(error), bleng.shutdown_checked().await);
         };
         Ok((bleng, capabilities))
     }
@@ -204,7 +208,7 @@ impl std::fmt::Display for ServeError {
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Provider(error) => write!(formatter, "{error}"),
             Self::Capabilities(error) => write!(formatter, "capabilities query failed: {error}"),
-            Self::Bleng(error) => write!(formatter, "BLeng: {error}"),
+            Self::Bleng(error) => write!(formatter, "Bleng: {error}"),
             Self::AdapterSubmission(error) => write!(formatter, "adapter observation: {error}"),
             Self::Socket(detail) => write!(formatter, "{detail}"),
         }
@@ -228,6 +232,19 @@ impl From<ProviderError> for ServeError {
 impl From<BlengError> for ServeError {
     fn from(error: BlengError) -> Self {
         Self::Bleng(error)
+    }
+}
+
+fn with_shutdown<T>(
+    result: Result<T, ServeError>,
+    shutdown: Result<ResourceSnapshot, BlengError>,
+) -> Result<T, ServeError> {
+    match (result, shutdown) {
+        (result, Ok(_)) => result,
+        (Ok(_), Err(error)) => Err(error.into()),
+        (Err(primary), Err(cleanup)) => Err(ServeError::Socket(format!(
+            "{primary}; host shutdown also failed: {cleanup}"
+        ))),
     }
 }
 
@@ -264,27 +281,40 @@ struct Lease {
     hello_completed: bool,
     observing: bool,
     owner: bool,
-    connected: bool,
-    /// When the lease entered its disconnected grace window (used to evict the oldest grace lease).
+    /// None while attached; otherwise the start of the current carrier's grace window.
     grace_since: Option<tokio::time::Instant>,
-    generation: u64,
-    /// Connections this lease opened (torn down on grace expiry / eviction).
-    connections: HashSet<u64>,
+    connections: HashMap<u64, LeaseConnection>,
     /// Subscriptions this lease enabled, by subscription id.
-    subscriptions: HashMap<u64, SubscriptionRecord>,
+    subscriptions: HashMap<u64, LeaseSubscription>,
     /// Pending background `auto_connect` operations (keyed by monotonic id) so they never
     /// head-of-line block the client session and are cancelled cleanly on `cancel` or teardown.
-    auto_connects: HashMap<u64, CancelHandle>,
+    auto_connects: HashMap<u64, InFlightOperation>,
 }
 
 impl Lease {
+    fn connected(&self) -> bool {
+        self.grace_since.is_none()
+    }
+
     pub(super) fn public_label(&self) -> String {
         format!("lease-{}", self.lease_id)
     }
 }
 
+#[derive(Default)]
+struct LeaseConnection {
+    /// A foreground change gets first claim on the end of the link or its old database.
+    change: Arc<tokio::sync::Mutex<()>>,
+    gatt: tokio::sync::watch::Sender<Option<(GattSessionId, bleng::lanes::GattSessionValidity)>>,
+}
+
+struct LeaseSubscription {
+    target: Attribute,
+    delivery: Arc<NotificationDelivery>,
+}
+
 #[derive(Clone, Copy)]
-struct SubscriptionRecord {
+struct Attribute {
     connection: u64,
     session: u64,
     characteristic: u64,
@@ -292,10 +322,11 @@ struct SubscriptionRecord {
 
 /// Native resources to release after a lease is gone: cancel pending background auto-connects,
 /// disable its subscriptions first (they need the link), then disconnect its connections.
+#[derive(Default)]
 struct Teardown {
     connections: Vec<u64>,
     subscriptions: Vec<(u64, u64, u64)>,
-    auto_connects: Vec<CancelHandle>,
+    auto_connects: Vec<InFlightOperation>,
 }
 
 struct ActiveScan {
@@ -323,6 +354,7 @@ pub(crate) struct Daemon {
     options: ServeOptions,
     session_permits: Arc<Semaphore>,
     shutdown: Arc<CloseFlag>,
+    grace_changed: tokio::sync::Notify,
     tasks: StdMutex<Vec<tokio::task::AbortHandle>>,
 }
 
@@ -377,6 +409,35 @@ impl Daemon {
         tasks.push(handle.abort_handle());
     }
 
+    /// A wait timeout releases the result claim. Only a terminal or owner retirement
+    /// ends our responsibility, even if cancellation fails or never replies.
+    async fn settle_orphan<T: Send + 'static>(
+        &self,
+        operation: &bleng::Operation<T>,
+        wait_ms: u64,
+    ) -> Option<T> {
+        let settlement = async {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = self.wait_shutdown() => return None,
+                    result = operation.wait(wait_ms) => match result {
+                        Err(BlengError::Timeout) => continue,
+                        result => return result.ok(),
+                    },
+                }
+            }
+        };
+        // Keep the same waiter across the cancellation reply. Restarting it can
+        // lose a result consumed on the engine's private runtime.
+        tokio::pin!(settlement);
+        tokio::select! {
+            biased;
+            resource = &mut settlement => resource,
+            _ = operation.cancel() => settlement.await,
+        }
+    }
+
     /// Awaits `operation.wait(timeout_ms)` inside a single tracked waiter task that is the sole
     /// owner of `ResultSlot::claim_wait_until`.
     ///
@@ -389,6 +450,7 @@ impl Daemon {
         self: &Arc<Self>,
         slot: &OperationSlot,
         operation: Arc<bleng::Operation<T>>,
+        request_id: Option<String>,
         timeout_ms: u64,
         reap: F,
     ) -> Result<T, BlengError>
@@ -439,7 +501,7 @@ impl Daemon {
             }
         }
 
-        let recorded = slot.record(&operation);
+        let recorded = slot.record(&operation, request_id);
         let runtime = tokio::runtime::Handle::current();
         let reap = Arc::new(reap);
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
@@ -456,9 +518,10 @@ impl Daemon {
                 }
                 Err(BlengError::Timeout) => {
                     let _ = result_tx.send(Err(BlengError::Timeout));
-                    let cancel = waiter_op.cancel_handle();
-                    let _ = cancel.cancel().await;
-                    if let Ok(late_resource) = waiter_op.wait(OPERATION_TIMEOUT_MS).await {
+                    if let Some(late_resource) = waiter_daemon
+                        .settle_orphan(&waiter_op, OPERATION_TIMEOUT_MS)
+                        .await
+                    {
                         waiter_reap(waiter_daemon, late_resource).await;
                     }
                 }
@@ -520,8 +583,10 @@ impl Daemon {
         let observation = match bleng.observe_adapter() {
             Ok(observation) => observation,
             Err(error) => {
-                let _ = bleng.shutdown().await;
-                return Err(ServeError::AdapterSubmission(error));
+                return with_shutdown(
+                    Err(ServeError::AdapterSubmission(error)),
+                    bleng.shutdown_checked().await,
+                );
             }
         };
         let daemon = Arc::new(Self {
@@ -534,6 +599,7 @@ impl Daemon {
             options,
             session_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_SESSIONS)),
             shutdown: Arc::new(CloseFlag::new()),
+            grace_changed: tokio::sync::Notify::new(),
             tasks: StdMutex::new(Vec::new()),
         });
         daemon.log(
@@ -545,6 +611,7 @@ impl Daemon {
             ),
         );
         daemon.spawn_adapter_pump(observation);
+        daemon.spawn_grace_reaper();
         Ok(daemon)
     }
 
@@ -565,7 +632,7 @@ impl Daemon {
                     // Adapter state is global, so every connected post-hello lease hears it.
                     let mut overflowed = Vec::new();
                     for (id, lease) in &state.leases {
-                        if !lease.connected || !lease.hello_completed {
+                        if !lease.connected() || !lease.hello_completed {
                             continue;
                         }
                         match lease.sender.try_send(frame.clone()) {
@@ -581,6 +648,10 @@ impl Daemon {
                 daemon.handle_overflow(overflowed).await;
             }
         });
+    }
+
+    async fn finish_serving(&self, result: Result<(), ServeError>) -> Result<(), ServeError> {
+        with_shutdown(result, self.shutdown_host().await)
     }
 
     #[cfg(unix)]
@@ -799,7 +870,7 @@ fn filter_predicate_count(options: &ScanOptions) -> usize {
 /// Binds the socket, failing closed on a stale/in-use path instead of deleting it.
 ///
 /// A missing parent directory is created `0700` (this is how the Linux default
-/// `$XDG_RUNTIME_DIR/blehub/desktop.sock` comes into being). The socket file is
+/// `$XDG_RUNTIME_DIR/bleng-desktop/desktop.sock` comes into being). The socket file is
 /// forced to `0600`: connecting to a Unix socket needs write permission on it, so
 /// this is the access boundary that replaces the HTTP carrier's token. It matters
 /// on systems where the parent directory is shared (`/tmp` on Linux); macOS
@@ -1019,10 +1090,7 @@ where
     if let Some(path) = socket {
         let listener = match bind(path).await {
             Ok(listener) => listener,
-            Err(error) => {
-                let _ = daemon.shutdown_host().await;
-                return Err(error);
-            }
+            Err(error) => return daemon.finish_serving(Err(error)).await,
         };
         _uds_guard = Some(SocketCleanup(path.to_path_buf()));
         announcement.uds = Some(path.to_path_buf());
@@ -1038,8 +1106,7 @@ where
                 if let Some(handle) = uds {
                     handle.abort();
                 }
-                let _ = daemon.shutdown_host().await;
-                return Err(error);
+                return daemon.finish_serving(Err(error)).await;
             }
         };
         if let Some(file) = &http.token_file
@@ -1048,8 +1115,7 @@ where
             if let Some(handle) = uds {
                 handle.abort();
             }
-            let _ = daemon.shutdown_host().await;
-            return Err(error);
+            return daemon.finish_serving(Err(error)).await;
         }
         announcement.token_file = http.token_file;
         announcement.http_origin = Some(endpoint.origin());
@@ -1104,9 +1170,7 @@ where
         }
         (None, None) => unreachable!("a carrier is required"),
     };
-    let _ = daemon.shutdown_host().await;
-    drop(_uds_guard);
-    result
+    daemon.finish_serving(result).await
 }
 
 #[cfg(unix)]
@@ -1161,10 +1225,7 @@ pub async fn serve_stdio(source: OwnerSource, options: ServeOptions) -> Result<(
     let daemon = Daemon::new(source, options).await?;
     let stream = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
     let result = Arc::clone(&daemon).serve_stream(stream).await;
-    let shutdown = daemon.shutdown_host().await;
-    result?;
-    shutdown?;
-    Ok(())
+    daemon.finish_serving(result).await
 }
 
 /// Serves exactly one client, then shuts the owner down. Used by tests and
@@ -1172,20 +1233,21 @@ pub async fn serve_stdio(source: OwnerSource, options: ServeOptions) -> Result<(
 #[cfg(unix)]
 pub async fn serve_once(source: OwnerSource, socket: &Path) -> Result<(), ServeError> {
     let daemon = Daemon::new(source, ServeOptions::default()).await?;
-    let listener = bind(socket).await?;
+    let listener = match bind(socket).await {
+        Ok(listener) => listener,
+        Err(error) => return daemon.finish_serving(Err(error)).await,
+    };
     let _uds_guard = SocketCleanup(socket.to_path_buf());
     tracing::info!(
         target: "bleng_server",
         path = %socket.display(),
         "uds carrier listening (single client)"
     );
-    let (stream, _) = listener.accept().await?;
-    let result = Arc::clone(&daemon).handle(stream).await;
-    let shutdown = daemon.shutdown_host().await;
-    drop(_uds_guard);
-    result?;
-    shutdown?;
-    Ok(())
+    let result = match listener.accept().await {
+        Ok((stream, _)) => Arc::clone(&daemon).handle(stream).await,
+        Err(error) => Err(error.into()),
+    };
+    daemon.finish_serving(result).await
 }
 
 #[cfg(all(test, unix))]

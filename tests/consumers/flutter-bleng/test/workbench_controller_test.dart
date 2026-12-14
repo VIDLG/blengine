@@ -15,7 +15,7 @@ import 'package:flutter_bleng_host/workbench/workbench_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const String _testCharUuid = 'fff20000-0000-4000-8000-000000000000';
-const String _cudUuid = '00002901-0000-1000-8000-00805f9b34fb';
+const String _peerName = 'RF-Test-A';
 
 class _NoopLifecycle implements BlengLifecycleBridge {
   @override
@@ -55,6 +55,7 @@ class _FakeNotifications implements ffi.CentralNotifications {
 
 class _FakeGattSession implements ffi.CentralGattSession {
   final List<(int, Uint8List)> descriptorWrites = <(int, Uint8List)>[];
+  Uint8List cudValue = utf8.encode('Events');
 
   @override
   List<ffi.ForeignGattService> services() => <ffi.ForeignGattService>[
@@ -80,7 +81,7 @@ class _FakeGattSession implements ffi.CentralGattSession {
                 ),
                 ffi.ForeignGattDescriptor(
                   id: 11,
-                  uuid: BluetoothUuid(value: _cudUuid),
+                  uuid: BluetoothUuid(value: cudUuid),
                 ),
               ],
             ),
@@ -93,11 +94,11 @@ class _FakeGattSession implements ffi.CentralGattSession {
     required int characteristicId,
     required int descriptorId,
   }) =>
-      _FakeDescriptorRead(
-        descriptorId == 10
-            ? Uint8List.fromList(<int>[0x00, 0x00])
-            : Uint8List.fromList(utf8.encode('BleHub')),
-      );
+      _FakeDescriptorRead(switch (descriptorId) {
+        10 => Uint8List.fromList(<int>[0x00, 0x00]),
+        11 => cudValue,
+        _ => throw StateError('unknown descriptor $descriptorId'),
+      });
 
   @override
   ffi.CentralDescriptorWrite beginWriteDescriptor({
@@ -106,6 +107,7 @@ class _FakeGattSession implements ffi.CentralGattSession {
     required Uint8List value,
   }) {
     descriptorWrites.add((descriptorId, value));
+    if (descriptorId == 11) cudValue = value;
     return _FakeDescriptorWrite();
   }
 
@@ -177,7 +179,7 @@ class _FakePeripheral implements ffi.CentralPeripheral {
   @override
   String key() => 'peer-1';
   @override
-  String? localName() => 'BleHubMultiRfV2DKA';
+  String? localName() => _peerName;
   @override
   ffi.CentralConnect beginConnect({required bool autoConnect}) =>
       _FakeConnect(connection);
@@ -212,7 +214,7 @@ class _FakeScan implements ffi.CentralScan {
       advertisements: <ffi.ForeignScanAdvertisement>[
         ffi.ForeignScanAdvertisement(
           peripheral: peripheral,
-          localName: 'BleHubMultiRfV2DKA',
+          localName: peripheral.localName(),
           advertisedServices: const <BluetoothUuid>[],
           manufacturerData: const <ManufacturerData>[],
           serviceData: const <ServiceData>[],
@@ -291,7 +293,7 @@ void main() {
     await pullFuture;
     expect(registry.getNode(WorkbenchIds.nextScanEvent)!.disabled!(), isFalse);
     expect(controller.scanTotal, 1);
-    expect(registry.getNode(WorkbenchIds.scanLatest)?.text?.call(), contains('BleHubMultiRfV2DKA'));
+    expect(registry.getNode(WorkbenchIds.scanLatest)?.text?.call(), contains(_peerName));
 
     // 2. Starting a new scan (recovery cycle) resets previous scanLatestText/scanTotal.
     central.nextPullGate = null;
@@ -315,13 +317,16 @@ void main() {
     expect(gatt.descriptorWrites.last.$1, 10);
     expect(gatt.descriptorWrites.last.$2, Uint8List.fromList(<int>[0x00, 0x00]));
 
-    // Non-CCCD (0x2901) write encodes gattWriteValueText as UTF-8 ("BlengOK").
-    controller.descriptorTargetText = _cudUuid;
-    controller.gattWriteValueText = 'BlengOK';
+    controller.descriptorTargetText = cudUuid;
+    await controller.readDescriptor();
+    expect(controller.descriptorValue, '4576656e7473');
+    controller.gattWriteValueText = 'Changed';
     expect(registry.getNode(WorkbenchIds.descriptorWrite)!.disabled!(), isFalse);
     await controller.writeDescriptor();
     expect(gatt.descriptorWrites.last.$1, 11);
-    expect(utf8.decode(gatt.descriptorWrites.last.$2), 'BlengOK');
+    expect(utf8.decode(gatt.descriptorWrites.last.$2), 'Changed');
+    await controller.readDescriptor();
+    expect(controller.descriptorValue, '4368616e676564');
 
     // 4. Disconnect settles active notification to `ended` and disables link-scoped controls.
     await controller.disconnect();

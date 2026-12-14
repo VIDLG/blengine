@@ -13,16 +13,15 @@ use super::{
     io::IoReservations, is_connection_lost, subscriptions::SubscriptionReservations,
 };
 
-/// Shared admission bound for retained RSSI/read/write commands and subscription transitions.
-/// Stable routes, discovery, and connection lifecycle commands are not part of this budget.
-const MAX_PENDING_NATIVE_IO_OPERATIONS_PER_CONNECTION: usize = 1_024;
-
 /// A connection owns its GATT session, I/O slots, and subscriptions.
 /// Keeping these under one peripheral key prevents cross-device callback routing.
 pub(super) struct ConnectionReservation {
     progress: CommandProgress,
     // Publication order and its 64-event cap belong to the whole connection.
     publication: ScopedPublication,
+    // One unanswered dispatch per link. Only look through its FIFO for notification
+    // ordering when it has actually buffered a session invalidation.
+    invalidation_gate: Option<CommandId>,
     connection_id: ConnectionId,
     connected_evidence: bool,
     disconnected_evidence: bool,
@@ -40,6 +39,7 @@ impl ConnectionReservation {
         Self {
             progress: CommandProgress::new(command_id),
             publication: ScopedPublication::default(),
+            invalidation_gate: None,
             connection_id,
             connected_evidence: false,
             disconnected_evidence: false,
@@ -150,7 +150,7 @@ impl ConnectionReservation {
         }
         if self.disconnect.is_some()
             || self.gatt.has_pending_discovery()
-            || self.io.len() != 0
+            || self.io.has_discovery_blocker()
             || !self.subscriptions.is_empty()
         {
             return Err(WaiterError::GattBusy);
@@ -199,8 +199,8 @@ impl ConnectionReservation {
             .require_characteristic(session_id, characteristic_id)?;
         self.subscriptions
             .validate_characteristic_access(characteristic_id, access)?;
-        if matches!(access, GattAccess::EnableNotifications)
-            && self.io.has_characteristic_operation_for(characteristic_id)
+        if access.conflicts_with(bleng_core::GattActivity::Reading)
+            && self.io.has_pending_read(characteristic_id)
         {
             return Err(WaiterError::OperationBusy);
         }
@@ -233,14 +233,22 @@ impl ConnectionReservation {
         {
             return Err(WaiterError::OperationBusy);
         }
+        if GattAccess::DisableNotifications.conflicts_with(bleng_core::GattActivity::Reading)
+            && self.io.has_pending_read(characteristic_id)
+        {
+            return Err(WaiterError::OperationBusy);
+        }
         self.require_native_io_operation_capacity()?;
         Ok(characteristic_id)
     }
 
     // Installation after admission and submission claim.
 
-    pub(super) fn reserve_disconnect(&mut self, command_id: CommandId) {
+    /// Return the original connect command so even a not-yet-published link can
+    /// route the operator intent to its own observation lane.
+    pub(super) fn reserve_disconnect(&mut self, command_id: CommandId) -> CommandId {
         self.disconnect = Some(DisconnectReservation::new(command_id));
+        self.progress.command_id()
     }
 
     delegate::delegate! {
@@ -250,6 +258,7 @@ impl ConnectionReservation {
                 &mut self,
                 command_id: CommandId,
                 session_id: GattSessionId,
+                validity: Option<tokio_util::sync::DropGuard>,
             );
         }
         to self.io {
@@ -290,6 +299,24 @@ impl ConnectionReservation {
         }
 
         let connection_id = self.connection_id;
+        if let Some(id) = self.invalidation_gate
+            && let BleEvent::NotificationReceived {
+                gatt_session_id,
+                subscription_id,
+                characteristic_id,
+                ..
+            } = event
+            && self.subscriptions.matches_route(
+                *subscription_id,
+                *gatt_session_id,
+                *characteristic_id,
+            )
+            && let Some(progress) = self.progress_for_cmd_mut(id)
+            && progress.has_buffered_invalidation(*gatt_session_id)
+        {
+            progress.buffer_dispatch_pending_event(event.clone())?;
+            return Ok(true);
+        }
         let progress = match event {
             // Terminals select one command; domain callbacks select their owner,
             // which validates full identity before returning a pending progress.
@@ -326,6 +353,9 @@ impl ConnectionReservation {
             return Ok(false);
         };
         progress.buffer_dispatch_pending_event(event.clone())?;
+        if matches!(event, BleEvent::GattInvalidated { .. }) {
+            self.invalidation_gate = Some(progress.command_id());
+        }
         Ok(true)
     }
 
@@ -368,6 +398,10 @@ impl ConnectionReservation {
                     }
                     _ => {}
                 }
+                if self.disconnected_evidence {
+                    // Native teardown can outlive link loss while cancellation or a bond settles.
+                    self.gatt.end_link();
+                }
                 let connect_command = self.progress.command_id();
                 if let Some(slot) = self.disconnect.as_mut() {
                     // Passive errors and failed connect teardown prove link end but do not
@@ -408,6 +442,9 @@ impl ConnectionReservation {
         command_id: CommandId,
         result: &Result<(), CommandDispatchError>,
     ) -> Option<DispatchResolution> {
+        if self.invalidation_gate == Some(command_id) {
+            self.invalidation_gate = None;
+        }
         let connection_id = self.connection_id;
         if let Some(resolution) = self.gatt.resolve_dispatch(command_id, result, |event| {
             classify_rejected_child_event(event, connection_id)
@@ -646,15 +683,14 @@ impl ConnectionReservation {
             .any(CommandProgress::is_awaiting_dispatch_result)
     }
 
-    // This budget covers I/O and subscription transitions, not lifecycle or discovery commands.
+    // Count every caller I/O slot, including immediate receipts, and subscription transitions.
+    // Lifecycle and discovery commands have separate admission rules.
     fn pending_native_io_operation_count(&self) -> usize {
         self.io.len() + self.subscriptions.transition_count()
     }
 
     fn require_native_io_operation_capacity(&self) -> Result<(), WaiterError> {
-        if self.pending_native_io_operation_count()
-            >= MAX_PENDING_NATIVE_IO_OPERATIONS_PER_CONNECTION
-        {
+        if self.pending_native_io_operation_count() >= bleng_core::MAX_PENDING_IO_PER_CONNECTION {
             return Err(WaiterError::OperationBusy);
         }
         Ok(())
@@ -888,6 +924,7 @@ impl DisconnectReservation {
 }
 
 /// Ordinary child rejection permits independent passive connection loss and session invalidation.
+/// Notification values can enter this FIFO only behind an independent invalidation.
 /// I/O maps and fixed discovery/disconnect slots share this connection-level policy;
 /// subscriptions deliberately retain their broader commanded-loss policy.
 fn classify_rejected_child_event(
@@ -904,6 +941,9 @@ fn classify_rejected_child_event(
         || matches!(
             event,
             BleEvent::GattInvalidated {
+                connection_id: event_connection,
+                ..
+            } | BleEvent::NotificationReceived {
                 connection_id: event_connection,
                 ..
             } if *event_connection == connection_id

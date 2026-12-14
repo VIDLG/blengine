@@ -39,6 +39,28 @@ flowchart LR
 
 ## 2. 共享 Dashboard 与浏览器 E2E 门禁
 
+守护进程、CLI 和 Dashboard 需一起升级到内部线协议 v11。v10 可能忽略 `requestId`，误取消其他连接。
+混用版本必须在 `hello` 握手时失败，不允许降级。公共 BLE ABI 不变。重连期间在套接字打开前点击连接，
+应既不发送请求，也不在 `hello` 后留下挂起的连接尝试。
+
+分别在守护进程和 Tauri 上验证：同一 GATT 会话内退订后重新订阅同一特征，每个 `notification`
+都必须携带 `subscription`，旧订阅的缓冲值不得覆盖新值。
+
+`connect` 和 `cancel` 的可选 `requestId` 长度为 1 至 64 个 UTF-8 字节。同一租约内，排队中或
+执行中的连接不能使用相同 ID，包括重新附着后保留的自动连接。守护进程和 Tauri 对非法或重复 ID
+返回非致命的 `request` 错误（`invalid_request_id` 或 `duplicate_request_id`），不回传 `requestId`，
+原请求继续等待，仍可定向取消。
+
+单次连接和自动连接都会在
+`connected` 或终态 `error` 中原样返回该 ID。发送
+`{"type":"cancel","operation":"connect","requestId":"a"}` 只取消尝试 `a`。
+未命中时返回 `notInFlight`，不会取消其他尝试。省略 ID 时，守护进程保留原有选择顺序：
+优先取消前台连接，否则取消最近提交且仍在等待的自动连接。
+
+Dashboard 在 WebSocket 和 Tauri 上都独立跟踪每次尝试。`cancelResult` 回传 `requestId`，
+取消调用失败使用 `error.cancelRequestId`，两者均不是连接终态。验证两条自动连接并发时，
+取消较早的一条后，另一条仍可取消；即使另一条先成功，较早的一条也应等到自己的取消终态。
+
 | 命令 | 验证的契约边界 |
 |---|---|
 | `desktop::web-gate` / `desktop::web-stale` | TypeScript 检查、前端单元测试（状态机 Reducer、多连接独立页签、取消与挂起态、单调断链计数、十六进制解析器、线协议夹具）、Vite + React Compiler + Astryx/StyleX 生产构建，以及基于内容哈希的 `ui-build.json` 新鲜度校验。 |
@@ -60,19 +82,36 @@ flowchart LR
 
 ## 4. macOS CoreBluetooth 与物理 nRF52840 射频门禁
 
-物理射频门禁须在当前会话获授权，外设交互场景需独占 1–2 块 **nRF52840 Multifunction Fault v2 + BTP** 开发板（`dk_a` / `dk_b`）：
+物理射频门禁须在当前会话获授权。外设交互场景须独占所用的每块 [nRF52840 Multifunction Fault v2 + BTP 开发板](../../tests/peripherals/nrf52840/README.zh-CN.md)（`dk_a` 或 `dk_b`）。
 
 | 命令 | 所需物理外设 | 验证的射频契约 |
 |---|---|---|
 | `tauri::apple-window-gate` | 无需开发板 | 编译链接真实 CoreBluetooth 的 `bleng-desktop-window` 至 `.work/cargo-target/tauri-apple` 并校验嵌入资源。 |
 | `tauri::scenes-radio` | 无需开发板（仅 Mac 控制器） | 运行 `radio-ready`（`powered_on` 与双项授权）与 `radio-scan` 真实空中扫描。 |
 | `tauri::radio-fixture <a\|b>` → `tauri::apple-radio-scenes` | 1 块 DK（常驻广播） | 依次跑通 `radio-connect`、`radio-gatt`、`radio-io`、`radio-write-commit` 与 `radio-reconnect`；结束后执行 `just peripheral::nrf52840-stop` 释放外设。 |
-| `tauri::radio-indication` / `tauri::radio-recovery` | 1 块 DK | 验证严格 Indication 投递（`fff50000`）以及外设主动断链（`unrequested` 归因）+ 重广播重连恢复。 |
+| `tauri::radio-indication` | `dk_a` | [指示计划](../../tests/scenes/radio-indication.json)要求在仅支持指示的订阅路径上收到值，并完成退订交接。 |
+| `tauri::radio-recovery` | `dk_a` | [恢复计划](../../tests/scenes/radio-recovery.json)要求外设主动断连，并在新连接上重新读取 GATT 值。 |
 | `tauri::apple-radio-faults` | 1 块 DK（故障钩子） | 连续验证 `radio-write-reject`、`radio-ccc-enable-reject` 与 `radio-ccc-disable-reject`，同时核对 App 侧 ATT `0x0E` 回执与外设侧原值未变回执。 |
-| `tauri::apple-two-peers` | 2 块 DK（`dk_a` + `dk_b`） | 运行 `radio-two-links`（双外设并发在线与单连接独立 GATT 页签状态隔离）及 `radio-two-peers`（A → B 顺序切换）。 |
+| `tauri::apple-radio-write-reject 0x03` | `dk_a` | 单独验证指定 ATT 拒绝码，核对 Central 收到的精确错误码、提交的 RESOLVE 字节、保留的票据和外设原值未变。 |
+| `tauri::apple-two-peers` | 2 块 DK（`dk_a` + `dk_b`） | `radio-two-links` 检查两条连接的 GATT 页签隔离，在双链路在线时读取 A，断开 A 后读取 B，再断开 B。`radio-two-peers` 检查 A → B 顺序切换。 |
 | `tauri::bundle-radio-gate` / `bundle-radio-peer-gate` | 无 / 1 块 DK | 通过 macOS LaunchServices（`open -g -W -n`）启动 `.app` 应用包并核验包级 TCC 蓝牙授权回执。 |
 
+运行 `tauri::apple-radio-faults` 或 `desktop::apple-faults` 前，先释放自己手动启动的夹具。两个命令都为三项拒绝场景分别新建 `dk_a` 会话，将计划、日志和回执保存在 `.work/desktop-radio/faults-<uuid>/`。任一场景失败将终止序列，请检查当次会话和清理结果再重试。
+
 Tauri 在物理 Android 手机与签名 iPhone 上的 18 场景射频序列（`tauri::{android,ios}-managed-sequence`）请参见 [移动端 3×2 进程内射频场景链路](mobile-scene-lanes.zh-CN.md)。
+
+### DK-A 指示与恢复验收条件
+
+先释放自己手动启动的夹具，再直接运行 `pixi run just tauri::radio-indication` 或 `pixi run just tauri::radio-recovery`。两者均通过 [tools/desktop/faults.py](../../tools/desktop/faults.py) 的 `--window` 入口新建 `one-shot` 会话。每轮计划、宿主日志和回执保存在 `.work/desktop-radio/faults-<uuid>/<mode>/`。执行器将窗口的 `BLENG_SCENE_COORDINATION` 指向本轮夹具的单板目录 `coordination/dk_a/`。
+
+两个计划的 `subscription-enabled` 和最后一次窗口交接均须以本轮会话 ID 作为 `run_id`。须核对 `value-applied`，且 Dashboard 中只有目标特征行可显示冻结 profile 的值 `ef`。
+
+- `radio-indication` 使用 `--mode indication`，订阅 `indications`（`fff50000`，`read indicate`）。在同一行退订，核对 `subscription-disabled` 和夹具的 `post-disable-triggered` 确认标记。
+- `radio-recovery` 使用 `--mode passive-disconnect`，订阅 `updates`（`fff20000`，`read notify indicate`）。收值后通过 `connected` 通知夹具断开对端。宿主确认带首条连接 ID 的 `unrequested` 结束记录、连接数归零后，发送 `resume`。夹具读回控制器状态并确认恢复广播，宿主收到确认后才重新扫描。须核对 `fault-triggered`、`recovery-ready` 和宿主回执中的确认记录。
+
+恢复时重新扫描并连接 `RF-Test-A`，新连接 ID 必须不同。先确认特征列表为空，再重新发现 GATT。`read-only` 行（`fff30000`）在 `before_read` 中须无值。点击 `Read` 后，`recovered_value` 须精确匹配 `READ_1`（`52 45 41 44 5f 31`）。`readback_link` 和最终主动断连记录均须指向第二条连接，`link-ends` 计数必须恰为 `2`。
+
+窗口运行前后须用同一 PID 和进程组核验夹具回执。Dashboard 回执须逐步匹配计划，资源计数全部归零，本轮夹具须正常退出。
 
 ## macOS 蓝牙 TCC 权限归属规则
 

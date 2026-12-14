@@ -1,6 +1,6 @@
 //! End-to-end check of the CLI as a *front end*.
 //!
-//! These spawn the real `blehub` binary: `blehub status` talks to a `bleng-desktop serve`
+//! These spawn the real `bleng-desktop` binary: `bleng-desktop status` talks to a `bleng-desktop serve`
 //! daemon over its Unix socket, so argument parsing, the client codec and the
 //! daemon handshake are all exercised together, across a process boundary.
 
@@ -15,7 +15,7 @@ const BLENG_DESKTOP: &str = env!("CARGO_BIN_EXE_bleng-desktop");
 
 fn socket_path(tag: &str) -> PathBuf {
     // Short path: macOS `temp_dir()` can exceed the Unix-socket limit.
-    PathBuf::from("/tmp").join(format!("blehub-it-{tag}-{}.sock", std::process::id()))
+    PathBuf::from("/tmp").join(format!("bleng-it-{tag}-{}.sock", std::process::id()))
 }
 
 fn wait_for_socket(path: &Path) -> bool {
@@ -59,7 +59,7 @@ fn status_reports_a_running_daemon() {
         .args(["status", "--socket"])
         .arg(&socket)
         .output()
-        .expect("run blehub status");
+        .expect("run bleng-desktop status");
 
     let _ = daemon.kill();
     let _ = daemon.wait();
@@ -104,7 +104,7 @@ fn help_lists_every_command() {
     let output = Command::new(BLENG_DESKTOP)
         .arg("--help")
         .output()
-        .expect("run blehub --help");
+        .expect("run bleng-desktop --help");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     for expected in ["serve", "status", "scan", "doctor"] {

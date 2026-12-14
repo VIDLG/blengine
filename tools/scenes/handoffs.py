@@ -2,11 +2,10 @@
 
 `tests/scenes/spec/handoffs.json` is the one declaration. This module is the Python door to it,
 and the Tauri driver (`tests/consumers/tauri-bleng/src/scene.rs`) embeds the same file at compile
-time. The Swift HIL probe that used a generated `SceneHandoffMarkers.swift` was retired with the
-Swift Apple backend on 2026-12-04, so there is one spec and two consumers: a rename is the spec's
-diff and nothing else.
+time. The RN and Flutter runners carry the mobile subset, checked name-for-name and flag-for-flag
+against the spec by `tools/tests/scenes/test_handoff_vocabulary.py`.
 
-Consumers name a marker through `Marker.<NAME>`, never a literal, and
+Python consumers name a marker through `Marker.<NAME>`, never a literal, and
 `tools/tests/scenes/test_handoff_vocabulary.py` refuses a literal in any module that imports this one. That is the rule
 that keeps the vocabulary from forking again: it did once, when the driver's table and the
 validator's frozen set each listed `peer-withdrawn`/`peer-returned` and the validator rejected two
@@ -87,6 +86,9 @@ NAMES = frozenset(entry.name for entry in ENTRIES)
 #: The names whose peer must acknowledge them.
 ACKED = frozenset(entry.name for entry in ENTRIES if entry.acked)
 
+#: One-way state announcements. A missing name is never an implicit gate.
+GATES = NAMES - ACKED
+
 
 def _member(name: str) -> str:
     return name.replace("-", "_").upper()
@@ -99,6 +101,8 @@ Marker = StrEnum("Marker", {_member(entry.name): entry.name for entry in ENTRIES
 
 def applied(marker: str) -> str:
     """The name a peer writes to acknowledge an acked action (`peer-withdraw-applied`)."""
+    if marker not in ACKED:
+        raise ValueError(f"no acknowledgement for handoff {marker!r}")
     return f"{marker}{ACK_SUFFIX}"
 
 
@@ -106,6 +110,7 @@ __all__ = [
     "ACKED",
     "ACK_SUFFIX",
     "ENTRIES",
+    "GATES",
     "NAMES",
     "SPEC_PATH",
     "Entry",

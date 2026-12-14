@@ -10,7 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Companion inventory through the real Android backend, without BLeng, the RN runtime or RF work.
+ * Companion inventory through the real Android backend, without Bleng, the RN runtime or RF work.
  *
  * `start()` only reads the adapter snapshot: no radio command, no scan and no connection. The
  * companion query then calls `CompanionDeviceManager` through the production backend, which is the

@@ -20,7 +20,7 @@ fn scan_options_enforce_wire_guards() {
             service_uuids: vec![BluetoothUuid {
                 value: "180D".to_owned(),
             }],
-            name_prefix: Some("BleHub".to_owned()),
+            name_prefix: Some("Sensor".to_owned()),
             company_id: Some(0x1234),
             exact_name: None,
             min_rssi: None,
@@ -55,31 +55,24 @@ fn scan_options_enforce_wire_guards() {
 }
 
 #[test]
-fn android_scan_tuning_is_validated_but_does_not_change_matching() {
-    let base = StartScanCommand {
-        command_id: CommandId { value: 1 },
-        scan_session_id: ScanSessionId { value: 2 },
-        options: ScanOptions {
-            android: Some(AndroidScanOptions {
-                scan_mode: Some(AndroidScanMode::LowPower),
-                phy: Some(AndroidScanPhy::Le2m),
-                report_delay_ms: Some(MAX_SCAN_REPORT_DELAY_MS),
-                legacy: Some(false),
-            }),
-            ..Default::default()
-        },
-    };
-    assert!(base.clone().validated().is_ok());
-
-    let mut too_long = base.clone();
-    too_long.options.android = Some(AndroidScanOptions {
-        report_delay_ms: Some(MAX_SCAN_REPORT_DELAY_MS + 1),
-        ..Default::default()
-    });
-    assert_invalid(
-        too_long.validated(),
-        "android.report_delay_ms must be at most 5000",
-    );
+fn android_scan_tuning_preserves_the_full_report_delay_range() {
+    for delay in [0, 1, 5_000, 5_001, 60_000, 1 << 31, u32::MAX] {
+        let command = StartScanCommand {
+            command_id: CommandId { value: 1 },
+            scan_session_id: ScanSessionId { value: 2 },
+            options: ScanOptions {
+                android: Some(AndroidScanOptions {
+                    scan_mode: Some(AndroidScanMode::LowPower),
+                    phy: Some(AndroidScanPhy::Le2m),
+                    report_delay_ms: Some(delay),
+                    legacy: Some(false),
+                }),
+                ..Default::default()
+            },
+        };
+        assert_eq!(command.clone().validated(), Ok(command));
+    }
+    assert_eq!(MAX_SCAN_REPORT_DELAY_MS, u32::MAX);
 }
 
 #[test]

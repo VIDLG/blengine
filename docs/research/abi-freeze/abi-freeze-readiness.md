@@ -1,20 +1,20 @@
 # ABI 冻结准备：清单与当前状态
 
-ABI 未冻结。本文只回答三件事：冻结在机械上依赖什么、今天哪些已经通过、哪些只能由人决定。
+ABI 未冻结。本文列出机械门禁、历史候选证据和人工复核项。核对当前接口请使用[生成清单](abi-freeze-inventory.md)。
 它不是冻结公告，也不改变 Phase 退出条件。
 
-## 1. 机械门禁（今天实跑）
+## 1. 机械门禁与历史运行记录
 
 | 门禁 | 命令 | 结果 |
 |---|---|---|
-| BLeng Core + BLeng 已审公共 API 形状 | `pixi run just binding snapshot-check` | `verified 6 reviewed API snapshots` |
+| `bleng_core` + `bleng_ffi` 已审公共 API 形状 | `pixi run just binding snapshot-check` | `verified 6 reviewed API snapshots` |
 | Android managed 场景（历史上 20 条，一次运行） | `formal-host-android-managed-sequence` | **20/20 通过**（2026-11-26，11.9 min，20 份 bundle 离线 `integrity=passed`、`cleanup_errors=[]`）；**2026-11-29 已按当前候选重跑 21/21**（含 `adopt`，12.3 min，21 份 bundle `cleanup_errors=[]`，`host_gate=pending`） |
 | iOS managed 场景（统一进程内 harness） | `pixi run just react-native formal-host-ios-managed-sequence`（`python -m tools.rf sequence --surface rn --platform ios`） | 历史 20/20（2026-11-26）后，2026-12-04 批处理 22/22 通过（1 143 s，见 [`2026-12-04-ios-rf-gate-passed.md`](../../testing/reports/2026-12/2026-12-04-ios-rf-gate-passed.md)）；冻结前须在同一最终候选重跑 |
 | 两端预编译二进制与混淆守卫 | `ffi android-bleng-build`、`ffi apple-bleng-package`、`react-native formal-host-android-minify` | 2026-11-30 退役 Kotlin 后端；2026-12-04 删除 Swift backend 与 BleHub-only consumer；2026-12-06 随跨平台包形态收敛退役独立原生 Swift/Kotlin artifact consumer，保留双端预编译二进制构建/ELF 符号审计与 R8 dex seam 校验 |
 | Android native contract | `formal-host-android-native-test <device>` | 2026-11-26 通过；2026-12-03 该 Nitro 门禁随 Android Nitro 实现一起退役，改由 managed sequence 与 `ubrn` JSI 桥覆盖 |
 | Android native lane（7 次运行） | `formal-host-android-native-*` | **2026-11-26 全过**：`notification`（single/sequence/overflow）、`adapter-transition`（radio OFF→ON，`radio=restored`）、`permission-transition`（`death_reason=8`、`hold=held`）、`multi-link`（2 peers，1 轮与 2 轮）；同一 App/测试 APK（`a1fcb8ef…` / `0578d9b2…`），见 [`2026-11-26-android-native-lanes.md`](../../testing/reports/2026-11/2026-11-26-android-native-lanes.md)。这些 Nitro lane 已于 2026-12-03 随实现删除；保留的 Android 设备覆盖是 companion presence / engine reload 与 managed sequence（`ubrn` 路径） |
 | 包文档与示例契约 | `tools/tests/react_native/test_api_docs.py`、`pixi run just react-native quickstart-typecheck` | 2026-11-26：6 条契约通过；示例类型层通过 |
-| Freeze inventory 与源一致 | `pixi run just binding freeze-inventory-check` | `freeze_inventory=fresh`。D7 的 async/await JS 面由 `pending.ts` 与 `index.ts` 的公共导出机械派生（`tools/tests/abi/test_freeze_inventory.py` 同时断言二者一致） |
+| Freeze inventory 与源一致 | `pixi run just binding freeze-inventory-check` | `freeze_inventory=fresh`。D7 的 async/await JS 面由 `operation.ts` 与 `index.ts` 的公共导出机械派生（`tools/tests/abi/test_freeze_inventory.py` 同时断言二者一致） |
 | 公共面不变量守卫 | `pixi run python -m unittest tools.tests.abi.test_api_snapshots` | 校验 6 份快照（`bleng-core` + `bleng` × Rust/Kotlin/Swift）、两组件声明账本，以及「每个导出 `timeout_ms: u32` 方法均经 `validate_timeout` 校验」源码扫描 |
 | iOS 模拟器 native contract | `react-native::formal-host-ios-native-test <simulator>` | 2026-11-29：Nitro 契约套件 48/48；2026-12-03 随 ubrn 迁移被 3 条 ubrn 契约实验替代（生成 host objects 装入真实 Hermes、image 的 retention 契约、`nativeApple` 启停），模拟器通过不是 RF 证据 |
 
@@ -41,11 +41,10 @@ ABI 未冻结。本文只回答三件事：冻结在机械上依赖什么、今�
 
 以上每一项在 `.plan/PLAN.md` 与 `docs/research/bleng/` 下都有候选评审记录，冻结时以那些记录为准。
 
-**签署进度（2026-11-24）**：九项已全部拍板，记录在
+2026-11-24 的九项设计决定记录在
 [`abi-freeze-review-packet.md`](abi-freeze-review-packet.md#已签署的决定2026-11-24)：
 其中 D7 追加“`begin*` 之外可加一层可移植 async/await 便捷接口（底层只调 `begin*`/`wait`/`cancel`）”，
-D8 明确“开发阶段不承诺版本兼容性”。第 4/5/6 项的语义未变，只是多了 D7 这一条派生面；
-冻结前该层必须已经存在并且纳入快照。
+D8 明确开发阶段不承诺版本兼容性。生成清单包含 D7 的 JS 导出。冻结前还须复核 D6 历史描述与当前开放诊断字符串之间的差异。
 
 ## 2.1 已签取舍（冻结时随行，不再讨论形状）
 
@@ -84,7 +83,7 @@ D8 明确“开发阶段不承诺版本兼容性”。第 4/5/6 项的语义未�
    不允许为了绿灯跑 `snapshot-update`。
 4. 冻结之后仍允许新增场景（场景不是 ABI），但任何 DTO/handle/错误面的变化都要走解冻流程。
 
-## 5. 当前未做的事（诚实清单）
+## 5. 历史候选与尚需重做的取证
 
 - **同一份候选上的完整闭环已有一次**（2026-11-26，两端各 20/20 + 4 条 native lane 共 7 次运行
   + 六个 artifact consumer + 九份快照；产物指纹与逐场景耗时见

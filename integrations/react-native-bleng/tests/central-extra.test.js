@@ -120,8 +120,7 @@ const mockControl = {
 }
 
 const { NativeModules } = require('react-native')
-const { createBlengCentral } = require('../src/facade/central')
-const { BlengOperationError } = require('../src/operation')
+const { createBlengCentral, BlengOperationError, isBlengTimeout, run } = require('@blengine/react-native-bleng')
 
 async function createStartedCentral() {
   const central = createBlengCentral()
@@ -432,6 +431,133 @@ describe('device query', () => {
     const op = central.beginDeviceQuery('bonded', [])
 
     await expect(op.wait(1_000)).rejects.toMatchObject({ failure: PROJECTED_FAILURE })
+  })
+})
+
+describe('shared facade contract', () => {
+  const { timeoutMs, mtu, waitFailures, cancelOutcomes, pendingWait, afterTerminal } =
+    require('../../../testkits/facade-contract.json')
+  const { FailureDomain, Platform, CancelOutcome } = require('../src/generated/bleng_core')
+  const nativeEnum = (values, name) => values[name[0].toUpperCase() + name.slice(1)]
+  const invalidTimeouts = [...timeoutMs.invalid, null, NaN, Infinity, -Infinity]
+  let connection, submit, wait, cancel
+
+  beforeEach(async () => {
+    wait = jest.fn().mockResolvedValue({ ...mtu.snapshot })
+    cancel = jest.fn()
+    submit = jest.fn(() => ({ wait, cancel }))
+    const peripheral = makePeripheral()
+    peripheral.beginConnect.mockReturnValue({
+      wait: async () => ({ beginRequestMtu: submit }),
+    })
+    mockControl.central.adoptPeripheral = () => peripheral
+    const central = await createStartedCentral()
+    connection = await central.adoptPeripheral('peer-key').beginConnect().wait()
+  })
+
+  it('run validates before pre-abort and removes the listener after a deadline', async () => {
+    const op = connection.beginRequestMtu(247)
+    const aborted = new AbortController()
+    aborted.abort()
+    for (const ms of invalidTimeouts) {
+      await expect(run(op, { timeoutMs: ms, signal: aborted.signal })).rejects.toMatchObject({
+        failure: timeoutMs.failure,
+      })
+    }
+    expect(wait).not.toHaveBeenCalled()
+    expect(cancel).not.toHaveBeenCalled()
+
+    const controller = new AbortController()
+    const deadline = waitFailures.find((row) => row.isTimeout).failure
+    wait.mockRejectedValueOnce(nativeFailure(deadline))
+    await expect(run(op, { timeoutMs: 1, signal: controller.signal })).rejects.toMatchObject({
+      failure: deadline,
+    })
+    controller.abort()
+    expect(cancel).not.toHaveBeenCalled()
+    await expect(op.wait(10)).resolves.toEqual(mtu.snapshot)
+    expect(wait.mock.calls).toEqual([[1], [10]])
+  })
+
+  it.each(mtu.valid)('submits MTU %i and returns the negotiated snapshot', async (value) => {
+    const op = connection.beginRequestMtu(value)
+    expect(submit.mock.calls).toEqual([[value]])
+    await expect(op.wait()).resolves.toEqual(mtu.snapshot)
+    expect(wait.mock.calls).toEqual([[timeoutMs.default]])
+  })
+
+  it.each([...mtu.invalid, 23.5, NaN, Infinity, -Infinity, null])('rejects MTU %s before native', (value) => {
+    expectBlengThrow(() => connection.beginRequestMtu(value), expect.objectContaining(mtu.failure))
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it.each(timeoutMs.valid)('forwards %i ms', async (ms) => {
+    await expect(connection.beginRequestMtu(247).wait(ms)).resolves.toEqual(mtu.snapshot)
+    expect(wait.mock.calls).toEqual([[ms]])
+  })
+
+  it.each(invalidTimeouts)('rejects %s ms without consuming the wait', async (ms) => {
+    const op = connection.beginRequestMtu(247)
+    const rejected = op.wait(ms)
+    await expect(rejected).rejects.toBeInstanceOf(BlengOperationError)
+    await expect(rejected).rejects.toMatchObject({ failure: timeoutMs.failure, isTimeout: false })
+    expect(wait).not.toHaveBeenCalled()
+    await expect(op.wait(10)).resolves.toEqual(mtu.snapshot)
+    expect(wait.mock.calls).toEqual([[10]])
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  function nativeFailure(failure) {
+    const { domain, code, message, platform } = failure
+    return ffiError({
+      domain: nativeEnum(FailureDomain, domain), code, message,
+      platformDetails: platform && { ...platform, platform: nativeEnum(Platform, platform.platform) },
+    })
+  }
+
+  it.each(waitFailures)('projects $failure.message', async ({ failure, isTimeout }) => {
+    wait.mockRejectedValueOnce(nativeFailure(failure))
+    const op = connection.beginRequestMtu(247)
+    const error = await op.wait(1).catch((reason) => reason)
+    expect(error).toBeInstanceOf(BlengOperationError)
+    expect(error.failure).toEqual(failure)
+    expect(isBlengTimeout(error)).toBe(isTimeout)
+    if (isTimeout) await expect(op.wait(10)).resolves.toEqual(mtu.snapshot)
+    expect(wait.mock.calls).toEqual(isTimeout ? [[1], [10]] : [[1]])
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it.each(pendingWait)('keeps the pending wait independent of $receipt', async ({ receipt, terminalFailure }) => {
+    let finish
+    const terminal = new Promise((resolve, reject) => {
+      finish = () => terminalFailure ? reject(nativeFailure(terminalFailure)) : resolve(mtu.snapshot)
+    })
+    wait.mockReturnValueOnce(terminal).mockRejectedValueOnce(nativeFailure(afterTerminal.ffi))
+    cancel.mockResolvedValueOnce(nativeEnum(CancelOutcome, receipt))
+    const op = connection.beginRequestMtu(247)
+    const settled = jest.fn()
+    const pending = op.wait(100).finally(settled)
+    await expect(op.cancel()).resolves.toBe(receipt)
+    expect(settled).not.toHaveBeenCalled()
+    expect(wait.mock.calls).toEqual([[100]])
+    finish()
+    if (terminalFailure) {
+      await expect(pending).rejects.toMatchObject({ failure: terminalFailure })
+    } else {
+      await expect(pending).resolves.toEqual(mtu.snapshot)
+    }
+    // The native operation, not the JS wrapper, owns terminal consumption.
+    await expect(op.wait(200)).rejects.toMatchObject({ failure: afterTerminal.ffi })
+    expect(wait.mock.calls).toEqual([[100], [200]])
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(cancelOutcomes)('returns cancel receipt %s without waiting', async (outcome) => {
+    cancel.mockResolvedValueOnce(nativeEnum(CancelOutcome, outcome))
+    await expect(connection.beginRequestMtu(247).cancel()).resolves.toBe(outcome)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(wait).not.toHaveBeenCalled()
   })
 })
 

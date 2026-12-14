@@ -27,7 +27,7 @@ const disconnected: BlengFailureInfo = {
   domain: 'operation', code: 'bleng.disconnected', message: 'BLE connection was lost',
 }
 const deadline: BlengFailureInfo = {
-  domain: 'observation', code: 'bleng.timeout', message: 'BLeng operation timed out',
+  domain: 'observation', code: 'bleng.timeout', message: 'Bleng operation timed out',
 }
 
 /** One value the test resolves later; the App's end observer awaits it in the background. */
@@ -250,6 +250,9 @@ it('keeps the platform\'s own report for an end it did not enter', async () => {
   expect(screen.getByTestId('link-state')).toHaveTextContent(/^disconnected$/)
   expect(screen.getByTestId('scan-error')).toHaveTextContent(/bleng.disconnected/)
   expect(screen.getByTestId('run-status')).toHaveTextContent(/linkEnd=unrequested/)
+  await press('close-session')
+  expect(screen.getByTestId('run-status')).toHaveTextContent(/link=disconnected;linkEnd=unrequested/)
+  expect(screen.getByTestId('scan-error')).toHaveTextContent(/bleng.disconnected/)
 })
 
 it('re-arms after its own deadline instead of calling the deadline an end', async () => {
@@ -274,11 +277,31 @@ it('re-arms after its own deadline instead of calling the deadline an end', asyn
   expect(screen.getByTestId('run-status')).toHaveTextContent(/linkEnd=unrequested/)
 })
 
-it('withdraws the capability when the engine is closing', async () => {
+it('retires a live connection on close without claiming a link end', async () => {
   acceptConnect()
   await observedPeripheral()
   await press('connect-peripheral')
   await press('close-session')
+  await act(async () => { current.linkEnd.resolve({ reason: 'unrequested' }) })
+  expect(screen.getByTestId('link-state')).toHaveTextContent(/^none$/)
+  expect(screen.getByTestId('run-status')).toHaveTextContent(/state=closed;.*link=none;linkEnd=none/)
+  expect(screen.getByTestId('action-ledger')).toHaveTextContent(/connect-wait\|succeeded/)
+  expect(current.beginDisconnect).not.toHaveBeenCalled()
   expect(screen.getByTestId('connect-peripheral')).toBeDisabled()
   expect(screen.getByTestId('disconnect-peripheral')).toBeDisabled()
+})
+
+it('clears the live link only when a rejected close retires its owner', async () => {
+  acceptConnect()
+  await observedPeripheral()
+  await press('connect-peripheral')
+  current.central.close.mockRejectedValueOnce(new Error('close blocked'))
+  await press('close-session')
+  expect(screen.getByTestId('run-status')).toHaveTextContent(/state=failed;.*link=connected;linkEnd=none/)
+
+  current.central.isClosed = true
+  current.central.close.mockRejectedValueOnce(new Error('cleanup failed'))
+  await press('close-session')
+  expect(screen.getByTestId('run-status')).toHaveTextContent(/state=closedWithError;.*link=none;linkEnd=none/)
+  expect(screen.getByTestId('session-error')).toHaveTextContent('cleanup failed')
 })

@@ -8,6 +8,7 @@ import type {
   BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
+import { mockGattSession } from './mockGattSession'
 
 // Only the native factory is replaced: the package's own error/helper layer is the real one, so
 // the App's dispatch, ledger and projection are exercised exactly as they ship.
@@ -27,7 +28,7 @@ const unsupported: BlengFailureInfo = {
   message: 'CoreBluetooth does not support explicit MTU requests',
 }
 const deadline: BlengFailureInfo = {
-  domain: 'observation', code: 'bleng.timeout', message: 'BLeng operation timed out',
+  domain: 'observation', code: 'bleng.timeout', message: 'Bleng operation timed out',
 }
 const TARGET = '00002a37-0000-1000-8000-00805f9b34fb'
 
@@ -112,7 +113,7 @@ async function linked(linkFacts: Record<string, unknown>) {
       beginRead: jest.fn(), beginWrite: jest.fn(), beginSubscription: jest.fn(),
     } as unknown as BlengGattCharacteristic],
   } as unknown as BlengGattService
-  const session = { services: [service] } as unknown as BlengGattSession
+  const session = mockGattSession([service])
   current.beginDiscoverGatt.mockReturnValue({
     wait: current.discoveryWait, cancel: jest.fn().mockResolvedValue('requested'),
   } as unknown as BlengOperation<BlengGattSession>)

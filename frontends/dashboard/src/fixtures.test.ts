@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import type { ClientRequest, ServerFrame } from "@/protocol";
+import { PROTOCOL_VERSION, type ClientRequest, type ServerFrame } from "@/protocol";
 import { apply, initialState } from "@/useDaemon";
 
 /**
@@ -84,8 +84,9 @@ describe("the request fixtures", () => {
   it.each(NAMES)("%s keeps the wire invariants", (name) => {
     const request = fixture("request", name);
     walk(request, name);
-    const type = (request as ClientRequest).type;
-    expect(typeof type).toBe("string");
+    const parsed = request as ClientRequest;
+    expect(typeof parsed.type).toBe("string");
+    if (parsed.type === "hello") expect(parsed.protocolVersion).toBe(PROTOCOL_VERSION);
   });
 
   it("a cancel names the operation it is waiting for", () => {
@@ -134,7 +135,9 @@ describe("the frame fixtures", () => {
   });
 
   it.each(NAMES)("%s keeps the wire invariants", (name) => {
-    walk(fixture("frame", name), name);
+    const frame = fixture("frame", name) as ServerFrame;
+    walk(frame, name);
+    if (frame.type === "hello") expect(frame.protocolVersion).toBe(PROTOCOL_VERSION);
   });
 
   it("hello-active is what a reattached lease sees", () => {
@@ -173,7 +176,7 @@ describe("the frame fixtures", () => {
     expect(state.advertisements).toEqual([
       {
         peripheral: "1",
-        name: "BleHubMultiRfV2DKA",
+        name: "RF-Test-A",
         rssi: -51,
         services: ["0000fff0-0000-1000-8000-00805f9b34fb"],
         count: 1,
@@ -197,13 +200,18 @@ describe("the frame fixtures", () => {
   });
 
   it("a notification value is decoded for the characteristic it belongs to", () => {
-    const state = apply(initialState(), fixture("frame", "notification.json") as ServerFrame);
+    const notification = fixture("frame", "notification.json") as ServerFrame;
+    const initial = initialState();
+    expect(apply(initial, notification)).toBe(initial);
+    const attached = apply(initial, fixture("frame", "hello-active.json") as ServerFrame);
+    const state = apply(attached, notification);
     expect(state.connections["1"]?.values.c3).toContain("notify");
   });
 
-  it("a cancel receipt clears the wait it named", () => {
-    const state = apply(initialState(), fixture("frame", "cancel_result.json") as ServerFrame);
-    expect(state.pending).toBeNull();
+  it("a legacy cancel receipt cannot retire a tagged connect", () => {
+    const pending = [{ requestId: "new", peripheral: "1" }];
+    const state = apply({ ...initialState(), pending }, fixture("frame", "cancel_result.json") as ServerFrame);
+    expect(state.pending).toEqual(pending);
     expect(state.log.at(-1)?.text).toContain("cancel");
   });
 

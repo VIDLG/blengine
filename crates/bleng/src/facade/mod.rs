@@ -1,4 +1,4 @@
-//! Caller-facing BLeng capability facade and private-runtime boundary.
+//! Caller-facing Bleng capability facade and private-runtime boundary.
 //!
 //! Every BLE command enters through one canonical two-phase boundary: synchronous bounded
 //! submission (`begin_*` -> [`Operation<T>`]) followed by asynchronous `wait(timeout_ms)` and
@@ -8,7 +8,7 @@
 use std::{future::Future, sync::Arc, time::Duration};
 
 use bleng_core::{
-    AdapterSnapshot, BackendCapabilities, BleBackend, BluetoothUuid, BondState, CommandId,
+    AdapterSnapshot, BackendCapabilities, BackendError, BleBackend, BluetoothUuid, CommandId,
     ConnectionId, ConnectionPriority, DeviceQueryKind, GattCharacteristicId, GattDescriptorId,
     GattSessionId, NotificationModeRequest, OperationKind, PeripheralId, ScanOptions,
     ScanSessionId, SubscriptionId, WriteType,
@@ -16,11 +16,12 @@ use bleng_core::{
 use tokio::{sync::watch, time::Instant};
 
 use super::{
-    cleanup::ResourceSnapshot,
+    cleanup::{ResourceSnapshot, backend_detail, verify_resource_zero},
     error::BlengError,
     lanes::{
-        AdapterDelivery, BondHandoff, CompanionPresenceDelivery, ConnectionHandoff,
-        LaneSubmissionError, NotificationHandoff, NotificationSource, ScanHandoff,
+        AdapterDelivery, BondHandoff, CompanionPresenceDelivery, ConnectionHandoff, GattHandoff,
+        GattSessionValidity, LaneSubmissionError, NotificationHandoff, NotificationSource,
+        ScanHandoff,
     },
     runtime,
 };
@@ -37,10 +38,8 @@ pub use operations::{
     StopScanOperation, WriteDescriptorOperation, WriteOperation,
 };
 
-const MAX_TIMEOUT_MS: u64 = 86_400_000;
-
 fn validate_timeout(milliseconds: u64) -> Result<Duration, BlengError> {
-    if !(1..=MAX_TIMEOUT_MS).contains(&milliseconds) {
+    if !(1..=bleng_core::MAX_OPERATION_TIMEOUT_MS).contains(&milliseconds) {
         return Err(BlengError::InvalidTimeout);
     }
     Ok(Duration::from_millis(milliseconds))
@@ -59,11 +58,82 @@ async fn run_with_deadline<T: Send + 'static>(
     let deadline = completion_deadline(timeout_ms)?;
     owner
         .run_task(async move {
-            tokio::time::timeout_at(deadline, future)
+            // timeout_at polls the inner future first. An expired pull must not
+            // consume a ready item, even when the owner was slow to resume it.
+            let mut future = std::pin::pin!(future);
+            let checked = std::future::poll_fn(|cx| {
+                if Instant::now() >= deadline {
+                    return std::task::Poll::Ready(Err(BlengError::Timeout));
+                }
+                future.as_mut().poll(cx).map(Ok)
+            });
+            tokio::time::timeout_at(deadline, checked)
                 .await
-                .map_err(|_| BlengError::Timeout)
+                .map_err(|_| BlengError::Timeout)?
         })
         .await?
+}
+
+/// A host that reopens owners can keep this counter so stale scan, connection,
+/// GATT session and subscription IDs never address a later owner's resources.
+/// It retains no runtime or backend. Peripheral identifiers remain backend-local.
+#[derive(Default)]
+pub struct ResourceScope(Arc<runtime::IdGenerator>);
+
+impl ResourceScope {
+    /// Like [`Bleng::open`], sharing only the resource ID sequence across calls.
+    pub async fn open(
+        &self,
+        backend: Arc<dyn BleBackend>,
+        init_timeout: Duration,
+    ) -> Result<(Arc<Bleng>, AdapterSnapshot), BlengError> {
+        let timeout_ms = u64::try_from(init_timeout.as_millis()).unwrap_or(u64::MAX);
+        let _ = validate_timeout(timeout_ms)?;
+        let owner = runtime::RuntimeOwner::with_resource_ids(Arc::clone(&self.0))
+            .map_err(|_| BlengError::WorkerStopped)?;
+        let bleng = Arc::new(Bleng {
+            owner: Arc::new(owner),
+        });
+        let result = async {
+            bleng.assemble_backend(backend).await?;
+            bleng.begin_initialize()?.wait(timeout_ms).await
+        }
+        .await;
+        let startup = match result {
+            Ok(snapshot) => return Ok((bleng, snapshot)),
+            Err(startup) => startup,
+        };
+        let rollback = bleng.shutdown_checked().await;
+        let Err(mut cleanup) = rollback else {
+            return Err(startup);
+        };
+        let replay = cleanup.replays_assembly_failure(&startup);
+        let worker_replay = matches!(startup, BlengError::WorkerStopped);
+        let primary = bleng_core::OperationFailure::from(startup);
+        let cleanup_class = match &cleanup {
+            BlengError::Cleanup { .. } => "backend_cleanup",
+            BlengError::WorkerStopped => "worker_stopped",
+            _ => "other",
+        };
+        tracing::error!(
+            target: "bleng::cleanup",
+            startup_code = %primary.code,
+            cleanup_class,
+            "startup and rollback both failed"
+        );
+        let startup = format!("{}: {}", primary.code, primary.message);
+        match &mut cleanup {
+            BlengError::Cleanup { error } if !replay => {
+                backend_detail(error)
+                    .insert_str(0, &format!("startup failed ({startup}), rollback failed: "));
+            }
+            BlengError::WorkerStopped if !worker_replay => {
+                return Err(BlengError::RollbackWorkerStopped { startup });
+            }
+            _ => {}
+        }
+        Err(cleanup)
+    }
 }
 
 pub struct Bleng {
@@ -84,23 +154,16 @@ impl Bleng {
         kind: K,
         make_message: impl FnOnce(runtime::OperationSubmission<M::Resource>) -> M,
     ) -> Result<Arc<Operation<M::Output, K>>, BlengError> {
-        let handoff = self.owner.submit_operation(make_message)?;
-        Ok(Arc::new(Operation::new(
-            Arc::clone(&self.owner),
-            kind,
-            handoff,
-        )))
+        self.submit_op(kind, None, make_message)
     }
 
-    fn begin_op_with_target<M: runtime::OperationSpec, K>(
+    fn submit_op<M: runtime::OperationSpec, K>(
         &self,
         kind: K,
-        attach: &mut dyn FnMut(CommandId) -> std::sync::Weak<dyn runtime::StartFailureTarget>,
+        attach: Option<runtime::AttachStart<'_>>,
         make_message: impl FnOnce(runtime::OperationSubmission<M::Resource>) -> M,
     ) -> Result<Arc<Operation<M::Output, K>>, BlengError> {
-        let handoff = self
-            .owner
-            .submit_operation_with_start_target(Some(attach), make_message)?;
+        let handoff = self.owner.submit_operation(attach, make_message)?;
         Ok(Arc::new(Operation::new(
             Arc::clone(&self.owner),
             kind,
@@ -119,21 +182,7 @@ impl Bleng {
         backend: Arc<dyn BleBackend>,
         init_timeout: Duration,
     ) -> Result<(Arc<Self>, AdapterSnapshot), BlengError> {
-        let timeout_ms = u64::try_from(init_timeout.as_millis()).unwrap_or(u64::MAX);
-        let _ = validate_timeout(timeout_ms)?;
-        let bleng = Self::new()?;
-        if let Err(error) = bleng.assemble_backend(backend).await {
-            let _ = bleng.shutdown().await;
-            return Err(error);
-        }
-        let result = async { bleng.begin_initialize()?.wait(timeout_ms).await }.await;
-        match result {
-            Ok(snapshot) => Ok((bleng, snapshot)),
-            Err(error) => {
-                let _ = bleng.shutdown().await;
-                Err(error)
-            }
-        }
+        ResourceScope::default().open(backend, init_timeout).await
     }
 
     /// Runs one bounded observation on this owner's single runtime.
@@ -171,14 +220,9 @@ impl Bleng {
         &self,
         options: ScanOptions,
     ) -> Result<ScanHandoff, LaneSubmissionError> {
-        self.owner.observations().submit_scan(|attach| {
-            self.begin_op_with_target(OperationKind::ScanStart, attach, |submission| {
-                runtime::BeginScan {
-                    submission,
-                    options,
-                }
-            })
-        })
+        self.owner
+            .observations()
+            .submit_scan(|attach| self.start_scan(options, Some(attach)))
     }
 
     pub fn begin_connect_lane(
@@ -206,15 +250,7 @@ impl Bleng {
         self.owner
             .observations()
             .submit_notifications(source, |attach| {
-                self.begin_op_with_target(OperationKind::Subscribe, attach, |submission| {
-                    runtime::BeginEnableNotifications {
-                        submission,
-                        connection,
-                        session,
-                        characteristic,
-                        mode,
-                    }
-                })
+                self.enable_notifications(source, mode, Some(attach))
             })
     }
 
@@ -223,33 +259,25 @@ impl Bleng {
         connection: ConnectionId,
         pin: Option<String>,
     ) -> Result<BondHandoff, LaneSubmissionError> {
-        self.owner
-            .observations()
-            .submit_bond(connection, BondState::Bonded, |attach| {
-                self.begin_op_with_target(OperationKind::Bond, attach, |submission| {
-                    runtime::BeginBond {
-                        submission,
-                        connection,
-                        action: runtime::BondAction::Create { pin },
-                    }
-                })
-            })
+        self.bond_lane(connection, runtime::BondAction::Create { pin })
     }
 
     pub fn begin_remove_bond_lane(
         &self,
         connection: ConnectionId,
     ) -> Result<BondHandoff, LaneSubmissionError> {
+        self.bond_lane(connection, runtime::BondAction::Remove)
+    }
+
+    fn bond_lane(
+        &self,
+        connection: ConnectionId,
+        action: runtime::BondAction,
+    ) -> Result<BondHandoff, LaneSubmissionError> {
         self.owner
             .observations()
-            .submit_bond(connection, BondState::None, |attach| {
-                self.begin_op_with_target(OperationKind::Bond, attach, |submission| {
-                    runtime::BeginBond {
-                        submission,
-                        connection,
-                        action: runtime::BondAction::Remove,
-                    }
-                })
+            .submit_bond(connection, action.success_state(), |attach| {
+                self.bond(connection, action, Some(attach))
             })
     }
 
@@ -283,9 +311,19 @@ impl Bleng {
         &self,
         options: ScanOptions,
     ) -> Result<Arc<StartScanOperation>, BlengError> {
-        self.begin_op(OperationKind::ScanStart, |submission| runtime::BeginScan {
-            submission,
-            options,
+        self.start_scan(options, None)
+    }
+
+    fn start_scan(
+        &self,
+        options: ScanOptions,
+        attach: Option<runtime::AttachStart<'_>>,
+    ) -> Result<Arc<StartScanOperation>, BlengError> {
+        self.submit_op(OperationKind::ScanStart, attach, |submission| {
+            runtime::BeginScan {
+                submission,
+                options,
+            }
         })
     }
 
@@ -334,10 +372,32 @@ impl Bleng {
         &self,
         connection: ConnectionId,
     ) -> Result<Arc<DiscoverGattOperation>, BlengError> {
+        self.discover_gatt(connection, None)
+    }
+
+    /// Register lifetime observation before dispatch so even invalidation before `wait` is retained.
+    pub fn begin_discover_gatt_lane(
+        &self,
+        connection: ConnectionId,
+    ) -> Result<GattHandoff, BlengError> {
+        let (validity, guard) = GattSessionValidity::pair();
+        let operation = self.discover_gatt(connection, Some(guard))?;
+        Ok(GattHandoff {
+            operation,
+            validity,
+        })
+    }
+
+    fn discover_gatt(
+        &self,
+        connection: ConnectionId,
+        validity: Option<tokio_util::sync::DropGuard>,
+    ) -> Result<Arc<DiscoverGattOperation>, BlengError> {
         self.begin_op(OperationKind::DiscoverGatt, |submission| {
             runtime::BeginDiscoverGatt {
                 submission,
                 connection,
+                validity,
             }
         })
     }
@@ -423,12 +483,29 @@ impl Bleng {
         characteristic: GattCharacteristicId,
         mode: NotificationModeRequest,
     ) -> Result<Arc<EnableNotificationsOperation>, BlengError> {
-        self.begin_op(OperationKind::Subscribe, |submission| {
-            runtime::BeginEnableNotifications {
-                submission,
+        self.enable_notifications(
+            NotificationSource {
                 connection,
                 session,
                 characteristic,
+            },
+            mode,
+            None,
+        )
+    }
+
+    fn enable_notifications(
+        &self,
+        source: NotificationSource,
+        mode: NotificationModeRequest,
+        attach: Option<runtime::AttachStart<'_>>,
+    ) -> Result<Arc<EnableNotificationsOperation>, BlengError> {
+        self.submit_op(OperationKind::Subscribe, attach, |submission| {
+            runtime::BeginEnableNotifications {
+                submission,
+                connection: source.connection,
+                session: source.session,
+                characteristic: source.characteristic,
                 mode,
             }
         })
@@ -465,21 +542,25 @@ impl Bleng {
         connection: ConnectionId,
         mtu: u16,
     ) -> Result<Arc<MtuOperation>, BlengError> {
-        self.begin_op(OperationKind::Mtu, |submission| runtime::BeginMtu {
-            submission,
-            connection,
-            request: Some(mtu),
-        })
+        self.mtu(connection, Some(mtu))
     }
 
     pub fn begin_query_mtu(
         &self,
         connection: ConnectionId,
     ) -> Result<Arc<MtuOperation>, BlengError> {
+        self.mtu(connection, None)
+    }
+
+    fn mtu(
+        &self,
+        connection: ConnectionId,
+        request: Option<u16>,
+    ) -> Result<Arc<MtuOperation>, BlengError> {
         self.begin_op(OperationKind::Mtu, |submission| runtime::BeginMtu {
             submission,
             connection,
-            request: None,
+            request,
         })
     }
 
@@ -528,21 +609,28 @@ impl Bleng {
         connection: ConnectionId,
         pin: Option<String>,
     ) -> Result<Arc<BondOperation>, BlengError> {
-        self.begin_op(OperationKind::Bond, |submission| runtime::BeginBond {
-            submission,
-            connection,
-            action: runtime::BondAction::Create { pin },
-        })
+        self.bond(connection, runtime::BondAction::Create { pin }, None)
     }
 
     pub fn begin_remove_bond(
         &self,
         connection: ConnectionId,
     ) -> Result<Arc<BondOperation>, BlengError> {
-        self.begin_op(OperationKind::Bond, |submission| runtime::BeginBond {
-            submission,
-            connection,
-            action: runtime::BondAction::Remove,
+        self.bond(connection, runtime::BondAction::Remove, None)
+    }
+
+    fn bond(
+        &self,
+        connection: ConnectionId,
+        action: runtime::BondAction,
+        attach: Option<runtime::AttachStart<'_>>,
+    ) -> Result<Arc<BondOperation>, BlengError> {
+        self.submit_op(OperationKind::Bond, attach, |submission| {
+            runtime::BeginBond {
+                submission,
+                connection,
+                action,
+            }
         })
     }
 
@@ -558,12 +646,27 @@ impl Bleng {
         })
     }
 
+    /// Returns the raw retirement snapshot, including any remaining resources.
+    /// Use [`verify_resource_zero`] before replacing the owner.
     pub async fn shutdown(&self) -> Result<ResourceSnapshot, BlengError> {
         let owner = Arc::clone(&self.owner);
         self.owner
             .run_task(async move { owner.close().await.map(|()| owner.resource_counts()) })
             .await?
             .map_err(BlengError::from)
+    }
+
+    /// Waits for disposal and requires all native counters to be zero. `shutdown` still
+    /// returns the raw receipt to callers that need to inspect a failed verification.
+    pub async fn shutdown_checked(&self) -> Result<ResourceSnapshot, BlengError> {
+        let counts = self.shutdown().await?;
+        verify_resource_zero(&counts).map_err(|remaining| BlengError::Cleanup {
+            error: BackendError::BackendCleanup {
+                detail: format!("native resources remained after disposal: {remaining:?}"),
+                platform_details: None,
+            },
+        })?;
+        Ok(counts)
     }
 }
 

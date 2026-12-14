@@ -3,15 +3,16 @@
 
 Every UniFFI symbol referenced by `lib/src/generated/*.dart` (plus the two owner-retention
 functions `bleng_central_retain` and `bleng_central_retire`) is placed into a C pointer table
-linked into `flutter_bleng` on iOS. That guarantees Xcode / ld64 retains every symbol under
-static SwiftPM linking and Release `DEAD_CODE_STRIPPING = YES` without `-force_load` or
-SwiftPM `unsafeFlags`.
+linked into `flutter_bleng` on iOS and macOS. The references keep the symbols live under
+static SwiftPM linking and Release dead stripping. Export visibility is a separate property
+of the final host image.
 """
 
 from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -47,6 +48,37 @@ def render_anchor_c(symbols: list[str]) -> str:
     )
 
 
+def check_macos_exports(app: Path, symbols: list[str]) -> None:
+    """Check the dyld export trie for each slice without launching the host."""
+    contents = app / "Contents"
+    for name in (
+        "bleng_ffi.framework",
+        "libbleng_ffi.dylib",
+        "BlengFfiNative.framework",
+    ):
+        if any(contents.rglob(name)):
+            raise SystemExit(f"unexpected second FFI image in {app}: {name}")
+
+    # Xcode's debug executable may be a trampoline into the host's debug dylib.
+    executable = contents / "MacOS" / app.stem
+    debug = executable.with_name(f"{executable.name}.debug.dylib")
+    image = debug if debug.is_file() else executable
+    exports = subprocess.check_output(
+        ["xcrun", "dyld_info", "-exports", image], text=True
+    )
+    slices = re.split(r"^.* \[([^\]]+)\]:$", exports, flags=re.MULTILINE)
+    if len(slices) == 1:
+        raise SystemExit(f"missing dyld export information for {image}")
+    for arch, table in zip(slices[1::2], slices[2::2], strict=True):
+        missing = {f"_{name}" for name in symbols} - set(table.split())
+        if missing:
+            raise SystemExit(
+                f"{image} [{arch}] missing {len(missing)} process exports: "
+                + ", ".join(sorted(missing)[:5])
+            )
+        print(f"flutter_macos_exports=verified arch={arch} symbols={len(symbols)}")
+
+
 def main(argv: list[str] | None = None) -> int:
     package_dir = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
@@ -58,15 +90,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=package_dir
-        / "ios/flutter_bleng/Sources/CBlengFfiAnchor/bleng_ffi_anchor.c",
+        help="override the output for a single C file (default: both Apple packages)",
+    )
+    parser.add_argument(
+        "--macos-app", type=Path, help="also verify the linked macOS host's exports"
     )
     parser.add_argument(
         "--check",
         action="store_true",
-        help="fail if the checked-in anchor file differs from the generated output",
+        help="fail if the checked-in anchors differ from the generated output",
     )
     args = parser.parse_args(argv)
+    if args.macos_app and not args.check:
+        parser.error("--macos-app requires --check")
 
     symbols = collect_symbols(args.generated_dir)
     if len(symbols) <= len(EXTRA_SYMBOLS):
@@ -77,26 +113,35 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     rendered = render_anchor_c(symbols)
 
-    if args.check:
-        if not args.output.is_file():
-            print(
-                f"generate-ios-ffi-anchor: missing {args.output}",
-                file=sys.stderr,
-            )
-            return 1
-        actual = args.output.read_text(encoding="utf-8")
-        if actual != rendered:
-            print(
-                f"generate-ios-ffi-anchor: {args.output} is stale; run `just flutter::generate`",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"flutter_ios_ffi_anchor=fresh symbols={len(symbols)}")
-        return 0
+    if args.output:
+        outputs = {args.output: rendered}
+    else:
+        anchor = Path("flutter_bleng/Sources/CBlengFfiAnchor")
+        outputs = {
+            package_dir / platform / anchor / "bleng_ffi_anchor.c": rendered
+            for platform in ("ios", "macos")
+        }
+        # Each Swift package must be self-contained in Flutter's copied package tree.
+        header = anchor / "include/bleng_ffi_anchor.h"
+        outputs[package_dir / "macos" / header] = (
+            package_dir / "ios" / header
+        ).read_text(encoding="utf-8")
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(rendered, encoding="utf-8", newline="\n")
-    print(f"flutter_ios_ffi_anchor=written symbols={len(symbols)} path={args.output}")
+    for path, expected in outputs.items():
+        if args.check:
+            if not path.is_file() or path.read_text(encoding="utf-8") != expected:
+                print(
+                    f"missing or stale {path}. Run `just flutter::generate`",
+                    file=sys.stderr,
+                )
+                return 1
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(expected, encoding="utf-8", newline="\n")
+    status = "fresh" if args.check else "written"
+    print(f"flutter_apple_ffi_anchors={status} symbols={len(symbols)}")
+    if args.macos_app:
+        check_macos_exports(args.macos_app, symbols)
     return 0
 
 

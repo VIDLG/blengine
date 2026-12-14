@@ -11,12 +11,14 @@ import 'package:hooks/hooks.dart';
 ///
 /// - **Android:** resolved at runtime via `DynamicLoadingSystem('libbleng_ffi.so')`
 ///   from the `dev.blengine:bleng` AAR packaged by Gradle.
-/// - **iOS:** resolved in-process via `LookupInProcess()` from the statically
-///   linked `BlengFfiNative.xcframework` declared by `ios/flutter_bleng/Package.swift`.
-/// - **macOS:** bundles `BLENG_MACOS_DYLIB` (or a local monorepo / vendored
-///   `libbleng_ffi.dylib`) when present, and otherwise falls back to
-///   `LookupInProcess()` for statically linked builds.
-void main(List<String> args) async {
+/// - **iOS and macOS:** SwiftPM links `BlengFfiNative.xcframework` statically.
+///   Only standalone macOS development processes may supply a dylib explicitly.
+Future<void> main(List<String> args) => buildAssets(args, Platform.environment);
+
+Future<void> buildAssets(
+  List<String> args,
+  Map<String, String> environment,
+) async {
   await build(args, (input, output) async {
     if (!input.config.buildCodeAssets) {
       return;
@@ -36,44 +38,21 @@ void main(List<String> args) async {
       return;
     }
 
-    if (targetOS == OS.iOS) {
-      output.assets.code.add(
-        CodeAsset(
-          package: input.packageName,
-          name: assetName,
-          linkMode: LookupInProcess(),
-        ),
-      );
-      return;
-    }
-
-    if (targetOS == OS.macOS) {
-      final dylib = _resolveMacOsDylib(input.packageRoot);
-      if (dylib != null) {
-        output.dependencies.add(dylib.uri);
-        output.assets.code.add(
-          CodeAsset(
-            package: input.packageName,
-            name: assetName,
-            linkMode: DynamicLoadingBundled(),
-            file: dylib.uri,
-          ),
-        );
-      } else {
-        output.assets.code.add(
-          CodeAsset(
-            package: input.packageName,
-            name: assetName,
-            linkMode: LookupInProcess(),
-          ),
-        );
-      }
-      return;
-    }
-
-    final overridePath = Platform.environment['BLENG_FFI_LIBRARY_PATH'];
+    // Xcode hosts already link the static image, even if a runner forwards
+    // developer overrides. The smoke test loads its own image in flutter_tester.
+    final overridePath = switch (targetOS) {
+      OS.iOS => null,
+      OS.macOS
+          when environment.containsKey('XCODE_VERSION_ACTUAL') ||
+              environment['BLENG_MACOS_SMOKE'] == '1' =>
+        null,
+      OS.macOS =>
+        environment['BLENG_MACOS_DYLIB'] ??
+            environment['BLENG_FFI_LIBRARY_PATH'],
+      _ => environment['BLENG_FFI_LIBRARY_PATH'],
+    };
     if (overridePath != null && overridePath.isNotEmpty) {
-      final file = File(overridePath);
+      final file = File(overridePath).absolute;
       if (file.existsSync()) {
         output.dependencies.add(file.uri);
         output.assets.code.add(
@@ -86,6 +65,9 @@ void main(List<String> args) async {
         );
         return;
       }
+      if (targetOS == OS.macOS) {
+        throw StateError('macOS FFI override does not exist: $overridePath');
+      }
     }
 
     output.assets.code.add(
@@ -96,34 +78,4 @@ void main(List<String> args) async {
       ),
     );
   });
-}
-
-File? _resolveMacOsDylib(Uri packageRoot) {
-  final envOverride =
-      Platform.environment['BLENG_MACOS_DYLIB'] ??
-      Platform.environment['BLENG_FFI_LIBRARY_PATH'];
-  if (envOverride != null && envOverride.isNotEmpty) {
-    final file = File(envOverride);
-    if (!file.existsSync()) {
-      throw StateError(
-        'BLENG_MACOS_DYLIB / BLENG_FFI_LIBRARY_PATH does not exist: $envOverride',
-      );
-    }
-    return file;
-  }
-
-  // Never fall back to `.work/cargo-target/debug/libbleng_ffi.dylib`, which is the plain
-  // metadata-only host build without `--features native-apple-owner`.
-  final candidates = <Uri>[
-    packageRoot.resolve('macos/Frameworks/libbleng_ffi.dylib'),
-    packageRoot.resolve('../../.work/cargo-target/apple/release/libbleng_ffi.dylib'),
-    packageRoot.resolve('../../.work/cargo-target/apple/debug/libbleng_ffi.dylib'),
-  ];
-  for (final uri in candidates) {
-    final file = File.fromUri(uri);
-    if (file.existsSync()) {
-      return file;
-    }
-  }
-  return null;
 }

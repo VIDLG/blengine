@@ -16,7 +16,7 @@ flowchart LR
     subgraph Core["L0: crates/bleng-core"]
         DTO["contract/ 规范契约"]
         GATE["BackendGate 门卫"]
-        ING["BackendEventIngress"]
+        ING["BackendEventIngressHandle"]
     end
 
     subgraph L1["L1: backends/*"]

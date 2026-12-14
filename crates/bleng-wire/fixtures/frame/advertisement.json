@@ -2,7 +2,7 @@
   "type": "event",
   "peripheral": "1",
   "rssi": -51,
-  "name": "BleHubMultiRfV2DKA",
+  "name": "RF-Test-A",
   "services": [
     "0000fff0-0000-1000-8000-00805f9b34fb"
   ]

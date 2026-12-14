@@ -411,21 +411,17 @@ function ConnectionSection(props: {
   const view = active === null ? undefined : state.connections[active];
 
   const pendingBanner =
-    state.pending === null ? null : (
-      <HStack gap={2} wrap="wrap" align="center" data-testid="pending-operation">
-        <Text color="secondary">connecting…</Text>
+    state.pending.length === 0 ? null : state.pending.map(({ requestId, peripheral }) => (
+      <HStack key={requestId} gap={2} wrap="wrap" align="center" data-testid="pending-operation">
+        <Text color="secondary">connecting… {peripheral}</Text>
         <Button
           size="sm"
           variant="secondary"
           label="Cancel"
-          onClick={() => {
-            if (state.pending !== null) {
-              send({ type: "cancel", operation: state.pending });
-            }
-          }}
+          onClick={() => send({ type: "cancel", operation: "connect", requestId })}
         />
       </HStack>
-    );
+    ));
 
   if (ids.length === 0 || view === undefined) {
     return (
@@ -515,6 +511,20 @@ function ConnectionSection(props: {
         />
       </HStack>
 
+      {view.unverifiedSession && (
+        <HStack gap={2} wrap="wrap">
+          <Text color="secondary">GATT observation lost. Disable any subscriptions and rediscover.</Text>
+          {Object.values(view.subscriptions).map((subscription) => (
+            <Button
+              key={subscription}
+              size="sm"
+              variant="secondary"
+              label={`Unsubscribe ${subscription}`}
+              onClick={() => send({ type: "unsubscribe", connection, session: view.unverifiedSession!, subscription })}
+            />
+          ))}
+        </HStack>
+      )}
       {view.services.length === 0 ? (
         <Text color="secondary">
           {view.gattSession === null ? "Discover GATT to list services." : "No services."}

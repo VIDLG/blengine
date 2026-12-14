@@ -109,6 +109,7 @@ interface CentralGattDiscoveryInterface {
 class CentralGattSession : CentralGattSessionInterface
 
 interface CentralGattSessionInterface {
+    suspend fun awaitInvalidated(timeoutMs: UInt)
     fun beginReadCharacteristic(characteristicId: ULong): CentralRead
     fun beginReadDescriptor(characteristicId: ULong, descriptorId: ULong): CentralDescriptorRead
     fun beginWriteCharacteristic(characteristicId: ULong, value: ByteArray, writeType: WriteType): CentralWrite

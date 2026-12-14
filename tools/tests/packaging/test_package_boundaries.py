@@ -1,8 +1,8 @@
-"""Package-line boundaries: the shipped native image is BLeng (`crates/bleng-ffi`).
+"""Package-line boundaries: the shipped native image is BLEngine (`crates/bleng-ffi`).
 
 `crates/blehub-uniffi` has been retired and folded into `crates/bleng-ffi` (exporting strictly
-`bleng_core` and `bleng_ffi`). The release path is three npm lines plus the BLeng AAR and the BLeng
-Apple package; this guard ensures retired fixture names never re-enter the release path.
+`bleng_core` and `bleng_ffi`). The release path includes npm, Flutter, the Android AAR and the
+Apple package. This guard keeps retired package names out of the release inputs.
 """
 
 from __future__ import annotations
@@ -10,19 +10,23 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[3]
 
-#: The inputs that decide what `just package::*` exports. `tools/packaging/apple_uniffi.py` builds
-#: both layouts, including the fixture, so it is deliberately not in this list.
+#: The inputs that decide what `just package::*` exports.
 RELEASE_PATH = (
     ROOT / "tools" / "packaging" / "dist.py",
     ROOT / "tools" / "tests" / "packaging" / "test_dist_consumer.py",
     ROOT / "tools" / "packaging" / "android_aar.py",
+    ROOT / "tools" / "packaging" / "apple_uniffi.py",
     ROOT / "just" / "package" / "mod.just",
     ROOT / ".github" / "workflows" / "packages.yml",
+    ROOT / ".github" / "workflows" / "release.yml",
+    ROOT / ".github" / "workflows" / "ci.yml",
 )
 
-#: Strings that only the BleHub fixture (or a deleted BleHub package line) would introduce.
+#: Previously retired image and package names.
 FIXTURE_MARKERS = (
     "blehub-uniffi",
     "blehub_uniffi",
@@ -40,7 +44,7 @@ PRODUCT_MARKER = "bleng-ffi"
 
 
 class PackageBoundaryTests(unittest.TestCase):
-    def test_release_path_never_names_the_blehub_fixture(self) -> None:
+    def test_release_path_excludes_retired_packages(self) -> None:
         for path in RELEASE_PATH:
             text = path.read_text(encoding="utf-8")
             for marker in FIXTURE_MARKERS:
@@ -49,6 +53,41 @@ class PackageBoundaryTests(unittest.TestCase):
                     text,
                     f"{path.relative_to(ROOT)} must not reference the {marker} fixture",
                 )
+
+    def test_apple_ci_and_release_use_audited_recipes(self) -> None:
+        for workflow, job in (("ci", "apple-and-web"), ("release", "build-apple")):
+            with self.subTest(workflow=workflow):
+                path = ROOT / ".github" / "workflows" / f"{workflow}.yml"
+                text = path.read_text(encoding="utf-8")
+                steps = yaml.safe_load(text)["jobs"][job]["steps"]
+                setup = next(
+                    step
+                    for step in steps
+                    if step.get("uses", "").startswith("prefix-dev/setup-pixi@")
+                )
+                self.assertIn("apple-ci", setup["with"]["environments"].split())
+                stage = next(
+                    step
+                    for step in steps
+                    if "ffi::apple-bleng-package" in step.get("run", "")
+                )
+                self.assertEqual(stage["env"]["BLENG_DIST"], "dist-apple")
+                commands = [
+                    line.strip()
+                    for line in stage["run"].splitlines()
+                    if line.strip().startswith("pixi run")
+                ]
+                self.assertEqual(
+                    commands,
+                    [
+                        "pixi run -e apple-ci just ffi::apple-bleng-package",
+                        "pixi run -e apple-ci just package::apple",
+                        "pixi run -e apple-ci just package::verify",
+                        "pixi run -e apple-ci just package::apple-smoke",
+                    ],
+                )
+                self.assertNotIn("tools.packaging.apple_uniffi", text)
+                self.assertNotIn("--bleng", text)
 
     def test_release_path_names_the_shipped_image(self) -> None:
         combined = "\n".join(path.read_text(encoding="utf-8") for path in RELEASE_PATH)

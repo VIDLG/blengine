@@ -1,8 +1,8 @@
 {
   "name": "@blengine/react-native-bleng-host",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
-  "description": "Formal downstream React Native consumer for the BLEngine BLeng package",
+  "description": "Formal downstream React Native consumer for the BLEngine package",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "jest --runInBand",

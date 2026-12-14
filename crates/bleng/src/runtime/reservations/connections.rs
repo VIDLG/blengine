@@ -22,6 +22,28 @@ pub(in crate::runtime) struct ConnectionReservations {
     by_peripheral: HashMap<PeripheralId, ConnectionReservation>,
 }
 
+impl super::ReservationCoordinator {
+    /// Dispatch gates intentionally capture broad evidence. Only the reserved pair
+    /// can bind a connection lane, including when that evidence is replayed.
+    pub(in crate::runtime) fn is_foreign_connected(&self, event: &BleEvent) -> bool {
+        let BleEvent::ConnectionStateChanged {
+            command_id,
+            connection_id,
+            result:
+                ConnectionStateResult::Ok {
+                    state: ConnectionState::Connected,
+                },
+        } = event
+        else {
+            return false;
+        };
+        !self
+            .connections
+            .reserved_for_conn(*connection_id)
+            .is_some_and(|link| command_id.is_some_and(|id| link.owns_root_command(id)))
+    }
+}
+
 impl ConnectionReservations {
     // Admission.
 
@@ -131,13 +153,14 @@ impl ConnectionReservations {
     delegate::delegate! {
         to |peripheral_id: PeripheralId| self.reserved_for_peripheral_mut(peripheral_id) {
             /// Registers a disconnect transition on an existing connection.
-            pub(in crate::runtime) fn reserve_disconnect(&mut self, command_id: CommandId);
+            pub(in crate::runtime) fn reserve_disconnect(&mut self, command_id: CommandId) -> CommandId;
 
             /// Registers a GATT discovery transition while preserving any committed database.
             pub(in crate::runtime) fn reserve_gatt_discovery(
                 &mut self,
                 command_id: CommandId,
                 session_id: GattSessionId,
+                validity: Option<tokio_util::sync::DropGuard>,
             );
 
             /// Registers a connection-local one-shot link or GATT I/O operation.
@@ -206,11 +229,14 @@ impl ConnectionReservations {
     // Dispatch and evidence.
 
     pub(in crate::runtime) fn is_foreign_disconnect(&self, event: &BleEvent) -> bool {
+        // Both variants end observation lanes. Only the link lifecycle commands
+        // can report a correlated end; an uncorrelated loss remains passive.
         if let BleEvent::ConnectionStateChanged {
             command_id: Some(command_id),
             connection_id,
             result:
-                ConnectionStateResult::Ok {
+                ConnectionStateResult::Err { .. }
+                | ConnectionStateResult::Ok {
                     state: ConnectionState::Disconnected,
                 },
         } = event

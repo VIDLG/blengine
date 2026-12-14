@@ -467,7 +467,7 @@ fn projected_pull_uses_the_one_existing_reader_and_invalid_timeout_cannot_steal_
 }
 
 #[test]
-fn projected_options_dispatch_only_the_canonical_blehub_predicate() {
+fn projected_options_dispatch_only_the_canonical_scan_predicate() {
     run(|| async {
         let canonical = ScanOptions {
             android: None,

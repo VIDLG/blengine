@@ -16,7 +16,7 @@ subpackages mirror `tools/` 1-to-1:
 - `rf/`: unified mobile RF runners (`rn` / `tauri` / `flutter`), CLI, evidence, action ledger, scene semantics, sniffer, and
   peripheral profile checks.
 - `scenes/`: cross-language handoff/receipt vocabularies, catalog, and plan schema.
-- `react_native/`: RN-specific autolinking cache, Pod preparation, API docs/site, topology,
+- `react_native/`: RN-specific autolinking cache, SwiftPM assembly, API docs/site, topology,
   minification rules, and recipe wiring.
 - `tauri/`: Tauri plugin JNI/minify/permissions, standalone workspace lock checks, Tauri API docs,
   and Tauri mobile bootstrap/scene alignment.
@@ -31,10 +31,13 @@ pixi run just test::tools
 pixi run just test::tools-fixture
 ```
 
-A test file that lives outside `tools/tests` and is not named by a recipe never runs, so it
-cannot be a contract; one such file drifted for months and asserted a `clean_work` policy row
-that no longer existed. `test_recipe_wiring.py::test_every_tool_test_file_is_reachable` fails
-on that shape.
+Pick one of the two commands. The combined run includes the full host suite plus the nRF fixture.
+[`test_discovery.py`](test_discovery.py) checks that Python tests are reachable, filters share a
+discovery root and the combined verification gate runs the ABI checks exactly once.
+
+By default each process prints one summary and the path to its complete log under `.work/logs/`.
+Each invocation gets a separate file. A failure includes a short excerpt and keeps its exit code.
+To stream a diagnostic run directly, set `BLENG_VERBOSE=true` on that invocation.
 
 `just test::tools` runs pytest with `-n auto --dist loadfile`: these cases are hardware-free and
 file-independent, counts are identical to a serial run, and one module stays on one worker. It
@@ -55,7 +58,8 @@ These slices intentionally overlap at shared evidence/lease boundaries. Their co
 be added as a coverage claim. For one-off narrowing, the raw filter remains available:
 
 ```sh
-pixi run just test::tools '*candidate*deadline*'
+pixi run just test::tools 'candidate or deadline'
+BLENG_VERBOSE=true pixi run just test::tools lifecycle
 ```
 
 Use canonical discovery from the repository root. Its direct equivalent for the full tooling suite is:
@@ -67,7 +71,7 @@ pixi run python -m pytest tools/tests -q -n auto --dist loadfile --durations=10
 `just test::tools-fixture` deliberately stays on `unittest discover`: it also loads the peripheral
 tree (`tests/peripherals/nrf52840`), which pytest must not collect.
 
-Save full output to an ignored log and give the invoking process a bounded deadline. A timeout
+Give the invoking process a bounded deadline. If a pytest filter matches no cases, exit code 5 is a failed selection. A timeout
 is not a test failure or a suite pass: inspect the last named case and attempt-owned processes
 before choosing a targeted diagnostic. Do not infer a hang from quiet output or automatically
 extend the budget.

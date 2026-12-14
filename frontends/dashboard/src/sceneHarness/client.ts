@@ -15,6 +15,7 @@ export interface TauriBlengClient {
   connectionEnd: typeof bleng.connectionEnd;
   beginDisconnect: typeof bleng.beginDisconnect;
   beginDiscoverGatt: typeof bleng.beginDiscoverGatt;
+  awaitGattInvalidated: typeof bleng.awaitGattInvalidated;
   beginReadCharacteristic: typeof bleng.beginReadCharacteristic;
   beginWriteCharacteristic: typeof bleng.beginWriteCharacteristic;
   beginReadDescriptor: typeof bleng.beginReadDescriptor;
@@ -41,6 +42,7 @@ export const liveTauriBlengClient: TauriBlengClient = {
   connectionEnd: bleng.connectionEnd,
   beginDisconnect: bleng.beginDisconnect,
   beginDiscoverGatt: bleng.beginDiscoverGatt,
+  awaitGattInvalidated: bleng.awaitGattInvalidated,
   beginReadCharacteristic: bleng.beginReadCharacteristic,
   beginWriteCharacteristic: bleng.beginWriteCharacteristic,
   beginReadDescriptor: bleng.beginReadDescriptor,

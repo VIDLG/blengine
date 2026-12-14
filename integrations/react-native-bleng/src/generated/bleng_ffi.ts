@@ -49,7 +49,7 @@ const FfiConverterTypeForeignConnectionEnd = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                reason: FfiConverterTypeConnectionEndReason.readFromCursor(c), 
+                reason: FfiConverterTypeConnectionEndReason.readFromCursor(c),
                 failure: FfiConverterOptionalTypeOperationFailure.readFromCursor(c)
             };
         }
@@ -60,7 +60,7 @@ const FfiConverterTypeForeignConnectionEnd = (() => {
         allocationSize(value: TypeName): number {
             return FfiConverterTypeConnectionEndReason.allocationSize(value.reason) +
              FfiConverterOptionalTypeOperationFailure.allocationSize(value.failure);
-            
+
         }
     };
     return new FFIConverter();
@@ -95,7 +95,7 @@ const FfiConverterTypeForeignGattDescriptor = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                id: FfiConverterUInt64.readFromCursor(c), 
+                id: FfiConverterUInt64.readFromCursor(c),
                 uuid: FfiConverterTypeBluetoothUuid.readFromCursor(c)
             };
         }
@@ -106,7 +106,7 @@ const FfiConverterTypeForeignGattDescriptor = (() => {
         allocationSize(value: TypeName): number {
             return FfiConverterUInt64.allocationSize(value.id) +
              FfiConverterTypeBluetoothUuid.allocationSize(value.uuid);
-            
+
         }
     };
     return new FFIConverter();
@@ -143,9 +143,9 @@ const FfiConverterTypeForeignGattCharacteristic = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                id: FfiConverterUInt64.readFromCursor(c), 
-                uuid: FfiConverterTypeBluetoothUuid.readFromCursor(c), 
-                properties: FfiConverterTypeCharacteristicProperties.readFromCursor(c), 
+                id: FfiConverterUInt64.readFromCursor(c),
+                uuid: FfiConverterTypeBluetoothUuid.readFromCursor(c),
+                properties: FfiConverterTypeCharacteristicProperties.readFromCursor(c),
                 descriptors: FfiConverterSequenceTypeForeignGattDescriptor.readFromCursor(c)
             };
         }
@@ -160,7 +160,7 @@ const FfiConverterTypeForeignGattCharacteristic = (() => {
              FfiConverterTypeBluetoothUuid.allocationSize(value.uuid) +
              FfiConverterTypeCharacteristicProperties.allocationSize(value.properties) +
              FfiConverterSequenceTypeForeignGattDescriptor.allocationSize(value.descriptors);
-            
+
         }
     };
     return new FFIConverter();
@@ -197,9 +197,9 @@ const FfiConverterTypeForeignGattService = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                id: FfiConverterUInt64.readFromCursor(c), 
-                uuid: FfiConverterTypeBluetoothUuid.readFromCursor(c), 
-                primary: FfiConverterBool.readFromCursor(c), 
+                id: FfiConverterUInt64.readFromCursor(c),
+                uuid: FfiConverterTypeBluetoothUuid.readFromCursor(c),
+                primary: FfiConverterBool.readFromCursor(c),
                 characteristics: FfiConverterSequenceTypeForeignGattCharacteristic.readFromCursor(c)
             };
         }
@@ -214,7 +214,7 @@ const FfiConverterTypeForeignGattService = (() => {
              FfiConverterTypeBluetoothUuid.allocationSize(value.uuid) +
              FfiConverterBool.allocationSize(value.primary) +
              FfiConverterSequenceTypeForeignGattCharacteristic.allocationSize(value.characteristics);
-            
+
         }
     };
     return new FFIConverter();
@@ -289,7 +289,7 @@ const FfiConverterTypeForeignNotificationBatch = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                values: FfiConverterSequenceBytes.readFromCursor(c), 
+                values: FfiConverterSequenceBytes.readFromCursor(c),
                 ended: FfiConverterOptionalTypeForeignNotificationEndReason.readFromCursor(c)
             };
         }
@@ -300,7 +300,7 @@ const FfiConverterTypeForeignNotificationBatch = (() => {
         allocationSize(value: TypeName): number {
             return FfiConverterSequenceBytes.allocationSize(value.values) +
              FfiConverterOptionalTypeForeignNotificationEndReason.allocationSize(value.ended);
-            
+
         }
     };
     return new FFIConverter();
@@ -334,9 +334,9 @@ const FfiConverterTypeForeignNotificationDeliverySnapshot = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                queuedValues: FfiConverterUInt64.readFromCursor(c), 
-                queuedBytes: FfiConverterUInt64.readFromCursor(c), 
-                bound: FfiConverterBool.readFromCursor(c), 
+                queuedValues: FfiConverterUInt64.readFromCursor(c),
+                queuedBytes: FfiConverterUInt64.readFromCursor(c),
+                bound: FfiConverterBool.readFromCursor(c),
                 pullPending: FfiConverterBool.readFromCursor(c)
             };
         }
@@ -351,7 +351,7 @@ const FfiConverterTypeForeignNotificationDeliverySnapshot = (() => {
              FfiConverterUInt64.allocationSize(value.queuedBytes) +
              FfiConverterBool.allocationSize(value.bound) +
              FfiConverterBool.allocationSize(value.pullPending);
-            
+
         }
     };
     return new FFIConverter();
@@ -386,7 +386,7 @@ const FfiConverterTypeForeignOwnerClose = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                ownerClosed: FfiConverterBool.readFromCursor(c), 
+                ownerClosed: FfiConverterBool.readFromCursor(c),
                 failure: FfiConverterOptionalTypeOperationFailure.readFromCursor(c)
             };
         }
@@ -397,7 +397,7 @@ const FfiConverterTypeForeignOwnerClose = (() => {
         allocationSize(value: TypeName): number {
             return FfiConverterBool.allocationSize(value.ownerClosed) +
              FfiConverterOptionalTypeOperationFailure.allocationSize(value.failure);
-            
+
         }
     };
     return new FFIConverter();
@@ -439,7 +439,7 @@ const FfiConverterTypeForeignOwnerStart = (() => {
         }
         allocationSize(value: TypeName): number {
             return FfiConverterTypeAdapterSnapshot.allocationSize(value.adapterSnapshot);
-            
+
         }
     };
     return new FFIConverter();
@@ -526,7 +526,7 @@ const FfiConverterTypeForeignResourceCount = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                name: FfiConverterString.readFromCursor(c), 
+                name: FfiConverterString.readFromCursor(c),
                 count: FfiConverterUInt64.readFromCursor(c)
             };
         }
@@ -537,7 +537,7 @@ const FfiConverterTypeForeignResourceCount = (() => {
         allocationSize(value: TypeName): number {
             return FfiConverterString.allocationSize(value.name) +
              FfiConverterUInt64.allocationSize(value.count);
-            
+
         }
     };
     return new FFIConverter();
@@ -555,7 +555,7 @@ export const BlengFfiError = (() => {
 
     type Operation__interface = {
         tag: BlengFfiError_Tags.Operation;
-        inner: 
+        inner:
 Readonly<{failure: OperationFailure}>
     };
     class Operation_ extends UniffiError implements Operation__interface {
@@ -565,7 +565,7 @@ Readonly<{failure: OperationFailure}>
          */
         readonly [uniffiTypeNameSymbol] = "BlengFfiError";
         readonly tag = BlengFfiError_Tags.Operation;
-        readonly inner: 
+        readonly inner:
 Readonly<{failure: OperationFailure}>;
         constructor(
 inner: {failure: OperationFailure }) {
@@ -585,7 +585,7 @@ inner: {failure: OperationFailure }): Operation_ {
             return Operation_.instanceOf(obj);
         }
 
-        static getInner(obj: Operation_): 
+        static getInner(obj: Operation_):
 Readonly<{failure: OperationFailure}> {
             return obj.inner;
         }
@@ -660,7 +660,7 @@ export const ForeignBondProgress = (() => {
 
     type State__interface = {
         tag: ForeignBondProgress_Tags.State;
-        inner: 
+        inner:
 Readonly<{state: BondState; ended: boolean}>
     };
     class State_ extends UniffiEnum implements State__interface {
@@ -670,7 +670,7 @@ Readonly<{state: BondState; ended: boolean}>
          */
         readonly [uniffiTypeNameSymbol] = "ForeignBondProgress";
         readonly tag = ForeignBondProgress_Tags.State;
-        readonly inner: 
+        readonly inner:
 Readonly<{state: BondState; ended: boolean}>;
         constructor(
 inner: {state: BondState; ended: boolean }) {
@@ -719,7 +719,7 @@ inner: {state: BondState; ended: boolean }): State_ {
 
     return Object.freeze({
         instanceOf,
-  State: State_, 
+  State: State_,
   Ended: Ended_
     });
 
@@ -780,7 +780,7 @@ const FfiConverterTypeForeignBondProgress = (() => {
 })();
 
 export interface CentralBondLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     nextState(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<ForeignBondProgress>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<BondState>;
@@ -803,9 +803,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralBondObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -844,7 +844,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async nextState(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<ForeignBondProgress> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -883,7 +883,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<BondState> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -922,7 +922,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -938,11 +938,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralBondObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralBondObjectFactory: UniffiObjectFactory<CentralBondLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralBondLike {
         const instance = Object.create(CentralBond.prototype);
@@ -952,7 +952,7 @@ const uniffiTypeCentralBondObjectFactory: UniffiObjectFactory<CentralBondLike> =
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -997,7 +997,7 @@ const FfiConverterTypeCentralBond = new FfiConverterObject(uniffiTypeCentralBond
  * Single-consumer disconnect result with independent cancellation.
  */
 export interface CentralDisconnectLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 }
@@ -1022,9 +1022,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralDisconnectObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -1063,7 +1063,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -1090,7 +1090,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -1106,11 +1106,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralDisconnectObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralDisconnectObjectFactory: UniffiObjectFactory<CentralDisconnectLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralDisconnectLike {
         const instance = Object.create(CentralDisconnect.prototype);
@@ -1120,7 +1120,7 @@ const uniffiTypeCentralDisconnectObjectFactory: UniffiObjectFactory<CentralDisco
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -1162,7 +1162,7 @@ const uniffiTypeCentralDisconnectObjectFactory: UniffiObjectFactory<CentralDisco
 const FfiConverterTypeCentralDisconnect = new FfiConverterObject(uniffiTypeCentralDisconnectObjectFactory);
 
 export interface CentralNotificationDisableLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 }
@@ -1184,9 +1184,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralNotificationDisableObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -1225,7 +1225,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -1252,7 +1252,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -1268,11 +1268,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralNotificationDisableObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralNotificationDisableObjectFactory: UniffiObjectFactory<CentralNotificationDisableLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralNotificationDisableLike {
         const instance = Object.create(CentralNotificationDisable.prototype);
@@ -1282,7 +1282,7 @@ const uniffiTypeCentralNotificationDisableObjectFactory: UniffiObjectFactory<Cen
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -1336,7 +1336,7 @@ export const ForeignNotificationObservation = (() => {
 
     type Value__interface = {
         tag: ForeignNotificationObservation_Tags.Value;
-        inner: 
+        inner:
 Readonly<{value: ArrayBuffer}>
     };
     class Value_ extends UniffiEnum implements Value__interface {
@@ -1346,7 +1346,7 @@ Readonly<{value: ArrayBuffer}>
          */
         readonly [uniffiTypeNameSymbol] = "ForeignNotificationObservation";
         readonly tag = ForeignNotificationObservation_Tags.Value;
-        readonly inner: 
+        readonly inner:
 Readonly<{value: ArrayBuffer}>;
         constructor(
 inner: {value: ArrayBuffer }) {
@@ -1367,7 +1367,7 @@ inner: {value: ArrayBuffer }): Value_ {
 
     type Ended__interface = {
         tag: ForeignNotificationObservation_Tags.Ended;
-        inner: 
+        inner:
 Readonly<{reason: ForeignNotificationEndReason}>
     };
     class Ended_ extends UniffiEnum implements Ended__interface {
@@ -1377,7 +1377,7 @@ Readonly<{reason: ForeignNotificationEndReason}>
          */
         readonly [uniffiTypeNameSymbol] = "ForeignNotificationObservation";
         readonly tag = ForeignNotificationObservation_Tags.Ended;
-        readonly inner: 
+        readonly inner:
 Readonly<{reason: ForeignNotificationEndReason}>;
         constructor(
 inner: {reason: ForeignNotificationEndReason }) {
@@ -1402,7 +1402,7 @@ inner: {reason: ForeignNotificationEndReason }): Ended_ {
 
     return Object.freeze({
         instanceOf,
-  Value: Value_, 
+  Value: Value_,
   Ended: Ended_
     });
 
@@ -1466,7 +1466,7 @@ const FfiConverterTypeForeignNotificationObservation = (() => {
 })();
 
 export interface CentralNotificationsLike {
-    
+
     beginDisable() /*throws*/: CentralNotificationDisableLike;
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     deliverySnapshot(): ForeignNotificationDeliverySnapshot;
@@ -1498,9 +1498,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralNotificationsObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     beginDisable(): CentralNotificationDisableLike /*throws*/ {
     return FfiConverterTypeCentralNotificationDisable.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -1512,7 +1512,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -1551,7 +1551,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     deliverySnapshot(): ForeignNotificationDeliverySnapshot {
     const __rb: Uint8Array = uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => {
@@ -1567,7 +1567,7 @@ private constructor(pointer: UniffiHandle) {
         nativeModule().rustbuffer_free(__rb);
     }
     }
-    
+
     detach(): void {uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => { nativeModule().ubrn_uniffi_bleng_ffi_fn_method_centralnotifications_detach(
                 uniffiTypeCentralNotificationsObjectFactory.clonePointer(this),
@@ -1576,7 +1576,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     );
     }
-    
+
     async nextObservation(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<ForeignNotificationObservation> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -1615,7 +1615,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 /**
  * Batched pull: waits up to `timeout_ms` for the first item, then returns up to `max_values`
  * (clamped to 1..=256) already-buffered values in one crossing. Same single-pull rule as
@@ -1659,7 +1659,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<NotificationMode | undefined> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -1698,7 +1698,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -1714,11 +1714,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralNotificationsObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralNotificationsObjectFactory: UniffiObjectFactory<CentralNotificationsLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralNotificationsLike {
         const instance = Object.create(CentralNotifications.prototype);
@@ -1728,7 +1728,7 @@ const uniffiTypeCentralNotificationsObjectFactory: UniffiObjectFactory<CentralNo
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -1770,7 +1770,7 @@ const uniffiTypeCentralNotificationsObjectFactory: UniffiObjectFactory<CentralNo
 const FfiConverterTypeCentralNotifications = new FfiConverterObject(uniffiTypeCentralNotificationsObjectFactory);
 
 export interface CentralReadLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<ArrayBuffer>;
 }
@@ -1792,9 +1792,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralReadObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -1833,7 +1833,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<ArrayBuffer> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -1872,7 +1872,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -1888,11 +1888,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralReadObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralReadObjectFactory: UniffiObjectFactory<CentralReadLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralReadLike {
         const instance = Object.create(CentralRead.prototype);
@@ -1902,7 +1902,7 @@ const uniffiTypeCentralReadObjectFactory: UniffiObjectFactory<CentralReadLike> =
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -1944,7 +1944,7 @@ const uniffiTypeCentralReadObjectFactory: UniffiObjectFactory<CentralReadLike> =
 const FfiConverterTypeCentralRead = new FfiConverterObject(uniffiTypeCentralReadObjectFactory);
 
 export interface CentralDescriptorReadLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<ArrayBuffer>;
 }
@@ -1966,9 +1966,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralDescriptorReadObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -2007,7 +2007,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<ArrayBuffer> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -2046,7 +2046,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -2062,11 +2062,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralDescriptorReadObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralDescriptorReadObjectFactory: UniffiObjectFactory<CentralDescriptorReadLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralDescriptorReadLike {
         const instance = Object.create(CentralDescriptorRead.prototype);
@@ -2076,7 +2076,7 @@ const uniffiTypeCentralDescriptorReadObjectFactory: UniffiObjectFactory<CentralD
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -2118,7 +2118,7 @@ const uniffiTypeCentralDescriptorReadObjectFactory: UniffiObjectFactory<CentralD
 const FfiConverterTypeCentralDescriptorRead = new FfiConverterObject(uniffiTypeCentralDescriptorReadObjectFactory);
 
 export interface CentralWriteLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 }
@@ -2140,9 +2140,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralWriteObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -2181,7 +2181,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -2208,7 +2208,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -2224,11 +2224,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralWriteObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralWriteObjectFactory: UniffiObjectFactory<CentralWriteLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralWriteLike {
         const instance = Object.create(CentralWrite.prototype);
@@ -2238,7 +2238,7 @@ const uniffiTypeCentralWriteObjectFactory: UniffiObjectFactory<CentralWriteLike>
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -2280,7 +2280,7 @@ const uniffiTypeCentralWriteObjectFactory: UniffiObjectFactory<CentralWriteLike>
 const FfiConverterTypeCentralWrite = new FfiConverterObject(uniffiTypeCentralWriteObjectFactory);
 
 export interface CentralDescriptorWriteLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 }
@@ -2302,9 +2302,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralDescriptorWriteObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -2343,7 +2343,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -2370,7 +2370,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -2386,11 +2386,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralDescriptorWriteObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralDescriptorWriteObjectFactory: UniffiObjectFactory<CentralDescriptorWriteLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralDescriptorWriteLike {
         const instance = Object.create(CentralDescriptorWrite.prototype);
@@ -2400,7 +2400,7 @@ const uniffiTypeCentralDescriptorWriteObjectFactory: UniffiObjectFactory<Central
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -2445,7 +2445,11 @@ const FfiConverterTypeCentralDescriptorWrite = new FfiConverterObject(uniffiType
  * Owner- and session-scoped GATT capability holding the discovered flat attribute tree.
  */
 export interface CentralGattSessionLike {
-    
+
+/**
+ * Waits for this particular database to retire. A timeout leaves the observation reusable.
+ */
+    awaitInvalidated(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
     beginEnableNotifications(characteristicId: bigint, mode: NotificationModeRequest) /*throws*/: CentralNotificationsLike;
     beginReadCharacteristic(characteristicId: bigint) /*throws*/: CentralReadLike;
     beginReadDescriptor(characteristicId: bigint, descriptorId: bigint) /*throws*/: CentralDescriptorReadLike;
@@ -2478,9 +2482,39 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralGattSessionObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
+/**
+ * Waits for this particular database to retire. A timeout leaves the observation reusable.
+ */
+    async awaitInvalidated(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_bleng_ffi_fn_method_centralgattsession_await_invalidated(
+                    uniffiTypeCentralGattSessionObjectFactory.clonePointer(this),FfiConverterUInt32.lower(timeoutMs, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_poll_void,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_cancel_void,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_complete_void,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_free_void,
+            /*liftFunc:*/ (_v) => {},
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+
     beginEnableNotifications(characteristicId: bigint, mode: NotificationModeRequest): CentralNotificationsLike /*throws*/ {
     return FfiConverterTypeCentralNotifications.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -2494,7 +2528,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginReadCharacteristic(characteristicId: bigint): CentralReadLike /*throws*/ {
     return FfiConverterTypeCentralRead.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -2507,7 +2541,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginReadDescriptor(characteristicId: bigint, descriptorId: bigint): CentralDescriptorReadLike /*throws*/ {
     return FfiConverterTypeCentralDescriptorRead.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -2521,7 +2555,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginWriteCharacteristic(characteristicId: bigint, value: ArrayBuffer, writeType: WriteType): CentralWriteLike /*throws*/ {
     return FfiConverterTypeCentralWrite.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -2536,7 +2570,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginWriteDescriptor(characteristicId: bigint, descriptorId: bigint, value: ArrayBuffer): CentralDescriptorWriteLike /*throws*/ {
     return FfiConverterTypeCentralDescriptorWrite.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -2551,7 +2585,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     sameSession(other: CentralGattSessionLike): boolean {
     return FfiConverterBool.lift(uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => {
@@ -2563,7 +2597,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
 /**
  * Returns the entire discovered GATT tree in one FFI crossing.
  */
@@ -2582,7 +2616,7 @@ private constructor(pointer: UniffiHandle) {
         nativeModule().rustbuffer_free(__rb);
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -2598,11 +2632,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralGattSessionObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralGattSessionObjectFactory: UniffiObjectFactory<CentralGattSessionLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralGattSessionLike {
         const instance = Object.create(CentralGattSession.prototype);
@@ -2612,7 +2646,7 @@ const uniffiTypeCentralGattSessionObjectFactory: UniffiObjectFactory<CentralGatt
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -2654,7 +2688,7 @@ const uniffiTypeCentralGattSessionObjectFactory: UniffiObjectFactory<CentralGatt
 const FfiConverterTypeCentralGattSession = new FfiConverterObject(uniffiTypeCentralGattSessionObjectFactory);
 
 export interface CentralGattDiscoveryLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CentralGattSessionLike>;
 }
@@ -2676,9 +2710,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralGattDiscoveryObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -2717,7 +2751,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<CentralGattSessionLike> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -2747,7 +2781,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -2763,11 +2797,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralGattDiscoveryObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralGattDiscoveryObjectFactory: UniffiObjectFactory<CentralGattDiscoveryLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralGattDiscoveryLike {
         const instance = Object.create(CentralGattDiscovery.prototype);
@@ -2777,7 +2811,7 @@ const uniffiTypeCentralGattDiscoveryObjectFactory: UniffiObjectFactory<CentralGa
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -2819,7 +2853,7 @@ const uniffiTypeCentralGattDiscoveryObjectFactory: UniffiObjectFactory<CentralGa
 const FfiConverterTypeCentralGattDiscovery = new FfiConverterObject(uniffiTypeCentralGattDiscoveryObjectFactory);
 
 export interface CentralMtuLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<MtuInfo>;
 }
@@ -2841,9 +2875,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralMtuObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -2882,7 +2916,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<MtuInfo> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -2921,7 +2955,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -2937,11 +2971,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralMtuObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralMtuObjectFactory: UniffiObjectFactory<CentralMtuLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralMtuLike {
         const instance = Object.create(CentralMtu.prototype);
@@ -2951,7 +2985,7 @@ const uniffiTypeCentralMtuObjectFactory: UniffiObjectFactory<CentralMtuLike> = (
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -2993,7 +3027,7 @@ const uniffiTypeCentralMtuObjectFactory: UniffiObjectFactory<CentralMtuLike> = (
 const FfiConverterTypeCentralMtu = new FfiConverterObject(uniffiTypeCentralMtuObjectFactory);
 
 export interface CentralRssiLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<number>;
 }
@@ -3015,9 +3049,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralRssiObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -3056,7 +3090,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<number> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -3086,7 +3120,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -3102,11 +3136,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralRssiObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralRssiObjectFactory: UniffiObjectFactory<CentralRssiLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralRssiLike {
         const instance = Object.create(CentralRssi.prototype);
@@ -3116,7 +3150,7 @@ const uniffiTypeCentralRssiObjectFactory: UniffiObjectFactory<CentralRssiLike> =
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -3161,7 +3195,7 @@ const FfiConverterTypeCentralRssi = new FfiConverterObject(uniffiTypeCentralRssi
  * One bounded GATT-cache refresh receipt.
  */
 export interface CentralRefreshGattCacheLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 }
@@ -3186,9 +3220,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralRefreshGattCacheObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -3227,7 +3261,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -3254,7 +3288,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -3270,11 +3304,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralRefreshGattCacheObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralRefreshGattCacheObjectFactory: UniffiObjectFactory<CentralRefreshGattCacheLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralRefreshGattCacheLike {
         const instance = Object.create(CentralRefreshGattCache.prototype);
@@ -3284,7 +3318,7 @@ const uniffiTypeCentralRefreshGattCacheObjectFactory: UniffiObjectFactory<Centra
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -3326,7 +3360,7 @@ const uniffiTypeCentralRefreshGattCacheObjectFactory: UniffiObjectFactory<Centra
 const FfiConverterTypeCentralRefreshGattCache = new FfiConverterObject(uniffiTypeCentralRefreshGattCacheObjectFactory);
 
 export interface CentralConnectionPriorityLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 }
@@ -3348,9 +3382,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralConnectionPriorityObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -3389,7 +3423,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -3416,7 +3450,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -3432,11 +3466,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralConnectionPriorityObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralConnectionPriorityObjectFactory: UniffiObjectFactory<CentralConnectionPriorityLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralConnectionPriorityLike {
         const instance = Object.create(CentralConnectionPriority.prototype);
@@ -3446,7 +3480,7 @@ const uniffiTypeCentralConnectionPriorityObjectFactory: UniffiObjectFactory<Cent
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -3491,7 +3525,7 @@ const FfiConverterTypeCentralConnectionPriority = new FfiConverterObject(uniffiT
  * Owner-bound connection capability.
  */
 export interface CentralConnectionLike {
-    
+
 /**
  * The one terminal this link has, retained after it happens.
  */
@@ -3530,9 +3564,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralConnectionObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
 /**
  * The one terminal this link has, retained after it happens.
  */
@@ -3574,7 +3608,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     beginCreateBond(pin: string | undefined): CentralBondLike /*throws*/ {
     return FfiConverterTypeCentralBond.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -3587,7 +3621,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginDisconnect(): CentralDisconnectLike /*throws*/ {
     return FfiConverterTypeCentralDisconnect.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -3599,7 +3633,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginDiscoverGatt(): CentralGattDiscoveryLike /*throws*/ {
     return FfiConverterTypeCentralGattDiscovery.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -3611,7 +3645,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginQueryMtu(): CentralMtuLike /*throws*/ {
     return FfiConverterTypeCentralMtu.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -3623,7 +3657,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginReadRssi(): CentralRssiLike /*throws*/ {
     return FfiConverterTypeCentralRssi.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -3635,7 +3669,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginRefreshGattCache(): CentralRefreshGattCacheLike /*throws*/ {
     return FfiConverterTypeCentralRefreshGattCache.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -3647,7 +3681,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginRemoveBond(): CentralBondLike /*throws*/ {
     return FfiConverterTypeCentralBond.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -3659,7 +3693,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginRequestMtu(mtu: number): CentralMtuLike /*throws*/ {
     return FfiConverterTypeCentralMtu.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -3672,7 +3706,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginSetConnectionPriority(priority: ConnectionPriority): CentralConnectionPriorityLike /*throws*/ {
     return FfiConverterTypeCentralConnectionPriority.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -3685,7 +3719,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     isConnected(): boolean {
     return FfiConverterBool.lift(uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => {
@@ -3696,7 +3730,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     localName(): string | undefined {
     const __rb: Uint8Array = uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => {
@@ -3712,7 +3746,7 @@ private constructor(pointer: UniffiHandle) {
         nativeModule().rustbuffer_free(__rb);
     }
     }
-    
+
     sameConnection(other: CentralConnectionLike): boolean {
     return FfiConverterBool.lift(uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => {
@@ -3724,7 +3758,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -3740,11 +3774,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralConnectionObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralConnectionObjectFactory: UniffiObjectFactory<CentralConnectionLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralConnectionLike {
         const instance = Object.create(CentralConnection.prototype);
@@ -3754,7 +3788,7 @@ const uniffiTypeCentralConnectionObjectFactory: UniffiObjectFactory<CentralConne
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -3799,7 +3833,7 @@ const FfiConverterTypeCentralConnection = new FfiConverterObject(uniffiTypeCentr
  * Single-consumer connect result with independent cancellation.
  */
 export interface CentralConnectLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CentralConnectionLike>;
 }
@@ -3824,9 +3858,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralConnectObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -3865,7 +3899,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<CentralConnectionLike> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -3895,7 +3929,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -3911,11 +3945,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralConnectObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralConnectObjectFactory: UniffiObjectFactory<CentralConnectLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralConnectLike {
         const instance = Object.create(CentralConnect.prototype);
@@ -3925,7 +3959,7 @@ const uniffiTypeCentralConnectObjectFactory: UniffiObjectFactory<CentralConnectL
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -3970,7 +4004,7 @@ const FfiConverterTypeCentralConnect = new FfiConverterObject(uniffiTypeCentralC
  * A fixed owner-scoped capability, not a native handle or a strong owner reference.
  */
 export interface CentralPeripheralLike {
-    
+
 /**
  * Submits through this peripheral's central while its mutex guards against concurrent close.
  */
@@ -4000,9 +4034,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralPeripheralObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
 /**
  * Submits through this peripheral's central while its mutex guards against concurrent close.
  */
@@ -4018,7 +4052,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     key(): string {
     const __rb: Uint8Array = uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => {
@@ -4034,7 +4068,7 @@ private constructor(pointer: UniffiHandle) {
         nativeModule().rustbuffer_free(__rb);
     }
     }
-    
+
     localName(): string | undefined {
     const __rb: Uint8Array = uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => {
@@ -4050,7 +4084,7 @@ private constructor(pointer: UniffiHandle) {
         nativeModule().rustbuffer_free(__rb);
     }
     }
-    
+
     samePeripheral(other: CentralPeripheralLike): boolean {
     return FfiConverterBool.lift(uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => {
@@ -4062,7 +4096,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -4078,11 +4112,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralPeripheralObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralPeripheralObjectFactory: UniffiObjectFactory<CentralPeripheralLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralPeripheralLike {
         const instance = Object.create(CentralPeripheral.prototype);
@@ -4092,7 +4126,7 @@ const uniffiTypeCentralPeripheralObjectFactory: UniffiObjectFactory<CentralPerip
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -4164,12 +4198,12 @@ const FfiConverterTypeForeignScanAdvertisement = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                peripheral: FfiConverterTypeCentralPeripheral.readFromCursor(c), 
-                localName: FfiConverterOptionalString.readFromCursor(c), 
-                advertisedServices: FfiConverterSequenceTypeBluetoothUuid.readFromCursor(c), 
-                manufacturerData: FfiConverterSequenceTypeManufacturerData.readFromCursor(c), 
-                serviceData: FfiConverterSequenceTypeServiceData.readFromCursor(c), 
-                rssi: FfiConverterOptionalInt16.readFromCursor(c), 
+                peripheral: FfiConverterTypeCentralPeripheral.readFromCursor(c),
+                localName: FfiConverterOptionalString.readFromCursor(c),
+                advertisedServices: FfiConverterSequenceTypeBluetoothUuid.readFromCursor(c),
+                manufacturerData: FfiConverterSequenceTypeManufacturerData.readFromCursor(c),
+                serviceData: FfiConverterSequenceTypeServiceData.readFromCursor(c),
+                rssi: FfiConverterOptionalInt16.readFromCursor(c),
                 connectable: FfiConverterOptionalBoolean.readFromCursor(c)
             };
         }
@@ -4190,7 +4224,7 @@ const FfiConverterTypeForeignScanAdvertisement = (() => {
              FfiConverterSequenceTypeServiceData.allocationSize(value.serviceData) +
              FfiConverterOptionalInt16.allocationSize(value.rssi) +
              FfiConverterOptionalBoolean.allocationSize(value.connectable);
-            
+
         }
     };
     return new FFIConverter();
@@ -4259,7 +4293,7 @@ const FfiConverterTypeForeignScanEnd = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                reason: FfiConverterTypeForeignScanEndReason.readFromCursor(c), 
+                reason: FfiConverterTypeForeignScanEndReason.readFromCursor(c),
                 failure: FfiConverterOptionalTypeOperationFailure.readFromCursor(c)
             };
         }
@@ -4270,7 +4304,7 @@ const FfiConverterTypeForeignScanEnd = (() => {
         allocationSize(value: TypeName): number {
             return FfiConverterTypeForeignScanEndReason.allocationSize(value.reason) +
              FfiConverterOptionalTypeOperationFailure.allocationSize(value.failure);
-            
+
         }
     };
     return new FFIConverter();
@@ -4305,7 +4339,7 @@ const FfiConverterTypeForeignScanBatch = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                advertisements: FfiConverterSequenceTypeForeignScanAdvertisement.readFromCursor(c), 
+                advertisements: FfiConverterSequenceTypeForeignScanAdvertisement.readFromCursor(c),
                 ended: FfiConverterOptionalTypeForeignScanEnd.readFromCursor(c)
             };
         }
@@ -4316,7 +4350,7 @@ const FfiConverterTypeForeignScanBatch = (() => {
         allocationSize(value: TypeName): number {
             return FfiConverterSequenceTypeForeignScanAdvertisement.allocationSize(value.advertisements) +
              FfiConverterOptionalTypeForeignScanEnd.allocationSize(value.ended);
-            
+
         }
     };
     return new FFIConverter();
@@ -4353,9 +4387,9 @@ const FfiConverterTypeForeignScanDeliverySnapshot = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                queuedAdvertisements: FfiConverterUInt64.readFromCursor(c), 
-                queuedBytes: FfiConverterUInt64.readFromCursor(c), 
-                queuedStopBytes: FfiConverterUInt64.readFromCursor(c), 
+                queuedAdvertisements: FfiConverterUInt64.readFromCursor(c),
+                queuedBytes: FfiConverterUInt64.readFromCursor(c),
+                queuedStopBytes: FfiConverterUInt64.readFromCursor(c),
                 pullPending: FfiConverterBool.readFromCursor(c)
             };
         }
@@ -4370,7 +4404,7 @@ const FfiConverterTypeForeignScanDeliverySnapshot = (() => {
              FfiConverterUInt64.allocationSize(value.queuedBytes) +
              FfiConverterUInt64.allocationSize(value.queuedStopBytes) +
              FfiConverterBool.allocationSize(value.pullPending);
-            
+
         }
     };
     return new FFIConverter();
@@ -4485,7 +4519,7 @@ export const CentralFfiError = (() => {
 
     type Timeout__interface = {
         tag: CentralFfiError_Tags.Timeout;
-        inner: 
+        inner:
 Readonly<{detail: string}>
     };
     /**
@@ -4498,7 +4532,7 @@ Readonly<{detail: string}>
          */
         readonly [uniffiTypeNameSymbol] = "CentralFfiError";
         readonly tag = CentralFfiError_Tags.Timeout;
-        readonly inner: 
+        readonly inner:
 Readonly<{detail: string}>;
         constructor(
 inner: {detail: string }) {
@@ -4518,7 +4552,7 @@ inner: {detail: string }): Timeout_ {
             return Timeout_.instanceOf(obj);
         }
 
-        static getInner(obj: Timeout_): 
+        static getInner(obj: Timeout_):
 Readonly<{detail: string}> {
             return obj.inner;
         }
@@ -4527,7 +4561,7 @@ Readonly<{detail: string}> {
 
     type ResourcesNotZero__interface = {
         tag: CentralFfiError_Tags.ResourcesNotZero;
-        inner: 
+        inner:
 Readonly<{resources: Array<ForeignResourceCount>}>
     };
     /**
@@ -4540,7 +4574,7 @@ Readonly<{resources: Array<ForeignResourceCount>}>
          */
         readonly [uniffiTypeNameSymbol] = "CentralFfiError";
         readonly tag = CentralFfiError_Tags.ResourcesNotZero;
-        readonly inner: 
+        readonly inner:
 Readonly<{resources: Array<ForeignResourceCount>}>;
         constructor(
 inner: {resources: Array<ForeignResourceCount> }) {
@@ -4560,7 +4594,7 @@ inner: {resources: Array<ForeignResourceCount> }): ResourcesNotZero_ {
             return ResourcesNotZero_.instanceOf(obj);
         }
 
-        static getInner(obj: ResourcesNotZero_): 
+        static getInner(obj: ResourcesNotZero_):
 Readonly<{resources: Array<ForeignResourceCount>}> {
             return obj.inner;
         }
@@ -4569,7 +4603,7 @@ Readonly<{resources: Array<ForeignResourceCount>}> {
 
     type StartupCleanup__interface = {
         tag: CentralFfiError_Tags.StartupCleanup;
-        inner: 
+        inner:
 Readonly<{primary: string; cleanup: string}>
     };
     /**
@@ -4582,7 +4616,7 @@ Readonly<{primary: string; cleanup: string}>
          */
         readonly [uniffiTypeNameSymbol] = "CentralFfiError";
         readonly tag = CentralFfiError_Tags.StartupCleanup;
-        readonly inner: 
+        readonly inner:
 Readonly<{primary: string; cleanup: string}>;
         constructor(
 inner: {primary: string; cleanup: string }) {
@@ -4602,7 +4636,7 @@ inner: {primary: string; cleanup: string }): StartupCleanup_ {
             return StartupCleanup_.instanceOf(obj);
         }
 
-        static getInner(obj: StartupCleanup_): 
+        static getInner(obj: StartupCleanup_):
 Readonly<{primary: string; cleanup: string}> {
             return obj.inner;
         }
@@ -4611,7 +4645,7 @@ Readonly<{primary: string; cleanup: string}> {
 
     type RetirementCleanup__interface = {
         tag: CentralFfiError_Tags.RetirementCleanup;
-        inner: 
+        inner:
 Readonly<{primary: string; additional: string}>
     };
     /**
@@ -4624,7 +4658,7 @@ Readonly<{primary: string; additional: string}>
          */
         readonly [uniffiTypeNameSymbol] = "CentralFfiError";
         readonly tag = CentralFfiError_Tags.RetirementCleanup;
-        readonly inner: 
+        readonly inner:
 Readonly<{primary: string; additional: string}>;
         constructor(
 inner: {primary: string; additional: string }) {
@@ -4644,7 +4678,7 @@ inner: {primary: string; additional: string }): RetirementCleanup_ {
             return RetirementCleanup_.instanceOf(obj);
         }
 
-        static getInner(obj: RetirementCleanup_): 
+        static getInner(obj: RetirementCleanup_):
 Readonly<{primary: string; additional: string}> {
             return obj.inner;
         }
@@ -4653,7 +4687,7 @@ Readonly<{primary: string; additional: string}> {
 
     type Platform__interface = {
         tag: CentralFfiError_Tags.Platform;
-        inner: 
+        inner:
 Readonly<{detail: string}>
     };
     /**
@@ -4666,7 +4700,7 @@ Readonly<{detail: string}>
          */
         readonly [uniffiTypeNameSymbol] = "CentralFfiError";
         readonly tag = CentralFfiError_Tags.Platform;
-        readonly inner: 
+        readonly inner:
 Readonly<{detail: string}>;
         constructor(
 inner: {detail: string }) {
@@ -4686,7 +4720,7 @@ inner: {detail: string }): Platform_ {
             return Platform_.instanceOf(obj);
         }
 
-        static getInner(obj: Platform_): 
+        static getInner(obj: Platform_):
 Readonly<{detail: string}> {
             return obj.inner;
         }
@@ -4699,13 +4733,13 @@ Readonly<{detail: string}> {
 
     return Object.freeze({
         instanceOf,
-  AlreadyStarted: AlreadyStarted_, 
-  Closed: Closed_, 
-  Busy: Busy_, 
-  Timeout: Timeout_, 
-  ResourcesNotZero: ResourcesNotZero_, 
-  StartupCleanup: StartupCleanup_, 
-  RetirementCleanup: RetirementCleanup_, 
+  AlreadyStarted: AlreadyStarted_,
+  Closed: Closed_,
+  Busy: Busy_,
+  Timeout: Timeout_,
+  ResourcesNotZero: ResourcesNotZero_,
+  StartupCleanup: StartupCleanup_,
+  RetirementCleanup: RetirementCleanup_,
   Platform: Platform_
     });
 
@@ -4885,7 +4919,7 @@ export const ForeignAdapterObservation = (() => {
 
     type Snapshot__interface = {
         tag: ForeignAdapterObservation_Tags.Snapshot;
-        inner: 
+        inner:
 Readonly<{snapshot: AdapterSnapshot}>
     };
     class Snapshot_ extends UniffiEnum implements Snapshot__interface {
@@ -4895,7 +4929,7 @@ Readonly<{snapshot: AdapterSnapshot}>
          */
         readonly [uniffiTypeNameSymbol] = "ForeignAdapterObservation";
         readonly tag = ForeignAdapterObservation_Tags.Snapshot;
-        readonly inner: 
+        readonly inner:
 Readonly<{snapshot: AdapterSnapshot}>;
         constructor(
 inner: {snapshot: AdapterSnapshot }) {
@@ -4916,7 +4950,7 @@ inner: {snapshot: AdapterSnapshot }): Snapshot_ {
 
     type Ended__interface = {
         tag: ForeignAdapterObservation_Tags.Ended;
-        inner: 
+        inner:
 Readonly<{reason: ForeignStreamEndReason}>
     };
     class Ended_ extends UniffiEnum implements Ended__interface {
@@ -4926,7 +4960,7 @@ Readonly<{reason: ForeignStreamEndReason}>
          */
         readonly [uniffiTypeNameSymbol] = "ForeignAdapterObservation";
         readonly tag = ForeignAdapterObservation_Tags.Ended;
-        readonly inner: 
+        readonly inner:
 Readonly<{reason: ForeignStreamEndReason}>;
         constructor(
 inner: {reason: ForeignStreamEndReason }) {
@@ -4951,7 +4985,7 @@ inner: {reason: ForeignStreamEndReason }): Ended_ {
 
     return Object.freeze({
         instanceOf,
-  Snapshot: Snapshot_, 
+  Snapshot: Snapshot_,
   Ended: Ended_
     });
 
@@ -5027,7 +5061,7 @@ export const ForeignCompanionPresenceObservation = (() => {
 
     type Presence__interface = {
         tag: ForeignCompanionPresenceObservation_Tags.Presence;
-        inner: 
+        inner:
 Readonly<{presence: CompanionPresence}>
     };
     class Presence_ extends UniffiEnum implements Presence__interface {
@@ -5037,7 +5071,7 @@ Readonly<{presence: CompanionPresence}>
          */
         readonly [uniffiTypeNameSymbol] = "ForeignCompanionPresenceObservation";
         readonly tag = ForeignCompanionPresenceObservation_Tags.Presence;
-        readonly inner: 
+        readonly inner:
 Readonly<{presence: CompanionPresence}>;
         constructor(
 inner: {presence: CompanionPresence }) {
@@ -5058,7 +5092,7 @@ inner: {presence: CompanionPresence }): Presence_ {
 
     type Ended__interface = {
         tag: ForeignCompanionPresenceObservation_Tags.Ended;
-        inner: 
+        inner:
 Readonly<{reason: ForeignStreamEndReason}>
     };
     class Ended_ extends UniffiEnum implements Ended__interface {
@@ -5068,7 +5102,7 @@ Readonly<{reason: ForeignStreamEndReason}>
          */
         readonly [uniffiTypeNameSymbol] = "ForeignCompanionPresenceObservation";
         readonly tag = ForeignCompanionPresenceObservation_Tags.Ended;
-        readonly inner: 
+        readonly inner:
 Readonly<{reason: ForeignStreamEndReason}>;
         constructor(
 inner: {reason: ForeignStreamEndReason }) {
@@ -5093,7 +5127,7 @@ inner: {reason: ForeignStreamEndReason }): Ended_ {
 
     return Object.freeze({
         instanceOf,
-  Presence: Presence_, 
+  Presence: Presence_,
   Ended: Ended_
     });
 
@@ -5169,7 +5203,7 @@ export const ForeignScanObservation = (() => {
 
     type Advertisement__interface = {
         tag: ForeignScanObservation_Tags.Advertisement;
-        inner: 
+        inner:
 Readonly<{advertisement: ForeignScanAdvertisement}>
     };
     class Advertisement_ extends UniffiEnum implements Advertisement__interface {
@@ -5179,7 +5213,7 @@ Readonly<{advertisement: ForeignScanAdvertisement}>
          */
         readonly [uniffiTypeNameSymbol] = "ForeignScanObservation";
         readonly tag = ForeignScanObservation_Tags.Advertisement;
-        readonly inner: 
+        readonly inner:
 Readonly<{advertisement: ForeignScanAdvertisement}>;
         constructor(
 inner: {advertisement: ForeignScanAdvertisement }) {
@@ -5200,7 +5234,7 @@ inner: {advertisement: ForeignScanAdvertisement }): Advertisement_ {
 
     type Ended__interface = {
         tag: ForeignScanObservation_Tags.Ended;
-        inner: 
+        inner:
 Readonly<{end: ForeignScanEnd}>
     };
     class Ended_ extends UniffiEnum implements Ended__interface {
@@ -5210,7 +5244,7 @@ Readonly<{end: ForeignScanEnd}>
          */
         readonly [uniffiTypeNameSymbol] = "ForeignScanObservation";
         readonly tag = ForeignScanObservation_Tags.Ended;
-        readonly inner: 
+        readonly inner:
 Readonly<{end: ForeignScanEnd}>;
         constructor(
 inner: {end: ForeignScanEnd }) {
@@ -5235,7 +5269,7 @@ inner: {end: ForeignScanEnd }): Ended_ {
 
     return Object.freeze({
         instanceOf,
-  Advertisement: Advertisement_, 
+  Advertisement: Advertisement_,
   Ended: Ended_
     });
 
@@ -5302,7 +5336,7 @@ const FfiConverterTypeForeignScanObservation = (() => {
  * One platform-identity resolution; its answer is a peripheral capability, not a link.
  */
 export interface CentralPlatformAdoptionLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CentralPeripheralLike>;
 }
@@ -5327,9 +5361,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralPlatformAdoptionObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -5368,7 +5402,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<CentralPeripheralLike> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -5398,7 +5432,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -5414,11 +5448,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralPlatformAdoptionObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralPlatformAdoptionObjectFactory: UniffiObjectFactory<CentralPlatformAdoptionLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralPlatformAdoptionLike {
         const instance = Object.create(CentralPlatformAdoption.prototype);
@@ -5428,7 +5462,7 @@ const uniffiTypeCentralPlatformAdoptionObjectFactory: UniffiObjectFactory<Centra
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -5473,7 +5507,7 @@ const FfiConverterTypeCentralPlatformAdoption = new FfiConverterObject(uniffiTyp
  * Rust-created, owner-bound adapter observation capability.
  */
 export interface CentralAdapterObservationLike {
-    
+
 /**
  * Ends observation only. The adapter, the engine, and every other observer are untouched.
  */
@@ -5504,9 +5538,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralAdapterObservationObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
 /**
  * Ends observation only. The adapter, the engine, and every other observer are untouched.
  */
@@ -5518,7 +5552,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     );
     }
-    
+
 /**
  * At most one pending pull. A deadline is the caller's bound and does not end the stream.
  */
@@ -5560,7 +5594,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -5576,11 +5610,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralAdapterObservationObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralAdapterObservationObjectFactory: UniffiObjectFactory<CentralAdapterObservationLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralAdapterObservationLike {
         const instance = Object.create(CentralAdapterObservation.prototype);
@@ -5590,7 +5624,7 @@ const uniffiTypeCentralAdapterObservationObjectFactory: UniffiObjectFactory<Cent
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -5635,7 +5669,7 @@ const FfiConverterTypeCentralAdapterObservation = new FfiConverterObject(uniffiT
  * Rust-created, owner-bound companion-presence observation capability.
  */
 export interface CentralCompanionPresenceObservationLike {
-    
+
 /**
  * Ends observation only. The association, the engine, and every other observer are untouched.
  */
@@ -5666,9 +5700,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralCompanionPresenceObservationObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
 /**
  * Ends observation only. The association, the engine, and every other observer are untouched.
  */
@@ -5680,7 +5714,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     );
     }
-    
+
 /**
  * Waits for one presence transition, bounded by the caller's deadline.
  */
@@ -5722,7 +5756,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -5738,11 +5772,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralCompanionPresenceObservationObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralCompanionPresenceObservationObjectFactory: UniffiObjectFactory<CentralCompanionPresenceObservationLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralCompanionPresenceObservationLike {
         const instance = Object.create(CentralCompanionPresenceObservation.prototype);
@@ -5752,7 +5786,7 @@ const uniffiTypeCentralCompanionPresenceObservationObjectFactory: UniffiObjectFa
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -5797,7 +5831,7 @@ const FfiConverterTypeCentralCompanionPresenceObservation = new FfiConverterObje
  * One read-only system inventory query.
  */
 export interface CentralDeviceQueryLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<Array<DeviceRecord>>;
 }
@@ -5822,9 +5856,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralDeviceQueryObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -5863,7 +5897,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<Array<DeviceRecord>> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -5902,7 +5936,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -5918,11 +5952,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralDeviceQueryObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralDeviceQueryObjectFactory: UniffiObjectFactory<CentralDeviceQueryLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralDeviceQueryLike {
         const instance = Object.create(CentralDeviceQuery.prototype);
@@ -5932,7 +5966,7 @@ const uniffiTypeCentralDeviceQueryObjectFactory: UniffiObjectFactory<CentralDevi
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -5974,7 +6008,7 @@ const uniffiTypeCentralDeviceQueryObjectFactory: UniffiObjectFactory<CentralDevi
 const FfiConverterTypeCentralDeviceQuery = new FfiConverterObject(uniffiTypeCentralDeviceQueryObjectFactory);
 
 export interface CentralScanStopLike {
-    
+
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
     wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<void>;
 }
@@ -5996,9 +6030,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralScanStopObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -6037,7 +6071,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -6064,7 +6098,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -6080,11 +6114,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralScanStopObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralScanStopObjectFactory: UniffiObjectFactory<CentralScanStopLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralScanStopLike {
         const instance = Object.create(CentralScanStop.prototype);
@@ -6094,7 +6128,7 @@ const uniffiTypeCentralScanStopObjectFactory: UniffiObjectFactory<CentralScanSto
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -6139,7 +6173,7 @@ const FfiConverterTypeCentralScanStop = new FfiConverterObject(uniffiTypeCentral
  * Original start control/result and a bounded observation stream for one central.
  */
 export interface CentralScanLike {
-    
+
     beginStop() /*throws*/: CentralScanStopLike;
     cancelStart(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
 /**
@@ -6180,9 +6214,9 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralScanObjectFactory.bless(pointer);
 }
 
-    
 
-    
+
+
     beginStop(): CentralScanStopLike /*throws*/ {
     return FfiConverterTypeCentralScanStop.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -6194,7 +6228,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     async cancelStart(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -6233,7 +6267,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 /**
  * Ends observation only and releases its slot; the first failure remains observable.
  */
@@ -6245,7 +6279,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     );
     }
-    
+
 /**
  * Whether this lane has observed a confirmed start that has not ended.
  */
@@ -6259,7 +6293,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     async nextObservation(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<ForeignScanObservation> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -6298,7 +6332,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 /**
  * Batched pull: waits up to `timeout_ms` for the first item, then drains up to `max_items`
  * (clamped to 1..=256) already-buffered advertisements in one crossing.
@@ -6341,7 +6375,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
     observationSnapshot(): ForeignScanDeliverySnapshot {
     const __rb: Uint8Array = uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => {
@@ -6357,7 +6391,7 @@ private constructor(pointer: UniffiHandle) {
         nativeModule().rustbuffer_free(__rb);
     }
     }
-    
+
     async waitStarted(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<void> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
     try {
@@ -6384,7 +6418,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -6400,11 +6434,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralScanObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralScanObjectFactory: UniffiObjectFactory<CentralScanLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralScanLike {
         const instance = Object.create(CentralScan.prototype);
@@ -6414,7 +6448,7 @@ const uniffiTypeCentralScanObjectFactory: UniffiObjectFactory<CentralScanLike> =
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -6459,7 +6493,7 @@ const FfiConverterTypeCentralScan = new FfiConverterObject(uniffiTypeCentralScan
  * Product-facing BLE owner facade for mobile callers (`Central` over UniFFI/JSI).
  */
 export interface CentralLike {
-    
+
     activeOwnerStart() /*throws*/: ForeignOwnerStart | undefined;
 /**
  * Adopts one canonical decimal inventory key as a peripheral capability.
@@ -6491,7 +6525,7 @@ export interface CentralLike {
  */
     shutdownReceipt(asyncOpts_?: { signal: AbortSignal }): Promise<ForeignOwnerClose>;
 /**
- * Initializes the backend and starts the BLeng actor once.
+ * Initializes the backend and starts the Bleng actor once.
  */
     start(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<ForeignOwnerStart>;
 }
@@ -6516,7 +6550,7 @@ private constructor(pointer: UniffiHandle) {
     this[destructorGuardSymbol] = uniffiTypeCentralObjectFactory.bless(pointer);
 }
 
-    
+
 /**
  * Assembles [`Central`] over the Android Rust backend (`backends/android`).
  *
@@ -6532,7 +6566,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
 /**
  * Assembles [`Central`] over the Apple Rust CoreBluetooth backend (`backends/apple`).
  */
@@ -6546,9 +6580,9 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
 
-    
+
+
     activeOwnerStart(): ForeignOwnerStart | undefined /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeCentralFfiError.lift.bind(FfiConverterTypeCentralFfiError),
@@ -6565,7 +6599,7 @@ private constructor(pointer: UniffiHandle) {
         nativeModule().rustbuffer_free(__rb);
     }
     }
-    
+
 /**
  * Adopts one canonical decimal inventory key as a peripheral capability.
  */
@@ -6581,7 +6615,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginAdoptPlatform(platformId: string): CentralPlatformAdoptionLike /*throws*/ {
     return FfiConverterTypeCentralPlatformAdoption.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -6594,7 +6628,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
 /**
  * Opens one adapter-state observation for this central.
  */
@@ -6609,7 +6643,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
 /**
  * Begins bounded observation of companion-device presence transitions.
  */
@@ -6624,7 +6658,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginQueryDevices(kind: DeviceQueryKind, serviceUuids: Array<BluetoothUuid>): CentralDeviceQueryLike /*throws*/ {
     return FfiConverterTypeCentralDeviceQuery.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -6638,7 +6672,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     beginScan(options: ScanOptions): CentralScanLike /*throws*/ {
     return FfiConverterTypeCentralScan.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -6651,7 +6685,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     isActive(): boolean /*throws*/ {
     return FfiConverterBool.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeCentralFfiError.lift.bind(FfiConverterTypeCentralFfiError),
@@ -6663,7 +6697,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
     lastClose(): ForeignOwnerClose | undefined {
     const __rb: Uint8Array = uniffiCaller.rustCall(
             /*caller:*/ (callStatus) => {
@@ -6679,7 +6713,7 @@ private constructor(pointer: UniffiHandle) {
         nativeModule().rustbuffer_free(__rb);
     }
     }
-    
+
 /**
  * Process-unique monotonic identifier for this [`Central`] instance (used for safe retention).
  */
@@ -6693,7 +6727,7 @@ private constructor(pointer: UniffiHandle) {
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     ));
     }
-    
+
 /**
  * Retires the running central, verifies native resources returned to zero, and closes cleanly.
  */
@@ -6735,7 +6769,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 /**
  * Returns the first terminal close outcome, including failed cleanup, without blocking on contention.
  */
@@ -6768,7 +6802,7 @@ private constructor(pointer: UniffiHandle) {
             },
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
             /*asyncOpts:*/ asyncOpts_,
-            
+
         );
     } catch (__error: any) {
         if (uniffiIsDebug && __error instanceof Error) {
@@ -6777,9 +6811,9 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 /**
- * Initializes the backend and starts the BLeng actor once.
+ * Initializes the backend and starts the Bleng actor once.
  */
     async start(asyncOpts_?: { signal: AbortSignal }): Promise<ForeignOwnerStart> /*throws*/ {
     const __stack = uniffiIsDebug ? new Error().stack : undefined;
@@ -6819,7 +6853,7 @@ private constructor(pointer: UniffiHandle) {
         throw __error;
     }
     }
-    
+
 
     uniffiDestroy(): void {
         const ptr = (this as any)[destructorGuardSymbol];
@@ -6835,11 +6869,11 @@ private constructor(pointer: UniffiHandle) {
         return uniffiTypeCentralObjectFactory.isConcreteType(obj_);
     }
 
-    
+
 }
 
 const uniffiTypeCentralObjectFactory: UniffiObjectFactory<CentralLike> = (() => {
-    
+
     return {
     create(pointer: UniffiHandle): CentralLike {
         const instance = Object.create(Central.prototype);
@@ -6849,7 +6883,7 @@ const uniffiTypeCentralObjectFactory: UniffiObjectFactory<CentralLike> = (() => 
         return instance;
     },
 
-    
+
     bless(p: UniffiHandle): UniffiGcObject {
         return uniffiCaller.rustCall(
             /*caller:*/ (status) =>
@@ -7002,7 +7036,7 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_central_shutdown_receipt() !== 15965) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_central_shutdown_receipt");
     }
-    if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_central_start() !== 41588) {
+    if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_central_start() !== 19635) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_central_start");
     }
     if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_constructor_central_native_android() !== 16238) {
@@ -7112,6 +7146,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralgattdiscovery_wait() !== 37210) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralgattdiscovery_wait");
+    }
+    if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated() !== 22328) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated");
     }
     if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_enable_notifications() !== 33679) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralgattsession_begin_enable_notifications");

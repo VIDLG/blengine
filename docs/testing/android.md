@@ -54,8 +54,8 @@ pixi run just peripheral::nrf52840-test               # nRF52840 v2 BTP host pro
 Full execution order, `--tier gate|full`, and `manual-bonding` commands are documented in
 [Mobile in-process RF scene lanes](mobile-scene-lanes.md):
 
-- **Clean device state**: screen unlocked and awake, Bluetooth enabled, and the target package stopped
-  (`adb -s <serial> shell am force-stop <app-id>`). Runners refuse to adopt a running PID or an
+- **Clean device state**: screen unlocked and awake, Bluetooth enabled, and the target package stopped.
+  Runners refuse to adopt a running PID or an
   occupied phone/DK lease.
 - **Attested v2 BTP peer**: live nRF52840 Multifunction Fault v2 fixture matching the reviewed
   contracts and profiles under `tests/peripherals/nrf52840/firmware/{contracts,profiles}/`.

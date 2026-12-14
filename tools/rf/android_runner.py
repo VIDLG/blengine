@@ -16,18 +16,20 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import asdict
 from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
-from tests.peripherals.nrf52840 import fixture_session
-from tests.peripherals.nrf52840.direct_fixture import (
-    AdvertisingCloseReceipt,
+from tests.peripherals.nrftest_fixture import fixture_session
+from tests.peripherals.nrftest_fixture.direct_fixture import (
     DirectFixture,
     FixtureConstructionError,
 )
-from tests.peripherals.nrf52840.resource_lease import canonical_identity, port_lease
+from tests.peripherals.nrftest_fixture.resource_lease import (
+    canonical_identity,
+    port_lease,
+)
+
 from tools.io.capture import publish_new_json
 from tools.io.evidence_io import freeze_file
 from tools.platform.android import app_ipc as android_ipc
@@ -70,6 +72,7 @@ from tools.rf.progress import (
 from tools.rf.runner import (
     MAX_SCENE_SECONDS,
     PreparedScanHandoff,
+    cleanup_scene_fixture,
     run_prepared_scene,
 )
 from tools.rf.targets import advertising_manufacturer_data, derive_scene_targets
@@ -276,7 +279,7 @@ def run_android_scene(
             phone_acquired = True
         _remaining(deadline)
         lease_context = port_lease(
-            fixture_port, purpose=f"BLeng formal {surface} Android managed scene"
+            fixture_port, purpose=f"BLEngine {surface} Android managed scene"
         )
         lease_attempted = True
         with phase_scope(progress, "fixture.lease"):
@@ -372,7 +375,7 @@ def run_android_scene(
                     cwd=cwd,
                     deadline=deadline,
                     test_only=False,
-                    use_root=use_root,
+                    use_root=False,
                     driver_runs_in_app_process=True,
                 )
                 candidate.install_and_launch()
@@ -384,7 +387,7 @@ def run_android_scene(
                 f"{minimum:.0f}s must remain for the UI scene; "
                 "pass a larger --timeout"
             )
-        scene_deadline = time.monotonic() + min(_remaining(deadline), MAX_SCENE_SECONDS)
+        scene_deadline = min(deadline, time.monotonic() + MAX_SCENE_SECONDS)
         subscription, gatt, service_data, local_name = derive_scene_targets(plan, scene)
         manufacturer_data = advertising_manufacturer_data(plan)
         run_prepared_scene(
@@ -440,7 +443,7 @@ def run_android_scene(
             and isinstance(error, BaseExceptionGroup)  # noqa: F821
         ):
             result["cleanup_errors"].append(
-                "fixture.lease-acquire: broker unwind unverified: " + _error(error)
+                "fixture.lease-acquire: lock release unverified: " + _error(error)
             )
 
     cleanup_deadline = (
@@ -459,26 +462,6 @@ def run_android_scene(
             if not isinstance(error, Exception):
                 interruptions.append(error)
             return False
-
-    def close_fixture() -> None:
-        assert fixture is not None
-        if fixture_started:
-            fixture.settle_no_peer(deadline=cleanup_deadline)
-            receipt = fixture.stop_advertising_and_close(deadline=cleanup_deadline)
-            if (
-                type(receipt) is not AdvertisingCloseReceipt
-                or receipt.session_id != run_id
-                or receipt.resource_identity != fixture_resource_identity
-            ):
-                raise RuntimeError("foreign passive fixture close receipt")
-            result["fixture_close"] = asdict(receipt)
-            result["fixture_status"] = "passed" if fixture_start_verified else "failed"
-        else:
-            fixture.close_resources()
-            if start_attempted:
-                raise RuntimeError(
-                    "failed fixture startup has no verified advertising-inactive receipt"
-                )
 
     if handoff.admitted:
         result["cleanup_order"].append("scan.run-prepared")
@@ -520,7 +503,13 @@ def run_android_scene(
     if not handoff.admitted:
         if session is None:
             if permission_scope is not None and not permission_scope.finished:
-                cleanup("permissions.restore", lambda: permission_scope.finish(primary))
+
+                def restore_permissions() -> None:
+                    errors = permission_scope.finish(primary)
+                    if errors:
+                        raise RuntimeError("\n".join(errors))
+
+                cleanup("permissions.restore", restore_permissions)
             if candidate is not None:
                 cleanup(
                     "candidate.finalize",
@@ -531,7 +520,17 @@ def run_android_scene(
                     ),
                 )
         if fixture is not None:
-            cleanup("fixture.close", close_fixture)
+            result["fixture_close"] = cleanup_scene_fixture(
+                fixture,
+                session_id=run_id,
+                resource_identity=fixture_resource_identity,
+                deadline=cleanup_deadline,
+                cleanup=cleanup,
+                started=fixture_started,
+                start_attempted=start_attempted,
+            )
+            if fixture_start_verified and result["fixture_close"] is not None:
+                result["fixture_status"] = "passed"
     elif primary is not None and phone is not None:
         if result["phone_status"] == "not_acquired":
             if session is not None:
@@ -654,7 +653,8 @@ def run_android_scene(
             interruption.add_note("managed scan publication: " + _error(publication))
             raise interruption from publication
         publication.add_note(
-            f"managed scan primary={result['primary_error']}; cleanup={result['cleanup_errors']}; phone={result['phone_status']}"
+            f"managed scan primary={result['primary_error']}; cleanup={result['cleanup_errors']}; "
+            f"phone={result['phone_status']}; phone cleanup={result['phone_cleanup_errors']}"
         )
         raise
     if interruption is not None:
@@ -860,7 +860,6 @@ def run_android_sequence_cli(
         tauri_apk=(surface == "tauri"),
         flutter_apk=(surface == "flutter"),
     )
-    document: dict[str, object] | None = None
     try:
         outcomes = seq.run_sequence(
             output=output,
@@ -873,12 +872,21 @@ def run_android_sequence_cli(
             ),
             preparation_seconds=MINIMUM_SCENARIO_SECONDS,
         )
-    finally:
-        document = close_android_session(session)
+    except BaseException as primary:
+        try:
+            document = close_android_session(session)
+            if document.get("status") != "released" or document.get("cleanup_errors"):
+                primary.add_note(f"Android session cleanup failed: {document}")
+        except BaseException as cleanup:  # noqa: BLE001 -- preserve the sequence error
+            primary.add_note("Android session cleanup: " + _error(cleanup))
+        raise
+    document = close_android_session(session)
     code = seq.report(outcomes, scenes, output)
-    assert document is not None
-    if document.get("status") != "released":
-        print(f"session=failed status={document.get('status')}", file=sys.stderr)
+    if document.get("status") != "released" or document.get("cleanup_errors"):
+        print(
+            f"session=failed status={document.get('status')} cleanup={document.get('cleanup_errors')}",
+            file=sys.stderr,
+        )
         return 2
     try:
         verify_android_session(

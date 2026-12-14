@@ -272,16 +272,6 @@ fn successful_transitions_require_ack_terminal_and_matching_domain() {
         retirement.disposition,
         SubscriptionDisposition::Remove
     ));
-    let route = match retirement.disposition {
-        SubscriptionDisposition::Keep => Some(route),
-        SubscriptionDisposition::Remove => None,
-    };
-    assert_eq!(
-        route
-            .as_ref()
-            .and_then(|route| route.waiter_result(6.into(), CONNECTION, SUBSCRIPTION)),
-        None
-    );
 }
 
 #[test]
@@ -544,12 +534,15 @@ fn collection_access_checks_local_conflicts_and_defers_duplicate_enable() {
             subscriptions.reserve_disable(6.into(), SUBSCRIPTION);
         }
         for access in [
-            GattAccess::Read,
+            GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive),
+            GattAccess::Read(bleng_core::ValueCallbackMode::IndependentSnapshots),
             GattAccess::Write,
             GattAccess::EnableNotifications,
         ] {
             let expected = match (phase, access) {
-                (Phase::Enabling | Phase::Disabling, _) | (Phase::Active, GattAccess::Read) => {
+                (_, GattAccess::Write) => Ok(()),
+                (Phase::Enabling | Phase::Disabling, _)
+                | (Phase::Active, GattAccess::Read(bleng_core::ValueCallbackMode::Exclusive)) => {
                     Err(WaiterError::OperationBusy)
                 }
                 _ => Ok(()),
@@ -594,6 +587,13 @@ fn collection_preserves_route_identity_and_sibling_progress_across_retirement() 
     );
     assert_eq!(
         subscriptions.validate_characteristic_access(sibling_characteristic, GattAccess::Write),
+        Ok(())
+    );
+    assert_eq!(
+        subscriptions.validate_characteristic_access(
+            sibling_characteristic,
+            GattAccess::Read(bleng_core::ValueCallbackMode::IndependentSnapshots)
+        ),
         Err(WaiterError::OperationBusy)
     );
     assert_eq!(
@@ -651,6 +651,7 @@ fn collection_preserves_route_identity_and_sibling_progress_across_retirement() 
         )))
     );
     assert_eq!(subscriptions.retire_completed(), vec![6.into()]);
+    assert_eq!(subscriptions.waiter_result(6.into(), CONNECTION), None);
     assert!(!subscriptions.has_subscription_for(CHARACTERISTIC));
     assert!(subscriptions.has_subscription_for(sibling_characteristic));
     assert!(subscriptions.progress_for_cmd(50.into()).is_some());

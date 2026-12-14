@@ -62,7 +62,10 @@ pub use bleng_core::{
 /// connection are always the same build. That is why any shape change bumps it — adding a frame
 /// or renaming a field included — instead of negotiating compatibility that no local carrier
 /// needs.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
+
+/// A supplied connect or cancel requestId is a nonempty UTF-8 string.
+pub const MAX_REQUEST_ID_BYTES: usize = 64;
 
 /// Maximum inbound client request frame size, in bytes (64 KiB).
 pub const MAX_REQUEST_FRAME_BYTES: usize = 64 * 1024;
@@ -102,6 +105,9 @@ pub enum ClientRequest {
     /// interrupting a request the caller did not mean, and an unknown name is refused by the parser
     /// (it is not a mismatch, it is a client that does not speak this vocabulary).
     Cancel {
+        /// Target only the connect with this id on this lease; never fall back on a miss.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         #[serde(default)]
         operation: Option<OperationKind>,
     },
@@ -116,6 +122,9 @@ pub enum ClientRequest {
     ScanWatch,
     ScanStop,
     Connect {
+        /// Opaque client id, unique per attempt on this lease. Echoed on connected or error.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         peripheral: String,
         /// Ask for a standing "connect whenever the peer appears" link instead of a
         /// one-shot attempt. A backend that cannot express it refuses with a typed
@@ -290,6 +299,8 @@ pub enum ServerFrame {
         session: String,
     },
     Connected {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         connection: String,
     },
     Disconnected {
@@ -305,6 +316,11 @@ pub enum ServerFrame {
         connection: String,
         session: String,
         services: Vec<GattService>,
+    },
+    /// Discard this connection's matching GATT session and rediscover before further I/O.
+    GattInvalidated {
+        connection: String,
+        session: String,
     },
     Read {
         connection: String,
@@ -390,6 +406,8 @@ pub enum ServerFrame {
         connection: String,
         session: String,
         characteristic: String,
+        /// A disabled lane may still be draining after the same attribute is subscribed again.
+        subscription: String,
         value: String,
     },
     /// Why a subscription stopped delivering.
@@ -400,6 +418,8 @@ pub enum ServerFrame {
     /// The answer to `cancel`: what was in flight, and the platform's typed answer. The operation's
     /// own terminal still follows — cancelling is a request, never a fabricated result.
     CancelResult {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         operation: Option<OperationKind>,
         outcome: CancelOutcome,
     },
@@ -415,6 +435,12 @@ pub enum ServerFrame {
     /// `platform` is the platform's own diagnosis when it gave one; it is the same record a Tauri
     /// or React Native failure carries.
     Error {
+        /// Terminal failure of this connect attempt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        /// A failed cancellation is not the connect's terminal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cancel_request_id: Option<String>,
         category: ErrorCategory,
         #[serde(flatten)]
         failure: OperationFailure,
@@ -424,7 +450,19 @@ pub enum ServerFrame {
 
 impl ServerFrame {
     pub fn error(category: ErrorCategory, failure: OperationFailure) -> Self {
-        Self::Error { category, failure }
+        Self::Error {
+            request_id: None,
+            cancel_request_id: None,
+            category,
+            failure,
+        }
+    }
+
+    pub fn with_connect_id(mut self, id: Option<String>) -> Self {
+        if let Self::Error { request_id, .. } = &mut self {
+            *request_id = id;
+        }
+        self
     }
 
     pub fn protocol_error(message: impl Into<String>) -> Self {

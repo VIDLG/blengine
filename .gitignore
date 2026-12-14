@@ -3,7 +3,6 @@
 # (npm package, Rust crate, Tauri plugin, Flutter plugin/app) and must stay self-contained.
 
 # Local project tooling and machine-local configuration
-/blehub.local.toml
 *.local.toml
 /.pixi/
 /.codegraph/
@@ -185,6 +184,8 @@ id_ed25519
 
 # Archives produced by packaging; build outputs must not be committed
 *.zip
+# Reviewed offline test dependency exported by nrftest.
+!/tests/peripherals/nrftest-fixture.zip
 *.tgz
 *.tar.gz
 

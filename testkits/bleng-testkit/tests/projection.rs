@@ -25,11 +25,11 @@ fn synchronous_events_before_return_are_delivered_and_projected() {
         events,
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
     let mut projection = ReferenceProjection::default();
     assert!(projection.register_command(command_id));
 
-    hub.dispatch(command).unwrap();
+    gate.dispatch(command).unwrap();
 
     let delivered = sink.events();
     assert_eq!(delivered.len(), 2);
@@ -51,7 +51,7 @@ fn passive_adapter_snapshot_and_unscoped_backend_error_are_delivered_as_facts() 
     let scenario = catalog::passive_adapter_and_backend_error();
     let (backend, handle) = ScenarioBackend::scripted(Vec::<EventScenario>::new());
     let sink = RecordingSink::new();
-    let _hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let _gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
     let mut projection = ReferenceProjection::default();
 
     assert_eq!(
@@ -83,12 +83,12 @@ fn passive_disconnect_wins_the_state_race_without_a_second_disconnected_event() 
     let disconnect_id = scenario.disconnect.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
     let mut projection = ReferenceProjection::default();
     projection.activate_connection(scenario.disconnect.connection_id);
     assert!(projection.register(RecordedCommand::Disconnect(scenario.disconnect)));
 
-    hub.dispatch(scenario.disconnect).unwrap();
+    gate.dispatch(scenario.disconnect).unwrap();
     assert_eq!(
         handle.emit(scenario.passive_disconnected.clone()),
         EventIngressStatus::Delivered
@@ -120,13 +120,13 @@ fn notification_enable_value_disable_and_late_value_keep_contract_order() {
     let disable_id = scenario.disable.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
     let mut projection = ReferenceProjection::default();
     projection.activate_connection(connection_id);
     projection.activate_gatt_session(connection_id, gatt_session_id);
     assert!(projection.register(RecordedCommand::SetNotifications(scenario.enable)));
 
-    hub.dispatch(scenario.enable).unwrap();
+    gate.dispatch(scenario.enable).unwrap();
     assert_eq!(handle.advance(), Some(EventIngressStatus::Delivered));
     assert_eq!(
         projection.apply(&sink.events()[0]),
@@ -149,7 +149,7 @@ fn notification_enable_value_disable_and_late_value_keep_contract_order() {
     );
 
     assert!(projection.register(RecordedCommand::SetNotifications(scenario.disable)));
-    hub.dispatch(scenario.disable).unwrap();
+    gate.dispatch(scenario.disable).unwrap();
     assert_eq!(handle.advance(), Some(EventIngressStatus::Delivered));
     assert_eq!(
         projection.apply(&sink.events()[3]),
@@ -191,12 +191,12 @@ fn native_gatt_invalidation_rejects_old_handles_and_isolates_late_callbacks() {
     let new_read_id = scenario.new_read.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
     let mut projection = ReferenceProjection::default();
     projection.activate_connection(scenario.old_discover.connection_id);
 
     assert!(projection.register(RecordedCommand::DiscoverGatt(scenario.old_discover)));
-    hub.dispatch(scenario.old_discover).unwrap();
+    gate.dispatch(scenario.old_discover).unwrap();
     assert_eq!(handle.advance(), Some(EventIngressStatus::Delivered));
     assert_eq!(
         projection.apply(&scenario.old_database),
@@ -210,7 +210,7 @@ fn native_gatt_invalidation_rejects_old_handles_and_isolates_late_callbacks() {
     handle.finish_completion(old_discover_id, CompletionExpectation::SucceededWithDomain);
 
     assert!(projection.register(RecordedCommand::SetNotifications(scenario.old_enable)));
-    hub.dispatch(scenario.old_enable).unwrap();
+    gate.dispatch(scenario.old_enable).unwrap();
     assert_eq!(handle.advance(), Some(EventIngressStatus::Delivered));
     assert_eq!(
         projection.apply(&scenario.old_enabled),
@@ -227,7 +227,7 @@ fn native_gatt_invalidation_rejects_old_handles_and_isolates_late_callbacks() {
         scenario.rejected_old_read
     )));
     assert_eq!(
-        hub.dispatch(scenario.rejected_old_read),
+        gate.dispatch(scenario.rejected_old_read),
         Err(scenario.invalidated_rejection.clone())
     );
     assert!(projection.dispatch_rejected(rejected_old_read_id, scenario.invalidated_rejection));
@@ -237,7 +237,7 @@ fn native_gatt_invalidation_rejects_old_handles_and_isolates_late_callbacks() {
     );
 
     assert!(projection.register(RecordedCommand::DiscoverGatt(scenario.new_discover)));
-    hub.dispatch(scenario.new_discover).unwrap();
+    gate.dispatch(scenario.new_discover).unwrap();
     assert_eq!(handle.advance(), Some(EventIngressStatus::Delivered));
     assert_eq!(
         projection.apply(&scenario.new_database),
@@ -251,7 +251,7 @@ fn native_gatt_invalidation_rejects_old_handles_and_isolates_late_callbacks() {
     handle.finish_completion(new_discover_id, CompletionExpectation::SucceededWithDomain);
 
     assert!(projection.register(RecordedCommand::ReadCharacteristic(scenario.new_read)));
-    hub.dispatch(scenario.new_read).unwrap();
+    gate.dispatch(scenario.new_read).unwrap();
     assert_eq!(
         handle.emit(scenario.late_old_value.clone()),
         EventIngressStatus::Delivered
@@ -294,7 +294,7 @@ fn notification_values_keep_passive_semantics_across_enable_disable_and_read() {
     let read_id = scenario.read.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
     let mut projection = ReferenceProjection::default();
     projection.activate_connection(scenario.enable.connection_id);
     projection.activate_gatt_session(
@@ -303,7 +303,7 @@ fn notification_values_keep_passive_semantics_across_enable_disable_and_read() {
     );
     assert!(projection.register(RecordedCommand::SetNotifications(scenario.enable)));
 
-    hub.dispatch(scenario.enable).unwrap();
+    gate.dispatch(scenario.enable).unwrap();
     assert_eq!(
         handle.emit(scenario.early_value.clone()),
         EventIngressStatus::Delivered
@@ -328,7 +328,7 @@ fn notification_values_keep_passive_semantics_across_enable_disable_and_read() {
     handle.finish_completion(enable_id, CompletionExpectation::SucceededWithDomain);
 
     assert!(projection.register(RecordedCommand::SetNotifications(scenario.disable)));
-    hub.dispatch(scenario.disable).unwrap();
+    gate.dispatch(scenario.disable).unwrap();
     assert_eq!(
         handle.emit(scenario.disabling_value.clone()),
         EventIngressStatus::Delivered
@@ -352,7 +352,7 @@ fn notification_values_keep_passive_semantics_across_enable_disable_and_read() {
     handle.finish_completion(disable_id, CompletionExpectation::SucceededWithDomain);
 
     assert!(projection.register(RecordedCommand::ReadCharacteristic(scenario.read)));
-    hub.dispatch(scenario.read).unwrap();
+    gate.dispatch(scenario.read).unwrap();
     assert_eq!(
         handle.emit(scenario.late_value.clone()),
         EventIngressStatus::Delivered
@@ -399,7 +399,7 @@ fn failed_notification_enable_never_activates_passive_value_routing() {
     let command_id = scenario.enable.command_id;
     let (backend, handle) = ScenarioBackend::scripted(scenario.backend_scenarios.clone());
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
     let mut projection = ReferenceProjection::default();
     projection.activate_connection(scenario.enable.connection_id);
     projection.activate_gatt_session(
@@ -408,7 +408,7 @@ fn failed_notification_enable_never_activates_passive_value_routing() {
     );
     assert!(projection.register(RecordedCommand::SetNotifications(scenario.enable)));
 
-    hub.dispatch(scenario.enable).unwrap();
+    gate.dispatch(scenario.enable).unwrap();
     assert_eq!(
         handle.emit(scenario.early_value.clone()),
         EventIngressStatus::Delivered

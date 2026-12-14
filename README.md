@@ -12,9 +12,9 @@ canonical contract, one async runtime, pure-Rust platform backends, and thin gen
 code talks in commands, bounded pull lanes, and typed failures, while each backend keeps the
 callbacks, handles, and threading discipline its OS actually has.
 
-> **Status: pre-release.** The API/ABI is not frozen, nothing is published, and no release gate has
-> passed. Build and unit evidence never substitute for radio evidence; each candidate run is recorded
-> on its own under [`docs/testing/reports/`](docs/testing/reports/).
+> **Status: pre-1.0.** The API/ABI is still evolving. Download matching packages and native binaries
+> from [GitHub Releases](https://github.com/VIDLG/blengine/releases). See the
+> [test reports](docs/testing/reports/) for the devices and scenarios verified on each candidate.
 
 ## Quick navigation by role
 
@@ -24,6 +24,7 @@ callbacks, handles, and threading discipline its OS actually has.
 | Integrate BLE into a **Flutter** app (Android / iOS / macOS) | [`integrations/flutter-bleng/API.md`](integrations/flutter-bleng/API.md) | [`examples/flutter-bleng-quickstart/`](examples/flutter-bleng-quickstart/README.md) |
 | Integrate BLE into a **Tauri 2** app (macOS / iOS / Android) | [`integrations/tauri-plugin-bleng/API.md`](integrations/tauri-plugin-bleng/API.md) | [`examples/tauri-quickstart/`](examples/tauri-quickstart/README.md) |
 | Drive BLE from a **CLI, editor plugin, or browser** | [`examples/desktop/README.md`](examples/desktop/README.md) | `examples/desktop/cli` (`bleng-desktop`) |
+| **Start maintaining BLEngine** | [Design and ownership](docs/architecture/README.md) · [Trace a GATT read](docs/architecture/read-path.md) | [Changes and debugging](docs/architecture/maintenance.md) |
 | Understand or modify the **4-layer Rust core & backends** | [`crates/README.md`](crates/README.md) · [`backends/README.md`](backends/README.md) | `crates/bleng` + `backends/{apple,android}` |
 | Run **offline gates or physical-device 18-scene RF suites** | [`docs/testing/README.md`](docs/testing/README.md) · [`tests/consumers/README.md`](tests/consumers/README.md) | `tests/consumers/{react-native,flutter,tauri}-bleng` |
 
@@ -142,7 +143,7 @@ sequenceDiagram
 | [`frontends/`](frontends/README.md) | Shared [`dashboard`](frontends/dashboard/README.md) (React + Astryx) and [`scene-contract`](frontends/scene-contract/README.md) (cross-framework UI test-ID / `run-status` vocabulary). |
 | [`examples/`](examples/README.md) | Runnable samples: [`desktop/cli`](examples/desktop/README.md), [`tauri-quickstart`](examples/tauri-quickstart/README.md), [`react-native-bleng-quickstart`](examples/react-native-bleng-quickstart/README.md), and [`flutter-bleng-quickstart`](examples/flutter-bleng-quickstart/README.md). Never released. |
 | [`testkits/`](testkits/README.md) | [`bleng-testkit`](testkits/bleng-testkit/README.md): deterministic scripted backends and conformance probers (dev-dep tier enforced by `test_layering.py`). |
-| [`tests/`](tests/README.md) | Language-neutral [`scenes/`](tests/scenes/README.md), peer [`conformance/`](tests/conformance/README.md), self-contained [`consumers/`](tests/consumers/README.md) (`react-native-bleng`, `flutter-bleng`, `tauri-bleng`, `desktop`, `packaged`), and [`peripherals/`](tests/peripherals/README.md) (nRF52840 v2 + BTP). |
+| [`tests/`](tests/README.md) | Language-neutral [`scenes/`](tests/scenes/README.md), historical peer [`conformance/`](tests/conformance/README.md), self-contained [`consumers/`](tests/consumers/README.md) (`react-native-bleng`, `flutter-bleng`, `tauri-bleng`, `desktop`, `packaged`), and [`peripherals/`](tests/peripherals/README.md) (nRF52840 v2 + BTP). |
 | `api-snapshots/` | Reviewed public API shape (`bleng-core-{rust,kotlin,swift}.txt`, `bleng-{rust,kotlin,swift}.txt`). |
 | `just/`, [`tools/`](tools/README.md) | Modular Just recipes and acyclic host tooling (`io`, `scenes`, `platform`, `rf`, `packaging`, `abi`, `desktop`, `react_native`, `tauri_mobile`, `ubrn`, `uniffi-dart`). |
 | [`docs/`](docs/README.md) | Architecture, design research, testing guides, and dated candidate reports. |
@@ -156,7 +157,7 @@ sequenceDiagram
 | `bleng-core` / `@blengine/bleng-core` | Canonical BLE contract, `BackendGate`, and shared primitives. |
 | `bleng-backend-{apple,android,in-memory}` | Platform and simulated `BleBackend` implementations under `backends/`. |
 | `bleng` | Unified async runtime, observation lanes, failure projection, and optional backend provider. |
-| `bleng-ffi` | Foreign FFI image (`BlengFfi` XCFramework / `dev.blengine:bleng` AAR / `libbleng_ffi`). |
+| `bleng-ffi` | Shared native image delivered as the static `BlengFfiNative.xcframework` and `dev.blengine:bleng` AAR. |
 | `bleng-wire` / `@blengine/bleng-wire` | Daemon client/server wire protocol. |
 | `@blengine/react-native-bleng` | React Native package (`ubrn` JSI bridge, iOS + Android). |
 | `flutter_bleng` | Flutter FFI plugin (`uniffi-dart` `dart:ffi` bridge, Android + iOS + macOS). |
@@ -177,24 +178,47 @@ pixi run just verify    # check + lint + tests + reviewed API snapshot & packagi
 ```
 
 No recipe silently installs a toolchain, accepts a license, flashes firmware, toggles a radio, or
-closes a foreign app. Signing, keychain access, and `sudo` are human-only steps.
+closes a foreign app. Managed tests may use existing credentials to sign development hosts.
+Keychain unlock, `sudo`, consent prompts and distribution signing remain human-only.
+
+For local SDKs, signing and physical fixtures, copy [blengine.local.example.toml](blengine.local.example.toml) to the ignored `blengine.local.toml`. When upgrading, rename your existing local file and update shell overrides to the `BLENG_` names in the template. Set a profile explicitly for each DK. Rebuild all test hosts together when the test identity protocol changes.
+
+Keep the generated bindings and native libraries from the same build together. Even documentation changes can affect the UniFFI method checksum. Use structured error codes for control flow because diagnostic text can change.
 
 ### Bindings and packages
 
 ```bash
-pixi run just binding snapshot-check         # bleng-core + bleng public API snapshots
-pixi run just binding api-parity             # mechanical API & error-code parity (RN / Tauri / Flutter)
-pixi run just binding freeze-inventory       # regenerate the ABI freeze inventory
+pixi run just binding::snapshot-check         # bleng-core + bleng public API snapshots
+pixi run just binding::api-parity            # compare facade members and the Tauri command inventory
+pixi run just test::facade-contract          # exercise RN, Tauri and Flutter behavior on shared inputs
+pixi run just test::delivery-bench           # local scan and notification latency, throughput and allocations
+pixi run just binding::freeze-inventory-check # check the ABI freeze inventory against the snapshots
 pixi run just package::smoke                 # pack npm artifacts into dist/ + run packaged consumer
+pixi run just package::apple-smoke           # build the packed SwiftPM tree on macOS, unsigned
+pixi run just package::release-smoke         # consume the final npm release assets offline
 
-pixi run just ffi android-bleng-build        # stage the Android AAR (static build only)
-pixi run just react-native formal-host-check # RN package typecheck + autolinking
+pixi run just ffi::android-bleng-build        # stage the Android AAR (static build only)
+pixi run just ffi::apple-bleng-package        # stage and audit the Apple XCFramework
+pixi run just react-native::formal-host-check # RN package typecheck + autolinking
 pixi run just flutter::gate                  # Flutter generated-check + analyze + unit & widget tests
 pixi run just tauri::gate                    # Tauri plugin, workbench, quickstart, and scene plan guards
 ```
 
-Static build recipes never select, install on, or start a device. Device and radio work is always a
-separate, explicitly leased step.
+For a local release candidate, stage Apple and Android first, then run `package::apple`,
+`package::maven`, `package::all`, `package::release` and `package::verify` with `pixi run just`.
+Use the archives under `dist/release/<version>/` for distribution. Only these RN and Flutter
+archives pin the shared XCFramework download URL and checksum. The development archives retain
+local SwiftPM paths. `package::release-smoke --allow-registry` permits fetching third-party npm
+dependencies on a cold cache; BLEngine packages still come from the export. No publish is implied.
+
+React Native on iOS and Flutter on both Apple platforms share one static `BlengFfiNative.xcframework`.
+Both Flutter SwiftPM targets use a generated `CBlengFfiAnchor` to retain the FFI symbols.
+The macOS slice supports macOS 12+ on arm64 and x86_64. Only standalone tests explicitly load
+`libbleng_ffi.dylib`.
+
+[Hosted macOS CI](.github/workflows/ci.yml) runs software checks and builds the unsigned Apple
+package. [Local Apple device gates](docs/testing/apple.md) run on a private managed Mac with
+local development signing for iPhone test apps and fresh leases for device and RF runs.
 
 ## Tests and evidence
 
@@ -242,6 +266,8 @@ recorded separately instead of rewriting an earlier one.
 | Programmatic create / remove bond | Typed `NotSupported` (OS-managed) | Supported (OS pairing dialog) | Simulated |
 | Connected / bonded inventories & `adopt*` | `connected` + key/UUID `adopt` (`bonded` refused) | `connected` + `bonded` + key/MAC `adopt` | `connected` + `bonded` |
 | Companion device presence / iOS state restoration | iOS `bluetooth-central` state restoration | Android `CompanionDeviceService` presence | Typed `NotSupported` |
+
+On Android API 33+, a read can overlap a stable notification subscription on the same characteristic. Apple and Android API 31–32 require exclusive access. On Apple, a previously subscribed native characteristic may remain unavailable for reads after rediscovery. Reconnect and discover again if needed. See [read admission and Android cleanup](docs/architecture/read-path.md).
 
 - **Apple** (CoreBluetooth on iOS & macOS) and **Android** (Framework BLE on API 31+) are the active production lanes across React Native, Flutter, and Tauri.
 - **Desktop / CLI / Daemon** (macOS-first) is an active sample and browser/Tauri adapter lane.

@@ -2,6 +2,7 @@ use super::support::{
     Arc, BackendGate, BleEvent, CommandDispatchError, ConnectionId, ConnectionState,
     ConnectionStateResult, Duration, EventIngressStatus, EventScenario, PeripheralId, RuntimeOwner,
     ScenarioBackend, WaiterError, connect_scenario, rssi_command, rssi_terminal, rssi_value,
+    wait_for_dispatch,
 };
 
 #[test]
@@ -27,7 +28,7 @@ fn read_rssi_requires_exact_domain_and_terminal_in_any_order() {
             EventScenario::emit_before_return(rssi_command(command, connection), events),
         ]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -68,7 +69,7 @@ fn read_rssi_synchronous_callbacks_before_rejected_dispatch_fail_closed() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -115,7 +116,7 @@ fn read_rssi_timeout_does_not_block_a_sibling_rssi_operation() {
         EventScenario::accept(rssi_command(3, 1)),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -132,10 +133,7 @@ fn read_rssi_timeout_does_not_block_a_sibling_rssi_operation() {
         );
         let sibling = owner.read_rssi(connection, Duration::from_secs(2));
         tokio::pin!(sibling);
-        tokio::select! {
-            result = &mut sibling => panic!("sibling RSSI completed before callbacks: {result:?}"),
-            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-        }
+        wait_for_dispatch(&handle, 3, &mut sibling).await;
         assert_eq!(
             handle.emit(rssi_value(2, 1, -53)),
             EventIngressStatus::Delivered
@@ -169,7 +167,7 @@ fn read_rssi_is_completed_as_disconnected_and_connection_can_be_reused() {
         connect_scenario(3, 2, 10),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -183,10 +181,7 @@ fn read_rssi_is_completed_as_disconnected_and_connection_can_be_reused() {
         {
             let pending = owner.read_rssi(connection, Duration::from_secs(2));
             tokio::pin!(pending);
-            tokio::select! {
-                result = &mut pending => panic!("RSSI unexpectedly completed: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 2, &mut pending).await;
             assert_eq!(
                 handle.emit(disconnected.clone()),
                 EventIngressStatus::Delivered

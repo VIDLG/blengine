@@ -24,11 +24,11 @@ fn accepted_scenario_can_be_advanced_after_dispatch_returns() {
         ],
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
     let mut projection = ReferenceProjection::default();
     assert!(projection.register_command(command_id));
 
-    hub.dispatch(command).unwrap();
+    gate.dispatch(command).unwrap();
 
     assert!(sink.events().is_empty());
     assert!(projection.is_pending(command_id));
@@ -70,9 +70,9 @@ fn deferred_sink_failure_consumes_the_attempt_without_retrying_it() {
         ],
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(command).unwrap();
+    gate.dispatch(command).unwrap();
     sink.set_behavior(SinkBehavior::Reject {
         message: "scripted sink rejection".to_owned(),
     });
@@ -110,8 +110,8 @@ fn deferred_sink_panic_can_recover_to_accept_without_retrying_the_attempt() {
         ],
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
-    hub.dispatch(command).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    gate.dispatch(command).unwrap();
     sink.set_behavior(SinkBehavior::Panic);
 
     let failure = EventIngressStatus::DownstreamFailed {
@@ -154,9 +154,9 @@ fn invalid_event_attempt_is_consumed_and_later_terminal_is_still_attempted() {
         ],
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(command).unwrap();
+    gate.dispatch(command).unwrap();
 
     assert!(matches!(
         handle.advance(),
@@ -188,10 +188,10 @@ fn closed_status_discards_the_rest_of_a_deferred_batch() {
         ],
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
-    hub.dispatch(command).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    gate.dispatch(command).unwrap();
 
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
 
     assert_eq!(handle.advance(), Some(EventIngressStatus::Closed));
     assert_eq!(handle.pending_event_count(), 0);

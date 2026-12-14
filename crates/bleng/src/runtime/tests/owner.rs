@@ -1,8 +1,9 @@
 use crate::{
     runtime::{
         BlengActor, CommandRoute, RuntimeOwner, RuntimePhase,
-        actor::BeginInitializeAfterCleanup,
-        messages::{BeginConnect, OperationSpec},
+        actor::{ActorHandle, BeginInitializeAfterCleanup, TrySendBeginError},
+        messages::{BeginConnect, BeginItem, OperationSpec},
+        operation::{OperationHandoff, OperationTicket},
         owner::EventReadError,
         shared::OperationSubmission,
     },
@@ -16,6 +17,18 @@ use bleng_core::{
 use bleng_testkit::{EventScenario, RecordedCommand, ScenarioBackend};
 
 use std::{sync::Arc, time::Duration};
+
+impl ActorHandle {
+    pub(super) fn try_send_begin(&self, item: BeginItem) -> Result<(), TrySendBeginError> {
+        self.submit_begin(item).map(drop)
+    }
+}
+
+impl<T: Send + 'static> OperationTicket<T> {
+    pub(in crate::runtime) fn into_handoff(self) -> OperationHandoff<T> {
+        self.into_submission(std::sync::Weak::new())
+    }
+}
 
 // Bypass reservation reconciliation to exercise the owner's last result boundary.
 struct BeginWithUnexpectedSuccess {
@@ -52,7 +65,7 @@ impl OperationSpec for BeginWithUnexpectedSuccess {
 }
 
 #[test]
-fn unexpected_success_variant_or_resource_faults_owner_and_disposes_hub() {
+fn unexpected_success_variant_or_resource_faults_runtime_and_disposes_gate() {
     for success in [
         WaiterSuccess::ScanStarted(1.into()),
         WaiterSuccess::Connected(2.into()),
@@ -203,7 +216,7 @@ impl InitializeBeforeClaim {
                 &self.submission,
                 id,
                 |reservations| reservations.reserve_initialize(id),
-                move |hub| hub.dispatch(InitializeCommand { command_id: id }),
+                move |gate| gate.dispatch(InitializeCommand { command_id: id }),
             )?;
             Ok(())
         }
@@ -544,7 +557,7 @@ fn shared_owner_assembles_and_runs_real_initialization_and_scan() {
 }
 
 #[test]
-fn bounded_event_reader_times_out_without_faulting_the_owner() {
+fn bounded_event_reader_times_out_without_faulting_the_runtime() {
     let (backend, _handle) = ScenarioBackend::scripted([]);
     let owner = Arc::new(RuntimeOwner::new().unwrap());
     let host = tokio::runtime::Builder::new_multi_thread()
@@ -678,7 +691,7 @@ fn begin_disconnect_cancel_before_actor_claim_returns_not_cancellable_and_still_
     ]);
     host.block_on(async {
         owner
-            .attach_hub(
+            .attach_gate(
                 bleng_core::BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap(),
             )
             .unwrap();

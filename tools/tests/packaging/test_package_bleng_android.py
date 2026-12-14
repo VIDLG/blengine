@@ -1,4 +1,4 @@
-"""Single-image boundaries for the formal Android BLeng package."""
+"""Single-image boundaries for the formal Android BLEngine package."""
 
 from __future__ import annotations
 
@@ -262,7 +262,7 @@ class BlengPackagingTests(unittest.TestCase):
                         b"\x7fELFduplicate",
                     )
                 with self.assertRaisesRegex(
-                    RuntimeError, "one BLeng Rust image per ABI"
+                    RuntimeError, "one BLEngine Rust image per ABI"
                 ):
                     package.audit_aar(
                         aar,

@@ -62,7 +62,7 @@ it.each([
     expect(provider.props.initialMetrics).toEqual(metrics)
     expect(safeArea.props.edges).toEqual(['top', 'right', 'bottom', 'left'])
     expect(safeArea.props.mode).toBe('padding')
-    expect(within(safeArea).getByTestId('formal-host-title')).toHaveTextContent('BLEHUB FORMAL RN CONSUMER')
+    expect(within(safeArea).getByTestId('formal-host-title')).toHaveTextContent('BLEngine RN Test Host')
     expect(within(safeArea).getByTestId('session-state')).toHaveTextContent('idle')
     expect(within(screen.getByTestId('workbench-content')).queryByTestId('workbench-page')).toBeNull()
     for (const view of ['evidence', 'current', 'tests']) {
@@ -125,29 +125,29 @@ it('distinguishes navigation handler entry from page commit without creating a r
   } as unknown as BlengCentral)
   const navigationTrace = (): string[] => closeTrace.mock.calls
     .map(([message]) => String(message))
-    .filter(message => message.startsWith('BLEHUB_FORMAL_NAV '))
+    .filter(message => message.startsWith('BLENG_TEST_NAV '))
     .map(message => {
-      expect(message).toMatch(/^BLEHUB_FORMAL_NAV phase=(request|commit) page=(Tests|Current run|Evidence) monotonicMs=\d+(?:\.\d+)?$/)
+      expect(message).toMatch(/^BLENG_TEST_NAV phase=(request|commit) page=(Tests|Current run|Evidence) monotonicMs=\d+(?:\.\d+)?$/)
       return message.replace(/ monotonicMs=.*/, '')
     })
   render(<App />)
-  expect(navigationTrace()).toEqual(['BLEHUB_FORMAL_NAV phase=commit page=Tests'])
+  expect(navigationTrace()).toEqual(['BLENG_TEST_NAV phase=commit page=Tests'])
   await press('workbench-evidence')
   expect(screen.getByTestId('workbench-page')).toHaveTextContent(/^Evidence$/)
   expect(navigationTrace()).toEqual([
-    'BLEHUB_FORMAL_NAV phase=commit page=Tests',
-    'BLEHUB_FORMAL_NAV phase=request page=Evidence',
-    'BLEHUB_FORMAL_NAV phase=commit page=Evidence',
+    'BLENG_TEST_NAV phase=commit page=Tests',
+    'BLENG_TEST_NAV phase=request page=Evidence',
+    'BLENG_TEST_NAV phase=commit page=Evidence',
   ])
   await press('workbench-evidence')
-  expect(navigationTrace().slice(3)).toEqual(['BLEHUB_FORMAL_NAV phase=request page=Evidence'])
+  expect(navigationTrace().slice(3)).toEqual(['BLENG_TEST_NAV phase=request page=Evidence'])
   await press('workbench-current')
   await press('workbench-tests')
   expect(navigationTrace().slice(4)).toEqual([
-    'BLEHUB_FORMAL_NAV phase=request page=Current run',
-    'BLEHUB_FORMAL_NAV phase=commit page=Current run',
-    'BLEHUB_FORMAL_NAV phase=request page=Tests',
-    'BLEHUB_FORMAL_NAV phase=commit page=Tests',
+    'BLENG_TEST_NAV phase=request page=Current run',
+    'BLENG_TEST_NAV phase=commit page=Current run',
+    'BLENG_TEST_NAV phase=request page=Tests',
+    'BLENG_TEST_NAV phase=commit page=Tests',
   ])
   expect(screen.getByTestId('workbench-page')).toHaveTextContent(/^Tests$/)
   expect(createCentral).not.toHaveBeenCalled()
@@ -158,7 +158,7 @@ it('distinguishes navigation handler entry from page commit without creating a r
 
 it.each(['request', 'commit'] as const)('keeps navigation and pending ownership intact when %s diagnostics fail', async phase => {
   closeTrace.mockImplementation((message: unknown) => {
-    if (String(message).startsWith(`BLEHUB_FORMAL_NAV phase=${phase} `)) {
+    if (String(message).startsWith(`BLENG_TEST_NAV phase=${phase} `)) {
       throw new Error('navigation diagnostic sink unavailable')
     }
   })
@@ -188,7 +188,7 @@ it.each(['request', 'commit'] as const)('keeps navigation and pending ownership 
   expect(initialize).toHaveBeenCalledTimes(1)
   expect(close).not.toHaveBeenCalled()
   expect(beginScan).not.toHaveBeenCalled()
-  expect(closeTrace.mock.calls.some(([message]) => String(message).startsWith(`BLEHUB_FORMAL_NAV phase=${phase} `))).toBe(true)
+  expect(closeTrace.mock.calls.some(([message]) => String(message).startsWith(`BLENG_TEST_NAV phase=${phase} `))).toBe(true)
 })
 
 it('publishes one pinned status projection that tracks state and page together', async () => {
@@ -502,12 +502,12 @@ it('keeps a pending close alive across views and never creates a replacement own
   expect(screen.getByTestId('start-session')).toBeDisabled()
   await press('workbench-evidence')
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/close: pending/)
-  expect(closeTrace.mock.calls.filter(([message]) => String(message).startsWith('BLEHUB_FORMAL_CLOSE '))
+  expect(closeTrace.mock.calls.filter(([message]) => String(message).startsWith('BLENG_TEST_CLOSE '))
     .map(([message]) => String(message).split(' ')[1])).toEqual([
     'phase=js.close.call', 'phase=js.close.promise',
   ])
   await act(async () => { finish() })
-  expect(closeTrace.mock.calls.filter(([message]) => String(message).startsWith('BLEHUB_FORMAL_CLOSE '))
+  expect(closeTrace.mock.calls.filter(([message]) => String(message).startsWith('BLENG_TEST_CLOSE '))
     .map(([message]) => String(message).split(' ')[1])).toEqual([
     'phase=js.close.call', 'phase=js.close.promise', 'phase=js.close.receipt', 'phase=js.close.finally',
   ])

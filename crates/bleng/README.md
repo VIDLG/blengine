@@ -1,11 +1,11 @@
-# `bleng` — the unified async BLeng engine
+# `bleng` — the unified async Bleng engine
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-`bleng-core` is synchronous dispatch; `bleng` is the **owner** and lane runtime a host runs: a
-Tokio-native command loop that admits commands, tracks operations (up to 2 concurrent operations via
-bounded FIFO + permit semaphores), applies deadlines and cancellation, projects events into bounded
-typed lanes (`lanes/`), and maps all failures through one shared projection (`failure.rs`).
+`Bleng` is the engine a host opens. Its private `RuntimeOwner` manages the Tokio runtime,
+actor and `ObservationRouter`. The actor tracks operations, deadlines and cancellation,
+dispatches commands through `bleng_core::BackendGate` to the selected `BleBackend`, and
+routes observations into bounded pull lanes.
 
 **It owns:** the owner lifecycle (`Bleng::open` / `Bleng::new` + `assemble_backend`), the private
 Tokio actor loop (`runtime/`), `begin_*` submission, typed `Operation<T>` + `CancelHandle` handles (`wait` / `cancel` /
@@ -19,13 +19,14 @@ canonical failure projection (`failure.rs`), and `shutdown()` as the resource-ze
 ```mermaid
 flowchart LR
     Caller["Caller / Adapter"] -->|"begin_* / shutdown"| Facade["Bleng Facade"]
-    Facade -->|"bounded channel"| Actor["Tokio Runtime Actor"]
+    Facade -->|"submission permit"| Actor["BlengActor"]
     Actor -->|"permit + validate"| Gate["L0: BackendGate"]
     Gate -->|"dispatch"| Backend["L1: BleBackend"]
     Backend -->|"BleEvent"| Ingress["FIFO Event Ingress"]
     Ingress --> Actor
     Actor -->|"settle terminal"| Waiter["Operation Waiter"]
-    Actor -->|"push bounded"| Lanes["Bounded Pull Lanes"]
+    Actor --> Router["ObservationRouter"]
+    Router --> Lanes["Bounded Pull Lanes"]
     Waiter -->|"failure.rs"| Caller
     Lanes -->|"next_event"| Caller
 ```
@@ -44,9 +45,11 @@ flowchart LR
 
 ## The one rule that shapes everything
 
-**Submission is not delivery.** `begin_*` returns a handle as soon as the owner admits the command;
-the BLE answer is the handle's `wait`, and the ongoing stream is a bounded lane under `src/lanes/`.
-A caller that treats `Ok` as success will lie to its user.
+**Submission can fail synchronously.** For example, `begin_*` returns an error when the bounded
+submission queue is full. `Ok(handle)` confirms only that the request entered the queue.
+The actor decides admission and reserves resources before dispatch. The backend can still reject
+the command. Use `handle.wait(timeout_ms).await` for the operation result and the bounded lanes
+under `src/lanes/` for ongoing events.
 
 ## Contract status
 

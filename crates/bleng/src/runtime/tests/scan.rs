@@ -189,7 +189,7 @@ fn start_scan_allocates_ids_and_accepts_synchronous_events_before_dispatch_retur
         vec![terminal.clone(), domain.clone()],
     )]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -269,7 +269,7 @@ fn stop_scan_requires_matching_domain_and_terminal_then_allows_new_scan() {
             ),
         ]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -356,7 +356,7 @@ fn foreign_scan_error_cannot_retire_suspended_stop_awaiting_terminal() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -452,7 +452,7 @@ fn rejected_stop_keeps_scan_active_unless_requested_evidence_contradicts_rejecti
             EventScenario::emit_before_reject(stop_command(2), callbacks, rejection.clone());
         let (backend, handle) = ScenarioBackend::scripted([started_scan(1), scenario]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -524,7 +524,7 @@ fn stop_rejection_after_failed_stop_ignores_foreign_requested_evidence() {
             ),
         ]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -619,7 +619,7 @@ fn passive_scan_end_before_rejected_stop_preserves_rejection_and_allows_restart(
             ),
         ]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -721,7 +721,7 @@ fn native_stop_error_retires_scan_and_cannot_poison_next_session() {
             ),
         ]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -811,7 +811,7 @@ fn failed_stop_terminal_without_native_stop_keeps_scan_for_retry() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -865,7 +865,7 @@ fn passive_scan_error_retires_session_without_a_stop_command() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -966,7 +966,7 @@ fn native_stop_retains_live_start_until_domain_and_terminal_settle() {
                 ),
             ]);
             owner
-                .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+                .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
                 .unwrap();
             let host = tokio::runtime::Builder::new_multi_thread()
                 .enable_time()
@@ -1046,7 +1046,7 @@ fn timed_out_stop_waits_for_matching_late_native_stop() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1118,7 +1118,7 @@ fn stop_requires_completed_start_and_never_dispatches_for_unknown_session() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1176,7 +1176,7 @@ fn cancelling_stop_ask_before_actor_handles_it_never_dispatches() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([started_scan(1)]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1244,7 +1244,7 @@ fn test_waiter_registration_advances_only_command_ids() {
         ],
     )]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1303,7 +1303,7 @@ fn rejected_scan_start_faults_on_buffered_events_but_plain_rejection_does_not() 
         };
         let (backend, handle) = ScenarioBackend::scripted([scenario]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -1349,7 +1349,7 @@ fn cancelling_begin_ask_before_actor_handles_it_does_not_dispatch() {
     let options = ScanOptions::default();
     let (backend, handle) = ScenarioBackend::scripted([]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1414,7 +1414,7 @@ fn duplicate_failure_after_success_cannot_release_a_live_scan_slot() {
         ],
     )]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1496,7 +1496,7 @@ fn timeout_keeps_scan_slot_until_matching_native_stop() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()

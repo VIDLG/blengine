@@ -11,7 +11,7 @@ pub mod provider;
 mod runtime;
 mod waiter;
 
-pub use cleanup::ResourceSnapshot;
+pub use cleanup::{ResourceSnapshot, verify_resource_zero};
 pub use error::{
     BlengBusyReason, BlengContractFailure, BlengError, BlengNotReadyReason, BlengResource,
 };
@@ -20,7 +20,7 @@ pub use facade::{
     DisableNotificationsOperation, DisconnectOperation, DiscoverGattOperation,
     EnableNotificationsOperation, InitializeOperation, MtuOperation, NotificationSubscription,
     Operation, QueryDevicesOperation, ReadDescriptorOperation, ReadOperation, ReadRssiOperation,
-    RefreshGattCacheOperation, SetConnectionPriorityOperation, StartScanOperation,
+    RefreshGattCacheOperation, ResourceScope, SetConnectionPriorityOperation, StartScanOperation,
     StopScanOperation, WriteDescriptorOperation, WriteOperation,
 };
 pub use provider::{BackendChoice, ProviderError};

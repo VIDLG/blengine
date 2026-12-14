@@ -1,4 +1,4 @@
-//! Bounded scan observation delivery, independent of BLeng operation results and native scan control.
+//! Bounded scan observation delivery, independent of Bleng operation results and native scan control.
 
 use std::{
     collections::VecDeque,
@@ -34,7 +34,7 @@ pub enum ScanEvent {
     },
 }
 
-/// Maps the three scan variants while preserving their complete payloads.
+/// Project scan controls. Advertisements move directly into the scan queue.
 pub(crate) fn scan_event(event: &BleEvent) -> Option<ScanEvent> {
     match event {
         BleEvent::ScanStarted {
@@ -44,9 +44,6 @@ pub(crate) fn scan_event(event: &BleEvent) -> Option<ScanEvent> {
             command_id: *command_id,
             scan_id: *scan_id,
         }),
-        BleEvent::AdvertisementObserved { advertisement } => Some(ScanEvent::Advertisement {
-            advertisement: advertisement.clone(),
-        }),
         BleEvent::ScanStopped { scan_id, result } => Some(ScanEvent::Stopped {
             scan_id: *scan_id,
             result: result.clone(),
@@ -55,7 +52,7 @@ pub(crate) fn scan_event(event: &BleEvent) -> Option<ScanEvent> {
     }
 }
 
-pub const MAX_SCAN_ADVERTISEMENTS: usize = 256;
+pub const MAX_SCAN_ADVERTISEMENTS: usize = 64;
 pub const MAX_SCAN_DATA_BYTES: usize = 256 * 1024;
 const MAX_SCAN_STOP_DATA_BYTES: usize = 256 * 1024;
 const MAX_PENDING_STOP_EVENTS: usize = 64;
@@ -99,9 +96,15 @@ pub struct ScanDeliverySnapshot {
     pub pull_pending: bool,
 }
 
+#[derive(Debug, Default)]
+struct PendingScan {
+    events: VecDeque<ScanEvent>,
+    stops: usize,
+}
+
 #[derive(Debug)]
 enum Route {
-    Pending(VecDeque<ScanEvent>),
+    Pending(PendingScan),
     Bound(ScanSessionId),
 }
 
@@ -127,8 +130,8 @@ impl DeliveryState {
     }
 
     fn clear_buffer(&mut self) {
-        if let Route::Pending(events) = &mut self.route {
-            events.clear();
+        if let Route::Pending(pending) = &mut self.route {
+            *pending = PendingScan::default();
         }
         self.advertisements.clear();
         self.bytes = 0;
@@ -144,10 +147,7 @@ impl DeliveryState {
 
     fn advertisement_count(&self) -> usize {
         match &self.route {
-            Route::Pending(events) => events
-                .iter()
-                .filter(|event| matches!(event, ScanEvent::Advertisement { .. }))
-                .count(),
+            Route::Pending(pending) => pending.events.len() - pending.stops,
             Route::Bound(_) => self.advertisements.len(),
         }
     }
@@ -168,7 +168,7 @@ impl DeliveryState {
         true
     }
 
-    fn offer_bound(&mut self, event: &ScanEvent) {
+    fn offer_bound(&mut self, event: ScanEvent) {
         if self.terminal.is_some() {
             return;
         }
@@ -179,23 +179,23 @@ impl DeliveryState {
             ScanEvent::Advertisement { advertisement }
                 if advertisement.scan_session_id == scan_id =>
             {
-                if !self.admit_advertisement(advertisement) {
+                if !self.admit_advertisement(&advertisement) {
                     return;
                 }
-                self.advertisements.push_back(advertisement.clone());
+                self.advertisements.push_back(advertisement);
             }
             ScanEvent::Stopped {
                 scan_id: source,
                 result,
-            } if *source == scan_id => {
+            } if source == scan_id => {
                 self.native_ended = true;
-                let bytes = stop_data_bytes(result);
+                let bytes = stop_data_bytes(&result);
                 if bytes > MAX_SCAN_STOP_DATA_BYTES {
                     self.fail(ScanDeliveryError::StopDataOverflow);
                     return;
                 }
                 self.stop_bytes = bytes;
-                self.terminal = Some(Ok((scan_id, result.clone())));
+                self.terminal = Some(Ok((scan_id, result)));
             }
             _ => {}
         }
@@ -233,7 +233,7 @@ impl ScanDelivery {
         Self {
             start_command_id,
             state: Mutex::new(DeliveryState {
-                route: Route::Pending(VecDeque::new()),
+                route: Route::Pending(PendingScan::default()),
                 ended_before_bind: Vec::new(),
                 advertisements: VecDeque::new(),
                 bytes: 0,
@@ -249,7 +249,7 @@ impl ScanDelivery {
     }
 
     /// Lock-free signal from runtime failure paths that the start command failed.
-    /// Never takes `ObservationHub::scan` or `ScanDelivery::state`.
+    /// Never takes `ObservationRouter::scan` or `ScanDelivery::state`.
     pub(crate) fn mark_start_failed(&self) {
         self.start_failed.store(true, Ordering::Release);
         self.changed.notify_one();
@@ -272,10 +272,10 @@ impl ScanDelivery {
         state
     }
 
-    pub(crate) fn offer(&self, event: &ScanEvent) {
+    pub(crate) fn offer(&self, event: ScanEvent) {
         let mut state = self.lock();
         if state.terminal.is_some() {
-            match event {
+            match &event {
                 ScanEvent::Started {
                     command_id,
                     scan_id,
@@ -301,7 +301,7 @@ impl ScanDelivery {
             }
             return;
         }
-        match event {
+        match &event {
             ScanEvent::Started {
                 command_id,
                 scan_id,
@@ -326,8 +326,8 @@ impl ScanDelivery {
                         };
                         state.bytes = 0;
                         state.stop_bytes = 0;
-                        for event in pending {
-                            state.offer_bound(&event);
+                        for event in pending.events {
+                            state.offer_bound(event);
                         }
                     }
                 }
@@ -340,7 +340,7 @@ impl ScanDelivery {
                     return;
                 }
                 if let Route::Pending(pending) = &mut state.route {
-                    pending.push_back(event.clone());
+                    pending.events.push_back(event);
                 }
             }
             ScanEvent::Stopped {
@@ -351,16 +351,13 @@ impl ScanDelivery {
                 let Route::Pending(pending) = &mut state.route else {
                     unreachable!("bound route was handled")
                 };
-                let stops = pending
-                    .iter()
-                    .filter(|event| matches!(event, ScanEvent::Stopped { .. }))
-                    .count();
-                if stops == MAX_PENDING_STOP_EVENTS {
+                if pending.stops == MAX_PENDING_STOP_EVENTS {
                     state.fail(ScanDeliveryError::PendingEventOverflow);
                 } else if bytes > MAX_SCAN_STOP_DATA_BYTES {
                     state.fail(ScanDeliveryError::StopDataOverflow);
                 } else {
-                    pending.push_back(event.clone());
+                    pending.events.push_back(event);
+                    pending.stops += 1;
                     state.stop_bytes = bytes;
                 }
             }

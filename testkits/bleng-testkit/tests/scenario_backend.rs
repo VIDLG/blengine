@@ -24,10 +24,10 @@ fn complete_command_mismatch_rejects_without_emitting_events() {
         }],
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
     assert!(matches!(
-        hub.dispatch(actual),
+        gate.dispatch(actual),
         Err(CommandDispatchError::InvalidState { .. })
     ));
     assert!(sink.events().is_empty());
@@ -52,9 +52,9 @@ fn dispatch_rejection_emits_no_event() {
         error.clone(),
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    assert_eq!(hub.dispatch(command), Err(error));
+    assert_eq!(gate.dispatch(command), Err(error));
     assert!(sink.events().is_empty());
 }
 
@@ -68,7 +68,7 @@ fn records_the_complete_canonicalized_backend_command() {
             service_uuids: vec![BluetoothUuid {
                 value: "180D".to_owned(),
             }],
-            name_prefix: Some("BleHub".to_owned()),
+            name_prefix: Some("Sensor".to_owned()),
             company_id: Some(0x1234),
             exact_name: None,
             min_rssi: None,
@@ -84,7 +84,7 @@ fn records_the_complete_canonicalized_backend_command() {
             service_uuids: vec![BluetoothUuid {
                 value: "0000180d-0000-1000-8000-00805f9b34fb".to_owned(),
             }],
-            name_prefix: Some("BleHub".to_owned()),
+            name_prefix: Some("Sensor".to_owned()),
             company_id: Some(0x1234),
             exact_name: None,
             min_rssi: None,
@@ -95,9 +95,9 @@ fn records_the_complete_canonicalized_backend_command() {
     let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(
         RecordedCommand::StartScan(expected.clone()),
     )]);
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(RecordingSink::new())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(RecordingSink::new())).unwrap();
 
-    hub.dispatch(command).unwrap();
+    gate.dispatch(command).unwrap();
 
     assert_eq!(
         handle.commands(),
@@ -109,7 +109,7 @@ fn records_the_complete_canonicalized_backend_command() {
 fn late_event_after_dispose_is_closed_and_cleanup_is_once() {
     let (backend, handle) = ScenarioBackend::scripted([]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
     let callback = handle.ingress_for_callback().unwrap();
     let event = BleEvent::ConnectionStateChanged {
         command_id: None,
@@ -119,8 +119,8 @@ fn late_event_after_dispose_is_closed_and_cleanup_is_once() {
         },
     };
 
-    hub.dispose().unwrap();
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
+    gate.dispose().unwrap();
 
     assert_eq!(callback.push(event), EventIngressStatus::Closed);
     assert!(sink.events().is_empty());

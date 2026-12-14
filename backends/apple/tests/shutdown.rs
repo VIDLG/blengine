@@ -23,9 +23,10 @@ impl BleEventSink for NullSink {
 fn dispose_returns_without_a_radio() {
     let backend = AppleBackend::with_io_timeout(Duration::from_secs(60))
         .expect("the process must not already own a backend");
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(NullSink)).expect("assemble the hub");
+    let gate =
+        BackendGate::new(Arc::new(backend), Arc::new(NullSink)).expect("assemble the backend gate");
     let started = Instant::now();
-    hub.dispose().expect("dispose");
+    gate.dispose().expect("dispose");
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "dispose blocked on the watchdog thread"

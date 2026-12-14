@@ -23,12 +23,12 @@ import "radio.just"
 # Type-check the workbench (`tauri::generate_context!` embeds `frontends/dashboard/dist`).
 workbench-check:
     just desktop::web
-    rtk cargo check --locked --manifest-path {{ workbench_root }}/Cargo.toml
+    cargo check --locked --manifest-path {{ workbench_root }}/Cargo.toml
 
 # Build the workbench window binary (not bundled). A GUI launch is a human step.
 workbench-build:
     just desktop::web
-    rtk cargo build --locked --manifest-path {{ workbench_root }}/Cargo.toml
+    cargo build --locked --manifest-path {{ workbench_root }}/Cargo.toml
 
 # Build and then run the workbench: it takes over your screen.
 workbench-run backend="fake":
@@ -46,12 +46,12 @@ window-verify:
 
 # Offline Rust unit tests for the workbench.
 workbench-test:
-    rtk cargo test --locked --manifest-path {{ workbench_root }}/Cargo.toml
+    @python -m tools.io.run_quiet --test .work/logs/tauri-workbench-test.log -- cargo test --locked --manifest-path {{ workbench_root }}/Cargo.toml
 
 # Run one fake-backend scene in the real workbench window.
 scene name="scan":
     just desktop::web
-    rtk cargo build --locked --manifest-path {{ workbench_root }}/Cargo.toml
+    cargo build --locked --manifest-path {{ workbench_root }}/Cargo.toml
     BLENG_DESKTOP_BACKEND=fake {{ quote(target_dir + "/debug/bleng-desktop-window") }} --scene {{ scene_root }}/{{ name }}.json --scene-out .work/desktop-scenes/{{ name }}.json
 
 # Every fake-backend scene in sequence (no radio, no permission prompt).
@@ -59,7 +59,7 @@ scenes:
     #!/usr/bin/env sh
     set -eu
     just desktop::web
-    rtk cargo build --locked --manifest-path {{ workbench_root }}/Cargo.toml
+    cargo build --locked --manifest-path {{ workbench_root }}/Cargo.toml
     status=0
     for scene in {{ scene_root }}/*.json; do
         name=$(basename "$scene" .json)
@@ -76,7 +76,7 @@ scenes:
 # Build the workbench with the Rust Apple backend linked (own target dir, no bundle/launch).
 apple-window-build:
     just desktop::web
-    CARGO_TARGET_DIR={{ quote(apple_workbench_dir) }} rtk cargo build --locked --manifest-path {{ workbench_root }}/Cargo.toml --features apple-backend
+    CARGO_TARGET_DIR={{ quote(apple_workbench_dir) }} cargo build --locked --manifest-path {{ workbench_root }}/Cargo.toml --features apple-backend
 
 # Everything the Apple-linked workbench can prove without a radio, a window or a human.
 apple-window-gate: apple-window-build
@@ -92,7 +92,7 @@ _mobile-check manifest target:
         *android*)   env_name="android" ;;
         *)           env_name="default" ;;
     esac
-    pixi run -e "$env_name" rtk cargo check --locked --manifest-path {{ quote(manifest) }} --target {{ quote(target) }} --lib
+    pixi run -e "$env_name" cargo check --locked --manifest-path {{ quote(manifest) }} --target {{ quote(target) }} --lib
 
 # Cross-compile the plugin for a Tauri mobile target using the matching pixi cross-std environment.
 mobile-check target="aarch64-apple-ios":
@@ -241,16 +241,16 @@ bundle-check:
 
 # Type-check `integrations/tauri-plugin-bleng` (production and `dev-fake-backend`).
 plugin-check:
-    rtk cargo check --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --lib
-    rtk cargo check --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --all-targets --features dev-fake-backend
+    cargo check --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --lib
+    cargo check --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --all-targets --features dev-fake-backend
 
 # Run `tauri-plugin-bleng` tests through `tauri::test::MockRuntime` (fake backend, no window).
 plugin-test:
-    rtk cargo test --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --features dev-fake-backend
+    @python -m tools.io.run_quiet --test .work/logs/tauri-plugin-test.log -- cargo test --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --features dev-fake-backend
 
 plugin-lint:
-    rtk cargo clippy --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --lib -- -D warnings
-    rtk cargo clippy --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --all-targets --features dev-fake-backend -- -D warnings
+    cargo clippy --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --lib -- -D warnings
+    cargo clippy --locked --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --all-targets --features dev-fake-backend -- -D warnings
 
 # Refuse to build from a front end older than its sources (dashboard + quickstart).
 assets-stale:

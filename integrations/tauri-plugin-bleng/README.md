@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-A Tauri 2 plugin that gives a webview **typed BLE commands** over one BLeng owner, plus a
+A Tauri 2 plugin that gives a webview **typed BLE commands** over one Bleng owner, plus a
 `guest-js` package that is the JavaScript face of those commands.
 
 It is an **adapter**, not a backend and not a daemon: it adds no BLE logic, no protocol and no
@@ -23,17 +23,28 @@ The JavaScript surface (every command, lane, event, failure and type) is documen
 ```ts
 import * as bleng from "@blengine/tauri-bleng";
 
-const start = await bleng.initialize();                    // adapter state, links, subscriptions
-const scan = await bleng.beginScan();                      // a cursor, not a callback
-await scan.waitUntilStarted(5_000);                        // the start receipt
-const event = await scan.nextEvent(5_000);                 // one advertisement / the lane's end
-const connect = await bleng.beginConnect("1");             // a submitted capability
-const { connection } = await connect.wait(5_000);          // …and its typed terminal
-const gatt = await (await bleng.beginDiscoverGatt(connection)).wait(5_000);
-const sub = await bleng.beginSubscription({ ...where, connection }, "platformDefault");
-await sub.waitUntilEnabled(5_000);
-const value = await sub.nextEvent(5_000);
+await bleng.initialize();
+const scan = await bleng.beginScan();
+await scan.waitUntilStarted(5_000);
+let event: bleng.ScanEvent | undefined;
+try {
+  event = await scan.nextEvent(5_000);
+  if (event.kind === "advertisement") console.log(event.peripheral);
+  else if (event.reason === "failed") throw new bleng.BlengError(event.failure);
+} catch (error) {
+  if (!bleng.isBlengTimeout(error)) throw error;
+  console.log("No advertisement in five seconds");
+} finally {
+  if (event?.kind !== "ended") {
+    const stop = await scan.beginStop();
+    await stop.wait(5_000);
+    await scan.detach();
+  }
+}
 ```
+
+A timeout while waiting for a start or stop receipt leaves the operation pending. Keep its
+handle and wait again as shown in the [quick start](API.md#quick-start).
 
 ## Why not a request/frame tunnel
 
@@ -50,19 +61,19 @@ answers typed (a promise per terminal) and the streams bounded (: `begin*` retur
 - **Package**: `@blengine/tauri-bleng` (the `guest-js` directory). Its scope matches
   `@blengine/react-native-bleng`; the name says which framework's adapter it is. The dashboard
   consumes it by source (an alias in `tsconfig`/`vite.config.ts`), and `just package::tauri-guest`
-  packs the same directory into `dist/@blengine/tauri-bleng/0.2.1/` for an integrator. Its shared
+  packs the same directory into `dist/@blengine/tauri-bleng/0.3.0/` for an integrator. Its shared
   types come from `@blengine/bleng-core` by **package name**, so the packed file has no
   checkout-relative import.
 - **Plugin / ACL key**: `bleng` — the crate name minus `tauri-plugin-`.
-- **Commands**: `commands.txt`, one per line (41 today). `build.rs` turns exactly that list into
+- **Commands**: [`commands.txt`](commands.txt), one per line. `build.rs` turns exactly that list into
   the ACL (`allow-<command>`, `_` → `-`), `permissions/default.toml` names the same set, and
   `lib.rs` reads the same file, so the runtime surface and the permissions cannot drift. `guest-js`
   pins the same names in `COMMANDS`. A command's name is its JS function in snake_case, with the
   same word order as React Native (`begin_scan` ↔ `beginScan`, `begin_connect` + `wait_connect`,
   `begin_subscription` + `wait_subscription_enabled`), so the two lists are diffable line by line.
 - **No event topics.** Everything a stream produces is a pull: `scan_next`, `subscription_next`,
-  `companion_presence_next`, `bond_next`, `adapter_next` and `connection_end`. A push would move the
-  backlog into an unbounded channel and hide the moment a consumer fell behind.
+  `companion_presence_next`, `bond_next`, `adapter_next`, `connection_end` and `gatt_invalidated`.
+  A push would move the backlog into an unbounded channel and hide the moment a consumer fell behind.
 - **One cancel.** `cancel_operation` takes any submission id; `wait_operation` takes any plain one.
 - **Permission sets**: `bleng:default` → standard BLE commands (excluding `shutdown`), plus least-privilege presets `bleng:observe-only`, `bleng:read-only`, and `bleng:admin` (which includes `allow-shutdown`).
 
@@ -83,6 +94,7 @@ or `lifecycle`. Use `run(capability, { timeoutMs, signal })` to forward an `Abor
 | `connection_end` | the retained end, `reason` included |
 | `begin_disconnect` | the disconnect command's terminal |
 | `begin_discover_gatt` | `{ session, services }` — a new session per discovery |
+| `gatt_invalidated` | `awaitGattInvalidated(connection, session, timeoutMs?)` resolves when that database expires, even without a subscription |
 | `begin_read_/begin_write_characteristic`, `begin_read_/begin_write_descriptor` | `Uint8Array` (decoded/encoded across IPC base64 automatically) |
 | `begin_read_rssi`, `begin_query_mtu`, `begin_request_mtu` | the platform's own values, never an echo |
 | `begin_set_connection_priority`, `begin_gatt_cache_refresh` | acceptance only |
@@ -106,7 +118,7 @@ lane, while a Tauri plugin is already inside the process.
 
 ```mermaid
 flowchart LR
-    Web["@blengine/tauri-bleng"] -->|"41 ACL commands"| Cmd["tauri-plugin-bleng"]
+    Web["@blengine/tauri-bleng"] -->|"ACL commands"| Cmd["tauri-plugin-bleng"]
     Cmd -->|"direct Rust calls"| Eng["L2: crates/bleng"]
     Cmd -.->|"Android setup"| Kt["BlengPlugin + Seam"]
     Eng --> Core["L0: bleng-core"]
@@ -119,16 +131,24 @@ The app selects **one owner**; the plugin assembles it during `setup` and instal
 selection is the app's policy (a flag, its environment, the build's default) and the assembly is
 the plugin's, so no host has to link a backend crate just to name one:
 
+The host supplies a linked `BackendChoice` and configures `tracing` before calling `run`.
+Handle the `Result` inside the exit callback, which returns `()`.
+
 ```rust
-let app = tauri::Builder::default()
-    .plugin(tauri_plugin_bleng::init(choice))   // the app's own choose/default
-    .build(tauri::generate_context!())?;
-app.run(|app, event| {
-    if matches!(event, tauri::RunEvent::Exit) {
-        let snapshot = tauri::async_runtime::block_on(tauri_plugin_bleng::shutdown(app))?;
-        eprintln!("bleng: resources at exit: {snapshot:?}");
-    }
-});
+pub fn run(choice: tauri_plugin_bleng::BackendChoice) {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_bleng::init(choice))
+        .build(tauri::generate_context!())
+        .expect("failed to build the Tauri app");
+    app.run(|app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            match tauri::async_runtime::block_on(tauri_plugin_bleng::shutdown(app)) {
+                Ok(snapshot) => tracing::info!(?snapshot, "BLE resources at exit"),
+                Err(error) => tracing::error!(code = %error.code, %error, "BLE shutdown failed"),
+            }
+        }
+    });
+}
 ```
 
 ### Owner names
@@ -136,7 +156,7 @@ app.run(|app, event| {
 | Name | Owner | Needs |
 |---|---|---|
 | `android` | the Rust Android Framework backend, `backends/android` | linked automatically on Android targets |
-| `apple` (also `apple-rust`, `macos`, `apple_rust`, `rust`) | the Rust CoreBluetooth backend, `backends/apple` | feature `apple-backend` on an Apple target |
+| `apple` (also `macos`) | the Rust CoreBluetooth backend, `backends/apple` | feature `apple-backend` on an Apple target |
 | `fake` (also `in-memory`, `in_memory`) | the simulated radio in `backends/in-memory`: no radio, not RF evidence | feature `dev-fake-backend`, which links `bleng`'s `in-memory-backend` |
 
 All names parse on every target. An unlinked
@@ -242,11 +262,11 @@ Status, as a checklist, so it cannot be mistaken for a pass:
 
 | Piece | State |
 |---|---|
-| one install path (`init`); no deferred owner, no waiting command | **done**, covered by 30 mock-runtime tests |
+| one install path (`init`); no deferred owner, no waiting command | **done**, covered by mock-runtime tests |
 | no dependency on `bleng-server` or a daemon's carriers | **done** |
 | `tauri::mobile_entry_point`, per-platform backend ownership | **done** in `tests/consumers/tauri-bleng` (one crate: desktop, iOS, Android) |
 | Android platform half ships **inside the plugin** | **done**: `.android_path("android")`; the consuming app's `tauri-build` wires the Gradle subproject, so an integrator writes no bootstrap code |
-| a device pass | **Android passed** on a OnePlus PHB110 with the Rust owner: `bootstrap=installed adapter=powered_on`, and host-driven scenes scanned, connected, discovered 21 characteristics, read the fixture, subscribed and read a real notification — [bootstrap report](../../docs/testing/reports/2026-11/2026-11-28-tauri-android-bootstrap.md), [full-sequence report](../../docs/testing/reports/2026-11/2026-11-30-rust-android-full-scene-sequence.md), [plugin-distribution report](../../docs/testing/reports/2026-12/2026-12-01-tauri-plugin-android-distribution.md). **iOS**: simulator assembly only (`backend=apple bootstrap=installed adapter=unavailable`), no radio |
+| device evidence | See the [iPhone recovery report](../../docs/testing/reports/2026-12/2026-12-14-apple-multi-link-recovery.md) and [Android recovery and overlap report](../../docs/testing/reports/2026-12/2026-12-14-android-tauri-shell-recovery-overlap.md) for the tested candidates and limits. |
 
 ## Logging
 
@@ -284,26 +304,18 @@ pixi run just tauri::plugin-lint
 ```
 
 The tests use `tauri::test::MockRuntime`, so the production setup hook, managed state and command
-bodies run without a window or a display. Every one of the 41 commands is driven at least once,
-including the refusals a platform produces (`not_supported` for a standing auto-connect and a
-companion association on the dev fake), a wrong `wait_*` (which does *not* consume the submission),
-a deadline (which does not spend the id, so `cancel_operation` still reaches the operation), and a
-cancel arriving while the same operation's own wait is parked. What they do not prove is the
-webview ↔ IPC bridge and the radio: the workbench's fake-backend scene lane does the first
-end to end (`tauri::scenes`: 21 plans over the real window and `guest-js`, the same plans again
-against the daemon over WebSocket), and the radio lanes remain device/human steps.
+bodies run without a window or a display. They exercise command rejection, typed waiters,
+retry after timeout and cancellation. `tauri::scenes` checks the workbench window and guest IPC.
+The desktop browser suite runs the shared plans over WebSocket. RF has separate device lanes.
 
 `build.rs` also writes the generated `permissions/autogenerated/` and `permissions/schemas/`;
 both are git-ignored and regenerated on every build. The reviewed input is `permissions/default.toml`.
 
 ## Limits
 
-- Desktop runs by scene; Android has a real-device pass; iOS has assembly on a simulator only. No
-  background/soak lane exists for either mobile platform, and iOS still has no radio answer.
+- A successful device scene establishes only the tested scenario and candidate. Long-term stability and broader OS coverage require separate evidence.
 - **Publishing is not done yet.** The crate is still a path dependency in this repository, and the
   Android module adds `backends/android/java` as a source dir — the one place that assumes the
   monorepo layout. A future release packaging step must ship that seam inside the published crate
   (a repackaging of the one definition, not a second hand-maintained copy) before `android_path`
   can serve an integrator outside this checkout.
-- The previous low-level plugin (`tauri-plugin-blehub`) and its example were retired on 2026-11-28:
-  history in git, not a template, and not a pass.

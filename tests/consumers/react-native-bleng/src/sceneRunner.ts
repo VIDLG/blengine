@@ -1,5 +1,9 @@
 import { NativeModules, Platform } from 'react-native'
 import { getHarnessNode, resetHarnessSurface } from './sceneHarnessRegistry'
+import { DualProbe, validDualProbePlan } from './dualProbe'
+import { parseProbeTarget } from './probeTarget'
+import type { DualProbeTarget, ProbeTarget } from './probeTarget'
+import { SystemProbe, validSystemProbePlan } from './systemProbe'
 
 export interface SceneBridge {
   readText(relativePath: string): Promise<string | null>
@@ -31,6 +35,8 @@ export interface HarnessStep extends ConditionSpec {
   text?: string
   as?: string
   action?: string
+  phase?: string
+  target?: ProbeTarget | DualProbeTarget
   for?: number
   timeout?: number
   any?: ConditionSpec[]
@@ -67,7 +73,24 @@ export interface SceneReceipt {
 }
 
 const PLAN_NAME = 'bleng-scene.json'
+const CLAIM_NAME = 'bleng-scene-claim.txt'
 const HANDOFF_DIR = 'handoff'
+// Mobile projection of tests/scenes/spec/handoffs.json, pinned by test_handoff_vocabulary.py.
+const HANDOFF_ACKED = new Map<string, boolean>([
+  ['subscription-enabled', false],
+  ['subscription-disabled', false],
+  ['connected', false],
+  ['publish', true],
+  ['hold-arm', true],
+  ['hold-verify', true],
+  ['hold-release', true],
+  ['hold-reject', true],
+  ['drop', true],
+  ['withdraw', true],
+  ['resume', true],
+  ['background', true],
+  ['activate', true],
+])
 const STATUS_ID = 'run-status'
 const DEFAULT_STEP_TIMEOUT_MS = 30_000
 const POLL_MS = 50
@@ -182,19 +205,25 @@ async function performHandoff(
   timeoutMs: number,
   sequenced: boolean,
 ): Promise<void> {
+  const acked = HANDOFF_ACKED.get(action)
+  if (acked === undefined) throw new Error(`unsupported mobile handoff: ${action}`)
   const reqName = sequenced ? `${HANDOFF_DIR}/${padSeq(seq)}-${action}.req` : `${HANDOFF_DIR}/${action}`
-  const ackName = sequenced ? `${HANDOFF_DIR}/${padSeq(seq)}-${action}.ack` : `${HANDOFF_DIR}/${action}-applied`
   await bridge.writeText(reqName, `${JSON.stringify(payload)}\n`)
+  // A reader may first see a gate after the receipt. The next plan clears stale files.
+  if (!acked) return
+
+  const ackName = sequenced ? `${HANDOFF_DIR}/${padSeq(seq)}-${action}.ack` : `${HANDOFF_DIR}/${action}-applied`
   const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await bridge.exists(ackName)) {
-      await bridge.deletePath(reqName).catch(() => {})
-      await bridge.deletePath(ackName).catch(() => {})
-      return
+  try {
+    while (Date.now() < deadline) {
+      if (await bridge.exists(ackName)) return
+      await sleep(POLL_MS)
     }
-    await sleep(POLL_MS)
+    throw new Error(`handoff ${action} timed out after ${timeoutMs}ms waiting for ${ackName}`)
+  } finally {
+    await bridge.deletePath(reqName).catch(() => {})
+    await bridge.deletePath(ackName).catch(() => {})
   }
-  throw new Error(`handoff ${action} timed out after ${timeoutMs}ms waiting for ${ackName}`)
 }
 
 export async function executeHarnessPlan(
@@ -217,13 +246,40 @@ export async function executeHarnessPlan(
     await resetHarnessSurface()
   }
 
+  let probe: DualProbe | SystemProbe | undefined
+  const system = plan.scene === 'ios-system-loss' || plan.steps.some(step => step.op === 'systemProbe')
+  if (system && !validSystemProbePlan(plan)) failure = 'invalid system probe plan'
+  if (system && platformOS !== 'ios' && platformOS !== 'test') failure = 'system probe requires iOS'
+  const dual = plan.scene === 'dual-att-progress' || plan.scene === 'dual-link-survival' ||
+    plan.steps.some(step => step.op === 'dualProbe')
+  if (dual && !validDualProbePlan(plan)) failure = 'invalid dual probe plan'
+
   let index = 0
-  while (index < plan.steps.length) {
+  while (failure === null && index < plan.steps.length) {
     const step = plan.steps[index]
     const stepStart = Date.now()
     const timeoutMs = stepTimeoutMs(step, defaultTimeout)
     try {
       switch (step.op) {
+        case 'systemProbe':
+        case 'dualProbe': {
+          if (!probe) {
+            const target = parseProbeTarget(plan)
+            probe = 'nameB' in target ? new DualProbe(target) : new SystemProbe(target)
+          }
+          const observed = await probe.step(step.phase, timeoutMs)
+          records.push({
+            index,
+            op: step.op,
+            step,
+            ok: true,
+            elapsed_ms: Date.now() - stepStart,
+            observed: { phase: step.phase, ...observed },
+          })
+          index += 1
+          break
+        }
+
         case 'answerAlert': {
           if (step.required === true) {
             throw new Error('required system alert cannot be answered from in-process JS runner')
@@ -655,12 +711,24 @@ export async function executeHarnessPlan(
         ok: false,
         elapsed_ms: Date.now() - stepStart,
         failure: message,
+        ...(step.op === 'dualProbe' || step.op === 'systemProbe' ? {
+          observed: {
+            phase: step.phase,
+            ...(probe instanceof SystemProbe && step.phase === 'recover' ? probe.recovery : {}),
+          },
+        } : {}),
       })
+      if (probe) {
+        try {
+          await probe.cleanup()
+        } catch (cleanupError) {
+          failure += `; cleanup: ${String(cleanupError)}`
+        }
+      }
       break
     }
   }
 
-  await bridge.deletePath(HANDOFF_DIR)
   const durationMs = Date.now() - startedAt
   return {
     schema_version: 1,
@@ -693,6 +761,35 @@ export function startSceneWatcher(bridgeOverride?: SceneBridge): () => void {
     }
   }
 
+  const removeCurrentPlan = async (runId: string): Promise<boolean> => {
+    // The next plan can arrive as soon as the host sees the receipt.
+    const raw = await bridge.readText(PLAN_NAME)
+    if (!raw) return false
+    try {
+      if (JSON.parse(raw)?.run_id !== runId) return false
+    } catch {
+      return false // The next copy may still be in progress.
+    }
+    await bridge.deletePath(PLAN_NAME)
+    return true
+  }
+
+  const planError = async (failure: string, plan?: HarnessPlan): Promise<void> => {
+    const receipt: SceneReceipt = {
+      schema_version: 1,
+      driver: driverName(),
+      scene: plan?.scene ?? 'unknown',
+      ...(plan?.run_id ? { run_id: plan.run_id } : {}),
+      verdict: 'plan-error',
+      steps: [],
+      observations: {},
+      failure,
+      started_at_ms: Date.now(),
+      duration_ms: 0,
+    }
+    await bridge.writeText(receiptFileName(plan?.run_id), `${JSON.stringify(receipt, null, 2)}\n`)
+  }
+
   const tick = async (): Promise<void> => {
     if (stopped || running) return
     running = true
@@ -718,28 +815,28 @@ export function startSceneWatcher(bridgeOverride?: SceneBridge): () => void {
           parseFailureSince = null
           await bridge.deletePath(PLAN_NAME).catch(() => {})
           const message = err instanceof Error ? err.message : String(err)
-          const receipt: SceneReceipt = {
-            schema_version: 1,
-            driver: driverName(),
-            scene: 'unknown',
-            verdict: 'plan-error',
-            steps: [],
-            observations: {},
-            failure: `invalid plan JSON: ${message}`,
-            started_at_ms: Date.now(),
-            duration_ms: 0,
+          await planError(`invalid plan JSON: ${message}`)
+          return
+        }
+        const runId = plan.run_id
+        const consumeFirst = plan.scene === 'ios-system-loss'
+        if (runId) {
+          let duplicate: boolean
+          try {
+            duplicate = seenRunIds.has(runId) || await bridge.exists(receiptFileName(runId)) ||
+              (await bridge.readText(CLAIM_NAME))?.trim() === runId.trim()
+            if (!duplicate) await bridge.writeText(CLAIM_NAME, runId)
+          } catch (err) {
+            await planError(`cannot claim scene: ${String(err)}`, plan)
+            await removeCurrentPlan(runId)
+            return
           }
-          await bridge.writeText(receiptFileName(), `${JSON.stringify(receipt, null, 2)}\n`)
-          return
-        }
-        if (plan.run_id && seenRunIds.has(plan.run_id)) {
-          // A retried `devicectl copy to` left a duplicate of an already-executed plan; discard
-          // it without re-running the previous scene.
-          await bridge.deletePath(PLAN_NAME).catch(() => {})
-          return
-        }
-        if (plan.run_id) {
-          rememberRunId(plan.run_id)
+          if (duplicate) {
+            await removeCurrentPlan(runId)
+            return
+          }
+          rememberRunId(runId)
+          if (consumeFirst && !await removeCurrentPlan(runId)) return
         } else {
           // Legacy unscoped plans have no run_id for deduplication; unlink before running.
           await bridge.deletePath(PLAN_NAME).catch(() => {})
@@ -749,11 +846,8 @@ export function startSceneWatcher(bridgeOverride?: SceneBridge): () => void {
           receiptFileName(plan.run_id),
           `${JSON.stringify(receipt, null, 2)}\n`,
         )
-        // Delete run-scoped plan only AFTER the scene finishes and the receipt is written, so
-        // an in-progress `devicectl device copy to` never sees the file vanish mid-transfer.
-        if (plan.run_id) {
-          await bridge.deletePath(PLAN_NAME).catch(() => {})
-        }
+        // For ordinary run-scoped plans, avoid unlinking during a devicectl copy.
+        if (runId && !consumeFirst) await removeCurrentPlan(runId)
       } else {
         parseFailureSince = null
       }

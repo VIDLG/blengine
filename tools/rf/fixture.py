@@ -26,8 +26,10 @@ def preflight_fixture(
         raise RfFixtureError(
             "RF gate requires explicit --fixture-contract and --fixture-profile"
         )
-    from tests.peripherals.nrf52840.fixture_contract import load_contract
-    from tests.peripherals.nrf52840.fixture_session import validate_fixture_inputs
+    from tests.peripherals.nrftest_fixture.fixture_contract import load_contract
+    from tests.peripherals.nrftest_fixture.fixture_session import (
+        validate_fixture_inputs,
+    )
 
     try:
         contract = load_contract(fixture_contract)

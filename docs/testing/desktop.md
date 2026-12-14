@@ -46,6 +46,31 @@ flowchart LR
 
 ## 2. Shared dashboard & browser E2E gates
 
+Upgrade the daemon, CLI and Dashboard together to internal wire v11. A v10 peer could ignore
+`requestId` and cancel the wrong connect. Mixed versions must fail at `hello` without downgrade.
+This does not change the public BLE ABI. During reconnect, a click before the socket opens must
+neither send a connect nor leave a pending attempt after `hello`.
+
+For both daemon and Tauri, resubscribe to the same characteristic in the same GATT session.
+Every `notification` must carry `subscription`; a buffered value from the retired subscription
+must not overwrite the new value.
+
+A supplied `requestId` on `connect` or `cancel` must be 1–64 UTF-8 bytes. Each connect ID
+must be unique among queued and active attempts on the lease, including standing connects
+retained across reattachment. The daemon and Tauri reject invalid or duplicate IDs with a
+nonfatal `request` error (`invalid_request_id` or `duplicate_request_id`) without echoing
+`requestId`, so the original attempt remains pending and cancellable.
+
+Both one-shot and standing connects echo the ID on `connected` or terminal `error`. Send
+`{"type":"cancel","operation":"connect","requestId":"a"}` to target only attempt `a`.
+A miss returns `notInFlight` without cancelling another attempt. Without an ID, the daemon
+keeps the legacy selection: foreground connect first, then the latest standing connect.
+
+The Dashboard tracks each attempt separately over WebSocket and Tauri. `cancelResult` echoes
+`requestId`; a cancellation fault uses `error.cancelRequestId`. Neither ends the connect.
+Check that cancelling the older of two standing connects leaves the other cancellable, even
+if its success arrives before the first attempt's cancellation terminal.
+
 | Recipe | What it verifies |
 |---|---|
 | `desktop::web-gate` / `desktop::web-stale` | `tsc`, unit tests (reducer, per-connection views, cancel/pending states, monotonic link-end counter, hex parser, protocol fixtures), Vite + React Compiler + Astryx/StyleX build, and content-hashed `ui-build.json` freshness stamp. |
@@ -68,21 +93,38 @@ device):
 
 ## 4. macOS CoreBluetooth & physical nRF52840 radio gates
 
-Physical radio gates require explicit session authorization and (for peer scenes) one or two leased
-**nRF52840 Multifunction Fault v2 + BTP** boards (`dk_a` / `dk_b`):
+Physical radio gates require explicit session authorization. Peer scenes need an exclusive lease on each
+[nRF52840 Multifunction Fault v2 + BTP board](../../tests/peripherals/nrf52840/README.md) they use (`dk_a` or `dk_b`).
 
 | Recipe | Peer required | What it verifies |
 |---|---|---|
 | `tauri::apple-window-gate` | None | Builds Apple-linked `bleng-desktop-window` into `.work/cargo-target/tauri-apple` and verifies embedded assets. |
 | `tauri::scenes-radio` | None (Mac controller only) | Runs `radio-ready` (`powered_on` + authorizations) and `radio-scan` against live macOS CoreBluetooth. |
 | `tauri::radio-fixture <a\|b>` → `tauri::apple-radio-scenes` | 1 DK (`persistent` advertising) | Runs `radio-connect`, `radio-gatt`, `radio-io`, `radio-write-commit`, and `radio-reconnect`; release afterwards with `just peripheral::nrf52840-stop`. |
-| `tauri::radio-indication` / `tauri::radio-recovery` | 1 DK | Verifies strict indication delivery (`fff50000`) and peer-initiated `unrequested` link drop + re-link recovery with BTP handoff markers. |
+| `tauri::radio-indication` | `dk_a` | [Indication plan](../../tests/scenes/radio-indication.json) requires delivery on the indicate-only route and the unsubscribe handoff. |
+| `tauri::radio-recovery` | `dk_a` | [Recovery plan](../../tests/scenes/radio-recovery.json) requires a peer-initiated disconnect and a fresh GATT read on a new link. |
 | `tauri::apple-radio-faults` | 1 DK (fault modes) | Runs `radio-write-reject`, `radio-ccc-enable-reject`, and `radio-ccc-disable-reject`, verifying both ATT `0x0E` receipts and peer state invariance. |
-| `tauri::apple-two-peers` | 2 DKs (`dk_a` + `dk_b`) | Runs `radio-two-links` (two simultaneous connections with isolated per-tab GATT state) and `radio-two-peers` (sequential A → B switching). |
+| `tauri::apple-radio-write-reject 0x03` | `dk_a` | Runs the write refusal alone. Checks the exact ATT error seen by the Central, the submitted RESOLVE bytes, the retained ticket and the unchanged peer value. |
+| `tauri::apple-two-peers` | 2 DKs (`dk_a` + `dk_b`) | `radio-two-links` checks isolated per-tab GATT state, reads A with both links up, disconnects A, reads B and disconnects B. `radio-two-peers` checks sequential A → B switching. |
 | `tauri::bundle-radio-gate` / `bundle-radio-peer-gate` | None / 1 DK | Launches the packaged `.app` bundle via macOS LaunchServices (`open -g -W -n`) to verify bundle-attributed TCC Bluetooth authorization. |
+
+Before running `tauri::apple-radio-faults` or `desktop::apple-faults`, release any manual fixture you own. Each command starts a fresh `dk_a` session for each of the three rejection scenes and saves the plans, logs and receipts under `.work/desktop-radio/faults-<uuid>/`. A failure stops the sequence. Check the session and cleanup before retrying.
 
 For Tauri Android and iOS physical-phone 18-scene RF (`tauri::{android,ios}-managed-sequence`), see
 [Mobile in-process RF scene lanes](mobile-scene-lanes.md).
+
+### DK-A indication and recovery requirements
+
+Release any manual fixture you own first. Run `pixi run just tauri::radio-indication` or `pixi run just tauri::radio-recovery` directly. Both use [tools/desktop/faults.py](../../tools/desktop/faults.py) with `--window` and a fresh `one-shot` session. Each run stores its plan, host log and receipts under `.work/desktop-radio/faults-<uuid>/<mode>/`. The runner sets `BLENG_SCENE_COORDINATION` to the fixture's per-board directory `coordination/dk_a/` for that run.
+
+Both plans require `subscription-enabled` and the final window handoff to carry the session ID as `run_id`. Require `value-applied` and the frozen profile value (`ef`) on exactly one matching Dashboard row.
+
+- `radio-indication` uses `--mode indication` and targets `indications` (`fff50000`, `read indicate`). Unsubscribe on the same row. Require `subscription-disabled` and the fixture's `post-disable-triggered` acknowledgement.
+- `radio-recovery` uses `--mode passive-disconnect` and targets `updates` (`fff20000`, `read notify indicate`). After delivery, `connected` lets the fixture drop the peer. The host observes an `unrequested` end naming the first link and waits for zero connections. It then requests `resume` and waits for the fixture to confirm advertising by controller readback before scanning again. Require both `fault-triggered` and `recovery-ready` plus the acknowledgement in the host receipt.
+
+For recovery, scan again and connect to `RF-Test-A` with a different link ID. Require an empty characteristic list before rediscovery. The `read-only` row (`fff30000`) must show no value in `before_read`. Tap `Read` and require `recovered_value` to match `READ_1` (`52 45 41 44 5f 31`). Both `readback_link` and the final disconnect must identify the second link. The `link-ends` count must be exactly `2`.
+
+Verify the fixture receipt against the same PID and process group before and after the window run. Require the Dashboard receipt to match every plan step, all resource counts to reach zero and the owned fixture to exit cleanly.
 
 ## macOS Bluetooth TCC grant attribution
 

@@ -52,6 +52,19 @@ def permission_list(
 
 
 class ApiDocsTests(unittest.TestCase):
+    def test_documented_scan_filters_use_generated_core_fields(self) -> None:
+        core = (ROOT / "crates/bleng-core/ts/index.ts").read_text(encoding="utf-8")
+        shape = core.split("export type ScanFilters = {", 1)[1].split("}", 1)[0]
+        fields = set(re.findall(r"^\s*(\w+):", shape, re.MULTILINE))
+        for path in DOCS:
+            examples = re.findall(
+                r"filters:\s*\{([^{}]+)\}", path.read_text(encoding="utf-8")
+            )
+            self.assertTrue(examples, path.name)
+            for example in examples:
+                keys = set(re.findall(r"(\w+)\s*:", example))
+                self.assertTrue(keys and keys <= fields, f"{path.name}: {example}")
+
     def test_guest_js_calls_exactly_the_reviewed_commands(self) -> None:
         self.assertEqual(guest_commands(), command_list())
 

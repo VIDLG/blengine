@@ -10,7 +10,8 @@
 
 use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
 use objc2::Message;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
+use objc2_core_bluetooth::CBCharacteristic;
 
 /// One retained Objective-C object whose access is serialized by the backend state lock.
 pub(crate) struct NativeRetained<T: Message>(pub(crate) Retained<T>);
@@ -34,6 +35,44 @@ impl<T: Message> Clone for NativeRetained<T> {
 // `dispose` inside the section that retires the state.
 unsafe impl<T: Message> Send for NativeRetained<T> {}
 unsafe impl<T: Message> Sync for NativeRetained<T> {}
+
+/// Weak keys never keep the old CoreBluetooth database alive. The address only indexes the
+/// lookup. A zeroed reference cannot match an unrelated object allocated at that address.
+#[derive(Default)]
+pub(crate) struct NotificationSources(std::collections::HashMap<usize, Weak<CBCharacteristic>>);
+
+impl NotificationSources {
+    pub(crate) fn remember(&mut self, object: &CBCharacteristic) {
+        if self.0.len() >= crate::model::MAXIMUM_DISCOVERED_CHARACTERISTICS {
+            self.prune();
+        }
+        self.0
+            .insert(std::ptr::from_ref(object).addr(), Weak::new(object));
+    }
+
+    pub(crate) fn contains(&self, object: &CBCharacteristic) -> bool {
+        self.0
+            .get(&std::ptr::from_ref(object).addr())
+            .and_then(Weak::load)
+            .is_some_and(|live| std::ptr::eq(&*live, object))
+    }
+
+    pub(crate) fn prune(&mut self) {
+        self.0.retain(|_, weak| weak.load().is_some());
+    }
+
+    pub(crate) fn live_count(&self) -> usize {
+        self.0.values().filter(|weak| weak.load().is_some()).count()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+// SAFETY: The Objective-C runtime synchronizes weak loads and destruction. This set never
+// exposes a loaded object or sends it messages. All access is under the backend state lock.
+unsafe impl Send for NotificationSources {}
 
 /// A serial dispatch queue retained for the lifetime of the backend.
 pub(crate) struct NativeQueue(pub(crate) DispatchRetained<DispatchQueue>);

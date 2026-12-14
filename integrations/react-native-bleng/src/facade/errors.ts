@@ -26,6 +26,7 @@ import type {
   ForeignScanEnd,
 } from '../generated/bleng_ffi'
 import { BlengOperationError, DEFAULT_OPERATION_TIMEOUT_MS } from '../operation'
+import { validateOptionalDuration } from '../shared-js'
 
 /**
  * Mechanical projection of the generated ubrn error surface onto the public `src/types/` shapes.
@@ -108,18 +109,8 @@ const CENTRAL_TAGS: ReadonlySet<string> = new Set<string>(
   Object.values(CentralFfiError_Tags),
 )
 
-const MAX_TIMEOUT_MS = 86_400_000
-
 export function resolveTimeoutMs(timeoutMs?: number): number {
-  const resolved = timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS
-  if (!Number.isInteger(resolved) || resolved < 1 || resolved > MAX_TIMEOUT_MS) {
-    throw new BlengOperationError({
-      domain: 'input',
-      code: 'invalid_timeout',
-      message: 'timeout must be an integer between 1 ms and 24 hours',
-    })
-  }
-  return resolved
+  return validateOptionalDuration(timeoutMs, 'timeout', BlengOperationError) ?? DEFAULT_OPERATION_TIMEOUT_MS
 }
 
 export function bridgeFailure(domain: BlengFailureDomain, message: string): BlengFailureInfo {

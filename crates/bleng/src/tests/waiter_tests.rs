@@ -29,6 +29,31 @@ fn connection(value: u64) -> ConnectionId {
 }
 
 #[test]
+fn failure_evidence_is_non_consuming_and_only_the_first_outcome_counts() {
+    for (outcome, failed) in [
+        (Ok(WaiterSuccess::Connected(connection(1))), false),
+        (Err(WaiterError::Cancelled), false),
+        (Err(WaiterError::Closed), false),
+        (Err(WaiterError::Timeout), false),
+        (Err(WaiterError::TransportFault), false),
+        (Err(WaiterError::PeripheralBusy), true),
+        (Err(WaiterError::Disconnected), true),
+    ] {
+        let (sender, mut receiver) = WaiterSender::new();
+        assert!(!sender.has_definitive_failure());
+        sender.send(outcome.clone());
+        sender.send(if failed {
+            Err(WaiterError::Closed)
+        } else {
+            Err(WaiterError::Disconnected)
+        });
+        assert_eq!(sender.has_definitive_failure(), failed);
+        assert_eq!(receiver.try_recv(), Ok(outcome));
+        assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
+    }
+}
+
+#[test]
 fn registry_delivers_one_explicit_result_and_ignores_late_results() {
     let mut registry = WaiterRegistry::new();
     let mut result_rx = registry.register(id(1), false).unwrap();

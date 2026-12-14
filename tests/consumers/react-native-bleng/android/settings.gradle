@@ -19,6 +19,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "BleHubBlengHost"
+rootProject.name = "BlengHost"
 include ":app"
 includeBuild("../node_modules/@react-native/gradle-plugin")

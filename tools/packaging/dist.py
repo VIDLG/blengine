@@ -6,7 +6,7 @@ integrator. `dist/` is the *deliverable*: one directory per package name and ver
 the ecosystem's own shape, and one `manifest.json` that answers "which artifact do I install, and
 where did it come from" without reading this file or a justfile.
 
-Three package kinds exist today, and the manifest says which one a directory is:
+Four package kinds exist today, and the manifest says which one a directory is:
 
 | kind | payload | who installs it |
 |---|---|---|
@@ -15,7 +15,7 @@ Three package kinds exist today, and the manifest says which one a directory is:
 | `maven` | a local Maven repository (`<group path>/<artifact>/<version>/…`) | Gradle |
 | `swiftpm` | a local SwiftPM package tree (`swiftpm/<Package>/…`, `Package.swift` + XCFramework + Swift sources) | SwiftPM |
 
-All three are *packages*, never app releases: `private: true` is recorded as-is, nothing is
+All four are *packages*, never app releases: `private: true` is recorded as-is, nothing is
 published, and a local `file:`/`maven { url }`/`:path` reference is how a consumer uses the result
 during development.
 
@@ -37,6 +37,7 @@ import ctypes
 import hashlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -46,6 +47,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from tools.packaging.changelog import (
     find_release_notes,
@@ -94,6 +96,14 @@ SWIFTPM_PAYLOAD = "swiftpm"
 RELEASE_DIRECTORY = "release"
 # The machine-readable half of one release directory (package → asset → sha256).
 RELEASE_INDEX = "release.json"
+FLUTTER_APPLE_ROOTS = ("ios/flutter_bleng", "macos/flutter_bleng")
+MOBILE_SWIFT_MANIFESTS = {
+    "@blengine/react-native-bleng": (Path("package/Package.swift"),),
+    "flutter_bleng": tuple(
+        Path("flutter_bleng", root, "Package.swift") for root in FLUTTER_APPLE_ROOTS
+    ),
+}
+APPLE_TARGET = "BlengFfiNative"
 SWIFTPM_PACKAGE_NAME = re.compile(r'Package\s*\(\s*name:\s*"([^"]+)"')
 SWIFTPM_BINARY_PATH = re.compile(
     r'\.binaryTarget\(\s*name:\s*"([^"]+)",\s*path:\s*"([^"]+)"',
@@ -394,9 +404,15 @@ PUB_REQUIRED_FILES = (
     "lib/flutter_bleng.dart",
     "hook/build.dart",
     "android/build.gradle",
-    "ios/flutter_bleng/Package.swift",
-    "ios/flutter_bleng/Sources/CBlengFfiAnchor/bleng_ffi_anchor.c",
-    "macos/flutter_bleng/Package.swift",
+    *(
+        f"{root}/{file}"
+        for root in FLUTTER_APPLE_ROOTS
+        for file in (
+            "Package.swift",
+            "Sources/CBlengFfiAnchor/bleng_ffi_anchor.c",
+            "Sources/CBlengFfiAnchor/include/bleng_ffi_anchor.h",
+        )
+    ),
 )
 PUB_EXCLUDED_FILES = frozenset({"local.properties"})
 # Local checkout SwiftPM binary target staging directory; never shipped in pub archives.
@@ -1073,6 +1089,164 @@ def _release_index(
     return {"assets": entries, "schema": 1, "version": version}
 
 
+def _release_url(version: str, asset: str) -> str:
+    return f"https://github.com/VIDLG/blengine/releases/download/v{version}/{asset}"
+
+
+def _verify_apple_zip(path: Path) -> None:
+    """Check SwiftPM's slice inventory against the static libraries in the final ZIP."""
+    from tools.packaging.apple_uniffi import SLICES
+
+    root = f"{APPLE_TARGET}.xcframework"
+    expected = {
+        (spec.platform, spec.variant): sorted(spec.targets) for spec in SLICES.values()
+    }
+    identifiers: set[str] = set()
+    try:
+        with zipfile.ZipFile(path) as archive:
+            info = plistlib.loads(archive.read(f"{root}/Info.plist"))
+            libraries = info["AvailableLibraries"]
+            if not isinstance(libraries, list):
+                raise PackageError(f"{path.name}: invalid XCFramework slice list")
+            for library in libraries:
+                identifier = library["LibraryIdentifier"]
+                platform = library["SupportedPlatform"]
+                variant = library.get("SupportedPlatformVariant")
+                if (
+                    not identifier.startswith(f"{platform}-")
+                    or Path(identifier).name != identifier
+                    or identifier in identifiers
+                    or expected.pop((platform, variant), None)
+                    != sorted(library["SupportedArchitectures"])
+                ):
+                    raise PackageError(
+                        f"{path.name}: invalid XCFramework slice {identifier}"
+                    )
+                identifiers.add(identifier)
+                filename = library["LibraryPath"]
+                if not filename.endswith(".a") or Path(filename).name != filename:
+                    raise PackageError(f"{path.name}: invalid library for {identifier}")
+                member = f"{root}/{identifier}/{filename}"
+                with archive.open(member) as payload:
+                    if not payload.read(1):
+                        raise PackageError(f"{path.name}: empty library {member}")
+            if expected:
+                raise PackageError(
+                    f"{path.name}: missing XCFramework slices {list(expected)}"
+                )
+    except (
+        zipfile.BadZipFile,
+        plistlib.InvalidFileException,
+        ExpatError,
+        KeyError,
+        TypeError,
+        ValueError,
+        AttributeError,
+    ) as error:
+        raise PackageError(f"{path.name}: invalid XCFramework ZIP: {error}") from error
+
+
+def _verify_mobile_archive(
+    asset: Path, package: str, members: tuple[Path, ...], url: str, checksum: str
+) -> None:
+    expected = (url, checksum)
+    try:
+        with tarfile.open(asset) as archive:
+            if package == "flutter_bleng":
+                for info in archive:
+                    if PUB_EXCLUDED_DIRS.intersection(Path(info.name).parts):
+                        raise PackageError(
+                            f"{asset.name}: local staging path: {info.name}"
+                        )
+                for required in PUB_REQUIRED_FILES:
+                    info = archive.getmember(f"{package}/{required}")
+                    if not info.isfile() or (
+                        "CBlengFfiAnchor" in required and not info.size
+                    ):
+                        raise PackageError(
+                            f"{asset.name}: invalid pub file: {info.name}"
+                        )
+            for member in members:
+                info = archive.getmember(member.as_posix())
+                stream = archive.extractfile(info) if info.isfile() else None
+                if stream is None:
+                    raise PackageError(f"{asset.name}: not a file: {member}")
+                text = stream.read().decode("utf-8")
+                targets = re.findall(
+                    rf"\.binaryTarget\(\s*name:\s*\"{APPLE_TARGET}\",\s*"
+                    r"url:\s*\"([^\"]+)\",\s*checksum:\s*\"([a-f0-9]{64})\"\s*\)",
+                    text,
+                )
+                if (
+                    targets != [expected]
+                    or SWIFTPM_BINARY_PATH.search(text)
+                    or f"apple/{APPLE_TARGET}.xcframework" in text
+                ):
+                    raise PackageError(
+                        f"{asset.name}: {member} does not reference the exported {url}"
+                    )
+    except (KeyError, UnicodeError, tarfile.TarError) as error:
+        raise PackageError(
+            f"{asset.name}: cannot read mobile package: {error}"
+        ) from error
+
+
+def _verify_mobile_assets(release: Path, assets: dict[str, dict], version: str) -> None:
+    """Use the artifact version even when rebuilding in a randomly named scratch directory."""
+    name = f"{APPLE_TARGET}-{version}.xcframework.zip"
+    native = assets.get(name, {})
+    if name in assets:
+        _verify_apple_zip(release / name)
+    for asset, entry in assets.items():
+        package = entry.get("package")
+        members = MOBILE_SWIFT_MANIFESTS.get(package)
+        if members is None:
+            continue
+        if (
+            native.get("kind") != "xcframework"
+            or native.get("binary_target") != APPLE_TARGET
+        ):
+            raise PackageError(f"{asset}: missing {name}")
+        _verify_mobile_archive(
+            release / asset,
+            package,
+            members,
+            _release_url(version, name),
+            native["sha256"],
+        )
+
+
+def _export_mobile_archive(
+    source: Path,
+    destination: Path,
+    members: tuple[Path, ...],
+    *,
+    url: str,
+    checksum: str,
+) -> None:
+    """Rewrite the packed input, never the checkout or the development archive."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        with tarfile.open(source) as archive:
+            archive.extractall(root, filter="data")
+        for member in members:
+            manifest = root / member
+            if not manifest.is_file() or manifest.is_symlink():
+                raise PackageError(f"{source.name}: missing SwiftPM manifest {member}")
+            rendered = render_release_swiftpm_manifest(
+                manifest.read_text("utf-8"),
+                binary_target=APPLE_TARGET,
+                url=url,
+                checksum=checksum,
+            )
+            # The checkout manifests also mention the local path in their comments.
+            rendered = rendered.replace(
+                f"`apple/{APPLE_TARGET}.xcframework`", "the local XCFramework"
+            )
+            manifest.write_text(rendered, encoding="utf-8", newline="\n")
+        _deterministic_tarball(root / members[0].parts[0], destination)
+
+
 def _write_release(
     directories: list[Path],
     release: Path,
@@ -1084,6 +1258,7 @@ def _write_release(
     release.mkdir(parents=True, exist_ok=True)
 
     assets: list[tuple[str, str, dict]] = []
+    mobile: list[tuple[Path, Path, tuple[Path, ...]]] = []
     for directory in directories:
         manifest = json.loads((directory / "manifest.json").read_text("utf-8"))
         kind = manifest.get("kind", "npm")
@@ -1091,7 +1266,10 @@ def _write_release(
         if kind in ("npm", "pub"):
             source = directory / manifest["tarball"]
             asset = release / manifest["tarball"]
-            shutil.copy2(source, asset)
+            if name in MOBILE_SWIFT_MANIFESTS:
+                mobile.append((source, asset, MOBILE_SWIFT_MANIFESTS[name]))
+            else:
+                shutil.copy2(source, asset)
             assets.append((asset.name, kind, manifest))
         else:
             payload = directory / manifest["payload"]
@@ -1119,10 +1297,35 @@ def _write_release(
                         )
                     )
 
+    # The ZIP must be final before either consumer can embed its digest. Index only
+    # the resulting archive bytes, independent of package traversal order.
+    if mobile:
+        native = [
+            asset
+            for asset, kind, info in assets
+            if kind == "xcframework" and info["binary_target"] == APPLE_TARGET
+        ]
+        if len(native) != 1:
+            raise PackageError(
+                f"mobile release requires exactly one {APPLE_TARGET} XCFramework ZIP, found {len(native)}"
+            )
+        checksum = sha256(release / native[0])
+        for source, asset, members in mobile:
+            _export_mobile_archive(
+                source,
+                asset,
+                members,
+                url=_release_url(version, native[0]),
+                checksum=checksum,
+            )
+
+    release_index = _release_index(assets, release, version)
+    _verify_mobile_assets(
+        release, {a["asset"]: a for a in release_index["assets"]}, version
+    )
     index = release / RELEASE_INDEX
     index.write_text(
-        json.dumps(_release_index(assets, release, version), indent=2, sort_keys=True)
-        + "\n",
+        json.dumps(release_index, indent=2, sort_keys=True) + "\n",
         "utf-8",
     )
 
@@ -1240,7 +1443,7 @@ def _write_release(
             report += [
                 ".binaryTarget(",
                 f'    name: "{manifest["binary_target"]}",',
-                f'    url: "https://github.com/VIDLG/blengine/releases/download/v{version}/{asset_name}",',
+                f'    url: "{_release_url(version, asset_name)}",',
                 f'    checksum: "{digest}"',
                 ")",
             ]
@@ -1262,10 +1465,10 @@ def render_release_swiftpm_manifest(
         rf'(\.binaryTarget\(\s*\n(\s*)name:\s*"{re.escape(binary_target)}",\s*\n\2)path:\s*"[^"]+"(\s*\n\s*\))'
     )
     replacement = rf'\1url: "{url}",\n\2checksum: "{checksum}"\3'
-    rendered, count = pattern.subn(replacement, manifest_text, count=1)
+    rendered, count = pattern.subn(replacement, manifest_text)
     if count != 1:
         raise PackageError(
-            f"could not find local-path .binaryTarget(name: {binary_target!r}) in Package.swift"
+            f"expected exactly one local-path .binaryTarget(name: {binary_target!r}) in Package.swift, found {count}"
         )
     return rendered
 
@@ -1313,12 +1516,8 @@ def render_rn_spm_from_release(
 def build_release(dist: Path = DEFAULT_DIST) -> Path:
     """Turn `dist/` into the exact file set to attach to a GitHub Release.
 
-    One asset per package: an npm package ships as its own tarball under the name `pnpm pack`
-    produced (so it can be published or mirrored unchanged); a Maven repository and a local-pod
-    tree have no single-file form, so each becomes one deterministic `<name>-<version>-<kind>.tar.gz`
-    (`kind` is the ecosystem: `maven`, `pods`). Alongside them: `SHA256SUMS` (what an integrator
-    verifies), `RELEASE.md` (the download table and consuming snippets), and `release.json` (the
-    same mapping in machine-readable form).
+    Maven and SwiftPM trees are archived deterministically. Mobile archives point to
+    the exported XCFramework ZIP, while the development packages keep local paths.
     """
     dist = Path(dist)
     directories = dist_packages(dist)
@@ -1329,10 +1528,20 @@ def build_release(dist: Path = DEFAULT_DIST) -> Path:
     release = dist / RELEASE_DIRECTORY / version
     # An export is a snapshot of one version: a leftover `release/0.0.0` after a version bump is
     # never a second answer, and leaving it behind would make `verify` refuse two directories.
+    with tempfile.TemporaryDirectory(dir=dist) as scratch:
+        candidate = _write_release(directories, Path(scratch) / version, version)
+        release.parent.mkdir(exist_ok=True)
+        previous = Path(scratch) / "previous"
+        if release.exists():
+            release.rename(previous)
+        try:
+            candidate.rename(release)
+        except OSError:
+            if previous.exists():
+                previous.rename(release)
+            raise
     _prune_other_versions(release, version)
-    if release.exists():
-        shutil.rmtree(release)
-    return _write_release(directories, release, version)
+    return release
 
 
 def stale_release(dist: Path = DEFAULT_DIST) -> tuple[str, list[str]]:
@@ -1420,7 +1629,12 @@ def verify_release(dist: Path = DEFAULT_DIST) -> dict:
     expected: dict[str, dict] = {}
     for entry in index.get("assets", []):
         asset = entry.get("asset")
-        if not isinstance(asset, str) or asset == RELEASE_INDEX or asset in expected:
+        if (
+            not isinstance(asset, str)
+            or Path(asset).name != asset
+            or asset == RELEASE_INDEX
+            or asset in expected
+        ):
             raise PackageError(f"release index has a malformed asset: {asset!r}")
         path = release / asset
         if not path.is_file():
@@ -1432,6 +1646,7 @@ def verify_release(dist: Path = DEFAULT_DIST) -> dict:
         expected[asset] = entry
     if not expected:
         raise PackageError("release index lists no assets")
+    _verify_mobile_assets(release, expected, version)
     if not (release / "RELEASE.md").is_file():
         raise PackageError(f"release is missing RELEASE.md: {release}")
 

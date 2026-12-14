@@ -21,8 +21,8 @@ fn rejected_terminal_attempt_is_not_retried_or_counted_as_missing() {
         vec![terminal.clone(), terminal.clone()],
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
-    hub.dispatch(command).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    gate.dispatch(command).unwrap();
     sink.set_behavior(SinkBehavior::Reject {
         message: "scripted sink rejection".to_owned(),
     });
@@ -67,9 +67,9 @@ fn command_event_target_mismatch_is_reported_but_not_filtered_by_the_bridge() {
         vec![mismatched.clone(), succeeded(command_id)],
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    hub.dispatch(command).unwrap();
+    gate.dispatch(command).unwrap();
 
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
     assert_eq!(sink.events(), vec![mismatched, succeeded(command_id)]);
@@ -94,9 +94,9 @@ fn completion_oracle_reports_missing_domain_and_terminal_attempts() {
     let (backend, handle) = ScenarioBackend::scripted([EventScenario::accept(
         RecordedCommand::StartScan(command.clone()),
     )]);
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(RecordingSink::new())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(RecordingSink::new())).unwrap();
 
-    hub.dispatch(command).unwrap();
+    gate.dispatch(command).unwrap();
     handle.finish_completion(command_id, CompletionExpectation::SucceededWithDomain);
 
     assert_eq!(
@@ -130,9 +130,9 @@ fn event_emission_before_dispatch_rejection_is_flagged_as_a_contract_violation()
         error.clone(),
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    assert_eq!(hub.dispatch(command), Err(error));
+    assert_eq!(gate.dispatch(command), Err(error));
     assert_eq!(sink.events().len(), 1);
     assert_eq!(
         handle.contract_violations(),
@@ -162,9 +162,9 @@ fn tracker_flags_events_after_terminal_and_duplicate_terminal_attempts() {
             succeeded(command_id),
         ],
     )]);
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(RecordingSink::new())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(RecordingSink::new())).unwrap();
 
-    hub.dispatch(command).unwrap();
+    gate.dispatch(command).unwrap();
     assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 3]);
     assert_eq!(
         handle.contract_violations(),
@@ -191,9 +191,9 @@ fn tracker_flags_event_emitted_after_dispatch_rejection() {
         error.clone(),
     )]);
     let sink = RecordingSink::new();
-    let hub = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::new(sink.clone())).unwrap();
 
-    assert_eq!(hub.dispatch(command), Err(error));
+    assert_eq!(gate.dispatch(command), Err(error));
     assert_eq!(
         handle.emit(succeeded(command_id)),
         EventIngressStatus::Delivered

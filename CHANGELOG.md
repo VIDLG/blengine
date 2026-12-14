@@ -10,6 +10,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 > [`CHANGELOG.zh-CN.md`](CHANGELOG.zh-CN.md) are automatically assembled into GitHub Release notes
 > (`dist/release/<version>/RELEASE.md`).
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- React Native and Flutter GATT sessions now expose `awaitInvalidated()`. Tauri adds
+  `awaitGattInvalidated()`. You can detect a stale database without a notification subscription,
+  retry a timed-out wait, and rediscover on a live link.
+- Android 13 and later can read a characteristic while its subscription is stable. Read replies
+  and notifications use separate value snapshots. Apple and Android 12 retain exclusive access.
+
+### Changed
+
+- **Desktop protocol 11 requires upgrading the daemon and client together.** Cancellation can
+  target a `requestId`, notification values identify their `subscription`, and `gattInvalidated`
+  names the affected connection and session. The handshake rejects older protocol versions.
+- Upgrade the bindings and native binaries together. The GATT invalidation API adds native
+  symbols. Contributors should rename `blehub.local.toml` to `blengine.local.toml` and migrate
+  local overrides to `BLENG_` using the new template.
+
+### Fixed
+
+- Apple can recover from adapter loss by replacing the CoreBluetooth manager once it is safe.
+  Retired callbacks and late notification values can no longer satisfy a new operation.
+- Android now finishes pending notification cleanup before admitting more native I/O on that
+  link. Unrelated links can continue to operate.
+- Release checks now build the packaged SwiftPM tree and exercise the published package layout
+  with isolated consumers.
+
 ## [0.2.1] - 2026-12-11
 
 ### Added

@@ -15,7 +15,7 @@ Pod::Spec.new do |spec|
   spec.summary      = package["description"]
   spec.homepage     = "https://github.com/VIDLG/blengine"
   spec.license      = { :type => "MIT" }
-  spec.authors      = "BLeng contributors"
+  spec.authors      = "BLEngine contributors"
   spec.source       = { :path => "." }
   spec.platforms    = { :ios => "16.0" }
 end

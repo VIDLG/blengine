@@ -176,7 +176,7 @@ def install_apk(
         raise ValueError("deadline must be a finite absolute monotonic time")
     if not apk.is_file():
         raise AndroidInstrumentationError(f"missing APK: {apk}")
-    remote = f"/data/local/tmp/blehub-instrumentation-{uuid.uuid4().hex}.apk"
+    remote = f"/data/local/tmp/bleng-instrumentation-{uuid.uuid4().hex}.apk"
     upload_attempted = False
 
     def command(
@@ -514,10 +514,7 @@ def run(args: argparse.Namespace) -> None:
     test_class = cast(str | None, args.test_class)
     log_path = cast(Path, args.log)
     timeout = cast(int, args.timeout)
-    environment = adb_environment()
-    if serial:
-        environment["BLEHUB_ANDROID_SERIAL"] = serial
-    device = select_test_device(device_mode, environment=environment)
+    device = select_test_device(device_mode, environment=adb_environment(serial=serial))
     test_package = _package_from_component(test_component)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w", encoding="utf-8") as log:

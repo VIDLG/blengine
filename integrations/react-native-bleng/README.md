@@ -67,7 +67,7 @@ BLE business logic and zero JSON bridge serialization:
 
 | Platform | Prebuilt native artifact consumed | Local staging command |
 |---|---|---|
-| **Android** (minSdk 31) | `dev.blengine:bleng:0.2.1` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | `dev.blengine:bleng:0.3.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
 | **iOS** (SwiftPM) | `BlengFfiNative.xcframework` binary target (`.work/staged/apple-bleng`) | `pixi run just react-native::stage-apple-bleng` |
 
 On Apple, `backends/apple` (`bleng-backend-apple`, pure-Rust CoreBluetooth via `objc2`) is linked
@@ -119,7 +119,7 @@ Full signatures, usage recipes, and error codes live in [`API.md`](API.md). Key 
 | **Thin `AbortSignal` helper (`run`)** | `run(op, { timeoutMs?, signal? })` forwards an `AbortSignal` to `op.cancel()` and awaits `op.wait(timeoutMs)` without adding a second execution model; dropping the promise never cancels in-flight BLE work. |
 | **Bounded scan lane (`BlengScan`)** | Pull cursor (`nextEvent(timeoutMs)`) backed by a 64-advertisement / 256-KiB Rust buffer. Overflow ends the lane explicitly with `reason: 'overflowed'` without stopping the radio or closing the owner. |
 | **Capabilities, not raw IDs** | `BlengPeripheral` → `BlengConnection` → `BlengGattSession` → `BlengGattService` → `BlengGattCharacteristic` / `BlengGattDescriptor` carry exact owner + session context in Rust. Re-running `beginDiscoverGatt()` mints a new session generation; stale capabilities fail closed with `bleng.not_ready.gatt_not_ready`. |
-| **Bounded notification lane (`BlengSubscription`)** | Registered atomically before enable submission so early packets cannot race enable completion. `waitUntilEnabled` returns actual negotiated `{ mode? }`; `nextEvent` pulls from a 64-item / 16-KiB fail-closed lane with retained terminals (`disabled`, `connectionClosed`, `gattInvalidated`, `overflowed`, `ownerClosed`). |
+| **Bounded notification lane (`BlengSubscription`)** | Registered before enable submission. `waitUntilEnabled` returns the negotiated `{ mode? }`. The native queue holds up to 512 values or 128 KiB. `nextEvent` drains up to 64 items per native pull. |
 
 ## Regenerating bindings & running checks
 

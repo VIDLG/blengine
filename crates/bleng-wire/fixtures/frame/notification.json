@@ -3,5 +3,6 @@
   "connection": "1",
   "session": "2",
   "characteristic": "3",
+  "subscription": "4",
   "value": "bm90aWZ5"
 }

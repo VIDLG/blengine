@@ -12,6 +12,8 @@ use bleng_core::{
 use bleng_testkit::{CancellationPolicy, EventScenario, RecordedCommand, ScenarioBackend};
 use std::sync::Arc;
 
+#[path = "offline_stress.rs"]
+mod offline_stress;
 #[path = "scan_observation.rs"]
 mod scan_observation;
 
@@ -237,6 +239,17 @@ fn typed_wait_budget_includes_private_runtime_scheduling_delay() {
                 .expect("private runtime worker did not enter scheduling gate");
         }
 
+        let delivery = bleng.observe_adapter().unwrap();
+        let snapshot = AdapterSnapshot::default();
+        delivery.offer(snapshot.clone());
+        let queued = Arc::clone(&delivery);
+        let mut observation =
+            Box::pin(bleng.observe_with_timeout(100, async move { queued.next_event().await }));
+        assert!(
+            std::future::poll_fn(|cx| Poll::Ready(observation.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
         let mut wait = Box::pin(operation.wait(100));
         assert!(
             std::future::poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx)))
@@ -258,6 +271,14 @@ fn typed_wait_budget_includes_private_runtime_scheduling_delay() {
         let result = tokio::time::timeout(Duration::from_secs(2), &mut wait)
             .await
             .expect("typed wait did not finish after releasing the executor");
+        assert!(matches!(observation.await, Err(BlengError::Timeout)));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), delivery.next_event())
+                .await
+                .unwrap(),
+            Ok(snapshot),
+            "an expired observation must not consume the queued item"
+        );
         // The operation had already settled (it names no connection), but the budget ran out while
         // the executor was blocked. A timeout hands the claim back, so that settled answer is still
         // readable instead of being lost as `OperationResultConsumed`.
@@ -885,7 +906,7 @@ fn typed_boundary_facade_drop_preserves_unclaimed_settlement_but_not_lifecycle()
                     operation.cancel().await,
                     Ok(CancelOutcome::OwnerUnavailable)
                 ),
-                "retaining the executor must not retain an open Hub"
+                "retaining the executor must not retain an open backend gate"
             );
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 while handle.dispose_count() != 1 {
@@ -1345,7 +1366,7 @@ fn private_runtime_timers_work_with_timerless_caller_runtimes() {
     for caller in callers {
         caller.block_on(async {
             // Neither caller enables timers. Event and typed waits must drive
-            // their timers on BLeng's private runtime, not the caller's executor.
+            // their timers on Bleng's private runtime, not the caller's executor.
             let bleng = super::Bleng::new().unwrap();
             assert!(matches!(
                 bleng.next_event(1).await,
@@ -1376,7 +1397,7 @@ fn private_runtime_timers_work_with_timerless_caller_runtimes() {
 }
 
 #[test]
-fn panicked_private_task_faults_owner_and_reports_worker_failure() {
+fn panicked_private_task_faults_runtime_and_reports_worker_failure() {
     let caller = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
@@ -1407,7 +1428,7 @@ fn panicked_private_task_faults_owner_and_reports_worker_failure() {
 }
 
 #[test]
-fn private_task_panic_after_waiter_drop_still_faults_owner() {
+fn private_task_panic_after_waiter_drop_still_faults_runtime() {
     use std::{sync::mpsc, time::Duration};
     use tokio::sync::oneshot;
 
@@ -1511,7 +1532,7 @@ fn private_task_poll_panic_and_later_destructor_panic_do_not_abort_runtime() {
 }
 
 #[test]
-fn unpolled_private_task_destructor_panic_after_waiter_drop_faults_owner() {
+fn unpolled_private_task_destructor_panic_after_waiter_drop_faults_runtime() {
     use std::{future::pending, sync::mpsc, task::Poll, time::Duration};
 
     let caller = tokio::runtime::Builder::new_current_thread()
@@ -1568,7 +1589,7 @@ fn unpolled_private_task_destructor_panic_after_waiter_drop_faults_owner() {
 }
 
 #[test]
-fn private_task_destructor_panic_after_waiter_drop_faults_owner() {
+fn private_task_destructor_panic_after_waiter_drop_faults_runtime() {
     use std::future::pending;
     use tokio::sync::oneshot;
 

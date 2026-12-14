@@ -50,7 +50,7 @@ flowchart LR
 | `crates/bleng-core` | `bleng-core` (internal) | Canonical BLE contract, DTOs, scan filters and shared `@blengine/bleng-core` primitives |
 | `crates/bleng-wire` | `bleng-wire` (internal) | The daemon client wire protocol (`ClientRequest` / `ServerFrame`) and `@blengine/bleng-wire`, shared by the daemon, the CLI and the dashboard |
 | `crates/bleng` | `bleng` (internal) | Unified Tokio-native engine, per-command reservations, bounded observation lanes, resource-zero cleanup, and optional `provider` (`BackendChoice`) |
-| `crates/bleng-server` | `bleng-server` (internal) | The daemon: protocol dispatch, leases/grace/reattach, carriers (UDS, stdio, loopback HTTP+WS, memory pipe), fan-out |
+| `crates/bleng-server` | `bleng-server` (internal) | The daemon: protocol dispatch, leases/grace/reattach, carriers (UDS, stdio, loopback HTTP+WS), fan-out |
 | `examples/desktop/cli` | `bleng-desktop-cli` (bin `bleng-desktop`) | The front end: one-shot CLI plus the `serve` daemon, and the launchd declaration |
 | `examples/desktop/cli/tests` | — | Integration tests that spawn the real binary (CLI ↔ daemon) |
 | `examples/desktop/cli/src/client.rs` | — | The one-shot session client (`bleng-desktop status|discover|gatt|…`), i.e. what an editor plugin does |
@@ -65,17 +65,18 @@ flowchart LR
 
 | Layer | Owns | Must not own |
 |---|---|---|
-| `crates/bleng-core`, `crates/bleng` | contracts, unified BLeng runtime, provider (`BackendChoice`), lanes, resource-zero | transport, clients, UI, per-client policy |
-| `crates/bleng-server` | the daemon: typed protocol, carriers, leases/grace/reattach, per-client bounded queues, fan-out. Embeds **no** UI | BLE semantics, a second assembly path, a dashboard |
+| `crates/bleng-core`, `crates/bleng` | contracts, unified Bleng runtime, provider (`BackendChoice`), lanes, resource-zero | transport, clients, UI, per-client policy |
+| `crates/bleng-wire` | the typed daemon protocol | BLE semantics, transport |
+| `crates/bleng-server` | carriers, leases/grace/reattach, per-client bounded queues, fan-out | BLE semantics, a second assembly path, a dashboard |
 | `examples/desktop/cli` + `frontends/dashboard` | **front ends**: CLI/dashboard | any BLE logic of their own |
-| `integrations/tauri-plugin-bleng` | the framework adapter (Tauri ↔ the protocol) | BLE logic, a second protocol, any dependency on `examples/` |
+| `integrations/tauri-plugin-bleng` | the framework adapter (Tauri ↔ `Bleng`) | BLE logic, a second protocol, any dependency on `examples/` |
 
 So the order is **backend first, front ends second**, and the split is real:
 
 - `crates/bleng` (with its `provider` module) is the engine core — one library that knows how to
   assemble and drive a BLE owner. It has no idea that clients, sockets or a browser exist.
 - the daemon owns transport and multi-client policy, and forwards typed operations to
-  the host. It never re-implements a BLE operation.
+  `Bleng`. It never re-implements a BLE operation.
 - the **CLI is a front end**. `status` and `discover` are pure clients of a running
 daemon; `scan` and
   `doctor` embed the same backend in-process for one-shot use, because paying for a
@@ -119,8 +120,8 @@ Two different things, two different homes:
   `bleng:default` to the `main` window, and release the owner on `RunEvent::Exit`; only the
   workbench has `--scene` and the mobile shells.
 
-Why the plugin depends on `bleng` directly: `bleng::provider` is how one owner is assembled
-and driven, whether the caller is a daemon, a CLI or a webview. A plugin that re-assembled its
+The plugin, daemon and CLI use `bleng::provider::backend` to construct the selected backend
+and `Bleng` to run BLE operations. A plugin that re-assembled its
 own engine would be the second assembly path this lane exists to avoid — and a plugin that spoke
 the daemon's protocol would need `bleng-server`, i.e. an adapter depending on application
 policy it does not run.
@@ -142,9 +143,7 @@ frames this dashboard already understands.
 The rule is one-way: **an adapter, a UI package and a sample may depend on `crates/`; `crates/`
 never depends on `examples/` or `integrations/`.** `frontends/dashboard` may depend on `crates/`
 and `integrations/` but never on `examples/` or `tests/consumers/`; a consumer may consume
-`frontends/` but never `examples/`. The Tauri plugin used to path-depend on
-`apps/desktop/server`, i.e. an adapter depended on a sample; the reusable half was moved
-to `crates/` so the arrow only points down. Nothing under `crates/bleng-{wire,server}` is a
+`frontends/` but never `examples/`. Nothing under `crates/bleng-{wire,server}` is a
 foreign FFI contract: they own no DTO that a foreign language binds to, and none of them is
 snapshotted.
 
@@ -153,8 +152,7 @@ Three things fall out of that split:
 - the **session library** embeds no UI. A dashboard is passed to
   `serve::serve_config_with_dashboard` by whoever built one (the sample CLI generates the
   asset table in its own `build.rs`);
-- the **plugin** depends on the three crates only, so it can be consumed by a window app,
-  a different host app, or (later) a mobile target without dragging a sample along;
+- the **plugin** uses `bleng` and `bleng-core` directly on desktop and mobile.
 - the **Apple backend** is a plain Rust `BleBackend` from `backends/apple`, selected by
   `bleng`'s `apple-backend` feature. No Swift toolchain, no UniFFI staging and no
   `@_cdecl` launcher: `bleng::provider` constructs `AppleBackend` directly, so a library never needs to
@@ -168,20 +166,12 @@ daemon binary or a sample, and the app hands `init` the `BackendChoice` it resol
 adapter with its own platform backend — on Android the plugin ships that platform half itself, so
 a host asks for `BackendChoice::Android` and setup registers the Kotlin class first.
 
-`bleng-server`'s **socket carrier** and `client` are `cfg(unix)` today; the
-portable half (`Daemon`, `serve_stream`, `serve_stdio`, `inproc`, `protocol`) carries no
-Unix assumption, which is what the plugin compiles against. iOS and Android are Unix
-targets anyway. Windows has **not** been built: the portability is structural, not
-verified, because no Windows target is installed here.
-
-Both crates depend on `crates/bleng-core` and `crates/bleng`. They
-**do not** go through `bleng-ffi`; that image exists for foreign-language consumers (Kotlin,
-Swift and React Native JSI). The Apple backend they use (`backends/apple`) is a Rust `BleBackend`
-value and crosses no FFI boundary at all.
+The Tauri plugin and `bleng-server` each depend on `crates/bleng-core` and `crates/bleng`.
+Both use `BleBackend` directly. React Native and Flutter reach the engine via `bleng-ffi`.
 
 The app-facing surface is the unified **`crates/bleng` engine** (`Bleng`), which owns the
 Tokio runtime, operation reservations, bounded observation lanes, `initialize`, and resource-zero
-`shutdown()`; `bleng::provider` picks the backend and assembles it.
+`shutdown()`. `bleng::provider::backend` constructs the backend that `Bleng::open` initializes.
 
 ## Build and run
 
@@ -198,7 +188,8 @@ pixi run just desktop::cli-doctor
 pixi run just desktop::cli-scan 3
 ```
 
-Directly:
+The default Cargo build links the fake backend. Pass `--backend fake` explicitly because
+`serve` defaults to `apple`. For CoreBluetooth on macOS, use the [Apple build](#backends).
 
 ```sh
 cargo run -p bleng-desktop-cli --bin bleng-desktop -- doctor --backend fake
@@ -206,10 +197,10 @@ cargo run -p bleng-desktop-cli --bin bleng-desktop -- scan --backend fake --time
 cargo run -p bleng-desktop-cli --bin bleng-desktop -- scan --backend fake --timeout 5 --json
 
 # one-shot client against a daemon that is already running
-cargo run -p bleng-desktop-cli --bin bleng-desktop -- status --socket /tmp/blehub.sock
+cargo run -p bleng-desktop-cli --bin bleng-desktop -- status --socket /tmp/bleng-desktop.sock
 
 # editor-plugin carrier: one client on stdin/stdout (frames on stdout, logs on stderr)
-cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --stdio
+cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --backend fake --stdio
 ```
 
 `status` never assembles a second host: it connects to the running daemon, asks
@@ -221,32 +212,36 @@ cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --stdio
 dashboard can do is reachable from a shell, one lease per invocation.
 
 ```sh
-bleng-desktop serve --backend apple --socket /tmp/blehub.sock       # one owner
-bleng-desktop serve --backend apple --verbose                       # same, plus lifecycle lines
+# Start the daemon in one shell. Add --verbose for lifecycle logs.
+bleng-desktop serve --backend apple --socket /tmp/bleng-desktop.sock
 
-bleng-desktop gatt --name BleHubMultiRfV2DK                          # tree + ids
-bleng-desktop read --name BleHubMultiRfV2DK fff30000                 # "BleHub" (42 6c 65 48 75 62)
-bleng-desktop write --name BleHubMultiRfV2DK fff10000 --hex 68656c6c6f
-bleng-desktop subscribe --name BleHubMultiRfV2DK fff20000 --count 3 --timeout 10
+# Run the clients in another shell.
+export BLENG_DESKTOP_SOCKET=/tmp/bleng-desktop.sock
+
+# RF-Test- matches either fixture. Use RF-Test-A or RF-Test-B to select one.
+bleng-desktop gatt --name RF-Test-                                  # tree + ids
+bleng-desktop read --name RF-Test- fff30000                         # "READ_1" (52 45 41 44 5f 31)
+bleng-desktop write --name RF-Test- fff10000 --hex 68656c6c6f
+bleng-desktop subscribe --name RF-Test- fff20000 --count 3 --timeout 10
 bleng-desktop devices connected --service fd600000-0000-4000-8000-000000000000
 bleng-desktop devices companion                                      # the platform's companion list
 bleng-desktop adapter                                               # snapshot
 bleng-desktop discover --service 1815 --timeout 5                   # advertise only that service
-bleng-desktop discover --name-prefix BleHub --min-rssi -70 --json   # filters reach the radio
-bleng-desktop gatt --name BleHubMultiRfV2DK --auto-connect          # standing link (real backends wait; the dev fake refuses)
+bleng-desktop discover --name-prefix RF-Test --min-rssi -70 --json
+bleng-desktop gatt --name RF-Test- --auto-connect                   # standing link (real backends wait; the dev fake refuses)
 
 bleng-desktop agent install --backend apple                         # write the launchd plist
 bleng-desktop agent status                                          # installed? answering?
 bleng-desktop agent uninstall                                       # remove the plist
 ```
 
-Every command takes `--socket`, `--json` and either `--peripheral <id>` (from
-`bleng-desktop scan --json`) or `--name <substring>`, which scans, resolves and connects inside
+Commands that connect to a peer take `--socket`, `--json` and either `--peripheral <id>` (from
+`bleng-desktop discover --json` on the same daemon) or `--name <substring>`, which scans, resolves and connects inside
 the same lease. Characteristic UUIDs accept the 16-bit short form: `fff1` resolves the
 Bluetooth base alias and `fff3` resolves a custom 128-bit UUID's leading 32 bits; an
 ambiguous match is an error that asks for `--service`, never a guess. The commands are
 one-shot: the link is opened and closed inside the invocation, so `devices connected`
-only sees connections held by *other* leases (the window, the Tauri plugin).
+only sees connections held by *other* leases on that daemon.
 
 These are front ends — `examples/desktop/cli/src/client.rs` owns the flows, none of them
 assembles a host or re-implements a BLE operation. Tests: library-level flows over a real
@@ -323,9 +318,8 @@ through `CARGO_TARGET_DIR`, so a verify step never inspects a stale copy.
 
 `BLENG_DESKTOP_BACKEND` is `fake` or `apple`; without it, a build with
 `--features apple-backend` selects the real CoreBluetooth backend and every other build
-selects the fake. `apple-rust`, `apple_rust`, `macos` and `rust` are accepted as older spellings
-of `apple`. An unknown
-value exits `2` instead of silently choosing a backend.
+selects the fake. `macos` is an alias for `apple`. `in-memory` and `in_memory` are aliases
+for `fake`. An unknown value exits `2`.
 
 Everything below `src/main.rs` is the plugin's:
 
@@ -360,7 +354,7 @@ IPC crossing, and any radio.
   plumbing.
 - `apple` / `macos`: the production CoreBluetooth backend from
   `backends/apple`, implemented in Rust with `objc2`. It is linked only when `bleng` is
-  built with the `apple-backend` feature on an Apple target. `bleng::provider::assemble` constructs
+  built with the `apple-backend` feature on an Apple target. `bleng::provider::backend` constructs
   `AppleBackend` directly; there is no `@_cdecl` launcher and no
   backend handoff. Without the feature, an Apple build returns a typed `NotLinked` error (never a
   silent fake fallback).
@@ -371,7 +365,7 @@ first run asks for.
 
 ```sh
 # CLI: build the Apple-linked binary (own target directory, no Swift)
-pixi run just desktop apple-build
+pixi run just desktop::apple-build
 
 # window: the same link for `bleng-desktop-window`
 pixi run just tauri::apple-window-gate
@@ -399,9 +393,9 @@ validates native resource retirement and returns the resource snapshot.
 
 ## Serve (daemon)
 
-`bleng-desktop serve` owns one `Host` (one `Bleng` engine + backend) and can expose
-it over two carriers **at once**. Both share one typed protocol and one lease
-state, so a client can move between them and reattach:
+`bleng-desktop serve` opens one `Bleng` engine. The Unix socket and browser carrier can run
+together and share lease state, so a client can move between them and reattach. `--stdio`
+runs separately for one client.
 
 | Carrier | Enabled by | Framing |
 |---|---|---|
@@ -410,16 +404,17 @@ state, so a client can move between them and reattach:
 | Loopback HTTP + WebSocket | `--http <addr>` (e.g. `127.0.0.1:7654`, `127.0.0.1:0` for any port) | one JSON object per WebSocket message |
 
 The protocol lives in `crates/bleng-wire/src/lib.rs` (`ClientRequest`,
-`ServerFrame`, `PROTOCOL_VERSION = 10`) and is not the public BLE ABI.
+`ServerFrame`, `PROTOCOL_VERSION = 11`) and is not the public BLE ABI. Upgrade the CLI,
+daemon and Dashboard together. Never downgrade: v10 can ignore a targeted cancellation ID.
 
 The Unix socket file is forced to `0600`: connecting to a Unix socket needs write
 permission on it, so ownership *is* the access boundary there (no token needed, and
 no network stack involved). The HTTP carrier has no filesystem boundary, which is why
 it carries the token/Origin checks instead.
 
-- client: `hello{protocolVersion, clientId?}`, `status`, `cancel{operation?}`,
+- client: `hello{protocolVersion, clientId?}`, `status`, `cancel{operation?, requestId?}`,
   `scanStart{millis?, filters?}`,
-  `scanWatch`, `scanStop`, `connect{peripheral, autoConnect?, timeoutMs?}`, `disconnect{connection}`,
+  `scanWatch`, `scanStop`, `connect{peripheral, autoConnect?, timeoutMs?, requestId?}`, `disconnect{connection}`,
   `discoverGatt{connection}`, `readCharacteristic{connection, session, characteristic}`,
   `writeCharacteristic{..., value(base64), writeType}`,
   `readDescriptor{..., descriptor}`, `writeDescriptor{..., value(base64)}`,
@@ -431,7 +426,7 @@ it carries the token/Origin checks instead.
 - server: `hello{protocolVersion, contractVersion, platform, adapter, clientId, scan, connections, subscriptions}`,
   `scanStarted{session}`, `watching{session}`, `busy{owner}`,
   `event{peripheral, rssi, name, services, manufacturerData, serviceData, connectable}`, `scanDone{session}`,
-  `stopRequested{session}`, `connected{connection}`, `disconnected{connection}`,
+  `stopRequested{session}`, `connected{connection, requestId?}`, `disconnected{connection}`,
   `connectionEnded{connection, reason, message}` (passive end),
   `gatt{connection, session, services}`, `read{..., value(base64)}`, `written{...}`,
   `descriptorRead{..., value(base64)}`, `descriptorWritten{...}`,
@@ -441,9 +436,9 @@ it carries the token/Origin checks instead.
   `peripheralAdopted{peripheral, source}`,
   `adapter{adapter}`,
   `subscribed{..., subscription, actualMode}`, `unsubscribed{subscription}`,
-  `notification{..., value(base64)}`, `notificationEnded{...}`,
-  `cancelResult{operation, outcome}`,
-  `error{category, domain, code, message, platform?}`, `bye`
+  `notification{connection, session, characteristic, subscription, value(base64)}`, `notificationEnded{...}`,
+  `cancelResult{operation, outcome, requestId?}`,
+  `error{category, domain, code, message, platform?, requestId?, cancelRequestId?}`, `bye`
 
 `u64` ids travel as decimal strings; BLE byte payloads travel as base64; `mtu`
 fields are absent (`null`) when the platform does not report them (absent is not `0`).
@@ -460,7 +455,9 @@ with a typed error (`backend does not support this operation: …`) rather than 
 once. Neither platform reconnects after an established link ends.
 
 **Cancellation.** While a request is waiting on an operation, the daemon keeps reading:
-`cancel{operation?}` is answered at once with `cancelResult{operation, outcome}`, every
+`cancel{operation?, requestId?}` is answered with `cancelResult{operation, outcome, requestId?}`.
+Use a unique `requestId` (1–64 UTF-8 bytes) per outstanding connect. A targeted miss
+does not cancel any other attempt. Every
 other request is queued (bound 64) and runs afterwards in arrival order, and `quit` ends the
 session. `cancelResult` reports the platform's typed `CancelOutcome`; the
 operation's own terminal still follows, and cancelling is never recorded as a rollback. A
@@ -565,15 +562,16 @@ MTU query/request, connection priority, GATT-cache refresh, bond/unbond, and the
 # build the dashboard once (Node is build-time only)
 pnpm --dir frontends/dashboard install --frozen-lockfile && pnpm --dir frontends/dashboard run build
 
-# dashboard + WebSocket on loopback, Unix socket as well (default)
-cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --http 127.0.0.1:7654
-# browser carrier only
-cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve \
+# Choose one. The default build links the fake backend.
+# Dashboard + WebSocket on loopback, plus the default Unix socket
+cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --backend fake --http 127.0.0.1:7654
+# Browser only
+cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --backend fake \
     --no-socket --http 127.0.0.1:7654
-# Unix socket only (the earlier shape)
-cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --socket /tmp/blehub.sock
+# Unix socket only
+cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --backend fake --socket /tmp/bleng-desktop.sock
 # stdio only (editor plugin)
-cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --stdio
+cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --backend fake --stdio
 ```
 
 ## Boundaries
@@ -612,11 +610,10 @@ is human/device gated:
    `bleng: resources at exit: …`, and the radio lane passes under the terminal's TCC grant
    (8 scenes + 2 write faults, report
    `docs/testing/reports/2026-11/2026-11-28-desktop-real-rf-verification.md`, second pass). The previous
-   low-level plugin (`tauri-plugin-blehub`), its archived example and its archived recipes were
+   low-level plugin, its archived example and its archived recipes were
    retired on 2026-11-28; the bundle's own TCC identity is still unproven (see below).
-2. Windows and Linux: the portable half of `bleng-server` (`Daemon`,
-   `serve_stream`, `serve_stdio`, `inproc`, `protocol`) is no longer Unix-gated, so the plugin
-   and the daemon core are shaped to build there; the socket carrier and `client` still are.
+2. Windows and Linux: `Daemon::serve_stream`, `serve::serve_stdio` and `protocol` are portable.
+   The socket carrier and `examples/desktop/cli/src/client.rs` still require Unix.
    Nothing was built for Windows (no target installed), so this is structural, not verified.
 3. Flutter (`integrations/flutter-bleng`, `examples/flutter-bleng-quickstart`, and
    `tests/consumers/flutter-bleng`) uses direct `dart:ffi` over `crates/bleng-ffi` rather than this

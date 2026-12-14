@@ -1,77 +1,46 @@
-# Peripheral provider ownership and layout
+# Peripheral fixture ownership
 
-## Decision
+[中文](peripheral-provider-ownership.zh-CN.md) · [Fixture guide](../../../tests/peripherals/nrf52840/README.md) · [Architecture plan](../../../.plan/PLAN.md)
 
-BleHub owns the test Peripheral provider contract and all provider-specific test
-implementation under `tests/peripherals/{android,bless,nrf52840}`. Shared profile
-and scenario JSON belongs only under `tests/conformance`. Generic
-process, readiness, cleanup, locking, and reporting mechanisms belong under
-`tests/peripherals/nrf52840/support`.
+## Where to make a change
 
-`tools/` is reserved for project-wide tools and must not be the long-term home
-of Android, BLESS, or nRF provider implementations.
+| Source | Responsibility |
+|---|---|
+| Zephyr fork, `tests/bluetooth/tester` and the Bluetooth host | Board handlers, ATT fault handling, resource lifetimes and BTP response layouts. Test the actual handler table. |
+| `nrftest/host/nrftest_fixture/` | Sole source for the pure-Python direct BTP driver, protocol codecs (including read-only notification observation `QUERY 0x23`), native physical lock, unified 15-capability A/B image declarations, profiles, and active contracts. Zero AutoPTS, `socat`, or legacy v1/branded compatibility shims. |
+| `nrftest/host/nrftest/` | Direct-BTP host CLI (`attestation`, `notification-observation`, `doctor`, `clean-profile`), USB port selection, J-Link target reset, telemetry, and foreign-process lease broker over `nrftest_fixture`. |
+| `nrftest/tools/` and `nrftest/upstream.lock.toml` | Source and toolchain pins, firmware builds, contract export, authorized provisioning and debugger recovery. |
+| BLEngine [test peripherals](../../../tests/peripherals/), [RF tools](../../../tools/rf/), [scenes](../../../tests/scenes/) and [test hosts](../../../tests/consumers/) | Pin the test dependency, freeze profiles, contracts and session requests, coordinate Central actions and verify observations, cleanup and final evidence. |
 
-These fixtures are Central-test infrastructure, not a BleHub Peripheral product
-API.
+## One lock and one transport per board
 
-## Provider boundary
+The direct driver acquires or validates a native `DeviceLease` in the fixture process. The lock key uses the canonical J-Link or nRF USB serial. The driver rechecks the USB identity after locking and checks the requested port and resource identity before opening the serial port. A busy device or an identity mismatch stops startup.
 
-Each provider exposes the same operational concepts:
+The driver keeps one BTP session through live image attestation, GATT setup, advertising, fault resolution, late event draining and cleanup. BLEngine's [DirectFixture subclass](../../../tests/peripherals/nrf52840/direct_fixture.py) adds the test hosts' file handoffs. Standalone `nrftest` host CLI probes run directly over `nrftest_fixture` under the same physical lock (AutoPTS and `socat` have been retired). Never open a second transport on a leased DK or take over an unknown peer.
+
+## Refresh and verify the test dependency
+
+Edit `nrftest/host/nrftest_fixture/` and run the commands from the `nrftest` root. Both require `<zip>`. Use the absolute path to BLEngine's `tests/peripherals/nrftest-fixture.zip` to avoid ambiguity.
 
 ```text
-start → ready → status → stop
+pixi run --frozen --no-install just fixture-runtime-export <zip>
+pixi run --frozen --no-install just fixture-runtime-check <zip>
 ```
 
-The provider owns platform-specific behavior:
+Export replaces the ZIP and `nrftest-fixture.zip.sha256`. Check rebuilds the archive in memory and verifies both files against the Python and JSON sources without writing. Run check alone to audit an existing pin.
 
-- Android owns ADB, APK installation, GATT server controls, radio controls, and
-  callback ledgers.
-- BLESS owns QEMU, guest SSH, BlueZ/BLESS readiness, USB attach/detach, and
-  guest recovery. `vm/archive/linux-peripheral` remains the archived VM image/provisioning input.
-- nRF52840 owns its host transport, BTP/GATT control, standalone firmware
-  identity, and hardware recovery boundary.
+From BLEngine, run `pixi run just peripheral::profiles-check`. The [checker](../../../tools/rf/check_profiles.py) compares the frozen A/B profiles and contracts byte for byte with the ZIP. It also checks distinct profile IDs, advertised names and service UUIDs, and matching GATT semantics. The [test loader](../../../tests/peripherals/__init__.py) verifies the digest before importing the package. Production packages have no fixture dependency.
 
-The shared support layer may own mechanics, but must not encode provider policy.
+With `toolchains.nrftest_root` or `BLENG_NRFTEST_ROOT` configured, `pixi run just test::tools-fixture` includes [cross-repository checks](../../../tests/peripherals/nrf52840/tests/test_resource_lease.py) for the export, USB aliases, lock contention and the builder's interpretation of each profile. Without a checkout, those comparisons are skipped.
 
-## Profile boundary
+## Firmware and live evidence
 
-Provider profiles are conformance inputs, not provider source files. They must
-be consumed from `tests/conformance` and must preserve provider
-isolation through distinct profile IDs, local names, and advertised/root service
-UUIDs. A profile file does not imply that a provider is available or that a
-Central RF gate has passed.
+`nrftest/upstream.lock.toml` pins only the Zephyr fork and Zephyr SDK 1.0.1; AutoPTS has been retired. The Zephyr fork uses neutral `FIXTURE` naming (`CONFIG_BTTESTER_FIXTURE_*`, `btp_fixture_attestation.c`, `FIXTURE_ATTESTATION_SHA256_SLOT_V1`) and ships the unified 15-capability fault firmware on both DK-A and DK-B: growing `ARM_WRITE`, custom `RESOLVE(REJECT)` ATT error codes (`att-reject-error-v1`), `244` B fault value max (`att-fault-value-244`), `40` s hold max (`att-fault-hold-timeout-40000`), raised GATT server limits, and notification TX observation (`notification-tx-observation-v1`).
 
-## nRF and nrftest boundary
+After a cold boot on either DK, `nrftest`'s read-only `host-notification-observation` probe (direct BTP over `nrftest_fixture`) matches the boot nonces from `GET_LIMITS` and `QUERY 0x23`, reporting `supported` with observation `disabled` while leaving GAP and GATT unregistered. Never probe or fall back to `0x20`. It sets advertising policy and `01` enables persistent advertising.
 
-The final nRF provider must not import, invoke, or require the `nrftest`
-checkout. `nrftest` remains an independently versioned golden reference for
-behavior comparison, RF diagnosis, and migration evidence. It is not a BleHub
-build dependency, default-test dependency, or production dependency.
+Use `multifunction-rf-v2-{a,b}.json` in `nrftest/host/nrftest_fixture/firmware/contracts/` for live RF. Legacy v1/branded contracts and `installed-v2.json` compatibility shims have been removed.
 
-The nRF migration is intentionally last because it may require a project-owned
-BTP host path and a project-owned standalone firmware project. Until that
-migration is complete, any bridge to `nrftest` is transitional only and must be
-clearly labeled as such.
+Future builds require clean, pinned sources. Programming requires explicit authorization for the selected DK and a fresh lease. Verify the installed image over BTP under that lease. Ordinary checks and RF runs never flash or reset a board.
 
-## Migration sequence
-
-1. Android provider-specific Python/control logic lives under `tests/peripherals/android`;
-   its Android project and RF behavior remain maintained because the Apple RF lane's
-   `just apple rf-android` recipe drives the fixture.
-2. Archive BLESS provider-specific Python/control logic under
-   `tests/peripherals/archive/bless`; preserve `vm/archive/linux-peripheral` and Windows
-   recovery behavior.
-3. Move nRF provider logic under `tests/peripherals/nrf52840`; independently
-   lock or replace its BTP/AutoPTS host path and maintain standalone firmware
-   inputs.
-4. Remove `tools/peripheral_fixture` once all provider imports and recipes are
-   migrated.
-
-Each step is behavior-preserving first; common abstractions are extracted only
-after the provider move is validated.
-
-## Non-goals
-
-This decision does not move generated/build output, SDKs, external source
-checkouts, Nordic tools, SEGGER tools, or QEMU guest images into Git. It also
-does not make hardware RF a prerequisite for ordinary BleHub tests.
+[Earlier provider proposal](nrf52840-provider-independence.md) · [RF evidence](../../testing/reports/README.md)

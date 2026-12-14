@@ -1,4 +1,4 @@
-# BleHub 平台抽象、信息保留与兼容性手册
+# BLEngine 平台抽象、信息保留与兼容性手册
 
 - 状态：平台事实与公共抽象维护基线；规范性契约仍以 [`.plan/PLAN.md`](../../../.plan/PLAN.md) 为准
 - 日期：2026-08-30
@@ -11,7 +11,7 @@
 本文维护四类容易随时间丢失的设计上下文：
 
 1. native 平台实际提供什么状态、过滤、控制和完成证据；
-2. BleHub 如何把不同形状压缩为统一 DTO；
+2. BLEngine 如何把不同形状压缩为统一 DTO；
 3. 统一后保留了什么、丢失了什么；
 4. backend 如何通过 post-filter、optional data、capability、operation error 和 tracing 处理差异。
 
@@ -22,7 +22,7 @@
 | 标记 | 含义 |
 |---|---|
 | **Verified** | 本地官方 API 快照或 Android Framework 源码直接说明 |
-| **BleHub policy** | 已写入 Plan 的统一语义或兼容策略 |
+| **BLEngine policy** | 已写入 Plan 的统一语义或兼容策略 |
 | **Inferred** | 可由已验证事实推出，但原生 API 没有直接给出统一结论 |
 | **Unverified** | 当前快照缺页、平台时序未保证或仍需 runtime spike |
 
@@ -43,11 +43,11 @@ pub struct BluetoothUuid {
 它防止 UUID 与名称、地址或普通 diagnostic string 混用。UniFFI record 仍可被 foreign caller 直接构造，因此合法性不由构造器保证：
 
 - command input 接受 4 位 16-bit、8 位 32-bit、32 位 simple 128-bit 和 36 位 hyphenated 128-bit 文本；
-- BleHub 在进入 backend 前规范化为 lowercase hyphenated 128-bit；
+- `BackendGate::dispatch` 在进入 backend 前规范化为 lowercase hyphenated 128-bit；
 - backend 产生的 advertisement、service data 和 GATT UUID 必须映射为相同 canonical shape；
 - malformed command UUID 在 accepted 前返回 `InvalidRequest`，严格零 event。
 
-Manufacturer Specific Data 的标识符使用 Bluetooth 标准术语 `company_id: u16`。它覆盖完整 16-bit wire domain，BleHub 不验证 Bluetooth SIG registry，也不为它增加无不变量的 newtype。
+Manufacturer Specific Data 的标识符使用 Bluetooth 标准术语 `company_id: u16`。它覆盖完整 16-bit wire domain，BLEngine 不验证 Bluetooth SIG registry，也不为它增加无不变量的 newtype。
 
 ### 2.2 Native filter 只负责优化，统一 predicate 负责正确性
 
@@ -55,7 +55,7 @@ Manufacturer Specific Data 的标识符使用 Bluetooth 标准术语 `company_id
 
 | 层 | 职责 |
 |---|---|
-| BleHub facade | accepted前校验wire shape并规范化UUID；不保存active scan、不接触observation、不执行predicate |
+| `BackendGate` | accepted前校验wire shape并规范化UUID；不保存active scan、不接触observation、不执行predicate |
 | Platform backend | 保存本scan session必要的options/correlation；做native pushdown；映射callback/property；在emit前完成公共predicate |
 | Downstream | 对已满足公共predicate的结果做产品级软过滤、排序、聚合、选择和历史状态维护 |
 
@@ -128,7 +128,7 @@ pub enum AuthorizationState {
 
 ### 3.2 Adapter state 映射
 
-| 平台事实 | BleHub 映射 | 保留的信息 | 压缩或丢失的信息 |
+| 平台事实 | BLEngine 映射 | 保留的信息 | 压缩或丢失的信息 |
 |---|---|---|---|
 | Windows `RadioState::Unknown/On/Off/Disabled` | `Unknown/PoweredOn/PoweredOff/PoweredOff` | 电源是否可用于 BLE | `Disabled` 的 hardware switch、firmware 或 policy 原因被压到 `PoweredOff`；原始 state 应进入 tracing |
 | Windows 无 default adapter 或无 LE central capability | `Unavailable` | central 不可用 | 缺失原因只在 diagnostic 中保留 |
@@ -179,14 +179,14 @@ pub struct ScanOptions {
 
 ### 4.1 字段语义
 
-| 字段 | BleHub 语义 | 不承诺什么 |
+| 字段 | BLEngine 语义 | 不承诺什么 |
 |---|---|---|
 | `service_uuids` | canonical UUID any-of；空 vector 表示无 service 条件 | 不承诺平台用 controller/native filter 完成 |
 | `name_prefix` | 对 mapped advertisement local name 做大小写敏感 UTF-8 prefix；`None` 无条件，空字符串非法 | 不使用 OS alias、缓存 friendly name 或地址冒充 local name |
 | `company_id` | observation 中存在对应 Manufacturer Specific Data company ID | 不匹配 payload，也不验证该 ID 是否已在 SIG registry 分配 |
 | `allow_duplicates` | 请求平台尽可能报告重复或变化 observation 的 hint | 不保证逐 RF packet、完整计数、固定采样率或跨平台相同 dedupe 行为 |
 
-`allow_duplicates` 不要求 BleHub core 或 backend 维护长期 duplicate set。downstream 使用 `PeripheralId + ScanSessionId` 以及自己的产品策略决定合并、采样或保留历史。
+`allow_duplicates` 不要求 `bleng-core` 或 backend 维护长期 duplicate set。downstream 使用 `PeripheralId + ScanSessionId` 以及自己的产品策略决定合并、采样或保留历史。
 
 v0.1故意不提供通用AND/OR表达式、任意closure、地址过滤、RSSI阈值或manufacturer payload mask。`service_uuids`内部any-of与三类条件之间固定AND足以表达跨FFI、跨四平台可稳定兑现的硬约束。需要更复杂boolean逻辑或软偏好的调用方应使用空或更宽松的`ScanOptions`，再在downstream处理；否则backend过滤掉的observation无法被downstream恢复。`supports_duplicate_scan_results` 也不能解释为“逐包无损”：它只描述 backend 是否能向当前公共 contract 提供可观察的重复结果能力，具体值需由平台实现和 runtime gate 固定。
 
@@ -207,7 +207,7 @@ v0.1故意不提供通用AND/OR表达式、任意closure、地址过滤、RSSI�
 
 #### Android
 
-[`BluetoothLeScanner.startScan`](../../platform-api-reference/android/BluetoothLeScanner.java) 接受 [`List<ScanFilter>`](../../platform-api-reference/android/ScanFilter.java) 并交给system service；offloaded filtering/tracking资源会影响部分settings。[`ScanRecord`](../../platform-api-reference/android/ScanRecord.java)提供local name、service UUID、manufacturer data与service data；[`ScanSettings`](../../platform-api-reference/android/ScanSettings.java)证明`ALL_MATCHES`与immediate reporting路径。native filter和Framework parser仍不能替代BleHub callback post-filter，backend也不得把deprecated wrapper的`containsAll`行为提升为BleHub any-of语义。空options应显式允许non-legacy结果，避免Android builder默认legacy-only缩窄公共最宽stream。
+[`BluetoothLeScanner.startScan`](../../platform-api-reference/android/BluetoothLeScanner.java) 接受 [`List<ScanFilter>`](../../platform-api-reference/android/ScanFilter.java) 并交给system service；offloaded filtering/tracking资源会影响部分settings。[`ScanRecord`](../../platform-api-reference/android/ScanRecord.java)提供local name、service UUID、manufacturer data与service data；[`ScanSettings`](../../platform-api-reference/android/ScanSettings.java)证明`ALL_MATCHES`与immediate reporting路径。native filter和Framework parser仍不能替代BLEngine callback post-filter，backend也不得把deprecated wrapper的`containsAll`行为提升为BLEngine any-of语义。空options应显式允许non-legacy结果，避免Android builder默认legacy-only缩窄公共最宽stream。
 
 #### Apple
 
@@ -290,7 +290,7 @@ Enable 必须按“local routing → CCCD write → descriptor completion”处�
 
 `BackendCapabilities` 回答两类问题，两者都不是“这个命令能不能用”：
 
-- 身份与兼容性：`platform` 是装配后 `BleHub` 的唯一平台身份来源，`contract_version` 在 bind 前校验。
+- 身份与兼容性：`platform` 是装配后 `BackendGate` 的唯一平台身份来源，`contract_version` 在 bind 前校验。
 - 观察质量：`supports_*` / `reports_*` 声明 backend 能上报什么，让 host 在依赖某条观察前判断它是否有意义。Android 用 `supports_connectable_flag = SDK_INT >= O` 说明 API 26 前 `connectable` 不可上报；`reports_actual_notification_mode` 说明是否能给出可证明的 `Some(NotificationMode)`（不允许根据 value callback 猜测）；`supports_required_notification` / `supports_required_indication` 说明 strict 语义是否已实现（不表示每条 characteristic 都支持）。
 
 命令不支持的唯一回答仍是提交后的类型化拒绝：`NotSupported`（映射为 `bleng.dispatch_rejected.not_supported`）。flag 不得抢先拒绝派发，也不能被读成“命令已支持”；目标 characteristic 的 properties 和 operation result 仍是 strict mode 与 actual mode 的最终依据。
@@ -365,7 +365,7 @@ pub struct AdvertisementObservation {
 
 具体损失：
 
-- Android对同company ID的多个manufacturer sections拼接payload，对同service UUID的service data以后值覆盖前值；BleHub不重新解析raw bytes恢复边界。
+- Android对同company ID的多个manufacturer sections拼接payload，对同service UUID的service data以后值覆盖前值；BLEngine不重新解析raw bytes恢复边界。
 - Apple和BlueZ的dictionary形态每个key最多提供一个当前值；Apple一次callback最多提供一个manufacturer-data blob。
 - BlueZ property observation可能混合缓存与不同时刻property，不能描述成单包快照。
 - Windows service data需要从raw section拆分UUID与payload；在parser证据闭环前仍是Windows mapping gate，不是删除公共字段的理由。

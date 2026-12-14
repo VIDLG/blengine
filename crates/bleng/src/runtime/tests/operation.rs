@@ -138,59 +138,122 @@ fn actor_ask_failure_distinguishes_close_from_unexpected_loss() {
     });
 }
 
-#[test]
-fn wait_until_timer_arm_delivers_settled_result_and_rechecks_completed_before_close() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        // Case 1: Operation completes + runtime closes after select! was entered, before timer fires.
-        // Because `select! { biased; ... }` checks `timer` before `phase_rx`, polling once both
-        // are ready enters the timer arm directly; recomputing `completed_before_close` fresh
-        // returns Timeout instead of clobbering the settled operation with Closed.
-        let actor = ActorHandle::test_dummy();
-        let lifecycle = Arc::new(RuntimeLifecycle::new());
-        let (waiter_tx, waiter_rx) = crate::waiter::WaiterSender::new();
-        let submission = OperationSubmission::<()>::new(1.into(), waiter_tx, true);
+fn pending_operation() -> (OperationSubmission, OperationHandoff<WaiterSuccess>) {
+    let (tx, rx) = crate::waiter::WaiterSender::new();
+    let submission = OperationSubmission::<()>::new(1.into(), tx, true);
+    let mut waiter = WaiterTicket::new(
+        submission.id,
+        rx,
+        ActorHandle::test_dummy(),
+        Arc::new(RuntimeLifecycle::new()),
+    );
+    waiter.submission = Some(Arc::clone(&submission.state));
+    let ticket = OperationTicket {
+        waiter,
+        decode: Box::new(Some),
+    };
+    (submission, ticket.into_handoff())
+}
+
+async fn expire_pending_claim(
+    slot: &ResultSlot<WaiterSuccess>,
+) -> impl Future<Output = WaiterOutcome> {
+    let deadline = Instant::now() + Duration::from_millis(50);
+    let mut wait = Box::pin(slot.claim_wait_until(deadline).unwrap());
+    assert!(
+        poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    // Keep the claim off the executor until the test has staged the competing wake.
+    sleep_until(deadline).await;
+    assert!(Instant::now() >= deadline);
+    wait
+}
+
+#[tokio::test]
+async fn expired_pending_claim_preserves_ready_result_across_normal_close() {
+    for close in [false, true] {
+        let (submission, operation) = pending_operation();
+        let (_, control, slot) = operation.into_parts();
+        let wait = expire_pending_claim(&slot).await;
+        submission.resolve(Err(WaiterError::NotInitialized));
+        if close {
+            control.lifecycle.request_close();
+        }
+        assert_eq!(wait.await, Err(WaiterError::Timeout));
+        assert!(slot.completion_probe().has_definitive_failure());
+        assert_eq!(
+            slot.wait(Duration::from_secs(1)).await,
+            Err(WaiterError::NotInitialized)
+        );
+        assert_eq!(
+            slot.wait(Duration::from_secs(1)).await,
+            Err(WaiterError::OperationResultConsumed)
+        );
+    }
+}
+
+#[tokio::test]
+async fn expired_pending_claim_preserves_cancellation_evidence() {
+    let (_, operation) = pending_operation();
+    let (id, control, slot) = operation.into_parts();
+    let wait = expire_pending_claim(&slot).await;
+    assert_eq!(control.cancel(id).await, Ok(CancelOutcome::Requested));
+    assert_eq!(wait.await, Err(WaiterError::Timeout));
+    assert_eq!(control.cancel(id).await, Ok(CancelOutcome::AlreadyTerminal));
+    assert!(slot.completion_probe().has_definitive_failure());
+    assert_eq!(
+        slot.wait(Duration::from_secs(1)).await,
+        Err(WaiterError::Cancelled)
+    );
+}
+
+#[tokio::test]
+async fn expired_pending_claim_rechecks_close_and_fault() {
+    for phase in [RuntimePhase::Closed, RuntimePhase::Faulted] {
+        let (submission, operation) = pending_operation();
+        let (_, control, slot) = operation.into_parts();
+        let wait = expire_pending_claim(&slot).await;
+        let error = if phase == RuntimePhase::Closed {
+            control.lifecycle.request_close();
+            WaiterError::Closed
+        } else {
+            submission.resolve(Err(WaiterError::NotInitialized));
+            control.lifecycle.fault();
+            WaiterError::TransportFault
+        };
+        assert_eq!(wait.await, Err(error));
+        assert_eq!(
+            slot.wait(Duration::from_secs(1)).await,
+            Err(WaiterError::OperationResultConsumed)
+        );
+    }
+}
+
+#[tokio::test]
+async fn expired_pending_claim_keeps_success_on_either_side_of_close() {
+    for sent_before_close in [true, false] {
+        let (submission, operation) = pending_operation();
+        let (_, control, slot) = operation.into_parts();
         let completion = crate::runtime::shared::CompletionObserver::default();
         submission.observe_completion(completion.clone());
-        let mut ticket = WaiterTicket::new(1.into(), waiter_rx, actor, Arc::clone(&lifecycle));
-        ticket.submission = Some(Arc::clone(&submission.state));
-
-        let deadline = Instant::now() + Duration::from_millis(15);
-        let mut wait = Box::pin(ticket.wait_until(deadline));
-        assert!(
-            poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx)))
-                .await
-                .is_pending()
-        );
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(submission.try_claim());
+        let wait = expire_pending_claim(&slot).await;
+        let success = WaiterSuccess::Disconnected(7.into());
         completion.confirm_completed();
-        lifecycle.request_close();
+        if sent_before_close {
+            submission.state.result_tx.send(Ok(success.clone()));
+        }
+        control.lifecycle.request_close();
         assert_eq!(wait.await, Err(WaiterError::Timeout));
-
-        // Case 2: Settled result is placed in result_rx as the timer expires; wait_until
-        // must deliver the settled result rather than discarding it as Timeout.
-        let actor = ActorHandle::test_dummy();
-        let lifecycle = Arc::new(RuntimeLifecycle::new());
-        let (waiter_tx, waiter_rx) = crate::waiter::WaiterSender::new();
-        let submission = OperationSubmission::<()>::new(2.into(), waiter_tx.clone(), true);
-        let mut ticket = WaiterTicket::new(2.into(), waiter_rx, actor, Arc::clone(&lifecycle));
-        ticket.submission = Some(Arc::clone(&submission.state));
-
-        let deadline = Instant::now() + Duration::from_millis(15);
-        let mut wait = Box::pin(ticket.wait_until(deadline));
-        assert!(
-            poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx)))
-                .await
-                .is_pending()
-        );
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        waiter_tx.send(Ok(crate::waiter::WaiterSuccess::Disconnected(7.into())));
+        if !sent_before_close {
+            submission.state.result_tx.send(Ok(success.clone()));
+        }
+        assert_eq!(slot.wait(Duration::from_secs(1)).await, Ok(success));
         assert_eq!(
-            wait.await,
-            Ok(crate::waiter::WaiterSuccess::Disconnected(7.into()))
+            slot.wait(Duration::from_secs(1)).await,
+            Err(WaiterError::OperationResultConsumed)
         );
-    });
+    }
 }

@@ -43,10 +43,10 @@ def test_build_command_can_follow_a_named_peripheral() -> None:
         Path("/tools/nrfutil"),
         "/dev/cu.sniffer",
         Path("capture.pcap"),
-        follow_by_name="BleHubMultiRfV2DKA",
+        follow_by_name="RF-Test-A",
     )
 
-    assert command[-2:] == ["--follow-by-name", "BleHubMultiRfV2DKA"]
+    assert command[-2:] == ["--follow-by-name", "RF-Test-A"]
 
 
 def test_parser_binds_pcap_output_argument() -> None:

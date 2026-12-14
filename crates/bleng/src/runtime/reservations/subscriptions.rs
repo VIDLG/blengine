@@ -35,8 +35,7 @@ impl SubscriptionReservations {
     }
 
     /// Checks subscription-local conflicts before the parent's discovery check.
-    /// A stable route blocks reads, but duplicate enable is checked separately
-    /// after discovery so this method must not reject it early.
+    /// Duplicate enable is checked after discovery to preserve error precedence.
     pub(super) fn validate_characteristic_access(
         &self,
         characteristic_id: GattCharacteristicId,
@@ -44,11 +43,26 @@ impl SubscriptionReservations {
     ) -> Result<(), WaiterError> {
         if self.subscriptions.values().any(|route| {
             route.characteristic_id == characteristic_id
-                && (route.is_transitioning() || matches!(access, GattAccess::Read))
+                && access.conflicts_with(if route.is_transitioning() {
+                    bleng_core::GattActivity::Transitioning
+                } else {
+                    bleng_core::GattActivity::Subscribed
+                })
         }) {
             return Err(WaiterError::OperationBusy);
         }
         Ok(())
+    }
+
+    pub(super) fn matches_route(
+        &self,
+        subscription: SubscriptionId,
+        session: GattSessionId,
+        characteristic: GattCharacteristicId,
+    ) -> bool {
+        self.subscriptions.get(&subscription).is_some_and(|route| {
+            route.session_id == session && route.characteristic_id == characteristic
+        })
     }
 
     pub(super) fn has_subscription_for(&self, characteristic_id: GattCharacteristicId) -> bool {
@@ -182,7 +196,7 @@ impl SubscriptionReservations {
     ) -> Option<DispatchResolution> {
         for (subscription_id, route) in &mut self.subscriptions {
             if let Some((resolution, disposition)) =
-                route.resolve_dispatch(command_id, result, connection_id)
+                route.resolve_dispatch(command_id, result, connection_id, *subscription_id)
             {
                 let subscription_id = *subscription_id;
                 if matches!(disposition, SubscriptionDisposition::Remove)

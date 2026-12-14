@@ -68,6 +68,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_bleng_ffi_checksum_method_centraldisconnect_wait(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralgattdiscovery_cancel(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralgattdiscovery_wait(): number;
+    ubrn_uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_enable_notifications(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_characteristic(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_descriptor(): number;
@@ -159,6 +160,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_bleng_ffi_fn_method_centraldisconnect_wait(uniffiSelf: bigint, timeoutMs: number): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralgattdiscovery_cancel(uniffiSelf: bigint): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralgattdiscovery_wait(uniffiSelf: bigint, timeoutMs: number): bigint;
+    ubrn_uniffi_bleng_ffi_fn_method_centralgattsession_await_invalidated(uniffiSelf: bigint, timeoutMs: number): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralgattsession_begin_enable_notifications(uniffiSelf: bigint, characteristicId: bigint, mode: Uint8Array, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_characteristic(uniffiSelf: bigint, characteristicId: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_descriptor(uniffiSelf: bigint, characteristicId: bigint, descriptorId: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;

@@ -9,7 +9,7 @@ here knows about Tokio, workers, timers, transports, or platform SDKs.
 ```mermaid
 flowchart LR
     subgraph Engine["Upper Layers (L2 / L3)"]
-        L2["bleng Runtime"]
+        L2["bleng engine"]
         FFI["bleng-ffi (ffi)"]
         WIRE["bleng-wire (wire)"]
         TS["@blengine/bleng-core"]
@@ -18,7 +18,7 @@ flowchart LR
     subgraph Core["L0: crates/bleng-core"]
         DTO["contract/ DTOs"]
         GATE["BackendGate"]
-        ING["BackendEventIngress"]
+        ING["BackendEventIngressHandle"]
     end
 
     subgraph L1["L1: backends/*"]

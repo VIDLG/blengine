@@ -19,6 +19,10 @@ from tools.rf.sequence import SceneSequenceError
 def _dispatch(
     surface: Surface, platform: str, mode: str, forwarded: Sequence[str]
 ) -> int:
+    if mode == "probe":
+        from tools.rf.probe import run_probe_cli
+
+        return run_probe_cli(surface, platform, forwarded)
     if mode == "manual-bonding":
         return manual_bonding.run_manual_bonding_cli(surface, platform, forwarded)
     if platform == "ios":
@@ -37,7 +41,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="python -m tools.rf",
         description="Unified real-device RF runner (rn|tauri|flutter x ios|android).",
     )
-    parser.add_argument("mode", choices=("scene", "sequence", "manual-bonding"))
+    parser.add_argument(
+        "mode", choices=("scene", "sequence", "manual-bonding", "probe")
+    )
     parser.add_argument("--surface", choices=("rn", "tauri", "flutter"), required=True)
     parser.add_argument("--platform", choices=("ios", "android"), required=True)
     args, forwarded = parser.parse_known_args(argv)

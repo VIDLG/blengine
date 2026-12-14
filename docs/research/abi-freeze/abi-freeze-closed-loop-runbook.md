@@ -33,7 +33,7 @@ pixi run just binding::closed-loop-init .work/freeze-closed-loop.json
 #    identity). "artifacts_from_files" (label -> repo-relative path) is sha256-hashed after the
 #    run; a missing file is recorded as `<missing: path>`. The Android APKs are hashed
 #    automatically when present. Example:
-#      "artifacts": {"iPhone": "00008110-...", "Peripheral": "jlink:1050252028 v2-a"},
+#      "artifacts": {"iPhone": "00008110-...", "Peripheral": "jlink:1000000101 v2-a"},
 #      "artifacts_from_files": {"iOS main.jsbundle": "tests/.../main.jsbundle"}
 
 # 3. Preview the exact command per step; nothing is run.
@@ -83,9 +83,7 @@ Artifact & packaging gates (precompiled RN binaries + minified dex seam check):
 6. `pixi run just ffi apple-bleng-package` (Apple iOS `BlengFfi` XCFramework build & symbol audit)
 7. `pixi run just react-native formal-host-android-minify` (RN host minified release keeps the Java seam)
 
-(Standalone native Swift/Kotlin artifact consumers — `consumer-bleng-macos`,
-`consumer-bleng-ios-unsigned`, `ffi android-bleng` — were retired on 2026-12-06 under the
-cross-platform package scope in `PLAN.md` §1.6, along with earlier BleHub-only consumers.)
+The cross-platform package scope in `PLAN.md` §1.6 retired standalone native Swift and Kotlin consumer gates on 2026-12-06. RN and Flutter use the shared precompiled binaries.
 
 Device gates (real phone/DK; flags owned by each lane — see the lane docs):
 

@@ -1,7 +1,7 @@
 //! Owner-scoped bounded observation lanes and adapter snapshot watch.
 //!
 //! One [`crate::Bleng`] instance drives every lane synchronously from its actor's single event
-//! handler (`ObservationHub::publish_event`). Each submission lane registers before dispatch under
+//! handler (`ObservationRouter::publish_event`). Each submission lane registers before dispatch under
 //! its own lane-set lock, so events cannot race ahead of registration, while
 //! `ScanDelivery::mark_start_failed` uses an atomic signal that never acquires a lane lock.
 
@@ -12,6 +12,7 @@ mod pull_guard;
 mod scan;
 mod stream;
 
+use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, MutexGuard, Weak,
     atomic::{AtomicBool, Ordering},
@@ -25,13 +26,40 @@ use tokio::sync::watch;
 
 use crate::{
     BlengError, BondOperation, ConnectOperation, EnableNotificationsOperation, StartScanOperation,
-    runtime::StartFailureTarget,
+    runtime::{AttachStart, StartFailureTarget},
 };
 
 pub use bond::{
     BondHandoff, BondProgressDelivery, BondProgressEnd, BondProgressStep, MAX_BOND_STATES,
 };
 pub use connection::{ConnectionEnd, ConnectionHandoff, ConnectionLane};
+
+/// Discovery receipt and an independent observation of that particular database's lifetime.
+pub struct GattHandoff {
+    pub operation: Arc<crate::DiscoverGattOperation>,
+    pub validity: GattSessionValidity,
+}
+
+/// Observe after successful discovery. A closed session stays closed, even for a late waiter.
+/// Clones share a single revocation signal without retaining the database or owner.
+#[derive(Clone, Debug)]
+pub struct GattSessionValidity(tokio_util::sync::CancellationToken);
+
+impl GattSessionValidity {
+    pub(crate) fn pair() -> (Self, tokio_util::sync::DropGuard) {
+        let token = tokio_util::sync::CancellationToken::new();
+        (Self(token.clone()), token.drop_guard())
+    }
+
+    pub fn is_invalidated(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    /// Resolves on native invalidation, replacement, successful cache refresh or loss of the link or owner.
+    pub async fn invalidated(&self) {
+        self.0.cancelled().await;
+    }
+}
 pub use notification::{
     MAX_NOTIFICATION_BYTES, MAX_NOTIFICATION_VALUES, NotificationDelivery,
     NotificationDeliveryError, NotificationDeliverySnapshot, NotificationEnd, NotificationEvent,
@@ -101,16 +129,13 @@ impl<L: OwnerLane> LaneSet<L> {
     }
 
     fn fan_out(&mut self, event: &BleEvent, poisoned: bool) {
-        self.live.retain(|entry| entry.strong_count() > 0);
         if poisoned {
             for lane in self.live.drain(..).filter_map(|entry| entry.upgrade()) {
                 lane.fail_unavailable();
             }
             return;
         }
-        for lane in self.live.iter().filter_map(|entry| entry.upgrade()) {
-            lane.offer(event);
-        }
+        self.for_each_live(|lane| lane.offer(event));
     }
 
     fn close_all(&mut self) {
@@ -120,10 +145,53 @@ impl<L: OwnerLane> LaneSet<L> {
     }
 
     fn for_each_live(&mut self, mut visit: impl FnMut(Arc<L>)) {
-        self.live.retain(|entry| entry.strong_count() > 0);
-        for lane in self.live.iter().filter_map(|entry| entry.upgrade()) {
+        self.live.retain(|entry| {
+            let Some(lane) = entry.upgrade() else {
+                return false;
+            };
             visit(lane);
+            true
+        });
+    }
+}
+
+/// Group by the identity known before enable. A previous cursor can still be held
+/// while another enable is submitted, so the lane checks the final subscription ID.
+#[derive(Debug, Default)]
+struct NotificationRoutes(HashMap<NotificationSource, LaneSet<NotificationDelivery>>);
+
+impl NotificationRoutes {
+    fn install(&mut self, lane: &Arc<NotificationDelivery>) {
+        // An abandoned session may never receive another event. Prune on registration too.
+        self.0
+            .retain(|_, set| set.live.iter().any(|entry| entry.strong_count() > 0));
+        self.0.entry(lane.source).or_default().install(lane);
+    }
+
+    fn publish(&mut self, event: &BleEvent, poisoned: bool) {
+        if !poisoned
+            && let BleEvent::NotificationReceived {
+                connection_id,
+                gatt_session_id,
+                characteristic_id,
+                ..
+            } = event
+        {
+            let source = NotificationSource {
+                connection: *connection_id,
+                session: *gatt_session_id,
+                characteristic: *characteristic_id,
+            };
+            if let Some(set) = self.0.get_mut(&source) {
+                set.fan_out(event, false);
+            }
+            return;
         }
+        // Control evidence can end a whole link or reveal a conflicting enable source.
+        self.0.retain(|_, set| {
+            set.fan_out(event, poisoned);
+            !set.live.is_empty()
+        });
     }
 }
 
@@ -213,20 +281,38 @@ impl OwnerLane for CompanionPresenceDelivery {
     }
 }
 
-/// Owner-scoped observation hub directly driven by [`crate::runtime`] actor event dispatch.
+/// Keep the exact target attached before enqueue alive until it is installed under the lane lock.
+fn submit_with_lane<L: StartFailureTarget + 'static, O>(
+    build: impl Fn(CommandId) -> L,
+    submit: impl FnOnce(AttachStart<'_>) -> Result<Arc<O>, BlengError>,
+) -> Result<(Arc<L>, Arc<O>), BlengError> {
+    let mut created = None;
+    let operation = submit(&mut |command_id| {
+        let lane = Arc::new(build(command_id));
+        let target = Arc::downgrade(&lane) as Weak<dyn StartFailureTarget>;
+        created = Some(lane);
+        target
+    })?;
+    Ok((
+        created.expect("successful submission attached its lane"),
+        operation,
+    ))
+}
+
+/// Owner-scoped observation router directly driven by [`crate::runtime`] actor event dispatch.
 #[derive(Debug)]
-pub(crate) struct ObservationHub {
+pub(crate) struct ObservationRouter {
     revoked: AtomicBool,
     adapter_watch: watch::Sender<AdapterSnapshot>,
     scan: Mutex<ScanDeliveries>,
     connections: Mutex<LaneSet<ConnectionLane>>,
     bonds: Mutex<LaneSet<BondProgressDelivery>>,
-    notifications: Mutex<LaneSet<NotificationDelivery>>,
+    notifications: Mutex<NotificationRoutes>,
     adapter: Mutex<LaneSet<AdapterDelivery>>,
     presence: Mutex<LaneSet<CompanionPresenceDelivery>>,
 }
 
-impl ObservationHub {
+impl ObservationRouter {
     pub(crate) fn new() -> Self {
         let (adapter_watch, _) = watch::channel(AdapterSnapshot::default());
         Self {
@@ -235,7 +321,7 @@ impl ObservationHub {
             scan: Mutex::new(ScanDeliveries::default()),
             connections: Mutex::new(LaneSet::default()),
             bonds: Mutex::new(LaneSet::default()),
-            notifications: Mutex::new(LaneSet::default()),
+            notifications: Mutex::default(),
             adapter: Mutex::new(LaneSet::default()),
             presence: Mutex::new(LaneSet::default()),
         }
@@ -265,9 +351,7 @@ impl ObservationHub {
 
     pub(crate) fn submit_scan(
         &self,
-        submit: impl FnOnce(
-            &mut dyn FnMut(CommandId) -> Weak<dyn StartFailureTarget>,
-        ) -> Result<Arc<StartScanOperation>, BlengError>,
+        submit: impl FnOnce(AttachStart<'_>) -> Result<Arc<StartScanOperation>, BlengError>,
     ) -> Result<ScanHandoff, LaneSubmissionError> {
         let mut slot = self
             .scan
@@ -281,15 +365,7 @@ impl ObservationHub {
         {
             return Err(LaneSubmissionError::DeliveryBusy);
         }
-        let mut created: Option<Arc<ScanDelivery>> = None;
-        let operation = submit(&mut |command_id| {
-            let delivery = Arc::new(ScanDelivery::new(command_id));
-            let weak: Weak<dyn StartFailureTarget> = Arc::downgrade(&delivery) as _;
-            created = Some(delivery);
-            weak
-        })?;
-        let delivery =
-            created.unwrap_or_else(|| Arc::new(ScanDelivery::new(operation.command_id())));
+        let (delivery, operation) = submit_with_lane(ScanDelivery::new, submit)?;
         slot.live.retain(|entry| entry.strong_count() > 0);
         slot.current = Arc::downgrade(&delivery);
         slot.live.push(Arc::downgrade(&delivery));
@@ -302,28 +378,21 @@ impl ObservationHub {
     pub(crate) fn submit_notifications(
         &self,
         source: NotificationSource,
-        submit: impl FnOnce(
-            &mut dyn FnMut(CommandId) -> Weak<dyn StartFailureTarget>,
-        ) -> Result<Arc<EnableNotificationsOperation>, BlengError>,
+        submit: impl FnOnce(AttachStart<'_>) -> Result<Arc<EnableNotificationsOperation>, BlengError>,
     ) -> Result<NotificationHandoff, LaneSubmissionError> {
-        self.install_in_set(&self.notifications, || {
-            let mut created: Option<Arc<NotificationDelivery>> = None;
-            let operation = submit(&mut |command_id| {
-                let delivery = Arc::new(NotificationDelivery::new(command_id, source));
-                let weak: Weak<dyn StartFailureTarget> = Arc::downgrade(&delivery) as _;
-                created = Some(delivery);
-                weak
-            })?;
-            let delivery = created.unwrap_or_else(|| {
-                Arc::new(NotificationDelivery::new(operation.command_id(), source))
-            });
-            Ok((
-                Arc::clone(&delivery),
-                NotificationHandoff {
-                    operation,
-                    delivery,
-                },
-            ))
+        let mut routes = self
+            .notifications
+            .lock()
+            .map_err(|_| LaneSubmissionError::Unavailable)?;
+        if self.revoked.load(Ordering::Acquire) {
+            return Err(LaneSubmissionError::OwnerRetired);
+        }
+        let (delivery, operation) =
+            submit_with_lane(|id| NotificationDelivery::new(id, source), submit)?;
+        routes.install(&delivery);
+        Ok(NotificationHandoff {
+            operation,
+            delivery,
         })
     }
 
@@ -354,9 +423,9 @@ impl ObservationHub {
         })
     }
 
-    pub(crate) fn expect_operator_disconnect(&self, connection: ConnectionId) {
+    pub(crate) fn expect_operator_disconnect(&self, connect: CommandId, connection: ConnectionId) {
         Self::lock_unpoisoned(&self.connections)
-            .for_each_live(|lane| lane.expect_operator_disconnect(connection));
+            .for_each_live(|lane| lane.expect_operator_disconnect(connect, connection));
     }
 
     pub(crate) fn clear_operator_disconnect(&self, connection: ConnectionId) {
@@ -368,50 +437,48 @@ impl ObservationHub {
         &self,
         connection: ConnectionId,
         success_state: BondState,
-        submit: impl FnOnce(
-            &mut dyn FnMut(CommandId) -> Weak<dyn StartFailureTarget>,
-        ) -> Result<Arc<BondOperation>, BlengError>,
+        submit: impl FnOnce(AttachStart<'_>) -> Result<Arc<BondOperation>, BlengError>,
     ) -> Result<BondHandoff, LaneSubmissionError> {
         self.install_in_set(&self.bonds, || {
-            let mut created: Option<Arc<BondProgressDelivery>> = None;
-            let operation = submit(&mut |command_id| {
-                let lane = Arc::new(BondProgressDelivery::new(
-                    command_id,
-                    connection,
-                    success_state,
-                ));
-                let weak: Weak<dyn StartFailureTarget> = Arc::downgrade(&lane) as _;
-                created = Some(lane);
-                weak
-            })?;
-            let lane = created.unwrap_or_else(|| {
-                Arc::new(BondProgressDelivery::new(
-                    operation.command_id(),
-                    connection,
-                    success_state,
-                ))
-            });
+            let (lane, operation) = submit_with_lane(
+                |id| BondProgressDelivery::new(id, connection, success_state),
+                submit,
+            )?;
             Ok((Arc::clone(&lane), BondHandoff { operation, lane }))
         })
     }
 
-    /// Fans one canonical event out to the adapter watch and live observation lanes.
-    pub(crate) fn publish_event(&self, event: &BleEvent) {
-        if self.revoked.load(Ordering::Acquire) {
-            return;
+    fn publish_scan(&self, event: ScanEvent) {
+        let slot = Self::lock_unpoisoned(&self.scan);
+        if let Some(delivery) = slot.current.upgrade() {
+            if self.scan.is_poisoned() {
+                delivery.fail_unavailable();
+            } else {
+                delivery.offer(event);
+            }
         }
+    }
+
+    /// Move single-destination payloads into their lane. Only control events carry
+    /// evidence that the actor still needs after publication.
+    pub(crate) fn publish(&self, event: BleEvent) -> Option<BleEvent> {
+        if self.revoked.load(Ordering::Acquire) {
+            return None;
+        }
+        if let BleEvent::AdvertisementObserved { advertisement } = event {
+            self.publish_scan(ScanEvent::Advertisement { advertisement });
+            return None;
+        }
+        self.publish_event(&event);
+        (!matches!(event, BleEvent::NotificationReceived { .. })).then_some(event)
+    }
+
+    fn publish_event(&self, event: &BleEvent) {
         if let BleEvent::AdapterSnapshotChanged { snapshot, .. } = event {
             self.adapter_watch.send_replace(snapshot.clone());
         }
         if let Some(projected) = scan_event(event) {
-            let slot = Self::lock_unpoisoned(&self.scan);
-            if let Some(delivery) = slot.current.upgrade() {
-                if self.scan.is_poisoned() {
-                    delivery.fail_unavailable();
-                } else {
-                    delivery.offer(&projected);
-                }
-            }
+            self.publish_scan(projected);
         }
         if matches!(event, BleEvent::ConnectionStateChanged { .. }) {
             Self::fan_out(&self.connections, event);
@@ -437,7 +504,8 @@ impl ObservationHub {
                 | BleEvent::ConnectionStateChanged { .. }
                 | BleEvent::GattInvalidated { .. }
         ) {
-            Self::fan_out(&self.notifications, event);
+            Self::lock_unpoisoned(&self.notifications)
+                .publish(event, self.notifications.is_poisoned());
         }
     }
 
@@ -451,9 +519,19 @@ impl ObservationHub {
         if self.revoked.load(Ordering::Acquire) {
             return;
         }
-        Self::lock_unpoisoned(&self.notifications).for_each_live(|lane| {
-            lane.fail_overflow(connection, session, subscription, characteristic)
-        });
+        let source = NotificationSource {
+            connection,
+            session,
+            characteristic,
+        };
+        if let Some(set) = Self::lock_unpoisoned(&self.notifications)
+            .0
+            .get_mut(&source)
+        {
+            set.for_each_live(|lane| {
+                lane.fail_overflow(connection, session, subscription, characteristic)
+            });
+        }
     }
 
     pub(crate) fn revoke(&self) {
@@ -470,7 +548,9 @@ impl ObservationHub {
         scan.current = Weak::new();
         connections.close_all();
         bonds.close_all();
-        notifications.close_all();
+        for (_, mut set) in notifications.0.drain() {
+            set.close_all();
+        }
         adapter.close_all();
         presence.close_all();
     }

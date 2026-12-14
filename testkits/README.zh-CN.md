@@ -2,11 +2,12 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-**testkit** 是跨多个 Rust crate 共享的测试支撑代码层（脚本化假后端、确定性夹具与契约一致性探针）。单独设立这一层是为了保持依赖图诚实清晰：它既不是生产库（`crates/`），也不是框架适配器（`integrations/`），更不是端到端测试宿主（`tests/`）。
+**testkit** 是跨多个 Rust crate 和适配器共享的测试支撑层（脚本化假后端、确定性夹具与契约一致性探针）。单独设立这一层是为了保持依赖图诚实清晰：它既不是生产库（`crates/`），也不是框架适配器（`integrations/`），更不是端到端测试宿主（`tests/`）。
 
 | 模块 | 核心内容 | 允许的消费方式 |
 |---|---|---|
 | [`bleng-testkit`](bleng-testkit/README.zh-CN.md) | 脚本化后端 `ScenarioBackend`、后端契约一致性检查器 `BackendConformanceTracker`，以及对 `backends/in-memory` 模拟电台的重导出 | 核心库仅限在 **`[dev-dependencies]`** 中引用 |
+| [`facade-contract.json`](facade-contract.json) | 超时、MTU、失败与取消回执的共用测试样例 | 仅限 RN、Flutter 和 Tauri 公开接口测试（`pixi run just test::facade-contract`） |
 
 ## 由 `test_layering.py` 强制执行的分层规则
 

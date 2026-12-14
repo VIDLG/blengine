@@ -171,9 +171,9 @@ class RunAndStartTests(unittest.TestCase):
                 self.assertRaises(host_command.HostCommandError),
             ):
                 if action == "run":
-                    host_command.run(["blehub-no-such-tool"], cwd=None, timeout=5)
+                    host_command.run(["bleng-no-such-tool"], cwd=None, timeout=5)
                 else:
-                    host_command.start(["blehub-no-such-tool"], cwd=None)
+                    host_command.start(["bleng-no-such-tool"], cwd=None)
 
 
 if __name__ == "__main__":

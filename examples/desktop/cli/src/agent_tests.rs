@@ -37,7 +37,7 @@ fn the_declaration_names_one_absolute_program_and_a_pinned_socket() {
 
 #[test]
 fn a_crash_restarts_the_daemon_but_a_clean_exit_does_not() {
-    let plist = plan("/Users/anna", "/usr/local/bin/blehub", "fake").plist();
+    let plist = plan("/Users/anna", "/usr/local/bin/bleng-desktop", "fake").plist();
     assert!(plist.contains(
         "<key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>"
     ));
@@ -50,7 +50,7 @@ fn a_crash_restarts_the_daemon_but_a_clean_exit_does_not() {
 
 #[test]
 fn xml_is_escaped_so_a_quotable_home_directory_still_parses() {
-    let plist = plan("/Users/a&b<weird>", "/opt/a&b/blehub", "fake").plist();
+    let plist = plan("/Users/a&b<weird>", "/opt/a&b/bleng-desktop", "fake").plist();
     assert!(!plist.contains("<weird>"), "{plist}");
     assert!(plist.contains("/Users/a&amp;b&lt;weird&gt;/Library/Logs/bleng-desktop/stderr.log"));
 }
@@ -66,7 +66,7 @@ fn the_socket_and_logs_live_under_the_user_library_not_a_temp_directory() {
         log_path(home, "stderr"),
         Path::new("/Users/anna/Library/Logs/bleng-desktop/stderr.log")
     );
-    let commands = plan("/Users/anna", "/opt/blehub", "fake").human_commands();
+    let commands = plan("/Users/anna", "/opt/bleng-desktop", "fake").human_commands();
     assert!(commands.contains("launchctl bootstrap gui/$(id -u)"));
     assert!(commands.contains("launchctl bootout gui/$(id -u)/dev.blengine.desktop"));
 }
@@ -74,7 +74,7 @@ fn the_socket_and_logs_live_under_the_user_library_not_a_temp_directory() {
 #[test]
 fn an_unbindable_socket_path_is_refused_at_install_time() {
     let long_home = format!("/Users/{}", "a".repeat(80));
-    let plan = plan(&long_home, "/opt/blehub", "fake");
+    let plan = plan(&long_home, "/opt/bleng-desktop", "fake");
     let error = plan.write().expect_err("the kernel cannot bind this path");
     assert!(
         error.contains("Unix socket address holds at most"),
@@ -90,9 +90,13 @@ fn writing_creates_the_declaration_and_tightens_the_socket_directory() {
     use std::os::unix::fs::PermissionsExt;
 
     // `/tmp`, not `temp_dir()`: the socket path must stay under the 104-byte limit.
-    let root = PathBuf::from("/tmp").join(format!("blehub-agent-plist-{}", std::process::id()));
+    let root = PathBuf::from("/tmp").join(format!("bleng-agent-plist-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let plan = AgentPlan::for_home(&root, PathBuf::from("/opt/blehub"), "fake".to_owned());
+    let plan = AgentPlan::for_home(
+        &root,
+        PathBuf::from("/opt/bleng-desktop"),
+        "fake".to_owned(),
+    );
 
     plan.write().expect("write the declaration");
     let mode = std::fs::metadata(&plan.plist_path)

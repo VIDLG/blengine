@@ -97,9 +97,9 @@ flowchart LR
 
 | 返回形状 | 典型接口 | 如何等待与消费 |
 |---|---|---|
-| **单次操作（`BlengOperation<T>`）** | `beginConnect`、`beginDiscoverGatt`、`beginRead`、`beginWrite`、`beginReadRssi`、`beginQueryMtu`、`beginRequestMtu`、`beginBond`、`beginDeviceQuery`、`beginStop`、`beginDisable` | 调用一次 `.wait([Duration])` 返回 `T`（失败抛 `BlengOperationException`）；结算前可随时调用 `.cancel()` 获取 `Future<CancelOutcome>` |
+| **单次操作（`BlengOperation<T>`）** | `beginConnect`、`beginDiscoverGatt`、`beginRead`、`beginWrite`、`beginReadRssi`、`beginQueryMtu`、`beginRequestMtu`、`beginBond`、`beginDeviceQuery`、`beginStop`、`beginDisable` | `.wait([Duration])` 只能消费一次终态结果，遇到 `bleng.timeout` 可对同一操作再次等待。可独立调用 `.cancel()` 获取 `Future<CancelOutcome>` |
 | **有界观察游标 + `Stream<T>`** | `BlengScan`、`BlengSubscription`、`BlengAdapterObservation`、`BlengCompanionPresence` | 用 `.nextEvent([Duration])` 单步拉取或用 `.events()` 订阅 Dart `Stream`；取消订阅仅调用 `.detach()`，**绝不**停止底层扫描或远端通知 |
-| **保留型终态（Retained End）** | `connection.awaitEnd([Duration])`、`bond.nextState([Duration])` | 事实被引擎保留、可延后或重复读取，准确返回 `requested`、`unrequested` 或 `ownerClosed` |
+| **保留型终态（Retained End）** | `connection.awaitEnd([Duration])`、`session.awaitInvalidated([Duration])`、`bond.nextState([Duration])` | 延后或重复调用仍可获知断链原因、GATT 会话失效或配对进度结束。 |
 
 1. **提交（`begin*`）不等于完成（`wait`）**：`begin*` 仅完成参数校验并将命令提交进 Rust `Bleng` 队列，返回 `BlengOperation<T>` 或观察游标。务必 `await` 对应的 `wait` / `waitUntilStarted` / `waitUntilEnabled` 以确认真实蓝牙结果。
 2. **统一结构化异常（`BlengOperationException`）**：所有提交拒绝、执行失败与生命周期错误统一抛出 `BlengOperationException`，携带 `BlengFailureInfo`（含 `domain`、`code`、`message` 与可选 `platform` 原生错误详情）。业务代码**只应根据稳定的 `failure.code` 做逻辑分支**（例如 `error.isTimeout` / `'bleng.timeout'`、`'bleng.cancelled'` 或 `code.endsWith('.not_supported')`）。
@@ -134,10 +134,12 @@ class BlengEnd {
 }
 ```
 
-此外，各拉取游标（`BlengScan`、`BlengSubscription`、`BlengAdapterObservation`、`BlengCompanionPresence`）
-上的 `.events(pollTimeout: ...)` 也只是一层 `async*` 薄循环：反复调用 `nextEvent(pollTimeout)`，遇到
-`error.isTimeout`（`bleng.timeout`）安静窗口时自动继续拉取，收到终态 `*Ended` 事件时正常关闭流，并在
-Dart `StreamSubscription` 被取消时于 `finally` 中仅调用 `detach()`。
+四种拉取游标的 `.events(pollTimeout: ...)` 都会自动重试空闲超时（`bleng.timeout`），并在交付终态
+`*Ended` 事件后关闭流。暂停 Dart `StreamSubscription` 会停止发起新的 `nextEvent` 调用（包括重试）。
+在途拉取仍可完成，返回的事件会等到恢复后再交付。恢复时不会并发拉取。原生队列仍有容量上限，
+长时间暂停可能导致溢出。提前取消订阅仅调用一次 `detach()`，并忽略随后返回的结果或错误。
+流交付一次终态事件后结束；遇到 `delivery.detached` 则正常关闭。两者都不会再次分离游标。
+并发拉取被拒的流会报告 `delivery.pull_busy`，不会分离已有的挂起拉取。
 
 ## 公开能力速查表
 
@@ -156,11 +158,15 @@ Dart `StreamSubscription` 被取消时于 `finally` 中仅调用 `detach()`。
 | `central.beginScan([BlengScanOptions options])` | `BlengScan` | 提交过滤或无过滤扫描（全可选具名参数：`serviceUuids: List<String>`、`allowDuplicates`、`namePrefix`、`exactName`、`companyId`、`minRssi`、`manufacturerData`、`android`）。 |
 | `scan.waitUntilStarted([Duration timeout])` | `Future<void>` | 单次消费确认系统蓝牙扫描器真正进入运行态。 |
 | `scan.cancelStart()` | `Future<CancelOutcome>` | 请求取消尚未完成的扫描启动过程。 |
-| `scan.nextEvent([Duration timeout])` | `Future<BlengScanEvent>` | 拉取一条 sealed 事件（`BlengScanAdvertisement` 或 `BlengScanEnded`，底层单次跨 FFI 最多批量排空 64 条广播）。 |
+| `scan.nextEvent([Duration timeout])` | `Future<BlengScanEvent>` | 从最多 64 项的批次中交付一条 `BlengScanAdvertisement` 或 `BlengScanEnded`。重叠拉取以 `delivery.pull_busy` 拒绝，不影响首个拉取。 |
 | `scan.events({Duration pollTimeout})` | `Stream<BlengScanEvent>` | 基于 `nextEvent` 的 Dart `Stream` 视图；取消订阅仅调用 `detach()`。 |
 | `scan.beginStop()` | `BlengOperation<void>` | 提交停止扫描命令；通过 `.wait([Duration])` 等待停止完成（或调用 `.cancel()`）。 |
 | `scan.isScanning` | `bool` | Getter，查询当前扫描游标是否仍处于活跃扫描态。 |
-| `scan.detach()` | `void` | 仅结束本地 Dart 观察游标，**不会停止系统底层蓝牙扫描**。 |
+| `scan.detach()` | `void` | 丢弃未读项和迟到批次，不会停止底层扫描。需要停扫时调用 `beginStop()`。 |
+
+在 Android 上，`android.reportDelayMs` 接受 `0` 到 `4294967295` 之间的整数，单位为毫秒。
+省略或设为 `0` 时，扫描结果立即上报。BLEngine 原样传递正值。Android 取请求的延迟与 5,000 毫秒
+中的较大值作为批量上报间隔，缓冲区满时可能提前上报。
 
 ### 3. 外设句柄、连接与链路控制
 
@@ -182,16 +188,33 @@ Dart `StreamSubscription` 被取消时于 `finally` 中仅调用 `detach()`。
 
 | 方法签名 | 返回类型 | 行为与契约 |
 |---|---|---|
-| `session.services` / `sameSession(other)` | `List<BlengGattService>` / `bool` | 枚举已发现服务。旧代次句柄会被 `bleng.not_ready.gatt_not_ready` 安全拒绝。 |
+| `session.services` / `sameSession(other)` | `List<BlengGattService>` / `bool` | 读取服务快照或比较两个会话是否属于同一发现代次。使用已被替换的会话执行 I/O 会收到 `bleng.not_ready.gatt_not_ready`。 |
+| `session.awaitInvalidated([Duration timeout])` | `Future<void>` | 等待本次发现的 GATT 会话失效。失效后首次调用或重复调用都会立即完成。 |
 | `service.uuid` / `kind` / `characteristics` | `String` / `BlengServiceKind` / `List<BlengGattCharacteristic>` | 读取服务 UUID、主从类型（`primary` / `secondary`）及下属特征列表。 |
 | `characteristic.uuid` / `properties` / `descriptors` | `String` / `CharacteristicProperties` / `List<BlengGattDescriptor>` | 读取特征 UUID、属性位及描述符句柄。 |
 | `characteristic.beginRead()` | `BlengOperation<Uint8List>` | 读取特征值（零长度 `Uint8List(0)` 代表合法空值读取成功）。 |
 | `characteristic.beginWrite(Uint8List value, WriteType type)` | `BlengOperation<void>` | 支持带响应（`withResponse`）与无响应（`withoutResponse`）写入。 |
-| `characteristic.beginSubscription([mode])` | `BlengSubscription` | 在提交底层 CCCD 使能前原子挂载 64 条 / 16 KiB 有界通道（支持 `platformDefault`、`requireNotification`、`requireIndication`）。 |
+| `characteristic.beginSubscription([mode])` | `BlengSubscription` | 在提交底层 CCCD 使能前挂载原生有界通道，最多积压 512 条或 128 KiB，以先达到者为准（支持 `platformDefault`、`requireNotification`、`requireIndication`）。 |
 | `subscription.waitUntilEnabled([Duration timeout])` / `cancelEnable()` | `Future<NotificationMode?>` / `Future<CancelOutcome>` | 等待使能完成并返回平台真实协商的订阅模式，或取消尚未完成的使能提交。 |
 | `subscription.nextEvent([Duration timeout])` / `events()` | `Future<BlengSubscriptionEvent>` / `Stream<BlengSubscriptionEvent>` | 拉取或流式消费 sealed 事件（`BlengSubscriptionValue` / `BlengSubscriptionEnded`）。 |
 | `subscription.beginDisable()` / `detach()` | `BlengOperation<void>` / `void` | 关闭远端 CCCD 订阅或仅脱离本地 Dart 观察游标。 |
 | `descriptor.uuid` / `beginRead()` / `beginWrite(value)` | `String` / `BlengOperation<Uint8List>` / `BlengOperation<void>` | 读写普通 GATT 描述符（直接写 CCCD `0x2902` 会被显式拒绝，订阅请始终走 `beginSubscription`）。 |
+
+收到 `Service Changed`、重新发现成功、缓存刷新成功、断链或关闭 Owner 都会使当前会话失效。
+此时链路可能仍然连接。请丢弃旧句柄并使用新会话，必要时调用 `connection.beginDiscoverGatt().wait()` 重新发现。
+
+与 `connection.awaitEnd()` 一样，`session.awaitInvalidated()` 默认等待 10 秒，超时时长须为 1 毫秒至
+24 小时内的整数毫秒。抛出错误码为 `bleng.timeout` 的 `BlengOperationException` 仅表示本次等待超时，
+可在同一会话上再次等待。
+
+**同一特征的读取与通知。** 通知启用成功后，仅 Android API 33+ 支持在订阅期间读取该特征。
+在较早版本的 Android 和 Apple 平台上，读取前须先停用通知。所有平台在启用或停用通知的过程中，
+都会将对同一特征的写入排队，并拒绝读取。Apple 停用后重新发现仍可能返回原对象，读取保护继续生效。
+此时请显式重连并重新发现后再读取，原对象仍可重新订阅。
+
+每次从 FFI 最多拉取 64 项通知。`nextEvent()` 按序交付相互独立的字节副本，最后交付终态。
+并发拉取会收到 `delivery.pull_busy`。`detach()` 丢弃未读项和迟到批次，不会停用通知。
+原生积压溢出时，观察流以 `BlengEndReason.overflowed` 结束。
 
 ### 5. 适配器状态流、设备清点认领与伴随设备在场
 
@@ -334,9 +357,10 @@ Future<void> maintainLink(
 
 | `domain` | `code` 模式 | 语义与推荐处理方式 |
 |---|---|---|
-| `input` | `invalid_timeout`、`invalid_mtu`、`invalid_scan_options` | 在进入 FFI 前即被 Dart 参数校验拦截；请修正调用参数（`Duration` 范围 `1ms..24h`，`mtu` 范围 `23..517`）。 |
-| `observation` / `operation` | `bleng.timeout` | 在 `nextEvent` 上仅代表观察窗口内无新数据（`.events()` 会自动重试）；在 `wait` 上代表调用方等待预算到期。 |
+| `input` | `invalid_timeout`、`invalid_mtu`、`invalid_scan_options` | 在进入 FFI 前由 Dart 拒绝。`Duration` 必须是 `1ms..24h` 范围内的整数毫秒（小数毫秒会被拒绝，不会截断），`mtu` 范围为 `23..517`。 |
+| `observation` / `operation` | `bleng.timeout` | 本次等待超时。可在同一句柄上重试 `awaitInvalidated`、`awaitEnd`、`wait` 或 `nextEvent`。`.events()` 会自动重试空闲拉取。 |
 | `operation` | `bleng.cancelled` | 操作在收到显式 `.cancel()` 请求后以已取消状态终结。 |
+| `operation` | `bleng.operation_result_consumed` | 原生结果已被领取。不要为了再次读取结果而重复提交命令。 |
 | `operation` / `submission` | `not_supported`、`*.not_supported` | 当前操作系统不支持该操作（如在 iOS/macOS 上调用 `beginRequestMtu` 或 `beginBond`），按平台能力优雅降级即可。 |
 | `submission` | `bleng.not_ready.gatt_not_ready` | 使用了已被新一轮 `beginDiscoverGatt()` 或对端 `Service Changed` 淘汰的旧 `BlengGattSession` 句柄；请重新发现 GATT。 |
 | `delivery` | `delivery.detached`、`delivery.pull_busy` | 游标已在本地调用 `detach()`，或对同一游标发起了并发 `nextEvent`。 |

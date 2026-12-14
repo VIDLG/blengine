@@ -7,6 +7,7 @@
 | 模块 | 核心职责 |
 |---|---|
 | `lane` | 单连接串行化操作队列 `OperationLane` 与排队期操作取消记账 |
+| `notifications` | 根据活跃订阅及待完成的 I/O 校验特征读取与订阅变更，选择通知模式并识别 CCCD |
 | `lease` | `ProcessLease`：保证单进程内同一时刻仅允许存在一个原生蓝牙控制器 Owner |
 | `scan` | 规范广播过滤谓词（`ScanOptions` 服务 UUID、名称前缀/精确名、最小 RSSI、厂商数据等匹配） |
 | `shared` | `Shared<State>` 互斥锁包装器：在锁内收集 `BleEvent`，释放锁后再投递给外部，杜绝回调重入死锁 |

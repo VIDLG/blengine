@@ -6,40 +6,65 @@ declares the exact request in a control document and the fixture executes it: wa
 peer, bind the firmware ticket to that exact request, wait for the firmware to report that it
 captured it, and refuse it.
 
-The published receipt is the *peer's* statement (before/after, winner, outcome). It never says
-what the App received; the App's own evidence is the scene receipt.
+The receipt keeps the host's RESOLVE request separate from the firmware's STATUS. Only the
+App's own scene receipt can establish which ATT error the Central actually saw.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .cancellation_control import require_multifunction, write_document
-from .fault_control import (
+from tests.peripherals.nrftest_fixture.fault_control import (
+    HOLD_MAX_MS,
+    REJECT_ATT_RESULT,
+    RESOLUTION_MAX_MS,
+    RETIREMENT_MAX_MS,
+    VALUE_MAX,
     Decision,
+    FaultCommandError,
     FaultController,
     FaultWireError,
+    Opcode,
     Operation,
     Status,
+    StatusFlags,
+    Ticket,
     cleanup_ready,
+    encode_ticket_command,
     injected_reject,
     mutation_committed,
+    owner_nonce,
     read_completed,
     status_document,
+    status_from_document,
     ticket_document,
+    ticket_from_document,
+    valid_reject_att_error,
 )
 
+from tools.io import evidence_io
+from tools.io.document import MAX_DOCUMENT_BYTES, write_document
+
+from .cancellation_control import require_multifunction
+
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a runtime import cycle
-    from .direct_fixture import ArmedHold, DirectFixture
+    from tests.peripherals.nrftest_fixture.direct_fixture import (
+        ArmedHold,
+        DirectFixture,
+    )
 
 SCENARIO = "desktop-write-reject"
 MODE = SCENARIO
 SCHEMA_VERSION = 1
+RECEIPT_SCHEMA_VERSION = 2
 CONTROL_NAME = "desktop-write-reject-control.json"
 RECEIPT_NAME = "desktop-write-reject-receipt.json"
 
@@ -50,9 +75,10 @@ REQUIRED_CAPABILITIES = frozenset({"att-write-fault-v2"})
 
 POLL_SECONDS = 0.05
 CONNECT_SECONDS = 90.0
-# The firmware holds a captured request for 20 s; waiting longer than that can only
-# observe the engine's own expiry, which is a failure of the scene, not of this wait.
-HOLD_SECONDS = 20.0
+ARM_SECONDS = 5.0
+RELEASE_SECONDS = (RESOLUTION_MAX_MS + RETIREMENT_MAX_MS) / 1000.0
+# Wait at most the firmware's maximum hold window; waiting longer can only observe expiry.
+HOLD_SECONDS = HOLD_MAX_MS / 1000.0
 
 
 @dataclass(frozen=True)
@@ -61,12 +87,13 @@ class Control:
 
     `request` is the exact payload the App will write. ARM binds it, and the firmware only
     captures that exact request, so a scene cannot claim to hold whatever the App happened
-    to send.
+    to send. `att_error_code` optionally overrides the default ATT 0x0E rejection error.
     """
 
     role: str
     request: bytes
     decision: str
+    att_error_code: int | None = None
 
 
 def _require(condition: bool, message: str) -> None:
@@ -74,26 +101,40 @@ def _require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def read_fault_document(path: Path) -> tuple[dict[str, Any], str]:
+    """Hash and strictly decode one stable read, including duplicate checks at every depth."""
+    digest, _, raw = evidence_io.read_bytes(
+        path, limit=MAX_DOCUMENT_BYTES, deadline=time.monotonic() + 5.0
+    )
+    return evidence_io.strict_json(raw), digest
+
+
 def load_control(coordination_path: Path) -> Control:
-    """Read and strictly validate the declared fault; a typo fails before anything is arm'd."""
+    """Read and strictly validate the declared fault before arming."""
+    control, _ = _load_control(coordination_path)
+    return control
+
+
+def _load_control(coordination_path: Path) -> tuple[Control, str]:
     path = coordination_path / CONTROL_NAME
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document, digest = read_fault_document(path)
     except FileNotFoundError as error:
         raise ValueError(f"{MODE} requires the control document {path}") from error
     except json.JSONDecodeError as error:
         raise ValueError(f"malformed {MODE} control document: {error}") from error
-    _require(type(document) is dict, f"{MODE} control must be a JSON object")
+
+    required_keys = {
+        "schema_version",
+        "scenario",
+        "operation",
+        "role",
+        "request_hex",
+        "decision",
+    }
+    optional_keys = {"att_error_code"}
     _require(
-        set(document)
-        == {
-            "schema_version",
-            "scenario",
-            "operation",
-            "role",
-            "request_hex",
-            "decision",
-        },
+        required_keys <= set(document) <= required_keys | optional_keys,
         f"{MODE} control has unexpected fields",
     )
     _require(
@@ -111,26 +152,71 @@ def load_control(coordination_path: Path) -> Control:
         f"{MODE} control role must be one of {ROLES}",
     )
     _require(
-        document["decision"] in DECISIONS,
+        type(document["decision"]) is str and document["decision"] in DECISIONS,
         f"{MODE} control decision must be one of {tuple(DECISIONS)}",
     )
     request_hex = document["request_hex"]
     _require(
-        type(request_hex) is str and request_hex != "",
-        f"{MODE} control request_hex must be a non-empty string",
-    )
-    _require(
-        request_hex == request_hex.lower(),
-        f"{MODE} control request_hex must be lowercase hex",
+        type(request_hex) is str and 0 < len(request_hex) <= 2 * VALUE_MAX,
+        f"{MODE} control request_hex must encode 1 to {VALUE_MAX} bytes",
     )
     try:
         request = bytes.fromhex(request_hex)
     except ValueError as error:
         raise ValueError(f"{MODE} control request_hex is not hex") from error
-    _require(request != b"", f"{MODE} control request must not be empty")
-    return Control(
-        role=document["role"], request=request, decision=document["decision"]
+    _require(request.hex() == request_hex, f"{MODE} control requires canonical hex")
+    att_error_code = document.get("att_error_code")
+    if "att_error_code" in document:
+        _require(
+            document["decision"] == "reject",
+            f"{MODE} control att_error_code is only valid with reject decision",
+        )
+        _require(
+            valid_reject_att_error(att_error_code),
+            f"{MODE} control att_error_code is not a valid ATT error code",
+        )
+    control = Control(
+        role=document["role"],
+        request=request,
+        decision=document["decision"],
+        att_error_code=att_error_code,
     )
+    return control, digest
+
+
+def step_deadline(seconds: float, deadline: float | None) -> float:
+    """An optional caller budget can only shorten a step."""
+    if deadline is not None and (
+        type(deadline) not in (int, float) or not math.isfinite(deadline)
+    ):
+        raise ValueError("desktop fault deadline must be finite")
+    if not math.isfinite(seconds):
+        raise ValueError("desktop fault budget must be finite")
+    end = time.monotonic() + seconds
+    return end if deadline is None else min(end, deadline)
+
+
+def check_running(fixture: DirectFixture, deadline: float, action: str) -> float:
+    if fixture._stop_requested:
+        raise RuntimeError(f"fixture stop requested during {action}")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError(f"timed out during {action}")
+    return remaining
+
+
+@contextmanager
+def fault_commands(
+    fixture: DirectFixture, deadline: float, action: str
+) -> Iterator[None]:
+    """Leave diagnostic STATUS and cleanup outside the cancellation scope."""
+
+    def guard() -> None:
+        check_running(fixture, deadline, action)
+
+    guard()
+    with fixture._session.before_request(guard):
+        yield
 
 
 def wait_for_peer(
@@ -151,38 +237,59 @@ def wait_for_peer(
         fixture._fixture_session, required_capabilities=required_capabilities
     )
     fault = FaultController(fixture._session, plan.session_id)
-    limit = time.monotonic() + CONNECT_SECONDS if deadline is None else deadline
+    limit = step_deadline(CONNECT_SECONDS, deadline)
+    action = f"{label} peer wait"
     while True:
-        if fixture._stop_requested:
-            raise RuntimeError(
-                f"{label}: fixture stop requested before a peer connected"
-            )
-        if time.monotonic() >= limit:
-            raise TimeoutError(f"{label}: timed out waiting for a connected peer")
-        # `get_limits` is the read-only view. The engine's busy/quarantine flags belong to
-        # fault resources, and the GATT server may report busy while the Central is still
-        # discovering, so the wait states only the fact it needs: a live peer channel.
-        if fault.get_limits(timeout=POLL_SECONDS).peer_present:
+        remaining = check_running(fixture, limit, action)
+        # Discovery can still be busy. Only require the channel ARM will bind.
+        with fixture._session.budget(limit):
+            present = fault.get_limits(
+                timeout=min(POLL_SECONDS, remaining)
+            ).peer_present
+        remaining = check_running(fixture, limit, action)
+        if present:
             return
-        time.sleep(POLL_SECONDS)
+        time.sleep(min(POLL_SECONDS, remaining))
 
 
-def arm(fixture: DirectFixture, control: Control, handles: dict[str, int]) -> ArmedHold:
+def arm(
+    fixture: DirectFixture,
+    control: Control,
+    handles: dict[str, int],
+    *,
+    deadline: float | None = None,
+) -> ArmedHold:
     """ARM the declared response write on the declared role's live value handle.
 
-    The fault engine's ARM contract caps the captured write at the current value's length
-    (`expected_len <= before_len`), so the declared request must not be longer than the
-    pre-state the fixture reads. A longer request is a scene error, not a hold.
+    The fault engine enforces the live firmware's maximum value length (`limits.max_value_length`).
     """
     if control.role not in handles:
         raise ValueError(f"installed profile has no {control.role!r} handle")
+    limit = step_deadline(ARM_SECONDS, deadline)
     try:
-        return fixture.arm_hold(Operation.RESPONSE_WRITE, control.role, control.request)
+        with fault_commands(fixture, limit, "write ARM"):
+            return fixture.arm_hold(
+                Operation.RESPONSE_WRITE, control.role, control.request, deadline=limit
+            )
     except FaultWireError as error:
         raise ValueError(
-            f"{MODE}: the declared write must not be longer than the current value "
-            f"(the engine caps a captured write at the pre-state length): {error}"
+            f"{MODE}: the declared write violates the firmware fault limits: {error}"
         ) from error
+
+
+def _resolve_request(
+    ticket: Ticket, decision: Decision, att_error_code: int | None
+) -> dict[str, Any]:
+    """Retain the exact host request, including whether the optional byte was present."""
+    payload = encode_ticket_command(
+        Opcode.RESOLVE, ticket, decision, att_error_code=att_error_code
+    )
+    fields: dict[str, Any] = {"resolve_request_hex": payload.hex()}
+    if decision is Decision.REJECT:
+        fields["requested_att_error_code"] = (
+            REJECT_ATT_RESULT if att_error_code is None else att_error_code
+        )
+    return fields
 
 
 def resolve_when_held(
@@ -190,12 +297,31 @@ def resolve_when_held(
     hold: ArmedHold,
     decision: Decision,
     *,
+    evidence: dict[str, Any],
+    att_error_code: int | None = None,
     deadline: float | None = None,
+    release_timeout: float | None = 5.0,
 ) -> Status:
-    """Wait for the firmware's HELD statement, then resolve exactly once."""
-    limit = time.monotonic() + HOLD_SECONDS if deadline is None else deadline
-    fixture.require_hold_held(hold, deadline=limit)
-    return fixture.release_hold(hold, decision, deadline=time.monotonic() + 5.0)
+    """Wait for HELD and retain the request even if release later fails."""
+    limit = step_deadline(HOLD_SECONDS, deadline)
+    with fault_commands(fixture, limit, "HELD wait"):
+        fixture.require_hold_held(hold, deadline=limit)
+    check_running(fixture, limit, "HELD wait")
+    release_by = step_deadline(
+        RELEASE_SECONDS if release_timeout is None else release_timeout, limit
+    )
+    request = _resolve_request(hold.ticket, decision, att_error_code)
+    with fault_commands(fixture, release_by, "RESOLVE"):
+        evidence.update(request)
+        status = fixture.release_hold(
+            hold, decision, att_error_code=att_error_code, deadline=release_by
+        )
+    try:
+        check_running(fixture, release_by, "RESOLVE")
+    except (RuntimeError, TimeoutError):
+        _record_reluctant_status(fixture, hold, evidence, status=status)
+        raise
+    return status
 
 
 def write_control(
@@ -204,13 +330,14 @@ def write_control(
     role: str = "read-write",
     request: bytes,
     decision: str = "reject",
+    att_error_code: int | None = None,
 ) -> Path:
     """Publish the declared fault, then re-read it so a typo cannot reach the fixture."""
     if not isinstance(request, bytes) or request == b"":
         raise ValueError("the declared request must be non-empty bytes")
     coordination_path.mkdir(parents=True, exist_ok=True)
     path = coordination_path / CONTROL_NAME
-    document = {
+    document: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "scenario": SCENARIO,
         "operation": "write",
@@ -218,96 +345,209 @@ def write_control(
         "request_hex": request.hex(),
         "decision": decision,
     }
+    if att_error_code is not None:
+        document["att_error_code"] = att_error_code
     write_document(path, document)
     _ = load_control(coordination_path)
     return path
 
 
-def verify_receipt(coordination_path: Path) -> dict[str, Any]:
-    """Check the peer's receipt against what the declared fault promised.
+def verify_write_status(
+    receipt: dict[str, Any],
+    *,
+    operation: Operation,
+    control_sha256: str,
+    request: bytes,
+    decision: str,
+    att_error_code: int | None = None,
+) -> Status:
+    """Bind the declaration and RESOLVE to the captured write and its retired ticket."""
+    # A failed resolver may have no STATUS or a later snapshot that looks successful.
+    state = receipt.get("status")
+    if state == "failed":
+        error = receipt.get("error")
+        reason = error.strip() if isinstance(error, str) else ""
+        raise ValueError(
+            f"desktop write receipt failed: {reason or 'no error recorded'}"
+        )
+    if state not in ("rejected", "committed"):
+        if state not in ("waiting-for-peer", "armed", "unverified"):
+            state = "unknown"
+        raise ValueError(f"desktop write receipt incomplete: {state}")
+    _require(
+        "error" not in receipt and "status_query_error" not in receipt,
+        "desktop write receipt contains failure diagnostics",
+    )
+    version = receipt.get("schema_version")
+    _require(
+        type(version) is int and version in (1, RECEIPT_SCHEMA_VERSION),
+        "desktop write receipt schema_version mismatch",
+    )
+    try:
+        status = status_from_document(receipt.get("firmware"))
+    except FaultCommandError as error:
+        raise ValueError(f"desktop write receipt has no STATUS: {error}") from error
+    ticket = ticket_from_document(receipt.get("ticket"))
+    _require(
+        ticket == status.ticket
+        and ticket.owner_nonce == owner_nonce(receipt.get("session_id"))
+        and ticket.operation is operation,
+        "desktop write receipt ticket, owner or operation mismatch",
+    )
+    _require(status.observed == request, "desktop fault captured a different request")
+    refused = injected_reject(status)
+    committed = mutation_committed(status, request)
+    _require(
+        (decision == "reject" and refused and not committed)
+        or (decision == "commit" and committed and not refused),
+        "firmware status does not prove the declared write decision and cleanup",
+    )
+    # STATUS proves local response progress. The normal-path fields carry no
+    # injected error code, and even TX_COMPLETED cannot prove Central delivery.
+    response = (
+        StatusFlags.RESPONSE_QUEUED
+        | StatusFlags.ANSWER_ORDERED
+        | StatusFlags.TX_COMPLETED
+    )
+    _require(
+        status.flags & response == response
+        and not status.flags & StatusFlags.TX_FAILED
+        and (
+            not refused
+            or (status.normal_att_result == 0 and status.callback_result == 0)
+        ),
+        "desktop write receipt has inconsistent firmware response evidence",
+    )
+    expected: dict[str, Any] = {
+        "target_handle": ticket.handle,
+        "peer": status.peer.hex(),
+        "decision": decision,
+        "requested_hex": request.hex(),
+        "observed_hex": status.observed.hex(),
+        "before_hex": status.before.hex(),
+        "after_hex": status.after.hex(),
+        "winner": status.winner.name,
+        "outcome": status.outcome.name,
+        "phase": status.phase.name,
+        "status": "rejected" if refused else "committed",
+        "committed": committed,
+        "refused": refused,
+    }
+    if version == RECEIPT_SCHEMA_VERSION:
+        expected["control_sha256"] = control_sha256
+        expected.update(_resolve_request(ticket, DECISIONS[decision], att_error_code))
+    else:
+        # A v1 refusal can only support the original implicit default. Even an
+        # explicit 0x0e would require evidence of the extra RESOLVE byte.
+        _require(
+            decision == "reject" and att_error_code is None,
+            "legacy desktop receipt cannot prove an explicit RESOLVE request",
+        )
+    other_fields = {
+        "schema_version",
+        "scenario",
+        "coordination_mode",
+        "role",
+        "session_id",
+        "contract_sha256",
+        "profile_sha256",
+        "fixture_pid",
+        "fixture_pgid",
+        "ticket",
+        "firmware",
+    }
+    if operation is Operation.CCC_WRITE:
+        other_fields.add("marker")
+        expected["cleanup_ready"] = True
+    _require(
+        set(receipt) == other_fields | expected.keys(),
+        "desktop write receipt has missing or unexpected fields",
+    )
+    for key, value in expected.items():
+        _require(
+            type(receipt.get(key)) is type(value) and receipt[key] == value,
+            f"desktop write receipt {key} mismatch",
+        )
+    return status
 
-    The three facts are the peer's own: the exact request was captured, the decision ran, and
-    nothing was stored when the decision was a refusal. What the App saw is the scene receipt.
-    """
-    control = load_control(coordination_path)
+
+def verify_receipt(coordination_path: Path) -> dict[str, Any]:
+    """Check the peer's receipt against the declared characteristic write."""
+    control, digest = _load_control(coordination_path)
     path = coordination_path / RECEIPT_NAME
     try:
-        receipt = json.loads(path.read_text(encoding="utf-8"))
+        receipt, _ = read_fault_document(path)
     except FileNotFoundError as error:
         raise ValueError(f"{MODE} wrote no receipt at {path}") from error
-    expected = "rejected" if control.decision == "reject" else "committed"
-    _require(
-        receipt.get("status") == expected,
-        f"{MODE} receipt status is {receipt.get('status')!r}, expected {expected!r}",
-    )
-    _require(
-        receipt.get("requested_hex") == control.request.hex(),
-        f"{MODE} receipt bound a different request",
-    )
-    _require(
-        receipt.get("observed_hex") == control.request.hex(),
-        f"{MODE} captured another write",
-    )
-    if control.decision == "reject":
-        _require(receipt.get("refused") is True, f"{MODE} receipt is not a refusal")
-        _require(
-            receipt.get("after_hex") == receipt.get("before_hex"),
-            f"{MODE} refused write changed the stored value",
-        )
-        _require(
-            receipt.get("committed") is False,
-            f"{MODE} refused write reported a commit",
-        )
-    else:
-        _require(receipt.get("committed") is True, f"{MODE} receipt is not a commit")
-        _require(
-            receipt.get("after_hex") == control.request.hex(),
-            f"{MODE} committed write did not store the request",
-        )
+    _verify_receipt(receipt, control, digest)
     return receipt
 
 
-def _record_reluctant_status(
-    fixture: DirectFixture, hold: ArmedHold, evidence: dict[str, Any]
-) -> None:
-    """Preserve the peer's receipt when the strict resolver refuses the outcome."""
-    from .fault_control import FaultController
-
-    plan = fixture._fixture_session
-    fault = FaultController(fixture._session, plan.session_id)
-    try:
-        status = fault.status(hold.ticket, timeout=1.0)
-    except BaseException as error:  # noqa: BLE001 - diagnostics must not mask the failure
-        evidence["status_query_error"] = str(error)
-        return
-    evidence.update(
-        status="unverified",
-        refused=injected_reject(status),
-        committed=mutation_committed(status, hold.requested),
-        read_completed=read_completed(status),
-        cleanup_ready=cleanup_ready(status),
-        phase=status.phase.name,
-        winner=status.winner.name,
-        outcome=status.outcome.name,
-        flags=f"0x{int(status.flags):03x}",
-        before_hex=status.before.hex(),
-        after_hex=status.after.hex(),
-        observed_hex=status.observed.hex(),
-        normal_att_result=status.normal_att_result,
-        callback_result=status.callback_result,
-        firmware=status_document(status),
+def _verify_receipt(receipt: dict[str, Any], control: Control, digest: str) -> None:
+    _require(
+        receipt.get("scenario") == SCENARIO
+        and receipt.get("coordination_mode") == MODE
+        and receipt.get("role") == control.role,
+        f"{MODE} receipt scenario, mode or role mismatch",
+    )
+    verify_write_status(
+        receipt,
+        operation=Operation.RESPONSE_WRITE,
+        control_sha256=digest,
+        request=control.request,
+        decision=control.decision,
+        att_error_code=control.att_error_code,
     )
 
 
+def _record_reluctant_status(
+    fixture: DirectFixture,
+    hold: ArmedHold,
+    evidence: dict[str, Any],
+    *,
+    status: Status | None = None,
+) -> None:
+    """Keep a returned STATUS or make one bounded read without retrying resolution."""
+    try:
+        if status is None:
+            fault = FaultController(
+                fixture._session, fixture._fixture_session.session_id
+            )
+            with fixture._session.budget(time.monotonic() + 1.0):
+                status = fault.status(hold.ticket, timeout=1.0)
+        evidence.update(
+            refused=injected_reject(status),
+            committed=mutation_committed(status, hold.requested),
+            read_completed=read_completed(status),
+            cleanup_ready=cleanup_ready(status),
+            phase=status.phase.name,
+            winner=status.winner.name,
+            outcome=status.outcome.name,
+            flags=f"0x{int(status.flags):03x}",
+            before_hex=status.before.hex(),
+            after_hex=status.after.hex(),
+            observed_hex=status.observed.hex(),
+            normal_att_result=status.normal_att_result,
+            callback_result=status.callback_result,
+            firmware=status_document(status),
+        )
+    except BaseException as error:  # noqa: BLE001 - diagnostics must not mask the failure
+        evidence["status_query_error"] = str(error)
+
+
 def run(
-    fixture: DirectFixture, coordination_path: Path, handles: dict[str, int]
+    fixture: DirectFixture,
+    coordination_path: Path,
+    handles: dict[str, int],
+    *,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     """Execute the declared fault and publish the peer's receipt.
 
     Returns the receipt so a test can assert it without re-reading the file; the file is what
     the recipe verifies.
     """
-    control = load_control(coordination_path)
+    control, digest = _load_control(coordination_path)
     plan = require_multifunction(
         fixture._fixture_session, required_capabilities=REQUIRED_CAPABILITIES
     )
@@ -315,7 +555,8 @@ def run(
         raise ValueError(f"installed profile has no {control.role!r} handle")
     receipt_path = coordination_path / RECEIPT_NAME
     evidence: dict[str, Any] = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": RECEIPT_SCHEMA_VERSION,
+        "control_sha256": digest,
         "scenario": SCENARIO,
         "coordination_mode": MODE,
         "session_id": plan.session_id,
@@ -330,9 +571,11 @@ def run(
         "status": "waiting-for-peer",
     }
     write_document(receipt_path, evidence)
+    hold: ArmedHold | None = None
     try:
-        wait_for_peer(fixture)
-        hold = arm(fixture, control, handles)
+        wait_for_peer(fixture, deadline=deadline)
+        arm_by = step_deadline(ARM_SECONDS, deadline)
+        hold = arm(fixture, control, handles, deadline=arm_by)
         evidence.update(
             status="armed",
             requested_hex=hold.requested.hex(),
@@ -340,15 +583,17 @@ def run(
             peer=hold.peer.hex(),
             ticket=ticket_document(hold.ticket),
         )
+        check_running(fixture, arm_by, "write ARM")
+        hold_by = step_deadline(HOLD_SECONDS, deadline)
         write_document(receipt_path, evidence)
-        try:
-            status = resolve_when_held(fixture, hold, DECISIONS[control.decision])
-        except BaseException:
-            # The shared resolver is strict about what a "normal completion" is. Keep the
-            # peer's own receipt even when it refuses the result, so the failure on disk
-            # names the field instead of only the verdict.
-            _record_reluctant_status(fixture, hold, evidence)
-            raise
+        status = resolve_when_held(
+            fixture,
+            hold,
+            DECISIONS[control.decision],
+            evidence=evidence,
+            att_error_code=control.att_error_code,
+            deadline=hold_by,
+        )
         refused = injected_reject(status)
         committed = mutation_committed(status, control.request)
         if control.decision == "reject" and not refused:
@@ -366,10 +611,13 @@ def run(
             observed_hex=status.observed.hex(),
             firmware=status_document(status),
         )
+        _verify_receipt(evidence, control, digest)
         write_document(receipt_path, evidence)
         return evidence
     except BaseException as error:
         evidence.update(status="failed", error=str(error))
+        if hold is not None and "firmware" not in evidence:
+            _record_reluctant_status(fixture, hold, evidence)
         try:
             write_document(receipt_path, evidence)
         except BaseException as publication_error:  # noqa: BLE001 - keep the scenario failure

@@ -22,3 +22,17 @@
 pixi run just test::tools          # 使用 pytest -n auto 并行运行全部工具链测试
 pixi run just test::tools-fixture  # 使用 unittest discover 联合运行 tools/tests 与 nRF52840 协议测试
 ```
+
+按改动范围二选一。联合入口已经包含全部宿主工具测试。外设夹具含名为 `test_*` 的辅助函数，联合入口用 `unittest` 发现用例，避免 pytest 误收集。运行时为进程设置有限的等待时间，超时后根据日志排查卡住的用例。
+
+每次执行默认显示摘要和 `.work/logs/` 下的独立日志路径。失败时保留进程退出码和简短的错误片段。需要实时输出时设置 `BLENG_VERBOSE=true`。
+
+```sh
+pixi run just test::tools-android-safety
+pixi run just test::tools-lifecycle
+pixi run just test::tools-observed
+pixi run just test::tools 'candidate or deadline'
+BLENG_VERBOSE=true pixi run just test::tools lifecycle
+```
+
+定向入口共用 `tools/tests` 发现根和 pytest `-k` 筛选语义，覆盖范围可能重叠，不能累加统计。未选中用例时返回退出码 5。[发现检查](test_discovery.py)验证测试入口可达、筛选范围一致和综合检查中 ABI 用例只执行一次。

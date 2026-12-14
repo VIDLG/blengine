@@ -163,6 +163,12 @@ DTO、union 和 owned bytes，不重新解释错误或从异常文本提取身�
 native BLE operation failure；平台细节中的 `platform` 使用诊断字符串，避免 Nitrogen 的 C++
 `ANDROID` enum member 与 NDK 宏冲突。实验 spec 仍只是历史 codegen 证据。
 
+## 当前扫描路径
+
+RN 经 ubrn 调用 [`Central::begin_scan`](../../../crates/bleng-ffi/src/views/scan.rs)。同一 `Bleng` 通过 `begin_scan_lane` 在投递前登记观察通道。`BackendGate` 校验并转交命令给实现 `BleBackend` 的平台后端。回调经 Rust ingress 到达 actor，私有 `ObservationRouter` 在原 owner 内分发观察。启动结果、逐次 pull 与停止操作独立结算。`ScanDelivery` 的广告上限为 64 条和 256 KiB，任一越限都显式失败。
+
+下列 Supervisor、Nitro 和 Appium 细节保留原设计及当时证据。当前宿主与执行方式见[移动场景指南](../../testing/mobile-scene-lanes.zh-CN.md)。
+
 ## 哪层负责什么
 
 | 层 | 本候选建议的职责 |
@@ -314,7 +320,7 @@ WDA/转发端口。频繁 fresh checks 的真机支持/耗时尚未验证，不�
 
 ### 测试贯通与底层可观测性
 
-正式 RN 操作走真实 Supervisor → BLeng → BleHub → backend 链路，尽量直接委托原 typed
+正式 RN 操作走 Central → Bleng → BackendGate → backend 链路，直接委托原 typed
 operation，不绕过 context/lifecycle fence。底层完整 contract 则通过各自测试通道覆盖：
 
 | 通道 | 负责证明 |
@@ -329,12 +335,12 @@ operation，不绕过 context/lifecycle fence。底层完整 contract 则通过�
   结论。优先复用已有观察；没有使用者和断言需求时不增加通用 telemetry framework。
 - raw ABI、内部关联 identity、资源计数与故障注入优先留在 Rust/native tests 或最窄 test-only seam。
   正式 JS 只取得业务必需的 typed result/error/state；确有产品 debug 需求时再评审安全摘要。
-- 不返回可变内部对象、raw Bleng/BleHub getter，不允许诊断方法发命令、清除故障或强制状态推进。
+- 不返回可变内部对象、raw Bleng/BackendGate getter，不允许诊断方法发命令、清除故障或强制状态推进。
 - queue empty、reader stopped、close returned 和 resource-zero 是不同观察；单个 getter 不替代
   既定 retirement/cleanup 屏障，也不把快照变成跨时刻的安全保证。
 - 关联日志按需启用且有界；不默认输出设备身份、广告 payload、GATT value 或其他敏感数据。
 - 正式 App 的 native tests 如需访问低层，仍使用该 App 已有的同一 combined UniFFI image，
-  不增加第二份 BleHub native image，也不复制一个产品 UI App。
+  不增加第二份 bleng-ffi native image，也不复制一个产品 UI App。
 
 具体字段/入口要由实现中的诊断和测试需求驱动。此处批准的是职责边界，不声称这些 diagnostics
 已经实现，也不授权将所有 native inspector 自动加入正式 JS exports。

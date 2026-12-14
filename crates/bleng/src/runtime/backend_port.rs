@@ -1,4 +1,4 @@
-//! Backend assembly and non-blocking event ingress for one BLeng runtime.
+//! Backend assembly and non-blocking event ingress for one Bleng runtime.
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -16,7 +16,7 @@ use tokio::sync::{Semaphore, mpsc};
 
 use crate::{
     cleanup::{AssemblyAdmissionError, CleanupError},
-    lanes::ObservationHub,
+    lanes::ObservationRouter,
 };
 
 use super::{RuntimeLifecycle, messages::InboxItem};
@@ -40,7 +40,7 @@ impl From<AssemblyAdmissionError> for AssemblyError {
 /// its budget is exhausted the item is dropped and only the observation it belonged to is affected
 /// (an advertisement is counted, a notification fails its own lane with an overflow). *Control*
 /// (terminals, state changes, discovery, I/O results) is never dropped; exhausting that budget means
-/// the actor has stopped draining and the owner faults. Keeping them apart is what stops a noisy
+/// the actor has stopped draining and the runtime faults. Keeping them apart is what stops a noisy
 /// peripheral from taking every link down with it.
 #[derive(Clone, Debug)]
 pub(crate) struct IngressPermits {
@@ -77,7 +77,7 @@ pub(crate) struct BackendPort {
     inbox_tx: mpsc::UnboundedSender<InboxItem>,
     ingress_permits: IngressPermits,
     lifecycle: Arc<RuntimeLifecycle>,
-    observations: Arc<ObservationHub>,
+    observations: Arc<ObservationRouter>,
     capabilities: Arc<OnceLock<BackendCapabilities>>,
     dropped_advertisements: AtomicU64,
     dropped_notifications: AtomicU64,
@@ -88,7 +88,7 @@ impl BackendPort {
         inbox_tx: mpsc::UnboundedSender<InboxItem>,
         ingress_permits: IngressPermits,
         lifecycle: Arc<RuntimeLifecycle>,
-        observations: Arc<ObservationHub>,
+        observations: Arc<ObservationRouter>,
         capabilities: Arc<OnceLock<BackendCapabilities>>,
     ) -> Self {
         Self {
@@ -153,9 +153,9 @@ impl BackendPort {
                 BackendGate::new(backend, sink)
             }));
             match assembled {
-                Ok(Ok(hub)) => {
-                    let capabilities = hub.capabilities();
-                    admission.commit(hub, || self.lifecycle.is_open())?;
+                Ok(Ok(gate)) => {
+                    let capabilities = gate.capabilities();
+                    admission.commit(gate, || self.lifecycle.is_open())?;
                     let _ = self.capabilities.set(capabilities);
                     Ok(())
                 }
@@ -180,7 +180,7 @@ impl BleEventSink for BackendPort {
     fn on_event(&self, event: BleEvent) -> Result<(), EventSinkError> {
         if !self.lifecycle.is_open() {
             return Err(EventSinkError::Rejected {
-                detail: "BLeng ingress is closed or faulted".to_owned(),
+                detail: "Bleng ingress is closed or faulted".to_owned(),
             });
         }
         let Ok(permit) = Arc::clone(self.ingress_permits.pool_for(&event)).try_acquire_owned()
@@ -191,7 +191,7 @@ impl BleEventSink for BackendPort {
             }
             self.lifecycle.fault();
             return Err(EventSinkError::Rejected {
-                detail: "BLeng actor ingress unavailable".to_owned(),
+                detail: "Bleng actor ingress unavailable".to_owned(),
             });
         };
         if self
@@ -201,7 +201,7 @@ impl BleEventSink for BackendPort {
         {
             self.lifecycle.fault();
             return Err(EventSinkError::Rejected {
-                detail: "BLeng actor ingress unavailable".to_owned(),
+                detail: "Bleng actor ingress unavailable".to_owned(),
             });
         }
         Ok(())

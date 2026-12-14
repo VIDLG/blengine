@@ -4,6 +4,8 @@
 
 本目录归档项目推进过程中的深度技术调研、ABI 冻结审查清单、跨端集成边界设计与关键实现决策。所有研究文档均服务于 [`.plan/PLAN.md`](../../.plan/PLAN.md)，不单独构成越过主计划的第二套架构标准或发布门禁。
 
+接手项目请先读[维护者手册](../architecture/README.zh-CN.md)。早期调研保留当时的符号名。当前由 `bleng-core` 定义契约，`BackendGate` 负责同步准入，`Bleng` 持有运行时，`ObservationRouter` 路由事件。原生句柄归后端所有。固件标识、广播名和读回字节属于夹具协议。
+
 ## 主题分区
 
 - [`abi-freeze/`](abi-freeze/)：由 `api-snapshots/` 自动生成的人可读 ABI 冻结清单、冻结评审材料、就绪度检查表与单候选全闭环运行手册（Runbook）。

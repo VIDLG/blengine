@@ -7,13 +7,13 @@ import os
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime
+from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tests.peripherals.nrf52840 import cancellation_control as control_api
-from tests.peripherals.nrf52840 import fixture_session
-from tests.peripherals.nrf52840.fault_control import (
+from tests.peripherals.nrftest_fixture import fixture_session
+from tests.peripherals.nrftest_fixture.fault_control import (
     Operation,
     Phase,
     Ticket,
@@ -22,8 +22,9 @@ from tests.peripherals.nrf52840.fault_control import (
     owner_nonce,
     ticket_document,
 )
+
+from tests.peripherals.nrf52840 import cancellation_control as control_api
 from tests.peripherals.nrf52840.support.fault_emulator import read_receipt
-from tests.peripherals.nrf52840.support.markers import SERVICE
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -32,7 +33,12 @@ def write_v2_inputs(root: Path, variant: str = "a") -> tuple[Path, Path]:
     """Synthetic test-only digest; never export or authorize a physical image."""
     source = ROOT / "tests/peripherals/nrf52840/firmware"
     contract = json.loads(
-        (source / f"images/multifunction-rf-v2-{variant}.json").read_bytes()
+        (
+            files("tests.peripherals.nrftest_fixture")
+            / "firmware"
+            / "images"
+            / f"multifunction-rf-v2-{variant}.json"
+        ).read_bytes()
     )
     contract.pop("settings")
     profile = json.loads(
@@ -49,37 +55,29 @@ def write_v2_inputs(root: Path, variant: str = "a") -> tuple[Path, Path]:
     return paths
 
 
-def fake_attempt(root: Path, service: str = SERVICE) -> SimpleNamespace:
+def fake_attempt(root: Path) -> SimpleNamespace:
     """Create synthetic immutable inputs/receipt, explicitly not physical proof."""
-    source = ROOT / "tests/peripherals/nrf52840/firmware"
-    contract = json.loads((source / "images/multifunction-rf-v2-a.json").read_bytes())
-    contract.pop("settings")
-    profile = json.loads((source / "profiles/multifunction-rf-v2-a.json").read_bytes())
-    contract["service_uuid"] = service
-    contract["local_name"] = profile["advertising"]["local_name"]
-    contract["image_sha256"] = "ab" * 32
-    profile["advertising"]["service_uuids"] = [service]
-    profile["services"][0]["uuid"] = service
-    for name, document in (("contract.json", contract), ("profile.json", profile)):
-        (root / name).write_text(json.dumps(document), encoding="utf-8")
+    contract_path, profile_path = write_v2_inputs(root)
+    contract = json.loads(contract_path.read_bytes())
     coordination = root / "coordination"
     coordination.mkdir()
     with patch.object(
         fixture_session, "identity_for_port", return_value="jlink:123456"
     ):
         plan = fixture_session.prepare_session(
-            root / "contract.json",
-            root / "profile.json",
+            contract_path,
+            profile_path,
             coordination / "fixture-session",
             port="/dev/fake-only",
-            service_uuid=service,
+            service_uuid=contract["service_uuid"],
         )
+    profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
     installed = dict(contract)
     installed.pop("fixture_role")
     control_api.write_document(
         plan.receipt_path,
         {
-            "schema_version": 1,
+            "schema_version": fixture_session.RECEIPT_SCHEMA_VERSION,
             "session_id": plan.session_id,
             "proof_method": fixture_session.PROOF_METHOD,
             "fixture_pid": os.getpid(),
@@ -153,7 +151,7 @@ def fake_attempt(root: Path, service: str = SERVICE) -> SimpleNamespace:
         "resource_identity": plan.resource_identity,
         "fixture_pid": os.getpid(),
         "fixture_pgid": os.getpgid(0),
-        "target_uuid": profile["services"][0]["characteristics"][0]["uuid"],
+        "target_uuid": profile.characteristic_for_role("read-write").uuid,
         "target_handle": 51,
         "release_budget_seconds": control_api.RELEASE_BUDGET,
         "status": "passed",

@@ -9,10 +9,11 @@ product library (`crates/`), nor an adapter (`integrations/`), nor a test lane (
 | Entry | What it is | Who may use it |
 |---|---|---|
 | [`bleng-testkit`](bleng-testkit/README.md) | Rust `BleBackend` scripted scenarios (`ScenarioBackend`), conformance prober (`BackendConformanceTracker`), and re-export of `backends/in-memory` | engine crates as **`[dev-dependencies]`** |
+| [`facade-contract.json`](facade-contract.json) | Shared timeout, MTU, failure and cancellation vectors | RN, Flutter and Tauri facade tests only (`pixi run just test::facade-contract`) |
 
 ## Why a dedicated `testkits/` tier
 
-Cargo has no built-in tier concept, so `tools/tests/test_layering.py` enforces two structural
+Cargo has no built-in tier concept, so `tools/tests/test_layering.py` enforces three structural
 guarantees directly on the declared Cargo dependency graph:
 
 1. **No package tier reaches `tests/`.** `crates/`, `backends/`, `integrations/`, and `frontends/`

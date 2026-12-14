@@ -24,9 +24,9 @@ use bleng_core::{
 #[ignore = "needs the Mac Bluetooth controller and a human-granted privacy permission"]
 fn scans_real_advertisements() {
     let backend = AppleBackend::new().expect("the process must not already own a backend");
-    let (hub, events) = common::assemble(backend);
+    let (gate, events) = common::assemble(backend);
 
-    hub.dispatch(InitializeCommand {
+    gate.dispatch(InitializeCommand {
         command_id: CommandId { value: 1 },
     })
     .expect("initialize is accepted");
@@ -45,11 +45,11 @@ fn scans_real_advertisements() {
     );
 
     if snapshot.state != AdapterState::PoweredOn {
-        hub.dispose().expect("dispose");
+        gate.dispose().expect("dispose");
         panic!("the Bluetooth adapter is not powered on; grant the test binary Bluetooth access");
     }
 
-    hub.dispatch(StartScanCommand {
+    gate.dispatch(StartScanCommand {
         command_id: CommandId { value: 2 },
         scan_session_id: ScanSessionId { value: 3 },
         options: ScanOptions::default(),
@@ -87,12 +87,12 @@ fn scans_real_advertisements() {
         named.iter().take(20).collect::<Vec<_>>()
     );
 
-    hub.dispatch(StopScanCommand {
+    gate.dispatch(StopScanCommand {
         command_id: CommandId { value: 4 },
         scan_session_id: ScanSessionId { value: 3 },
     })
     .expect("stop scan is accepted");
-    hub.dispose().expect("dispose");
+    gate.dispose().expect("dispose");
 
     println!("advertisements={advertisements} first_rssi={first_rssi:?}");
     assert!(

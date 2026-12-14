@@ -39,7 +39,12 @@ from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
-from tests.peripherals.nrf52840.fault_control import REJECT_ATT_RESULT, Operation
+from tests.peripherals.nrftest_fixture.fault_control import (
+    REJECT_ATT_RESULT,
+    Decision,
+    Operation,
+)
+
 from tools.io.capture import publish_new_json
 from tools.rf import action_ledger
 from tools.rf.evidence import (
@@ -52,12 +57,23 @@ from tools.rf.peer_hold import PeerHold
 from tools.rf.plans import (
     CCC_BITS,
     CONTROLS_REQUIRING_LINK,
+    DESCRIPTOR_TARGET_KEYS,
     PASSIVE_SILENCE_SECONDS,
     handoff_step,
     plans,
+    require_descriptor_target,
 )
 from tools.rf.receipt import decode_projection
 from tools.scenes import receipts
+
+
+def _remaining(deadline: float) -> float:
+    if type(deadline) not in (int, float) or not math.isfinite(deadline):
+        raise ValueError("finite absolute deadline required")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("prepared scan deadline exceeded")
+    return remaining
 
 
 @dataclass(frozen=True)
@@ -268,7 +284,7 @@ GATT_TARGET_KEYS: dict[str, frozenset[str]] = {
     # A subscription scene that also reads: the read names the same characteristic the
     # subscription was established on, so one profile-declared target serves both.
     "disconnect": frozenset({"uuid"}),
-    "descriptor-io": frozenset({"uuid"}),
+    "descriptor-io": DESCRIPTOR_TARGET_KEYS,
 }
 # A subscription scene's ledger is the App's own ordered record. Repeats (pulls) are
 # collapsed before comparison, because how many pulls a scan needs is a property of the RF
@@ -745,6 +761,9 @@ class NativeSceneDriver:
                 )
             if type(gatt["uuid"]) is not str or not gatt["uuid"].strip():
                 raise ValueError("the GATT target needs a characteristic UUID")
+            if scene.kind == "descriptor-io":
+                assert subscription is not None
+                require_descriptor_target(gatt, subscription)
             if "write" in required_gatt:
                 text = gatt["write"]
                 max_len = 244 if scene.kind == "link-facts" else 16
@@ -792,6 +811,7 @@ class NativeSceneDriver:
         self._subscription = subscription
         self._gatt = gatt
         self._hold: PeerHold | None = None
+        self._handoff_deadline: float | None = None
         self._run_id: str | None = None
         self._driven = False
         # Row -> phase, in the order `_merged_steps` emitted them. One-process scenes are
@@ -888,10 +908,10 @@ class NativeSceneDriver:
         self._require_platform(platform=platform, candidate=candidate, phone=phone)
         if app_id != self._app_id or phone.device != self._device:
             raise RuntimeError("native driver device/App identity differs from the run")
-        if type(deadline) not in (int, float) or not math.isfinite(deadline):
-            raise ValueError("finite absolute deadline required")
+        _remaining(deadline)
         if self._driven or self._run_id is not None:
             raise RuntimeError("the native driver is one-shot per scene")
+        self._handoff_deadline = deadline
         self._run_id = run_id
         return {
             "kind": self.kind,
@@ -929,10 +949,7 @@ class NativeSceneDriver:
         identity is the candidate's checkpoint at the scene boundaries.
         """
         self._require_artifact()
-        if type(deadline) not in (int, float) or not math.isfinite(deadline):
-            raise ValueError("finite absolute deadline required")
-        if deadline - time.monotonic() <= 0:
-            raise TimeoutError("prepared scan deadline exceeded")
+        _remaining(deadline)
 
     # -- ownership ------------------------------------------------------------
 
@@ -968,6 +985,36 @@ class NativeSceneDriver:
             or timeout <= 0
         ):
             raise ValueError("the scene needs a finite positive budget")
+        deadline = options.get("deadline")
+        _remaining(deadline)
+        # Pin both limits once. Plan publication, phases and handoffs spend the
+        # same budget, even if the platform holds on to its copy of the options.
+        deadline = min(deadline, time.monotonic() + timeout)
+        if self._handoff_deadline is not None:
+            deadline = min(deadline, self._handoff_deadline)
+        options = {**options, "deadline": deadline}
+        expected = [phase.host for phase in self._phases if phase.host is not None]
+        completed: list[str] = []
+        handoff_error: BaseException | None = None
+
+        def handoff(action: str) -> None:
+            nonlocal handoff_error
+            if handoff_error is not None:
+                raise handoff_error
+            try:
+                index = len(completed)
+                if index >= len(expected) or action != expected[index]:
+                    raise RuntimeError(
+                        f"unexpected host handoff {action!r} after {completed!r}, "
+                        f"expected {expected!r}"
+                    )
+                self._host_action(action, options)
+            except BaseException as error:
+                # A failed or uncertain mutation cannot be retried by the IPC loop.
+                handoff_error = error
+                raise
+            completed.append(action)
+
         publish_new_json(
             self._output / "plan.json",
             {
@@ -991,7 +1038,7 @@ class NativeSceneDriver:
         per_phase: dict[str, dict[str, Any]] = {}
         failure: BaseException | None = None
         observations: list[str] = []
-        with tempfile.TemporaryDirectory(prefix="blehub-scene-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="bleng-scene-") as temporary:
             raw = Path(temporary)
             try:
                 if self.one_process:
@@ -1000,15 +1047,16 @@ class NativeSceneDriver:
                     # phase views the trace derivations already expect, so a scene's meaning
                     # is identical on both platforms.
                     try:
+                        remaining = _remaining(deadline)
                         merged = self._run_scene_plan(
                             raw,
-                            options,
-                            timeout=timeout,
-                            on_handoff=lambda action: self._host_action(
-                                action, options
-                            ),
+                            {**options, "timeout": remaining},
+                            timeout=remaining,
+                            on_handoff=handoff,
                         )
                         self._run_document = merged
+                        if handoff_error is not None:
+                            raise handoff_error
                         per_phase = self._split_phases(merged)
                         merged_verdict = (
                             (merged.get("receipt") or {}).get("verdict")
@@ -1044,10 +1092,14 @@ class NativeSceneDriver:
                 else:
                     for phase in self._phases:
                         if phase.host is not None:
-                            self._host_action(phase.host, options)
+                            handoff(phase.host)
                         try:
+                            remaining = _remaining(deadline)
                             per_phase[phase.name] = self._run_phase(
-                                phase, raw, options, timeout=timeout
+                                phase,
+                                raw,
+                                {**options, "timeout": remaining},
+                                timeout=remaining,
                             )
                         except BaseException:
                             # The lane publishes its own result even when the phase fails, and
@@ -1061,6 +1113,28 @@ class NativeSceneDriver:
                             except RuntimeError:
                                 pass
                             raise
+                _remaining(deadline)
+                if completed != expected:
+                    raise RuntimeError(
+                        f"incomplete host handoffs: completed {completed!r}, expected {expected!r}"
+                    )
+                if scene.kind in {
+                    "cancellation",
+                    "write-reject",
+                    "ccc-enable-reject",
+                    "ccc-disable-reject",
+                }:
+                    if self._hold is None:
+                        raise RuntimeError("missing peer hold receipt")
+                    operation, _, _ = _peer_hold_spec(
+                        scene.kind, self._gatt, self._subscription
+                    )
+                    decision = (
+                        Decision.COMMIT
+                        if scene.kind == "cancellation"
+                        else Decision.REJECT
+                    )
+                    self._hold.require_receipt(operation, decision)
                 observations = self._observations(per_phase)
             except BaseException as error:  # noqa: BLE001 -- publish, then re-raise
                 failure = error
@@ -1228,11 +1302,17 @@ class NativeSceneDriver:
         fixture session must all still be this run's before the fixture is touched, and
         again before the App is driven once more.
         """
+        deadline = options.get("deadline")
+        _remaining(deadline)
+        fixture = options["fixture"]
+
+        def require_authority() -> None:
+            options["require_app_authority"]()
+            _remaining(deadline)
+
         if action == "publish":
             if self._subscription is None:
                 raise RuntimeError("this scene declares no fixture emission")
-            require_authority = options["require_app_authority"]
-            fixture = options["fixture"]
             role = self._scene.characteristic_role
             if role is None:
                 raise ValueError("the scene declares no characteristic role")
@@ -1248,10 +1328,8 @@ class NativeSceneDriver:
         if action == "drop":
             # The peer's own end. Only the fixture can cause it, and the App is not told
             # anything: the scene reads what the App announced by itself afterwards.
-            require_authority = options["require_app_authority"]
-            fixture = options["fixture"]
             require_authority()
-            peer = fixture.drop_peer()
+            peer = fixture.drop_peer(deadline=deadline)
             require_authority()
             if not peer:
                 raise RuntimeError("the fixture dropped no peer")
@@ -1262,10 +1340,8 @@ class NativeSceneDriver:
             # nothing to answer it. The fixture refuses this unless its readback says the
             # advertising bit is clear, so the absence is a fixture fact, never an inference
             # from a failed connect.
-            require_authority = options["require_app_authority"]
-            fixture = options["fixture"]
             require_authority()
-            fixture.withdraw_advertising()
+            fixture.withdraw_advertising(deadline=deadline)
             require_authority()
             return
         if action == "resume":
@@ -1276,15 +1352,12 @@ class NativeSceneDriver:
             # peer appears" request, so a link that lands inside the resume's own readback is
             # its expected answer rather than a contradiction. Every other scene keeps the
             # strict refusal, because there the link must follow a scan it did not skip.
-            require_authority = options["require_app_authority"]
-            fixture = options["fixture"]
             require_authority()
-            if self._scene.kind == "inventory-adopt" and hasattr(
-                fixture, "settle_no_peer"
-            ):
-                fixture.settle_no_peer(deadline=time.monotonic() + 30.0)
+            if self._scene.kind == "inventory-adopt":
+                fixture.settle_no_peer(deadline=min(deadline, time.monotonic() + 30.0))
+                require_authority()
             fixture.resume_advertising(
-                expect_adoption=self._scene.kind == "auto-connect"
+                expect_adoption=self._scene.kind == "auto-connect", deadline=deadline
             )
             require_authority()
             return
@@ -1323,6 +1396,7 @@ class NativeSceneDriver:
                 requested=requested,
                 before=before,
                 guard=options["require_app_authority"],
+                deadline=options["deadline"],
             )
         return self._hold
 
@@ -1652,6 +1726,7 @@ class NativeSceneDriver:
             raise ValueError(f"unsupported notification mode {mode!r}")
         enabled = CCC_BITS[mode].hex()
         projection = result["projection"]
+        self._assert_fact(projection, "topology", "gattTarget", gatt["uuid"])
         observed.append(
             self._descriptor_fact(result, "cccd-initial", "0000", "cccd:initial")
         )
@@ -1690,7 +1765,9 @@ class NativeSceneDriver:
             self._descriptor_fact(result, "cccd-unchanged", "0000", "cccd:unchanged")
         )
         observed.append(
-            self._descriptor_fact(result, "cud-initial", "426c65487562", "cud:initial")
+            self._descriptor_fact(
+                result, "cud-initial", gatt["cud_initial_hex"], "cud:initial"
+            )
         )
         cud_write = self._value(projection, "cud-written", "descriptorWrite")
         if cud_write != "done":
@@ -1703,10 +1780,9 @@ class NativeSceneDriver:
                 f"writable CUD (0x2901) descriptor write reported unexpected failure: {cud_failure!r}"
             )
         observed.append("cud:written")
+        written_hex = gatt["cud_write"].encode("utf-8").hex()
         observed.append(
-            self._descriptor_fact(
-                result, "cud-readback", "426c656e674f4b", "cud:readback"
-            )
+            self._descriptor_fact(result, "cud-readback", written_hex, "cud:readback")
         )
         read_counts = [
             self._count(projection, name, "descriptorReadTotal")

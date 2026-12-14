@@ -5,7 +5,7 @@ use std::{
     io,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
-    sync::{Arc, OnceLock, Weak},
+    sync::{Arc, OnceLock},
     task::{Context, Poll},
 };
 
@@ -22,7 +22,7 @@ use bleng_core::BleEvent;
 
 use crate::{
     cleanup::{CleanupError, ResourceSnapshot},
-    lanes::ObservationHub,
+    lanes::ObservationRouter,
     waiter::{WaiterError, WaiterSender},
 };
 
@@ -31,7 +31,7 @@ use super::{
     actor::{ActorHandle, TrySendBeginError},
     messages::{BeginItem, OperationSpec},
     operation::{OperationControl, OperationHandoff, OperationTicket, WaiterTicket},
-    shared::{IdGenerator, OperationSubmission, StartFailureTarget},
+    shared::{AttachStart, IdGenerator, OperationSubmission},
 };
 
 #[cfg(test)]
@@ -95,7 +95,7 @@ impl<F: Future> Drop for FaultOnTaskDrop<F> {
 struct ShutdownCoordinator {
     shutdown_token: CancellationToken,
     lifecycle: Arc<RuntimeLifecycle>,
-    observations: Arc<ObservationHub>,
+    observations: Arc<ObservationRouter>,
     finished: bool,
 }
 
@@ -152,13 +152,13 @@ impl Drop for ShutdownCoordinator {
     }
 }
 
-/// Owns the single Tokio runtime, actor, backend assembly slot, and observation hub.
+/// Owns the single Tokio runtime, actor, backend assembly slot, and observation router.
 pub(crate) struct RuntimeOwner {
     runtime: Option<Runtime>,
     actor: ActorHandle,
     command_ids: Arc<IdGenerator>,
     lifecycle: Arc<RuntimeLifecycle>,
-    observations: Arc<ObservationHub>,
+    observations: Arc<ObservationRouter>,
     capabilities: Arc<OnceLock<BackendCapabilities>>,
     #[cfg(test)]
     public_event_rx: tokio::sync::Mutex<mpsc::Receiver<BleEvent>>,
@@ -169,6 +169,10 @@ pub(crate) struct RuntimeOwner {
 
 impl RuntimeOwner {
     pub(crate) fn new() -> io::Result<Self> {
+        Self::with_resource_ids(Arc::default())
+    }
+
+    pub(crate) fn with_resource_ids(resource_ids: Arc<IdGenerator>) -> io::Result<Self> {
         // One owner needs very little scheduling: a single actor, short-lived waits and the blocking
         // pool for backend dispatch. Default worker count (one per CPU) multiplied by every owner and
         // every host runtime (Tauri, RN) is pure overhead, so one named worker is enough.
@@ -188,7 +192,7 @@ impl RuntimeOwner {
         let (shutdown_result_tx, shutdown_result_rx) = watch::channel(None);
         let lifecycle = Arc::new(RuntimeLifecycle::new());
         let command_ids = Arc::new(IdGenerator::default());
-        let observations = Arc::new(ObservationHub::new());
+        let observations = Arc::new(ObservationRouter::new());
         let capabilities = Arc::new(OnceLock::new());
 
         let actor_impl = BlengActor::new(
@@ -197,6 +201,7 @@ impl RuntimeOwner {
             Some(public_event_tx),
             inbox_tx.clone(),
             Arc::clone(&lifecycle),
+            resource_ids,
             #[cfg(test)]
             Arc::clone(&command_ids),
         );
@@ -239,7 +244,7 @@ impl RuntimeOwner {
         })
     }
 
-    pub(crate) fn observations(&self) -> &Arc<ObservationHub> {
+    pub(crate) fn observations(&self) -> &Arc<ObservationRouter> {
         &self.observations
     }
 
@@ -268,14 +273,7 @@ impl RuntimeOwner {
 
     pub(crate) fn submit_operation<M: OperationSpec>(
         &self,
-        make_message: impl FnOnce(OperationSubmission<M::Resource>) -> M,
-    ) -> Result<OperationHandoff<M::Output>, WaiterError> {
-        self.submit_operation_with_start_target(None, make_message)
-    }
-
-    pub(crate) fn submit_operation_with_start_target<M: OperationSpec>(
-        &self,
-        attach_target: Option<&mut dyn FnMut(CommandId) -> Weak<dyn StartFailureTarget>>,
+        attach_target: Option<AttachStart<'_>>,
         make_message: impl FnOnce(OperationSubmission<M::Resource>) -> M,
     ) -> Result<OperationHandoff<M::Output>, WaiterError> {
         self.lifecycle.require_submission_ready()?;
@@ -297,8 +295,8 @@ impl RuntimeOwner {
             cancel: Box::new(move || cancel_submission.state.try_cancel_before_claim()),
             run: Box::new(move |actor| message.handle_begin(actor)),
         };
-        match self.actor.try_send_begin(item) {
-            Ok(()) => {}
+        let withdrawal = match self.actor.submit_begin(item) {
+            Ok(withdrawal) => withdrawal,
             Err(TrySendBeginError::Full) => {
                 self.lifecycle.require_open()?;
                 return Err(WaiterError::SubmissionQueueFull);
@@ -308,14 +306,15 @@ impl RuntimeOwner {
                 self.lifecycle.fault();
                 return Err(WaiterError::TransportFault);
             }
-        }
+        };
         let waiter = WaiterTicket::new(
             id,
             receiver,
             self.actor.clone(),
             Arc::clone(&self.lifecycle),
         );
-        Ok(OperationTicket::from_spec::<M>(waiter, submission, correlation).into_handoff())
+        let ticket = OperationTicket::from_spec::<M>(waiter, submission, correlation);
+        Ok(ticket.into_submission(withdrawal))
     }
 
     pub(crate) async fn cancel_operation(

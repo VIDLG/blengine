@@ -5,8 +5,13 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 
 use bleng::{BackendChoice, Bleng, BlengError, ProviderError};
-use bleng_core::{AdapterSnapshot, BleBackend, FailureDomain, OperationFailure};
+use bleng_core::{
+    AdapterSnapshot, BackendCapabilities, BackendError, BackendEventIngressHandle, BleBackend,
+    BleCommand, CancelOperationRequest, CancelOutcome, CommandDispatchError, FailureDomain,
+    OperationFailure,
+};
 use thiserror::Error;
+use tokio::sync::oneshot;
 
 use crate::failure::{SubmitError, busy_failure, unavailable_failure};
 
@@ -155,12 +160,13 @@ pub(crate) enum CentralState {
     },
     ShuttingDown,
     Closed {
-        receipt: ForeignOwnerClose,
+        // The projected receipt cannot reconstruct structured errors on repeat shutdown.
+        error: Option<CentralFfiError>,
     },
 }
 
 enum RetireTarget {
-    AlreadyClosed(ForeignOwnerClose),
+    AlreadyClosed(Option<CentralFfiError>),
     Created(Arc<dyn BleBackend>),
     Running(Arc<Bleng>),
 }
@@ -179,7 +185,7 @@ impl CentralState {
 
     fn claim_retirement(&mut self) -> Option<RetireTarget> {
         match &*self {
-            Self::Closed { receipt } => Some(RetireTarget::AlreadyClosed(receipt.clone())),
+            Self::Closed { error } => Some(RetireTarget::AlreadyClosed(error.clone())),
             Self::Starting | Self::ShuttingDown => None,
             Self::Created { backend } => {
                 let backend = Arc::clone(backend);
@@ -195,14 +201,99 @@ impl CentralState {
     }
 }
 
-/// Ensures cancelling or dropping `start()` mid-await disposes the backend (and shuts down `Bleng`
-/// if already constructed) before closing the central.
+/// Only for the fresh, single-owner backend of a Central. The assembly worker can
+/// outlive both the start future and shutdown, so it must carry the rollback right.
+struct AssemblyBackend {
+    backend: Arc<dyn BleBackend>,
+    rollback: Mutex<Option<oneshot::Sender<Result<(), String>>>>,
+}
+
+impl Drop for AssemblyBackend {
+    fn drop(&mut self) {
+        self.rollback_with(|job| {
+            std::thread::Builder::new()
+                .name("bleng-ffi-start-dispose".to_owned())
+                .spawn(job)
+                .map(drop)
+        });
+    }
+}
+
+impl AssemblyBackend {
+    fn rollback_with(
+        &mut self,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) {
+        let Some(tx) = self.rollback.get_mut().unwrap().take() else {
+            return;
+        };
+        // The last reference may drop on a runtime worker. Keep the cleanup right
+        // until thread creation succeeds, even if the start future has gone away.
+        let backend = Arc::clone(&self.backend);
+        let rollback = Arc::new(Mutex::new(Some(tx)));
+        let dispose = move || {
+            let Some(tx) = rollback.lock().unwrap().take() else {
+                return;
+            };
+            let result = dispose_unstarted(backend.as_ref())
+                .map(|_| ())
+                .map_err(|err| err.to_string());
+            let _ = tx.send(result);
+        };
+        if spawn(Box::new(dispose.clone())).is_err() {
+            // Only a failed spawn can block the dropping thread. Contain a backend
+            // panic here just as a failed worker would close the result channel.
+            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(dispose)) {
+                std::mem::forget(payload);
+            }
+        }
+    }
+}
+
+impl BleBackend for AssemblyBackend {
+    fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
+        // BackendGate::new calls this first, and owns even failed construction
+        // from here on. Disarm before invoking any native code.
+        if let Some(tx) = self.rollback.lock().unwrap().take() {
+            let _ = tx.send(Ok(()));
+        }
+        self.backend.capabilities()
+    }
+
+    fn bind_event_ingress(
+        &self,
+        ingress: Arc<BackendEventIngressHandle>,
+    ) -> Result<(), BackendError> {
+        self.backend.bind_event_ingress(ingress)
+    }
+
+    fn dispatch(&self, command: BleCommand) -> Result<(), CommandDispatchError> {
+        self.backend.dispatch(command)
+    }
+
+    fn cancel_operation(
+        &self,
+        request: CancelOperationRequest,
+    ) -> Result<CancelOutcome, CommandDispatchError> {
+        self.backend.cancel_operation(request)
+    }
+
+    fn dispose(&self) -> Result<(), BackendError> {
+        self.backend.dispose()
+    }
+
+    fn active_resource_counts(&self) -> Vec<(String, u64)> {
+        self.backend.active_resource_counts()
+    }
+}
+
+/// Cancelling start requests owner shutdown independently of assembly progress.
 struct StartGuard<'a> {
     central: &'a Central,
-    /// Only present while the backend has not yet been handed off to `Bleng`'s `BackendGate`.
-    backend: Option<Arc<dyn BleBackend>>,
     /// Present once `Bleng::new()` succeeded so mid-await cancellation still drives `bleng.shutdown()`.
     bleng: Option<Arc<Bleng>>,
+    /// Keep a known startup error if the caller drops the future during rollback.
+    rollback_primary: Option<String>,
     armed: bool,
 }
 
@@ -212,7 +303,6 @@ impl Drop for StartGuard<'_> {
             return;
         }
         if let Some(bleng) = self.bleng.take() {
-            let unattached_backend = self.backend.take();
             let _ = std::thread::Builder::new()
                 .name("bleng-ffi-start-abort".to_owned())
                 .spawn(move || {
@@ -225,20 +315,16 @@ impl Drop for StartGuard<'_> {
                         });
                         runtime.shutdown_background();
                     }
-                    if let Some(backend) = unattached_backend {
-                        let _ = backend.dispose();
-                    }
                 });
-        } else if let Some(backend) = self.backend.take() {
-            let _ = backend.dispose();
         }
-        let error = CentralFfiError::Platform {
-            detail: "startup was interrupted before completion".to_owned(),
+        let detail = match &self.rollback_primary {
+            Some(primary) => {
+                format!("{primary}; rollback interrupted; cleanup completion is unverified")
+            }
+            None => "startup was interrupted before completion".to_owned(),
         };
-        let receipt = self.central.record_close_view(true, Some(&error));
-        if let Ok(mut guard) = self.central.inner.lock() {
-            *guard = CentralState::Closed { receipt };
-        }
+        self.central
+            .seal_close(Some(&CentralFfiError::Platform { detail }));
     }
 }
 
@@ -256,10 +342,7 @@ impl Drop for ShutdownGuard<'_> {
         let error = CentralFfiError::Platform {
             detail: "lifecycle operation interrupted; cleanup completion is unverified".to_owned(),
         };
-        let receipt = self.central.record_close_view(true, Some(&error));
-        if let Ok(mut guard) = self.central.inner.lock() {
-            *guard = CentralState::Closed { receipt };
-        }
+        self.central.seal_close(Some(&error));
     }
 }
 
@@ -317,15 +400,11 @@ impl Central {
             .clone()
     }
 
-    fn record_close_view(
-        &self,
-        owner_closed: bool,
-        error: Option<&CentralFfiError>,
-    ) -> ForeignOwnerClose {
+    fn seal_close(&self, error: Option<&CentralFfiError>) {
         let view = match error {
-            Some(error) => ForeignOwnerClose::from_error(owner_closed, error),
+            Some(error) => ForeignOwnerClose::from_error(true, error),
             None => ForeignOwnerClose {
-                owner_closed,
+                owner_closed: true,
                 failure: None,
             },
         };
@@ -333,15 +412,11 @@ impl Central {
         self.close_view
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .get_or_insert(view)
-            .clone()
-    }
-
-    fn close_after_start_failure(&self, ffi_error: &CentralFfiError) {
-        let cleanup_failed = matches!(ffi_error, CentralFfiError::StartupCleanup { .. });
-        let receipt = self.record_close_view(true, cleanup_failed.then_some(ffi_error));
+            .get_or_insert(view);
         if let Ok(mut inner) = self.inner.lock() {
-            *inner = CentralState::Closed { receipt };
+            *inner = CentralState::Closed {
+                error: error.cloned(),
+            };
         }
     }
 }
@@ -381,8 +456,18 @@ impl Central {
         self.cached_close_view()
     }
 
-    /// Initializes the backend and starts the BLeng actor once.
+    /// Initializes the backend and starts the Bleng actor once.
     pub async fn start(&self) -> Result<ForeignOwnerStart, CentralFfiError> {
+        self.start_with(async |bleng, backend| bleng.assemble_backend(backend).await)
+            .await
+    }
+}
+
+impl Central {
+    async fn start_with<F: Future<Output = Result<(), BlengError>>>(
+        &self,
+        assemble: impl FnOnce(Arc<Bleng>, Arc<dyn BleBackend>) -> F,
+    ) -> Result<ForeignOwnerStart, CentralFfiError> {
         let backend = {
             let mut inner = self.lock_inner()?;
             match &*inner {
@@ -401,74 +486,75 @@ impl Central {
 
         let mut guard = StartGuard {
             central: self,
-            backend: Some(Arc::clone(&backend)),
             bleng: None,
+            rollback_primary: None,
             armed: true,
         };
 
-        let bleng = match Bleng::new() {
-            Ok(bleng) => bleng,
-            Err(error) => {
-                guard.armed = false;
-                let ffi_error = finish_failed_start_unattached(&backend, error);
-                self.close_after_start_failure(&ffi_error);
-                return Err(ffi_error);
-            }
-        };
-        guard.bleng = Some(Arc::clone(&bleng));
-
-        // `Bleng::assemble_backend` hands `backend` to `BackendGate::new` on its blocking pool,
-        // which disposes `backend` on assembly failure or owns it on commit; `StartGuard` must not
-        // race `assemble_backend` with a concurrent `backend.dispose()`.
-        guard.backend = None;
-        if let Err(error) = bleng.assemble_backend(Arc::clone(&backend)).await {
-            let shutdown_result = bleng
-                .shutdown()
-                .await
-                .map(|_| ())
-                .map_err(|err| err.to_string());
-            let dispose_result = backend.dispose().map_err(|err| err.to_string());
-            let cleanup = match (shutdown_result, dispose_result) {
-                (Ok(()), Ok(())) => Ok(()),
-                (Err(shutdown_err), Ok(())) => Err(shutdown_err),
-                (Ok(()), Err(dispose_err)) => Err(dispose_err),
-                (Err(shutdown_err), Err(dispose_err)) => {
-                    Err(format!("{shutdown_err}; backend dispose: {dispose_err}"))
-                }
-            };
-            let ffi_error = finish_failed_start_with_cleanup(error, cleanup);
-            guard.armed = false;
-            self.close_after_start_failure(&ffi_error);
-            return Err(ffi_error);
+        let (tx, rollback) = oneshot::channel();
+        let backend = Arc::new(AssemblyBackend {
+            backend,
+            rollback: Mutex::new(Some(tx)),
+        });
+        let startup = async {
+            let bleng = Bleng::new()?;
+            guard.bleng = Some(Arc::clone(&bleng));
+            assemble(Arc::clone(&bleng), backend).await?;
+            let timeout_ms = u64::try_from(START_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+            let snapshot = bleng.begin_initialize()?.wait(timeout_ms).await?;
+            Ok::<_, BlengError>((bleng, snapshot))
         }
-
-        let timeout_ms = u64::try_from(START_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
-        let init_result = async { bleng.begin_initialize()?.wait(timeout_ms).await }.await;
-        match init_result {
-            Ok(adapter_snapshot) => {
-                guard.armed = false;
+        .await;
+        match startup {
+            Ok((bleng, adapter_snapshot)) => {
                 let start_receipt = ForeignOwnerStart { adapter_snapshot };
                 let mut inner = self.lock_inner()?;
                 *inner = CentralState::Running {
                     bleng,
                     start_receipt: start_receipt.clone(),
                 };
+                guard.armed = false;
                 Ok(start_receipt)
             }
             Err(error) => {
-                let cleanup = bleng
-                    .shutdown()
-                    .await
-                    .map(|_| ())
-                    .map_err(|err| err.to_string());
+                guard.rollback_primary = Some(error.to_string());
+                if let Ok(mut inner) = self.inner.lock() {
+                    *inner = CentralState::ShuttingDown;
+                }
+                let cleanup = match &guard.bleng {
+                    Some(bleng) => match bleng.shutdown().await {
+                        Ok(counts) => verify_zero_counts(counts)
+                            .map(|_| ())
+                            .map_err(|err| err.to_string()),
+                        // The gate has already recorded the original error, disposal failure
+                        // and residual counters in one diagnosis. Keep the failure sealed.
+                        Err(err) if err.replays_assembly_failure(&error) => Err(
+                            "backend rollback failed during assembly (details in primary)"
+                                .to_owned(),
+                        ),
+                        Err(err) => Err(err.to_string()),
+                    },
+                    None => Ok(()),
+                };
+                let unattached = rollback.await.unwrap_or_else(|_| {
+                    Err("unattached backend disposal worker stopped".to_owned())
+                });
+                let cleanup = match (cleanup, unattached) {
+                    (Err(owner), Err(backend)) => Err(format!("{owner}; {backend}")),
+                    (owner, backend) => owner.and(backend),
+                };
                 let ffi_error = finish_failed_start_with_cleanup(error, cleanup);
                 guard.armed = false;
-                self.close_after_start_failure(&ffi_error);
+                let cleanup_failed = matches!(ffi_error, CentralFfiError::StartupCleanup { .. });
+                self.seal_close(cleanup_failed.then_some(&ffi_error));
                 Err(ffi_error)
             }
         }
     }
+}
 
+#[uniffi::export]
+impl Central {
     /// Retires the running central, verifies native resources returned to zero, and closes cleanly.
     pub async fn shutdown(&self) -> Result<Vec<ForeignResourceCount>, CentralFfiError> {
         let target = {
@@ -476,12 +562,7 @@ impl Central {
             inner.claim_retirement().ok_or(CentralFfiError::Busy)?
         };
         match target {
-            RetireTarget::AlreadyClosed(receipt) => match receipt.failure {
-                None => Ok(vec![]),
-                Some(failure) => Err(CentralFfiError::Platform {
-                    detail: format!("{}: {}", failure.code, failure.message),
-                }),
-            },
+            RetireTarget::AlreadyClosed(error) => error.map_or_else(|| Ok(vec![]), Err),
             active => self.execute_retirement(active).await,
         }
     }
@@ -505,14 +586,11 @@ impl Central {
                 None => return ForeignOwnerClose::busy(),
             }
         };
-        match target {
-            RetireTarget::AlreadyClosed(receipt) => receipt,
-            active => {
-                let _ = self.execute_retirement(active).await;
-                self.cached_close_view()
-                    .unwrap_or_else(ForeignOwnerClose::unavailable)
-            }
+        if !matches!(target, RetireTarget::AlreadyClosed(_)) {
+            let _ = self.execute_retirement(target).await;
         }
+        self.cached_close_view()
+            .unwrap_or_else(ForeignOwnerClose::unavailable)
     }
 }
 
@@ -541,9 +619,7 @@ impl Central {
                 let spawn_result = std::thread::Builder::new()
                     .name("bleng-ffi-dispose".to_owned())
                     .spawn(move || {
-                        let dispose_res = backend.dispose();
-                        let counts = backend.active_resource_counts();
-                        let _ = tx.send((dispose_res, counts));
+                        let _ = tx.send(dispose_unstarted(backend.as_ref()));
                     });
                 let outcome = match spawn_result {
                     Ok(_) => rx.await.ok(),
@@ -556,16 +632,11 @@ impl Central {
                         };
                     }
                 };
-                match outcome {
-                    Some((Ok(()), counts)) => verify_zero_counts(counts),
-                    Some((Err(cleanup), _)) => Err(CentralFfiError::RetirementCleanup {
-                        primary: "unstarted backend disposal failed".to_owned(),
-                        additional: cleanup.to_string(),
-                    }),
-                    None => Err(CentralFfiError::Platform {
+                outcome.unwrap_or_else(|| {
+                    Err(CentralFfiError::Platform {
                         detail: "backend disposal thread panicked or dropped result".to_owned(),
-                    }),
-                }
+                    })
+                })
             }
             RetireTarget::Running(bleng) => match bleng.shutdown().await {
                 Ok(snapshot) => verify_zero_counts(snapshot),
@@ -588,14 +659,25 @@ impl Central {
         &self,
         result: Result<Vec<ForeignResourceCount>, CentralFfiError>,
     ) -> Result<Vec<ForeignResourceCount>, CentralFfiError> {
-        let receipt = match &result {
-            Ok(_) => self.record_close_view(true, None),
-            Err(error) => self.record_close_view(true, Some(error)),
-        };
-        if let Ok(mut inner) = self.inner.lock() {
-            *inner = CentralState::Closed { receipt };
-        }
+        self.seal_close(result.as_ref().err());
         result
+    }
+}
+
+fn dispose_unstarted(
+    backend: &dyn BleBackend,
+) -> Result<Vec<ForeignResourceCount>, CentralFfiError> {
+    let disposed = backend.dispose();
+    let counts = verify_zero_counts(backend.active_resource_counts());
+    match disposed {
+        Ok(()) => counts,
+        Err(cleanup) => Err(CentralFfiError::RetirementCleanup {
+            primary: "unstarted backend disposal failed".to_owned(),
+            additional: match counts {
+                Ok(_) => cleanup.to_string(),
+                Err(remaining) => format!("{cleanup}, {remaining}"),
+            },
+        }),
     }
 }
 
@@ -606,14 +688,14 @@ fn verify_zero_counts(
         .into_iter()
         .map(|(name, count)| ForeignResourceCount { name, count })
         .collect();
-    let nonzero: Vec<ForeignResourceCount> = counts
-        .iter()
-        .filter(|item| item.count != 0)
-        .cloned()
-        .collect();
-    if !nonzero.is_empty() {
-        return Err(CentralFfiError::ResourcesNotZero { resources: nonzero });
-    }
+    bleng::verify_resource_zero(counts.iter().map(|item| (&item.name, &item.count))).map_err(
+        |remaining| CentralFfiError::ResourcesNotZero {
+            resources: remaining
+                .into_iter()
+                .map(|(name, count)| ForeignResourceCount { name, count })
+                .collect(),
+        },
+    )?;
     Ok(counts)
 }
 
@@ -627,13 +709,6 @@ fn build_native_central(choice: BackendChoice) -> Result<Arc<Central>, CentralFf
             detail: error.to_string(),
         }),
     }
-}
-
-fn finish_failed_start_unattached(
-    backend: &Arc<dyn BleBackend>,
-    error: BlengError,
-) -> CentralFfiError {
-    finish_failed_start_with_cleanup(error, backend.dispose().map_err(|err| err.to_string()))
 }
 
 fn finish_failed_start_with_cleanup(

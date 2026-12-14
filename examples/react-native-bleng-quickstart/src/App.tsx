@@ -34,7 +34,7 @@ export default function App(): React.JSX.Element {
 
   return (
     <ScrollView contentContainerStyle={styles.page}>
-      <Text style={styles.title}>BLeng quickstart</Text>
+      <Text style={styles.title}>BLEngine quickstart</Text>
       <Text style={styles.line}>adapter: {screen.adapter}</Text>
       {screen.error ? <Text style={styles.error}>{screen.error}</Text> : null}
 

@@ -8,7 +8,7 @@ use super::support::{
     SetNotificationsCommand, SubscriptionId, WaiterError, WriteType, connect_scenario,
     gatt_scenario, mpsc, notification_command, notification_discovery,
     notification_enabled_scenario, notification_state, notification_value, read_command,
-    read_database, read_terminal, read_value, write_command, written,
+    read_database, read_terminal, read_value, wait_for_dispatch, write_command, written,
 };
 
 #[test]
@@ -71,7 +71,7 @@ fn disable_active_subscription_parks_behind_other_characteristic_enable_dispatch
         finished: Arc::clone(&finished),
     };
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -114,10 +114,9 @@ fn disable_active_subscription_parks_behind_other_characteristic_enable_dispatch
             let disabling_b =
                 owner.disable_notifications(connection, session, b, Duration::from_secs(2));
             tokio::pin!(disabling_b);
-            tokio::select! {
-                result = &mut disabling_b => panic!("disable B settled while parked: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(30)) => {}
-            }
+            owner
+                .assert_pending(disabling_b.as_mut(), "disable B settled while parked")
+                .await;
             assert_eq!(
                 handle.commands().len(),
                 3,
@@ -175,7 +174,7 @@ fn notification_enable_requires_state_and_terminal_and_value_does_not_complete_i
         )),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -199,10 +198,7 @@ fn notification_enable_requires_state_and_terminal_and_value_does_not_complete_i
                 Duration::from_secs(2),
             );
             tokio::pin!(pending);
-            tokio::select! {
-                result = &mut pending => panic!("enable completed before callbacks: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 3, &mut pending).await;
             assert_eq!(
                 handle.emit(notification_value(3)),
                 EventIngressStatus::Delivered
@@ -211,12 +207,13 @@ fn notification_enable_requires_state_and_terminal_and_value_does_not_complete_i
                 handle.emit(read_terminal(3, None)),
                 EventIngressStatus::Delivered
             );
-            assert!(
-                tokio::time::timeout(Duration::from_millis(20), &mut pending)
-                    .await
-                    .is_err(),
-                "a value and terminal do not complete enable without notification state"
-            );
+            owner.wait_for_event(read_terminal(3, None)).await;
+            owner
+                .assert_pending(
+                    pending.as_mut(),
+                    "a value and terminal do not complete enable without notification state",
+                )
+                .await;
             assert_eq!(
                 handle.emit(notification_state(
                     3,
@@ -241,7 +238,7 @@ fn notification_enable_requires_state_and_terminal_and_value_does_not_complete_i
 }
 
 #[test]
-fn notification_transition_blocks_read_and_write_and_read_or_write_blocks_enable() {
+fn notification_transition_excludes_reads_but_writes_can_queue_in_both_orders() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
@@ -253,6 +250,7 @@ fn notification_transition_blocks_read_and_write_and_read_or_write_blocks_enable
                 mode: NotificationModeRequest::RequireNotification,
             },
         )),
+        EventScenario::accept(write_command(5, &[1], WriteType::WithResponse)),
         EventScenario::emit_before_return(
             notification_command(6, 3, NotificationAction::Disable),
             vec![
@@ -262,9 +260,16 @@ fn notification_transition_blocks_read_and_write_and_read_or_write_blocks_enable
         ),
         EventScenario::accept(read_command(7)),
         EventScenario::accept(write_command(9, &[2], WriteType::WithResponse)),
+        EventScenario::accept(notification_command(
+            10,
+            4,
+            NotificationAction::Enable {
+                mode: NotificationModeRequest::PlatformDefault,
+            },
+        )),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -289,10 +294,7 @@ fn notification_transition_blocks_read_and_write_and_read_or_write_blocks_enable
                 Duration::from_secs(2),
             );
             tokio::pin!(enabling);
-            tokio::select! {
-                result = &mut enabling => panic!("enable completed before callbacks: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 3, &mut enabling).await;
             assert_eq!(
                 owner
                     .read_characteristic(
@@ -304,19 +306,16 @@ fn notification_transition_blocks_read_and_write_and_read_or_write_blocks_enable
                     .await,
                 Err(WaiterError::OperationBusy)
             );
-            assert_eq!(
-                owner
-                    .write_characteristic(
-                        connection,
-                        session,
-                        characteristic,
-                        vec![1],
-                        WriteType::WithResponse,
-                        Duration::from_secs(1),
-                    )
-                    .await,
-                Err(WaiterError::OperationBusy)
+            let write = owner.write_characteristic(
+                connection,
+                session,
+                characteristic,
+                vec![1],
+                WriteType::WithResponse,
+                Duration::from_secs(2),
             );
+            tokio::pin!(write);
+            wait_for_dispatch(&handle, 4, &mut write).await;
             assert_eq!(
                 handle.emit(notification_state(
                     3,
@@ -338,6 +337,12 @@ fn notification_transition_blocks_read_and_write_and_read_or_write_blocks_enable
                     Some(NotificationMode::Notification),
                 ))
             );
+            assert_eq!(handle.emit(written(5)), EventIngressStatus::Delivered);
+            assert_eq!(
+                handle.emit(read_terminal(5, None)),
+                EventIngressStatus::Delivered
+            );
+            assert_eq!(write.await, Ok(()));
         }
         assert_eq!(
             owner
@@ -359,10 +364,7 @@ fn notification_transition_blocks_read_and_write_and_read_or_write_blocks_enable
                 Duration::from_secs(2),
             );
             tokio::pin!(reading);
-            tokio::select! {
-                result = &mut reading => panic!("read completed before callbacks: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 6, &mut reading).await;
             assert_eq!(
                 owner
                     .enable_notifications(
@@ -396,32 +398,41 @@ fn notification_transition_blocks_read_and_write_and_read_or_write_blocks_enable
                 Duration::from_secs(2),
             );
             tokio::pin!(writing);
-            tokio::select! {
-                result = &mut writing => panic!("write completed before callbacks: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
-            assert_eq!(
-                owner
-                    .enable_notifications(
-                        connection,
-                        session,
-                        characteristic,
-                        NotificationModeRequest::PlatformDefault,
-                        Duration::from_secs(1),
-                    )
-                    .await,
-                Err(WaiterError::OperationBusy)
+            wait_for_dispatch(&handle, 7, &mut writing).await;
+            let enable = owner.enable_notifications(
+                connection,
+                session,
+                characteristic,
+                NotificationModeRequest::PlatformDefault,
+                Duration::from_secs(2),
             );
+            tokio::pin!(enable);
+            wait_for_dispatch(&handle, 8, &mut enable).await;
             assert_eq!(handle.emit(written(9)), EventIngressStatus::Delivered);
             assert_eq!(
                 handle.emit(read_terminal(9, None)),
                 EventIngressStatus::Delivered
             );
             assert_eq!(writing.await, Ok(()));
+            assert_eq!(
+                handle.emit(notification_state(
+                    10,
+                    4,
+                    NotificationState::Enabled {
+                        actual_mode: Some(NotificationMode::Notification),
+                    }
+                )),
+                EventIngressStatus::Delivered
+            );
+            assert_eq!(
+                handle.emit(read_terminal(10, None)),
+                EventIngressStatus::Delivered
+            );
+            assert_eq!(enable.await.unwrap().0.value, 4);
         }
         owner.close().await.unwrap();
     });
-    assert_eq!(handle.commands().len(), 6);
+    assert_eq!(handle.commands().len(), 8);
 }
 
 #[test]
@@ -435,25 +446,7 @@ fn notification_disable_failure_releases_transition_for_retry() {
     let (backend, handle) = ScenarioBackend::scripted([
         connect_scenario(1, 1, 10),
         notification_discovery(2),
-        EventScenario::emit_before_return(
-            notification_command(
-                3,
-                3,
-                NotificationAction::Enable {
-                    mode: NotificationModeRequest::PlatformDefault,
-                },
-            ),
-            vec![
-                notification_state(
-                    3,
-                    3,
-                    NotificationState::Enabled {
-                        actual_mode: Some(NotificationMode::Notification),
-                    },
-                ),
-                read_terminal(3, None),
-            ],
-        ),
+        notification_enabled_scenario(3, 3),
         EventScenario::emit_before_return(
             notification_command(4, 3, NotificationAction::Disable),
             vec![read_terminal(4, Some(error.clone()))],
@@ -468,7 +461,7 @@ fn notification_disable_failure_releases_transition_for_retry() {
         gatt_scenario(7, 1, 4),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -561,28 +554,10 @@ fn notification_enable_timeout_keeps_native_slot_until_late_failure_then_retries
                 mode: NotificationModeRequest::PlatformDefault,
             },
         )),
-        EventScenario::emit_before_return(
-            notification_command(
-                5,
-                4,
-                NotificationAction::Enable {
-                    mode: NotificationModeRequest::PlatformDefault,
-                },
-            ),
-            vec![
-                notification_state(
-                    5,
-                    4,
-                    NotificationState::Enabled {
-                        actual_mode: Some(NotificationMode::Notification),
-                    },
-                ),
-                read_terminal(5, None),
-            ],
-        ),
+        notification_enabled_scenario(5, 4),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -661,7 +636,7 @@ fn notification_enable_is_completed_as_disconnected_and_connection_is_retired() 
         connect_scenario(5, 4, 10),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -685,10 +660,7 @@ fn notification_enable_is_completed_as_disconnected_and_connection_is_retired() 
                 Duration::from_secs(2),
             );
             tokio::pin!(enabling);
-            tokio::select! {
-                result = &mut enabling => panic!("enable completed before disconnection: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 3, &mut enabling).await;
             assert_eq!(
                 handle.emit(BleEvent::ConnectionStateChanged {
                     command_id: None,
@@ -756,7 +728,7 @@ fn notification_callbacks_before_rejected_enable_or_disable_fail_closed() {
         ));
         let (backend, handle) = ScenarioBackend::scripted(scenarios);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -855,7 +827,7 @@ fn notification_disconnect_before_rejected_enable_preserves_rejection_and_allows
         connect_scenario(4, 4, 10),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -918,7 +890,7 @@ fn notification_require_indication_mismatch_faults_instead_of_succeeding() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -973,7 +945,7 @@ fn stale_notification_after_disable_cannot_revive_route_or_complete_read() {
         EventScenario::accept(read_command(5)),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1013,20 +985,17 @@ fn stale_notification_after_disable_cannot_revive_route_or_complete_read() {
                 Duration::from_secs(2),
             );
             tokio::pin!(reading);
-            tokio::select! {
-                result = &mut reading => panic!("read completed before callbacks: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 5, &mut reading).await;
             assert_eq!(
                 handle.emit(notification_value(3)),
                 EventIngressStatus::Delivered
             );
-            assert!(
-                tokio::time::timeout(Duration::from_millis(20), &mut reading)
-                    .await
-                    .is_err(),
-                "stale notification must not complete a characteristic read"
-            );
+            owner
+                .assert_pending(
+                    reading.as_mut(),
+                    "stale notification must not complete a characteristic read",
+                )
+                .await;
             assert_eq!(
                 handle.emit(read_value(5, &[0x44, 0x55])),
                 EventIngressStatus::Delivered
@@ -1083,7 +1052,7 @@ fn notification_rediscovery_invalidates_old_subscription_and_gatt_session() {
         )),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1160,10 +1129,7 @@ fn notification_rediscovery_invalidates_old_subscription_and_gatt_session() {
                 Duration::from_secs(2),
             );
             tokio::pin!(reading);
-            tokio::select! {
-                result = &mut reading => panic!("read completed before callbacks: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
+            wait_for_dispatch(&handle, 6, &mut reading).await;
             assert_eq!(
                 handle.emit(notification_state(
                     3,
@@ -1178,12 +1144,12 @@ fn notification_rediscovery_invalidates_old_subscription_and_gatt_session() {
                 handle.emit(notification_value(3)),
                 EventIngressStatus::Delivered
             );
-            assert!(
-                tokio::time::timeout(Duration::from_millis(20), &mut reading)
-                    .await
-                    .is_err(),
-                "old-session notification state/value must not revive the route or complete a read"
-            );
+            owner
+                .assert_pending(
+                    reading.as_mut(),
+                    "old-session notification state/value must not revive the route or complete a read",
+                )
+                .await;
             assert_eq!(
                 handle.emit(BleEvent::CharacteristicRead {
                     command_id: CommandId { value: 10 },
@@ -1230,7 +1196,7 @@ fn gatt_invalidation_retires_the_session_and_its_routes_so_rediscovery_can_proce
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1319,7 +1285,7 @@ fn notification_rediscovery_waits_for_late_disable_without_blocking_other_device
                 gatt_scenario(10, 1, 7),
             ]);
             owner
-                .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+                .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
                 .unwrap();
             let host = tokio::runtime::Builder::new_multi_thread()
                 .enable_time()
@@ -1362,18 +1328,7 @@ fn notification_rediscovery_waits_for_late_disable_without_blocking_other_device
                         subscription,
                         Duration::from_secs(2),
                     ));
-                    tokio::time::timeout(Duration::from_secs(2), async {
-                        while handle.commands().len() < 6 {
-                            tokio::select! {
-                                result = &mut disabling => {
-                                    panic!("disable completed before callbacks: {result:?}")
-                                }
-                                _ = tokio::time::sleep(Duration::from_millis(1)) => {}
-                            }
-                        }
-                    })
-                    .await
-                    .unwrap();
+                    wait_for_dispatch(&handle, 6, &mut disabling).await;
                     drop(disabling);
                 } else {
                     assert_eq!(
@@ -1415,13 +1370,7 @@ fn notification_rediscovery_waits_for_late_disable_without_blocking_other_device
                     (terminal, state)
                 };
                 assert_eq!(handle.emit(first.clone()), EventIngressStatus::Delivered);
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while owner.next_event(Duration::from_secs(2)).await.unwrap()
-                        != Some(first.clone())
-                    {}
-                })
-                .await
-                .unwrap();
+                owner.wait_for_event(first).await;
                 assert_eq!(
                     owner
                         .discover_gatt_session(connection, Duration::from_secs(1))
@@ -1435,13 +1384,7 @@ fn notification_rediscovery_waits_for_late_disable_without_blocking_other_device
                     "partial disable must not dispatch discovery"
                 );
                 assert_eq!(handle.emit(second.clone()), EventIngressStatus::Delivered);
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while owner.next_event(Duration::from_secs(2)).await.unwrap()
-                        != Some(second.clone())
-                    {}
-                })
-                .await
-                .unwrap();
+                owner.wait_for_event(second).await;
                 assert_eq!(
                     owner
                         .discover_gatt_session(connection, Duration::from_secs(2))
@@ -1455,6 +1398,57 @@ fn notification_rediscovery_waits_for_late_disable_without_blocking_other_device
             assert_eq!(handle.dispose_count(), 1);
         }
     }
+}
+
+#[tokio::test]
+async fn independent_snapshot_read_does_not_consume_an_interleaved_notification() {
+    let owner = RuntimeOwner::new_assuming_initialized().unwrap();
+    let (backend, handle) = ScenarioBackend::scripted_with_capabilities(
+        bleng_core::BackendCapabilities {
+            value_callbacks: bleng_core::ValueCallbackMode::IndependentSnapshots,
+            ..bleng_core::BackendCapabilities::new(bleng_core::Platform::Test)
+        },
+        [
+            connect_scenario(1, 1, 10),
+            notification_discovery(2),
+            notification_enabled_scenario(3, 3),
+            EventScenario::emit_before_return(
+                read_command(4),
+                vec![
+                    notification_value(3),
+                    read_value(4, &[0x12]),
+                    read_terminal(4, None),
+                ],
+            ),
+        ],
+    );
+    owner
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .unwrap();
+    let timeout = Duration::from_secs(2);
+    let connection = owner.connect(10.into(), timeout).await.unwrap();
+    let session = owner
+        .discover_gatt_session(connection, timeout)
+        .await
+        .unwrap();
+    owner
+        .enable_notifications(
+            connection,
+            session,
+            30.into(),
+            NotificationModeRequest::PlatformDefault,
+            timeout,
+        )
+        .await
+        .unwrap();
+    let value = owner
+        .read_characteristic(connection, session, 30.into(), timeout)
+        .await
+        .unwrap();
+    assert_eq!(value, [0x12]);
+    owner.wait_for_event(notification_value(3)).await;
+    assert_eq!(handle.commands().len(), 4);
+    owner.close().await.unwrap();
 }
 
 #[test]
@@ -1485,7 +1479,7 @@ fn notification_active_route_blocks_read_but_allows_both_write_modes() {
         ),
     ]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -1575,7 +1569,7 @@ fn notification_disable_timeout_retains_transition_until_late_state_and_terminal
             notification_enabled_scenario(9, 4),
         ]);
         owner
-            .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+            .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
             .unwrap();
         let host = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -1631,13 +1625,7 @@ fn notification_disable_timeout_retains_transition_until_late_state_and_terminal
                 (terminal, state)
             };
             assert_eq!(handle.emit(first.clone()), EventIngressStatus::Delivered);
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while owner.next_event(Duration::from_secs(2)).await.unwrap() != Some(first.clone())
-                {
-                }
-            })
-            .await
-            .unwrap();
+            owner.wait_for_event(first).await;
             assert_eq!(
                 owner
                     .disable_notifications(
@@ -1652,25 +1640,18 @@ fn notification_disable_timeout_retains_transition_until_late_state_and_terminal
             );
             assert_eq!(
                 owner
-                    .write_characteristic(
+                    .read_characteristic(
                         connection,
                         session,
                         characteristic,
-                        vec![1],
-                        WriteType::WithResponse,
                         Duration::from_secs(1)
                     )
                     .await,
-                Err(WaiterError::OperationBusy)
+                Err(WaiterError::OperationBusy),
+                "a partial disable still owns the value callback"
             );
             assert_eq!(handle.emit(second.clone()), EventIngressStatus::Delivered);
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while owner.next_event(Duration::from_secs(2)).await.unwrap()
-                    != Some(second.clone())
-                {}
-            })
-            .await
-            .unwrap();
+            owner.wait_for_event(second).await;
             assert_eq!(
                 owner
                     .disable_notifications(

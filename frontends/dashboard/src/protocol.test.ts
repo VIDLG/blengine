@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { PROTOCOL_VERSION, buildScanFilters, parseCompanyId, parseHexBytes } from "@/protocol";
+import { MAX_REQUEST_ID_BYTES, PROTOCOL_VERSION, buildScanFilters, parseCompanyId, parseHexBytes } from "@/protocol";
 
 /**
- * The wire revision is the one thing this page cannot import: `ts-rs` generates *types*, and a
+ * Wire constants cannot be imported: `ts-rs` generates *types*, and a
  * Rust `const` has no TypeScript counterpart. So it is a literal here — held equal to the Rust
  * one by this test rather than by memory.
  */
@@ -19,6 +19,8 @@ describe("the wire revision", () => {
     const declared = /pub const PROTOCOL_VERSION: u32 = (\d+);/.exec(source)?.[1];
     expect(declared).toBeDefined();
     expect(PROTOCOL_VERSION).toBe(Number(declared));
+    const limit = /pub const MAX_REQUEST_ID_BYTES: usize = (\d+);/.exec(source)?.[1];
+    expect(MAX_REQUEST_ID_BYTES).toBe(Number(limit));
   });
 });
 
@@ -61,7 +63,7 @@ describe("buildScanFilters", () => {
     expect(
       buildScanFilters({
         service: " 1815 ",
-        namePrefix: "BleHub",
+        namePrefix: "Sensor",
         minRssi: "-70",
         companyId: "76",
         duplicates: true,
@@ -70,7 +72,7 @@ describe("buildScanFilters", () => {
       filters: {
         ...NO_PREDICATES,
         serviceUuids: ["1815"],
-        namePrefix: "BleHub",
+        namePrefix: "Sensor",
         minRssi: -70,
         companyId: 0x004c,
         allowDuplicates: true,

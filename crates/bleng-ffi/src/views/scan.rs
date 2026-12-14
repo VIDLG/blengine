@@ -14,7 +14,7 @@ use bleng_core::{
 
 use crate::central::Central;
 use crate::failure::{
-    BlengFfiError, ble_failure, bleng_failure, cancel_op, validate_timeout, wait_unit,
+    BlengFfiError, ble_failure, bleng_failure, cancel_op, validate_timeout, wait_value,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -103,9 +103,6 @@ pub struct ForeignScanBatch {
     pub advertisements: Vec<ForeignScanAdvertisement>,
     pub ended: Option<ForeignScanEnd>,
 }
-
-/// Upper bound one batched scan pull may carry, whatever the caller asks for.
-const MAX_SCAN_BATCH: u32 = 256;
 
 /// A fixed owner-scoped capability, not a native handle or a strong owner reference.
 #[derive(uniffi::Object)]
@@ -288,7 +285,7 @@ pub struct CentralScanStop {
 #[uniffi::export]
 impl CentralScanStop {
     pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError> {
-        wait_unit(&self.operation, timeout_ms).await
+        wait_value(&self.operation, timeout_ms).await
     }
 
     pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError> {
@@ -380,7 +377,7 @@ impl CentralScan {
         timeout_ms: u32,
     ) -> Result<ForeignScanBatch, BlengFfiError> {
         let timeout_ms = validate_timeout(timeout_ms)?;
-        let max = max_items.clamp(1, MAX_SCAN_BATCH) as usize;
+        let max = max_items.clamp(1, bleng_core::MAX_BATCH_LIMIT) as usize;
         match self.next_events_inner(max, timeout_ms).await {
             Ok(events) => {
                 let mut batch = ForeignScanBatch {

@@ -7,16 +7,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tests.peripherals.nrf52840 import fixture_session
-from tests.peripherals.nrf52840.fixture_contract import load_contract
-from tests.peripherals.nrf52840.profile import PROPERTY_BITS
-from tools.rf.evidence import IO_SCENE, LINK_FACTS_SCENE
+from tests.peripherals.nrftest_fixture import fixture_session
+from tests.peripherals.nrftest_fixture.fixture_contract import load_contract
+from tests.peripherals.nrftest_fixture.profile import PROPERTY_BITS
+
+from tools.rf.evidence import DESCRIPTOR_IO_SCENE, IO_SCENE, LINK_FACTS_SCENE
 from tools.rf.targets import (
     LARGE_MTU_PAYLOAD,
     advertising_manufacturer_data,
     advertising_service_data,
     derive_scene_targets,
     io_target,
+    read_only_target,
     read_write_target,
     subscription_target,
 )
@@ -48,15 +50,42 @@ class SceneTargetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no 'absent' role"):
             subscription_target(self.plan, "absent")
 
-    def test_read_write_target_follows_the_provisioned_length(self) -> None:
-        uuid, value = read_write_target(self.plan, "read-write")
-        self.assertRegex(uuid, r"^[0-9a-f-]{36}$")
-        self.assertTrue(value)
+    def test_descriptor_io_uses_the_updates_cud_on_both_fixtures(self) -> None:
+        for label in ("A", "B"):
+            with self.subTest(fixture=label):
+                filename = f"multifunction-rf-v2-{label.lower()}.json"
+                plan = SimpleNamespace(
+                    contract=load_contract(CONTRACT.with_name(filename)),
+                    profile_path=PROFILE.with_name(filename),
+                )
+                subscription, gatt, _, local_name = derive_scene_targets(
+                    plan, DESCRIPTOR_IO_SCENE
+                )
+                self.assertEqual(local_name, f"RF-Test-{label}")
+                updates, mode, value = subscription_target(plan, "updates")
+                self.assertEqual(
+                    subscription, {"uuid": updates, "mode": mode, "value": value}
+                )
+                self.assertEqual(
+                    gatt,
+                    {
+                        "uuid": updates,
+                        "cud_uuid": "00002901-0000-1000-8000-00805f9b34fb",
+                        "cud_initial_hex": b"Events".hex(),
+                        "cud_write": "Changed",
+                    },
+                )
+                self.assertEqual(read_only_target(plan, "read-only")[1], b"READ_1")
 
-    def test_io_write_payload_differs_from_the_provisioned_value(self) -> None:
+    def test_io_write_changes_the_provisioned_value_and_preserves_its_length(
+        self,
+    ) -> None:
+        uuid, provisioned = read_write_target(self.plan, "read-write")
+        self.assertRegex(uuid, r"^[0-9a-f-]{36}$")
+        self.assertTrue(provisioned)
+
         # The read-back is only proof if the bytes changed, and the length is the fixture's
         # decision: a write longer than the stored value is refused by the tester.
-        uuid, provisioned = read_write_target(self.plan, "read-write")
         payload_uuid, payload = io_target(self.plan, "read-write")
         self.assertEqual(uuid, payload_uuid)
         self.assertNotEqual(payload, provisioned)

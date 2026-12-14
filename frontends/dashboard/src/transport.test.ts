@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ClientRequest, ServerFrame } from "@/protocol";
+import { PROTOCOL_VERSION, type ClientRequest, type ServerFrame } from "@/protocol";
+import { apply, initialState, sendRequest } from "@/useDaemon";
 
 import { defaultTransport, isTauri, webSocketTransport } from "./transport";
 
@@ -23,6 +24,20 @@ let invoke: ReturnType<typeof vi.fn>;
 const callbacks = new Map<number, (event: unknown) => void>();
 /** The queued answers for `scan_next`, so a test decides what the lane delivers. */
 const pulls: unknown[] = [];
+const replies = new Map<string, unknown[]>();
+
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<unknown>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+// Let a released IPC reply run through the guest API and the transport before checking for absence.
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 const startView = {
   platform: "test",
@@ -42,6 +57,7 @@ const startView = {
 beforeEach(() => {
   callbacks.clear();
   pulls.length = 0;
+  replies.clear();
   invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
     if (command === "plugin:event|listen") {
       return 1;
@@ -51,6 +67,8 @@ beforeEach(() => {
     }
     if (command.startsWith("plugin:bleng|")) {
       const name = command.slice("plugin:bleng|".length);
+      const queued = replies.get(name);
+      if (queued?.length) return queued.shift();
       switch (name) {
         case "initialize":
         case "status":
@@ -60,6 +78,14 @@ beforeEach(() => {
           return new Promise(() => {});
         case "begin_connect":
           return { operation: 7 };
+        case "begin_subscription":
+          return { operation: 9 };
+        case "begin_disable_subscription":
+          return { operation: 10 };
+        case "wait_subscription_enabled":
+          return { subscription: "42", actualMode: "notification" };
+        case "subscription_next":
+          return pulls.shift() ?? new Promise(() => {});
         case "wait_connect":
           return { connection: "1" };
         case "begin_discover_gatt":
@@ -76,7 +102,8 @@ beforeEach(() => {
         case "adopt_peripheral":
           return { peripheral: args?.key };
         case "connection_end":
-          // A live link: the end watcher stays parked until the test overrides this.
+        case "gatt_invalidated":
+          // Live resources stay valid until the test releases a retained wait.
           return new Promise(() => {});
         case "scan_next":
           // One advertisement, then the terminal: the page pumps until it sees the end.
@@ -129,7 +156,7 @@ async function send(request: ClientRequest) {
 
 describe("the typed Tauri surface", () => {
   it("calls the plugin's commands, not a protocol tunnel", async () => {
-    const { channel, frames } = await send({ type: "hello", protocolVersion: 10, clientId: null });
+    const { channel, frames } = await send({ type: "hello", protocolVersion: PROTOCOL_VERSION, clientId: null });
 
     await vi.waitFor(() => expect(frames).toHaveLength(1));
     // The plugin command carries its arguments; there is no request frame anywhere.
@@ -143,25 +170,70 @@ describe("the typed Tauri surface", () => {
     channel.close();
   });
 
+  it("preserves the subscription ID on Tauri notification values", async () => {
+    const target = { connection: "1", session: "3", characteristic: "2" };
+    pulls.push({ kind: "value", ...target, subscription: "42", value: "AQ==" });
+    const { channel, frames } = await send({ type: "subscribe", ...target, mode: "platformDefault" });
+    await vi.waitFor(() => expect(frames).toHaveLength(2));
+    expect(frames[1]).toEqual({ type: "notification", ...target, subscription: "42", value: "AQ==" });
+    channel.close();
+  });
+
+  it("keeps subscription control through status and refuses an unknown disable", async () => {
+    const target = { connection: "1", session: "3", characteristic: "2" };
+    const { channel, frames } = await send({ type: "subscribe", ...target, mode: "platformDefault" });
+    await vi.waitFor(() => expect(frames[0]?.type).toBe("subscribed"));
+    invoke.mockResolvedValueOnce({ ...startView, connections: [{ connection: "1" }],
+      subscriptions: [{ subscription: "42", actualMode: "notification" }] });
+    channel.send({ type: "status" });
+    await vi.waitFor(() => expect(frames[1]?.type).toBe("hello"));
+    expect(frames[1]).toMatchObject({ subscriptions: [{ ...target, subscription: "42" }] });
+    const disable = { type: "unsubscribe", connection: "1", session: "3", subscription: "42" } as const;
+    channel.send(disable);
+    await vi.waitFor(() => expect(frames[2]?.type).toBe("unsubscribed"));
+    expect(argsOf("begin_disable_subscription")).toEqual({ subscription: "42" });
+    channel.send(disable);
+    await vi.waitFor(() => expect(frames[3]).toMatchObject({ type: "error", code: "no_subscription" }));
+    channel.close();
+  });
+
+  const scanStart: ClientRequest = {
+    type: "scanStart",
+    millis: 5_000,
+    filters: {
+      serviceUuids: [],
+      namePrefix: null,
+      exactName: null,
+      minRssi: null,
+      companyId: null,
+      manufacturerData: null,
+      android: null,
+      allowDuplicates: false,
+    },
+  };
+
+  it("clears the scan session and reports the typed failure once", async () => {
+    const failure = {
+      domain: "operation", code: "ble.backend", message: "scanner failed",
+      platform: { platform: "android", code: "3", status: 3, name: null, message: null, attCode: null },
+    };
+    pulls.push({ kind: "ended", session: "5", reason: "failed", error: failure.message, failure });
+    const { channel, frames } = await send(scanStart);
+    await vi.waitFor(() => expect(frames).toEqual([
+      { type: "scanStarted", session: "5" },
+      { type: "scanDone", session: "5" },
+      { type: "error", category: "adapter", ...failure },
+    ]));
+    expect(frames.reduce(apply, initialState())).toMatchObject({ scanning: false, scanSession: null });
+    channel.close();
+  });
+
   it("pumps the scan lane and stops pumping at its terminal", async () => {
     pulls.push(
       { kind: "advertisement", peripheral: "1", rssi: -50, name: "FakePeripheral", services: ["fff0"] },
       { kind: "ended", session: "5", reason: "requested", error: null },
     );
-    const { channel, frames } = await send({
-      type: "scanStart",
-      millis: 5_000,
-      filters: {
-        serviceUuids: [],
-        namePrefix: null,
-        exactName: null,
-        minRssi: null,
-        companyId: null,
-        manufacturerData: null,
-        android: null,
-        allowDuplicates: false,
-      },
-    });
+    const { channel, frames } = await send(scanStart);
 
     await vi.waitFor(() => expect(frames.some((f) => f.type === "scanDone")).toBe(true));
     expect(frames[0]).toEqual({ type: "scanStarted", session: "5" });
@@ -197,7 +269,7 @@ describe("the typed Tauri surface", () => {
       }
       return null;
     });
-    const { channel, frames } = await send({ type: "hello", protocolVersion: 10, clientId: null });
+    const { channel, frames } = await send({ type: "hello", protocolVersion: PROTOCOL_VERSION, clientId: null });
 
     // The retained end is read per restored link; a live link parks the watcher instead.
     await vi.waitFor(() =>
@@ -218,6 +290,80 @@ describe("the typed Tauri surface", () => {
     await vi.waitFor(() => expect(frames.some((f) => f.type === "connected")).toBe(true));
     expect(argsOf("begin_connect")).toEqual({ peripheral: "1" });
     expect(frames.some((f) => f.type === "connectionEnded")).toBe(false);
+    channel.close();
+  });
+
+  it("rejects duplicate and invalid IDs before IPC without replacing the pending handle", async () => {
+    const { channel, frames, opened } = transport();
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "plugin:bleng|begin_auto_connect") return { operation: 17 };
+      if (command === "plugin:bleng|cancel_operation") return { outcome: "requested" };
+      return new Promise(() => {});
+    });
+    const requestId = "é".repeat(32);
+    channel.send({ type: "connect", requestId, peripheral: "1", autoConnect: true });
+    channel.send({ type: "connect", requestId, peripheral: "2", autoConnect: false });
+    channel.send({ type: "connect", requestId: "", peripheral: "3", autoConnect: true });
+    channel.send({ type: "cancel", requestId: `${requestId}x`, operation: "connect" });
+    channel.send({ type: "cancel", requestId, operation: "connect" });
+    await vi.waitFor(() => expect(frames).toHaveLength(4));
+    expect(frames.slice(0, 3)).toMatchObject([
+      { type: "error", category: "request", code: "duplicate_request_id" },
+      { type: "error", category: "request", code: "invalid_request_id" },
+      { type: "error", category: "request", code: "invalid_request_id" },
+    ]);
+    for (const refusal of frames.slice(0, 3)) expect(refusal).not.toHaveProperty("requestId");
+    expect(frames[3]).toEqual({ type: "cancelResult", operation: "connect", requestId, outcome: "requested" });
+    expect(argsOf("begin_connect")).toBeUndefined();
+    expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|begin_auto_connect")).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|cancel_operation")).toHaveLength(1);
+    expect(argsOf("cancel_operation")).toEqual({ operation: 17 });
+    channel.close();
+  });
+
+  it("targets an older auto-connect before begin resolves and correlates both terminals", async () => {
+    const { channel, frames, opened } = transport();
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+    let rejectFirst!: (reason: Error) => void;
+    let finishSecond!: (value: { connection: string }) => void;
+    invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === "plugin:bleng|begin_auto_connect") {
+        if (args.peripheral === "3") throw new Error("submission refused");
+        return { operation: Number(args.peripheral) };
+      }
+      if (command === "plugin:bleng|wait_connect") {
+        return args.operation === 1
+          ? new Promise((_, reject) => { rejectFirst = reject; })
+          : new Promise<{ connection: string }>((resolve) => { finishSecond = resolve; });
+      }
+      if (command === "plugin:bleng|cancel_operation") {
+        if (args.operation === 2) throw new Error("cancel failed");
+        return { outcome: "requested" };
+      }
+      return new Promise(() => {});
+    });
+    channel.send({ type: "connect", requestId: "a", peripheral: "1", autoConnect: true });
+    channel.send({ type: "connect", requestId: "b", peripheral: "2", autoConnect: true });
+    channel.send({ type: "cancel", requestId: "missing", operation: "connect" });
+    channel.send({ type: "cancel", requestId: "a", operation: "connect" });
+    await vi.waitFor(() => expect(frames).toContainEqual({
+      type: "cancelResult", operation: "connect", requestId: "a", outcome: "requested",
+    }));
+    expect(frames).toContainEqual({
+      type: "cancelResult", operation: null, requestId: "missing", outcome: "notInFlight",
+    });
+    expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|cancel_operation"))
+      .toHaveLength(1);
+    expect(argsOf("cancel_operation")).toEqual({ operation: 1 });
+    rejectFirst(new Error("cancelled"));
+    await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ type: "error", requestId: "a" })));
+    channel.send({ type: "cancel", requestId: "b", operation: "connect" });
+    await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ type: "error", cancelRequestId: "b" })));
+    finishSecond({ connection: "42" });
+    await vi.waitFor(() => expect(frames).toContainEqual({ type: "connected", requestId: "b", connection: "42" }));
+    channel.send({ type: "connect", requestId: "c", peripheral: "3", autoConnect: true });
+    await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ type: "error", requestId: "c" })));
     channel.close();
   });
 
@@ -285,11 +431,54 @@ describe("the typed Tauri surface", () => {
     channel.close();
   });
 
-  it("remembers the discovered GATT session instead of trusting the click", async () => {
+  it("settles a connect without reopening a link already observed and ended through status", async () => {
+    const receipt = deferred();
+    replies.set("wait_connect", [receipt.promise]);
+    const { channel, frames } = await send({ type: "connect", peripheral: "1", requestId: "a", autoConnect: false });
+    replies.set("status", [{ ...startView, connections: [{ connection: "1" }] }]);
+    replies.set("connection_end", [{ connection: "1", reason: "unrequested", message: null }]);
+    channel.send({ type: "status" });
+    await vi.waitFor(() => expect(frames.map((frame) => frame.type)).toEqual(["hello", "connectionEnded"]));
+    receipt.resolve({ connection: "1" });
+    await settle();
+    expect(frames[2]).toMatchObject({ type: "error", requestId: "a" });
+    const state = frames.reduce(apply, { ...initialState(), pending: [{ requestId: "a", peripheral: "1" }] });
+    expect(state.connections).toEqual({});
+    expect(state.pending).toEqual([]);
+    expect(state.linkEnds).toBe(1);
+    channel.close();
+  });
+
+  it("checks current ownership when a standing connect outlives the retained ends", async () => {
+    const receipt = deferred();
+    replies.set("begin_auto_connect", [{ operation: 17 }]);
+    replies.set("wait_connect", [receipt.promise]);
+    const { channel, frames } = await send({ type: "connect", peripheral: "1", requestId: "a", autoConnect: true });
+    await vi.waitFor(() => expect(argsOf("wait_connect")).toMatchObject({ operation: 17 }));
+    const connections = Array.from({ length: 40 }, (_, index) => ({ connection: String(index + 1) }));
+    replies.set("status", [{ ...startView, connections }, startView, startView]);
+    channel.send({ type: "status" });
+    await vi.waitFor(() => expect(frames[0]?.type).toBe("hello"));
+    channel.send({ type: "status" });
+    await vi.waitFor(() => expect(frames[1]).toMatchObject({ type: "hello", connections: [] }));
+    receipt.resolve({ connection: "1" });
+    await settle();
+    expect(frames[2]).toMatchObject({ type: "error", requestId: "a", code: "no_connection" });
+    expect(replies.get("status")).toHaveLength(0);
+    channel.close();
+  });
+
+  it("rejects stale GATT clicks instead of retargeting them to the current session", async () => {
     const { channel, frames } = await send({ type: "discoverGatt", connection: "1" });
     await vi.waitFor(() => expect(frames.some((f) => f.type === "gatt")).toBe(true));
 
-    channel.send({ type: "readCharacteristic", connection: "1", session: "0", characteristic: "2" });
+    const stale = { connection: "1", session: "2", characteristic: "2" };
+    channel.send({ type: "readCharacteristic", ...stale });
+    channel.send({ type: "writeDescriptor", ...stale, descriptor: "4", value: "AQ==" });
+    await vi.waitFor(() => expect(frames.filter((f) => f.type === "error")).toHaveLength(2));
+    expect(argsOf("begin_read_characteristic")).toBeUndefined();
+    expect(argsOf("begin_write_descriptor")).toBeUndefined();
+    channel.send({ type: "readCharacteristic", connection: "1", session: "3", characteristic: "2" });
     await vi.waitFor(() => {
       expect(argsOf("begin_read_characteristic")).toEqual({
         connection: "1",
@@ -298,6 +487,441 @@ describe("the typed Tauri surface", () => {
       });
     });
     channel.close();
+  });
+
+  describe("retained GATT invalidation", () => {
+    const connection = "1";
+    const discover = { type: "discoverGatt", connection } as const;
+    const timeout = { domain: "delivery", code: "bleng.timeout", message: "idle" };
+    const waits = () => invoke.mock.calls
+      .filter(([command]) => command === "plugin:bleng|gatt_invalidated")
+      .map(([, args]) => args);
+
+    it("publishes discovery before an already retained invalidation", async () => {
+      replies.set("gatt_invalidated", [undefined]);
+      const { channel, frames } = await send(discover);
+      await vi.waitFor(() => expect(frames).toEqual([
+        { type: "gatt", connection, session: "3", services: [] },
+        { type: "gattInvalidated", connection, session: "3" },
+      ]));
+      expect(waits()).toHaveLength(1);
+      channel.close();
+    });
+
+    it("retries idle waits for the exact session without a subscription and rejects stale clicks", async () => {
+      const session = "18446744073709551615";
+      const first = deferred();
+      const second = deferred();
+      replies.set("wait_operation", [{ session, services: [] }, { session, services: [] }]);
+      replies.set("gatt_invalidated", [first.promise, second.promise]);
+      const { channel, frames } = await send(discover);
+      await vi.waitFor(() => expect(frames[0]?.type).toBe("gatt"));
+      channel.send(discover);
+      await settle();
+      const address = { connection, session, timeoutMs: 30_000 };
+      expect(waits()).toEqual([address]);
+      first.reject(timeout);
+      await settle();
+      expect(waits()).toEqual([address, address]);
+      second.resolve(undefined);
+      await settle();
+      expect(frames.filter((frame) => frame.type !== "gatt")).toEqual([{ type: "gattInvalidated", connection, session }]);
+      expect(frames.reduce(apply, initialState()).connections[connection]?.gattSession).toBeNull();
+      channel.send({ type: "readCharacteristic", connection, session, characteristic: "2" });
+      await settle();
+      expect(frames.at(-1)).toMatchObject({ type: "error", code: "stale_session" });
+      expect(argsOf("begin_read_characteristic")).toBeUndefined();
+      channel.close();
+    });
+
+    it("withdraws unobserved addresses, keeps disable authority and accepts rediscovery", async () => {
+      const lost = deferred();
+      const target = { connection, session: "3", characteristic: "2" };
+      replies.set("gatt_invalidated", [lost.promise]);
+      const { channel, frames } = await send(discover);
+      await vi.waitFor(() => expect(waits()).toHaveLength(1));
+      channel.send({ type: "subscribe", ...target, mode: "platformDefault" });
+      await settle();
+      lost.reject({ domain: "operation", code: "bleng.not_ready.gatt_not_ready", message: "evicted" });
+      await settle();
+      expect(frames.map((f) => f.type)).toEqual(["gatt", "subscribed", "error"]);
+      expect(frames[2]).toMatchObject({ code: "bleng.not_ready.gatt_not_ready", message: "evicted" });
+      const state = frames.reduce(apply, initialState());
+      expect(state.connections[connection]).toMatchObject({
+        gattSession: null, unverifiedSession: "3", services: [], subscriptions: { "2": "42" },
+      });
+      expect(state.log.at(-1)?.text).toContain("observation lost");
+      expect(apply(state, frames[0]!)).toBe(state);
+      channel.send({ type: "readCharacteristic", ...target });
+      await settle();
+      expect(frames.at(-1)).toMatchObject({ code: "stale_session" });
+      expect(argsOf("begin_read_characteristic")).toBeUndefined();
+      channel.send({ type: "unsubscribe", connection, session: "3", subscription: "42" });
+      await settle();
+      expect(frames.at(-1)?.type).toBe("unsubscribed");
+      expect(waits()).toHaveLength(1);
+      replies.set("wait_operation", [{ session: "5", services: [] }]);
+      channel.send(discover);
+      await settle();
+      const fresh = frames.reduce(apply, initialState());
+      expect(fresh.connections[connection]?.gattSession).toBe("5");
+      expect(apply(fresh, frames[2]!)).toBe(fresh);
+      channel.close();
+    });
+
+    it("keeps watching a quiet session across successive full idle deadlines", async () => {
+      const polls = Array.from({ length: 5 }, () => deferred());
+      replies.set("gatt_invalidated", polls.map((poll) => poll.promise));
+      const { channel, frames } = await send(discover);
+      await vi.waitFor(() => expect(waits()).toHaveLength(1));
+      const clock = vi.spyOn(performance, "now");
+      let now = performance.now();
+      try {
+        for (const poll of polls.slice(0, -1)) {
+          now += 30_000;
+          clock.mockReturnValue(now);
+          poll.reject(timeout);
+          await settle();
+        }
+        expect(waits()).toHaveLength(5);
+        expect(frames.map((frame) => frame.type)).toEqual(["gatt"]);
+        polls.at(-1)!.resolve(undefined);
+        await settle();
+        expect(frames.at(-1)?.type).toBe("gattInvalidated");
+      } finally {
+        clock.mockRestore();
+        channel.close();
+      }
+    });
+
+    it("bounds repeated immediate timeouts and reports lost observation without a native end", async () => {
+      const idle = deferred();
+      replies.set("gatt_invalidated", Array(5).fill(idle.promise));
+      const { channel, frames } = await send(discover);
+      await vi.waitFor(() => expect(waits()).toHaveLength(1));
+      idle.reject(timeout);
+      await settle();
+      expect(waits()).toHaveLength(3);
+      expect(frames.map((f) => f.type)).toEqual(["gatt", "error"]);
+      expect(frames[1]).toMatchObject({ code: "bleng.timeout" });
+      expect(frames.reduce(apply, initialState()).connections[connection]?.gattSession).toBeNull();
+      channel.close();
+    });
+
+    it("ignores a failed watch for an already replaced session", async () => {
+      const old = deferred();
+      replies.set("gatt_invalidated", [old.promise]);
+      replies.set("wait_operation", [{ session: "3", services: [] }, { session: "5", services: [] }]);
+      const { channel, frames } = await send(discover);
+      await vi.waitFor(() => expect(waits()).toHaveLength(1));
+      channel.send(discover);
+      await settle();
+      old.reject(new Error("lost old observation"));
+      await settle();
+      expect(frames.map((f) => f.type)).toEqual(["gatt", "gatt"]);
+      expect(frames.reduce(apply, initialState()).connections[connection]?.gattSession).toBe("5");
+      channel.close();
+    });
+
+    it.each(["before", "after"])("keeps a replacement when the old watch resolves %s its receipt", async (when) => {
+      const old = deferred();
+      const next = deferred();
+      const replacement = deferred();
+      replies.set("gatt_invalidated", [old.promise, next.promise]);
+      replies.set("wait_operation", [{ session: "3", services: [] }, replacement.promise]);
+      const { channel, frames } = await send(discover);
+      await vi.waitFor(() => expect(frames[0]?.type).toBe("gatt"));
+      channel.send(discover);
+      await settle();
+      if (when === "before") old.resolve(undefined);
+      await settle();
+      replacement.resolve({ session: "5", services: [] });
+      await settle();
+      if (when === "after") old.resolve(undefined);
+      await settle();
+      expect(frames.at(-1)).toMatchObject({ type: "gatt", session: "5" });
+      expect(frames.reduce(apply, initialState()).connections[connection]?.gattSession).toBe("5");
+      expect(waits().map((args) => args.session)).toEqual(["3", "5"]);
+      next.resolve(undefined);
+      await settle();
+      expect(frames.at(-1)).toEqual({ type: "gattInvalidated", connection, session: "5" });
+      channel.close();
+    });
+
+    it.each(["watch", "refresh"])("applies a refresh once when the %s finishes first", async (first) => {
+      const invalidation = deferred();
+      const refresh = deferred();
+      replies.set("gatt_invalidated", [invalidation.promise]);
+      replies.set("begin_gatt_cache_refresh", [{ operation: 10 }]);
+      replies.set("wait_operation", [{ session: "3", services: [] }, refresh.promise, { session: "7", services: [] }]);
+      const { channel, frames } = await send(discover);
+      await vi.waitFor(() => expect(frames[0]?.type).toBe("gatt"));
+      channel.send({ type: "refreshGattCache", connection });
+      await settle();
+      const [winner, late] = first === "watch" ? [invalidation, refresh] : [refresh, invalidation];
+      winner.resolve(undefined);
+      await settle();
+      expect(frames[1]?.type).toBe(first === "watch" ? "gattInvalidated" : "gattCacheRefreshed");
+      channel.send(discover);
+      await settle();
+      late.resolve(undefined);
+      await settle();
+      expect(frames).toHaveLength(3);
+      expect(frames.at(-1)).toMatchObject({ type: "gatt", session: "7" });
+      channel.close();
+    });
+
+    it("ignores a retired wait after a passive end and reattach with identical ids", async () => {
+      const end = deferred();
+      const retired = deferred();
+      const current = deferred();
+      replies.set("connection_end", [end.promise]);
+      replies.set("gatt_invalidated", [retired.promise, current.promise]);
+      const { channel, frames } = await send({ type: "connect", peripheral: "1", autoConnect: false });
+      await vi.waitFor(() => expect(frames[0]?.type).toBe("connected"));
+      channel.send(discover);
+      await vi.waitFor(() => expect(waits()).toHaveLength(1));
+      end.resolve({ connection, reason: "unrequested", message: null });
+      await vi.waitFor(() => expect(frames[2]?.type).toBe("connectionEnded"));
+      replies.set("status", [{ ...startView, connections: [{ connection }] }]);
+      channel.send({ type: "status" });
+      await vi.waitFor(() => expect(frames[3]?.type).toBe("hello"));
+      channel.send(discover);
+      await vi.waitFor(() => expect(waits()).toHaveLength(2));
+      retired.resolve(undefined);
+      await settle();
+      const state = frames.reduce(apply, initialState());
+      expect(state.linkEnds).toBe(1);
+      expect(state.connections[connection]?.gattSession).toBe("3");
+      current.resolve(undefined);
+      await settle();
+      expect(frames.slice(5)).toEqual([{ type: "gattInvalidated", connection, session: "3" }]);
+      channel.close();
+    });
+
+    it.each(["disconnect", "quit", "close"])("stops retrying after %s", async (release) => {
+      const wait = deferred();
+      replies.set("gatt_invalidated", [wait.promise]);
+      replies.set("begin_disconnect", [{ operation: 11 }]);
+      const { channel, frames } = await send(discover);
+      await vi.waitFor(() => expect(waits()).toHaveLength(1));
+      if (release === "close") channel.close();
+      else if (release === "quit") channel.send({ type: "quit" });
+      else channel.send({ type: "disconnect", connection });
+      await settle();
+      wait.reject(timeout);
+      await settle();
+      expect(waits()).toHaveLength(1);
+      const terminal = release === "quit" ? ["bye"] : release === "disconnect" ? ["disconnected"] : [];
+      expect(frames.map((frame) => frame.type)).toEqual(["gatt", ...terminal]);
+      if (release !== "disconnect") expect(channel.send(discover)).toBe(false);
+      channel.close();
+    });
+  });
+
+  it("projects the newest simultaneous discovery and ignores a refresh of the previous session", async () => {
+    const connection = "1";
+    const discovery = { type: "discoverGatt", connection } as const;
+    const older = deferred();
+    const refresh = deferred();
+    const session = "18446744073709551615";
+    const stale = "18446744073709551614";
+    replies.set("begin_gatt_cache_refresh", [refresh.promise]);
+    replies.set("wait_operation", [{ session: "9", services: [] }, older.promise, { session, services: [] }]);
+    const { channel, frames } = await send(discovery);
+    await vi.waitFor(() => expect(frames[0]?.type).toBe("gatt"));
+    channel.send({ type: "refreshGattCache", connection });
+    channel.send(discovery);
+    channel.send(discovery);
+    await vi.waitFor(() => expect(frames[1]).toMatchObject({ type: "gatt", session }));
+    older.resolve({ session: stale, services: [] });
+    refresh.resolve({ operation: 10 });
+    await settle();
+    expect(frames).toHaveLength(2);
+    const read = { type: "readCharacteristic", connection, characteristic: "2" } as const;
+    channel.send({ ...read, session: stale });
+    await vi.waitFor(() => expect(frames.at(-1)).toMatchObject({ type: "error", code: "stale_session" }));
+    expect(argsOf("begin_read_characteristic")).toBeUndefined();
+    replies.set("wait_operation", [{ value: "AQ==" }]);
+    channel.send({ ...read, session });
+    await vi.waitFor(() => expect(frames.at(-1)).toMatchObject({ type: "read", session }));
+    channel.close();
+  });
+
+  it("preserves a newer discovery between two refresh completions and accepts independent link facts", async () => {
+    const connection = "1";
+    const discovery = { type: "discoverGatt", connection } as const;
+    const refresh = { type: "refreshGattCache", connection } as const;
+    const { channel, frames } = await send(discovery);
+    await vi.waitFor(() => expect(frames[0]?.type).toBe("gatt"));
+    const slow = deferred();
+    replies.set("begin_gatt_cache_refresh", [{ operation: 11 }, { operation: 12 }]);
+    replies.set("begin_read_rssi", [{ operation: 13 }]);
+    replies.set("wait_operation", [slow.promise, undefined, { session: "7", services: [] }, -47]);
+    channel.send(refresh);
+    channel.send(refresh);
+    await vi.waitFor(() => expect(frames[1]?.type).toBe("gattCacheRefreshed"));
+    channel.send(discovery);
+    channel.send({ type: "readRssi", connection });
+    await vi.waitFor(() => expect(frames).toHaveLength(4));
+    slow.resolve(undefined);
+    await settle();
+    expect(frames).toHaveLength(4);
+    expect(frames.reduce(apply, initialState()).connections[connection]).toMatchObject({
+      gattSession: "7", values: { rssi: "-47 dBm" },
+    });
+    channel.close();
+  });
+
+  it("keeps the refresh barrier through a late begin, stale rediscovery and delayed enable", async () => {
+    const connection = "1";
+    const discovery = { type: "discoverGatt", connection } as const;
+    const target = { connection, session: "3", characteristic: "2" };
+    const { channel, frames } = await send(discovery);
+    await vi.waitFor(() => expect(frames[0]?.type).toBe("gatt"));
+    const delayed = deferred();
+    const enable = deferred();
+    replies.set("begin_discover_gatt", [delayed.promise]);
+    replies.set("wait_subscription_enabled", [enable.promise]);
+    replies.set("begin_gatt_cache_refresh", [{ operation: 11 }]);
+    channel.send(discovery);
+    channel.send({ type: "subscribe", ...target, mode: "platformDefault" });
+    channel.send({ type: "refreshGattCache", connection });
+    await vi.waitFor(() => expect(frames[1]?.type).toBe("gattCacheRefreshed"));
+    replies.set("wait_operation", [{ session: "4", services: [] }]);
+    delayed.resolve({ operation: 12 });
+    enable.resolve({ subscription: "42", actualMode: "notification" });
+    await settle();
+    replies.set("wait_operation", [{ session: "3", services: [] }, { session: "10", services: [] }]);
+    channel.send(discovery);
+    channel.send({ type: "readCharacteristic", ...target });
+    await settle();
+    expect(frames.slice(2)).toEqual([expect.objectContaining({ type: "error", code: "stale_session" })]);
+    expect(argsOf("begin_read_characteristic")).toBeUndefined();
+    expect(argsOf("subscription_next")).toBeUndefined();
+    channel.send(discovery);
+    await vi.waitFor(() => expect(frames.at(-1)).toMatchObject({ type: "gatt", session: "10" }));
+    channel.close();
+  });
+
+  it("invalidates the live subscription's session and ignores a draining lane from the previous one", async () => {
+    const target = { connection: "1", session: "3", characteristic: "2" };
+    const discovery = { type: "discoverGatt", connection: "1" } as const;
+    const previous = deferred();
+    const current = deferred();
+    pulls.push(previous.promise, current.promise);
+    const { channel, frames } = await send({ type: "subscribe", ...target, mode: "platformDefault" });
+    await vi.waitFor(() => expect(frames[0]?.type).toBe("subscribed"));
+    replies.set("wait_operation", [{ session: "5", services: [] }]);
+    channel.send(discovery);
+    await vi.waitFor(() => expect(frames[1]?.type).toBe("gatt"));
+    replies.set("wait_subscription_enabled", [{ subscription: "43", actualMode: "notification" }]);
+    channel.send({ type: "subscribe", ...target, session: "5", mode: "platformDefault" });
+    await vi.waitFor(() => expect(frames[2]?.type).toBe("subscribed"));
+    const end = { kind: "ended", connection: "1", reason: "gattInvalidated" };
+    previous.resolve({ ...end, session: "3", subscription: "42" });
+    await settle();
+    expect(frames).toHaveLength(3);
+    current.resolve({ ...end, session: "5", subscription: "43" });
+    await vi.waitFor(() => expect(frames[3]).toMatchObject({ type: "notificationEnded", subscription: "43" }));
+    channel.send({ type: "readCharacteristic", ...target, session: "5" });
+    await vi.waitFor(() => expect(frames[4]).toMatchObject({ type: "error", code: "stale_session" }));
+    expect(argsOf("begin_read_characteristic")).toBeUndefined();
+    channel.close();
+  });
+
+  it("keeps a newer enable when simultaneous subscription replies arrive out of order", async () => {
+    const target = { connection: "1", session: "3", characteristic: "2" };
+    const subscribe = { type: "subscribe", ...target, mode: "platformDefault" } as const;
+    const older = deferred();
+    replies.set("wait_subscription_enabled", [older.promise, { subscription: "9007199254740993", actualMode: "notification" }]);
+    const { channel, frames } = await send(subscribe);
+    channel.send(subscribe);
+    await vi.waitFor(() => expect(frames[0]).toMatchObject({ type: "subscribed", subscription: "9007199254740993" }));
+    older.resolve({ subscription: "9007199254740992", actualMode: "notification" });
+    await settle();
+    expect(frames).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|subscription_next")).toHaveLength(1);
+    channel.close();
+  });
+
+  it.each(["passive", "requested"])("retires in-flight operations and snapshots at a %s end", async (how) => {
+    const end = deferred();
+    const status = deferred();
+    const result = deferred();
+    const connection = "1";
+    replies.set("connection_end", [end.promise]);
+    const { channel, frames } = await send({ type: "connect", peripheral: "1", autoConnect: false });
+    await vi.waitFor(() => expect(frames[0]?.type).toBe("connected"));
+    replies.set("status", [status.promise]);
+    replies.set("begin_read_rssi", [{ operation: 11 }]);
+    replies.set("begin_query_mtu", [{ operation: 12 }]);
+    replies.set("begin_bond", [{ operation: 13 }]);
+    replies.set("wait_operation", [
+      result.promise.then(() => ({ session: "3", services: [] })),
+      result.promise.then(() => -45),
+      result.promise.then(() => ({ mtu: 247, maximumWriteWithResponse: 244, maximumWriteWithoutResponse: 244 })),
+      result.promise.then(() => ({ state: "bonded" })),
+    ]);
+    channel.send({ type: "status" });
+    channel.send({ type: "discoverGatt", connection });
+    channel.send({ type: "readRssi", connection });
+    channel.send({ type: "queryMtu", connection });
+    channel.send({ type: "createBond", connection, pin: null });
+    await vi.waitFor(() => expect(replies.get("wait_operation")).toHaveLength(0));
+    if (how === "passive") {
+      end.resolve({ connection, reason: "unrequested", message: null });
+    } else {
+      replies.set("begin_disconnect", [{ operation: 14 }]);
+      channel.send({ type: "disconnect", connection });
+    }
+    await vi.waitFor(() => expect(frames[1]?.type).toBe(how === "passive" ? "connectionEnded" : "disconnected"));
+    status.resolve({ ...startView, connections: [{ connection }] });
+    result.resolve(undefined);
+    await settle();
+    expect(frames).toHaveLength(2);
+    channel.send({ type: "readCharacteristic", connection, session: "3", characteristic: "2" });
+    await vi.waitFor(() => expect(frames[2]?.type).toBe("error"));
+    expect(argsOf("begin_read_characteristic")).toBeUndefined();
+    channel.close();
+  });
+
+  it("allows a fresh reattach and fences results captured by the previous owner of that id", async () => {
+    const connection = "1";
+    const discovery = { type: "discoverGatt", connection } as const;
+    const previous = deferred();
+    const live = { ...startView, connections: [{ connection }] };
+    const { channel, frames } = await send({ type: "connect", peripheral: "1", autoConnect: false });
+    await vi.waitFor(() => expect(frames[0]?.type).toBe("connected"));
+    replies.set("wait_operation", [previous.promise, { session: "5", services: [] }]);
+    channel.send(discovery);
+    replies.set("status", [startView, live]);
+    channel.send({ type: "status" });
+    await vi.waitFor(() => expect(frames[1]).toMatchObject({ type: "hello", connections: [] }));
+    channel.send({ type: "status" });
+    await vi.waitFor(() => expect(frames[2]).toMatchObject({ type: "hello", connections: [connection] }));
+    channel.send(discovery);
+    await vi.waitFor(() => expect(frames[3]).toMatchObject({ type: "gatt", session: "5" }));
+    previous.resolve({ session: "10", services: [] });
+    await settle();
+    expect(frames).toHaveLength(4);
+    channel.close();
+  });
+
+  it("drops late operation and connect receipts after the window closes", async () => {
+    const discovery = deferred();
+    const connect = deferred();
+    replies.set("wait_operation", [discovery.promise]);
+    replies.set("wait_connect", [connect.promise]);
+    const { channel, frames } = await send({ type: "discoverGatt", connection: "1" });
+    channel.send({ type: "connect", peripheral: "2", autoConnect: false });
+    await vi.waitFor(() => expect(argsOf("wait_connect")).toBeDefined());
+    channel.close();
+    connect.resolve({ connection: "2" });
+    discovery.resolve({ session: "3", services: [] });
+    await settle();
+    expect(frames).toEqual([]);
+    expect(argsOf("connection_end")).toBeUndefined();
   });
 
   it("adopts an inventory key as an explicit step", async () => {
@@ -454,13 +1078,13 @@ describe("the typed Tauri surface", () => {
 });
 
 describe("the browser carrier", () => {
-  it("sends the request as JSON on an open socket", () => {
+  it("only tracks connects sent on an open socket, including during reconnect", () => {
     vi.unstubAllGlobals();
     const listeners = new Map<string, (event: unknown) => void>();
     const sockets: FakeSocket[] = [];
     class FakeSocket {
       static OPEN = 1;
-      readyState = 1;
+      readyState = 0;
       sent: string[] = [];
       constructor(
         public url: string,
@@ -486,12 +1110,28 @@ describe("the browser carrier", () => {
       onFrame: (frame) => frames.push(frame),
       onClose: vi.fn(),
     });
+    const socket = sockets[0]!;
+    let state = initialState();
+    const connect = () => sendRequest(transport, {
+      type: "connect", requestId: "attempt", peripheral: "1", autoConnect: false,
+    }, (update) => { state = update(state); });
+    connect();
+    expect(socket.sent).toEqual([]);
+    socket.readyState = FakeSocket.OPEN;
     listeners.get("open")?.({});
+    state = apply(state, {
+      ...startView, type: "hello", protocolVersion: PROTOCOL_VERSION, clientId: "test",
+      connections: [], subscriptions: [],
+    });
+    expect(state.pending).toEqual([]);
     expect(opened).toHaveBeenCalled();
     expect(sockets[0]?.protocols).toEqual(["bleng-token.t0ken"]);
 
     transport.send({ type: "status" });
     expect(JSON.parse(sockets[0]?.sent[0] ?? "null")).toEqual({ type: "status" });
+    connect();
+    expect(JSON.parse(socket.sent[1]!)).toMatchObject({ type: "connect", requestId: "attempt" });
+    expect(state.pending).toEqual([{ requestId: "attempt", peripheral: "1" }]);
 
     listeners.get("message")?.({ data: JSON.stringify({ type: "bye" }) });
     expect(frames).toEqual([{ type: "bye" }]);

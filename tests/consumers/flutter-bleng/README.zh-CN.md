@@ -36,13 +36,19 @@ pixi run just flutter::apps-test
 # 构建 R8 混淆压缩 Release APK（arm64-v8a + x86_64）并校验 BlengSeam 28/28 个 JNI 静态入口完好保留：
 pixi run just flutter::consumer-android-minify
 
-# 构建 macOS 桌面工作台与 iOS 模拟器未签名包：
+# 为两个 Apple 平台准备同一份静态 SwiftPM 二进制
+pixi run just ffi::apple-bleng-package
+pixi run python -m tools.react_native.stage_apple
+
+# 构建 macOS 调试应用并核验 FFI 符号，然后构建 iOS 模拟器应用
 pixi run just flutter::consumer-macos-build
 pixi run just flutter::consumer-ios-sim-build
 
-# 构建物理 iPhone 签名的 Release Runner.app（自动从本地忽略的 blehub.local.toml 读取 Apple Team ID，工程内零硬编码）：
+# 构建物理 iPhone 签名的 Release Runner.app（自动从本地忽略的 blengine.local.toml 读取 Apple Team ID，工程内零硬编码）：
 pixi run just flutter::consumer-ios-device-build
 ```
+
+从动态链接迁移时，旧构建可能留下 `bleng_ffi.framework`。如果导出检查发现第二份镜像，请移走生成的 `build/macos/` 目录后重新构建。打包 Flutter 和 Apple 产物后，可运行 `pixi run just flutter::macos-archive-smoke` 在仓库外验证归档。
 
 ## 真机托管 18 场景 RF 序列与手动配对检查
 

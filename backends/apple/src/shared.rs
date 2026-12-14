@@ -38,7 +38,7 @@ pub(crate) fn shared(io_timeout: Duration) -> Shared {
 ///   callback cannot complete a new operation.
 /// * A write parked for write capacity was never handed to CoreBluetooth, so nothing native can
 ///   answer late: only that write times out and the lane moves on; the link stays up.
-/// * An orphan fence (see `Connection::orphan`) whose native reply never came is lifted.
+/// * An unanswered orphan retires the link too: a deadline cannot drain a native callback.
 ///
 /// Every CoreBluetooth message is sent inside the same state-lock section that decided it, so a
 /// command that reuses the peer (a new `connect`) is ordered strictly before or after the cancel.
@@ -53,24 +53,29 @@ pub(crate) fn expire_locked(
     token: u64,
     events: &mut Vec<BleEvent>,
 ) {
+    if state.disposed {
+        return;
+    }
+    if connection_value == 0 && state.recovery_watchdog.take_if_matching(token).is_some() {
+        events.push(BleEvent::BackendError {
+            error: bleng_backend_kit::event_error(
+                BleErrorCategory::Timeout,
+                "the replacement CoreBluetooth manager did not report its state before the deadline",
+            ),
+        });
+        return;
+    }
     let connection_id = ConnectionId {
         value: connection_value,
     };
-    let timers = state.timers.clone();
     let Some(connection) = state.connection_mut(connection_id) else {
         return;
     };
-    if connection.orphan_watchdog.take_if_matching(token).is_some() {
-        tracing::warn!(
-            target: "bleng_backend_apple::watchdog",
-            connection = connection_value,
-            "CoreBluetooth never answered a request whose GATT session was invalidated; lifting the lane fence"
-        );
-        connection.clear_orphan(timers.as_ref());
-        drive_io(state, connection_id, events);
-        return;
-    }
-    let Some(kind) = connection.watchdog.take_if_matching(token) else {
+    let kind = if connection.orphan_watchdog.take_if_matching(token).is_some() {
+        WatchdogKind::Io
+    } else if let Some(kind) = connection.watchdog.take_if_matching(token) {
+        kind
+    } else {
         return;
     };
     let timeout = bleng_backend_kit::event_error(
@@ -96,34 +101,9 @@ pub(crate) fn expire_locked(
             }
             drive_io(state, connection_id, events);
         }
-        WatchdogKind::CancelConnectDrain => {
-            let has_pending_reconnect = matches!(
-                state.connection(connection_id).map(|c| c.phase),
-                Some(crate::model::ConnectionPhase::CancellingConnect {
-                    pending_reconnect: Some(_),
-                })
-            );
-            if !has_pending_reconnect {
-                cancel_native_link(state, connection_id);
-            }
-            let Some(connection) = state.remove_connection(connection_id) else {
-                return;
-            };
-            if let crate::model::ConnectionPhase::CancellingConnect {
-                pending_reconnect: Some(pending),
-            } = connection.phase
-            {
-                crate::connection::promote_pending_reconnect(
-                    state,
-                    pending,
-                    connection.identifier,
-                    events,
-                );
-            }
-        }
-        WatchdogKind::Disconnect => {
+        WatchdogKind::CancelConnectDrain | WatchdogKind::Disconnect => {
             cancel_native_link(state, connection_id);
-            let Some(connection) = state.remove_connection(connection_id) else {
+            let Some(connection) = state.quarantine_connection(connection_id) else {
                 return;
             };
             let disconnect_timeout = bleng_backend_kit::event_error(
@@ -133,10 +113,9 @@ pub(crate) fn expire_locked(
             match connection.phase {
                 crate::model::ConnectionPhase::CancellingConnect { pending_reconnect } => {
                     if let Some(pending) = pending_reconnect {
-                        crate::connection::promote_pending_reconnect(
-                            state,
+                        crate::connection::push_pending_reconnect_failure(
                             pending,
-                            connection.identifier,
+                            disconnect_timeout,
                             events,
                         );
                     }
@@ -217,12 +196,12 @@ pub(crate) fn cancel_native_link(state: &State, connection_id: ConnectionId) {
 /// The callback's own events are already lost (its state section unwound), so the backend fails
 /// closed instead of guessing what was half-done: the panic is reported as a `BackendError`, and
 /// when the callback named a connected peer, that link is retired like a watchdog expiry so every
-/// command still pending on it receives a terminal. A connecting or disconnecting link is left to
-/// the platform callback it is already waiting for.
+/// command still pending on it receives a terminal. Pending connects fail immediately, but their
+/// peer identifiers stay fenced until CoreBluetooth reports a native terminal.
 pub(crate) fn fail_closed_after_panic(
     state: &mut State,
     callback: &str,
-    peripheral: Option<&CBPeripheral>,
+    identifier: Option<&str>,
     events: &mut Vec<BleEvent>,
 ) {
     if state.disposed {
@@ -233,12 +212,9 @@ pub(crate) fn fail_closed_after_panic(
     events.push(BleEvent::BackendError {
         error: mapper::internal_error(&detail),
     });
-    let Some(connection_id) = peripheral.and_then(|peripheral| {
-        state
-            .connection_by_identifier
-            .get(&identifier_of(peripheral))
-            .copied()
-    }) else {
+    let Some(connection_id) =
+        identifier.and_then(|id| state.connection_by_identifier.get(id).copied())
+    else {
         return;
     };
     let failure = mapper::internal_error(&detail);
@@ -257,7 +233,7 @@ pub(crate) fn fail_closed_after_panic(
     match phase {
         Some(crate::model::ConnectionPhase::Connecting) => {
             cancel_native_link(state, connection_id);
-            if let Some(connection) = state.remove_connection(connection_id) {
+            if let Some(connection) = state.quarantine_connection(connection_id) {
                 crate::connection::push_connect_failure(&connection, failure, events);
             }
         }
@@ -265,7 +241,7 @@ pub(crate) fn fail_closed_after_panic(
             pending_reconnect: Some(_),
         }) => {
             cancel_native_link(state, connection_id);
-            if let Some(connection) = state.remove_connection(connection_id)
+            if let Some(connection) = state.quarantine_connection(connection_id)
                 && let crate::model::ConnectionPhase::CancellingConnect {
                     pending_reconnect: Some(pending),
                 } = connection.phase

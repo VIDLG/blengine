@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,22 +12,23 @@ from tests.peripherals.nrf52840 import desktop_session
 
 CONFIG = """
 [peripheral_nrf52840.devices.dk_a]
-probe_serial = "001050252028"
-port = "/dev/cu.usbmodem0010502520281"
+probe_serial = "001000000101"
+port = "/dev/cu.usbmodem0010000001011"
 profile = "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-a.json"
 
 [peripheral_nrf52840.devices.dk_b]
-probe_serial = "001050251479"
-port = "/dev/cu.usbmodem0010502514791"
+probe_serial = "001000000100"
+port = "/dev/cu.usbmodem0010000001001"
 profile = "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-b.json"
 """
 
 
+@patch.dict(os.environ, {}, clear=True)
 class DesktopSessionTests(unittest.TestCase):
     def config(self, text: str = CONFIG) -> Path:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        path = Path(temporary.name) / "blehub.local.toml"
+        path = Path(temporary.name) / "blengine.local.toml"
         path.write_text(text, encoding="utf-8")
         return path
 
@@ -36,11 +38,61 @@ class DesktopSessionTests(unittest.TestCase):
         b = desktop_session.resolve_inputs(config, "b")
         self.assertEqual(a.contract.name, "multifunction-rf-v2-a.json")
         self.assertEqual(b.contract.name, "multifunction-rf-v2-b.json")
-        self.assertEqual(a.port, "/dev/cu.usbmodem0010502520281")
-        self.assertEqual(b.port, "/dev/cu.usbmodem0010502514791")
+        self.assertEqual(a.port, "/dev/cu.usbmodem0010000001011")
+        self.assertEqual(b.port, "/dev/cu.usbmodem0010000001001")
         self.assertEqual(a.service_uuid, "fd600000-0000-4000-8000-000000000000")
         self.assertEqual(b.service_uuid, "fd700000-0000-4000-8000-000000000000")
         self.assertNotEqual(a.service_uuid, b.service_uuid)
+
+    def test_slot_overrides_select_profile_and_port_without_changing_contract(
+        self,
+    ) -> None:
+        config = self.config()
+        profile = config.with_name("override.json")
+        profile.write_text('{"services": [{"uuid": "override"}]}', encoding="utf-8")
+        with patch.dict(
+            os.environ,
+            {
+                "BLENG_NRF52840_DK_A_PORT": "/dev/cu.override",
+                "BLENG_NRF52840_DK_A_PROFILE": str(profile),
+            },
+        ):
+            a = desktop_session.resolve_inputs(config, "a")
+            b = desktop_session.resolve_inputs(config, "b")
+        self.assertEqual(a.port, "/dev/cu.override")
+        self.assertEqual(a.profile, profile.resolve())
+        self.assertEqual(a.service_uuid, "override")
+        self.assertEqual(a.contract.name, "multifunction-rf-v2-a.json")
+        self.assertEqual(b.port, "/dev/cu.usbmodem0010000001001")
+        self.assertEqual(b.profile.name, "multifunction-rf-v2-b.json")
+
+    def test_single_slot_rejects_duplicate_physical_serial_and_empty_override(
+        self,
+    ) -> None:
+        config = self.config()
+        for variable, value in (
+            ("BLENG_NRF52840_DK_B_PROBE_SERIAL", "1000000101"),
+            ("BLENG_NRF52840_DK_A_PROFILE", " "),
+        ):
+            with (
+                self.subTest(variable=variable),
+                patch.dict(os.environ, {variable: value}),
+                self.assertRaises(desktop_session.DesktopSessionError),
+            ):
+                desktop_session.resolve_inputs(config, "a")
+
+    def test_only_selected_slot_needs_live_inputs(self) -> None:
+        config = self.config(CONFIG.split('port = "/dev/cu.usbmodem0010000001001"')[0])
+        self.assertEqual(desktop_session.resolve_inputs(config, "a").slot, "a")
+        with self.assertRaisesRegex(desktop_session.DesktopSessionError, r"dk_b\.port"):
+            desktop_session.resolve_inputs(config, "b")
+        with (
+            patch.dict(os.environ, {"BLENG_NRF52840_DK_B_PORT": "/dev/cu.b"}),
+            self.assertRaisesRegex(
+                desktop_session.DesktopSessionError, r"dk_b\.profile"
+            ),
+        ):
+            desktop_session.resolve_inputs(config, "b")
 
     def test_unknown_slot_and_missing_device_fail_closed(self) -> None:
         config = self.config()
@@ -51,11 +103,11 @@ class DesktopSessionTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch(
-                "tests.peripherals.nrf52840.fixture_session.identity_for_port",
-                return_value="jlink:1050252028",
+                "tests.peripherals.nrftest_fixture.fixture_session.identity_for_port",
+                return_value="jlink:1000000101",
             ),
         ):
-            empty = Path(directory) / "blehub.local.toml"
+            empty = Path(directory) / "blengine.local.toml"
             empty.write_text("[peripheral_nrf52840]\n", encoding="utf-8")
             with self.assertRaisesRegex(desktop_session.DesktopSessionError, "dk_a"):
                 desktop_session.resolve_inputs(empty, "a")
@@ -65,8 +117,8 @@ class DesktopSessionTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch(
-                "tests.peripherals.nrf52840.fixture_session.identity_for_port",
-                return_value="jlink:1050252028",
+                "tests.peripherals.nrftest_fixture.fixture_session.identity_for_port",
+                return_value="jlink:1000000101",
             ),
         ):
             root = Path(directory)

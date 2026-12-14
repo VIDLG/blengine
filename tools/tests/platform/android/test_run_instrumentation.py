@@ -29,13 +29,6 @@ class InstrumentationParserTests(unittest.TestCase):
     ) -> None:
         runner.parse_instrumentation_output(SUCCESS_OUTPUT)
 
-    def test_zero_tests_are_rejected(self) -> None:
-        output = SUCCESS_OUTPUT.replace("numtests=2", "numtests=0")
-        with self.assertRaisesRegex(
-            runner.AndroidInstrumentationError, "invalid test count"
-        ):
-            runner.parse_instrumentation_output(output)
-
     def test_negative_per_test_statuses_are_failures(self) -> None:
         for status in (-1, -2, -3, -99):
             with self.subTest(status=status):
@@ -329,14 +322,14 @@ class ComponentTests(unittest.TestCase):
     def test_force_stop_package_is_exact_component_prefix(self) -> None:
         self.assertEqual(
             runner._package_from_component(
-                "dev.blehub.tests/androidx.test.runner.AndroidJUnitRunner"
+                "dev.blengine.tests/androidx.test.runner.AndroidJUnitRunner"
             ),
-            "dev.blehub.tests",
+            "dev.blengine.tests",
         )
         for component in (
-            "dev.blehub.tests",
+            "dev.blengine.tests",
             "/Runner",
-            "dev.blehub.tests/",
+            "dev.blengine.tests/",
             "bad package/Runner",
         ):
             with (

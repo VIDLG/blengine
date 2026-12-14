@@ -6,7 +6,9 @@
 
 use std::collections::VecDeque;
 
-use bleng_core::{BleErrorCategory, BleEvent, BleEventError, CancelOutcome, CommandId};
+use bleng_core::{
+    BleErrorCategory, BleEvent, BleEventError, CancelOutcome, CommandDispatchError, CommandId,
+};
 
 use crate::{command_completed, event_error};
 
@@ -55,6 +57,11 @@ impl<Op> OperationLane<Op> {
         self.is_free()
     }
 
+    /// All accepted work in dispatch order, including the active native call.
+    pub fn pending(&self) -> impl Iterator<Item = &Op> {
+        self.active.iter().chain(&self.queue)
+    }
+
     pub fn active(&self) -> Option<&Op> {
         self.active.as_ref()
     }
@@ -76,12 +83,21 @@ impl<Op> OperationLane<Op> {
         self.queue.front()
     }
 
-    pub fn push_front(&mut self, operation: Op) {
+    /// Restore the head just removed by `pop_front` when the platform has no write capacity.
+    pub fn requeue_front(&mut self, operation: Op) {
+        debug_assert!(self.len() < bleng_core::MAX_PENDING_IO_PER_CONNECTION);
         self.queue.push_front(operation);
     }
 
-    pub fn push_back(&mut self, operation: Op) {
+    /// Admit new work against the same active-plus-queued budget as Bleng's reservations.
+    pub fn try_push_back(&mut self, operation: Op) -> Result<(), CommandDispatchError> {
+        if self.len() >= bleng_core::MAX_PENDING_IO_PER_CONNECTION {
+            return Err(CommandDispatchError::ResourceExhausted {
+                detail: "the connection's native I/O queue is full".to_owned(),
+            });
+        }
         self.queue.push_back(operation);
+        Ok(())
     }
 
     pub fn pop_front(&mut self) -> Option<Op> {

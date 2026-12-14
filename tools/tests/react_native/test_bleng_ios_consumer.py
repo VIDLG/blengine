@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from tools.react_native import ios_consumer as consumer
+from tools.react_native import ios_device_build
 
 
 def _seed_formal_tree(root: Path) -> dict[str, Path]:
@@ -18,9 +20,8 @@ def _seed_formal_tree(root: Path) -> dict[str, Path]:
     pkg = host / "node_modules/@blengine/react-native-bleng"
     staged = root / ".work/staged/apple-bleng"
     files = {
-        ios / "BleHubBlengHost.xcodeproj/project.pbxproj": "// project\n",
-        ios
-        / "BleHubBlengHostNativeTests/BleHubBlengHostNativeTests.swift": "import XCTest\n",
+        ios / "BlengHost.xcodeproj/project.pbxproj": "// project\n",
+        ios / "BlengHostNativeTests/BlengHostNativeTests.swift": "import XCTest\n",
         pkg / "package.json": json.dumps(
             {"name": "@blengine/react-native-bleng", "version": "0.2.0"}
         ),
@@ -53,15 +54,14 @@ def _seed_formal_tree(root: Path) -> dict[str, Path]:
         "FORMAL_SPM_IMAGE": pkg / "apple/BlengFfiNative.xcframework",
         "RN_STAGED_ROOT": staged,
         "XCODE_ENV_LOCAL": ios / ".xcode.env.local",
-        "HOST_XCODEPROJ": ios / "BleHubBlengHost.xcodeproj",
-        "HOST_PROJECT": ios / "BleHubBlengHost.xcodeproj/project.pbxproj",
+        "HOST_XCODEPROJ": ios / "BlengHost.xcodeproj",
+        "HOST_PROJECT": ios / "BlengHost.xcodeproj/project.pbxproj",
         "SPM_SETUP_SCRIPT": host
         / "node_modules/react-native/scripts/setup-apple-spm.js",
         "SPM_AUTOLINKING_MANIFEST": ios / "build/generated/autolinking/Package.swift",
         "SPM_XCFRAMEWORKS_MANIFEST": ios / "build/xcframeworks/Package.swift",
         "HOST_DERIVED_DATA": ios / "build/simulator-derived",
-        "NATIVE_TEST_SOURCE": ios
-        / "BleHubBlengHostNativeTests/BleHubBlengHostNativeTests.swift",
+        "NATIVE_TEST_SOURCE": ios / "BlengHostNativeTests/BlengHostNativeTests.swift",
         "SPM_LOG": root / ".work/logs/spm.log",
         "BUILD_LOCK": root / ".work/lock/spm-build.lock",
         "HOST_LOG": root / ".work/logs/host.log",
@@ -71,6 +71,25 @@ def _seed_formal_tree(root: Path) -> dict[str, Path]:
 
 
 class BlengIosConsumerSwiftpmTests(unittest.TestCase):
+    def test_device_manifest_matches_current_host_and_built_sdk(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            products = Path(directory)
+            app = products / "Debug-iphoneos/BlengHost.app"
+            app.mkdir(parents=True)
+            (app / "Info.plist").write_bytes(
+                plistlib.dumps({"DTSDKName": "iphoneos27.2"})
+            )
+            for stale in (
+                "PreviousHost_iphoneos27.2",
+                "BlengHost_iphoneos26.0",
+                "BlengHost_iphonesimulator27.2",
+            ):
+                (products / f"{stale}-arm64.xctestrun").touch()
+            self.assertIsNone(ios_device_build._device_manifest(app))
+            expected = products / "BlengHost_iphoneos27.2-arm64.xctestrun"
+            expected.touch()
+            self.assertEqual(ios_device_build._device_manifest(app), expected)
+
     def test_ordinary_build_syncs_spm_offline_and_builds_xcodeproj(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             paths = _seed_formal_tree(Path(scratch))
@@ -84,8 +103,8 @@ class BlengIosConsumerSwiftpmTests(unittest.TestCase):
                         / "Build/Products/Debug-iphonesimulator"
                     )
                     for rel in (
-                        "BleHubBlengHost.app/BleHubBlengHost",
-                        "BleHubBlengHostNativeTests.xctest/BleHubBlengHostNativeTests",
+                        "BlengHost.app/BlengHost",
+                        "BlengHostNativeTests.xctest/BlengHostNativeTests",
                     ):
                         target = products / rel
                         target.parent.mkdir(parents=True, exist_ok=True)
@@ -119,7 +138,7 @@ class BlengIosConsumerSwiftpmTests(unittest.TestCase):
             self.assertIn("-project", xcode_cmd)
             self.assertNotIn("-workspace", xcode_cmd)
             self.assertIn(str(paths["HOST_XCODEPROJ"]), xcode_cmd)
-            self.assertIn("-only-testing:BleHubBlengHostNativeTests", xcode_cmd)
+            self.assertIn("-only-testing:BlengHostNativeTests", xcode_cmd)
             self.assertEqual(
                 paths["XCODE_ENV_LOCAL"].read_text(encoding="utf-8"),
                 "export NODE_BINARY=/usr/bin/node\n",
@@ -138,8 +157,8 @@ class BlengIosConsumerSwiftpmTests(unittest.TestCase):
                         / "Build/Products/Debug-iphonesimulator"
                     )
                     for rel in (
-                        "BleHubBlengHost.app/BleHubBlengHost",
-                        "BleHubBlengHostNativeTests.xctest/BleHubBlengHostNativeTests",
+                        "BlengHost.app/BlengHost",
+                        "BlengHostNativeTests.xctest/BlengHostNativeTests",
                     ):
                         target = products / rel
                         target.parent.mkdir(parents=True, exist_ok=True)

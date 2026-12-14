@@ -13,7 +13,7 @@ pub const FIXTURE_SERVICES: [&str; 2] = [
     "fd600000-0000-4000-8000-000000000000",
     "fd700000-0000-4000-8000-000000000000",
 ];
-pub const NAME_PREFIX: &str = "BleHubMultiRf";
+pub const NAME_PREFIX: &str = "RF-Test";
 pub const READ_ONLY_UUID: &str = "fff30000-0000-4000-8000-000000000000";
 pub const READ_WRITE_UUID: &str = "fff10000-0000-4000-8000-000000000000";
 pub const UPDATES_UUID: &str = "fff20000-0000-4000-8000-000000000000";
@@ -65,20 +65,20 @@ impl Events {
 
 pub fn assemble(backend: AppleBackend) -> (Arc<BackendGate>, Events) {
     let (sender, receiver) = mpsc::channel();
-    let hub = BackendGate::new(
+    let gate = BackendGate::new(
         Arc::new(backend),
         Arc::new(ChannelSink {
             sender: Mutex::new(sender),
         }),
     )
-    .expect("assemble the canonical hub around the Rust Apple backend");
-    (hub, Events { receiver })
+    .expect("assemble the Apple backend gate");
+    (gate, Events { receiver })
 }
 
 pub fn coordination_directory(recipe_hint: &str) -> PathBuf {
-    let path = std::env::var("BLEHUB_NRF_COORDINATION").unwrap_or_else(|_| {
+    let path = std::env::var("BLENG_RF_COORDINATION").unwrap_or_else(|_| {
         panic!(
-            "BLEHUB_NRF_COORDINATION must name the fixture coordination directory; \
+            "BLENG_RF_COORDINATION must name the fixture coordination directory; \
              run `{recipe_hint}`"
         )
     });

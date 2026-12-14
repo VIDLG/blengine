@@ -2,22 +2,21 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
+import re
+import secrets
 import signal
 import subprocess
 import sys
 import time
-from contextlib import ExitStack
+from builtins import BaseExceptionGroup
+from collections.abc import Callable
 from pathlib import Path
+
+from tests.peripherals.nrftest_fixture.direct_fixture import DirectFixture
 
 from tools.local_config import resolve_local_value
 
-from .btp_session import BtpSession
-from .btp_transport import FramedTransport
-from .direct_fixture import require_v2_coordination, serve
-from .doctor import run_profile_doctor
-from .resource_lease import port_lease
-from .serial_transport import open_serial
+from .direct_fixture import COORDINATION_MODES, require_v2_coordination, serve
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 PROFILE = (
@@ -31,40 +30,24 @@ EXPECTED_CONTRACT = (
 WORK_ROOT = PROJECT_ROOT / ".work" / "peripheral" / "nrf52840"
 PID_FILE = WORK_ROOT / "fixture.pid"
 LOG_FILE = WORK_ROOT / "fixture.log"
-READY_MARKER = "NRFTEST_GATT_FIXTURE_READY "
+READY_MARKER = "NRF52840_DIRECT_READY"
 DEFAULT_READY_TIMEOUT = 45
-DEFAULT_RF_TIMEOUT = 300
+DEFAULT_STOP_TIMEOUT = 15
 
 
 class Nrf52840Error(RuntimeError):
     pass
 
 
-def _require_fixture_request(request: Path | None) -> None:
+def _require_fixture_request(request: Path | None) -> Path:
     if request is None:
-        from .fixture_contract import load_contract
+        from tests.peripherals.nrftest_fixture.fixture_contract import load_contract
 
         load_contract(EXPECTED_CONTRACT)
         raise Nrf52840Error(
             "explicit immutable --fixture-request required; v2 contract alone is not live authorization"
         )
-
-
-def _nrftest_root() -> Path:
-    configured = resolve_local_value(
-        "toolchains", "nrftest_root", "BLEHUB_NRFTEST_ROOT", None
-    )
-    if configured.value is None:
-        raise Nrf52840Error(
-            "nRF52840 provider requires toolchains.nrftest_root in ignored "
-            + "blehub.local.toml or BLEHUB_NRFTEST_ROOT"
-        )
-    root = Path(configured.value).expanduser().resolve()
-    if not (root / "pixi.toml").is_file():
-        raise Nrf52840Error(
-            f"configured nrftest_root is not an nrftest checkout: {root}"
-        )
-    return root
+    return request
 
 
 def _port(explicit: str | None = None) -> str | None:
@@ -75,7 +58,7 @@ def _port(explicit: str | None = None) -> str | None:
             )
         return explicit
     configured = resolve_local_value(
-        "peripheral_nrf52840", "port", "BLEHUB_NRF52840_PORT", None
+        "peripheral_nrf52840", "port", "BLENG_NRF52840_PORT", None
     )
     return configured.value
 
@@ -86,28 +69,30 @@ _PROCESS_MISMATCH = "mismatch"
 _PROCESS_UNKNOWN = "unknown"
 
 
-def _process_identity() -> tuple[int, int] | None:
-    if not PID_FILE.is_file():
-        return None
+def _process_record() -> tuple[int, int, str | None] | None:
     try:
         fields = PID_FILE.read_text(encoding="utf-8").split()
-        if len(fields) not in (1, 2):
-            raise ValueError("expected PID and optional PGID")
+        if len(fields) not in (1, 2, 3):
+            raise ValueError("expected PID, optional PGID and launch ID")
         pid = int(fields[0])
-        pgid = int(fields[1]) if len(fields) == 2 else pid
-        if pid <= 0 or pgid <= 0:
-            raise ValueError("PID and PGID must be positive")
+        pgid = int(fields[1]) if len(fields) >= 2 else pid
+        if pid <= 1 or pgid != pid:
+            raise ValueError("expected a fixture process group leader")
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError) as error:
         raise Nrf52840Error(f"invalid nRF52840 fixture pid file: {PID_FILE}") from error
-    return pid, pgid
+    return pid, pgid, fields[2] if len(fields) == 3 else None
 
 
-def _pid() -> int | None:
-    identity = _process_identity()
-    return None if identity is None else identity[0]
+def _process_identity() -> tuple[int, int] | None:
+    record = _process_record()
+    return record[:2] if record is not None else None
 
 
 def _fixture_state(pid: int, pgid: int) -> str:
+    if pid <= 1 or pgid != pid or pgid == os.getpgrp():
+        return _PROCESS_MISMATCH
     try:
         actual_pgid = os.getpgid(pid)
     except ProcessLookupError:
@@ -129,7 +114,7 @@ def _fixture_state(pid: int, pgid: int) -> str:
     return _PROCESS_RUNNING
 
 
-def _write_process_identity(pid: int) -> tuple[int, int]:
+def _write_process_identity(pid: int, launch_id: str) -> tuple[int, int]:
     try:
         pgid = os.getpgid(pid)
     except ProcessLookupError as error:
@@ -145,19 +130,89 @@ def _write_process_identity(pid: int) -> tuple[int, int]:
             f"nRF52840 fixture did not create its own process group: pid={pid} pgid={pgid}"
         )
     identity = (pid, pgid)
-    PID_FILE.write_text(f"{pid} {pgid}\n", encoding="utf-8")
+    with PID_FILE.open("x", encoding="utf-8") as marker:
+        marker.write(f"{pid} {pgid} {launch_id}\n")
     return identity
 
 
-def _wait_for_exit(pid: int, pgid: int, timeout: int) -> bool:
+def _wait_for_exit(
+    pid: int, pgid: int, timeout: int, *, process: subprocess.Popen[str] | None = None
+) -> bool:
     deadline = time.monotonic() + timeout
     while True:
+        if process is not None:
+            process.poll()  # Reap our own child before probing the group.
         state = _fixture_state(pid, pgid)
         if state == _PROCESS_EXITED:
             return True
-        if state == _PROCESS_MISMATCH or time.monotonic() >= deadline:
+        if state == _PROCESS_MISMATCH:
+            raise Nrf52840Error(
+                f"fixture process group mismatch while stopping pid={pid}"
+            )
+        if time.monotonic() >= deadline:
             return False
         time.sleep(0.2)
+
+
+def _verify_launch(pid: int, launch_id: str | None) -> None:
+    # A recycled session leader can match both the recorded PID and PGID.
+    if not launch_id or re.fullmatch(r"[0-9a-f]{32}", launch_id) is None:
+        raise Nrf52840Error(f"no valid launch ID for live fixture pid={pid}")
+    try:
+        result = subprocess.run(
+            ["/bin/ps", "-ww", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            timeout=3,
+            check=False,
+        )
+        if (
+            result.returncode
+            or f"--fixture-launch={launch_id}".encode() not in result.stdout.split()
+            or os.getpgid(pid) != pid
+        ):
+            raise Nrf52840Error(f"fixture launch identity mismatch for pid={pid}")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Nrf52840Error(f"cannot verify fixture launch pid={pid}") from error
+
+
+def stop_fixture_group(
+    pid: int,
+    pgid: int,
+    timeout: int = DEFAULT_STOP_TIMEOUT,
+    *,
+    process: subprocess.Popen[str] | None = None,
+    launch_id: str | None = None,
+    check_record: Callable[[], None] | None = None,
+) -> None:
+    """Verify ownership before each signal and require the entire group to exit."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        reaped = process is not None and process.poll() is not None
+        state = _fixture_state(pid, pgid)
+        if state == _PROCESS_EXITED:
+            return
+        if (
+            state != _PROCESS_RUNNING
+            or reaped
+            or (process is not None and process.pid != pid)
+        ):
+            raise Nrf52840Error(
+                f"cannot safely stop fixture process group pid={pid} pgid={pgid} state={state}"
+            )
+        if check_record is not None:
+            check_record()
+        if process is None:
+            _verify_launch(pid, launch_id)
+        try:
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError) as error:
+            if _fixture_state(pid, pgid) == _PROCESS_EXITED:
+                return
+            raise Nrf52840Error(
+                f"cannot signal fixture process group {pgid} with {sig.name}"
+            ) from error
+        if _wait_for_exit(pid, pgid, timeout, process=process):
+            return
+    raise Nrf52840Error(f"fixture process group {pgid} did not exit after SIGKILL")
 
 
 def _alive(pid: int) -> bool:
@@ -177,60 +232,43 @@ def _tail_log(lines: int = 30) -> str:
     return "\n".join(content[-lines:])
 
 
-def _command(nrftest_root: Path, rf_timeout: int) -> list[str]:
-    pixi = shutil.which("pixi")
-    if pixi is None:
-        raise Nrf52840Error("pixi is required to run the external nrftest fixture")
-    command = [
-        pixi,
-        "run",
-        "python",
-        "-m",
-        "tools.btp_gatt_profile_probe",
-        "--profile",
-        str(PROFILE),
-        "--rf-timeout",
-        str(rf_timeout),
-        "--expected-write-role",
-        "read-write",
-        "--expected-write-hex",
-        "10",
-    ]
-    port = _port()
-    if port is not None:
-        command.extend(("--port", port))
-    return command
+def fixture_ready(log_path: Path) -> bool:
+    try:
+        with log_path.open(encoding="utf-8", errors="replace") as log:
+            return any(
+                line.rstrip("\n") == READY_MARKER or line.startswith(READY_MARKER + " ")
+                for line in log
+            )
+    except FileNotFoundError:
+        return False
 
 
 def _wait_ready(
     pid: int,
     timeout: int,
-    marker: str = READY_MARKER,
     *,
     process: subprocess.Popen[str] | None = None,
 ) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         # Reap owned children before trusting PID liveness or an old READY marker.
-        if (process is not None and process.poll() is not None) or not _alive(pid):
+        if process is not None:
+            running = process.poll() is None and _alive(pid)
+        else:
+            running = (
+                _process_identity() == (pid, pid)
+                and _fixture_state(pid, pid) == _PROCESS_RUNNING
+            )
+        if not running:
             raise Nrf52840Error(
                 "nRF52840 fixture exited before readiness:\n" + _tail_log()
             )
-        if LOG_FILE.is_file():
-            content = LOG_FILE.read_text(encoding="utf-8", errors="replace")
-            if marker in content:
-                print("nrf52840_fixture=ready")
-                return
+        if fixture_ready(LOG_FILE):
+            print("nrf52840_fixture=ready")
+            return
         time.sleep(0.2)
     raise Nrf52840Error(
         f"nRF52840 fixture did not become ready within {timeout}s:\n" + _tail_log()
-    )
-
-
-def start(*, ready_timeout: int, rf_timeout: int) -> None:
-    raise Nrf52840Error(
-        "transitional provider start is unavailable: use direct-start with an immutable "
-        "v2 --fixture-request and live image proof; no v1 fallback"
     )
 
 
@@ -241,22 +279,19 @@ def direct_serve(
     *,
     port: str | None = None,
 ) -> None:
-    require_v2_coordination(coordination_mode)
-    _require_fixture_request(fixture_request)
+    fixture_request = _require_fixture_request(fixture_request)
     port = _port(port)
     if port is None:
         raise Nrf52840Error(
             "direct nRF fixture requires peripheral_nrf52840.port or "
-            + "BLEHUB_NRF52840_PORT"
+            + "BLENG_NRF52840_PORT"
         )
-    plan = None
-    if fixture_request is not None:
-        from .fixture_session import load_session
+    from tests.peripherals.nrftest_fixture.fixture_session import load_session
 
-        plan = load_session(fixture_request)
+    plan = load_session(fixture_request)
     serve(
         port,
-        plan.profile_path if plan is not None else PROFILE,
+        plan.profile_path,
         Path(coordination_path) if coordination_path else None,
         coordination_mode,
         fixture_session=plan,
@@ -270,45 +305,43 @@ def direct_start(
     *,
     port: str | None = None,
 ) -> None:
-    require_v2_coordination(coordination_mode)
-    _require_fixture_request(fixture_request)
+    require_v2_coordination(coordination_mode, coordination_path)
+    fixture_request = _require_fixture_request(fixture_request)
     selected_port = _port(port)
     if coordination_mode == "desktop-write-reject":
+        from tests.peripherals.nrftest_fixture.fixture_session import load_session
+
         from .cancellation_control import require_multifunction
         from .desktop_fault import REQUIRED_CAPABILITIES, load_control
-        from .fixture_session import load_session
 
-        if fixture_request is None or coordination_path is None:
-            raise Nrf52840Error(
-                "desktop-write-reject requires --fixture-request and --coordination-path"
-            )
+        assert coordination_path is not None
         require_multifunction(
             load_session(fixture_request),
             required_capabilities=REQUIRED_CAPABILITIES,
         )
         _ = load_control(Path(coordination_path))
-    identity = _process_identity()
-    if identity is not None:
-        pid, pgid = identity
+    record = _process_record()
+    if record is not None:
+        pid, pgid, _ = record
         state = _fixture_state(pid, pgid)
         if state == _PROCESS_RUNNING:
-            if fixture_request is not None:
-                raise Nrf52840Error(
-                    "cannot reuse a running nRF52840 fixture for a live-attested "
-                    f"session: pid={pid} pgid={pgid}; stop it explicitly first"
-                )
-            _wait_ready(pid, DEFAULT_READY_TIMEOUT)
-            return
+            raise Nrf52840Error(
+                "cannot reuse a running nRF52840 fixture for a live-attested "
+                f"session: pid={pid} pgid={pgid}; stop it explicitly first"
+            )
         if state != _PROCESS_EXITED:
             raise Nrf52840Error(
                 f"cannot safely reuse nRF52840 fixture pid={pid} pgid={pgid}: {state}; "
                 f"retaining {PID_FILE}"
             )
-        PID_FILE.unlink(missing_ok=True)
+        if _process_record() != record:
+            raise Nrf52840Error("fixture identity changed before startup")
+        PID_FILE.unlink()
     if selected_port is None:
         raise Nrf52840Error("nRF52840 serial port is not configured")
     WORK_ROOT.mkdir(parents=True, exist_ok=True)
     LOG_FILE.unlink(missing_ok=True)
+    launch_id = secrets.token_hex(16)
     log = LOG_FILE.open("w", encoding="utf-8")
     try:
         process = subprocess.Popen(
@@ -318,13 +351,11 @@ def direct_start(
                 "-m",
                 "tests.peripherals.nrf52840.provider",
                 "direct-serve",
+                f"--fixture-launch={launch_id}",
                 "--port",
                 selected_port,
-                *(
-                    ["--fixture-request", str(fixture_request.resolve())]
-                    if fixture_request is not None
-                    else []
-                ),
+                "--fixture-request",
+                str(fixture_request.resolve()),
                 *(
                     [
                         "--coordination-path",
@@ -344,21 +375,20 @@ def direct_start(
         )
     finally:
         log.close()
-    spawned_identity = _write_process_identity(process.pid)
+    spawned_identity = None
     try:
-        _wait_ready(
-            process.pid,
-            DEFAULT_READY_TIMEOUT,
-            "NRF52840_DIRECT_READY",
-            process=process,
-        )
-    except Exception as error:
+        spawned_identity = _write_process_identity(process.pid, launch_id)
+        _wait_ready(process.pid, DEFAULT_READY_TIMEOUT, process=process)
+    except BaseException as error:
         try:
-            stop(expected_identity=spawned_identity)
-        except Nrf52840Error as cleanup_error:
-            raise Nrf52840Error(
-                f"direct nRF fixture readiness failed and cleanup failed: {cleanup_error}"
-            ) from error
+            if spawned_identity is None:
+                stop_fixture_group(process.pid, process.pid, process=process)
+            else:
+                stop(expected_identity=spawned_identity, process=process)
+        except BaseException as cleanup_error:  # noqa: BLE001 - preserve interruptions in either stage
+            raise BaseExceptionGroup(
+                "direct fixture startup and cleanup failed", [error, cleanup_error]
+            ) from None
         raise
     print(f"nrf52840_fixture_pid={spawned_identity[0]}")
     print(f"nrf52840_fixture_pgid={spawned_identity[1]}")
@@ -369,18 +399,12 @@ def doctor() -> None:
     if port is None:
         raise Nrf52840Error(
             "nRF52840 doctor requires peripheral_nrf52840.port in ignored "
-            + "blehub.local.toml or BLEHUB_NRF52840_PORT"
+            + "blengine.local.toml or BLENG_NRF52840_PORT"
         )
     if not PROFILE.is_file():
         raise Nrf52840Error(f"missing canonical nRF52840 profile: {PROFILE}")
     try:
-        with ExitStack() as resources:
-            resources.enter_context(port_lease(port, purpose="BleHub nRF52840 doctor"))
-            serial = open_serial(port)
-            resources.callback(serial.close)
-            session = BtpSession(FramedTransport(serial))
-            resources.callback(session.close)
-            result = run_profile_doctor(session, PROFILE)
+        result = DirectFixture.doctor(port, PROFILE)
     except Exception as error:
         if isinstance(error, Nrf52840Error):
             raise
@@ -397,95 +421,56 @@ def status() -> None:
         print("nrf52840_fixture=stopped")
         return
     pid, pgid = identity
-    if not _alive(pid):
+    state = _fixture_state(pid, pgid)
+    if state == _PROCESS_EXITED:
         print("nrf52840_fixture=exited")
         print(f"nrf52840_fixture_log={LOG_FILE}")
         return
+    if state != _PROCESS_RUNNING:
+        raise Nrf52840Error(
+            f"cannot verify nRF52840 fixture pid={pid} pgid={pgid}: {state}"
+        )
     print("nrf52840_fixture=running")
     print(f"nrf52840_fixture_pid={pid}")
     print(f"nrf52840_fixture_pgid={pgid}")
-    ready = LOG_FILE.is_file() and READY_MARKER in LOG_FILE.read_text(
-        encoding="utf-8", errors="replace"
-    )
+    ready = fixture_ready(LOG_FILE)
     print(f"nrf52840_fixture_ready={str(ready).lower()}")
     print(f"nrf52840_fixture_log={LOG_FILE}")
 
 
-def stop(expected_identity: tuple[int, int] | None = None) -> None:
-    identity = _process_identity()
-    if identity is None:
+def stop(
+    expected_identity: tuple[int, int] | None = None,
+    *,
+    process: subprocess.Popen[str] | None = None,
+) -> None:
+    record = _process_record()
+    if record is None:
         if expected_identity is not None:
             raise Nrf52840Error(
                 "cannot safely stop spawned nRF52840 fixture: identity marker is missing"
             )
         print("nrf52840_fixture=stopped")
         return
-    if expected_identity is not None and identity != expected_identity:
+    pid, pgid, launch_id = record
+    if expected_identity is not None and (pid, pgid) != expected_identity:
         raise Nrf52840Error(
             "cannot safely stop spawned nRF52840 fixture: identity changed; "
             f"expected={expected_identity[0]} {expected_identity[1]} "
-            f"found={identity[0]} {identity[1]}"
+            f"found={pid} {pgid}"
         )
-    pid, pgid = identity
-    state = _fixture_state(pid, pgid)
-    if state == _PROCESS_EXITED:
-        PID_FILE.unlink(missing_ok=True)
-        print("nrf52840_fixture=stopped")
-        return
-    if state != _PROCESS_RUNNING:
-        raise Nrf52840Error(
-            f"cannot safely stop nRF52840 fixture pid={pid} pgid={pgid}: {state}; "
-            f"retaining {PID_FILE}"
-        )
+
+    def check_record() -> None:
+        if _process_record() != record:
+            raise Nrf52840Error("fixture identity changed while stopping")
 
     try:
-        os.killpg(pgid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    except PermissionError as error:
-        if _fixture_state(pid, pgid) != _PROCESS_EXITED:
-            raise Nrf52840Error(
-                f"cannot signal nRF52840 fixture process group {pgid}; retaining "
-                f"{PID_FILE}"
-            ) from error
-    except OSError as error:
-        raise Nrf52840Error(
-            f"could not terminate nRF52840 fixture process group {pgid}; retaining "
-            f"{PID_FILE}"
-        ) from error
-
-    if _wait_for_exit(pid, pgid, 15):
-        PID_FILE.unlink(missing_ok=True)
-        print("nrf52840_fixture=stopped")
-        return
-
-    state = _fixture_state(pid, pgid)
-    if state != _PROCESS_RUNNING:
-        raise Nrf52840Error(
-            f"nRF52840 fixture identity changed while stopping: pid={pid} pgid={pgid} "
-            f"state={state}; retaining {PID_FILE}"
+        stop_fixture_group(
+            pid, pgid, process=process, launch_id=launch_id, check_record=check_record
         )
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except PermissionError as error:
-        if _fixture_state(pid, pgid) != _PROCESS_EXITED:
-            raise Nrf52840Error(
-                f"cannot kill nRF52840 fixture process group {pgid}; retaining "
-                f"{PID_FILE}"
-            ) from error
-    except OSError as error:
-        raise Nrf52840Error(
-            f"could not kill nRF52840 fixture process group {pgid}; retaining "
-            f"{PID_FILE}"
-        ) from error
-
-    if not _wait_for_exit(pid, pgid, 15):
-        raise Nrf52840Error(
-            f"nRF52840 fixture process group {pgid} did not exit; retaining {PID_FILE}"
-        )
-    PID_FILE.unlink(missing_ok=True)
+        check_record()
+    except Nrf52840Error as error:
+        raise Nrf52840Error(f"{error}; retaining {PID_FILE}") from error
+    PID_FILE.unlink()
     print("nrf52840_fixture=stopped")
 
 
@@ -494,53 +479,19 @@ def parse_args() -> argparse.Namespace:
         description="Control the external nRF52840 Peripheral fixture"
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
-    start_parser = subparsers.add_parser("start")
-    _ = start_parser.add_argument(
-        "--ready-timeout", type=int, default=DEFAULT_READY_TIMEOUT
-    )
-    _ = start_parser.add_argument("--rf-timeout", type=int, default=DEFAULT_RF_TIMEOUT)
+    _ = subparsers.add_parser("start", help="retired; use direct-start")
     _ = subparsers.add_parser("status")
     _ = subparsers.add_parser("doctor")
-    direct_start_parser = subparsers.add_parser("direct-start")
-    _ = direct_start_parser.add_argument("--port")
-    _ = direct_start_parser.add_argument("--coordination-path")
-    _ = direct_start_parser.add_argument("--fixture-request", type=Path)
-    _ = direct_start_parser.add_argument(
-        "--coordination-mode",
-        choices=(
-            "notification",
-            "indication",
-            "passive-disconnect",
-            "auto-connect",
-            "host-close",
-            "recovery",
-            "recovery-ten",
-            "desktop-write-reject",
-            "desktop-ccc-enable-reject",
-            "desktop-ccc-disable-reject",
-        ),
-        default="notification",
-    )
-    direct_serve_parser = subparsers.add_parser("direct-serve")
-    _ = direct_serve_parser.add_argument("--port")
-    _ = direct_serve_parser.add_argument("--coordination-path")
-    _ = direct_serve_parser.add_argument("--fixture-request", type=Path)
-    _ = direct_serve_parser.add_argument(
-        "--coordination-mode",
-        choices=(
-            "notification",
-            "indication",
-            "passive-disconnect",
-            "auto-connect",
-            "host-close",
-            "recovery",
-            "recovery-ten",
-            "desktop-write-reject",
-            "desktop-ccc-enable-reject",
-            "desktop-ccc-disable-reject",
-        ),
-        default="notification",
-    )
+    for command in ("direct-start", "direct-serve"):
+        direct = subparsers.add_parser(command)
+        if command == "direct-serve":
+            direct.add_argument("--fixture-launch", help=argparse.SUPPRESS)
+        direct.add_argument("--port")
+        direct.add_argument("--coordination-path")
+        direct.add_argument("--fixture-request", type=Path)
+        direct.add_argument(
+            "--coordination-mode", choices=COORDINATION_MODES, default="notification"
+        )
     _ = subparsers.add_parser("ready")
     _ = subparsers.add_parser("stop")
     stop_owned_parser = subparsers.add_parser("stop-owned")
@@ -557,10 +508,10 @@ def main() -> int:
                 "legacy transitional RF start is unavailable; use the attested v2 direct provider"
             )
         elif args.command == "ready":
-            pid = _pid()
-            if pid is None:
+            identity = _process_identity()
+            if identity is None:
                 raise Nrf52840Error("nRF52840 fixture is not running")
-            _wait_ready(pid, DEFAULT_READY_TIMEOUT)
+            _wait_ready(identity[0], DEFAULT_READY_TIMEOUT)
         elif args.command == "status":
             status()
         elif args.command == "doctor":
@@ -581,9 +532,11 @@ def main() -> int:
             )
         elif args.command == "stop-owned":
             stop(expected_identity=(args.pid, args.pgid))
-        else:
+        elif args.command == "stop":
             stop()
-    except (ValueError, RuntimeError) as error:
+        else:
+            raise Nrf52840Error(f"unsupported command: {args.command}")
+    except (OSError, ValueError, RuntimeError) as error:
         print(f"nRF52840 fixture error: {error}", file=sys.stderr)
         return 2
     return 0

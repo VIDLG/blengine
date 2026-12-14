@@ -1,7 +1,7 @@
 //! End-to-end checks of the CLI as a complete daemon client.
 //!
 //! Each test spawns the real `bleng-desktop serve` over a temporary Unix socket and drives the
-//! real `blehub` binary, so argument parsing, the lease handshake, scan-by-name, GATT
+//! real `bleng-desktop` binary, so argument parsing, the lease handshake, scan-by-name, GATT
 //! discovery, value encoding and output formatting are exercised across a process
 //! boundary. The backend is the development fake: no radio, no permission prompt.
 
@@ -16,7 +16,7 @@ const BLENG_DESKTOP: &str = env!("CARGO_BIN_EXE_bleng-desktop");
 
 fn socket_path(tag: &str) -> PathBuf {
     // Short path: macOS `temp_dir()` can exceed the Unix-socket limit.
-    PathBuf::from("/tmp").join(format!("blehub-cli-{tag}-{}.sock", std::process::id()))
+    PathBuf::from("/tmp").join(format!("bleng-cli-{tag}-{}.sock", std::process::id()))
 }
 
 fn wait_for_socket(path: &Path) -> bool {
@@ -66,10 +66,10 @@ impl Daemon {
             .arg("--socket")
             .arg(&self.socket)
             .output()
-            .expect("run blehub");
+            .expect("run bleng-desktop");
         assert!(
             output.status.success(),
-            "blehub {args:?} failed: {}",
+            "bleng-desktop {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         output
@@ -216,7 +216,7 @@ fn inventory_and_adapter_need_no_peer() {
 #[test]
 fn verbose_serve_logs_lifecycle_facts_on_stderr() {
     let socket = socket_path("verbose");
-    let log_path = PathBuf::from("/tmp").join(format!("blehub-verbose-{}.log", std::process::id()));
+    let log_path = PathBuf::from("/tmp").join(format!("bleng-verbose-{}.log", std::process::id()));
     let _ = std::fs::remove_file(&log_path);
     let log = std::fs::File::create(&log_path).expect("log file");
     let mut child = Command::new(BLENG_DESKTOP)
@@ -243,7 +243,7 @@ fn verbose_serve_logs_lifecycle_facts_on_stderr() {
         .args(["gatt", "--name", "FakePeripheral", "--socket"])
         .arg(&socket)
         .output()
-        .expect("run blehub gatt");
+        .expect("run bleng-desktop gatt");
     assert!(
         output.status.success(),
         "{}",
@@ -311,7 +311,7 @@ fn discover_refuses_an_unusable_filter_before_scanning() {
         .arg("--socket")
         .arg(&daemon.socket)
         .output()
-        .expect("run blehub");
+        .expect("run bleng-desktop");
     assert_eq!(
         output.status.code(),
         Some(2),

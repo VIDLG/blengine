@@ -32,7 +32,7 @@ const {
 const cancelled: BlengFailureInfo = {
   domain: 'operation',
   code: 'bleng.cancelled',
-  message: 'BLeng operation was cancelled',
+  message: 'Bleng operation was cancelled',
 }
 const timeoutFailure: BlengFailureInfo = {
   domain: 'operation',

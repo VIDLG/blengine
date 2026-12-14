@@ -109,6 +109,7 @@ protocol CentralGattDiscoveryProtocol {
 class CentralGattSession : CentralGattSessionProtocol
 
 protocol CentralGattSessionProtocol {
+    func awaitInvalidated(timeoutMs: UInt32) async throws
     func beginReadCharacteristic(characteristicId: UInt64) throws -> CentralRead
     func beginReadDescriptor(characteristicId: UInt64, descriptorId: UInt64) throws -> CentralDescriptorRead
     func beginWriteCharacteristic(characteristicId: UInt64, value: Data, writeType: WriteType) throws -> CentralWrite

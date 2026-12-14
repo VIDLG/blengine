@@ -23,6 +23,7 @@ wait_connect
 connection_end
 begin_disconnect
 begin_discover_gatt
+gatt_invalidated
 begin_read_characteristic
 begin_write_characteristic
 begin_read_descriptor

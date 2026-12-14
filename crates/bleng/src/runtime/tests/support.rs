@@ -60,7 +60,32 @@ impl From<EventReadError> for BlengError {
     }
 }
 
+// The log records backend entry, which can precede the actor's dispatch acknowledgement.
+pub(super) async fn wait_for_dispatch<T: std::fmt::Debug>(
+    handle: &bleng_testkit::ScenarioBackendHandle,
+    count: usize,
+    pending: impl Future<Output = T>,
+) {
+    tokio::select! {
+        biased;
+        result = pending => panic!("operation completed before callbacks at dispatch {count}: {result:?}"),
+        seen = tokio::time::timeout(Duration::from_secs(2), async {
+            while handle.commands().len() < count {
+                tokio::task::yield_now().await;
+            }
+        }) => seen.unwrap_or_else(|_| panic!("missing dispatch {count}: {:?}", handle.commands())),
+    }
+    assert_eq!(handle.commands().len(), count);
+}
+
 impl RuntimeOwner {
+    pub(crate) async fn live_commands_through(&self, last: CommandId) -> [usize; 3] {
+        self.actor
+            .ask_test(move |actor| Box::pin(async move { actor.live_commands_through(last) }))
+            .await
+            .expect("actor alive at resource checkpoint")
+    }
+
     pub(crate) async fn next_event(
         &self,
         timeout: Duration,
@@ -91,6 +116,42 @@ impl RuntimeOwner {
         .map_err(|_| EventReadError::Timeout)?
     }
 
+    pub(super) async fn wait_for_event(&self, expected: BleEvent) {
+        let bound = Duration::from_secs(2);
+        tokio::time::timeout(bound, async {
+            while self
+                .next_event(bound)
+                .await
+                .unwrap()
+                .expect("event stream closed")
+                != expected
+            {}
+        })
+        .await
+        .unwrap_or_else(|_| panic!("missing event: {expected:?}"));
+    }
+
+    pub(super) async fn assert_pending<T: std::fmt::Debug>(
+        &self,
+        mut operation: std::pin::Pin<&mut impl Future<Output = T>>,
+        reason: &str,
+    ) {
+        use std::task::{Context, Poll, Waker};
+
+        // Submit lazy operations before the FIFO barrier. Publication can precede waiter settlement.
+        let mut check = || {
+            if let Poll::Ready(outcome) = operation
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+            {
+                panic!("{reason}: {outcome:?}");
+            }
+        };
+        check();
+        self.hold_actor_for_test().await.notify_one();
+        check();
+    }
+
     pub(crate) fn fault_read_runtime_for_test(&self) {
         self.lifecycle.fault();
     }
@@ -118,7 +179,7 @@ impl RuntimeOwner {
         &self,
         make_message: impl FnOnce(OperationSubmission<M::Resource>) -> M,
     ) -> Result<OperationHandoff<M::Output>, WaiterError> {
-        self.submit_operation(make_message)
+        self.submit_operation(None, make_message)
     }
 
     pub(super) fn begin_async_operation<M: OperationSpec>(
@@ -162,7 +223,7 @@ impl RuntimeOwner {
         make_message: impl FnOnce(OperationSubmission<M::Resource>) -> M,
     ) -> Result<M::Output, WaiterError> {
         let deadline = Instant::now() + timeout;
-        let pending = self.submit_operation(make_message)?;
+        let pending = self.begin_operation(make_message)?;
         pending.result_slot().wait_until(deadline).await
     }
 
@@ -236,6 +297,7 @@ impl RuntimeOwner {
         self.run_operation(timeout, |submission| BeginDiscoverGatt {
             submission,
             connection,
+            validity: None,
         })
         .await
     }
@@ -425,9 +487,9 @@ impl RuntimeOwner {
         self.lifecycle.phase() == RuntimePhase::Closed
     }
 
-    pub(super) fn attach_hub(&self, hub: Arc<BackendGate>) -> Result<(), AssemblyAdmissionError> {
+    pub(super) fn attach_gate(&self, gate: Arc<BackendGate>) -> Result<(), AssemblyAdmissionError> {
         self.lifecycle
-            .with_admission(|admission| admission.commit(hub, || self.lifecycle.is_open()))
+            .with_admission(|admission| admission.commit(gate, || self.lifecycle.is_open()))
     }
 
     pub(super) fn event_sink(&self) -> Arc<dyn BleEventSink> {

@@ -10,22 +10,120 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from tools.io.document import read_document, write_document
+from tests.peripherals.nrftest_fixture.fixture_contract import (
+    MULTIFUNCTION_CAPABILITIES,
+)
+from tests.peripherals.nrftest_fixture.fixture_session import (
+    FixtureSession,
+    verify_receipt,
+)
 
-from .fixture_contract import MULTIFUNCTION_CAPABILITY_VARIANTS
-from .fixture_session import FixtureSession, verify_receipt
+from tools.io.document import read_document, write_document
 
 CONTROL_NAME = "cancellation-control.json"
 PHASES = ("armed", "held", "released")
 REQUESTS = ("arm", "read-dispatched", "release")
-RELEASE_BUDGET = 7.0  # Conservative ARM anchor precedes the 10s native watchdog.
+RELEASE_BUDGET = (
+    7.0  # Measure from ARM so cancellation completes within the firmware window.
+)
 POLL_SECONDS = 0.05
 WATCHDOG_CONTROL_NAME = "watchdog-control.json"
 WATCHDOG_PHASES = (*PHASES, "recovery")
 WATCHDOG_REQUESTS = (*REQUESTS, "recover")
-# Aggregate host boundary: <8s ARM capture + <16s watchdog/disconnect/drain.
-# This is NOT a firmware hold budget (20s) or a change to the native watchdog (10s).
+# Flow 9 host budget includes ARM capture and disconnect/drain.
+# Production backends use 30s, within the firmware's 40s HELD ceiling.
 WATCHDOG_RELEASE_BUDGET = 24.0
+
+
+@dataclass(frozen=True)
+class FlowSpec:
+    """Declarative specification for one attempt-bound RF fault handoff flow."""
+
+    flow: int
+    mode: str
+    filename: str
+    phases: tuple[str, ...]
+    requests: tuple[str, ...]
+
+
+FLOW_SPECS: dict[tuple[int, str], FlowSpec] = {
+    (spec.flow, spec.mode): spec
+    for spec in (
+        FlowSpec(
+            flow=8,
+            mode="rf-cancellation",
+            filename=CONTROL_NAME,
+            phases=PHASES,
+            requests=REQUESTS,
+        ),
+        FlowSpec(
+            flow=9,
+            mode="rf-watchdog",
+            filename=WATCHDOG_CONTROL_NAME,
+            phases=WATCHDOG_PHASES,
+            requests=WATCHDOG_REQUESTS,
+        ),
+        FlowSpec(
+            flow=10,
+            mode="rf-write-reject",
+            filename="write-reject-control.json",
+            phases=("armed", "held", "rejected", "close-allowed"),
+            requests=("arm", "write-dispatched", "reject", "recovery-done"),
+        ),
+        FlowSpec(
+            flow=11,
+            mode="rf-ccc-enable-reject",
+            filename="ccc-enable-reject-control.json",
+            phases=(
+                "armed",
+                "held",
+                "rejected",
+                "value-sent",
+                "disable-allowed",
+                "silence-started",
+                "close-allowed",
+            ),
+            requests=(
+                "arm",
+                "enable-dispatched",
+                "reject",
+                "recovery-enabled",
+                "recovery-notified",
+                "disabled",
+                "silence-done",
+            ),
+        ),
+        FlowSpec(
+            flow=12,
+            mode="rf-ccc-disable-reject",
+            filename="ccc-disable-reject-control.json",
+            phases=(
+                "baseline-value-sent",
+                "armed",
+                "held",
+                "rejected",
+                "continued-value-sent",
+                "retry-allowed",
+                "silence-started",
+                "close-allowed",
+            ),
+            requests=(
+                "baseline-enabled",
+                "arm",
+                "disable-dispatched",
+                "reject",
+                "reject-observed",
+                "continued-notified",
+                "disabled",
+                "silence-done",
+            ),
+        ),
+    )
+}
+
+FLOW_SPECS_BY_MODE: dict[str, FlowSpec] = {
+    spec.mode: spec for spec in FLOW_SPECS.values()
+}
 
 
 @dataclass(frozen=True)
@@ -39,78 +137,24 @@ class Control:
         for value in (self.session, self.token):
             if not isinstance(value, str) or str(uuid.UUID(value)) != value:
                 raise ValueError("RF control requires canonical UUIDs")
-        if type(self.flow) is not int or (self.flow, self.mode) not in (
-            (8, "rf-cancellation"),
-            (9, "rf-watchdog"),
-            (10, "rf-write-reject"),
-            (11, "rf-ccc-enable-reject"),
-            (12, "rf-ccc-disable-reject"),
-        ):
+        if type(self.flow) is not int or (self.flow, self.mode) not in FLOW_SPECS:
             raise ValueError("RF control requires an exact supported flow/mode pair")
 
     @property
+    def spec(self) -> FlowSpec:
+        return FLOW_SPECS[(self.flow, self.mode)]
+
+    @property
     def phases(self) -> tuple[str, ...]:
-        if self.flow == 12:
-            return (
-                "baseline-value-sent",
-                "armed",
-                "held",
-                "rejected",
-                "continued-value-sent",
-                "retry-allowed",
-                "silence-started",
-                "close-allowed",
-            )
-        if self.flow == 11:
-            return (
-                "armed",
-                "held",
-                "rejected",
-                "value-sent",
-                "disable-allowed",
-                "silence-started",
-                "close-allowed",
-            )
-        if self.flow == 10:
-            return ("armed", "held", "rejected", "close-allowed")
-        return WATCHDOG_PHASES if self.flow == 9 else PHASES
+        return self.spec.phases
 
     @property
     def requests(self) -> tuple[str, ...]:
-        if self.flow == 12:
-            return (
-                "baseline-enabled",
-                "arm",
-                "disable-dispatched",
-                "reject",
-                "reject-observed",
-                "continued-notified",
-                "disabled",
-                "silence-done",
-            )
-        if self.flow == 11:
-            return (
-                "arm",
-                "enable-dispatched",
-                "reject",
-                "recovery-enabled",
-                "recovery-notified",
-                "disabled",
-                "silence-done",
-            )
-        if self.flow == 10:
-            return ("arm", "write-dispatched", "reject", "recovery-done")
-        return WATCHDOG_REQUESTS if self.flow == 9 else REQUESTS
+        return self.spec.requests
 
     @property
     def filename(self) -> str:
-        if self.flow == 12:
-            return "ccc-disable-reject-control.json"
-        if self.flow == 11:
-            return "ccc-enable-reject-control.json"
-        if self.flow == 10:
-            return "write-reject-control.json"
-        return WATCHDOG_CONTROL_NAME if self.flow == 9 else CONTROL_NAME
+        return self.spec.filename
 
     @property
     def release_budget(self) -> float:
@@ -123,11 +167,11 @@ class Control:
     def uri(self, phase: str) -> str:
         if phase not in self.phases:
             raise ValueError("unknown RF control signal")
-        return f"blehub-rf://control/{self.session}/{self.flow}/{self.mode}/{self.token}/{phase}"
+        return f"bleng-rf://control/{self.session}/{self.flow}/{self.mode}/{self.token}/{phase}"
 
     def notification(self, phase: str) -> str:
         self.uri(phase)
-        return f"dev.blehub.rf.control.{self.session}.{self.flow}.{self.mode}.{self.token}.{phase}"
+        return f"dev.blengine.rf.control.{self.session}.{self.flow}.{self.mode}.{self.token}.{phase}"
 
     def marker(self, kind: str, phase: str) -> str:
         return f"rf-control:{kind}:session={self.session}:flow={self.flow}:mode={self.mode}:token={self.token}:phase={phase}"
@@ -147,13 +191,10 @@ def require_multifunction(
     if (
         plan is None
         or plan.contract.fixture_role != "multifunction-rf"
-        or plan.contract.capabilities
-        not in tuple(
-            frozenset(variant) for variant in MULTIFUNCTION_CAPABILITY_VARIANTS
-        )
+        or plan.contract.capabilities != frozenset(MULTIFUNCTION_CAPABILITIES)
     ):
         raise ValueError(
-            "normal9 cancellation requires live-attested multifunction-rf; legacy active probing is unsupported"
+            "fault coordination requires a reviewed multifunction-rf session"
         )
     missing = required_capabilities - plan.contract.capabilities
     if missing:
@@ -355,7 +396,7 @@ class ControlRelay:
             or names.count(boundary_name) != 1
         ):
             raise ValueError("RF signal lacks matching physical boundary")
-        from .fault_control import (
+        from tests.peripherals.nrftest_fixture.fault_control import (
             Operation,
             Outcome,
             Phase,
@@ -489,7 +530,10 @@ def validate_preparation(
     armed_at: float,
 ) -> None:
     """Validate continuous flow-8 preparation without weakening the hold ledger."""
-    from .gap_commands import GAP_DEVICE_CONNECTED, GAP_DEVICE_DISCONNECTED
+    from tests.peripherals.nrftest_fixture.gap_commands import (
+        GAP_DEVICE_CONNECTED,
+        GAP_DEVICE_DISCONNECTED,
+    )
 
     bound = {
         "control",
@@ -602,7 +646,11 @@ def validate_preparation(
 
 def check_physical_evidence(path: Path | None, log: str, service_uuid: str) -> None:
     """Offline gate: correlate physical boundaries with the frozen live receipt."""
-    from .fixture_session import REQUEST_NAME, load_session, load_session_profile
+    from tests.peripherals.nrftest_fixture.fixture_session import (
+        REQUEST_NAME,
+        load_session,
+        load_session_profile,
+    )
 
     if path is None:
         raise ValueError(
@@ -686,7 +734,7 @@ def check_physical_evidence(path: Path | None, log: str, service_uuid: str) -> N
     if not isinstance(boundaries, list) or len(boundaries) != len(names):
         raise ValueError("physical boundary coverage is incomplete")
     times: list[float] = []
-    from .fault_control import (
+    from tests.peripherals.nrftest_fixture.fault_control import (
         Operation,
         Phase,
         decode_status,

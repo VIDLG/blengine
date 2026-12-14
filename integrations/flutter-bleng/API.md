@@ -102,9 +102,9 @@ flowchart LR
 
 | Shape | Examples | How to observe / settle |
 |---|---|---|
-| **Operation (`BlengOperation<T>`)** | `beginConnect`, `beginDiscoverGatt`, `beginRead`, `beginWrite`, `beginReadRssi`, `beginQueryMtu`, `beginRequestMtu`, `beginBond`, `beginDeviceQuery`, `beginStop`, `beginDisable` | Await `.wait([Duration])` once (resolves `T` or throws `BlengOperationException`); call `.cancel()` independently to receive `Future<CancelOutcome>` |
+| **Operation (`BlengOperation<T>`)** | `beginConnect`, `beginDiscoverGatt`, `beginRead`, `beginWrite`, `beginReadRssi`, `beginQueryMtu`, `beginRequestMtu`, `beginBond`, `beginDeviceQuery`, `beginStop`, `beginDisable` | `.wait([Duration])` consumes one terminal result; wait again on the same operation after `bleng.timeout`. Call `.cancel()` independently to receive `Future<CancelOutcome>` |
 | **Bounded Pull Lane + `Stream<T>`** | `BlengScan`, `BlengSubscription`, `BlengAdapterObservation`, `BlengCompanionPresence` | Pull one sealed event via `.nextEvent([Duration])` or subscribe to `.events()`; cancelling a stream subscription calls `.detach()` only and **never** stops the underlying radio scan or remote notification |
-| **Retained End** | `connection.awaitEnd([Duration])`, `bond.nextState([Duration])` | Re-readable; even a late caller still observes the exact terminal reason (`requested`, `unrequested`, `ownerClosed`) |
+| **Retained End** | `connection.awaitEnd([Duration])`, `session.awaitInvalidated([Duration])`, `bond.nextState([Duration])` | Late or repeated calls can observe the link-end reason, GATT session invalidation, or the end of bond progress. |
 
 1. **Submission (`begin*`) ≠ BLE completion (`wait`)**: `begin*` validates inputs and submits a
    command to the Rust `Bleng` actor, returning a `BlengOperation<T>` or a bounded observation lane.
@@ -150,10 +150,14 @@ class BlengEnd {
 }
 ```
 
-And every `.events(pollTimeout: ...)` helper on a pull lane (`BlengScan`, `BlengSubscription`,
-`BlengAdapterObservation`, `BlengCompanionPresence`) is a thin `async*` loop over `nextEvent(pollTimeout)`
-that silently retries `error.isTimeout` (`bleng.timeout`), yields each sealed event, closes after a
-terminal `*Ended` event, and calls `detach()` in `finally` if the Dart `StreamSubscription` is cancelled.
+On all four pull lanes, `.events(pollTimeout: ...)` retries idle timeouts (`bleng.timeout`) and
+closes after the terminal `*Ended` event. Pausing the Dart `StreamSubscription` stops new
+`nextEvent` calls, including retries. An in-flight pull may finish; its event waits for resume.
+Resuming never starts a second concurrent pull. The native queue remains bounded and can overflow
+during a long pause. Cancelling early calls `detach()` once and ignores late results and errors.
+The stream delivers its terminal event once. A `delivery.detached` failure closes it quietly.
+Neither path detaches again. A competing stream reports `delivery.pull_busy` without detaching
+the pending pull.
 
 ## Public capabilities
 
@@ -172,11 +176,15 @@ terminal `*Ended` event, and calls `detach()` in `finally` if the Dart `StreamSu
 | `central.beginScan([BlengScanOptions options])` | `BlengScan` | Submits a filtered or unfiltered scan (`serviceUuids: List<String>`, `allowDuplicates`, `namePrefix`, `exactName`, `companyId`, `minRssi`, `manufacturerData`, `android`). |
 | `scan.waitUntilStarted([Duration timeout])` | `Future<void>` | Single-consumer confirmation that the OS radio scanner started. |
 | `scan.cancelStart()` | `Future<CancelOutcome>` | Requests cancellation of an in-flight scan startup. |
-| `scan.nextEvent([Duration timeout])` | `Future<BlengScanEvent>` | Pulls one sealed `BlengScanAdvertisement` or `BlengScanEnded` event (draining up to 64 ready ads per FFI batch). |
+| `scan.nextEvent([Duration timeout])` | `Future<BlengScanEvent>` | Delivers one `BlengScanAdvertisement` or `BlengScanEnded` from a batch of up to 64 items. An overlapping pull fails with `delivery.pull_busy` and leaves the first pull intact. |
 | `scan.events({Duration pollTimeout})` | `Stream<BlengScanEvent>` | Dart `Stream` over `nextEvent`; cancelling the subscription calls `detach()` only. |
 | `scan.beginStop()` | `BlengOperation<void>` | Submits radio scan stop; await `.wait([Duration])` or call `.cancel()`. |
 | `scan.isScanning` | `bool` | Getter reporting whether the scan cursor currently observes an active scan. |
-| `scan.detach()` | `void` | Ends local Dart observation only; **does not stop** the underlying OS radio scan. |
+| `scan.detach()` | `void` | Discards unread items and late batches without stopping the OS radio scan. Use `beginStop()` to stop it. |
+
+On Android, `android.reportDelayMs` accepts integers from `0` to `4294967295` milliseconds. Omit it
+or set it to `0` for immediate delivery. BLEngine forwards positive values unchanged. Android batches
+results for the longer of the requested delay and 5,000 ms, but may deliver them sooner if its buffers fill.
 
 ### 3. Peripherals, connections & link controls
 
@@ -198,16 +206,37 @@ terminal `*Ended` event, and calls `detach()` in `finally` if the Dart `StreamSu
 
 | API | Return type | Behavior |
 |---|---|---|
-| `session.services` / `sameSession(other)` | `List<BlengGattService>` / `bool` | Enumerates discovered services. Stale sessions fail closed with `bleng.not_ready.gatt_not_ready`. |
+| `session.services` / `sameSession(other)` | `List<BlengGattService>` / `bool` | Returns the service snapshot or compares discovery generations. I/O using a superseded session fails with `bleng.not_ready.gatt_not_ready`. |
+| `session.awaitInvalidated([Duration timeout])` | `Future<void>` | Completes when this discovery generation becomes invalid. Late and repeated calls complete immediately after invalidation. |
 | `service.uuid` / `kind` / `characteristics` | `String` / `BlengServiceKind` / `List<BlengGattCharacteristic>` | Service UUID, `primary \| secondary` kind, and child characteristics. |
 | `characteristic.uuid` / `properties` / `descriptors` | `String` / `CharacteristicProperties` / `List<BlengGattDescriptor>` | Characteristic UUID, property flags, and descriptors. |
 | `characteristic.beginRead()` | `BlengOperation<Uint8List>` | Reads characteristic value (zero-length `Uint8List(0)` is a valid empty read). |
 | `characteristic.beginWrite(Uint8List value, WriteType type)` | `BlengOperation<void>` | Writes `withResponse` or `withoutResponse`. |
-| `characteristic.beginSubscription([mode])` | `BlengSubscription` | Registers a 64-item / 16-KiB fail-closed lane before submitting CCCD enable (`platformDefault`, `requireNotification`, `requireIndication`). |
+| `characteristic.beginSubscription([mode])` | `BlengSubscription` | Registers a bounded native lane (512 values or 128 KiB, whichever fills first) before submitting CCCD enable (`platformDefault`, `requireNotification`, `requireIndication`). |
 | `subscription.waitUntilEnabled([Duration timeout])` / `cancelEnable()` | `Future<NotificationMode?>` / `Future<CancelOutcome>` | Resolves with actual negotiated mode, or requests cancellation of an in-flight enable. |
 | `subscription.nextEvent([Duration timeout])` / `events()` | `Future<BlengSubscriptionEvent>` / `Stream<BlengSubscriptionEvent>` | Pulls or streams sealed `BlengSubscriptionValue` / `BlengSubscriptionEnded` events. |
 | `subscription.beginDisable()` / `detach()` | `BlengOperation<void>` / `void` | Disables remote CCCD or detaches local Dart observation. |
 | `descriptor.uuid` / `beginRead()` / `beginWrite(value)` | `String` / `BlengOperation<Uint8List>` / `BlengOperation<void>` | Reads or writes non-CCCD descriptors (direct writes to CCCD `0x2902` are refused; use `beginSubscription`). |
+
+A `Service Changed` event, successful rediscovery or cache refresh, disconnect, or owner shutdown
+invalidates the session. The link can stay connected. Discard the old handles and use the new
+session, calling `connection.beginDiscoverGatt().wait()` if you need a fresh one.
+
+Like `connection.awaitEnd()`, `session.awaitInvalidated()` defaults to 10 seconds and accepts
+whole milliseconds from 1 ms through 24 hours. A `BlengOperationException` with `bleng.timeout`
+ends only that wait. You can wait again on the same session.
+
+**Reads and notifications on the same characteristic.** Once notifications are enabled, only
+Android API 33+ supports reading that characteristic while subscribed. On older Android versions
+and Apple platforms, disable notifications before reading. While enable or disable is pending,
+writes to that characteristic queue and reads are rejected on all platforms. On Apple, rediscovery
+after disable can return the same native object, which remains protected from reads. If so,
+reconnect and discover again before reading. Explicit resubscription remains available.
+
+A notification pull fetches up to 64 items from FFI. `nextEvent()` delivers independent byte copies
+in order, then the end. Overlapping pulls fail with `delivery.pull_busy`. `detach()` drops unread
+items and late batches without disabling notifications. Native overflow ends observation with
+`BlengEndReason.overflowed`.
 
 ### 5. Adapter observation, device inventories & companion presence
 
@@ -356,9 +385,10 @@ Always branch on `failure.code` (never parse `failure.message`, which is display
 
 | `domain` | `code` pattern | Meaning & recommended caller action |
 |---|---|---|
-| `input` | `invalid_timeout`, `invalid_mtu`, `invalid_scan_options` | Rejected in Dart before FFI submission; fix caller argument bounds (`Duration` in `1ms..24h`, `mtu` in `23..517`). |
-| `observation` / `operation` | `bleng.timeout` | On `nextEvent`: quiet observation window (pull again; `.events()` retries automatically). On `wait`: caller deadline elapsed. |
+| `input` | `invalid_timeout`, `invalid_mtu`, `invalid_scan_options` | Rejected in Dart before FFI submission. Use a whole number of milliseconds in `1ms..24h` for `Duration` (fractional milliseconds are rejected, not truncated) and `23..517` for `mtu`. |
+| `observation` / `operation` | `bleng.timeout` | The caller's deadline elapsed. Retry `awaitInvalidated`, `awaitEnd`, `wait`, or `nextEvent` on the same handle. `.events()` retries idle pulls automatically. |
 | `operation` | `bleng.cancelled` | Operation settled after an explicit `.cancel()` request. |
+| `operation` | `bleng.operation_result_consumed` | The native result was already claimed. Do not repeat the command just to read its result. |
 | `operation` / `submission` | `not_supported`, `*.not_supported` | Platform deliberately does not expose this capability (e.g. `beginRequestMtu` or `beginBond` on iOS/macOS); degrade gracefully. |
 | `submission` | `bleng.not_ready.gatt_not_ready` | Addressed a superseded `BlengGattSession` after a newer `beginDiscoverGatt()` or `Service Changed` invalidation; re-discover GATT. |
 | `delivery` | `delivery.detached`, `delivery.pull_busy` | Cursor was detached locally or a second concurrent `nextEvent` was issued on the same cursor. |

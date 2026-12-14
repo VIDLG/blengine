@@ -7,7 +7,7 @@ use super::support::{
 use crate::runtime::actor::{HoldActor, TrySendBeginError};
 
 #[test]
-fn real_hub_scan_waiter_requires_domain_even_after_successful_terminal() {
+fn real_gate_scan_waiter_requires_domain_even_after_successful_terminal() {
     let owner = RuntimeOwner::new_assuming_initialized().unwrap();
     let command = RecordedCommand::StartScan(StartScanCommand {
         command_id: CommandId { value: 1 },
@@ -23,7 +23,7 @@ fn real_hub_scan_waiter_requires_domain_even_after_successful_terminal() {
     let (backend, handle) =
         ScenarioBackend::scripted([EventScenario::complete(command, events.clone())]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -304,12 +304,12 @@ fn bounded_ingress_faults_instead_of_losing_key_events_silently() {
 }
 
 #[test]
-fn overflow_disposes_the_owned_hub_without_explicit_close() {
+fn overflow_disposes_the_owned_gate_without_explicit_close() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([]);
-    let hub = BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap();
     let late = handle.ingress_for_callback().unwrap();
-    owner.attach_hub(hub).unwrap();
+    owner.attach_gate(gate).unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
         .build()
@@ -347,9 +347,9 @@ fn attachment_racing_fault_is_rejected_and_retired_before_close_returns() {
     let owner = RuntimeOwner::new().unwrap();
     let result = owner.lifecycle.with_admission(|admission| {
         let (backend, handle) = ScenarioBackend::scripted([]);
-        let hub = BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap();
+        let gate = BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap();
         owner.lifecycle.fault();
-        let outcome = admission.commit(hub, || owner.lifecycle.is_open());
+        let outcome = admission.commit(gate, || owner.lifecycle.is_open());
         Ok::<_, AssemblyAdmissionError>((outcome, handle))
     });
     let (outcome, handle) = result.expect("admission opened before fault");
@@ -370,11 +370,11 @@ fn attachment_racing_fault_is_rejected_and_retired_before_close_returns() {
 }
 
 #[test]
-fn unexpected_actor_stop_fails_pending_waiter_and_disposes_hub() {
+fn unexpected_actor_stop_fails_pending_waiter_and_disposes_gate() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -413,7 +413,7 @@ fn actor_panic_after_close_request_is_not_reported_as_success() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -438,11 +438,11 @@ fn actor_panic_after_close_request_is_not_reported_as_success() {
 }
 
 #[test]
-fn coordinator_abort_fails_close_callers_and_retires_owned_hub() {
+fn coordinator_abort_fails_close_callers_and_retires_owned_gate() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, handle) = ScenarioBackend::scripted([]);
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()
@@ -461,7 +461,7 @@ fn coordinator_abort_fails_close_callers_and_retires_owned_hub() {
         }
         tokio::time::timeout(Duration::from_secs(2), owner.lifecycle.wait_for_cleanup())
             .await
-            .expect("failed coordinator must still retire the owned Hub")
+            .expect("failed coordinator must still retire the owned backend gate")
             .unwrap();
     });
     assert_eq!(handle.dispose_count(), 1);

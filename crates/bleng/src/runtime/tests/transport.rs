@@ -124,7 +124,7 @@ fn foreign_dispatch_panic_retires_all_pending_and_reader_without_worker_restart(
         dispose_calls: Arc::clone(&dispose_calls),
     };
     owner
-        .attach_hub(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
+        .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
         .unwrap();
     let late = handle.ingress_for_callback().unwrap();
     let host = tokio::runtime::Builder::new_current_thread()
@@ -235,8 +235,8 @@ fn foreign_dispatch_panic_retires_all_pending_and_reader_without_worker_restart(
 fn concurrent_event_readers_consume_one_shared_fifo_without_duplication() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, backend_handle) = ScenarioBackend::scripted([]);
-    let hub = BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap();
-    owner.attach_hub(hub).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap();
+    owner.attach_gate(gate).unwrap();
     let first = event_with_message("first");
     let second = event_with_message("second");
     assert_eq!(
@@ -269,13 +269,13 @@ fn concurrent_event_readers_consume_one_shared_fifo_without_duplication() {
 }
 
 #[test]
-fn real_hub_ingress_reaches_bounded_actor_transport_and_closes() {
+fn real_gate_ingress_reaches_bounded_actor_transport_and_closes() {
     let owner = RuntimeOwner::new().unwrap();
     let (backend, backend_handle) = ScenarioBackend::scripted([]);
     let sink = owner.event_sink();
-    let hub = BackendGate::new(Arc::new(backend), Arc::clone(&sink)).unwrap();
+    let gate = BackendGate::new(Arc::new(backend), Arc::clone(&sink)).unwrap();
     let late = backend_handle.ingress_for_callback().unwrap();
-    owner.attach_hub(hub).unwrap();
+    owner.attach_gate(gate).unwrap();
     assert_eq!(backend_handle.emit(event()), EventIngressStatus::Delivered);
     let host = tokio::runtime::Builder::new_multi_thread()
         .enable_time()

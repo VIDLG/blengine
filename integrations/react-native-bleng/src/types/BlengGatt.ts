@@ -32,6 +32,13 @@ export interface BlengGattSession {
   readonly services: BlengGattService[]
   /** Whether `other` refers to the same native GATT discovery generation. */
   sameSession(other: BlengGattSession): boolean
+  /**
+   * Waits up to `timeoutMs` (default 10 000 ms) for this GATT generation to become invalid.
+   * Once invalidated, subsequent waits resolve immediately, even if the link is still connected.
+   * A timeout rejects with `BlengOperationError` (`bleng.timeout`) and permits another wait.
+   * Discover a fresh session and explicitly subscribe again to resume notifications.
+   */
+  awaitInvalidated(timeoutMs?: number): Promise<void>
 }
 
 /**
@@ -52,6 +59,10 @@ export interface BlengGattCharacteristic {
   readonly uuid: string
   readonly properties: BlengCharacteristicProperties
   readonly descriptors: BlengGattDescriptor[]
+  /**
+   * Only Android API 33+ allows an explicit read while notifications on this characteristic
+   * are stably enabled. During enable or disable, all platforms reject reads and serialize writes.
+   */
   beginRead(): BlengOperation<Uint8Array>
   beginWrite(value: Uint8Array, writeType: BlengWriteType): BlengOperation<void>
   /** One bounded enable; its value stream is a separate bounded lane. */

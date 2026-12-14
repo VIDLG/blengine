@@ -20,12 +20,15 @@ import sys
 import time
 import uuid
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tests.peripherals.nrf52840 import fixture_session
+from tests.peripherals.nrftest_fixture import fixture_session
+from tests.peripherals.nrftest_fixture.profile import parse_profile
+
 from tools.io import evidence_files, evidence_io
 from tools.io.capture import publish_new_json
 from tools.platform.ios.radio_lease import SCAN_OBSERVATION_SCOPE
@@ -964,12 +967,9 @@ def _inspect_apk_entries(path: Path, deadline: float) -> dict[str, int]:
     return files
 
 
-def require_release_apk(path: Path, deadline: float) -> None:
-    """Prove the RN APK carries the JS bundle, a dex and this project's one native image set."""
-    files = _inspect_apk_entries(path, deadline)
-    _require(
-        files.get("assets/index.android.bundle", 0) > 0, "missing/empty bundled JS"
-    )
+def _require_apk_images(
+    files: dict[str, int], required: tuple[str, ...], surface: str, deadline: float
+) -> None:
     _require(
         any(
             size > 0 and re.fullmatch(r"classes(?:[1-9][0-9]*)?\.dex", name)
@@ -979,21 +979,29 @@ def require_release_apk(path: Path, deadline: float) -> None:
     )
     libraries = {name for name in files if re.fullmatch(r"lib/[^/]+/[^/]+\.so", name)}
     abis = {name.split("/")[1] for name in libraries}
-    _require(bool(abis), "missing BLeng native images")
+    _require(bool(abis), f"missing {surface} BLEngine native images")
     for abi in abis:
         _require(
-            all(files.get(f"lib/{abi}/{name}", 0) > 0 for name in REQUIRED_APK_NATIVE),
-            f"missing/empty formal BLeng native image for {abi}",
+            all(files.get(f"lib/{abi}/{name}", 0) > 0 for name in required),
+            f"missing/empty {surface} BLEngine native image for {abi}",
         )
-    _require(
-        not any(
-            ("blehub" in Path(name).name.lower() or "bleng" in Path(name).name.lower())
-            and Path(name).name not in REQUIRED_APK_NATIVE
-            for name in libraries
-        ),
-        "unexpected/legacy BleHub or BLeng native image",
-    )
+    for library in libraries:
+        name = Path(library).name
+        _require(
+            name in required
+            or not any(tag in name.lower() for tag in ("blehub", "bleng")),
+            f"unexpected/legacy native image in {surface} APK: {name}",
+        )
     evidence_io.check_deadline(deadline)
+
+
+def require_release_apk(path: Path, deadline: float) -> None:
+    """Prove the RN APK carries the JS bundle, a dex and this project's one native image set."""
+    files = _inspect_apk_entries(path, deadline)
+    _require(
+        files.get("assets/index.android.bundle", 0) > 0, "missing/empty bundled JS"
+    )
+    _require_apk_images(files, REQUIRED_APK_NATIVE, "RN", deadline)
 
 
 def require_tauri_android_apk(path: Path, deadline: float) -> None:
@@ -1002,33 +1010,7 @@ def require_tauri_android_apk(path: Path, deadline: float) -> None:
     _require(
         files.get("AndroidManifest.xml", 0) > 0, "missing/empty AndroidManifest.xml"
     )
-    _require(
-        any(
-            size > 0 and re.fullmatch(r"classes(?:[1-9][0-9]*)?\.dex", name)
-            for name, size in files.items()
-        ),
-        "missing/empty dex",
-    )
-    libraries = {name for name in files if re.fullmatch(r"lib/[^/]+/[^/]+\.so", name)}
-    abis = {name.split("/")[1] for name in libraries}
-    _require(bool(abis), "missing Tauri BLeng native images")
-    for abi in abis:
-        _require(
-            all(
-                files.get(f"lib/{abi}/{name}", 0) > 0
-                for name in REQUIRED_TAURI_APK_NATIVE
-            ),
-            f"missing/empty formal Tauri BLeng native image for {abi}",
-        )
-    _require(
-        not any(
-            ("blehub" in Path(name).name.lower() or "bleng" in Path(name).name.lower())
-            and Path(name).name not in REQUIRED_TAURI_APK_NATIVE
-            for name in libraries
-        ),
-        "unexpected/legacy BleHub or BLeng native image in Tauri APK",
-    )
-    evidence_io.check_deadline(deadline)
+    _require_apk_images(files, REQUIRED_TAURI_APK_NATIVE, "Tauri", deadline)
 
 
 def require_flutter_android_apk(path: Path, deadline: float) -> None:
@@ -1037,33 +1019,7 @@ def require_flutter_android_apk(path: Path, deadline: float) -> None:
     _require(
         files.get("AndroidManifest.xml", 0) > 0, "missing/empty AndroidManifest.xml"
     )
-    _require(
-        any(
-            size > 0 and re.fullmatch(r"classes(?:[1-9][0-9]*)?\.dex", name)
-            for name, size in files.items()
-        ),
-        "missing/empty dex",
-    )
-    libraries = {name for name in files if re.fullmatch(r"lib/[^/]+/[^/]+\.so", name)}
-    abis = {name.split("/")[1] for name in libraries}
-    _require(bool(abis), "missing Flutter BLeng native images")
-    for abi in abis:
-        _require(
-            all(
-                files.get(f"lib/{abi}/{name}", 0) > 0
-                for name in REQUIRED_FLUTTER_APK_NATIVE
-            ),
-            f"missing/empty formal Flutter BLeng native image for {abi}",
-        )
-    _require(
-        not any(
-            ("blehub" in Path(name).name.lower() or "bleng" in Path(name).name.lower())
-            and Path(name).name not in REQUIRED_FLUTTER_APK_NATIVE
-            for name in libraries
-        ),
-        "unexpected/legacy BleHub or BLeng native image in Flutter APK",
-    )
-    evidence_io.check_deadline(deadline)
+    _require_apk_images(files, REQUIRED_FLUTTER_APK_NATIVE, "Flutter", deadline)
 
 
 def _snapshot(
@@ -1218,7 +1174,7 @@ def _fixture_selection_facts(request: dict) -> None:
     )
     try:
         kind, serial = request["fixture_resource_identity"].split(":", 1)
-        from tests.peripherals.nrf52840.resource_lease import canonical_identity
+        from tests.peripherals.nrftest_fixture.resource_lease import canonical_identity
 
         _require(
             canonical_identity(kind, serial) == request["fixture_resource_identity"],
@@ -1466,7 +1422,9 @@ def _lease_facts(
             "invalid observed fixture identity",
         )
         try:
-            from tests.peripherals.nrf52840.resource_lease import canonical_identity
+            from tests.peripherals.nrftest_fixture.resource_lease import (
+                canonical_identity,
+            )
 
             _require(
                 canonical_identity(*observed.split(":", 1)) == observed
@@ -1586,7 +1544,7 @@ def _fixture_facts(
         if present[0]:
             fixture_session.load_contract(root / CONTRACT_NAME)
         if present[1]:
-            profile = fixture_session.load_profile(root / PROFILE_NAME)
+            profile = parse_profile(docs[names[1]])
         if present[0] and present[1]:
             assert profile is not None
             service_uuid = (
@@ -1736,8 +1694,6 @@ def _candidate_facts(
     session: _SessionEvidence | None = None,
 ) -> None:
     if session is not None:
-        if result["status"] != "passed":
-            return
         session_root, session_files, session_docs = session
         _require(
             not (attempt / "candidate.apk").exists()
@@ -1793,18 +1749,16 @@ def _android_install_facts(
             require_flutter_android_apk(attempt / "candidate.apk", deadline)
         else:
             require_release_apk(attempt / "candidate.apk", deadline)
+    _android_install_receipt(
+        docs, files, result, run_id=run_id, require_success=result["status"] == "passed"
+    )
     if result["status"] != "passed":
         return
     _require(apk is not None, "successful scan lacks frozen APK")
     bound = docs.get("candidate/bound-identity.json")
     final = docs.get("candidate/finalization.json")
-    installs = sorted(
-        name for name in docs if re.fullmatch(r"candidate/[0-9]{3}-install\.json", name)
-    )
     _require(
-        bound is not None
-        and (final is not None or not require_finalization)
-        and len(installs) == 1,
+        bound is not None and (final is not None or not require_finalization),
         "incomplete candidate success evidence",
     )
     assert bound is not None
@@ -1839,7 +1793,37 @@ def _android_install_facts(
             not any(doc.get("action", "").casefold() == "delete" for doc in (final,)),
             "unknown candidate DELETE cannot support success",
         )
+
+
+def _android_install_receipt(
+    docs: dict[str, dict],
+    files: list[dict],
+    result: dict,
+    *,
+    run_id: str,
+    require_success: bool = True,
+) -> None:
+    installs = [
+        name
+        for name in docs
+        if name.startswith("candidate/") and name.endswith("-install.json")
+    ]
+    # A failed attempt may never reach installation. Any receipt it did write
+    # must still prove the install mode and bind to this run and its log.
+    if not installs and not require_success:
+        return
+    _require(
+        len(installs) == 1
+        and re.fullmatch(r"candidate/[0-9]{3}-install\.json", installs[0]) is not None,
+        "expected exactly one candidate install receipt",
+    )
     install = docs[installs[0]]
+    _require(
+        install.get("use_root") is False
+        and install.get("test_only") is False
+        and install.get("grant") is False,
+        "managed APK install requires ordinary shell without test or grant flags",
+    )
     log_name = installs[0][:-5] + ".log"
     log = next((row for row in files if row["path"] == log_name), None)
     _require(log is not None, "candidate install log is missing")
@@ -1848,8 +1832,10 @@ def _android_install_facts(
         install.get("run_id") == run_id
         and install.get("serial") == result["device"]
         and install.get("apk_sha256") == result["apk_sha256"]
-        and install.get("status") == "passed"
-        and install.get("grant") is False
+        and (
+            install.get("status") == "passed"
+            or (not require_success and install.get("status") == "failed")
+        )
         and install.get("stdout_sha256") == log["sha256"],
         "candidate install/log conflict",
     )
@@ -2673,8 +2659,8 @@ def _permission_scope_facts(
             raise ScanEvidenceError("successful scan lacks permission scope evidence")
         return
     _require(
-        result["platform"] == "android" and enabled,
-        "permission scope evidence lacks formal Android authorization",
+        result["platform"] == "android" and enabled and request.get("use_root") is True,
+        "permission scope evidence lacks formal Android root authorization",
     )
     _require(
         type(document) is dict
@@ -2739,6 +2725,10 @@ def _session_evidence(result: dict, session_root: Any, deadline: float):
     )
     root = _path(session_root)
     _require(root.name == session_id, "session evidence is not this scene's session")
+    return _session_snapshot(root, deadline)
+
+
+def _session_snapshot(root: Path, deadline: float) -> _SessionEvidence:
     files = _snapshot(root, deadline, extra_root_files=frozenset({"session.json"}))[0]
     return (root, files, _documents(root, files, deadline))
 
@@ -2956,12 +2946,11 @@ def _scene_for(result: dict) -> SceneEvidence:
     return scene
 
 
-def _verify(
-    attempt: Path,
-    deadline: float,
-    scene: SceneEvidence | None = None,
-    session_root: Path | None = None,
-) -> dict:
+@contextmanager
+def _bundle_inventory(
+    attempt: Path, deadline: float, scene: SceneEvidence | None = None
+) -> Iterator[tuple[dict, list[dict], SceneEvidence]]:
+    """Check the sealed inventory and bracket any fact checks with drift detection."""
     manifest_path = attempt / "manifest.json"
     manifest_signature = evidence_io.identity(manifest_path.lstat())
     manifest_digest, _, raw = evidence_io.read_bytes(
@@ -2977,7 +2966,7 @@ def _verify(
         json.dumps(manifest, sort_keys=True) == json.dumps(expected, sort_keys=True),
         "manifest inventory/summary mismatch",
     )
-    _facts(attempt, result, before[0], deadline, scene, session_root)
+    yield result, before[0], scene
     _require(
         before == _snapshot(attempt, deadline)
         and evidence_io.identity(manifest_path.lstat()) == manifest_signature
@@ -2987,7 +2976,27 @@ def _verify(
         == manifest_digest,
         "bundle drift during offline replay",
     )
-    return result
+
+
+def read_historical_scan_bundle(attempt: Path) -> dict:
+    """Read the original local record without certifying policy or a borrowed session."""
+    with _bundle_inventory(_path(attempt), _deadline()) as (result, _, _):
+        return {
+            "verification": "historical_inventory_only",
+            "current_policy_verified": False,
+            "recorded_result": result,
+        }
+
+
+def _verify(
+    attempt: Path,
+    deadline: float,
+    scene: SceneEvidence | None = None,
+    session_root: Path | None = None,
+) -> dict:
+    with _bundle_inventory(attempt, deadline, scene) as (result, files, descriptor):
+        _facts(attempt, result, files, deadline, descriptor, session_root)
+        return result
 
 
 def verify_scan_bundle(attempt: Path, *, session_root: Path | None = None) -> dict:
@@ -3129,7 +3138,8 @@ def verify_android_session(
     """Recheck the one APK install/launch, permission scope, and lease release a batched Android session owned."""
     deadline = _deadline(deadline)
     root = _path(session_root)
-    document = evidence_io.read_document(root / "session.json", deadline)
+    _, files, docs = _session_snapshot(root, deadline)
+    document = docs.get("session.json")
     _require(
         type(document) is dict and set(document) == ANDROID_SESSION_FIELDS,
         "invalid Android session fields",
@@ -3166,9 +3176,10 @@ def verify_android_session(
         journal_path == root / "phone.json",
         "Android session phone journal is not this session's",
     )
-    journal = evidence_io.read_document(journal_path, deadline)
+    journal = docs.get("phone.json")
     _require(
-        journal.get("platform") == "android"
+        type(journal) is dict
+        and journal.get("platform") == "android"
         and journal.get("run_id") == document["session_id"]
         and journal.get("device") == document["device"]
         and journal.get("status") == "passed"
@@ -3176,7 +3187,7 @@ def verify_android_session(
         and journal.get("cleanup_errors") == [],
         "Android session phone journal cannot support the session release",
     )
-    perm = evidence_io.read_document(root / "platform/permission-scope.json", deadline)
+    perm = docs.get("platform/permission-scope.json")
     _require(
         type(perm) is dict
         and perm.get("run_id") == document["session_id"]
@@ -3189,18 +3200,15 @@ def verify_android_session(
         and perm.get("restored_grants") == perm.get("baseline_grants"),
         "Android session did not restore Bluetooth permissions",
     )
-    frozen = root / "candidate.apk"
+    apk = next((row for row in files if row["path"] == "candidate.apk"), None)
+    _require(apk is not None, "Android session lacks its frozen APK")
     _require(
-        frozen.is_file() and not frozen.is_symlink(),
-        "Android session lacks its frozen APK",
-    )
-    from tools.io.digest import sha256_file
-
-    _require(
-        sha256_file(frozen) == document["apk_sha256"],
+        apk["sha256"] == document["apk_sha256"],
         "Android session frozen APK hash mismatch",
     )
-    final = evidence_io.read_document(root / "candidate/finalization.json", deadline)
+    _android_install_receipt(docs, files, document, run_id=document["session_id"])
+    final = docs.get("candidate/finalization.json")
+    _require(type(final) is dict, "Android session lacks App finalization evidence")
     identity = final.get("identity")
     _require(
         final.get("run_id") == document["session_id"]

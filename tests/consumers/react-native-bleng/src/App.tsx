@@ -46,7 +46,7 @@ const pages = [
 // Fixed phase labels only: diagnostics must not become a result/identity API.
 function traceClosePhase(phase: string): void {
   try {
-    console.info(`BLEHUB_FORMAL_CLOSE phase=${phase} monotonicMs=${performance.now()}`)
+    console.info(`BLENG_TEST_CLOSE phase=${phase} monotonicMs=${performance.now()}`)
   } catch {
     // A diagnostic sink must not change operation submission or settlement.
   }
@@ -54,7 +54,7 @@ function traceClosePhase(phase: string): void {
 
 function traceNavigationPhase(phase: 'request' | 'commit', page: WorkbenchPage): void {
   try {
-    console.info(`BLEHUB_FORMAL_NAV phase=${phase} page=${page} monotonicMs=${performance.now()}`)
+    console.info(`BLENG_TEST_NAV phase=${phase} page=${page} monotonicMs=${performance.now()}`)
   } catch {
     // Logging must not prevent navigation or interrupt a pending run.
   }
@@ -242,7 +242,7 @@ function Workbench({ epoch }: { epoch: number }): React.JSX.Element {
 
   const actionLedgerText = encodeActionLedger(evidence?.entries ?? [], evidence?.omitted ?? 0)
   const workbenchHarnessNodes: Record<string, HarnessNode | undefined> = {
-    [Ids.workbench.title]: { text: () => 'BLEHUB FORMAL RN CONSUMER', press: () => { Keyboard.dismiss() } },
+    [Ids.workbench.title]: { text: () => 'BLEngine RN Test Host', press: () => { Keyboard.dismiss() } },
     [Ids.workbench.page]: { text: () => page },
     [Ids.workbench.state]: { text: () => state },
     [Ids.workbench.error]: error ? { text: () => error } : undefined,
@@ -295,7 +295,7 @@ function Workbench({ epoch }: { epoch: number }): React.JSX.Element {
             pinned controls live, so those controls are present, enabled and unreachable. The
             value is already applied on every keystroke, so the keyboard has no further job;
             the native scene driver retires it by tapping this title. Plans never tap it. */}
-        <Text testID={Ids.workbench.title} onPress={() => { Keyboard.dismiss() }} style={styles.eyebrow}>BLEHUB FORMAL RN CONSUMER</Text>
+        <Text testID={Ids.workbench.title} onPress={() => { Keyboard.dismiss() }} style={styles.eyebrow}>BLEngine RN Test Host</Text>
         <View style={styles.navigation}>
           {pages.map(([identifier, title]) => (
             <Button key={identifier} testID={Ids.nav.page(identifier)} title={title}

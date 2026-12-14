@@ -11,21 +11,21 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.peripherals.nrf52840.support.markers import controlled_markers
-from tests.peripherals.nrf52840.support.session_receipts import fake_attempt
-
-from .. import cancellation_control as control_api
-from .. import direct_fixture, fixture_session
-from .. import fault_control as fault_wire
-from ..btp_protocol import BtpFrame
-from ..btp_session import BtpSession
-from ..fixture_contract import (
+from tests.peripherals.nrftest_fixture import fault_control as fault_wire
+from tests.peripherals.nrftest_fixture import fixture_session
+from tests.peripherals.nrftest_fixture.btp_protocol import BtpFrame
+from tests.peripherals.nrftest_fixture.btp_session import BtpSession
+from tests.peripherals.nrftest_fixture.fixture_contract import (
     MULTIFUNCTION_CAPABILITIES,
     NOTIFICATION_OBSERVATION_CAPABILITY,
 )
-from ..support.fault_emulator import PEER, Clock, Wire
 
-SERVICE = "fd000000-0000-4000-8000-000000000000"
+from tests.peripherals.nrf52840.support.markers import SERVICE, controlled_markers
+from tests.peripherals.nrf52840.support.session_receipts import fake_attempt
+
+from .. import cancellation_control as control_api
+from .. import direct_fixture
+from ..support.fault_emulator import PEER, Clock, Wire
 
 
 class CancellationControlTests(unittest.TestCase):

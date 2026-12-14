@@ -12,17 +12,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import tempfile
 import time
 import unittest
 import uuid
 import zipfile
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Self
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
-from tests.peripherals.nrf52840.direct_fixture import AdvertisingCloseReceipt
+from tests.peripherals.nrftest_fixture.direct_fixture import AdvertisingCloseReceipt
+
+from tools.platform.android import adb, candidate, sdk
 from tools.rf import android_runner as bleng_android_scan
+from tools.rf import android_session, probe
 from tools.rf import targets as rf_targets
 from tools.rf.evidence import (
     IO_SCENE,
@@ -34,8 +40,8 @@ from tools.rf.runner import MAX_SCENE_SECONDS, PreparedScanHandoff
 DEVICE = "3ac5cc09"
 APP_ID = "dev.blengine.reactnative.host"
 ACTIVITY = "dev.blengine.reactnative.host.MainActivity"
-FIXTURE_PORT = "/dev/cu.usbmodem0010502520281"
-FIXTURE_IDENTITY = "jlink:1050252028"
+FIXTURE_PORT = "/dev/cu.usbmodem0010000001011"
+FIXTURE_IDENTITY = "jlink:1000000101"
 SERVICE_UUID = "fff00000-0000-4000-8000-000000000000"
 SUBSCRIPTION_UUID = "fff00000-0000-4000-8000-000000000001"
 IO_UUID = "fff00000-0000-4000-8000-000000000002"
@@ -147,7 +153,7 @@ class _FakePlan:
 
 
 class _FakeContract:
-    local_name = "BleHubMultiRfV2DKA"
+    local_name = "RF-Test-A"
     service_uuid = SERVICE_UUID
     fixture_role = "multifunction-rf"
 
@@ -304,9 +310,11 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
         )
         self.enterContext(
             patch.object(
-                rf_targets,
-                "advertising_service_data",
-                return_value=SERVICE_DATA,
+                rf_targets.fixture_session,
+                "load_session_profile",
+                return_value=SimpleNamespace(
+                    local_name="RF-Test-A", service_data=SERVICE_DATA
+                ),
             )
         )
         self.enterContext(
@@ -437,6 +445,137 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
             else len(order),
         )
 
+    def test_single_scene_root_authorization_never_reaches_install(self) -> None:
+        self.scan()
+        request = json.loads((self.output / self.run_id / "request.json").read_bytes())
+        self.assertIs(request["use_root"], True)
+        self.assertIs(self.permission_scope.kwargs["use_root"], True)
+        install = self.scene_calls[0]["candidate"].kwargs
+        self.assertIs(install["use_root"], False)
+        self.assertIs(install["test_only"], False)
+        self.assertEqual(install["expected_sha256"], self.apk_sha256)
+        self.assertEqual(install["apk"], self.output / self.run_id / "candidate.apk")
+
+    def test_blocked_session_and_probe_installs_never_escalate(self) -> None:
+        host = probe.HOSTS["tauri"]
+        package, activity = host.android_app
+        with zipfile.ZipFile(self.apk, "w") as archive:
+            archive.writestr("AndroidManifest.xml", b"manifest")
+            archive.writestr("classes.dex", b"dex")
+            archive.writestr("lib/arm64-v8a/libbleng_tauri_lib.so", b"so")
+        inputs = {
+            "device": "offline",
+            "apk": self.apk,
+            "apk_sha256": hashlib.sha256(self.apk.read_bytes()).hexdigest(),
+            "timeout": 120,
+            "authorize_install": True,
+            "authorize_fixture_start": True,
+            "authorize_bluetooth_permissions": True,
+            "use_root": True,
+        }
+        lease = partial(
+            android_session.AndroidRadioController, lock_root=self.root / "locks"
+        )
+        self.enterContext(
+            patch.object(android_session, "AndroidRadioController", lease)
+        )
+        self.enterContext(
+            patch.object(
+                android_session,
+                "AndroidBluetoothPermissionScope",
+                side_effect=self._permission_scope_factory,
+            )
+        )
+        self.enterContext(patch.object(candidate, "sdk_root", return_value=self.root))
+        self.enterContext(
+            patch.object(adb, "adb_executable", return_value=self.root / "adb")
+        )
+        badging = f"package: name='{package}'\nlaunchable-activity: name='{activity}'\n"
+        reads = {
+            "get-state": "device\n",
+            "shell am get-current-user": "0\n",
+            "shell pm list users": "Users:\n UserInfo{0:Owner:13} running\n",
+            "shell pm list packages -U --user 0": f"package:{package} uid:10123\n",
+            "shell ps -A -o PID,UID,ARGS": "PID UID ARGS\n",
+        }
+        commands = []
+
+        def run(argv, **_):
+            self.assertEqual(argv[1:3], ["-s", inputs["device"]])
+            args = argv[3:]
+            output = reads.get(" ".join(args))
+            if output is None:
+                commands.append(args)
+                if args[:3] == ["shell", "pm", "install"]:
+                    return subprocess.CompletedProcess(
+                        argv, 1, "Failure [INSTALL_FAILED_USER_RESTRICTED]\n"
+                    )
+            return subprocess.CompletedProcess(argv, 0, output or "")
+
+        self.enterContext(patch.object(adb, "run_command", side_effect=run))
+        aapt = self.enterContext(patch.object(candidate.host_command, "run"))
+        for name in (
+            "sequence",
+            "pair",
+            "overlap",
+            "permission",
+            *probe.TAURI_ANDROID_SINGLE,
+        ):
+            with self.subTest(name=name):
+                root = self.output / name
+                # Each uncertain install retains its own phone lock.
+                inputs["device"] = f"offline-{name}"
+                commands.clear()
+                aapt.side_effect = [
+                    subprocess.CompletedProcess([], 0, badging),
+                    subprocess.CompletedProcess([], 0, "E: manifest\n"),
+                ]
+                with self.assertRaisesRegex(
+                    sdk.AndroidSdkError, "APK installation failed"
+                ):
+                    if name == "sequence":
+                        android_session.open_android_session(
+                            app_id=package,
+                            activity=activity,
+                            output_root=root,
+                            tauri_apk=True,
+                            cwd=self.root,
+                            **inputs,
+                        )
+                    else:
+                        args = SimpleNamespace(
+                            probe=name,
+                            surface="tauri",
+                            platform="android",
+                            output=root,
+                            **inputs,
+                        )
+                        probe._open(args, host)
+                self.assertIs(self.permission_scope.kwargs["use_root"], True)
+                self.assertTrue(self.permission_scope.finished)
+                (session,) = (root / "session").iterdir()
+                journal = json.loads((session / "phone.json").read_bytes())
+                self.assertEqual(journal["status"], "quarantined")
+                self.assertIn(
+                    "installation outcome uncertain", str(journal["cleanup_errors"])
+                )
+                self.assertEqual(len(commands), 3, commands)
+                remote = commands[0][-1]
+                self.assertEqual(
+                    commands,
+                    [
+                        ["push", str(session / "candidate.apk"), remote],
+                        ["shell", "pm", "install", "-r", remote],
+                        ["shell", "rm", "-f", remote],
+                    ],
+                )
+                (path,) = (session / "candidate").glob("*-install.json")
+                receipt = json.loads(path.read_bytes())
+                self.assertEqual(receipt["status"], "failed")
+                self.assertIs(receipt["use_root"], False)
+                self.assertIs(receipt["grant"], False)
+                self.assertIs(receipt["test_only"], False)
+
     def test_prepared_envelope_owns_scene_cleanup_for_the_in_process_lane(self) -> None:
         self.scan()
         (call,) = self.scene_calls
@@ -533,6 +672,49 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
         self.assertEqual(result["fixture_close"]["session_id"], self.run_id)
         self.assertEqual(result["phone_status"], "passed")
 
+    def test_before_admission_failed_settlement_still_releases_local_resources(
+        self,
+    ) -> None:
+        self.scene_failure = RuntimeError("scene refused to bind")
+        with (
+            patch.object(
+                _FakeFixture,
+                "settle_no_peer",
+                side_effect=TimeoutError("settle expired"),
+            ),
+            patch.object(_FakeFixture, "stop_advertising_and_close") as stop,
+            patch.object(
+                _FakeFixture,
+                "close_resources",
+                side_effect=OSError("local release failed"),
+            ) as release,
+        ):
+            result = self.scan()
+        self.assertIn("scene refused to bind", result["primary_error"])
+        self.assertIn("settle expired", result["cleanup_errors"][0])
+        self.assertIn("local release failed", result["cleanup_errors"][1])
+        stop.assert_not_called()
+        release.assert_called_once_with()
+        self.assertIsNone(result["fixture_close"])
+        self.assertIn("fixture.lease-release", result["cleanup_order"])
+
+    def test_before_handoff_returned_permission_errors_block_release(self) -> None:
+        self.scene_failure = RuntimeError("binding failed")
+        lease = partial(
+            android_session.AndroidRadioController, lock_root=self.root / "locks"
+        )
+        with (
+            patch.object(bleng_android_scan, "AndroidRadioController", lease),
+            patch.object(
+                _FakePermissionScope, "finish", return_value=["restore denied"]
+            ),
+        ):
+            result = self.scan()
+        self.assertIn("binding failed", result["primary_error"])
+        self.assertIn("restore denied", str(result["cleanup_errors"]))
+        self.assertEqual(result["phone_status"], "quarantined")
+        self.assertIn(("candidate.finalize", True), self.events)
+
     def test_fixture_start_failure_never_constructs_or_installs_the_app(self) -> None:
         def refuse(fixture, *, deadline):
             raise RuntimeError("fixture is not advertising")
@@ -547,6 +729,138 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
         self.assertEqual(result["fixture_status"], "failed")
         self.assertTrue(self.fixture.resources_closed)
         self.assertIn("fixture.close", " ".join(result["cleanup_errors"]))
+
+
+class AndroidSessionCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.apk = self.root / "candidate.apk"
+        self.digest = _release_shaped_apk(self.apk)
+        lease = partial(
+            android_session.AndroidRadioController, lock_root=self.root / "locks"
+        )
+        self.enterContext(
+            patch.object(android_session, "AndroidRadioController", lease)
+        )
+        self.owner = self.enterContext(
+            patch.object(android_session, "AndroidCandidateOwner")
+        ).return_value
+        self.scope = self.enterContext(
+            patch.object(android_session, "AndroidBluetoothPermissionScope")
+        ).return_value
+        self.scope.finished = False
+        self.scope.finish.return_value = []
+
+    def open(self):
+        return android_session.open_android_session(
+            device="offline",
+            app_id=APP_ID,
+            activity=ACTIVITY,
+            apk=self.apk,
+            apk_sha256=self.digest,
+            output_root=self.root,
+            timeout=60,
+            authorize_install=True,
+            authorize_fixture_start=True,
+            authorize_bluetooth_permissions=True,
+            use_root=True,
+            cwd=self.root,
+        )
+
+    def test_startup_preserves_primary_and_quarantines_both_cleanup_failures(self):
+        primary = RuntimeError("launch failed")
+        self.owner.install_and_launch.side_effect = primary
+        self.owner.finalize.side_effect = RuntimeError("stop uncertain")
+        self.scope.finish.return_value = ["permission mismatch"]
+        with self.assertRaises(RuntimeError) as raised:
+            self.open()
+        self.assertIs(raised.exception, primary)
+        self.scope.finish.assert_called_once_with(primary)
+        (path,) = (self.root / "session").glob("*/phone.json")
+        journal = json.loads(path.read_bytes())
+        self.assertEqual(journal["status"], "quarantined")
+        self.assertIn("launch failed", journal["primary_error"])
+        for detail in ("stop uncertain", "permission mismatch"):
+            self.assertIn(detail, str(journal["cleanup_errors"]))
+            self.assertIn(detail, str(primary.__notes__))
+        self.assertTrue(list((self.root / "locks").glob("*/owner.json")))
+
+    def test_failed_startup_with_clean_unwind_can_release(self):
+        self.scope.prep.side_effect = RuntimeError("prep failed")
+        with self.assertRaisesRegex(RuntimeError, "prep failed"):
+            self.open()
+        (path,) = (self.root / "session").glob("*/phone.json")
+        self.assertEqual(json.loads(path.read_bytes())["status"], "failed")
+        self.assertFalse(list((self.root / "locks").iterdir()))
+        self.owner.finalize.assert_not_called()
+
+    def test_startup_preserves_phone_release_failure(self):
+        primary = KeyboardInterrupt("interrupted startup")
+        self.owner.install_and_launch.side_effect = primary
+        with (
+            patch.object(Path, "rmdir", side_effect=OSError("release denied")),
+            self.assertRaises(KeyboardInterrupt) as raised,
+        ):
+            self.open()
+        self.assertIs(raised.exception, primary)
+        self.assertIn("release denied", str(primary.__notes__))
+        self.assertTrue(list((self.root / "locks").glob("*/owner.json")))
+
+    def test_close_restores_after_candidate_failure_and_quarantines(self):
+        session = self.open()
+        self.owner.finalize.side_effect = RuntimeError("foreign process")
+        self.scope.finish.side_effect = RuntimeError("restore failed")
+        mode = android_session.PinnedCleanup.REQUIRE_ABSENT
+        document = android_session.close_android_session(session, pinned_cleanup=mode)
+        self.owner.finalize.assert_called_once_with(
+            None, deadline=ANY, release_retained=True, pinned_cleanup=mode
+        )
+        self.scope.finish.assert_called_once_with(None)
+        self.assertEqual(document["status"], "failed")
+        self.assertEqual(document["phone"]["status"], "quarantined")
+        self.assertTrue((session.phone.lock / "owner.json").exists())
+        for detail in ("foreign process", "restore failed"):
+            self.assertIn(detail, str(document["cleanup_errors"]))
+            self.assertIn(detail, str(session.phone.document["cleanup_errors"]))
+
+    def test_close_returned_permission_error_alone_blocks_release(self):
+        session = self.open()
+        self.scope.finish.return_value = ["grant drift"]
+        document = android_session.close_android_session(session)
+        self.assertIn("grant drift", str(document["cleanup_errors"]))
+        self.assertEqual(document["phone"]["status"], "quarantined")
+        self.assertTrue(session.phone.lock.exists())
+
+    def test_release_error_survives_session_publication_failure(self):
+        session = self.open()
+        with (
+            patch.object(Path, "rmdir", side_effect=OSError("release denied")),
+            patch.object(
+                android_session, "publish_new_json", side_effect=OSError("disk full")
+            ),
+            self.assertRaisesRegex(OSError, "disk full") as raised,
+        ):
+            android_session.close_android_session(session)
+        self.assertIn("release denied", str(raised.exception.__notes__))
+        self.assertEqual(session.phone.document["status"], "quarantined")
+        self.assertTrue((session.phone.lock / "owner.json").exists())
+
+    def test_success_closes_under_lease_and_releases(self):
+        session = self.open()
+        self.owner.finalize.side_effect = lambda *a, **kw: session.phone.require_owner()
+        document = android_session.close_android_session(session)
+        self.assertEqual(document["status"], "released")
+        self.assertEqual(document["cleanup_errors"], [])
+        self.assertFalse(session.phone.lock.exists())
+        self.scope.finish.assert_called_once_with(None)
+
+    def test_ownership_loss_prevents_session_cleanup_commands(self):
+        session = self.open()
+        (session.phone.lock / "owner.json").write_bytes(b"replacement")
+        document = android_session.close_android_session(session)
+        self.assertEqual(document["phone"]["status"], "quarantined")
+        self.owner.finalize.assert_not_called()
+        self.scope.finish.assert_not_called()
 
 
 if __name__ == "__main__":

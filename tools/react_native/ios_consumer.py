@@ -21,6 +21,7 @@ from pathlib import Path
 
 from tools.platform.ios import preflight as ios_preflight
 from tools.platform.ios import signing_identity
+from tools.platform.ios.preflight import rn_device_bundle_id as signed_bundle_id
 
 ROOT = Path(__file__).resolve().parents[2]
 HOST_ROOT = ROOT / "tests/consumers/react-native-bleng"
@@ -31,7 +32,7 @@ FORMAL_SPM_IMAGE = FORMAL_PACKAGE_ROOT / "apple/BlengFfiNative.xcframework"
 RN_STAGED_ROOT = (
     Path(
         os.environ.get(
-            "BLEHUB_APPLE_BLENG_STAGING_ROOT",
+            "BLENG_APPLE_STAGING_ROOT",
             str(ROOT / ".work/staged/apple-bleng"),
         )
     )
@@ -39,16 +40,15 @@ RN_STAGED_ROOT = (
     .absolute()
 )
 XCODE_ENV_LOCAL = IOS_ROOT / ".xcode.env.local"
-HOST_SCHEME = "BleHubBlengHost"
+HOST_SCHEME = ios_preflight.RN_HOST_SCHEME
+NATIVE_TEST_TARGET = f"{HOST_SCHEME}NativeTests"
 HOST_XCODEPROJ = IOS_ROOT / f"{HOST_SCHEME}.xcodeproj"
 HOST_PROJECT = HOST_XCODEPROJ / "project.pbxproj"
 SPM_SETUP_SCRIPT = HOST_ROOT / "node_modules/react-native/scripts/setup-apple-spm.js"
 SPM_AUTOLINKING_MANIFEST = IOS_ROOT / "build/generated/autolinking/Package.swift"
 SPM_XCFRAMEWORKS_MANIFEST = IOS_ROOT / "build/xcframeworks/Package.swift"
 HOST_DERIVED_DATA = IOS_ROOT / "build/simulator-derived"
-NATIVE_TEST_SOURCE = (
-    IOS_ROOT / "BleHubBlengHostNativeTests/BleHubBlengHostNativeTests.swift"
-)
+NATIVE_TEST_SOURCE = IOS_ROOT / NATIVE_TEST_TARGET / f"{NATIVE_TEST_TARGET}.swift"
 LOG_ROOT = ROOT / ".work/logs"
 SPM_LOG = LOG_ROOT / "react-native-bleng-ios-spm-sync.log"
 BUILD_LOCK = ROOT / ".work/react-native-bleng-ios-consumer/spm-build.lock"
@@ -56,7 +56,6 @@ HOST_LOG = LOG_ROOT / "react-native-bleng-ios-native-test-build.log"
 DEVICE_DERIVED_DATA = IOS_ROOT / "build/device-derived"
 DEVICE_LOG = LOG_ROOT / "react-native-bleng-ios-device-build.log"
 DEVICE_BUILD_SECONDS = 2700.0
-DEVICE_BUNDLE_SUFFIX = "bleng-rn-host"
 STAGED_FILES = (
     "Package.swift",
     "Sources/BlengFfi/bleng_core.swift",
@@ -258,7 +257,7 @@ def _build_locked(*, refresh_spm: bool) -> None:
     _write_xcode_node_binary(node)
     env = dict(
         os.environ,
-        BLEHUB_APPLE_BLENG_STAGING_ROOT=str(RN_STAGED_ROOT),
+        BLENG_APPLE_STAGING_ROOT=str(RN_STAGED_ROOT),
     )
     _prepare_spm(node=node, refresh_spm=refresh_spm, environment=env)
     validate_formal_spm_package()
@@ -283,7 +282,7 @@ def _build_locked(*, refresh_spm: bool) -> None:
             "-derivedDataPath",
             str(HOST_DERIVED_DATA),
             *unsigned,
-            "-only-testing:BleHubBlengHostNativeTests",
+            f"-only-testing:{NATIVE_TEST_TARGET}",
             "build-for-testing",
         ],
         cwd=IOS_ROOT,
@@ -294,21 +293,13 @@ def _build_locked(*, refresh_spm: bool) -> None:
     products = HOST_DERIVED_DATA / "Build/Products/Debug-iphonesimulator"
     for executable in (
         products / f"{HOST_SCHEME}.app" / HOST_SCHEME,
-        products / "BleHubBlengHostNativeTests.xctest/BleHubBlengHostNativeTests",
+        products / f"{NATIVE_TEST_TARGET}.xctest" / NATIVE_TEST_TARGET,
     ):
         if not executable.is_file() or executable.stat().st_size == 0:
             raise BlengIOSConsumerError(
                 f"missing formal host/test executable: {executable}"
             )
     print(f"bleng_formal_host_native_test_derived_data={HOST_DERIVED_DATA}", flush=True)
-
-
-def signed_bundle_id(signing: dict) -> str:
-    """Derive the signed bundle id from the resolved local provisioning profile pattern."""
-    pattern = signing["application_identifier"]
-    if pattern.endswith("*"):
-        return pattern[:-1] + DEVICE_BUNDLE_SUFFIX
-    return pattern
 
 
 def build_device(*, device: str, refresh_spm: bool = False) -> Path:
@@ -351,7 +342,7 @@ def build_device(*, device: str, refresh_spm: bool = False) -> Path:
     ]
     env = dict(
         os.environ,
-        BLEHUB_APPLE_BLENG_STAGING_ROOT=str(RN_STAGED_ROOT),
+        BLENG_APPLE_STAGING_ROOT=str(RN_STAGED_ROOT),
     )
     signing_identity.run_signed_build(
         command,

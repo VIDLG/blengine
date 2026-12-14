@@ -1,20 +1,20 @@
-//! Public BLeng error taxonomy and runtime-to-foreign error mapping.
+//! Public Bleng error taxonomy and runtime-to-foreign error mapping.
 //!
 //! This module is the reviewed error boundary between the private runtime and
 //! the Stable UniFFI facade. Runtime-specific errors stay private; only this
-//! typed taxonomy crosses the BLeng API.
+//! typed taxonomy crosses the Bleng API.
 
 use bleng_core::{BackendError, BleEventError, CommandDispatchError};
 
 use super::{cleanup, runtime, waiter};
 
-/// Identifies the missing lifecycle prerequisite for an accepted BLeng object.
+/// Identifies the missing lifecycle prerequisite for an accepted Bleng object.
 ///
 /// These are admission errors: the requested BLE command has not been
 /// dispatched to the backend when one of these reasons is returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlengNotReadyReason {
-    /// No backend has been attached to this BLeng instance.
+    /// No backend has been attached to this Bleng instance.
     BackendNotAssembled,
     /// A backend is attached, but its adapter initialization has not completed.
     NotInitialized,
@@ -28,7 +28,7 @@ pub enum BlengNotReadyReason {
     SubscriptionNotActive,
 }
 
-/// Identifies the BLeng-owned state that currently prevents admission.
+/// Identifies the Bleng-owned state that currently prevents admission.
 ///
 /// Busy is distinct from not-ready: the required resource exists, but conflicting
 /// ownership must finish or be explicitly released before admission can succeed.
@@ -36,7 +36,7 @@ pub enum BlengNotReadyReason {
 pub enum BlengBusyReason {
     /// A scan session is already active, or its start/stop transition is pending.
     Scan,
-    /// The peripheral already has a pending or active connection in this BLeng instance.
+    /// The peripheral already has a pending or active connection in this Bleng instance.
     Peripheral,
     /// Discovery conflicts with pending connection/GATT work or an active subscription.
     /// Complete pending operations and disable subscriptions before rediscovering.
@@ -44,11 +44,11 @@ pub enum BlengBusyReason {
     /// A conflicting per-connection operation is in flight, such as read, write, RSSI,
     /// disconnect, or a notification transition.
     Operation,
-    /// This BLeng instance already owns its single backend slot.
+    /// This Bleng instance already owns its single backend slot.
     BackendSlotOccupied,
 }
 
-/// Identifies a bounded BLeng resource that can no longer be allocated safely.
+/// Identifies a bounded Bleng resource that can no longer be allocated safely.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlengResource {
     /// The bounded waiter registry cannot accept another pending operation.
@@ -71,45 +71,53 @@ pub enum BlengContractFailure {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BlengError {
-    #[error("BLeng is closed")]
+    #[error("Bleng is closed")]
     Closed,
-    #[error("BLeng operation was cancelled")]
+    #[error("Bleng operation was cancelled")]
     Cancelled,
-    #[error("BLeng operation result was already consumed")]
+    #[error("Bleng operation result was already consumed")]
     OperationResultConsumed,
     #[error("BLE connection was lost")]
     Disconnected,
     #[error("timeout must be between 1 ms and 24 hours")]
     InvalidTimeout,
-    #[error("BLeng prerequisite is not ready: {reason:?}")]
+    #[error("Bleng prerequisite is not ready: {reason:?}")]
     NotReady { reason: BlengNotReadyReason },
-    #[error("BLeng operation is busy: {reason:?}")]
+    #[error("Bleng operation is busy: {reason:?}")]
     Busy { reason: BlengBusyReason },
-    #[error("BLeng resource exhausted: {resource:?}")]
+    #[error("Bleng resource exhausted: {resource:?}")]
     ResourceExhausted { resource: BlengResource },
-    #[error("BLeng contract failure: {reason:?}")]
+    #[error("Bleng contract failure: {reason:?}")]
     ContractFailure { reason: BlengContractFailure },
-    #[error("BLeng dispatch rejected: {error}")]
+    #[error("Bleng dispatch rejected: {error}")]
     DispatchRejected { error: CommandDispatchError },
-    #[error("BLeng operation failed: {error}")]
+    #[error("Bleng operation failed: {error}")]
     Operation { error: BleEventError },
     #[error("backend assembly failed: {error}")]
     Assembly { error: BackendError },
-    #[error("BLeng cleanup failed: {error}")]
+    #[error("Bleng cleanup failed: {error}")]
     Cleanup { error: BackendError },
-    #[error("BLeng operation timed out")]
+    #[error("Bleng operation timed out")]
     Timeout,
-    #[error("BLeng transport fault")]
+    #[error("Bleng transport fault")]
     TransportFault,
     /// Private runtime startup or worker execution failed unexpectedly.
     /// Caller-side wait retirement does not produce this error or cancel native BLE work.
-    #[error("BLeng worker stopped")]
+    #[error("Bleng worker stopped")]
     WorkerStopped,
+    /// A distinct startup failure preceded the loss of the rollback worker.
+    #[error("Bleng worker stopped during rollback after startup failed ({startup})")]
+    RollbackWorkerStopped { startup: String },
 }
 
-// These conversions intentionally are not one-to-one. Private errors describe
-// runtime mechanics; `BlengError` exposes stable caller-facing semantics and
-// must not leak actor, waiter, cleanup, or backend-assembly implementation names.
+impl BlengError {
+    /// A failed gate constructor can return its combined diagnostic again on shutdown.
+    pub fn replays_assembly_failure(&self, startup: &Self) -> bool {
+        matches!((startup, self), (Self::Assembly { error: first }, Self::Cleanup { error }) if first == error)
+    }
+}
+
+// Private runtime mechanics must not leak into caller-facing failure classifications.
 impl From<runtime::TaskFailure> for BlengError {
     fn from(error: runtime::TaskFailure) -> Self {
         // These are execution failures, not BLE timeouts or domain errors.

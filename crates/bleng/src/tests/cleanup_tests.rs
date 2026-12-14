@@ -37,7 +37,8 @@ struct BlockingDisposeBackend {
     entered_tx: SyncSender<()>,
     release_rx: std::sync::Mutex<Receiver<()>>,
     attempts: Arc<AtomicUsize>,
-    error: BackendError,
+    error: Option<BackendError>,
+    callbacks: u64,
 }
 
 impl BleBackend for BlockingDisposeBackend {
@@ -74,7 +75,11 @@ impl BleBackend for BlockingDisposeBackend {
             .recv_timeout(Duration::from_secs(3))
             .expect("test did not release blocked dispose");
         self.inner.dispose()?;
-        Err(self.error.clone())
+        self.error.clone().map_or(Ok(()), Err)
+    }
+
+    fn active_resource_counts(&self) -> Vec<(String, u64)> {
+        vec![("callbacks".into(), self.callbacks), ("timers".into(), 0)]
     }
 }
 
@@ -91,6 +96,216 @@ impl ReleaseOnDrop {
 impl Drop for ReleaseOnDrop {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+#[derive(Default, Clone)]
+struct CleanupTrace(Arc<std::sync::Mutex<String>>);
+
+impl tracing::Subscriber for CleanupTrace {
+    fn enabled(&self, metadata: &tracing::Metadata) -> bool {
+        metadata.target() == "bleng::cleanup"
+    }
+
+    fn event(&self, event: &tracing::Event) {
+        use std::fmt::Write;
+        let mut output = self.0.lock().unwrap();
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                writeln!(output, "{field}={value:?}").unwrap();
+            },
+        );
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn open_reports_disposal_failure_after_initialization_timeout() {
+    use bleng_testkit::{EventScenario, RecordedCommand};
+
+    let scenario =
+        EventScenario::accept(RecordedCommand::Initialize(bleng_core::InitializeCommand {
+            command_id: 1.into(),
+        }));
+    assert_rollback_failure(scenario, 50, "bleng.timeout", "timed out");
+}
+
+#[test]
+fn rollback_trace_omits_both_backend_error_details() {
+    use bleng_testkit::{EventScenario, RecordedCommand};
+
+    let scenario = EventScenario::reject(
+        RecordedCommand::Initialize(bleng_core::InitializeCommand {
+            command_id: 1.into(),
+        }),
+        CommandDispatchError::InvalidState {
+            detail: "private startup detail".into(),
+        },
+    );
+    assert_rollback_failure(
+        scenario,
+        2000,
+        "bleng.dispatch_rejected.invalid_state",
+        "private startup detail",
+    );
+}
+
+fn assert_rollback_failure(
+    scenario: bleng_testkit::EventScenario,
+    timeout_ms: u64,
+    code: &str,
+    primary: &str,
+) {
+    let (inner, _) = ScenarioBackend::scripted([scenario]);
+    let (entered_tx, _entered_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    release_tx.send(()).unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let platform = Box::new(bleng_core::PlatformErrorDetails {
+        platform: bleng_core::Platform::Test,
+        code: Some("E_ROLLBACK".into()),
+        name: None,
+        message: Some("private platform detail".into()),
+        status: Some(17),
+        att_code: None,
+    });
+    let error = BackendError::BackendCleanup {
+        detail: "initialization rollback failed".into(),
+        platform_details: Some(platform.clone()),
+    };
+    let backend = BlockingDisposeBackend {
+        inner,
+        entered_tx,
+        release_rx: std::sync::Mutex::new(release_rx),
+        attempts: Arc::clone(&attempts),
+        error: Some(error),
+        callbacks: 2,
+    };
+    let trace = CleanupTrace::default();
+    let _guard = tracing::subscriber::set_default(trace.clone());
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(crate::Bleng::open(
+            Arc::new(backend),
+            Duration::from_millis(timeout_ms),
+        ));
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    let Err(error @ crate::BlengError::Cleanup { .. }) = result else {
+        panic!("expected the rollback error");
+    };
+    let failure = bleng_core::OperationFailure::from(error);
+    assert_eq!(failure.code, "bleng.cleanup.backend_cleanup");
+    assert_eq!(failure.platform_details, Some(*platform));
+    assert!(failure.message.contains(primary), "{}", failure.message);
+    assert!(failure.message.contains("initialization rollback failed"));
+    assert!(failure.message.contains("callbacks"));
+    let log = trace.0.lock().unwrap();
+    assert!(!log.contains("callbacks"));
+    assert!(!log.contains("private platform detail"));
+    assert!(!log.contains("E_ROLLBACK"));
+    assert!(!log.contains("private startup detail"));
+    assert!(!log.contains("initialization rollback failed"));
+    assert!(log.contains(code));
+    assert!(log.contains("backend_cleanup"));
+}
+
+#[test]
+fn open_keeps_init_rejection_when_the_rollback_worker_stops() {
+    use bleng_testkit::{EventScenario, RecordedCommand};
+
+    let (inner, _) = ScenarioBackend::scripted([EventScenario::reject(
+        RecordedCommand::Initialize(bleng_core::InitializeCommand {
+            command_id: 1.into(),
+        }),
+        CommandDispatchError::InvalidState {
+            detail: "initialization refused".into(),
+        },
+    )]);
+    let (entered_tx, _entered_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    // Disconnect the release barrier so the disposal worker unwinds inside dispose().
+    drop(release_tx);
+    let backend = BlockingDisposeBackend {
+        inner,
+        entered_tx,
+        release_rx: std::sync::Mutex::new(release_rx),
+        attempts: Arc::new(AtomicUsize::new(0)),
+        error: None,
+        callbacks: 0,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let Err(error) = runtime.block_on(crate::Bleng::open(
+        Arc::new(backend),
+        Duration::from_secs(5),
+    )) else {
+        panic!("startup unexpectedly succeeded");
+    };
+    let failure = bleng_core::OperationFailure::from(error);
+    assert_eq!(failure.code, "bleng.worker_stopped");
+    assert!(failure.message.contains("initialization refused"));
+    assert!(failure.message.contains("worker stopped"));
+    assert!(!failure.message.contains("release blocked dispose"));
+}
+
+#[test]
+fn open_requires_zero_after_successful_dispose_on_init_rejection() {
+    use bleng_testkit::{EventScenario, RecordedCommand};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    for callbacks in [0, 2] {
+        let rejection = CommandDispatchError::InvalidState {
+            detail: "initialization refused".into(),
+        };
+        let (inner, handle) = ScenarioBackend::scripted([EventScenario::reject(
+            RecordedCommand::Initialize(bleng_core::InitializeCommand {
+                command_id: 1.into(),
+            }),
+            rejection.clone(),
+        )]);
+        let (entered_tx, _entered_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        release_tx.send(()).unwrap();
+        let backend = BlockingDisposeBackend {
+            inner,
+            entered_tx,
+            release_rx: std::sync::Mutex::new(release_rx),
+            attempts: Arc::new(AtomicUsize::new(0)),
+            error: None,
+            callbacks,
+        };
+        let Err(error) = runtime.block_on(
+            crate::ResourceScope::default().open(Arc::new(backend), Duration::from_secs(5)),
+        ) else {
+            panic!("initialization should have failed");
+        };
+        assert_eq!(handle.dispose_count(), 1);
+        if callbacks == 0 {
+            assert!(
+                matches!(error, crate::BlengError::DispatchRejected { error } if error == rejection)
+            );
+        } else {
+            let failure = bleng_core::OperationFailure::from(error);
+            assert_eq!(failure.code, "bleng.cleanup.backend_cleanup");
+            assert!(failure.message.contains("initialization refused"));
+            assert!(failure.message.contains("callbacks"));
+            assert!(failure.message.contains('2'));
+            assert!(!failure.message.contains("timers"));
+        }
     }
 }
 
@@ -169,7 +384,8 @@ fn blocking_dispose_does_not_block_start_or_runtime_and_shares_error_after_cance
             entered_tx,
             release_rx: std::sync::Mutex::new(release_rx),
             attempts: Arc::clone(&attempts),
-            error: error.clone(),
+            error: Some(error.clone()),
+            callbacks: 0,
         }),
         Arc::new(Sink),
     )
@@ -289,7 +505,8 @@ fn commit_after_cleanup_started_disposes_immediately_and_propagates_disposal_err
             entered_tx,
             release_rx: std::sync::Mutex::new(release_rx),
             attempts: Arc::new(AtomicUsize::new(0)),
-            error: error.clone(),
+            error: Some(error.clone()),
+            callbacks: 0,
         }),
         Arc::new(Sink),
     )

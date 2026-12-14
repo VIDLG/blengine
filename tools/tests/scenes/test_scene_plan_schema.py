@@ -21,7 +21,7 @@ def situations() -> list[dict]:
         {},
         {"fresh_install": True, "attach": True},
         {
-            "expected_local_name": "BleHubFixture",
+            "expected_local_name": "BlengFixture",
             "service_filter": SERVICE,
             "gatt": {"uuid": CHARACTERISTIC, "write": "x"},
             "subscription": {"uuid": SERVICE, "mode": "notification", "value": "0100"},

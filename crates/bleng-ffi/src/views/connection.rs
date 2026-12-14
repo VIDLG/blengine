@@ -12,7 +12,7 @@ use bleng_core::{
 use crate::central::Central;
 use crate::failure::{
     BlengFfiError, ble_failure, bleng_failure, cancel_op, unavailable_failure, validate_timeout,
-    wait_unit, wait_value,
+    wait_value,
 };
 use crate::views::ConnectionBinding;
 use crate::views::scan::CentralPeripheral;
@@ -142,7 +142,7 @@ impl CentralConnection {
 #[uniffi::export]
 impl CentralDisconnect {
     pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError> {
-        wait_unit(&self.operation, timeout_ms).await
+        wait_value(&self.operation, timeout_ms).await
     }
 
     pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError> {

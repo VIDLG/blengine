@@ -5,6 +5,7 @@ let package = Package(
     name: "BlengFfi",
     platforms: [
         .iOS(.v16),
+        .macOS(.v12),
     ],
     products: [
         .library(
@@ -17,9 +18,10 @@ let package = Package(
             name: "BlengFfiNative",
             path: "BlengFfiNative.xcframework"
         ),
+        .systemLibrary(name: "BlengFfiModules"),
         .target(
             name: "BlengFfi",
-            dependencies: ["BlengFfiNative"],
+            dependencies: ["BlengFfiNative", "BlengFfiModules"],
             path: "Sources/BlengFfi",
             // The combined image carries the Rust Apple backend, so the final link needs the
             // framework the backend's objc2 calls resolve against. A static archive cannot carry

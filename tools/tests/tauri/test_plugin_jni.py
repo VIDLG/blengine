@@ -83,6 +83,17 @@ class PluginHasNoJniSurfaceTests(unittest.TestCase):
 
 
 class SeamBoundaryTests(unittest.TestCase):
+    def test_disconnect_status_and_best_effort_close_signatures(self) -> None:
+        seam = SEAM.read_text(encoding="utf-8")
+        bridge = BRIDGE.read_text(encoding="utf-8")
+        for method, result, descriptor in (
+            ("disconnectGatt", "int", "I"),
+            ("closeGatt", "void", "V"),
+        ):
+            with self.subTest(method=method):
+                self.assertRegex(seam, rf"public static {result} {method}\(long \w+\)")
+                self.assertRegex(bridge, rf"\"{method}\",\s*\"\(J\){descriptor}\"")
+
     def test_every_seam_native_is_exported(self) -> None:
         exported = bridge_exports()
         for method in sorted(seam_natives()):

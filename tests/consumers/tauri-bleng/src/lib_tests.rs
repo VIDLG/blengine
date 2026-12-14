@@ -25,15 +25,15 @@ fn the_receipt_records_each_distinct_fact_once() {
 fn formal_identity_argument_parser_and_uuid_generator_match_contract() {
     let valid = "12345678-1234-4abc-8def-1234567890ab";
     assert_eq!(
-        super::formal_identity_run_id(["app", "--blehub-formal-identity-run-id", valid]),
+        super::formal_identity_run_id(["app", "--bleng-test-run-id", valid]),
         Some(valid.to_owned())
     );
     assert_eq!(
-        super::formal_identity_run_id(["app", &format!("--blehub-formal-identity-run-id={valid}")]),
+        super::formal_identity_run_id(["app", &format!("--bleng-test-run-id={valid}")]),
         None
     );
     assert_eq!(
-        super::formal_identity_run_id(["app", "--blehub-formal-identity-run-id", "not-a-uuid"]),
+        super::formal_identity_run_id(["app", "--bleng-test-run-id", "not-a-uuid"]),
         None
     );
     let generated = super::random_uuid_v4();
@@ -41,6 +41,44 @@ fn formal_identity_argument_parser_and_uuid_generator_match_contract() {
         super::is_canonical_uuid(&generated),
         "generated boot_id {generated} must be a canonical lowercase UUID"
     );
+}
+
+#[test]
+fn scene_claim_survives_restart_without_consuming_the_active_restoration_plan() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(super::random_uuid_v4());
+    fs::create_dir(&dir).unwrap();
+    let names = super::contract::names();
+    let plan = dir.join(&names.plan);
+    let marker = dir.join(&names.scene_claim);
+    let receipt = |id: &str| dir.join(format!("bleng-scene-receipt-{id}.json"));
+    let claim = |id: &str| super::claim_scene(&plan, Some(id), &receipt(id));
+    let active = br#"{"scene":"ios-pending-connect-restore","run_id":"abandoned"}"#;
+    fs::write(&plan, active).unwrap();
+    assert!(claim("abandoned").unwrap());
+    assert_eq!(fs::read(&plan).unwrap(), active);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "abandoned");
+    // A fresh process has only the plan and marker, with no receipt or seen set.
+    assert!(!claim("abandoned").unwrap());
+    fs::write(&plan, br#"{"run_id":"next"}"#).unwrap();
+    super::remove_current_plan(&plan, "abandoned");
+    assert!(plan.exists());
+    assert!(claim("next").unwrap());
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "next");
+    fs::write(receipt("next"), br#"{"run_id":"next"}"#).unwrap();
+    fs::write(&plan, br#"{"run_id":"successor"}"#).unwrap();
+    super::remove_current_plan(&plan, "next");
+    assert!(plan.exists());
+    assert!(claim("successor").unwrap());
+    assert!(!claim("next").unwrap());
+    assert!(super::claim_scene(&plan, None, &receipt("next")).unwrap());
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "successor");
+    super::remove_current_plan(&plan, "successor");
+    assert!(!plan.exists());
+    fs::create_dir(marker.with_extension("txt.tmp")).unwrap();
+    assert!(claim("blocked").is_err());
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "successor");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 /// The reuse claim, measured: this mobile sample builds a **real** radio through the same

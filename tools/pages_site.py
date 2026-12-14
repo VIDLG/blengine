@@ -597,7 +597,7 @@ CLI_SNIPPET = """\
 # One-shot macOS CoreBluetooth scan & GATT inspection
 pixi run just desktop::apple-build
 .work/cargo-target/apple/debug/bleng-desktop discover --timeout 5
-.work/cargo-target/apple/debug/bleng-desktop gatt --name BleHubMultiRfV2DKA
+.work/cargo-target/apple/debug/bleng-desktop gatt --name RF-Test-A
 
 # Start multi-client local daemon (Unix domain socket + loopback Web Dashboard)
 .work/cargo-target/apple/debug/bleng-desktop serve --backend apple --http 127.0.0.1:7654"""

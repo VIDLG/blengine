@@ -30,6 +30,8 @@ require_ready_unlocked_device = ios_device.require_ready_unlocked_device
 
 ROOT = Path(__file__).resolve().parents[3]
 MODES = ("build-signing", "prebuilt")
+RN_HOST_SCHEME = "BlengHost"
+RN_UI_TEST_TARGET = f"{RN_HOST_SCHEME}UITests"
 # Where Xcode keeps provisioning profiles. Both are read; neither is written.
 _PROFILE_STORES = (
     Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles",
@@ -95,7 +97,7 @@ def _xcodegen() -> dict[str, str]:
 
 def _team() -> dict[str, str]:
     configured = resolve_local_value(
-        "apple", "development_team", "BLEHUB_APPLE_DEVELOPMENT_TEAM", None
+        "apple", "development_team", "BLENG_APPLE_DEVELOPMENT_TEAM", None
     )
     team = configured.value
     _require(
@@ -127,6 +129,12 @@ def _identities(team: str) -> dict[str, Any]:
             "access remain unproved."
         ),
     }
+
+
+def rn_device_bundle_id(signing: dict[str, Any]) -> str:
+    """Use the same provisioned RN device identity for build and admission."""
+    pattern = signing["application_identifier"]
+    return pattern[:-1] + "bleng-rn-host" if pattern.endswith("*") else pattern
 
 
 def development_signing(device: str | None = None) -> dict[str, Any]:

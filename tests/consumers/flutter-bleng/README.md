@@ -41,13 +41,19 @@ pixi run just flutter::apps-test
 # Build R8-minified Release APK (arm64-v8a + x86_64) and verify 28/28 BlengSeam JNI methods:
 pixi run just flutter::consumer-android-minify
 
-# Build macOS debug app (bundles libbleng_ffi.dylib via hook/build.dart) and iOS simulator app:
+# Stage the shared static SwiftPM image for both Apple platforms.
+pixi run just ffi::apple-bleng-package
+pixi run python -m tools.react_native.stage_apple
+
+# Build the macOS debug app, check its exported FFI symbols, then build for iOS Simulator.
 pixi run just flutter::consumer-macos-build
 pixi run just flutter::consumer-ios-sim-build
 
-# Build signed physical-iPhone Release Runner.app (reads Team ID from git-ignored blehub.local.toml):
+# Build signed physical-iPhone Release Runner.app (reads Team ID from git-ignored blengine.local.toml):
 pixi run just flutter::consumer-ios-device-build
 ```
+
+When migrating a local build from dynamic linking, an old `bleng_ffi.framework` may remain in the macOS app. If the export audit detects a second image, move the generated `build/macos/` directory aside and rebuild. To check packed artifacts outside the checkout, run `pixi run just flutter::macos-archive-smoke` after packing Flutter and Apple.
 
 ## Real-device managed RF scenes (18 scenes + manual bonding)
 

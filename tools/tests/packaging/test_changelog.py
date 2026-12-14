@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tools.packaging import changelog
 from tools.packaging import dist as package_dist
-from tools.tests.packaging.test_package_dist import write_maven_repo
+from tools.tests.support.maven import write_maven_repo
 
 EN_SAMPLE = """# Changelog
 

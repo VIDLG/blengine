@@ -97,6 +97,13 @@ impl<T, K> Operation<T, K> {
         self.cancel.command_id()
     }
 
+    /// Non-consuming evidence for hosts expiring unclaimed submissions. True for a
+    /// rejected or failed operation, including cancellation before dispatch. A caller
+    /// deadline, transport loss or native cancel receipt alone is not evidence.
+    pub fn has_definitive_failure(&self) -> bool {
+        self.cancel.completion.has_definitive_failure()
+    }
+
     /// Requests cancellation without consuming the result; no remote rollback.
     pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
         self.cancel.cancel().await

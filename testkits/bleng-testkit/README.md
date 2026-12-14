@@ -37,7 +37,7 @@ adapters and the sample binaries end to end without hardware.
 It used to live inside a host crate behind a `dev-fake-backend` feature. That let a production
 library carry an in-memory radio by accident: every host app that enabled the plugin inherited one.
 It now lives in `backends/in-memory` and is re-exported by this test-only crate, so a caller that
-wants it injects it through the same seam a phone uses — `Bleng::start(backend)`, or
+wants it can pass it to `Bleng::open(backend, init_timeout).await` or
 `serve::OwnerSource::backend(backend, label)` for the daemon. No production library reaches it
 without an explicit opt-in feature.
 
@@ -53,7 +53,7 @@ into a violation type, so a backend that breaks the contract fails by name.
 
 1. `src/lib.rs` — the crate doc, re-exporting `bleng_backend_in_memory` for the simulated radio
    and `scenario_backend.rs` for the scripted prober.
-2. `backends/in-memory/src/lib.rs` — the constants block and `impl BleBackend`: `start_scan`,
+2. `backends/in-memory/src/environment.rs` — the constants block and `impl BleBackend`: `start_scan`,
    `connect` (the blocked and refusing paths), `set_notifications` (the CCCD), `cancel_operation`.
 3. `scenario_backend.rs` + `runner.rs` — how a scenario answers a command, and what is recorded.
 4. `conformance.rs` — the contract rules the tracker enforces.
@@ -61,11 +61,10 @@ into a violation type, so a backend that breaks the contract fails by name.
 ## Consumer notes
 
 - `crates/bleng`, `crates/bleng-ffi`, and `crates/bleng-server` dev-depend on it for engine, FFI,
-  and daemon/session tests (`Bleng::start`, `OwnerSource::backend`); no production library links a
-  fake by default.
-- `integrations/tauri-plugin-bleng` exposes `Backend::Fake` **only** under `dev-fake-backend`.
-- `examples/desktop/cli` links it directly — it is the offline scene/e2e harness and maps
-  `--backend fake` to an injected owner.
+  and daemon/session tests (`Bleng::open`, `OwnerSource::backend`).
+- `examples/tauri-quickstart` enables the plugin's `dev-fake-backend` feature by default.
+- `examples/desktop/cli` enables `bleng/in-memory-backend`. `--backend fake` selects
+  `BackendChoice::InMemory`.
 - `tests/consumers/tauri-bleng` opts into it behind its own `dev-fake-backend` feature.
 
 `tools/tests/test_layering.py` enforces the tier rules from the Cargo edges (see

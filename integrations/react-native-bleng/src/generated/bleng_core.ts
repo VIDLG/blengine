@@ -194,9 +194,9 @@ const FfiConverterTypeAdapterSnapshot = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                state: FfiConverterTypeAdapterState.readFromCursor(c), 
-                scanAuthorization: FfiConverterTypeAuthorizationState.readFromCursor(c), 
-                connectionAuthorization: FfiConverterTypeAuthorizationState.readFromCursor(c), 
+                state: FfiConverterTypeAdapterState.readFromCursor(c),
+                scanAuthorization: FfiConverterTypeAuthorizationState.readFromCursor(c),
+                connectionAuthorization: FfiConverterTypeAuthorizationState.readFromCursor(c),
                 name: FfiConverterOptionalString.readFromCursor(c)
             };
         }
@@ -211,7 +211,7 @@ const FfiConverterTypeAdapterSnapshot = (() => {
              FfiConverterTypeAuthorizationState.allocationSize(value.scanAuthorization) +
              FfiConverterTypeAuthorizationState.allocationSize(value.connectionAuthorization) +
              FfiConverterOptionalString.allocationSize(value.name);
-            
+
         }
     };
     return new FFIConverter();
@@ -341,9 +341,9 @@ const FfiConverterTypeAndroidScanOptions = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                scanMode: FfiConverterOptionalTypeAndroidScanMode.readFromCursor(c), 
-                phy: FfiConverterOptionalTypeAndroidScanPhy.readFromCursor(c), 
-                reportDelayMs: FfiConverterOptionalUInt32.readFromCursor(c), 
+                scanMode: FfiConverterOptionalTypeAndroidScanMode.readFromCursor(c),
+                phy: FfiConverterOptionalTypeAndroidScanPhy.readFromCursor(c),
+                reportDelayMs: FfiConverterOptionalUInt32.readFromCursor(c),
                 legacy: FfiConverterOptionalBoolean.readFromCursor(c)
             };
         }
@@ -358,7 +358,7 @@ const FfiConverterTypeAndroidScanOptions = (() => {
              FfiConverterOptionalTypeAndroidScanPhy.allocationSize(value.phy) +
              FfiConverterOptionalUInt32.allocationSize(value.reportDelayMs) +
              FfiConverterOptionalBoolean.allocationSize(value.legacy);
-            
+
         }
     };
     return new FFIConverter();
@@ -403,7 +403,7 @@ const FfiConverterTypeBluetoothUuid = (() => {
         }
         allocationSize(value: TypeName): number {
             return FfiConverterString.allocationSize(value.value);
-            
+
         }
     };
     return new FFIConverter();
@@ -438,10 +438,10 @@ const FfiConverterTypeCharacteristicProperties = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                readable: FfiConverterBool.readFromCursor(c), 
-                writableWithResponse: FfiConverterBool.readFromCursor(c), 
-                writableWithoutResponse: FfiConverterBool.readFromCursor(c), 
-                notifiable: FfiConverterBool.readFromCursor(c), 
+                readable: FfiConverterBool.readFromCursor(c),
+                writableWithResponse: FfiConverterBool.readFromCursor(c),
+                writableWithoutResponse: FfiConverterBool.readFromCursor(c),
+                notifiable: FfiConverterBool.readFromCursor(c),
                 indicatable: FfiConverterBool.readFromCursor(c)
             };
         }
@@ -458,7 +458,7 @@ const FfiConverterTypeCharacteristicProperties = (() => {
              FfiConverterBool.allocationSize(value.writableWithoutResponse) +
              FfiConverterBool.allocationSize(value.notifiable) +
              FfiConverterBool.allocationSize(value.indicatable);
-            
+
         }
     };
     return new FFIConverter();
@@ -503,8 +503,8 @@ const FfiConverterTypeCompanionPresence = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                present: FfiConverterBool.readFromCursor(c), 
-                key: FfiConverterString.readFromCursor(c), 
+                present: FfiConverterBool.readFromCursor(c),
+                key: FfiConverterString.readFromCursor(c),
                 localName: FfiConverterOptionalString.readFromCursor(c)
             };
         }
@@ -517,7 +517,7 @@ const FfiConverterTypeCompanionPresence = (() => {
             return FfiConverterBool.allocationSize(value.present) +
              FfiConverterString.allocationSize(value.key) +
              FfiConverterOptionalString.allocationSize(value.localName);
-            
+
         }
     };
     return new FFIConverter();
@@ -570,10 +570,10 @@ const FfiConverterTypeDeviceRecord = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                key: FfiConverterString.readFromCursor(c), 
-                platformId: FfiConverterOptionalString.readFromCursor(c), 
-                localName: FfiConverterOptionalString.readFromCursor(c), 
-                connected: FfiConverterBool.readFromCursor(c), 
+                key: FfiConverterString.readFromCursor(c),
+                platformId: FfiConverterOptionalString.readFromCursor(c),
+                localName: FfiConverterOptionalString.readFromCursor(c),
+                connected: FfiConverterBool.readFromCursor(c),
                 bonded: FfiConverterBool.readFromCursor(c)
             };
         }
@@ -590,7 +590,7 @@ const FfiConverterTypeDeviceRecord = (() => {
              FfiConverterOptionalString.allocationSize(value.localName) +
              FfiConverterBool.allocationSize(value.connected) +
              FfiConverterBool.allocationSize(value.bonded);
-            
+
         }
     };
     return new FFIConverter();
@@ -622,7 +622,7 @@ const FfiConverterTypeManufacturerData = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                companyId: FfiConverterUInt16.readFromCursor(c), 
+                companyId: FfiConverterUInt16.readFromCursor(c),
                 payload: FfiConverterArrayBuffer.readFromCursor(c)
             };
         }
@@ -633,7 +633,7 @@ const FfiConverterTypeManufacturerData = (() => {
         allocationSize(value: TypeName): number {
             return FfiConverterUInt16.allocationSize(value.companyId) +
              FfiConverterArrayBuffer.allocationSize(value.payload);
-            
+
         }
     };
     return new FFIConverter();
@@ -673,8 +673,8 @@ const FfiConverterTypeManufacturerDataFilter = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                companyId: FfiConverterUInt16.readFromCursor(c), 
-                data: FfiConverterArrayBuffer.readFromCursor(c), 
+                companyId: FfiConverterUInt16.readFromCursor(c),
+                data: FfiConverterArrayBuffer.readFromCursor(c),
                 mask: FfiConverterOptionalBytes.readFromCursor(c)
             };
         }
@@ -687,7 +687,7 @@ const FfiConverterTypeManufacturerDataFilter = (() => {
             return FfiConverterUInt16.allocationSize(value.companyId) +
              FfiConverterArrayBuffer.allocationSize(value.data) +
              FfiConverterOptionalBytes.allocationSize(value.mask);
-            
+
         }
     };
     return new FFIConverter();
@@ -726,8 +726,8 @@ const FfiConverterTypeMtuInfo = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                mtu: FfiConverterOptionalUInt16.readFromCursor(c), 
-                maximumWriteWithResponse: FfiConverterOptionalUInt16.readFromCursor(c), 
+                mtu: FfiConverterOptionalUInt16.readFromCursor(c),
+                maximumWriteWithResponse: FfiConverterOptionalUInt16.readFromCursor(c),
                 maximumWriteWithoutResponse: FfiConverterOptionalUInt16.readFromCursor(c)
             };
         }
@@ -740,7 +740,7 @@ const FfiConverterTypeMtuInfo = (() => {
             return FfiConverterOptionalUInt16.allocationSize(value.mtu) +
              FfiConverterOptionalUInt16.allocationSize(value.maximumWriteWithResponse) +
              FfiConverterOptionalUInt16.allocationSize(value.maximumWriteWithoutResponse);
-            
+
         }
     };
     return new FFIConverter();
@@ -867,11 +867,11 @@ const FfiConverterTypePlatformErrorDetails = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                platform: FfiConverterTypePlatform.readFromCursor(c), 
-                code: FfiConverterOptionalString.readFromCursor(c), 
-                name: FfiConverterOptionalString.readFromCursor(c), 
-                message: FfiConverterOptionalString.readFromCursor(c), 
-                status: FfiConverterOptionalInt32.readFromCursor(c), 
+                platform: FfiConverterTypePlatform.readFromCursor(c),
+                code: FfiConverterOptionalString.readFromCursor(c),
+                name: FfiConverterOptionalString.readFromCursor(c),
+                message: FfiConverterOptionalString.readFromCursor(c),
+                status: FfiConverterOptionalInt32.readFromCursor(c),
                 attCode: FfiConverterOptionalInt32.readFromCursor(c)
             };
         }
@@ -890,7 +890,7 @@ const FfiConverterTypePlatformErrorDetails = (() => {
              FfiConverterOptionalString.allocationSize(value.message) +
              FfiConverterOptionalInt32.allocationSize(value.status) +
              FfiConverterOptionalInt32.allocationSize(value.attCode);
-            
+
         }
     };
     return new FFIConverter();
@@ -936,9 +936,9 @@ const FfiConverterTypeOperationFailure = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                domain: FfiConverterTypeFailureDomain.readFromCursor(c), 
-                code: FfiConverterString.readFromCursor(c), 
-                message: FfiConverterString.readFromCursor(c), 
+                domain: FfiConverterTypeFailureDomain.readFromCursor(c),
+                code: FfiConverterString.readFromCursor(c),
+                message: FfiConverterString.readFromCursor(c),
                 platformDetails: FfiConverterOptionalTypePlatformErrorDetails.readFromCursor(c)
             };
         }
@@ -953,7 +953,7 @@ const FfiConverterTypeOperationFailure = (() => {
              FfiConverterString.allocationSize(value.code) +
              FfiConverterString.allocationSize(value.message) +
              FfiConverterOptionalTypePlatformErrorDetails.allocationSize(value.platformDetails);
-            
+
         }
     };
     return new FFIConverter();
@@ -1003,13 +1003,13 @@ const FfiConverterTypeScanOptions = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                serviceUuids: FfiConverterSequenceTypeBluetoothUuid.readFromCursor(c), 
-                namePrefix: FfiConverterOptionalString.readFromCursor(c), 
-                exactName: FfiConverterOptionalString.readFromCursor(c), 
-                companyId: FfiConverterOptionalUInt16.readFromCursor(c), 
-                minRssi: FfiConverterOptionalInt16.readFromCursor(c), 
-                manufacturerData: FfiConverterOptionalTypeManufacturerDataFilter.readFromCursor(c), 
-                android: FfiConverterOptionalTypeAndroidScanOptions.readFromCursor(c), 
+                serviceUuids: FfiConverterSequenceTypeBluetoothUuid.readFromCursor(c),
+                namePrefix: FfiConverterOptionalString.readFromCursor(c),
+                exactName: FfiConverterOptionalString.readFromCursor(c),
+                companyId: FfiConverterOptionalUInt16.readFromCursor(c),
+                minRssi: FfiConverterOptionalInt16.readFromCursor(c),
+                manufacturerData: FfiConverterOptionalTypeManufacturerDataFilter.readFromCursor(c),
+                android: FfiConverterOptionalTypeAndroidScanOptions.readFromCursor(c),
                 allowDuplicates: FfiConverterBool.readFromCursor(c)
             };
         }
@@ -1032,7 +1032,7 @@ const FfiConverterTypeScanOptions = (() => {
              FfiConverterOptionalTypeManufacturerDataFilter.allocationSize(value.manufacturerData) +
              FfiConverterOptionalTypeAndroidScanOptions.allocationSize(value.android) +
              FfiConverterBool.allocationSize(value.allowDuplicates);
-            
+
         }
     };
     return new FFIConverter();
@@ -1064,7 +1064,7 @@ const FfiConverterTypeServiceData = (() => {
     class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
         readFromCursor(c: UniffiCursor): TypeName {
             return {
-                serviceUuid: FfiConverterTypeBluetoothUuid.readFromCursor(c), 
+                serviceUuid: FfiConverterTypeBluetoothUuid.readFromCursor(c),
                 payload: FfiConverterArrayBuffer.readFromCursor(c)
             };
         }
@@ -1075,7 +1075,7 @@ const FfiConverterTypeServiceData = (() => {
         allocationSize(value: TypeName): number {
             return FfiConverterTypeBluetoothUuid.allocationSize(value.serviceUuid) +
              FfiConverterArrayBuffer.allocationSize(value.payload);
-            
+
         }
     };
     return new FFIConverter();

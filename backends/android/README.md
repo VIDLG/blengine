@@ -35,6 +35,37 @@ stop cannot slip between a start's registration and its framework call and orpha
 and the bond-receiver gate (the receiver is reconciled against the pending-bond set, so a completion
 that empties the set cannot unregister it after a new request registered it).
 
+While the adapter is powered on, an observed loss of SCAN permission ends scanning only; loss of
+CONNECT retires links and pending bonds. Radio loss retires both. Restoring access does not restart
+any work. These transitions require a live process and an observed snapshot, not just an OS setting.
+
+For an established link, synchronous disconnect refusal ends the command immediately.
+`SecurityException` maps to `Permission`, and `IllegalStateException` or a missing client maps
+to `InvalidState`. Accepted requests still wait for the callback or watchdog. Cleanup is best
+effort and always attempts `close()` even if `disconnect()` throws. Rebuild Java and Rust
+together because the private `disconnectGatt` JNI descriptor changed from `(J)V` to `(J)I`.
+
+Each scan uses a process-unique callback ID for results, failures and stop requests. A scan-manager
+failure unregisters the original callback before reporting the error. When service invalidation
+leaves discovery or I/O awaiting a native reply, expiry of the orphan watchdog closes that GATT
+client; a retry requires a new connection.
+
+Each connection admits up to 1,024 active and queued I/O operations combined, including subscription
+transitions. At capacity, the backend rejects new I/O with `ResourceExhausted` before acceptance
+and emits no event. Cancelling a queued operation frees its slot immediately.
+
+A queued or active read excludes a subscription change on the same characteristic in either order.
+On API 33+ the read and notification callbacks supply independent byte arrays, so a stable
+subscription permits an explicit read. Older callbacks use the characteristic's mutable value and
+require exclusive access. Conflicts, duplicate enables and disables without a matching owner return
+`InvalidState` before JNI submission and emit no events. Writes can queue during a transition.
+RSSI and MTU negotiation can queue behind live discovery. A pending orphan callback still blocks
+admission until it drains. The discovery request retains its own watchdog and native slot.
+
+Disable all subscriptions before rediscovery. Cancelling a queued disable keeps the subscription
+active. Failed discovery preserves the previous session unless the platform invalidated it. Repeated
+UUIDs are valid; duplicate characteristic instance IDs cannot identify callbacks and are rejected.
+
 JNI calls attach Rust-owned threads permanently and run inside a local reference frame; no error
 path leaves a Java exception pending; every `extern "system"` entry contains panics.
 
@@ -86,3 +117,8 @@ pixi run cargo test -p bleng-backend-android
 pixi run cargo clippy -p bleng-backend-android --all-targets -- -D warnings
 pixi run -e android cargo check -p bleng-backend-android --target aarch64-linux-android
 ```
+
+For the offline disconnect probe on macOS, run from the repository root with a JDK on PATH
+and pass the installed SDK platform jar to `python3 backends/android/tests/jni/run.py`.
+It compiles the production seam before loading test doubles for the Android framework.
+The test-only native entry point is absent from production builds.

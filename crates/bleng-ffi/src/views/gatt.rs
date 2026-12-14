@@ -2,16 +2,14 @@
 
 use std::sync::Arc;
 
-use bleng::{
-    DiscoverGattOperation, ReadDescriptorOperation, ReadOperation, WriteDescriptorOperation,
-    WriteOperation,
-};
+use bleng::lanes::{GattHandoff, GattSessionValidity};
+use bleng::{ReadDescriptorOperation, ReadOperation, WriteDescriptorOperation, WriteOperation};
 use bleng_core::{
     BluetoothUuid, CancelOutcome, CharacteristicProperties, GattCharacteristicId, GattDatabase,
     GattDescriptorId, WriteType,
 };
 
-use crate::failure::{BlengFfiError, cancel_op, wait_unit, wait_value};
+use crate::failure::{BlengFfiError, bleng_failure, cancel_op, validate_timeout, wait_value};
 use crate::views::connection::CentralConnection;
 use crate::views::{ConnectionBinding, GattBinding};
 
@@ -43,13 +41,14 @@ pub struct ForeignGattService {
 #[derive(uniffi::Object)]
 pub struct CentralGattDiscovery {
     binding: ConnectionBinding,
-    operation: Arc<DiscoverGattOperation>,
+    handoff: GattHandoff,
 }
 
 /// Owner- and session-scoped GATT capability holding the discovered flat attribute tree.
 #[derive(uniffi::Object)]
 pub struct CentralGattSession {
     binding: GattBinding,
+    validity: GattSessionValidity,
     services: Vec<ForeignGattService>,
 }
 
@@ -58,7 +57,11 @@ impl CentralGattSession {
         &self.binding
     }
 
-    fn from_database(binding: ConnectionBinding, database: GattDatabase) -> Arc<Self> {
+    fn from_database(
+        binding: ConnectionBinding,
+        database: GattDatabase,
+        validity: GattSessionValidity,
+    ) -> Arc<Self> {
         let gatt = GattBinding {
             connection: binding,
             session: database.gatt_session_id,
@@ -91,6 +94,7 @@ impl CentralGattSession {
             .collect();
         Arc::new(Self {
             binding: gatt,
+            validity,
             services,
         })
     }
@@ -120,28 +124,50 @@ pub struct CentralDescriptorWrite {
 impl CentralConnection {
     pub fn begin_discover_gatt(&self) -> Result<Arc<CentralGattDiscovery>, BlengFfiError> {
         let binding = self.connection_binding();
-        let operation = binding.submit(|bleng, conn| bleng.begin_discover_gatt(conn))?;
-        Ok(Arc::new(CentralGattDiscovery { binding, operation }))
+        let handoff = binding.submit(|bleng, conn| bleng.begin_discover_gatt_lane(conn))?;
+        Ok(Arc::new(CentralGattDiscovery { binding, handoff }))
     }
 }
 
 #[uniffi::export]
 impl CentralGattDiscovery {
     pub async fn wait(&self, timeout_ms: u32) -> Result<Arc<CentralGattSession>, BlengFfiError> {
-        let database = wait_value(&self.operation, timeout_ms).await?;
+        let database = wait_value(&self.handoff.operation, timeout_ms).await?;
         Ok(CentralGattSession::from_database(
             self.binding.clone(),
             database,
+            self.handoff.validity.clone(),
         ))
     }
 
     pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError> {
-        cancel_op(&self.operation).await
+        cancel_op(&self.handoff.operation).await
     }
 }
 
 #[uniffi::export]
 impl CentralGattSession {
+    /// Waits for this particular database to retire. A timeout leaves the observation reusable.
+    pub async fn await_invalidated(&self, timeout_ms: u32) -> Result<(), BlengFfiError> {
+        let timeout_ms = validate_timeout(timeout_ms)?;
+        let validity = self.validity.clone();
+        if validity.is_invalidated() {
+            return Ok(());
+        }
+        // Borrow the live executor for this wait only. Retained service trees must not pin it.
+        let owner = self
+            .binding
+            .connection
+            .submit(|bleng, _| Ok::<_, bleng::BlengError>(Arc::clone(bleng)))?;
+        owner
+            .observe_with_timeout(timeout_ms, async move {
+                validity.invalidated().await;
+            })
+            .await
+            .map_err(|error| {
+                BlengFfiError::from(bleng_failure(bleng_core::FailureDomain::Observation, error))
+            })
+    }
     pub fn same_session(&self, other: Arc<Self>) -> bool {
         self.binding.connection.owner_id == other.binding.connection.owner_id
             && self.binding.connection.connection == other.binding.connection.connection
@@ -246,7 +272,7 @@ impl CentralRead {
 #[uniffi::export]
 impl CentralWrite {
     pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError> {
-        wait_unit(&self.operation, timeout_ms).await
+        wait_value(&self.operation, timeout_ms).await
     }
 
     pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError> {
@@ -268,7 +294,7 @@ impl CentralDescriptorRead {
 #[uniffi::export]
 impl CentralDescriptorWrite {
     pub async fn wait(&self, timeout_ms: u32) -> Result<(), BlengFfiError> {
-        wait_unit(&self.operation, timeout_ms).await
+        wait_value(&self.operation, timeout_ms).await
     }
 
     pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError> {

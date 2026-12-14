@@ -12,7 +12,7 @@
 //! contains the panic, logs it, and fails closed through `shared::fail_closed_after_panic`.
 
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::Arc;
+use std::sync::Weak;
 
 use bleng_core::{AdvertisementObservation, BleEvent, ConnectionId, PeripheralId};
 use objc2::rc::Retained;
@@ -27,17 +27,18 @@ use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString,
 };
 
+use crate::backend::Controller;
 use crate::connection::{self, ConnectTransition};
-use crate::discovery;
+use crate::discovery::{self, DiscoveryReply};
 use crate::gatt;
 use crate::mapper;
 use crate::model::State;
-use crate::shared::{Shared, fail_closed_after_panic, identifier_of, matches_options};
+use crate::shared::{fail_closed_after_panic, identifier_of, matches_options};
 
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = AnyThread]
-    #[ivars = Arc<Shared>]
+    #[ivars = Weak<Controller>]
     pub(crate) struct Delegate;
 
     unsafe impl NSObjectProtocol for Delegate {}
@@ -46,18 +47,24 @@ define_class!(
         #[unsafe(method(centralManagerDidUpdateState:))]
         fn central_manager_did_update_state(&self, central: &CBCentralManager) {
             self.guarded("centralManagerDidUpdateState:", None, || {
-                let shared = self.ivars().clone();
-                let invalidated = shared.act(|state, events| {
+                let (invalidated, replace) = self.act(|state, events| {
                     let code = unsafe { central.state() };
                     let authorization = unsafe { CBManager::authorization_class() };
+                    let queued = state.recovery == crate::model::Recovery::Queued;
+                    if state.queue_recovery(code, authorization) {
+                        return (Vec::new(), !queued);
+                    }
                     let invalidated =
                         connection::handle_adapter_state_change(state, code, authorization, events);
                     if connection::take_restored_scan_stop(state, code) {
                         unsafe { central.stopScan() };
                     }
-                    invalidated
+                    (invalidated, false)
                 });
                 drop(invalidated);
+                if replace && let Some(controller) = self.ivars().upgrade() {
+                    controller.schedule_replacement();
+                }
             });
         }
 
@@ -84,11 +91,7 @@ define_class!(
             dict: &NSDictionary<NSString, objc2::runtime::AnyObject>,
         ) {
             self.guarded("centralManager:willRestoreState:", None, || {
-                let shared = self.ivars().clone();
-                let released = shared.act(|state, _events| {
-                    if state.disposed {
-                        return Vec::new();
-                    }
+                let result = self.act(|state, _events| {
                     let scan_keys = unsafe {
                         [
                             CBCentralManagerRestoredStateScanServicesKey,
@@ -98,14 +101,13 @@ define_class!(
                     if scan_keys.iter().any(|key| dict.objectForKey(key).is_some()) {
                         state.restored_scan = true;
                     }
-                    let Some(restored) =
-                        dict.objectForKey(unsafe { CBCentralManagerRestoredStatePeripheralsKey })
+                    let restored =
+                        dict.objectForKey(unsafe { CBCentralManagerRestoredStatePeripheralsKey });
+                    let Some(restored) = restored.as_deref().and_then(|value| value.downcast_ref::<NSArray>())
                     else {
-                        return Vec::new();
+                        return Some((0_u64, Vec::new()));
                     };
-                    let Some(restored) = restored.downcast_ref::<NSArray>() else {
-                        return Vec::new();
-                    };
+                    let mut retained_peer_count = 0_u64;
                     let mut released = Vec::new();
                     for item in restored.iter() {
                         let Some(peripheral) = item.downcast_ref::<CBPeripheral>() else {
@@ -117,11 +119,20 @@ define_class!(
                         released.extend(evicted);
                         if added.is_some() {
                             unsafe { peripheral.setDelegate(Some(ProtocolObject::from_ref(self))) };
+                            retained_peer_count += 1;
                         }
                     }
-                    released
+                    Some((retained_peer_count, released))
                 });
-                drop(released);
+                // A stale delegate returns None. An accepted empty dictionary is still a callback.
+                if let Some((retained_peer_count, released)) = result {
+                    drop(released);
+                    tracing::info!(
+                        target: "bleng_backend_apple::will_restore_state",
+                        retained_peer_count,
+                        "centralManager:willRestoreState:"
+                    );
+                }
             });
         }
 
@@ -134,8 +145,7 @@ define_class!(
             rssi: &NSNumber,
         ) {
             self.guarded("centralManager:didDiscoverPeripheral:", None, || {
-                let shared = self.ivars().clone();
-                let released = shared.act(|state, events| {
+                let released = self.act(|state, events| {
                     let Some(scan) = state.scans.active() else {
                         return Vec::new();
                     };
@@ -187,8 +197,7 @@ define_class!(
                 "centralManager:didConnectPeripheral:",
                 Some(peripheral),
                 || {
-                    let shared = self.ivars().clone();
-                    shared.act(|state, events| {
+                    self.act(|state, events| {
                         let identifier = identifier_of(peripheral);
                         let Some(connection_id) =
                             state.connection_by_identifier.get(&identifier).copied()
@@ -196,7 +205,9 @@ define_class!(
                             // A peripheral restored by iOS may finish a preserved pending connect
                             // before the host adopts it via `query_devices(Connected)` + `connect`;
                             // leave restored peripherals attached instead of cancelling them.
-                            if state.is_restored_identifier(&identifier) {
+                            if !state.is_quarantined(&identifier)
+                                && state.is_restored_identifier(&identifier)
+                            {
                                 unsafe {
                                     peripheral.setDelegate(Some(ProtocolObject::from_ref(self)));
                                 }
@@ -232,11 +243,15 @@ define_class!(
             peripheral: &CBPeripheral,
             error: Option<&NSError>,
         ) {
-            self.peripheral_callback(
+            self.guarded(
                 "centralManager:didFailToConnectPeripheral:error:",
-                peripheral,
-                |state, connection_id, events| {
-                    connection::handle_connect_failed(state, connection_id, error, events);
+                Some(peripheral),
+                || {
+                    self.act(|state, events| {
+                        if let Some(id) = state.route_link_terminal(&identifier_of(peripheral)) {
+                            connection::handle_connect_failed(state, id, error, events);
+                        }
+                    });
                 },
             );
         }
@@ -252,13 +267,10 @@ define_class!(
                 "centralManager:didDisconnectPeripheral:error:",
                 Some(peripheral),
                 || {
-                    let shared = self.ivars().clone();
-                    shared.act(|state, events| {
+                    self.act(|state, events| {
                         unsafe { peripheral.setDelegate(None) };
                         let identifier = identifier_of(peripheral);
-                        let Some(connection_id) =
-                            state.connection_by_identifier.get(&identifier).copied()
-                        else {
+                        let Some(connection_id) = state.route_link_terminal(&identifier) else {
                             return;
                         };
                         connection::handle_disconnected(state, connection_id, error, events);
@@ -279,10 +291,11 @@ define_class!(
                 "peripheral:didDiscoverServices:",
                 peripheral,
                 |state, connection_id, events| {
-                    discovery::handle_discovered_services(
+                    discovery::handle_native_reply(
                         state,
                         connection_id,
                         peripheral,
+                        DiscoveryReply::Services,
                         error,
                         events,
                     );
@@ -301,11 +314,11 @@ define_class!(
                 "peripheral:didDiscoverCharacteristicsForService:error:",
                 peripheral,
                 |state, connection_id, events| {
-                    discovery::handle_discovered_characteristics(
+                    discovery::handle_native_reply(
                         state,
                         connection_id,
                         peripheral,
-                        service,
+                        DiscoveryReply::Characteristics(service),
                         error,
                         events,
                     );
@@ -324,11 +337,11 @@ define_class!(
                 "peripheral:didDiscoverDescriptorsForCharacteristic:error:",
                 peripheral,
                 |state, connection_id, events| {
-                    discovery::handle_discovered_descriptors(
+                    discovery::handle_native_reply(
                         state,
                         connection_id,
                         peripheral,
-                        characteristic,
+                        DiscoveryReply::Descriptors(characteristic),
                         error,
                         events,
                     );
@@ -479,9 +492,31 @@ define_class!(
 );
 
 impl Delegate {
-    pub(crate) fn new(shared: Arc<Shared>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(shared);
+    pub(crate) fn new(controller: Weak<Controller>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(controller);
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// A queued callback retains its exact delegate. Compare under the same lock
+    /// that commits a replacement, before even touching a peripheral delegate.
+    pub(crate) fn act<T: Default>(
+        &self,
+        action: impl FnOnce(&mut State, &mut Vec<BleEvent>) -> T,
+    ) -> T {
+        let Some(controller) = self.ivars().upgrade() else {
+            return T::default();
+        };
+        controller.shared.act(|state, events| {
+            if state.disposed
+                || !state
+                    .delegate
+                    .as_ref()
+                    .is_some_and(|current| std::ptr::eq(current.as_ref(), self))
+            {
+                return T::default();
+            }
+            action(state, events)
+        })
     }
 
     /// Runs one delegate body and contains any panic it raises.
@@ -511,9 +546,9 @@ impl Delegate {
                 panic = message,
                 "a CoreBluetooth delegate callback panicked; the backend contained it and fails closed"
             );
-            let shared = self.ivars().clone();
-            shared.act(|state, events| {
-                fail_closed_after_panic(state, callback, peripheral, events);
+            self.act(|state, events| {
+                let identifier = peripheral.map(identifier_of);
+                fail_closed_after_panic(state, callback, identifier.as_deref(), events);
             });
         }));
         if let Err(second) = recovery {
@@ -539,8 +574,7 @@ impl Delegate {
         action: impl FnOnce(&mut State, ConnectionId, &mut Vec<BleEvent>),
     ) {
         self.guarded(callback, Some(peripheral), || {
-            let shared = self.ivars().clone();
-            shared.act(|state, events| {
+            self.act(|state, events| {
                 let identifier = identifier_of(peripheral);
                 let Some(connection_id) = state.connection_by_identifier.get(&identifier).copied()
                 else {

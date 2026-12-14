@@ -14,35 +14,43 @@ import threading
 import unittest
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, redirect_stdout
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from .. import direct_fixture, fixture_session
-from ..btp_commands import BtpCommandError
-from ..btp_protocol import BtpFrame
-from ..btp_session import BtpSession, FrameTransport
-from ..fixture_attestation import (
+from tests.peripherals.nrftest_fixture import (
+    direct_fixture,
+    fixture_session,
+    resource_lease,
+)
+from tests.peripherals.nrftest_fixture.btp_commands import (
+    VENDOR_SET_ADVERTISING_POLICY,
+    BtpCommandError,
+)
+from tests.peripherals.nrftest_fixture.btp_protocol import BtpFrame
+from tests.peripherals.nrftest_fixture.btp_session import BtpSession, FrameTransport
+from tests.peripherals.nrftest_fixture.fixture_attestation import (
     FixtureAttestationError,
     InstalledImageAttestation,
     load_attestation,
+    parse_attestation,
 )
-from ..fixture_attestation_wire import (
+from tests.peripherals.nrftest_fixture.fixture_attestation_wire import (
     INDEX_NONE,
     READ_IMAGE_ATTESTATION,
     VENDOR,
     FixtureAttestationWireError,
     encode_attestation,
 )
-from ..fixture_contract import (
+from tests.peripherals.nrftest_fixture.fixture_contract import (
     MULTIFUNCTION_CAPABILITIES,
-    MULTIFUNCTION_CAPABILITY_VARIANTS,
     FixtureContractError,
     load_contract,
 )
-from ..fixture_session import (
+from tests.peripherals.nrftest_fixture.fixture_session import (
     CONTRACT_NAME,
     PROFILE_NAME,
     FixtureSession,
@@ -52,8 +60,13 @@ from ..fixture_session import (
     prepare_session,
     verify_receipt,
 )
-from ..profile import ProfileError, load_profile
-from ..resource_lease import DeviceLease, ResourceLeaseError
+from tests.peripherals.nrftest_fixture.profile import ProfileError, load_profile
+from tests.peripherals.nrftest_fixture.resource_lease import (
+    DeviceLease,
+    ResourceLeaseError,
+)
+
+from tests.peripherals.nrf52840 import direct_fixture as scene_fixture
 
 ROOT = Path(__file__).resolve().parents[4]
 PROFILE = ROOT / "tests/conformance/blehub-nrf-indication-v2.json"
@@ -61,7 +74,10 @@ MULTIFUNCTION_PROFILE = (
     ROOT / "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-b.json"
 )
 MULTIFUNCTION_IMAGE = (
-    ROOT / "tests/peripherals/nrf52840/firmware/images/multifunction-rf-v2-b.json"
+    files("tests.peripherals.nrftest_fixture")
+    / "firmware"
+    / "images"
+    / "multifunction-rf-v2-b.json"
 )
 PORT = "/dev/cu.hardware-free-test"
 IDENTITY = "jlink:123456"
@@ -86,10 +102,8 @@ class FixtureSessionTests(unittest.TestCase):
         )
         self.contract_path.write_text(json.dumps(declaration), encoding="utf-8")
         self.contract = load_contract(self.contract_path)
-        expected = asdict(self.contract)
+        expected = dict(declaration)
         expected.pop("fixture_role")
-        expected["schema_version"] = 1
-        expected["capabilities"] = sorted(self.contract.capabilities)
         self.expected_path = self.root / "historical-expected.json"
         self.expected_path.write_text(json.dumps(expected), encoding="utf-8")
         self.installed = load_attestation(self.expected_path)
@@ -221,12 +235,15 @@ class FixtureSessionTests(unittest.TestCase):
             self.addCleanup(fixture.stop)
             self.assertEqual(fixture.start(), handles)
             resources.doctor.run.assert_called_once_with(loaded)
-            # Live attestation plus read-only v2 engine inspection; never ARM/reset.
+            # Attest and check idle before declaring one-shot. Never ARM or reset.
             self.assertEqual(
                 [call.args[0] for call in resources.transport.send.call_args_list],
                 [
                     BtpFrame(VENDOR, READ_IMAGE_ATTESTATION, INDEX_NONE),
                     BtpFrame(VENDOR, 0x10, INDEX_NONE, b"\x02"),
+                    BtpFrame(
+                        VENDOR, VENDOR_SET_ADVERTISING_POLICY, INDEX_NONE, b"\x00"
+                    ),
                 ],
             )
             self.receipt(plan)
@@ -237,43 +254,54 @@ class FixtureSessionTests(unittest.TestCase):
                 resources.events[-3:], ["session-close", "serial-close", "release"]
             )
 
-    def test_reviewed_capability_variants_preserve_frozen_session_and_topology(
+    def test_unified_capabilities_preserve_frozen_session_and_reject_drift(
         self,
     ) -> None:
-        for index, capabilities in enumerate(MULTIFUNCTION_CAPABILITY_VARIANTS):
-            with self.subTest(capabilities=capabilities):
-                self.rewrite_json(self.contract_path, capabilities=capabilities)
-                self.contract = load_contract(self.contract_path)
-                plan = self.prepare(f"variant-{index}")
-                self.assertEqual(load_session(plan.request_path), plan)
-                profile = fixture_session.load_session_profile(
-                    plan.contract, plan.profile_path
+        capabilities = MULTIFUNCTION_CAPABILITIES
+        self.rewrite_json(self.contract_path, capabilities=list(capabilities))
+        self.contract = load_contract(self.contract_path)
+        plan = self.prepare("unified")
+        self.assertEqual(load_session(plan.request_path), plan)
+        profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
+        self.assertEqual(len(profile.characteristics), 5)
+        self.assertEqual(profile, load_profile(MULTIFUNCTION_PROFILE))
+        for drift in (
+            capabilities[:-1],
+            capabilities[1:],
+            (*capabilities, "unknown-observer-v2"),
+        ):
+            with (
+                self.subTest(drift=drift),
+                self.assertRaisesRegex(ProfileError, "unified firmware capabilities"),
+            ):
+                fixture_session.load_session_profile(
+                    replace(self.contract, capabilities=frozenset(drift)),
+                    plan.profile_path,
                 )
-                self.assertEqual(len(profile.characteristics), 5)
-                self.assertEqual(profile, load_profile(MULTIFUNCTION_PROFILE))
-                for drift in (
-                    capabilities[1:],
-                    (*capabilities, "unknown-observer-v2"),
-                ):
-                    with (
-                        self.subTest(drift=drift),
-                        self.assertRaisesRegex(ProfileError, "capability variant"),
-                    ):
-                        fixture_session.load_session_profile(
-                            replace(self.contract, capabilities=frozenset(drift)),
-                            plan.profile_path,
-                        )
-        # Preparing the optional candidate must not invalidate an older frozen request.
-        base = load_session(self.root / "variant-0" / fixture_session.REQUEST_NAME)
+        base = load_session(self.root / "unified" / fixture_session.REQUEST_NAME)
         self.assertEqual(
             base.contract.capabilities,
-            frozenset(MULTIFUNCTION_CAPABILITY_VARIANTS[0]),
+            frozenset(MULTIFUNCTION_CAPABILITIES),
         )
+
+    def test_matching_contract_and_profile_cannot_borrow_the_other_slot_service(
+        self,
+    ) -> None:
+        self.configure_multifunction()
+        document = json.loads(self.profile_path.read_bytes())
+        other_service = fixture_session.multifunction_profile("a").service_uuid
+        self.assertNotEqual(other_service, self.contract.service_uuid)
+        document["services"][0]["uuid"] = other_service
+        document["advertising"]["service_uuids"] = [other_service]
+        self.profile_path.write_text(json.dumps(document), encoding="utf-8")
+        contract = replace(self.contract, service_uuid=other_service)
+        with self.assertRaisesRegex(ProfileError, "service_uuid.*selected slot"):
+            fixture_session.load_session_profile(contract, self.profile_path)
 
     def test_multifunction_runtime_permission_and_topology_drift_rejected(self) -> None:
         self.configure_multifunction()
         original = json.loads(self.profile_path.read_bytes())
-        for location in ("profile", "advertising", "service"):
+        for location in ("profile", "advertising", "service", "extension"):
             with self.subTest(authorization_location=location):
                 document = json.loads(json.dumps(original))
                 definition = (
@@ -283,7 +311,10 @@ class FixtureSessionTests(unittest.TestCase):
                     if location == "advertising"
                     else document["services"][0]
                 )
-                definition["read_authorization"] = True
+                if location == "extension":
+                    definition["extension"] = [{"read_authorization": False}]
+                else:
+                    definition["read_authorization"] = True
                 self.profile_path.write_text(json.dumps(document), encoding="utf-8")
                 with self.assertRaisesRegex(
                     ProfileError, "must not request authorization"
@@ -291,7 +322,17 @@ class FixtureSessionTests(unittest.TestCase):
                     fixture_session.load_session_profile(
                         self.contract, self.profile_path
                     )
+        descriptor = next(
+            item["descriptors"][0]
+            for item in original["services"][0]["characteristics"]
+            if item["role"] == "updates"
+        )
         mutations = (
+            (
+                "updates",
+                "descriptors",
+                [{**descriptor, "properties": ["read", "write", "write"]}],
+            ),
             ("read-write", "read_authorization", True),
             ("read-write", "read_authorization", False),
             ("read-only", "read_authorization", True),
@@ -326,6 +367,8 @@ class FixtureSessionTests(unittest.TestCase):
             "primary",
             "advertise",
             "advertised-service",
+            "missing-description",
+            "boolean-schema",
             "profile_id",
             "local_name",
         ):
@@ -347,6 +390,13 @@ class FixtureSessionTests(unittest.TestCase):
                     service[change] = False
                 elif change == "advertised-service":
                     document["advertising"]["service_uuids"] = []
+                elif change == "missing-description":
+                    updates = next(
+                        c for c in service["characteristics"] if c["role"] == "updates"
+                    )
+                    del updates["descriptors"]
+                elif change == "boolean-schema":
+                    document["schema_version"] = True
                 elif change == "profile_id":
                     document[change] = "foreign-profile"
                 else:
@@ -360,7 +410,7 @@ class FixtureSessionTests(unittest.TestCase):
         with (
             patch.object(
                 fixture_session,
-                "load_profile",
+                "parse_profile",
                 return_value=replace(
                     load_profile(self.profile_path),
                     characteristics=tuple(
@@ -439,7 +489,7 @@ class FixtureSessionTests(unittest.TestCase):
             redirect_stdout(io.StringIO()) as output,
         ):
             with self.assertRaisesRegex(FixtureAttestationError, "image_sha256"):
-                direct_fixture.serve(PORT, plan.profile_path, fixture_session=plan)
+                scene_fixture.serve(PORT, plan.profile_path, fixture_session=plan)
             resources.doctor.run.assert_not_called()
             self.assertEqual(resources.gap.mock_calls, [])
             self.assertEqual(resources.gatt.mock_calls, [])
@@ -515,7 +565,7 @@ class FixtureSessionTests(unittest.TestCase):
         self.profile_path.unlink()
         code = (
             "import sys; from pathlib import Path; "
-            "from tests.peripherals.nrf52840.fixture_session import load_session; "
+            "from tests.peripherals.nrftest_fixture.fixture_session import load_session; "
             "load_session(Path(sys.argv[1]))"
         )
 
@@ -581,6 +631,9 @@ class FixtureSessionTests(unittest.TestCase):
                 hashlib.sha256((plan.root / filename).read_bytes()).hexdigest(),
             )
         self.assertEqual(load_attestation_from_receipt(plan), self.installed)
+        self.assertEqual(
+            parse_attestation(receipt["installed_identity"]), self.installed
+        )
         captured = datetime.fromisoformat(receipt["captured_at_utc"])
         self.assertGreaterEqual(captured.timestamp(), plan.request_path.stat().st_mtime)
         self.assertLessEqual(captured, datetime.now(UTC))
@@ -588,6 +641,23 @@ class FixtureSessionTests(unittest.TestCase):
         original = plan.receipt_path.read_bytes()
         self.assertEqual(self.receipt(plan), receipt)
         self.assertEqual(plan.receipt_path.read_bytes(), original)
+
+    def test_capability_order_is_required_and_schema_one_receipts_are_rejected(
+        self,
+    ) -> None:
+        plan = self.prepare()
+        self.attest(plan)
+        current = self.receipt(plan)
+        identity = dict(
+            current["installed_identity"],
+            capabilities=sorted(self.installed.capabilities),
+        )
+        self.rewrite_json(plan.receipt_path, installed_identity=identity)
+        with self.assertRaisesRegex(FixtureAttestationError, "exact unified ordered"):
+            self.receipt(plan)
+        self.rewrite_json(plan.receipt_path, schema_version=1)
+        with self.assertRaisesRegex(FixtureSessionError, "live schema"):
+            self.receipt(plan)
 
     def test_wrong_image_missing_capability_unknown_vendor_and_bad_wire_leave_no_receipt(
         self,
@@ -600,10 +670,28 @@ class FixtureSessionTests(unittest.TestCase):
                 "image_sha256",
             ),
             (
-                replace(self.installed, capabilities=frozenset({"normal-rf"})),
+                replace(self.installed, capabilities=("normal-rf",)),
                 None,
                 FixtureAttestationError,
                 "missing required capabilities",
+            ),
+            (
+                replace(
+                    self.installed,
+                    capabilities=tuple(sorted(self.installed.capabilities)),
+                ),
+                None,
+                FixtureAttestationError,
+                "exact unified ordered",
+            ),
+            (
+                replace(
+                    self.installed,
+                    capabilities=(*self.installed.capabilities, "unexpected"),
+                ),
+                None,
+                FixtureAttestationError,
+                "exact unified ordered",
             ),
             (
                 None,
@@ -786,6 +874,9 @@ class FixtureSessionTests(unittest.TestCase):
         for changes in (
             {"image_sha256": "00" * 32},
             {"capabilities": ["normal-rf"]},
+            {"capabilities": list(reversed(self.installed.capabilities))},
+            {"capabilities": [*self.installed.capabilities, "unexpected"]},
+            {"capabilities": [*self.installed.capabilities, "normal-rf"]},
         ):
             with self.subTest(changes=changes):
                 installed = {**receipt["installed_identity"], **changes}
@@ -989,27 +1080,40 @@ class FixtureSessionTests(unittest.TestCase):
         session, transport = self.vendor_session(response)
         transport.send.side_effect = lambda _: events.append("vendor")
         attestation_reply = transport.receive.return_value
-        from ..support.fault_emulator import Clock, Wire
+        from ..support.direct_fixture_resources import ServiceWire
 
-        limits_wire = Wire(Clock(), "")
-        limits_wire.send(BtpFrame(255, 0x10, 255, b"\x02"))
-        limits_reply = limits_wire.frames.pop()
-        transport.receive.side_effect = lambda _: (
-            limits_reply
-            if transport.send.call_args.args[0].opcode == 0x10
-            else attestation_reply
-        )
+        wire = ServiceWire([])
+
+        def reply(_timeout: float) -> BtpFrame:
+            request = transport.send.call_args.args[0]
+            if request.opcode == READ_IMAGE_ATTESTATION:
+                return attestation_reply
+            wire.send(request)
+            return wire.receive(_timeout)
+
+        transport.receive.side_effect = reply
         serial = Mock()
         serial.close.side_effect = lambda: events.append("serial-close")
         transport.close.side_effect = lambda: events.append("session-close")
 
         @contextmanager
         def lease(*args: object, **kwargs: object) -> Iterator[DeviceLease]:
-            events.append("acquire")
-            try:
-                yield self.lease
-            finally:
-                events.append("release")
+            with (
+                patch.object(resource_lease, "RESOURCE_LOCK_ROOT", self.root / "locks"),
+                patch.object(
+                    resource_lease,
+                    "_port_identity",
+                    return_value=resource_lease.PortIdentity(
+                        "jlink", "123456", 0x1366, 0x1061, "synthetic"
+                    ),
+                ),
+                DeviceLease(*IDENTITY.split(":", 1), purpose="session proof") as owner,
+            ):
+                events.append("acquire")
+                try:
+                    yield owner
+                finally:
+                    events.append("release")
 
         with (
             patch.object(direct_fixture, "port_lease", side_effect=lease),
@@ -1075,7 +1179,7 @@ class FixtureSessionTests(unittest.TestCase):
                 FixtureAttestationError,
             ),
             (
-                replace(self.installed, capabilities=frozenset({"normal-rf"})),
+                replace(self.installed, capabilities=("normal-rf",)),
                 None,
                 FixtureAttestationError,
             ),
@@ -1096,7 +1200,7 @@ class FixtureSessionTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()) as output,
                 ):
                     with self.assertRaises(error):
-                        direct_fixture.serve(
+                        scene_fixture.serve(
                             PORT, plan.profile_path, fixture_session=plan
                         )
                     self.assertEqual(resources.gap.mock_calls, [])
@@ -1125,7 +1229,7 @@ class FixtureSessionTests(unittest.TestCase):
         ):
             resources.doctor.run.side_effect = BtpCommandError("provision failed")
             with self.assertRaisesRegex(BtpCommandError, "provision failed"):
-                direct_fixture.serve(PORT, plan.profile_path, fixture_session=plan)
+                scene_fixture.serve(PORT, plan.profile_path, fixture_session=plan)
             self.assertNotIn("NRF52840_DIRECT_READY", output.getvalue())
             self.assertEqual(
                 resources.events[-3:], ["session-close", "serial-close", "release"]

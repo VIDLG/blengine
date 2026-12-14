@@ -5,7 +5,7 @@
 //! typed protocol and framing as every other carrier (`frame::ClientCodec`), so
 //! there is no second DTO.
 //!
-//! A daemon is optional: the one-shot CLI commands that assemble their own host
+//! A daemon is optional: the one-shot CLI commands that open their own BLE engine
 //! do not need this, and this does not need them.
 
 use std::path::Path;
@@ -100,7 +100,9 @@ pub async fn status(socket: &Path) -> Result<StatusReport, ClientError> {
                 ScanState::Active { session } => Some(session),
             },
         },
-        ServerFrame::Error { category, failure } => {
+        ServerFrame::Error {
+            category, failure, ..
+        } => {
             return Err(ClientError::Daemon(with_platform(
                 format!("{}/{}: {}", category, failure.code, failure.message),
                 failure.platform_details.as_ref(),
@@ -167,7 +169,7 @@ pub struct HelloReport {
 /// How the caller names the peer it wants.
 #[derive(Clone, Debug, Default)]
 pub struct PeerSelector {
-    /// A peripheral id already seen by `blehub scan --json`.
+    /// A peripheral ID from `bleng-desktop discover --json` on this daemon.
     pub peripheral: Option<String>,
     /// A local-name substring; the selector scans until one matches.
     pub name: Option<String>,
@@ -246,8 +248,7 @@ impl Session {
         reject_error_frame(self.wire.next(timeout).await?)
     }
 
-    /// Read frames until `matches` accepts one, skipping unsolicited traffic: adapter
-    /// snapshots, notifications and a subscription's end are never the answer to a request.
+    /// Read until `matches` accepts a response, skipping unsolicited observations.
     pub async fn expect<F>(
         &mut self,
         timeout: Duration,
@@ -260,6 +261,7 @@ impl Session {
             let frame = self.next(timeout).await?;
             match frame {
                 ServerFrame::Adapter { .. }
+                | ServerFrame::GattInvalidated { .. }
                 | ServerFrame::Notification { .. }
                 | ServerFrame::NotificationEnded { .. } => continue,
                 frame if matches(&frame) => return Ok(frame),
@@ -318,7 +320,9 @@ fn with_platform(mut text: String, platform: Option<&PlatformErrorDetails>) -> S
 
 fn reject_error_frame(frame: ServerFrame) -> Result<ServerFrame, ClientError> {
     match frame {
-        ServerFrame::Error { category, failure } => Err(ClientError::Daemon(with_platform(
+        ServerFrame::Error {
+            category, failure, ..
+        } => Err(ClientError::Daemon(with_platform(
             format!("{}/{}: {}", category, failure.code, failure.message),
             failure.platform_details.as_ref(),
         ))),
@@ -373,7 +377,11 @@ pub async fn resolve_peer(
                         match session.next(remaining).await {
                             Ok(ServerFrame::StopRequested { .. }) => stopped = true,
                             Ok(ServerFrame::ScanDone { .. }) => done = true,
-                            Ok(ServerFrame::Event { .. }) | Ok(ServerFrame::Adapter { .. }) => {}
+                            Ok(
+                                ServerFrame::Event { .. }
+                                | ServerFrame::Adapter { .. }
+                                | ServerFrame::GattInvalidated { .. },
+                            ) => {}
                             Ok(_) | Err(_) => break,
                         }
                     }
@@ -381,6 +389,7 @@ pub async fn resolve_peer(
                 }
                 ServerFrame::Event { .. }
                 | ServerFrame::Adapter { .. }
+                | ServerFrame::GattInvalidated { .. }
                 | ServerFrame::ScanStarted { .. }
                 | ServerFrame::Watching { .. }
                 | ServerFrame::StopRequested { .. } => {}
@@ -427,6 +436,7 @@ pub async fn connect_peer(
 ) -> Result<String, ClientError> {
     session
         .send(ClientRequest::Connect {
+            request_id: None,
             peripheral: peripheral.to_owned(),
             auto_connect,
             timeout_ms: None,
@@ -438,7 +448,7 @@ pub async fn connect_peer(
         })
         .await?
     {
-        ServerFrame::Connected { connection } => Ok(connection),
+        ServerFrame::Connected { connection, .. } => Ok(connection),
         _ => unreachable!("expect() only returns a matching frame"),
     }
 }
@@ -529,8 +539,8 @@ fn uuid_eq(left: &str, right: &str) -> bool {
         return true;
     }
     // A short form may be the Bluetooth base-UUID alias (`fff1`) or the leading 32 bits of
-    // a custom 128-bit UUID (`fff30000`, as blehub's own fixture uses). Both are legitimate
-    // spelling of "this 16/32-bit value", so either match counts; a database that contains
+    // a custom 128-bit UUID (`fff30000`, as the nRF fixture uses). Both are legitimate
+    // spellings of "this 16/32-bit value", so either match counts; a database that contains
     // both forms makes the lookup ambiguous on purpose.
     if left.len() <= 8 && right.len() == 32 {
         return *right == expand_short(left) || right.starts_with(left);
@@ -683,7 +693,7 @@ pub async fn next_subscription_event(
             return Err(ClientError::Timeout);
         }
         match session.next(remaining).await? {
-            ServerFrame::Adapter { .. } => continue,
+            ServerFrame::Adapter { .. } | ServerFrame::GattInvalidated { .. } => continue,
             ServerFrame::Notification {
                 characteristic,
                 value,

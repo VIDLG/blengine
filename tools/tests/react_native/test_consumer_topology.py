@@ -86,7 +86,7 @@ runCLI({
 
     def test_apple_formal_native_contract_is_owned_by_formal_consumer(self) -> None:
         tests = (
-            FORMAL / "ios/BleHubBlengHostNativeTests/BleHubBlengHostNativeTests.swift"
+            FORMAL / "ios/BlengHostNativeTests/BlengHostNativeTests.swift"
         ).read_text(encoding="utf-8")
         self.assertIn("testGeneratedHostObjectsInstallIntoAHermesRuntime", tests)
         self.assertIn("testNativeAppleOwnerStartsAndShutsDown", tests)
@@ -94,8 +94,8 @@ runCLI({
         # Formal iOS consumer migrated to RN 0.89+ SwiftPM (CocoaPods Podfile/xcworkspace retired).
         self.assertFalse((FORMAL / "ios/Podfile").exists())
         self.assertFalse((FORMAL / "ios/Podfile.lock").exists())
-        self.assertFalse((FORMAL / "ios/BleHubBlengHost.xcworkspace").exists())
-        pbxproj = (FORMAL / "ios/BleHubBlengHost.xcodeproj/project.pbxproj").read_text(
+        self.assertFalse((FORMAL / "ios/BlengHost.xcworkspace").exists())
+        pbxproj = (FORMAL / "ios/BlengHost.xcodeproj/project.pbxproj").read_text(
             encoding="utf-8"
         )
         self.assertIn("build/generated/autolinking", pbxproj)
@@ -106,15 +106,10 @@ runCLI({
         # Nitro bridge; the ubrn bridge compiles inside the App and its native bundle.
         self.assertFalse((FORMAL / "ios/PlatformContract").exists())
         self.assertTrue(
-            (FORMAL / "ios/BleHubBlengHostNativeTests/BlengBridgeHarness.mm").is_file()
+            (FORMAL / "ios/BlengHostNativeTests/BlengBridgeHarness.mm").is_file()
         )
         package_ios = ROOT / "integrations/react-native-bleng/ios"
         self.assertEqual(sorted(path.name for path in package_ios.glob("*.swift")), [])
-        retired = CONSUMERS / "apple/bleng-rn-ios"
-        for manifest in ("project.yml", "nitro-project.yml", "package.json", "Podfile"):
-            self.assertFalse((retired / manifest).exists())
-        retired_owner = ROOT / "tools/react_native/bleng_ios_artifact_consumer.py"
-        self.assertFalse(retired_owner.exists())
 
     def test_android_formal_bridge_tests_use_consumer_not_library_test_image(
         self,

@@ -76,7 +76,7 @@ def visible_development_identities(
         if fingerprint not in development or fingerprint in teams:
             continue
         # Only public certificate material is written; never export a private key.
-        with tempfile.TemporaryDirectory(prefix="blehub-signing-certificate-") as root:
+        with tempfile.TemporaryDirectory(prefix="bleng-signing-certificate-") as root:
             certificate = Path(root) / "public.pem"
             certificate.write_text(pem + "\n", encoding="ascii")
             subject = _run(

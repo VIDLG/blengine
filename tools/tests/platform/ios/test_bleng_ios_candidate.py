@@ -143,7 +143,7 @@ class IosCandidateTests(unittest.TestCase):
                 [
                     self.bundle,
                     "--",
-                    "--blehub-formal-identity-run-id",
+                    "--bleng-test-run-id",
                     self.run_id,
                 ],
             )
@@ -156,7 +156,7 @@ class IosCandidateTests(unittest.TestCase):
             result.update(
                 process=self.rows[0].copy(),
                 launchOptions={
-                    "arguments": ["--blehub-formal-identity-run-id", self.run_id],
+                    "arguments": ["--bleng-test-run-id", self.run_id],
                     "activatedWhenStarted": True,
                     "startStopped": False,
                     "terminateExistingInstances": False,

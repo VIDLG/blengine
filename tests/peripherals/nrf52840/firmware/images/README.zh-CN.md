@@ -1,7 +1,9 @@
-# 固件镜像声明与历史证据说明
+# 历史 v1 镜像声明
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [夹具指南](../../README.zh-CN.md)
 
-当前仅 `multifunction-rf-v2-{a,b}.json` 为活跃维护的外设固件镜像声明。执行真机射频门禁时需同时选用 `../contracts/` 中对应的导出构建契约与 `../profiles/` 中的配对 Profile；单独的镜像声明文件本身不证明开发板已安装对应固件。
+本目录的 v1 JSON 文件仅供历史报告查证，须保留原路径和原始字节。实机会话拒绝 v1 契约，不提供回退路径。
 
-目录中保留的早期 v1 JSON 声明文件逐字节固定在原路径，仅用于确保历史测试报告的引用链接不断裂，现行真机准入明确拒绝 v1 契约，且常规运行绝不自动刷写或复位固件。
+统一的 15 项能力 A/B v2 镜像声明只在 `nrftest/host/nrftest_fixture/firmware/images/` 维护。BLEngine 通过[固定版本的测试 ZIP](../../../README.zh-CN.md)使用它们，本地保留冻结的 [profiles](../profiles/) 和 [contracts](../contracts/)。
+
+每次 RF 会话都须在物理租约内通过 BTP 核验已装镜像。声明和构建结果均无法证明安装状态。常规运行绝不刷写或复位 DK。

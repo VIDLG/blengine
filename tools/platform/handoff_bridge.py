@@ -1,10 +1,10 @@
-"""Shared sequenced in-band handoff protocol for Tauri and RN in-process scene drivers.
+"""Shared mobile handoff protocol for Tauri, RN and Flutter.
 
-Every in-process driver (`scene.rs` on Tauri, `sceneRunner.ts` on RN) communicates with the
-host over one identical file-based vocabulary:
+The mobile host only acknowledges managed fixture commands and app lifecycle requests.
+One-way gates and the direct fixture's peer commands never trigger a mobile host action.
 
 * `<seq:03>-<action>.req` containing JSON `{"run_id": "<uuid>", ...}`
-* `<seq:03>-<action>.ack` pushed by the host after the host action completes
+* `<seq:03>-<action>.ack` pushed only after a supported command completes
 
 For iOS background testing, where iOS suspends an in-process driver shortly after the app
 moves to the background (~5 s), the `background` request may declare compound post-dwell
@@ -18,7 +18,9 @@ foreground without restarting it, and then writes the single `.ack`.
 from __future__ import annotations
 
 import json
+import math
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -42,6 +44,40 @@ MANAGED_HOST_ACTIONS: frozenset[str] = frozenset(
 )
 BACKGROUND_ACTION = handoffs.Marker.BACKGROUND
 ACTIVATE_ACTION = handoffs.Marker.ACTIVATE
+MOBILE_COMMANDS = MANAGED_HOST_ACTIONS | {BACKGROUND_ACTION, ACTIVATE_ACTION}
+if not MOBILE_COMMANDS <= handoffs.ACKED:
+    raise ValueError(
+        "mobile host commands must require acknowledgement in handoffs.json"
+    )
+
+
+def plan_deadline(timeout: float, deadline: float | None) -> float:
+    """Start the IPC budget before staging, capped by the owning scene."""
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("positive finite IPC timeout required")
+    if deadline is not None and (
+        type(deadline) not in (int, float) or not math.isfinite(deadline)
+    ):
+        raise ValueError("finite absolute IPC deadline required")
+    end = time.monotonic() + timeout
+    if deadline is not None:
+        end = min(deadline, end)
+    remaining(end)
+    return end
+
+
+def remaining(deadline: float | None, cap: float = math.inf) -> float:
+    if deadline is None:
+        return cap
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("scene IPC deadline exceeded")
+    return min(left, cap)
+
+
+def wait(seconds: float, deadline: float | None) -> None:
+    time.sleep(remaining(deadline, seconds))
+    remaining(deadline)
 
 
 @dataclass(frozen=True)
@@ -50,13 +86,15 @@ class BackgroundRequest:
     after_dwell: tuple[str, ...] = ()
 
 
-def parse_request_name(name: str) -> tuple[str, str]:
-    """Return `(action, ack_name)` for a sequenced (`001-publish.req`) or legacy marker."""
+def parse_request_name(name: str) -> tuple[str, str | None]:
+    """Only mobile commands have an ACK path. Scans can also see gates and temporary files."""
     sequenced = SEQUENCED_REQ_RE.fullmatch(name)
-    if sequenced is not None:
-        action = sequenced.group("action")
+    action = sequenced.group("action") if sequenced else name
+    if action not in MOBILE_COMMANDS:
+        return action, None
+    if sequenced:
         return action, f"{sequenced.group('seq')}-{action}.ack"
-    return name, handoffs.applied(name)
+    return action, handoffs.applied(action)
 
 
 def request_matches_run(raw: str, run_id: str | None) -> bool:
@@ -103,15 +141,18 @@ def dispatch_handoff_request(
     on_background: Callable[[float], None],
     on_activate: Callable[[], None],
     post_publish_settle: Callable[[], None] | None = None,
+    deadline: float | None = None,
 ) -> bool:
     """Execute one handoff action (including compound iOS background cycles).
 
     Returns `True` if the action was recognized and dispatched, `False` otherwise.
     """
+    remaining(deadline)
     if action == BACKGROUND_ACTION:
         req = parse_background_payload(raw_body)
         on_background(req.seconds)
         for follow_up in req.after_dwell:
+            remaining(deadline)
             if follow_up == ACTIVATE_ACTION:
                 on_activate()
             elif follow_up in MANAGED_HOST_ACTIONS:

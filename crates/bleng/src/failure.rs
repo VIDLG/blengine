@@ -48,14 +48,14 @@ impl From<NotificationDeliveryError> for OperationFailure {
     }
 }
 
-/// Maps one BLeng failure onto the projection, in the domain of the boundary that observed it.
+/// Maps one Bleng failure onto the projection, in the domain of the boundary that observed it.
 pub fn bleng_failure(domain: FailureDomain, error: BlengError) -> OperationFailure {
     let (code, message) = match error {
-        BlengError::Closed => ("closed", "BLeng is closed".to_owned()),
-        BlengError::Cancelled => ("cancelled", "BLeng operation was cancelled".to_owned()),
+        BlengError::Closed => ("closed", "Bleng is closed".to_owned()),
+        BlengError::Cancelled => ("cancelled", "Bleng operation was cancelled".to_owned()),
         BlengError::OperationResultConsumed => (
             "operation_result_consumed",
-            "BLeng operation result was already consumed".to_owned(),
+            "Bleng operation result was already consumed".to_owned(),
         ),
         BlengError::Disconnected => ("disconnected", "BLE connection was lost".to_owned()),
         BlengError::InvalidTimeout => {
@@ -125,9 +125,11 @@ pub fn bleng_failure(domain: FailureDomain, error: BlengError) -> OperationFailu
         BlengError::Operation { error } => return ble_failure(domain, "bleng.operation", error),
         BlengError::Assembly { error } => return gate_failure(domain, "bleng.assembly", error),
         BlengError::Cleanup { error } => return gate_failure(domain, "bleng.cleanup", error),
-        BlengError::Timeout => ("timeout", "BLeng operation timed out".to_owned()),
-        BlengError::TransportFault => ("transport_fault", "BLeng transport fault".to_owned()),
-        BlengError::WorkerStopped => ("worker_stopped", "BLeng worker stopped".to_owned()),
+        BlengError::Timeout => ("timeout", "Bleng operation timed out".to_owned()),
+        BlengError::TransportFault => ("transport_fault", "Bleng transport fault".to_owned()),
+        BlengError::WorkerStopped | BlengError::RollbackWorkerStopped { .. } => {
+            ("worker_stopped", error.to_string())
+        }
     };
     OperationFailure::new(domain, &format!("bleng.{code}"), &message)
 }

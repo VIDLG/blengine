@@ -47,13 +47,7 @@ use publication::{PublicationGate, PublicationRelease, ScopedPublication};
 pub(super) use scan::ScanState;
 pub(super) use top_level::TopLevelReservations;
 
-/// Selects operation-specific GATT admission rules, not native capabilities.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum GattAccess {
-    Read,
-    Write,
-    EnableNotifications,
-}
+pub(super) use bleng_core::GattAccess;
 
 /// The command directory and four actor-owned reservation roots.
 #[derive(Default)]
@@ -153,12 +147,13 @@ impl ReservationCoordinator {
                 command_id: CommandId,
                 connection_id: ConnectionId,
             );
-            pub(super) fn reserve_disconnect(&mut self, peripheral_id: PeripheralId, command_id: CommandId);
+            pub(super) fn reserve_disconnect(&mut self, peripheral_id: PeripheralId, command_id: CommandId) -> CommandId;
             pub(super) fn reserve_gatt_discovery(
                 &mut self,
                 peripheral_id: PeripheralId,
                 command_id: CommandId,
                 session_id: GattSessionId,
+                validity: Option<tokio_util::sync::DropGuard>,
             );
             pub(super) fn reserve_io(
                 &mut self,

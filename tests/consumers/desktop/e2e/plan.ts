@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type Page } from "@playwright/test";
@@ -52,6 +52,9 @@ interface QueryResult {
 }
 
 const POLL_MS = 50;
+const handoffs: { name: string; acked: boolean }[] = JSON.parse(
+  readFileSync(new URL("../../../scenes/spec/handoffs.json", import.meta.url), "utf8"),
+).actions;
 
 /** A `data-testid` query over the rendered document. */
 async function query(page: Page, testid: string): Promise<QueryResult> {
@@ -202,7 +205,22 @@ async function runStep(page: Page, step: Step): Promise<string | null> {
             "lane needs BLENG_RADIO_COORDINATION to name the fixture's directory",
         );
       }
-      writeFileSync(join(directory, step.action), "ready\n", "ascii");
+      const entry = handoffs.find(({ name }) => name === step.action);
+      if (!entry) throw new Error(`unknown handoff: ${step.action}`);
+      const request = join(directory, entry.name);
+      const ack = `${request}-applied`;
+      if (entry.acked) rmSync(ack, { force: true });
+      const temporary = `${request}.req.tmp`;
+      writeFileSync(temporary, "ready\n", { encoding: "ascii", flag: "wx" });
+      renameSync(temporary, request);
+      if (entry.acked) {
+        const deadline = performance.now() + 15_000;
+        while (!existsSync(ack)) {
+          if (performance.now() >= deadline) throw new Error(`no acknowledgement for ${entry.name}`);
+          await page.waitForTimeout(POLL_MS);
+        }
+        rmSync(ack);
+      }
       return null;
     }
   }

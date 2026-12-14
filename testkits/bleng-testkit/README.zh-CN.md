@@ -12,5 +12,6 @@
 ## 关键事实与边界
 
 - **模拟外设参数速查**：平台标识 `Platform::Test`；默认外设 ID `1`（`FakePeripheral`，服务 `fff0`，特征 `fff1` 支持读/写/通知及 CCCD `2902`）；外设 `98` 专门挂起连接以验证取消操作；外设 `99` 在建链确认后立即触发被动断链；外设 `96` 直接返回连接失败。
+- **后端装配**：测试可通过 `Bleng::open(backend, init_timeout).await` 或守护进程的 `serve::OwnerSource::backend(backend, label)` 注入后端。桌面 CLI 启用 `bleng/in-memory-backend`，`--backend fake` 选择 `BackendChoice::InMemory`。Tauri 快速入门示例默认启用插件的 `dev-fake-backend`。
 - **生产零泄漏保证**：所有库层仅在 `[dev-dependencies]` 中依赖本 crate，由 `tools/tests/test_layering.py` 自动扫描 Cargo 依赖图强制守护。
 - **非射频证据**：通过本 crate 驱动的任何测试仅证明引擎调度与管道逻辑正确，不构成真实蓝牙硬件或系统协议栈证据。

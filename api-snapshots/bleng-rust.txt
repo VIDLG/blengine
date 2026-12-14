@@ -127,6 +127,7 @@ impl CentralGattDiscovery {
 pub struct CentralGattSession;
 
 impl CentralGattSession {
+    pub async fn await_invalidated(&self, timeout_ms: u32) -> Result<(), BlengFfiError>;
     pub fn same_session(&self, other: Arc<Self>) -> bool;
     pub fn services(&self) -> Vec<ForeignGattService>;
     pub fn begin_read_characteristic(&self, characteristic_id: u64,) -> Result<Arc<CentralRead>, BlengFfiError>;

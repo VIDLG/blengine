@@ -106,7 +106,7 @@ it('reports a failure as an identity, never as the sentence beside it', () => {
   expect(refused.failure).toBe('android/14')
   // A failure with no platform answer still names its own domain and code.
   const local = decode(encodeRunStatus(runStatusFacts(input({
-    failureText: 'observation/bleng.timeout: BLeng operation timed out',
+    failureText: 'observation/bleng.timeout: Bleng operation timed out',
   }))))!
   expect(local.failure).toBe('observation/bleng.timeout')
   // A run that shows no failure says so, and an unreadable one is never `none`.

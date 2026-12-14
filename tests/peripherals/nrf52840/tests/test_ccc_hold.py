@@ -10,10 +10,13 @@ from __future__ import annotations
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
-from .. import fault_control as fault
-from ..gatt_commands import GattAttribute
+from tests.peripherals.nrftest_fixture import fault_control as fault
+from tests.peripherals.nrftest_fixture.gatt_commands import GattAttribute
+
 from ..support.hold_fixture import (
     CCC_HANDLE,
     NEXT_DECLARATION,
@@ -93,6 +96,74 @@ class CccHoldTests(unittest.TestCase):
         self.assertEqual(status.before, status.after)
         self.assertEqual(case.wire.ccc_value, bytes(2))
         self.assertEqual(case.wire.commits, [])
+
+    def test_retired_rejection_waits_only_for_shared_uart_evidence(self) -> None:
+        case, hold = self.held()
+        status = fault.FaultController.status
+        observations = []
+
+        def delayed(controller, ticket, **kwargs):
+            snapshot = status(controller, ticket, **kwargs)
+            if snapshot.phase is fault.Phase.RETIRED:
+                if not observations:
+                    snapshot = replace(
+                        snapshot, refs=replace(snapshot.refs, evidence_pending=1)
+                    )
+                observations.append(snapshot)
+            return snapshot
+
+        with patch.object(fault.FaultController, "status", delayed):
+            result = case.fixture.release_hold(hold, fault.Decision.REJECT)
+        pending, final = observations
+        self.assertFalse(fault.injected_reject(pending))
+        self.assertTrue(fault.injected_reject(final))
+        self.assertIs(result, final)
+        self.assertEqual(
+            sum(c.opcode == fault.Opcode.RESOLVE for c in case.wire.commands), 1
+        )
+
+    def test_retired_evidence_cannot_hide_a_changed_outcome_or_other_owner(
+        self,
+    ) -> None:
+        status = fault.FaultController.status
+        for failure in ("changed", "busy", "stalled"):
+            with self.subTest(failure=failure):
+                case, hold = self.held()
+                retired = []
+
+                def invalid(
+                    controller, ticket, *, retired=retired, failure=failure, **kwargs
+                ):
+                    snapshot = status(controller, ticket, **kwargs)
+                    if snapshot.phase is not fault.Phase.RETIRED:
+                        return snapshot
+                    retired.append(snapshot)
+                    if failure == "changed" and len(retired) > 1:
+                        return replace(snapshot, before=b"\x01\x00", after=b"\x01\x00")
+                    return replace(
+                        snapshot,
+                        refs=replace(
+                            snapshot.refs,
+                            evidence_pending=1,
+                            tx_pending=int(failure == "busy"),
+                        ),
+                    )
+
+                with (
+                    patch.object(fault.FaultController, "status", invalid),
+                    self.assertRaises(
+                        TimeoutError if failure == "stalled" else RuntimeError
+                    ),
+                ):
+                    case.fixture.release_hold(
+                        hold, fault.Decision.REJECT, deadline=time.monotonic() + 0.25
+                    )
+                self.assertTrue(retired)
+                if failure == "busy":
+                    self.assertEqual(len(retired), 1)
+                self.assertEqual(
+                    sum(c.opcode == fault.Opcode.RESOLVE for c in case.wire.commands), 1
+                )
 
     def test_commit_stores_the_requested_u16(self) -> None:
         case, hold = self.held()

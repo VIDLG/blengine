@@ -8,6 +8,7 @@ import type {
   BlengScanEvent, BlengSubscription, BlengSubscriptionEvent, BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
+import { mockGattSession } from './mockGattSession'
 
 // Only the native factory is replaced: the package's own error/helper layer is the real one, so
 // the App's own error and ledger text is exercised exactly as it ships.
@@ -22,7 +23,7 @@ const snapshot: BlengAdapterSnapshot = {
   state: 'poweredOn', scanAuthorization: 'authorized', connectionAuthorization: 'authorized',
 }
 const deadline: BlengFailureInfo = {
-  domain: 'observation', code: 'bleng.timeout', message: 'BLeng operation timed out',
+  domain: 'observation', code: 'bleng.timeout', message: 'Bleng operation timed out',
 }
 
 function properties(flags: Partial<BlengCharacteristicProperties>): BlengCharacteristicProperties {
@@ -127,7 +128,7 @@ function acceptDiscovery() {
       characteristic('00002a39-0000-1000-8000-00805f9b34fb', { readable: true }, plainCapability),
     ],
   } as unknown as BlengGattService
-  const session = { services: [service] } as unknown as BlengGattSession
+  const session = mockGattSession([service])
   current.beginDiscoverGatt.mockReturnValue({
     wait: current.discoveryWait,
     cancel: jest.fn().mockResolvedValue('requested'),
@@ -383,9 +384,16 @@ it('disables through the subscription capability and shows the receipt', async (
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/notify-disable-wait: succeeded/)
 })
 
-it('withdraws the subscription controls when the engine is closing', async () => {
+it('retires the live subscription on close and keeps its mode, samples and ledger', async () => {
   await subscribed()
+  current.nextEvent.mockResolvedValue({ kind: 'value', value: new Uint8Array([0xef]) })
+  await press('pull-notification')
   await press('close-session')
+  expect(screen.getByTestId('notify-state')).toHaveTextContent(/^none$/)
+  expect(screen.getByTestId('run-status')).toHaveTextContent(/notify=none;.*notifyTotal=1;notifyMode=notification/)
+  expect(screen.getByTestId('notify-latest')).toHaveTextContent('1 bytes [ef]')
+  expect(screen.getByTestId('action-ledger')).toHaveTextContent(/notify-pull\|succeeded/)
+  expect(current.beginDisable).not.toHaveBeenCalled()
   expect(screen.getByTestId('pull-notification')).toBeDisabled()
   expect(screen.getByTestId('disable-notifications')).toBeDisabled()
   expect(screen.getByTestId('gatt-subscribe')).toBeDisabled()

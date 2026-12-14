@@ -11,13 +11,46 @@ derivations; the profile stays the only source.
 
 from __future__ import annotations
 
-from tests.peripherals.nrf52840 import fixture_session
-from tests.peripherals.nrf52840.fixture_session import FixtureSession
-from tests.peripherals.nrf52840.profile import PROPERTY_BITS, load_profile
+from tests.peripherals.nrftest_fixture import fixture_session
+from tests.peripherals.nrftest_fixture.fixture_session import FixtureSession
+from tests.peripherals.nrftest_fixture.profile import (
+    PROPERTY_BITS,
+    ProfilePlan,
+    load_profile,
+)
 
 # Deterministic 64-byte ASCII payload (> 20-byte default ATT MTU-3 limit, fits cleanly within
 # a single post-negotiation ATT PDU on both Android 248/248 and iOS 512/248).
-LARGE_MTU_PAYLOAD = "BLENG-MTU-64B-0123456789abcdef0123456789abcdef0123456789abcdef!!"
+LARGE_MTU_PAYLOAD = "0123456789abcdef" * 4
+
+
+def probe_target(a: ProfilePlan, b: ProfilePlan | None = None) -> dict[str, str]:
+    """Bind one probe to a read-only role and the exact names advertised by its peers."""
+    read = a.characteristic_for_role("read-only")
+    if (
+        not a.local_name.strip()
+        or not read.initial_value
+        or read.properties != PROPERTY_BITS["read"]
+    ):
+        raise ValueError(
+            "probe requires an advertised name and a readable reference value"
+        )
+    target = {
+        "nameA": a.local_name,
+        "readUuid": read.uuid,
+        "expectedHex": read.initial_value.hex(),
+    }
+    if b is not None:
+        if (
+            not b.local_name.strip()
+            or b.local_name == a.local_name
+            or b.service_uuid == a.service_uuid
+        ):
+            raise ValueError("dual probe requires distinct names and services")
+        if b.characteristic_for_role("read-only") != read:
+            raise ValueError("dual probe read-only roles differ")
+        target["nameB"] = b.local_name
+    return target
 
 
 def subscription_target(
@@ -30,12 +63,7 @@ def subscription_target(
     advertises, so the mode this scene must see follows those same properties.
     """
     profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
-    characteristic = next(
-        (item for item in profile.characteristics if item.role == characteristic_role),
-        None,
-    )
-    if characteristic is None:
-        raise ValueError(f"fixture profile has no {characteristic_role!r} role")
+    characteristic = profile.characteristic_for_role(characteristic_role)
     if characteristic.properties & PROPERTY_BITS["notify"]:
         mode = "notification"
     elif characteristic.properties & PROPERTY_BITS["indicate"]:
@@ -55,12 +83,7 @@ def read_only_target(
 ) -> tuple[str, bytes]:
     """Derive a read-only target and its provisioned value from the fixture profile alone."""
     profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
-    characteristic = next(
-        (item for item in profile.characteristics if item.role == characteristic_role),
-        None,
-    )
-    if characteristic is None:
-        raise ValueError(f"fixture profile has no {characteristic_role!r} role")
+    characteristic = profile.characteristic_for_role(characteristic_role)
     if not characteristic.properties & PROPERTY_BITS["read"]:
         raise ValueError(
             f"fixture {characteristic_role!r} characteristic is not readable"
@@ -87,12 +110,7 @@ def read_write_target(
     legal write has. What the peer reports when read stays an observation.
     """
     profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
-    characteristic = next(
-        (item for item in profile.characteristics if item.role == characteristic_role),
-        None,
-    )
-    if characteristic is None:
-        raise ValueError(f"fixture profile has no {characteristic_role!r} role")
+    characteristic = profile.characteristic_for_role(characteristic_role)
     if not characteristic.properties & PROPERTY_BITS["read"]:
         raise ValueError(
             f"fixture {characteristic_role!r} characteristic is not readable"
@@ -198,6 +216,7 @@ def derive_scene_targets(
     """Derive `(subscription, gatt, expected_service_data, expected_local_name)` for one scene."""
     from tools.rf.driver import GATT_TARGET_KEYS, SUBSCRIPTION_KINDS
 
+    profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
     kind = scene.kind
     role = scene.characteristic_role
     sub: dict[str, str] | None = None
@@ -220,6 +239,14 @@ def derive_scene_targets(
             if sub is None:
                 raise ValueError(f"a {kind} scene needs its subscription target")
             gatt = {"uuid": sub["uuid"]}
+            if kind == "descriptor-io":
+                (cud,) = profile.characteristic_for_role(role).descriptors
+                initial = cud.initial_value
+                gatt.update(
+                    cud_uuid=cud.uuid,
+                    cud_initial_hex=initial.hex(),
+                    cud_write="Changed" if initial != b"Changed" else "Updated",
+                )
         elif kind == "link-facts":
             target_uuid, _ = read_write_target(plan, role)
             gatt = {"uuid": target_uuid, "write": LARGE_MTU_PAYLOAD}
@@ -239,7 +266,7 @@ def derive_scene_targets(
             target_uuid, _ = read_write_target(plan, role)
             gatt = {"uuid": target_uuid}
 
-    return sub, gatt, advertising_service_data(plan), plan.contract.local_name
+    return sub, gatt, profile.service_data, profile.local_name
 
 
 __all__ = [

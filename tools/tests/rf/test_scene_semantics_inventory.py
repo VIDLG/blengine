@@ -60,7 +60,7 @@ class SceneSemanticsInventoryTests(SceneSemanticsMixin, unittest.TestCase):
         driver, fixture, options = self._inventory_adopt()
         driver.drive(INVENTORY_ADOPT_SCENE, options)
         self.assertEqual(options["observations"], list(INVENTORY_ADOPT_SCENE.trace))
-        self.assertEqual(fixture.calls, ["resume"])
+        self.assertEqual(fixture.calls, ["settle", "resume"])
 
     def test_an_inventory_that_omits_the_linked_peer_cannot_pass(self) -> None:
         driver, _, options = self._inventory_adopt(

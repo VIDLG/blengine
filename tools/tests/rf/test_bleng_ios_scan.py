@@ -8,6 +8,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 from tools.platform.ios.app_artifact import fingerprint
 from tools.platform.ios.radio_lease import SCAN_OBSERVATION_SCOPE
@@ -18,13 +20,13 @@ from tools.rf import ios_runner as producer
 class IosScanInputTests(unittest.TestCase):
     device = "00008110-001234567890ABCD"
     bundle = "FWVYQ287W5.bleng-rn-host"
-    executable = "BleHubBlengHost"
+    executable = "BlengHost"
     team = "FWVYQ287W5"
     identity = "Apple Development: ZiJian LIU (6J7DUSCP6X)"
 
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.app = self.root / "BleHubBlengHost.app"
+        self.app = self.root / "BlengHost.app"
         self.app.mkdir()
         (self.app / "Info.plist").write_bytes(
             plistlib.dumps(
@@ -61,7 +63,7 @@ class IosScanInputTests(unittest.TestCase):
         cases = (
             ({"device": "mock-device"}, "physical"),
             ({"device": "00008110-001234567890ABCD "}, "physical"),
-            ({"app": self.root / "BleHubBlengHost"}, "frozen device .app"),
+            ({"app": self.root / "BlengHost"}, "frozen device .app"),
             ({"app": self.root / "missing.app"}, "frozen device .app"),
             ({"app_tree_sha256": "A" * 64}, "App tree SHA256"),
             ({"app_id": "no-dot"}, "bundle identifier"),
@@ -119,6 +121,67 @@ class IosScanInputTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, message),
             ):
                 producer.run_ios_scene(**{**base, name: value})
+
+    def test_unadmitted_settlement_and_release_failures_are_both_recorded(self) -> None:
+        identity = "jlink:123456"
+        lease = MagicMock()
+        lease.__enter__.return_value.identity = identity
+        fixture = Mock()
+        fixture.settle_no_peer.side_effect = TimeoutError("settle expired")
+        fixture.close_resources.side_effect = OSError("local release failed")
+        session = SimpleNamespace(
+            session_id="test-session",
+            frozen=self.app,
+            phone=Mock(),
+            display={},
+            candidate=Mock(),
+            attempt=self.root,
+        )
+        inputs = self.values()
+        inputs.pop("deadline")
+
+        def prepare(contract, profile, root, **kwargs):
+            root.mkdir()
+            return SimpleNamespace(
+                port="test-port", profile_path=profile, resource_identity=identity
+            )
+
+        with (
+            patch.object(producer, "preflight_fixture", return_value="180d"),
+            patch.object(producer, "port_lease", return_value=lease),
+            patch.object(
+                producer.fixture_session, "prepare_session", side_effect=prepare
+            ),
+            patch.object(producer.fixture_session, "verify_receipt"),
+            patch.object(producer, "DirectFixture", return_value=fixture),
+            patch.object(
+                producer,
+                "derive_scene_targets",
+                side_effect=RuntimeError("targets changed"),
+            ),
+            patch.object(producer, "publish_scan_bundle") as publish,
+        ):
+            producer.run_ios_scene(
+                **inputs,
+                fixture_contract=self.root / "contract.json",
+                fixture_profile=self.root / "profile.json",
+                fixture_port="test-port",
+                fixture_resource_identity=identity,
+                timeout=60,
+                cleanup_seconds=20,
+                authorize_install=True,
+                authorize_fixture_start=True,
+                session=session,
+            )
+        result = publish.call_args.args[1]
+        self.assertIn("targets changed", result["primary_error"])
+        self.assertIn("settle expired", result["cleanup_errors"][0])
+        self.assertIn("local release failed", result["cleanup_errors"][1])
+        fixture.stop_advertising_and_close.assert_not_called()
+        fixture.close_resources.assert_called_once_with()
+        lease.__exit__.assert_called_once()
+        self.assertIsNone(result["fixture_close"])
+        session.candidate.finalize.assert_not_called()
 
     def test_freeze_copies_the_exact_reviewed_tree(self) -> None:
         frozen = self.root / "frozen" / "candidate.app"
@@ -184,7 +247,7 @@ class IosEvidenceFactTests(unittest.TestCase):
             "run_id": self.run_id,
             "device": self.device,
             "app_id": self.app_id,
-            "executable": "BleHubBlengHost",
+            "executable": "BlengHost",
             "app_tree_sha256": result["app_tree_sha256"],
             "team": "FWVYQ287W5",
             "identity": "Apple Development: ZiJian LIU (6J7DUSCP6X)",
@@ -267,7 +330,7 @@ class IosEvidenceFactTests(unittest.TestCase):
                             "bundleID": self.app_id,
                             "installationURL": (
                                 "file:///private/var/containers/Bundle/Application/"
-                                "1111/BleHubBlengHost.app/"
+                                "1111/BlengHost.app/"
                             ),
                         }
                     ],
@@ -309,7 +372,7 @@ class IosEvidenceFactTests(unittest.TestCase):
         app = self.attempt / "candidate.app"
         app.mkdir()
         (app / "Info.plist").write_bytes(b"<plist/>")
-        (app / "BleHubBlengHost").write_bytes(b"executable")
+        (app / "BlengHost").write_bytes(b"executable")
         return app, fingerprint(app)
 
     def test_ios_candidate_facts_bind_the_frozen_tree_and_official_receipts(

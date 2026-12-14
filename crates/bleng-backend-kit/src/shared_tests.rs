@@ -107,7 +107,7 @@ fn concurrent_and_reentrant_act_preserve_causal_state_lock_order() {
         shared: shared.clone(),
         delivered: Mutex::new(Vec::new()),
     });
-    let hub = bleng_core::BackendGate::new(
+    let gate = bleng_core::BackendGate::new(
         Arc::new(NoopBackend {
             shared: shared.clone(),
         }),
@@ -121,7 +121,7 @@ fn concurrent_and_reentrant_act_preserve_causal_state_lock_order() {
     });
 
     assert_eq!(*sink.delivered.lock().unwrap(), vec![1, 2]);
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
 }
 
 /// Every event an `act` produced is delivered by the time the last `act` returns, however the
@@ -151,7 +151,7 @@ fn concurrent_producers_never_strand_a_batch() {
     let sink = Arc::new(CountingSink {
         delivered: std::sync::atomic::AtomicU64::new(0),
     });
-    let hub = bleng_core::BackendGate::new(
+    let gate = bleng_core::BackendGate::new(
         Arc::new(NoopBackend {
             shared: shared.clone(),
         }),
@@ -181,7 +181,7 @@ fn concurrent_producers_never_strand_a_batch() {
         THREADS * PER_THREAD
     );
     assert!(!shared.delivery_queue.lock().unwrap().draining);
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
 }
 
 struct ReentrantState {
@@ -289,7 +289,7 @@ fn observe_emitted_runs_only_when_ingress_is_present() {
     shared.act(|_, events| events.push(completed(10)));
     assert!(!shared.lock().observed.contains(10.into()));
 
-    let hub = bleng_core::BackendGate::new(
+    let gate = bleng_core::BackendGate::new(
         Arc::new(ObservingBackend {
             shared: shared.clone(),
         }),
@@ -298,5 +298,5 @@ fn observe_emitted_runs_only_when_ingress_is_present() {
     .unwrap();
     shared.act(|_, events| events.push(completed(11)));
     assert!(shared.lock().observed.contains(11.into()));
-    hub.dispose().unwrap();
+    gate.dispose().unwrap();
 }

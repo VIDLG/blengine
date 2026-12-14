@@ -331,7 +331,7 @@ class IosPreflightTests(unittest.TestCase):
     def test_prebuilt_hash_and_scope_without_build_keychain_or_implicit_device(
         self,
     ) -> None:
-        with patch.dict(os.environ, {"BLEHUB_APPLE_DEVICE": self.device}):
+        with patch.dict(os.environ, {"BLENG_APPLE_DEVICE": self.device}):
             report = self.observe(device="  ")
         self.assertEqual(report["status"], "verified")
         self.config.assert_not_called()
@@ -556,7 +556,7 @@ class IosPreflightTests(unittest.TestCase):
         report = json.loads(output.getvalue())
         self.assertEqual(report["status"], "verified")
         self.config.assert_called_once_with(
-            "apple", "development_team", "BLEHUB_APPLE_DEVELOPMENT_TEAM", None
+            "apple", "development_team", "BLENG_APPLE_DEVELOPMENT_TEAM", None
         )
         self.assertEqual(
             report["observations"]["private-key-access"]["status"], "not-checked"

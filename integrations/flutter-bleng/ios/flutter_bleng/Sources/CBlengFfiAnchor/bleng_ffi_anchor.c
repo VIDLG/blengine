@@ -159,6 +159,7 @@ extern void uniffi_bleng_ffi_checksum_method_centraldisconnect_cancel(void);
 extern void uniffi_bleng_ffi_checksum_method_centraldisconnect_wait(void);
 extern void uniffi_bleng_ffi_checksum_method_centralgattdiscovery_cancel(void);
 extern void uniffi_bleng_ffi_checksum_method_centralgattdiscovery_wait(void);
+extern void uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated(void);
 extern void uniffi_bleng_ffi_checksum_method_centralgattsession_begin_enable_notifications(void);
 extern void uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_characteristic(void);
 extern void uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_descriptor(void);
@@ -298,6 +299,7 @@ extern void uniffi_bleng_ffi_fn_method_centraldisconnect_cancel(void);
 extern void uniffi_bleng_ffi_fn_method_centraldisconnect_wait(void);
 extern void uniffi_bleng_ffi_fn_method_centralgattdiscovery_cancel(void);
 extern void uniffi_bleng_ffi_fn_method_centralgattdiscovery_wait(void);
+extern void uniffi_bleng_ffi_fn_method_centralgattsession_await_invalidated(void);
 extern void uniffi_bleng_ffi_fn_method_centralgattsession_begin_enable_notifications(void);
 extern void uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_characteristic(void);
 extern void uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_descriptor(void);
@@ -497,6 +499,7 @@ __attribute__((used)) static const void * const kBlengFfiSymbols[] = {
     (const void *)&uniffi_bleng_ffi_checksum_method_centraldisconnect_wait,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralgattdiscovery_cancel,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralgattdiscovery_wait,
+    (const void *)&uniffi_bleng_ffi_checksum_method_centralgattsession_await_invalidated,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralgattsession_begin_enable_notifications,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_characteristic,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralgattsession_begin_read_descriptor,
@@ -636,6 +639,7 @@ __attribute__((used)) static const void * const kBlengFfiSymbols[] = {
     (const void *)&uniffi_bleng_ffi_fn_method_centraldisconnect_wait,
     (const void *)&uniffi_bleng_ffi_fn_method_centralgattdiscovery_cancel,
     (const void *)&uniffi_bleng_ffi_fn_method_centralgattdiscovery_wait,
+    (const void *)&uniffi_bleng_ffi_fn_method_centralgattsession_await_invalidated,
     (const void *)&uniffi_bleng_ffi_fn_method_centralgattsession_begin_enable_notifications,
     (const void *)&uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_characteristic,
     (const void *)&uniffi_bleng_ffi_fn_method_centralgattsession_begin_read_descriptor,

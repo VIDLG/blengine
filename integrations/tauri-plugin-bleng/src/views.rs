@@ -126,7 +126,7 @@ pub enum ScanEndReason {
     Requested,
     /// The platform suspended scanning (Android).
     SystemSuspended,
-    /// The stop failed; the item's `error` carries the platform's own words.
+    /// The scan ended with a BLE failure. See the item's `failure` for its code and diagnostics.
     Failed,
 }
 
@@ -168,6 +168,9 @@ pub enum ScanEventView {
     Ended {
         session: String,
         reason: ScanEndReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failure: Option<OperationFailure>,
+        /// Display-only alias of `failure.message` for existing consumers.
         error: Option<String>,
     },
 }
@@ -207,7 +210,7 @@ impl TryFrom<ScanEvent> for ScanEventView {
                 connectable: advertisement.connectable,
             },
             ScanEvent::Stopped { scan_id, result } => {
-                let (reason, error) = match &result {
+                let (reason, failure) = match result {
                     ScanStopResult::Ok { reason } => (
                         match reason {
                             ScanStopReason::Requested { .. } => ScanEndReason::Requested,
@@ -215,14 +218,20 @@ impl TryFrom<ScanEvent> for ScanEventView {
                         },
                         None,
                     ),
-                    ScanStopResult::Err { error } => {
-                        (ScanEndReason::Failed, Some(error.message.clone()))
-                    }
+                    ScanStopResult::Err { error } => (
+                        ScanEndReason::Failed,
+                        Some(bleng::failure::ble_failure(
+                            FailureDomain::Operation,
+                            "ble",
+                            error,
+                        )),
+                    ),
                 };
                 Self::Ended {
                     session: scan_id.value.to_string(),
                     reason,
-                    error,
+                    error: failure.as_ref().map(|failure| failure.message.clone()),
+                    failure,
                 }
             }
         })

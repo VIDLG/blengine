@@ -1,84 +1,88 @@
-# nRF52840 multifunction fault v2 fixture
+# nRF52840 Multifunction Fault v2 fixture
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Fixture ownership](../../../docs/research/peripheral/peripheral-provider-ownership.md) · [Test package updates](../README.md)
 
-This is the maintained entry for BleHub's standalone nRF52840 Peripheral fixture:
-**one v2 image family for normal RF and nonblocking read / response-write / managed
-CCC faults**. There is no live v1 read-hold compatibility lane or legacy-wire fallback.
-The provider is test infrastructure, not a BleHub Peripheral product API.
-
-BleHub owns the declarations, profiles, expected contracts, BTP control and scenario
-coordination. The configured independent `nrftest` checkout supplies the firmware
-builder/toolchain and shared physical lease authority during migration; it is not a
-production BLE dependency. Runtime BTP control belongs to this provider.
+One v2 image family supports normal RF, nonblocking reads held for cancellation tests, response-write faults and managed CCC faults. The fixture is test-only. [v1 declarations](firmware/images/README.md) remain solely for historical evidence.
 
 ```mermaid
-flowchart LR
-    subgraph Host["Mac Host (DirectFixture)"]
-        LEASE["Port & J-Link Lease"]
-        BTP["Serial BTP Controller"]
-    end
-
-    subgraph Board["nRF52840 Multifunction Fault v2 (dk_a / dk_b)"]
-        ATT["5 GATT Roles"]
-        FAULT["Nonblocking Fault Hooks"]
-    end
-
-    subgraph DUT["Central Under Test"]
-        APP["Phone or Mac Central"]
-    end
-
-    LEASE --> BTP
-    BTP -->|"UART BTP"| FAULT
-    BTP -->|"UART BTP"| ATT
-    ATT <-->|"2.4 GHz BLE RF"| APP
-    FAULT -.->|"ATT error / LL drop"| APP
+flowchart TD
+    Scene[BLEngine scene handoffs] --> Driver[nrftest direct driver and physical lock]
+    Driver -->|Serial BTP| Board[nRF52840 DK A or B]
+    Board <-->|BLE RF| Central[Phone or Mac Central]
 ```
 
-## Canonical inputs and evidence boundary
+## Frozen A/B inputs
 
-All maintained firmware JSON inputs are under this directory, not the historical
-`tests/conformance/fixture-contracts/` location:
+`nrftest/host/nrftest_fixture/` is the sole source for the direct driver, native `DeviceLease`, codecs and firmware inputs, including the A/B declarations in `firmware/images/`. The [test ZIP](../nrftest-fixture.zip) and [digest](../nrftest-fixture.zip.sha256) pin these sources. Both DKs were flashed with the final two-pass builds from Zephyr `d3e0d6716ef8`. Immediate BTP readback matched each contract, including the neutral profile ID, advertised name and ordered capabilities.
 
-| Input | A | B |
+| Input | A (`dk_a`) | B (`dk_b`) |
 |---|---|---|
-| Image declaration | [images/multifunction-rf-v2-a.json](firmware/images/multifunction-rf-v2-a.json) | [images/multifunction-rf-v2-b.json](firmware/images/multifunction-rf-v2-b.json) |
-| Canonical profile | [profiles/multifunction-rf-v2-a.json](firmware/profiles/multifunction-rf-v2-a.json) | [profiles/multifunction-rf-v2-b.json](firmware/profiles/multifunction-rf-v2-b.json) |
-| Expected build contract | [contracts/multifunction-rf-v2-a.json](firmware/contracts/multifunction-rf-v2-a.json) | [contracts/multifunction-rf-v2-b.json](firmware/contracts/multifunction-rf-v2-b.json) |
+| Runtime profile | [Profile A](firmware/profiles/multifunction-rf-v2-a.json) | [Profile B](firmware/profiles/multifunction-rf-v2-b.json) |
+| Expected image identity | [Contract A](firmware/contracts/multifunction-rf-v2-a.json) | [Contract B](firmware/contracts/multifunction-rf-v2-b.json) |
+| Advertised name | `RF-Test-A` | `RF-Test-B` |
+| Capabilities | Unified 15 ordered entries (including `att-fault-hold-timeout-40000`, `att-fault-value-244`, `att-reject-error-v1`, `notification-tx-observation-v1`) | Identical unified 15 ordered entries |
+| Primary service UUID | `fd600000-0000-4000-8000-000000000000` | `fd700000-0000-4000-8000-000000000000` |
 
-A/B have distinct image/profile identities, service UUIDs and local names, with the
-same five characteristic roles. Select a matching declaration/profile/contract trio;
-do not infer identity from a board label, port, remembered installation or UUID alone.
-The declarations carry the exact twelve capabilities and fixed-bearer, single-connection
-settings. A characteristic's CCC target is its discovered descriptor, not the first `2902`.
-Advertising is a **declared per-session policy** (`one-shot` by default; `persistent`
-resumes after a link ends), see [advertising-policy.md](advertising-policy.md). The profile's
-`advertising.manufacturer_data` (`company_id` + `payload_hex`) adds one manufacturer-specific AD
-section, so a scanner's company/manufacturer predicate has something real to match — A declares
-company `0x0059` with a two-byte payload.
+Run `pixi run just peripheral::profiles-check` in BLEngine. It compares both profiles and both contracts byte for byte with the ZIP, checks distinct identities and requires matching GATT semantics.
 
-**A and B have completed real two-pass builds and contract export/check; building is
-not installed-image proof.** The independently authorized DK-B recovery, installed-image
-assertion and Android/iPhone full-suite results are recorded in the
-[current candidate report](../../../docs/testing/reports/2026-10/2026-10-18-v2-dk-b-mobile-full-suite.md).
-They do not establish installation of A, write/CCC fault coverage, native HIL or
-Linux/BabbleSim runtime results. Machine identities, hashes and failed attempts belong
-in named evidence, not a maintained table of what a DK is presumed to run.
+The host supplies advertising data, GATT values and descriptors over BTP from the frozen profile. Both slots advertise manufacturer ID `0x0059` with different payloads. The `read-only` value `READ_1` and the `updates` description `Events` distinguish the two read targets. Select the `0x2902` descriptor under the target characteristic. The first CCC in the database can belong to another route.
 
-The execution priority is a real Android/iPhone Central and physical DK Peripheral,
-controlled by the Mac. Linux/BabbleSim is not a prerequisite to start real RF;
-unexecuted scheduling/resource/protocol assertions remain explicit coverage gaps.
-Native Mac CoreBluetooth is a separate backend/HIL lane, not a replacement for phone
-RN evidence. Native Mac RF shortcuts currently fail closed until v2 session,
-live proof and owner-bound cleanup are connected. Old native iOS RF shortcuts still
-have the same ownership gap and must not be used; their fix is a separate review candidate.
-See the [real-Central preflight](../../../docs/testing/reports/2026-10/2026-10-18-real-central-rf-preflight.md).
+`nrftest/host/nrftest_fixture/firmware/contracts/multifunction-rf-v2-{a,b}.json` are the only active contracts. Legacy v1/branded contracts and `installed-v2.json` compatibility shims have been retired; both `prepare_session()` and `attest_session()` require the canonical neutral v2 identity and unified 15-capability set.
 
-## Build, export, check, then explicit provision
+## Starting a session safely
 
-Run these recipes from the configured `nrftest` checkout with its prerequisites already
-prepared. Replace placeholders with absolute paths; do not assume sibling checkouts or
-reuse an unrelated build manifest:
+1. Map each DK's full USB serial, BTP port and profile in the ignored `blengine.local.toml` under `peripheral_nrf52840.devices`. See the [example](../../../blengine.local.example.toml). A dual-link run needs two distinct boards, each with its own frozen request and live proof.
+2. The driver locks the canonical USB identity, rechecks the port and matches the request before serial open. All `nrftest` CLI probes run directly over `nrftest_fixture` under the same physical lock (AutoPTS and `socat` are retired). Never start a second transport on a leased DK.
+3. The driver reads the installed image over BTP and requires an idle fault engine with no existing peer before GATT setup or advertising. Refuse unknown sessions. Keep the same transport and lease through ticket settlement, late event draining and cleanup.
+4. Declare the [advertising policy](advertising-policy.md) for each session. Firmware defaults to `one-shot`. The desktop helper defaults to `persistent`. The [Tauri recovery and indication scenes](../../../docs/testing/desktop.md) each request a fresh `one-shot` session on `dk_a`.
+
+On cold boot, `nrftest`'s direct-BTP `host-notification-observation` probe verifies the installed attestation and matches the boot nonce in `GET_LIMITS` and `QUERY 0x23`, reporting `supported` with observation `disabled` (`enabled=false`) while keeping GAP and GATT unregistered. Both DK-A and DK-B declare `notification-tx-observation-v1` in the unified 15-capability firmware image (if an image omits the capability, the probe stops at attestation with `unsupported`, CLI exit `2`). Never probe or fall back to `0x20`. It sets advertising policy and `01` enables persistent advertising.
+
+## Scene handoffs and evidence
+
+BLEngine's [DirectFixture subclass](direct_fixture.py) extends the packaged `DirectFixture` imported as `FixtureSessionDriver`. It adds file handoffs for test hosts. The [provider](provider.py) manages launch, readiness and owned shutdown. The App runs production BLE commands and reports observations. UART stays on the Mac. Switching views in the RN workbench must preserve the active run.
+
+For fault injection, connect and discover the exact route first. The host checks the peer, handle and pre-state, then waits for `ARMED` before the App dispatches. Only a matching `HELD` receipt proves capture. The packaged `nrftest_fixture.fault_control` implements vendor service/index `0xff/0xff`, protocol v2, opcodes `0x10–0x16`. The three operations share one slot. Write Commands and prepared or long writes cannot claim it.
+
+| Scene | Required evidence |
+|---|---|
+| `cancellation` | Hold the first read, cancel the queued read, then resolve the first read and verify recovery. A successful read records `NORMAL_NO_COMMIT`. |
+| `write-reject` | Match the response write, reject without invoking the callback, verify App failure and read back the original bytes. |
+| `ccc-enable-reject` and `ccc-disable-reject` | Match the CCC descriptor and direction. Prove the enabled pre-state for disable. Verify the retained configuration and App subscription behavior separately. |
+| `recovery` and `recovery-ten` | Verify a peripheral-initiated disconnect and recovery for one or ten cycles under the same Central owner. |
+
+Firmware reports its live bounds in `GET_LIMITS`: **10 s for ARM**, **40 s for HELD**, **2 s for resolution**, **5 s for retirement**, and **244 B max fault value**. STATUS never extends a deadline. Apple and Android share a [30 s production I/O watchdog](../../../crates/bleng-backend-kit/src/lib.rs), which the 40 s HELD ceiling directly covers without shortening the test watchdog.
+
+COMMIT follows normal permissions, authorization and callbacks. REJECT returns ATT Unlikely Error (`0x0E`) by default or a caller-specified valid ATT error code (`0x01–0x13`, `0x80–0x9F`, `0xE0–0xFF`) without invoking the target callback; a held ABORT or hold expiry returns `0x0E`. Record callback results, committed bytes, response ordering and TX completion separately. Only the Central can establish App delivery.
+
+After disconnect, use the exact ticket to read retained STATUS. Old tickets cannot RESOLVE or ABORT a retired connection. Before rearming, require `RETIRED`, `REARMABLE`, no infrastructure failure and zero connection references, bearer pins, response buffers, resolver work, pending TX and pending evidence. Quarantine remains a failure after late cleanup. Verify native resource counts, isolation from old events and owned cleanup independently. Process exit alone proves none of these.
+
+The desktop [write](desktop_fault.py) and [CCC](desktop_ccc_fault.py) checks decode retained STATUS and verify the session nonce, ticket, operation, target, peer, payload, decision, stored bytes and cleanup. The CCC executor checks the requested direction before opening the fixture and again at dispatch. BLEngine combines these receipts with App observations and cleanup evidence for the final verdict.
+
+## Running the fixture
+
+Start one board with `pixi run just peripheral::nrf52840-direct-start <fixture-request>` using a frozen v2 request. Use `peripheral::nrf52840-status` and `peripheral::nrf52840-stop` for the recorded owner. `python -m tests.peripherals.nrf52840.provider direct-start --help` lists the modes. All except `notification` require a coordination directory.
+
+[Multi-board runs](multi_fixture.py) require a fresh frozen request for every selected DK. Before starting any child, the controller checks each port, physical identity and profile. It verifies the live receipt before accepting readiness. `pixi run just peripheral::nrf52840-multi-readiness` prepares one-shot requests for both boards and checks their exit. Detached pairs record a launch ID, PID, process group and log per board. Only signal groups with matching identities.
+
+The shared `COORDINATION_MODES` also support `persistent-peer-loss` on the multi-board path. `pixi run just tauri::apple-peer-loss 0` runs the short macOS dual-link check. An unconfirmed disconnect, failed advertising stop or failed local cleanup fails the run. Use a new request for a retry.
+
+The [mobile RF guide](../../../docs/testing/mobile-scene-lanes.md) covers the managed hosts. See [host tooling](../../../docs/research/react-native/react-native-host-tooling-architecture.md) for workbench behavior.
+
+```sh
+pixi run just react-native::formal-host-android-managed-sequence --help
+pixi run just react-native::formal-host-ios-managed-sequence --help
+pixi run just flutter::consumer-android-managed-sequence --help
+pixi run just flutter::consumer-ios-managed-sequence --help
+pixi run just tauri::android-managed-sequence --help
+pixi run just tauri::ios-managed-sequence --help
+```
+
+For hardware-free checks, choose `pixi run just test::nrf52840` for the fixture or `pixi run just test::tools-fixture` for the combined suite. [Local tests](tests/) cover handoffs, admission, rollback and cleanup. [Synthetic helpers](support/) stay out of live code. Generic driver and protocol regressions live in `nrftest/tests/unit/direct/`.
+
+## Building and provisioning firmware
+
+Run the firmware recipes in `nrftest` with its configured toolchain. Select the matching declaration and profile under `host/nrftest_fixture/firmware/`. Use the manifest printed by that build under `build_dir/images/<image_id>/nrftest-build-manifest.json`.
 
 ```text
 pixi run just firmware-build-dk-image <declaration.json> <profile.json>
@@ -86,153 +90,22 @@ pixi run just firmware-export-contract <build-manifest.json> <declaration.json> 
 pixi run just firmware-check-contract <build-manifest.json> <declaration.json> <profile.json> <tracked-contract.json>
 ```
 
-Use the manifest printed by the builder under configured
-`build_dir/images/<image_id>/nrftest-build-manifest.json`. It binds the input snapshots,
-actual source/configuration and two-pass normalized digest. Export creates a new contract
-and refuses overwrite; check revalidates an existing contract without modifying it.
-Neither operation accesses or proves the installed image.
+The manifest binds input snapshots, actual sources, configuration and the two-pass normalized digest. Export refuses to overwrite a contract. Check verifies an existing contract without writing. Neither proves installation.
 
-Programming is a separate, explicitly authorized operation against an explicitly selected DK:
+**Programming requires explicit authorization for the selected DK and a fresh physical lease.** Confirm the manifest's raw HEX SHA-256. The normalized image digest cannot authorize programming.
 
 ```text
 pixi run just firmware-provision-dk <build-manifest.json> <raw-hex-sha256> <contract.json> <new-installed-attestation.json>
 ```
 
-The confirmation is the manifest's **raw HEX artifact SHA-256**, not the contract's
-normalized image digest. Provision holds the physical lease through programming and BTP
-installed-image assertion. Lower-level `firmware-flash-dk` only programs; it does not
-replace that assertion. Ordinary build/export/check/RF runs never flash or reset firmware,
-install tools, accept licenses or retry destructive gates implicitly.
-
-## Runtime ownership and fault semantics
-
-- **Host/provider:** freeze contract/profile and artifact identities; own the physical
-  lease, sole BTP session, live installed-image receipt, exact peer/ATT target/ticket,
-  scenario ledger, cleanup and final evidence-bundle verdict. Live attestation precedes
-  GATT mutation/advertising and App installation/launch. Historical receipts are not live authority.
-- **App/native:** use the same **Tests → Current run → Evidence** workbench and production
-  BLE operations. Browsing creates no Probe or BLE/BTP command; changing views must not
-  unmount, cancel or restart the scenario. UART control stays outside the App.
-- **Firmware:** capture bounded request bytes before the target callback and return to
-  RX; own the original bearer, reserved response buffer, pinned lifetime and bounded
-  reply/event handoff. Disconnect does not require a release to unblock an RX callback.
-
-The ARM barrier is **connected + GATT-discovered exact route → host validates peer,
-handle and pre-state → ARM acknowledged as ARMED → App dispatch → matching HELD receipt**.
-Do not ARM a fabricated future peer before launch, or treat native dispatch acceptance
-as proof that the Peripheral received a request. Controls use vendor service/index
-`0xff/0xff`, protocol version 2, opcodes `0x10–0x16`; the codec and typed controller are in
-[fault_control.py](fault_control.py). Read, response-write and CCC share one slot; Write
-Commands and long/prepared writes are not deferred-response fault operations.
-
-ARM is bounded by **10 s**, HELD by **20 s**, response resolution by **2 s**, and retirement
-by **5 s**. STATUS does not renew deadlines. The production native watchdog remains its
-**10 s** default: a watchdog gate must observe that native terminal before firmware expiry,
-not relabel a firmware timeout as native watchdog success.
-
-COMMIT uses the ordinary permission/authorization/callback path; REJECT or held ABORT uses
-ATT Unlikely Error without invoking the target callback. Ordinary reads remain ordinary
-reads without an ARM. Successful read resolution is `NORMAL_NO_COMMIT`, not a write commit.
-Write/CCC callback invocation, callback result, committed value and response/TX facts are
-separate evidence. CCC disable requires a verified enabled pre-state; a no-op zero is not
-an in-flight disable. Supporting these controls does not itself prove RN write/CCC fault coverage.
-
-After disconnect, STATUS can read the exact **retained receipt**; old RESOLVE/ABORT cannot
-mutate a retired owner. Response queued / answer-ordered / TX completion are not peer or
-Central-application delivery proof. Before rearm or successful handoff, require RETIRED,
-REARMABLE, no infrastructure failure and all six firmware owner counters zero: connection,
-bearer, response buffer, resolver work, TX and evidence. Quarantine stays failed even after
-late safe reclamation. Independently require the scenario's native close/resource-zero and
-old-event isolation proof; neither process death nor a host ACK proves old Probe cleanup.
-
-## Entry points and separate gates
-
-Machine roots, ports, full USB serials and per-DK profile mappings belong in ignored
-`blehub.local.toml` (`toolchains.nrftest_root`, `peripheral_nrf52840` and its `devices`
-entries), with `BLEHUB_NRFTEST_ROOT` / `BLEHUB_NRF52840_PORT` overrides where applicable.
-Resolve the actual debugger/BTP serial pair; no A/B device installation is assumed here.
-A/B multi-DK runs need explicit matching per-device mappings and independent live proof.
-
-From the BLEngine root, the maintained 2×2 managed RF sequence recipes default to the canonical v2 A
-contract/profile above; pass both paths explicitly to select B:
-
-```sh
-pixi run just react-native::formal-host-android-managed-sequence --help
-pixi run just react-native::formal-host-ios-managed-sequence --help
-pixi run just tauri::android-managed-sequence --help
-pixi run just tauri::ios-managed-sequence --help
-```
-
-These are execution instructions, not claims that this candidate passed those gates.
-See [host tooling ownership](../../../docs/research/react-native/react-native-host-tooling-architecture.md)
-for the maintained runners and workbench behavior.
-
-| Gate | Boundary retained despite sharing the image and App |
-|---|---|
-| `full-suite` | Ten flows including cancellation/watchdog, then RecoveryTen in one runtime/session; host cleanup and bundle verdict remain mandatory. |
-| Standalone RF / watchdog / RecoveryTen / multi-DK | Explicit diagnostics and isolation boundaries; overlap does not make them dead code or substitute for another gate. Watchdog uses v2's 20 s hold, not a separate legacy 30 s image. |
-| Response-write / CCC enable/disable REJECT | Independent opt-in gates, not full-suite flows; exact native ATT14 and original uncommitted receipt. Enable recovery uses a fresh subscription; disable continuity must retain the original subscription and receive another value without re-enable. Both CCC gates require native-fenced post-disable silence. See [write](../../../docs/testing/reports/2026-10/2026-10-19-rn-response-write-reject.md), [enable](../../../docs/testing/reports/2026-10/2026-10-19-rn-ccc-enable-reject.md), and [disable results/gaps](../../../docs/testing/reports/2026-10/2026-10-19-rn-ccc-disable-reject.md). |
-| Pending read engine reload | Same App/PID, distinct RN engines; held request, module invalidation, retained receipt and old native resource-zero barrier. Not an ordinary relaunch or same-runtime suite. |
-| Adapter / permission transitions | Separate opt-in gates with physical mutation, OS evidence and restoration policy; never implicitly part of full-suite. iOS authorization-only XCTest is not Android permission-death or RF evidence. |
-| `IOS-RADIO-GATE` | **Reopened and queued after the current firmware/CCC work**, by explicit user instruction. Follow the Plan for execution order; preserve prior failed evidence, no-password controls and independent RF/cleanup requirements. Reopening is neither passed nor waived. |
-
-Direct fixture lifecycle is exposed through `peripheral nrf52840-direct-start` with a v2
-fixture request, plus `nrf52840-status` / `nrf52840-stop`. The old `nrf52840-start` bridge
-fails closed; do not revive it or archived read-hold commands as compatibility shortcuts.
-A **detached pair** mode lives in `multi_fixture.py` (`start` / `status` / `stop` with one
-frozen session per device) for lanes that need both DKs advertising at once; it records
-`pid`/`pgid`/`log` per device and signals only groups whose identity still matches.
-Successful result pages stay visible unless closing is explicitly requested. App Passed
-is not host-gate Passed, and RN gates do not replace native HIL or clean artifact consumers.
-
-### Implementation and test ownership
-
-`direct_fixture.py` owns the live leased BTP session, fixture startup/teardown and
-reusable physical operations. `provider.py` exposes the v2 attested entries
-(`direct-start` / `direct-serve` / `ready` / `status` / `doctor` / `stop-owned`) and
-accepts only coordination modes that a maintained lane actually passes:
-`notification`, `indication`, `passive-disconnect`, `host-close`, `recovery`,
-`recovery-ios`, `recovery-ten`, `system-loss-attested`, `ccc-disable-reject-attested`,
-`desktop-write-reject`, `desktop-read-hold`, `desktop-ccc-enable-reject` and
-`desktop-ccc-disable-reject`. The retired RF-lab modes
-(`permission-transition`, `adapter-transition-attested`, `*-pending-reload`,
-`recovery-ten-attested`, `write-reject-attested`, `ccc-enable-reject-attested`,
-`rf-lab-suite`, `rf-lab-full-attested`) and their BTP simulators were deleted on
-2026-11-22 — no recipe passed them, and the formal managed lanes drive the App instead.
-
-Tests live under `tests/` and follow the boundary they protect:
-
-- `tests/test_direct_fixture.py`: startup ordering, identity/lease checks and rollback.
-- `tests/test_desktop_fault.py` / `tests/test_desktop_ccc_fault.py`: desktop write-refusal and CCC
-  reject executors (`desktop_fault.py`, `desktop_ccc_fault.py`) against the emulator.
-- `tests/test_btp_*`, `tests/test_gatt_commands.py`, `tests/test_gap_commands.py`,
-  `tests/test_fixture_session.py`, `tests/test_fixture_contract.py`, `tests/test_resource_lease.py`,
-  `tests/test_provider.py`, `tests/test_multi_fixture.py`, `tests/test_desktop_session.py`:
-  protocol, lease, contract, and CLI boundaries.
-
-Synthetic setup and emulators stay in `support/`; live modules never import them.
-Scenario-specific safety assertions stay in their owning tests, rather than being
-hidden behind a universal test harness.
-
-Hardware-free regression entry points (not RF or installation proof):
-
-```text
-pixi run just peripheral nrf52840-test
-pixi run just test::tools
-pixi run just test::tools-fixture
-```
-
-Use the focused entry for a local change and `just test::tools-fixture` for the combined
-host/provider/controller regression. These entries intentionally overlap; running
-all three is not required to establish additional coverage.
+Provision holds the lease through programming and live BTP verification. `firmware-flash-dk` alone supplies no installed-image proof. After authorized installation and live verification, update the current contract in `nrftest`, preserve historical bindings and refresh the test package and reviewed snapshots. Ordinary builds, checks and RF runs never flash or reset a board, install tools, accept licenses or retry destructive steps.
 
 ## Historical evidence
 
-The following reports retain their original candidate/device scope, not current v2 authority:
+Attestation TLV and standalone JSON use schema 1. Live session receipts use schema 2 to preserve capability order; schema 1 receipts and retired legacy contracts are rejected.
 
-- [Maintained iPhone pending-ATT rerun](../../../docs/testing/reports/2026-09/2026-09-27-react-native-ios-dk-pending-att-maintained.md).
-- [Normal-attested RN RF Lab](../../../docs/testing/reports/2026-10/2026-10-13-normal-attested-rn-rf-lab.md).
-- [Native watchdog RF](../../../docs/testing/reports/2026-10/2026-10-13-rn-native-watchdog-rf.md).
-- [Multifunction A/B firmware and RN RF](../../../docs/testing/reports/2026-10/2026-10-14-multifunction-nrf-rn-rf.md).
+For retired profiles, [read_historical_scan_bundle()](../../../tools/rf/evidence.py) verifies the sealed inventory and hashes and returns the original result with `current_policy_verified=False`. `verify_scan_bundle()` checks current slot, GATT and descriptor rules. Preserve the original files.
 
-Archived implementations and v1 evidence do not enter current recipes or authorize v2 runs.
+The [DK-B recovery and phone results](../../../docs/testing/reports/2026-10/2026-10-18-v2-dk-b-mobile-full-suite.md) apply only to that candidate. The [real Central preflight](../../../docs/testing/reports/2026-10/2026-10-18-real-central-rf-preflight.md) records the scope of each platform. Phone RF, Mac HIL and Linux/BabbleSim each need their own evidence. Linux/BabbleSim is optional for starting phone RF.
+
+Earlier reports cover [iPhone pending ATT](../../../docs/testing/reports/2026-09/2026-09-27-react-native-ios-dk-pending-att-maintained.md), [normal RN RF](../../../docs/testing/reports/2026-10/2026-10-13-normal-attested-rn-rf-lab.md), [native watchdog RF](../../../docs/testing/reports/2026-10/2026-10-13-rn-native-watchdog-rf.md) and [multifunction A/B RF](../../../docs/testing/reports/2026-10/2026-10-14-multifunction-nrf-rn-rf.md). None authorizes a new session.

@@ -411,6 +411,45 @@ fn characteristic_read_and_write_are_single_consumer_receipts() {
 }
 
 #[test]
+fn invalidation_is_retained_without_a_subscription_and_timeout_allows_retry() {
+    run(|| async {
+        let mut fixture = Fixture::new(advertised().into_iter().chain([discover(
+            4,
+            2,
+            GATT_SESSION,
+        )]));
+        fixture.central().start().await.unwrap();
+        let (connection, session) = begin_session(&mut fixture).await;
+        for (link, id) in [(99, GATT_SESSION), (2, GATT_SESSION + 1)] {
+            fixture
+                .source
+                .emit_and_observe(BleEvent::GattInvalidated {
+                    connection_id: link.into(),
+                    gatt_session_id: id.into(),
+                })
+                .await;
+            assert_ffi_failure(
+                session.await_invalidated(10).await,
+                bleng_core::FailureDomain::Observation,
+                "bleng.timeout",
+            );
+        }
+        fixture
+            .source
+            .emit_and_observe(BleEvent::GattInvalidated {
+                connection_id: 2.into(),
+                gatt_session_id: GATT_SESSION.into(),
+            })
+            .await;
+        session.await_invalidated(WAIT_MS).await.unwrap();
+        session.await_invalidated(WAIT_MS).await.unwrap();
+        assert!(connection.is_connected());
+        assert_eq!(fixture.source.backend.commands().len(), 4);
+        fixture.shutdown().await;
+    });
+}
+
+#[test]
 fn a_replaced_topology_cannot_be_dispatched_through() {
     run(|| async {
         let mut fixture = Fixture::new(advertised().into_iter().chain([
@@ -427,6 +466,12 @@ fn a_replaced_topology_cannot_be_dispatched_through() {
             .wait(WAIT_MS)
             .await
             .expect("replacement session");
+        old.await_invalidated(WAIT_MS).await.unwrap();
+        assert_ffi_failure(
+            replacement.await_invalidated(10).await,
+            bleng_core::FailureDomain::Observation,
+            "bleng.timeout",
+        );
         assert!(!old.same_session(replacement));
 
         // Submission stays bounded and accepted; admission is decided by Rust, so the rejection
@@ -652,6 +697,7 @@ fn a_retired_central_leaves_every_gatt_capability_detached() {
         let char_id = services[0].characteristics[0].id;
         let desc_id = services[0].characteristics[0].descriptors[0].id;
         fixture.shutdown().await;
+        session.await_invalidated(WAIT_MS).await.unwrap();
 
         for error in [
             connection.begin_discover_gatt().err(),

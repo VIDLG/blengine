@@ -5,7 +5,7 @@
     "serviceUuids": [
       "0000fff0-0000-1000-8000-00805f9b34fb"
     ],
-    "namePrefix": "BleHub",
+    "namePrefix": "RF-Test",
     "exactName": null,
     "minRssi": -70,
     "companyId": 76,

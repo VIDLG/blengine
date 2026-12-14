@@ -14,7 +14,7 @@ use bleng_core::{
 
 use crate::bond::{BondRequestKind, on_bond_state};
 use crate::io::{
-    Io, IoNativeCall, NativeAction, cancel_queued, on_characteristic_changed,
+    Io, IoNativeCall, NativeAction, NotificationTicket, cancel_queued, on_characteristic_changed,
     on_characteristic_read, on_characteristic_write, on_descriptor_read, on_descriptor_write,
     on_dispatch_failed, on_mtu, on_rssi, select_notification_mode, take_next_to_dispatch,
 };
@@ -42,7 +42,7 @@ fn empty_properties() -> CharacteristicProperties {
     }
 }
 
-fn connected_state(connection: u64, client: ClientId) -> State {
+pub(crate) fn connected_state(connection: u64, client: ClientId) -> State {
     let mut state = State::default();
     state.initialized = true;
     let peripheral = state.peripheral_id("AA:BB:CC:DD:EE:FF").unwrap();
@@ -118,6 +118,54 @@ fn discovery_commits_session_only_on_success_and_preserves_previous_on_failure()
     events.clear();
     let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], &mut events);
     assert!(events.is_empty());
+}
+
+#[test]
+fn rediscovery_rejects_ambiguous_native_instances_but_allows_repeated_uuids() {
+    let mut state = connected_state(9, ClientId(17));
+    let mut events = Vec::new();
+    let discover = |state: &mut State, session: u64, second: i32, events: &mut Vec<BleEvent>| {
+        let id = CommandId { value: session };
+        state.links.get_mut(&9).unwrap().pending_discovery =
+            Some((id, GattSessionId { value: session }));
+        assert_eq!(
+            cancel_queued(state, id, events).0,
+            CancelOutcome::NotCancellable
+        );
+        let mut blob = b"\x00\x01\x01\x041800\x00\x02".to_vec();
+        for instance in [10_i32, second] {
+            blob.extend(b"\x042a00\x00\x02");
+            blob.extend(instance.to_be_bytes());
+            blob.extend([0, 0]);
+        }
+        on_services_discovered(state, 9, GATT_SUCCESS, &blob, events);
+    };
+    discover(&mut state, 4, 11, &mut events);
+    let old = &state.links[&9].topology.as_ref().unwrap().services[0].characteristics;
+    let attribute = old[1].id;
+    assert_ne!(old[0].id, attribute);
+    events.clear();
+    discover(&mut state, 5, 10, &mut events);
+    assert!(
+        matches!(events.as_slice(), [BleEvent::CommandCompleted { command_id, error: Some(_) }] if command_id.value == 5),
+        "{events:?}"
+    );
+    let old_session = GattSessionId { value: 4 };
+    assert_eq!(
+        crate::backend::resolve_characteristic(&state, 9, old_session, attribute, "read")
+            .unwrap()
+            .0,
+        11
+    );
+    events.clear();
+    discover(&mut state, 6, 12, &mut events);
+    assert_eq!(
+        state.links[&9].gatt_session,
+        Some(GattSessionId { value: 6 })
+    );
+    assert!(
+        crate::backend::resolve_characteristic(&state, 9, old_session, attribute, "read").is_err()
+    );
 }
 
 #[test]
@@ -285,18 +333,22 @@ fn out_of_lock_io_dispatch_and_callbacks_drive_queue_in_order() {
     let mut state = connected_state(9, ClientId(17));
     let char_id = GattCharacteristicId { value: 5 };
     let link = state.links.get_mut(&9).unwrap();
-    link.io.push_back(Io::Read {
-        command: CommandId { value: 10 },
-        characteristic: char_id,
-        instance: 21,
-    });
-    link.io.push_back(Io::Write {
-        command: CommandId { value: 11 },
-        characteristic: char_id,
-        instance: 21,
-        value: vec![0xab],
-        without_response: false,
-    });
+    link.io
+        .try_push_back(Io::Read {
+            command: CommandId { value: 10 },
+            characteristic: char_id,
+            instance: 21,
+        })
+        .unwrap();
+    link.io
+        .try_push_back(Io::Write {
+            command: CommandId { value: 11 },
+            characteristic: char_id,
+            instance: 21,
+            value: vec![0xab],
+            without_response: false,
+        })
+        .unwrap();
 
     let dispatch = take_next_to_dispatch(&mut state, 9).expect("read popped");
     assert_eq!(dispatch.command, CommandId { value: 10 });
@@ -310,14 +362,14 @@ fn out_of_lock_io_dispatch_and_callbacks_drive_queue_in_order() {
         9,
         21,
         GATT_SUCCESS,
-        b"BleHub".to_vec(),
+        b"sample".to_vec(),
         &mut events,
     );
     assert_eq!(actions, vec![NativeAction::DriveIo(9)]);
     assert!(events.iter().any(|e| matches!(
         e,
         BleEvent::CharacteristicRead { command_id, value, .. }
-            if command_id.value == 10 && value == b"BleHub"
+            if command_id.value == 10 && value == b"sample"
     )));
 
     // Next operation pops cleanly.
@@ -338,9 +390,15 @@ fn out_of_lock_io_dispatch_and_callbacks_drive_queue_in_order() {
 #[test]
 fn dispatch_failure_clears_active_and_watchdog() {
     let mut state = connected_state(9, ClientId(17));
-    state.links.get_mut(&9).unwrap().io.push_back(Io::Rssi {
-        command: CommandId { value: 30 },
-    });
+    state
+        .links
+        .get_mut(&9)
+        .unwrap()
+        .io
+        .try_push_back(Io::Rssi {
+            command: CommandId { value: 30 },
+        })
+        .unwrap();
     let dispatch = take_next_to_dispatch(&mut state, 9).unwrap();
     assert!(state.links[&9].watchdog.active().is_some());
 
@@ -355,6 +413,195 @@ fn dispatch_failure_clears_active_and_watchdog() {
     assert!(state.links[&9].io.is_free());
     assert!(state.links[&9].watchdog.active().is_none());
     assert_eq!(events.len(), 1);
+}
+
+fn queue_subscription(state: &mut State, command: u64, enable: bool) -> DescriptorTarget {
+    let target = DescriptorTarget {
+        characteristic_instance: 10,
+        descriptor_index: 0,
+    };
+    state
+        .links
+        .get_mut(&9)
+        .unwrap()
+        .io
+        .try_push_back(Io::Subscribe {
+            command: CommandId { value: command },
+            subscription: SubscriptionId {
+                value: if enable { command } else { 4 },
+            },
+            characteristic: GattCharacteristicId { value: 1 },
+            target,
+            mode: enable.then_some(NotificationMode::Notification),
+            value: vec![u8::from(enable), 0],
+        })
+        .unwrap();
+    target
+}
+
+fn submit_subscription(state: &mut State) {
+    let ticket = take_next_to_dispatch(state, 9)
+        .unwrap()
+        .notification
+        .unwrap();
+    assert_eq!(ticket.finish_submission(state), None);
+}
+
+fn cleanup_ticket(actions: &[NativeAction], instance: i32) -> NotificationTicket {
+    let Some(NativeAction::ClearNotification(ticket)) = actions.first() else {
+        panic!("missing cleanup in {actions:?}")
+    };
+    assert_eq!(ticket.client, ClientId(17));
+    assert_eq!(ticket.instance, instance);
+    *ticket
+}
+
+fn assert_cleanup_fences_reenable(enable: bool, status: i32) {
+    let mut state = if enable {
+        connected_state(9, ClientId(17))
+    } else {
+        subscribed_state()
+    };
+    let target = queue_subscription(&mut state, 40, enable);
+    submit_subscription(&mut state);
+    let actions = on_descriptor_write(&mut state, 9, target, status, &mut Vec::new());
+    let ticket = cleanup_ticket(&actions, 10);
+
+    // The callback has published its terminal, but its local unregister hasn't run yet.
+    queue_subscription(&mut state, 41, true);
+    let early = take_next_to_dispatch(&mut state, 9);
+    assert!(early.is_none(), "{early:?} overtook {actions:?}");
+    assert!(ticket.claim_cleanup(&mut state));
+    assert!(take_next_to_dispatch(&mut state, 9).is_none());
+    assert!(!ticket.claim_cleanup(&mut state));
+    assert_eq!(ticket.finish_cleanup(&mut state), Some(9));
+    let next = take_next_to_dispatch(&mut state, 9).unwrap();
+    assert_eq!(next.command.value, 41);
+    assert!(matches!(
+        next.call,
+        IoNativeCall::Subscribe { enable: true, .. }
+    ));
+    assert!(!ticket.claim_cleanup(&mut state));
+    assert_eq!(ticket.finish_cleanup(&mut state), None);
+    assert!(state.links[&9].watchdog.active().is_some());
+}
+
+#[test]
+fn disable_cleanup_fences_reenable() {
+    assert_cleanup_fences_reenable(false, GATT_SUCCESS);
+}
+
+#[test]
+fn failed_enable_cleanup_fences_reenable() {
+    assert_cleanup_fences_reenable(true, 0x0e);
+}
+
+#[test]
+fn invalidation_during_enable_defers_cleanup_past_submit_and_orphan_callback() {
+    let mut state = connected_state(9, ClientId(17));
+    let target = queue_subscription(&mut state, 40, true);
+    let dispatch = take_next_to_dispatch(&mut state, 9).unwrap();
+    let mut events = Vec::new();
+    let actions = on_service_changed(&mut state, 9, &mut events);
+    assert!(
+        actions.is_empty(),
+        "must not unregister before the enable returns"
+    );
+    assert!(state.links[&9].orphan_watchdog.active().is_some());
+    events.clear();
+    on_descriptor_write(&mut state, 9, target, GATT_SUCCESS, &mut events);
+    assert!(state.links[&9].orphan_watchdog.active().is_none());
+    assert!(events.is_empty());
+    assert!(state.links[&9].has_pending_io());
+    let ticket = dispatch
+        .notification
+        .unwrap()
+        .finish_submission(&mut state)
+        .unwrap();
+    assert!(ticket.claim_cleanup(&mut state));
+    assert!(!state.links[&9].is_free());
+    assert_eq!(ticket.finish_cleanup(&mut state), Some(9));
+    assert!(state.links[&9].is_free());
+    assert!(!state.links[&9].has_pending_io());
+}
+
+#[test]
+fn synchronous_enable_failure_shares_one_cleanup_with_invalidation() {
+    for invalidate in [false, true] {
+        let mut state = connected_state(9, ClientId(17));
+        queue_subscription(&mut state, 40, true);
+        let dispatch = take_next_to_dispatch(&mut state, 9).unwrap();
+        let ticket = dispatch.notification.unwrap();
+        let mut events = Vec::new();
+        if invalidate {
+            assert!(on_service_changed(&mut state, 9, &mut events).is_empty());
+        }
+        ticket.rollback_enable(&mut state);
+        on_dispatch_failed(
+            &mut state,
+            9,
+            dispatch.command,
+            bleng_backend_kit::event_error(BleErrorCategory::Backend, "CCCD write rejected"),
+            &mut events,
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, BleEvent::CommandCompleted { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(ticket.finish_submission(&mut state), Some(ticket));
+        assert!(state.links[&9].orphan_watchdog.active().is_none());
+        assert!(state.links[&9].watchdog.active().is_none());
+        assert!(!state.links[&9].is_free());
+        assert!(ticket.claim_cleanup(&mut state));
+        assert_eq!(ticket.finish_cleanup(&mut state), Some(9));
+        assert!(!ticket.claim_cleanup(&mut state));
+        assert!(state.links[&9].is_free());
+    }
+}
+
+#[test]
+fn delayed_cleanup_cannot_claim_a_later_generation_or_replacement_client() {
+    let mut state = connected_state(9, ClientId(17));
+    let failed_enable = |state: &mut State, command| {
+        let target = queue_subscription(state, command, true);
+        submit_subscription(state);
+        let actions = on_descriptor_write(state, 9, target, 0x0e, &mut Vec::new());
+        let NativeAction::ClearNotification(ticket) = actions[0] else {
+            panic!("{actions:?}")
+        };
+        assert_eq!(ticket.client, state.links[&9].client);
+        assert_eq!(ticket.instance, 10);
+        ticket
+    };
+    let old = failed_enable(&mut state, 40);
+    assert!(old.claim_cleanup(&mut state));
+    assert_eq!(old.finish_cleanup(&mut state), Some(9));
+    let current = failed_enable(&mut state, 41);
+    assert_ne!(current.generation, old.generation);
+    assert!(!old.claim_cleanup(&mut state));
+    assert!(current.claim_cleanup(&mut state));
+    assert_eq!(old.finish_cleanup(&mut state), None);
+    assert!(!state.links[&9].is_free());
+    let mut events = Vec::new();
+    assert_eq!(
+        expire_in_state(&mut state, 9, current.generation, &mut events),
+        [NativeAction::ReleaseClient(ClientId(17))]
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, BleEvent::CommandCompleted { .. }))
+    );
+    let mut replacement = connected_state(9, ClientId(18));
+    let fresh = failed_enable(&mut replacement, 42);
+    assert_eq!(old.generation, fresh.generation);
+    assert!(!old.claim_cleanup(&mut replacement));
+    assert!(fresh.claim_cleanup(&mut replacement));
+    assert_eq!(old.finish_cleanup(&mut replacement), None);
+    assert_eq!(fresh.finish_cleanup(&mut replacement), Some(9));
 }
 
 #[test]
@@ -372,24 +619,21 @@ fn subscribe_enable_rollback_and_disable_rejection_preserve_subscription_semanti
         .get_mut(&9)
         .unwrap()
         .io
-        .push_back(Io::Subscribe {
+        .try_push_back(Io::Subscribe {
             command: CommandId { value: 40 },
             subscription: SubscriptionId { value: 1 },
             characteristic: char_id,
             target,
             mode: Some(NotificationMode::Notification),
             value: vec![0x01, 0x00],
-        });
-    let _ = take_next_to_dispatch(&mut state, 9).unwrap();
+        })
+        .unwrap();
+    submit_subscription(&mut state);
     let mut events = Vec::new();
     let actions = on_descriptor_write(&mut state, 9, target, 0x0e, &mut events);
-    assert!(
-        actions.contains(&NativeAction::SetCharacteristicNotification {
-            client: ClientId(17),
-            instance: 42,
-            enable: false,
-        })
-    );
+    let cleanup = cleanup_ticket(&actions, 42);
+    assert!(cleanup.claim_cleanup(&mut state));
+    assert_eq!(cleanup.finish_cleanup(&mut state), Some(9));
     assert!(!state.links[&9].subscriptions.contains_key(&char_id));
 
     // 2. Successful Enable records subscription and delivers notifications.
@@ -398,15 +642,16 @@ fn subscribe_enable_rollback_and_disable_rejection_preserve_subscription_semanti
         .get_mut(&9)
         .unwrap()
         .io
-        .push_back(Io::Subscribe {
+        .try_push_back(Io::Subscribe {
             command: CommandId { value: 41 },
             subscription: SubscriptionId { value: 2 },
             characteristic: char_id,
             target,
             mode: Some(NotificationMode::Indication),
             value: vec![0x02, 0x00],
-        });
-    let _ = take_next_to_dispatch(&mut state, 9).unwrap();
+        })
+        .unwrap();
+    submit_subscription(&mut state);
     events.clear();
     let _ = on_descriptor_write(&mut state, 9, target, GATT_SUCCESS, &mut events);
     assert!(state.links[&9].subscriptions.contains_key(&char_id));
@@ -433,21 +678,22 @@ fn subscribe_enable_rollback_and_disable_rejection_preserve_subscription_semanti
         .get_mut(&9)
         .unwrap()
         .io
-        .push_back(Io::Subscribe {
+        .try_push_back(Io::Subscribe {
             command: CommandId { value: 42 },
             subscription: SubscriptionId { value: 2 },
             characteristic: char_id,
             target,
             mode: None,
             value: vec![0x00, 0x00],
-        });
-    let _ = take_next_to_dispatch(&mut state, 9).unwrap();
+        })
+        .unwrap();
+    submit_subscription(&mut state);
     events.clear();
     let actions = on_descriptor_write(&mut state, 9, target, 0x0e, &mut events);
     assert!(
         !actions
             .iter()
-            .any(|a| matches!(a, NativeAction::SetCharacteristicNotification { .. }))
+            .any(|a| matches!(a, NativeAction::ClearNotification(_)))
     );
     assert!(state.links[&9].subscriptions.contains_key(&char_id));
 
@@ -457,24 +703,19 @@ fn subscribe_enable_rollback_and_disable_rejection_preserve_subscription_semanti
         .get_mut(&9)
         .unwrap()
         .io
-        .push_back(Io::Subscribe {
+        .try_push_back(Io::Subscribe {
             command: CommandId { value: 43 },
             subscription: SubscriptionId { value: 2 },
             characteristic: char_id,
             target,
             mode: None,
             value: vec![0x00, 0x00],
-        });
-    let _ = take_next_to_dispatch(&mut state, 9).unwrap();
+        })
+        .unwrap();
+    submit_subscription(&mut state);
     events.clear();
     let actions = on_descriptor_write(&mut state, 9, target, GATT_SUCCESS, &mut events);
-    assert!(
-        actions.contains(&NativeAction::SetCharacteristicNotification {
-            client: ClientId(17),
-            instance: 42,
-            enable: false,
-        })
-    );
+    cleanup_ticket(&actions, 42);
     assert!(!state.links[&9].subscriptions.contains_key(&char_id));
 }
 
@@ -486,19 +727,25 @@ fn rssi_mtu_and_descriptor_read_callbacks_complete_operations() {
         descriptor_index: 0,
     };
     let link = state.links.get_mut(&9).unwrap();
-    link.io.push_back(Io::Rssi {
-        command: CommandId { value: 50 },
-    });
-    link.io.push_back(Io::Mtu {
-        command: CommandId { value: 51 },
-        request: 251,
-    });
-    link.io.push_back(Io::ReadDescriptor {
-        command: CommandId { value: 52 },
-        characteristic: GattCharacteristicId { value: 1 },
-        descriptor: GattDescriptorId { value: 2 },
-        target,
-    });
+    link.io
+        .try_push_back(Io::Rssi {
+            command: CommandId { value: 50 },
+        })
+        .unwrap();
+    link.io
+        .try_push_back(Io::Mtu {
+            command: CommandId { value: 51 },
+            request: 251,
+        })
+        .unwrap();
+    link.io
+        .try_push_back(Io::ReadDescriptor {
+            command: CommandId { value: 52 },
+            characteristic: GattCharacteristicId { value: 1 },
+            descriptor: GattDescriptorId { value: 2 },
+            target,
+        })
+        .unwrap();
 
     let _ = take_next_to_dispatch(&mut state, 9).unwrap();
     let mut events = Vec::new();
@@ -673,11 +920,13 @@ fn cancel_withdraws_queued_operation_and_reports_active_and_unknown() {
     let queued = CommandId { value: 3 };
     let link = state.links.get_mut(&9).unwrap();
     link.io.set_active(Io::Rssi { command: active });
-    link.io.push_back(Io::Read {
-        command: queued,
-        characteristic: GattCharacteristicId { value: 5 },
-        instance: 21,
-    });
+    link.io
+        .try_push_back(Io::Read {
+            command: queued,
+            characteristic: GattCharacteristicId { value: 5 },
+            instance: 21,
+        })
+        .unwrap();
 
     let mut events = Vec::new();
     let (outcome, actions) = cancel_queued(&mut state, active, &mut events);
@@ -703,9 +952,12 @@ fn on_scan_failed_retires_active_scan_idempotently() {
     let mut state = State::default();
     let scan_id = ScanSessionId { value: 5 };
     state.scans.start(scan_id, ScanOptions::default());
+    state.scan_client = Some(ClientId(17));
 
     let mut events = Vec::new();
-    on_scan_failed(&mut state, 6, &mut events);
+    on_scan_failed(&mut state, ClientId(17), 6, &mut events);
+    on_scan_failed(&mut state, ClientId(17), 6, &mut events);
+    assert!(state.scan_client.is_none());
     assert_eq!(
         state.scans.stop_check(scan_id),
         StopScanCheck::AlreadyStopped
@@ -795,9 +1047,15 @@ fn a_descriptor_is_addressed_through_its_characteristic_and_cccd_recognized() {
 #[test]
 fn active_resource_counts_zero_out_on_disposal() {
     let mut state = connected_state(9, ClientId(17));
-    state.links.get_mut(&9).unwrap().io.push_back(Io::Rssi {
-        command: CommandId { value: 1 },
-    });
+    state
+        .links
+        .get_mut(&9)
+        .unwrap()
+        .io
+        .try_push_back(Io::Rssi {
+            command: CommandId { value: 1 },
+        })
+        .unwrap();
     let counts: std::collections::HashMap<_, _> =
         state.active_resource_counts().into_iter().collect();
     assert_eq!(counts["callbacks"], 1);
@@ -833,23 +1091,28 @@ fn subscribed_state() -> State {
 #[test]
 fn service_changed_retires_session_work_keeps_link_io_and_invalidates_once() {
     let mut state = subscribed_state();
+    state.value_callbacks = bleng_core::ValueCallbackMode::IndependentSnapshots; // API 33+
     let read = CommandId { value: 70 };
     let rssi = CommandId { value: 71 };
     let write = CommandId { value: 72 };
     let link = state.links.get_mut(&9).unwrap();
-    link.io.push_back(Io::Read {
-        command: read,
-        characteristic: GattCharacteristicId { value: 1 },
-        instance: 10,
-    });
-    link.io.push_back(Io::Rssi { command: rssi });
-    link.io.push_back(Io::Write {
-        command: write,
-        characteristic: GattCharacteristicId { value: 1 },
-        instance: 10,
-        value: vec![1],
-        without_response: false,
-    });
+    link.io
+        .try_push_back(Io::Read {
+            command: read,
+            characteristic: GattCharacteristicId { value: 1 },
+            instance: 10,
+        })
+        .unwrap();
+    link.io.try_push_back(Io::Rssi { command: rssi }).unwrap();
+    link.io
+        .try_push_back(Io::Write {
+            command: write,
+            characteristic: GattCharacteristicId { value: 1 },
+            instance: 10,
+            value: vec![1],
+            without_response: false,
+        })
+        .unwrap();
     let _ = take_next_to_dispatch(&mut state, 9).expect("the read is active");
     assert!(state.links[&9].watchdog.active().is_some());
 
@@ -873,14 +1136,8 @@ fn service_changed_retires_session_work_keeps_link_io_and_invalidates_once() {
         ),
         "{events:?}"
     );
-    assert_eq!(
-        actions,
-        vec![NativeAction::SetCharacteristicNotification {
-            client: ClientId(17),
-            instance: 10,
-            enable: false,
-        }]
-    );
+    assert_eq!(actions.len(), 1);
+    let cleanup = cleanup_ticket(&actions, 10);
     let link = &state.links[&9];
     assert_eq!(link.phase, LinkPhase::Connected, "the link stays up");
     assert_eq!(link.gatt_session, None);
@@ -894,6 +1151,8 @@ fn service_changed_retires_session_work_keeps_link_io_and_invalidates_once() {
     // orphan fence without emitting events and then releases `DriveIo(9)` for queued link work.
     events.clear();
     on_characteristic_changed(&mut state, 9, 10, vec![0xee], &mut events);
+    assert!(events.is_empty());
+    assert!(state.links[&9].orphan.is_some());
     let late = on_characteristic_read(&mut state, 9, 10, GATT_SUCCESS, vec![1], &mut events);
     assert!(events.is_empty());
     assert_eq!(late, vec![NativeAction::DriveIo(9)]);
@@ -916,6 +1175,11 @@ fn service_changed_retires_session_work_keeps_link_io_and_invalidates_once() {
     assert!(events.is_empty());
     assert_eq!(actions, vec![NativeAction::DriveIo(9)]);
 
+    // The orphan callback alone cannot release a delayed local unregister.
+    assert!(take_next_to_dispatch(&mut state, 9).is_none());
+    assert!(cleanup.claim_cleanup(&mut state));
+    assert_eq!(cleanup.finish_cleanup(&mut state), Some(9));
+
     // The surviving link-level exchange still runs.
     let dispatch = take_next_to_dispatch(&mut state, 9).expect("the rssi read survives");
     assert_eq!(dispatch.command, rssi);
@@ -925,15 +1189,18 @@ fn service_changed_retires_session_work_keeps_link_io_and_invalidates_once() {
 #[test]
 fn service_changed_keeps_an_active_link_exchange_and_its_watchdog() {
     let mut state = subscribed_state();
+    state.value_callbacks = bleng_core::ValueCallbackMode::IndependentSnapshots; // API 33+
     let rssi = CommandId { value: 80 };
     let queued_read = CommandId { value: 81 };
     let link = state.links.get_mut(&9).unwrap();
-    link.io.push_back(Io::Rssi { command: rssi });
-    link.io.push_back(Io::Read {
-        command: queued_read,
-        characteristic: GattCharacteristicId { value: 1 },
-        instance: 10,
-    });
+    link.io.try_push_back(Io::Rssi { command: rssi }).unwrap();
+    link.io
+        .try_push_back(Io::Read {
+            command: queued_read,
+            characteristic: GattCharacteristicId { value: 1 },
+            instance: 10,
+        })
+        .unwrap();
     let _ = take_next_to_dispatch(&mut state, 9).expect("the rssi read is active");
 
     let mut events = Vec::new();
@@ -1016,7 +1283,8 @@ fn an_unsolicited_mtu_change_updates_the_cache_and_leaves_an_active_rssi_alone()
         .get_mut(&9)
         .unwrap()
         .io
-        .push_back(Io::Rssi { command: rssi });
+        .try_push_back(Io::Rssi { command: rssi })
+        .unwrap();
     let _ = take_next_to_dispatch(&mut state, 9).unwrap();
 
     // A peer-initiated exchange lands while the RSSI read is in flight.
@@ -1203,9 +1471,9 @@ fn a_scan_start_settles_started_failed_and_orphaned() {
 
     // `onScanFailed` inside the start's window is the start's terminal, not a `ScanStopped`.
     let command = start_command(2);
-    begin_start(&mut state, &command, now).unwrap();
+    let client = begin_start(&mut state, &command, now).unwrap();
     events.clear();
-    on_scan_failed(&mut state, 2, &mut events);
+    on_scan_failed(&mut state, client, 2, &mut events);
     assert!(events.is_empty());
     assert!(!finish_start(
         &mut state,
@@ -1297,10 +1565,22 @@ fn the_bond_receiver_is_wanted_exactly_while_a_request_is_pending() {
 }
 
 #[test]
+fn delayed_refresh_cannot_invalidate_the_replacement_client() {
+    let mut state = subscribed_state();
+    let mut events = Vec::new();
+    let actions = crate::link::on_gatt_cache_refreshed(&mut state, 9, ClientId(16), &mut events);
+    assert!(events.is_empty() && actions.is_empty());
+    let link = &state.links[&9];
+    assert_eq!(link.gatt_session, Some(GattSessionId { value: 3 }));
+    assert!(link.topology.is_some());
+    assert_eq!(link.subscriptions.len(), 1);
+}
+
+#[test]
 fn gatt_cache_refresh_drops_committed_session_and_emits_invalidation() {
     let mut state = subscribed_state();
     let mut events = Vec::new();
-    let actions = crate::link::on_gatt_cache_refreshed(&mut state, 9, &mut events);
+    let actions = crate::link::on_gatt_cache_refreshed(&mut state, 9, ClientId(17), &mut events);
 
     assert!(
         matches!(
@@ -1312,14 +1592,8 @@ fn gatt_cache_refresh_drops_committed_session_and_emits_invalidation() {
         ),
         "{events:?}"
     );
-    assert_eq!(
-        actions,
-        vec![NativeAction::SetCharacteristicNotification {
-            client: ClientId(17),
-            instance: 10,
-            enable: false,
-        }]
-    );
+    assert_eq!(actions.len(), 1);
+    cleanup_ticket(&actions, 10);
     let link = &state.links[&9];
     assert_eq!(link.gatt_session, None);
     assert!(link.topology.is_none());
@@ -1393,13 +1667,142 @@ fn pending_pin_is_cleared_on_disconnect_and_single_bond_expiry_even_with_other_b
 }
 
 #[test]
-fn orphan_discovery_fences_io_lane_until_callback_or_watchdog_clears_it() {
+fn late_scan_failure_cannot_poison_a_new_start_or_stop_a_replacement_owner() {
+    let now = std::time::Instant::now();
+    let mut state = State::default();
+    let command = start_command(1);
+    let first = begin_start(&mut state, &command, now).unwrap();
+    let mut events = Vec::new();
+    finish_start(
+        &mut state,
+        command.command_id,
+        command.scan_session_id,
+        Ok(()),
+        now,
+        &mut events,
+    );
+    state.scans.finish_stop(command.scan_session_id);
+    state.scan_client.take();
+    for scan in [2, 1] {
+        let command = start_command(scan);
+        let current = begin_start(&mut state, &command, now).unwrap();
+        assert_ne!(current, first);
+        events.clear();
+        on_scan_failed(&mut state, first, 6, &mut events);
+        assert!(!finish_start(
+            &mut state,
+            command.command_id,
+            command.scan_session_id,
+            Ok(()),
+            now,
+            &mut events
+        ));
+        assert!(matches!(
+            events.as_slice(),
+            [
+                BleEvent::ScanStarted { .. },
+                BleEvent::CommandCompleted { error: None, .. }
+            ]
+        ));
+        events.clear();
+        on_scan_failed(&mut state, first, 6, &mut events);
+        assert!(events.is_empty());
+        assert!(state.scans.is_active());
+        assert_eq!(state.take_disposal().unwrap().scan_client, Some(current));
+        state = State::default();
+    }
+}
+
+#[test]
+fn orphan_timeout_releases_the_client_for_both_discovery_and_io() {
+    for discovery in [true, false] {
+        let client = ClientId(17);
+        let mut state = connected_state(9, client);
+        let command = CommandId { value: 120 };
+        let queued = CommandId { value: 121 };
+        let link = state.links.get_mut(&9).unwrap();
+        if discovery {
+            link.pending_discovery = Some((command, GattSessionId { value: 8 }));
+        } else {
+            link.io.set_active(Io::Read {
+                command,
+                characteristic: GattCharacteristicId { value: 1 },
+                instance: 10,
+            });
+        }
+        link.io.try_push_back(Io::Rssi { command: queued }).unwrap();
+        let mut events = Vec::new();
+        on_service_changed(&mut state, 9, &mut events);
+        let (token, ()) = state.links[&9].orphan_watchdog.active().unwrap();
+        events.clear();
+        assert_eq!(
+            expire_in_state(&mut state, 9, token, &mut events),
+            vec![NativeAction::ReleaseClient(client)]
+        );
+        assert!(matches!(events.as_slice(), [
+            BleEvent::CommandCompleted { command_id, error: Some(abort) },
+            BleEvent::ConnectionStateChanged { result: ConnectionStateResult::Err { error }, .. }
+        ] if *command_id == queued && abort.category == BleErrorCategory::OperationAborted && error.category == BleErrorCategory::Timeout));
+        assert!(state.links.is_empty());
+        events.clear();
+        assert!(expire_in_state(&mut state, 9, token, &mut events).is_empty());
+        let mut replacement = connected_state(9, ClientId(18));
+        state.insert_link(9, replacement.remove_link(9).unwrap());
+        assert_eq!(state.connection_for(client), None);
+        assert_eq!(state.connection_for(ClientId(18)), Some(9));
+        assert!(events.is_empty());
+    }
+}
+
+#[test]
+fn discovery_disconnect_or_timeout_retires_link_queue_once() {
+    for timeout in [false, true] {
+        let client = ClientId(17);
+        let mut state = connected_state(9, client);
+        let link = state.links.get_mut(&9).unwrap();
+        link.pending_discovery = Some((20.into(), 4.into()));
+        link.io
+            .try_push_back(Io::Mtu {
+                command: 21.into(),
+                request: 185,
+            })
+            .unwrap();
+        link.io
+            .try_push_back(Io::Rssi { command: 22.into() })
+            .unwrap();
+        let token = state.arm_watchdog(9, WatchdogKind::Discovery).unwrap();
+        let mut events = Vec::new();
+        let actions = if timeout {
+            expire_in_state(&mut state, 9, token, &mut events)
+        } else {
+            on_connection_state(&mut state, 9, GATT_SUCCESS, STATE_DISCONNECTED, &mut events)
+        };
+        assert_eq!(actions, vec![NativeAction::ReleaseClient(client)]);
+        assert!(matches!(events.as_slice(), [
+            BleEvent::CommandCompleted { command_id: discovery, error: Some(active) },
+            BleEvent::CommandCompleted { command_id: mtu, error: Some(a) },
+            BleEvent::CommandCompleted { command_id: rssi, error: Some(b) },
+            BleEvent::ConnectionStateChanged { .. },
+        ] if (discovery.value, mtu.value, rssi.value) == (20, 21, 22)
+            && (active.category == BleErrorCategory::Timeout) == timeout
+            && a.category == BleErrorCategory::OperationAborted && b.category == BleErrorCategory::OperationAborted));
+        events.clear();
+        assert!(on_services_discovered(&mut state, 9, 0, &[0, 0], &mut events).is_empty());
+        assert!(expire_in_state(&mut state, 9, token, &mut events).is_empty());
+        assert!(events.is_empty() && state.links.is_empty());
+    }
+}
+
+#[test]
+fn orphan_discovery_fences_io_lane_until_callback_arrives() {
     let mut state = connected_state(9, ClientId(17));
     let discovery_cmd = CommandId { value: 120 };
     let rssi_cmd = CommandId { value: 121 };
     let link = state.links.get_mut(&9).unwrap();
     link.pending_discovery = Some((discovery_cmd, GattSessionId { value: 8 }));
-    link.io.push_back(Io::Rssi { command: rssi_cmd });
+    link.io
+        .try_push_back(Io::Rssi { command: rssi_cmd })
+        .unwrap();
 
     // Service Changed retires discovery into `orphan_discovery` and fences the lane.
     let mut events = Vec::new();
@@ -1408,7 +1811,7 @@ fn orphan_discovery_fences_io_lane_until_callback_or_watchdog_clears_it() {
         !actions.contains(&NativeAction::DriveIo(9)),
         "must not drive I/O while orphan_discovery fences the link: {actions:?}"
     );
-    assert!(state.links[&9].orphan_discovery);
+    assert_eq!(state.links[&9].orphan_discovery, Some(discovery_cmd));
     assert!(!state.links[&9].is_free());
     assert!(take_next_to_dispatch(&mut state, 9).is_none());
 
@@ -1416,10 +1819,203 @@ fn orphan_discovery_fences_io_lane_until_callback_or_watchdog_clears_it() {
     events.clear();
     let actions = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], &mut events);
     assert_eq!(actions, vec![NativeAction::DriveIo(9)]);
-    assert!(!state.links[&9].orphan_discovery);
+    assert!(state.links[&9].orphan_discovery.is_none());
     assert!(state.links[&9].is_free());
     let next = take_next_to_dispatch(&mut state, 9).expect("queued RSSI resumes");
     assert_eq!(next.command, rssi_cmd);
+}
+
+fn live_adapter() -> bleng_core::AdapterSnapshot {
+    bleng_core::AdapterSnapshot {
+        state: bleng_core::AdapterState::PoweredOn,
+        scan_authorization: bleng_core::AuthorizationState::Authorized,
+        connection_authorization: bleng_core::AuthorizationState::Authorized,
+        name: None,
+    }
+}
+
+#[test]
+fn adapter_loss_between_preflight_and_scan_registration_cannot_reopen_the_scan() {
+    let mut state = State::default();
+    state.initialized = true;
+    state.adapter = Some(live_adapter());
+    let mut denied = live_adapter();
+    denied.scan_authorization = bleng_core::AuthorizationState::Denied;
+    let mut events = Vec::new();
+    crate::backend::on_adapter_state_changed(&mut state, &mut events, denied);
+    let now = std::time::Instant::now();
+    let scan = start_command(21);
+    assert!(begin_start(&mut state, &scan, now).is_err());
+    assert!(!state.scans.is_active() && state.scan_client.is_none());
+    crate::backend::on_adapter_state_changed(&mut state, &mut events, live_adapter());
+    assert!(!state.scans.is_active());
+    assert!(begin_start(&mut state, &scan, now).is_ok());
+}
+
+#[test]
+fn adapter_scan_permission_loss_is_scoped_even_inside_the_start_window() {
+    for starting in [true, false] {
+        let mut state = subscribed_state();
+        state.adapter = Some(live_adapter());
+        let now = std::time::Instant::now();
+        let scan = start_command(21);
+        let client = begin_start(&mut state, &scan, now).unwrap();
+        let mut events = Vec::new();
+        let settle = |state: &mut State, events: &mut Vec<BleEvent>| {
+            finish_start(
+                state,
+                scan.command_id,
+                scan.scan_session_id,
+                Ok(()),
+                now,
+                events,
+            )
+        };
+        if !starting {
+            assert!(!settle(&mut state, &mut events));
+            events.clear();
+        }
+        let mut denied = live_adapter();
+        denied.scan_authorization = bleng_core::AuthorizationState::Denied;
+        let actions = crate::backend::on_adapter_state_changed(&mut state, &mut events, denied);
+        assert!(!state.scans.is_active());
+        if starting {
+            assert!(actions.is_empty());
+            assert!(settle(&mut state, &mut events));
+            assert!(
+                matches!(events.as_slice(), [BleEvent::AdapterSnapshotChanged { .. },
+                BleEvent::CommandCompleted { command_id, error: Some(error) }
+            ] if *command_id == scan.command_id && error.category == BleErrorCategory::Permission)
+            );
+        } else {
+            assert_eq!(actions, [NativeAction::StopScan(client)]);
+            assert!(
+                matches!(events.as_slice(), [BleEvent::AdapterSnapshotChanged { .. },
+                BleEvent::ScanStopped { scan_id, result: ScanStopResult::Err { error } }
+            ] if *scan_id == scan.scan_session_id && error.category == BleErrorCategory::Permission)
+            );
+        }
+        assert!(state.scan_client.is_none());
+        events.clear();
+        on_characteristic_changed(&mut state, 9, 10, vec![42], &mut events);
+        assert!(matches!(
+            events.as_slice(),
+            [BleEvent::NotificationReceived { .. }]
+        ));
+    }
+}
+
+#[test]
+fn adapter_link_loss_retires_multiple_clients_bonds_and_orphans_exactly_once() {
+    for radio_off in [false, true] {
+        let mut state = subscribed_state();
+        state.adapter = Some(live_adapter());
+        let mut events = Vec::new();
+        let now = std::time::Instant::now();
+        let scan = start_command(21);
+        let scanner = begin_start(&mut state, &scan, now).unwrap();
+        finish_start(
+            &mut state,
+            scan.command_id,
+            scan.scan_session_id,
+            Ok(()),
+            now,
+            &mut events,
+        );
+        let address = "AA:BB:CC:DD:EE:01".to_owned();
+        let peer = state.peripheral_id(&address).unwrap();
+        let mut second = Link::new(ClientId(18), peer, CommandId { value: 60 }, address);
+        second.phase = LinkPhase::Connected;
+        second.connect_command = None;
+        second.pending_discovery = Some((CommandId { value: 61 }, GattSessionId { value: 10 }));
+        state.insert_link(10, second);
+        on_service_changed(&mut state, 10, &mut events);
+        let (orphan, ()) = state.links[&10].orphan_watchdog.active().unwrap();
+        let link = state.links.get_mut(&9).unwrap();
+        let address = link.address.clone();
+        link.io.set_active(Io::Rssi {
+            command: CommandId { value: 62 },
+        });
+        link.io
+            .try_push_back(Io::Rssi {
+                command: CommandId { value: 63 },
+            })
+            .unwrap();
+        let active = state.arm_watchdog(9, WatchdogKind::Io).unwrap();
+        let bond = state.insert_pending_bond(
+            address.clone(),
+            CommandId { value: 64 },
+            9,
+            BondRequestKind::Create,
+        );
+        let mut loss = live_adapter();
+        if radio_off {
+            loss.state = bleng_core::AdapterState::PoweredOff;
+        } else {
+            loss.connection_authorization = bleng_core::AuthorizationState::Denied;
+        }
+        events.clear();
+        let actions =
+            crate::backend::on_adapter_state_changed(&mut state, &mut events, loss.clone());
+        assert!(state.links.is_empty() && state.pending_bonds.is_empty());
+        assert_eq!(state.scans.is_active(), !radio_off);
+        assert_eq!(
+            actions.contains(&NativeAction::StopScan(scanner)),
+            radio_off
+        );
+        assert!(actions.contains(&NativeAction::ClearPendingPin(address)));
+        assert!(actions.contains(&NativeAction::UnwatchBonds));
+        for client in [ClientId(17), ClientId(18)] {
+            assert!(actions.contains(&NativeAction::ReleaseClient(client)));
+        }
+        assert_eq!(actions.len(), 4 + usize::from(radio_off));
+        let mut terminals = Vec::new();
+        let mut lost = Vec::new();
+        for event in &events {
+            match event {
+                BleEvent::CommandCompleted {
+                    command_id,
+                    error: Some(error),
+                } => {
+                    terminals.push(command_id.value);
+                    if !radio_off {
+                        assert_eq!(error.category, BleErrorCategory::Permission);
+                    }
+                }
+                BleEvent::ConnectionStateChanged {
+                    connection_id,
+                    result: ConnectionStateResult::Err { .. },
+                    ..
+                } => lost.push(connection_id.value),
+                BleEvent::AdapterSnapshotChanged { .. } | BleEvent::ScanStopped { .. } => {}
+                other => panic!("unexpected terminal: {other:?}"),
+            }
+        }
+        lost.sort_unstable();
+        assert_eq!(lost, [9, 10]);
+        assert_eq!(terminals, [62, 63, 64]);
+        events.clear();
+        assert!(crate::backend::on_adapter_state_changed(&mut state, &mut events, loss).is_empty());
+        assert!(events.is_empty());
+        assert!(
+            crate::backend::on_adapter_state_changed(&mut state, &mut events, live_adapter())
+                .is_empty()
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [BleEvent::AdapterSnapshotChanged { .. }]
+        ));
+        assert!(state.links.is_empty());
+        events.clear();
+        for (id, token) in [(9, active), (9, bond), (10, orphan)] {
+            assert!(expire_in_state(&mut state, id, token, &mut events).is_empty());
+        }
+        on_characteristic_changed(&mut state, 9, 10, vec![1], &mut events);
+        assert!(
+            on_services_discovered(&mut state, 10, GATT_SUCCESS, &[0, 0], &mut events).is_empty()
+        );
+        assert!(events.is_empty());
+    }
 }
 
 #[test]
@@ -1445,7 +2041,11 @@ fn adapter_power_off_during_pending_scan_start_aborts_without_premature_scan_sto
             .any(|event| matches!(event, BleEvent::ScanStopped { .. })),
         "must not emit ScanStopped before ScanStarted: {events:?}"
     );
-    assert!(!actions.contains(&NativeAction::StopScan));
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, NativeAction::StopScan(_)))
+    );
     assert!(!state.scans.is_active());
 
     // When `startScan()` returns Ok, `finish_start` settles with AdapterUnavailable and requests

@@ -28,18 +28,23 @@
 //!   └─ ResultSlot<T>
 //! ```
 
-use std::sync::{Arc, Mutex as StdMutex};
+use std::{
+    future::poll_fn,
+    pin::{Pin, pin},
+    sync::{Arc, Mutex as StdMutex, Weak},
+    task::Poll,
+};
 
 use bleng_core::{CancelOutcome, CommandId};
 use tokio::{
-    sync::oneshot,
+    sync::{OwnedSemaphorePermit, oneshot},
     time::{Instant, sleep_until},
 };
 
 use super::{
     RuntimeLifecycle, RuntimePhase,
     actor::ActorHandle,
-    messages::OperationSpec,
+    messages::{InboxItem, OperationSpec},
     reservations::CancellationStart,
     shared::{OperationSubmission, SubmissionState},
 };
@@ -73,87 +78,46 @@ impl WaiterTicket {
         }
     }
 
-    fn finish_timeout(&self) -> WaiterOutcome {
-        self.lifecycle.require_open()?;
-        Err(WaiterError::Timeout)
-    }
-
-    fn completed_before_close(&self) -> bool {
-        self.lifecycle.phase() == RuntimePhase::Closed
-            && self
-                .submission
-                .as_ref()
-                .is_some_and(|state| state.is_completed())
-    }
-
     /// Waits by reference so a timed-out caller keeps the ticket: the receiver is untouched by a
     /// timeout, and the same result can still be claimed by a later wait.
     pub(super) async fn wait_until(&mut self, deadline: Instant) -> WaiterOutcome {
         let mut phase_rx = self.lifecycle.subscribe_phase();
-        let timer = sleep_until(deadline);
-        tokio::pin!(timer);
-        let retain_settled = self.submission.is_some();
+        let mut timer = pin!(sleep_until(deadline));
+        let mut wait = poll_fn(|cx| {
+            // Polling a ready oneshot consumes it. Check the absolute deadline on
+            // every poll, including a wake before the timer driver catches up.
+            let expired = timer.as_mut().poll(cx).is_ready() || Instant::now() >= deadline;
+            let delivery = if expired {
+                Poll::Pending
+            } else {
+                Pin::new(&mut self.result_rx).poll(cx)
+            };
+
+            // Check the gate after polling. Only typed settlements survive normal
+            // close, which can race ahead of the send for a confirmed completion.
+            match self.lifecycle.phase() {
+                RuntimePhase::Open => {}
+                RuntimePhase::Faulted => return Poll::Ready(Err(WaiterError::TransportFault)),
+                RuntimePhase::Closed => {
+                    let retained = match (&self.submission, &delivery) {
+                        (None, _) => false,
+                        (Some(_), Poll::Ready(result)) => result.is_ok(),
+                        (Some(state), Poll::Pending) => state.is_completed(),
+                    };
+                    if !retained {
+                        return Poll::Ready(Err(WaiterError::Closed));
+                    }
+                }
+            }
+            if expired {
+                Poll::Ready(Err(WaiterError::Timeout))
+            } else {
+                delivery.map(|result| result.unwrap_or(Err(WaiterError::TransportFault)))
+            }
+        });
         loop {
-            // A typed operation handle retains actor settlement independently of when its
-            // caller claims it. Shutdown still fails an unsettled waiter Closed.
-            if retain_settled && Instant::now() < deadline {
-                match self.result_rx.try_recv() {
-                    Ok(result) => {
-                        if self.lifecycle.phase() == RuntimePhase::Faulted {
-                            return Err(WaiterError::TransportFault);
-                        }
-                        return result;
-                    }
-                    Err(oneshot::error::TryRecvError::Closed) => {
-                        self.lifecycle.require_open()?;
-                        return Err(WaiterError::TransportFault);
-                    }
-                    Err(oneshot::error::TryRecvError::Empty) => {}
-                }
-            }
-            // The close notification can beat actor teardown's result send.
-            // Locally settled or actor-confirmed completed typed operations can
-            // await that send; unfinished work sees Closed, and faults always win.
-            let completed_before_close = self.completed_before_close();
-            if !completed_before_close {
-                self.lifecycle.require_open()?;
-            }
-            if Instant::now() >= deadline {
-                if completed_before_close {
-                    // Hand the claim back as Timeout instead of dropping the settled result as Closed.
-                    return Err(WaiterError::Timeout);
-                }
-                return self.finish_timeout();
-            }
             tokio::select! {
-                biased;
-                result = &mut self.result_rx => {
-                    if !retain_settled || result.is_err()
-                        || self.lifecycle.phase() == RuntimePhase::Faulted
-                    {
-                        self.lifecycle.require_open()?;
-                    }
-                    return result.unwrap_or(Err(WaiterError::TransportFault));
-                }
-                _ = &mut timer => {
-                    match self.result_rx.try_recv() {
-                        Ok(result) => {
-                            if !retain_settled || self.lifecycle.phase() == RuntimePhase::Faulted {
-                                self.lifecycle.require_open()?;
-                            }
-                            return result;
-                        }
-                        Err(oneshot::error::TryRecvError::Closed) => {
-                            self.lifecycle.require_open()?;
-                            return Err(WaiterError::TransportFault);
-                        }
-                        Err(oneshot::error::TryRecvError::Empty) => {}
-                    }
-                    if self.completed_before_close() {
-                        return Err(WaiterError::Timeout);
-                    }
-                    return self.finish_timeout();
-                }
+                outcome = &mut wait => return outcome,
                 _ = phase_rx.changed() => {}
             }
         }
@@ -165,14 +129,14 @@ impl WaiterTicket {
 pub(crate) struct OperationControl {
     pub(super) actor: ActorHandle,
     pub(super) lifecycle: Arc<RuntimeLifecycle>,
-    pub(super) submission: Option<Arc<SubmissionState>>,
+    pub(super) submission: Option<(Arc<SubmissionState>, Weak<OwnedSemaphorePermit>)>,
 }
 
 impl OperationControl {
     /// Requests cancellation and answers with the typed outcome.
     pub(crate) async fn cancel(&self, command_id: CommandId) -> Result<CancelOutcome, WaiterError> {
         self.lifecycle.require_open()?;
-        if let Some(state) = &self.submission {
+        if let Some((state, withdrawal)) = &self.submission {
             if state.is_locally_settled() {
                 return Ok(CancelOutcome::AlreadyTerminal);
             }
@@ -183,6 +147,11 @@ impl OperationControl {
                 return Ok(CancelOutcome::NotCancellable);
             }
             if state.try_cancel_before_claim() {
+                // Only the CAS winner can enqueue a notice. Sharing the original permit
+                // bounds outstanding notices even if admission races this send.
+                if let Some(permit) = withdrawal.upgrade() {
+                    let _ = self.actor.inbox_tx.send(InboxItem::WithdrawParked(permit));
+                }
                 return Ok(CancelOutcome::Requested);
             }
             if state.is_locally_settled() {
@@ -246,7 +215,10 @@ impl<T: Send + 'static> OperationTicket<T> {
         }
     }
 
-    pub(super) fn into_handoff(self) -> OperationHandoff<T> {
+    pub(super) fn into_submission(
+        self,
+        withdrawal: Weak<OwnedSemaphorePermit>,
+    ) -> OperationHandoff<T> {
         let command_id = self.waiter.id;
         let submission_state = self
             .waiter
@@ -257,7 +229,7 @@ impl<T: Send + 'static> OperationTicket<T> {
         let control = OperationControl {
             actor: self.waiter.actor.clone(),
             lifecycle: Arc::clone(&self.waiter.lifecycle),
-            submission: self.waiter.submission.clone(),
+            submission: Some((Arc::clone(&submission_state), withdrawal)),
         };
         OperationHandoff {
             command_id,
@@ -320,6 +292,10 @@ impl<T> Drop for ResultClaim<T> {
 pub(crate) struct CompletionProbe(Arc<SubmissionState>);
 
 impl CompletionProbe {
+    pub(crate) fn has_definitive_failure(&self) -> bool {
+        self.0.is_cancelled() || self.0.result_tx.has_definitive_failure()
+    }
+
     pub(crate) fn is_completed(&self) -> bool {
         self.0.is_completed()
     }

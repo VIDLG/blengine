@@ -43,7 +43,8 @@ jobs:
             echo "error: tag '${raw_tag}' does not match VERSION '${version}' (expected '${expected_tag}')" >&2
             exit 1
           fi
-          python3 -m unittest tools.tests.packaging.test_versions -v
+          python3 -m tools.abi.shared_js check
+          python3 -m unittest tools.tests.packaging.test_versions tools.tests.abi.test_api_parity -v
           echo "tag=${raw_tag}" >> "${GITHUB_OUTPUT}"
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
 
@@ -125,13 +126,14 @@ jobs:
           restore-keys: |
             release-apple-sccache-
 
-      - name: Stage & Symbol-Audit BlengFfi XCFramework
+      - name: Stage, Symbol-Audit & Smoke Test BlengFfi XCFramework
+        env:
+          BLENG_DIST: dist-apple
         run: |
-          pixi run -e apple-ci python -m tools.platform.ios.swift_toolchain verify
-          pixi run -e apple-ci python -m tools.packaging.apple_uniffi --bleng
-          pixi run python -m tools.packaging.fingerprint write apple-bleng
-          pixi run python -m tools.packaging.dist swiftpm --source .work/staged/apple-bleng --dist dist-apple
-          pixi run python -m tools.packaging.dist verify dist-apple
+          pixi run -e apple-ci just ffi::apple-bleng-package
+          pixi run -e apple-ci just package::apple
+          pixi run -e apple-ci just package::verify
+          pixi run -e apple-ci just package::apple-smoke
 
       - uses: actions/upload-artifact@v7
         with:
@@ -165,10 +167,8 @@ jobs:
           name: dist-apple
           path: dist/
 
-      - name: Pack Cross-Platform npm & Flutter Packages and Smoke-Test
-        run: |
-          pixi run just package::all
-          pixi run just package::smoke
+      - name: Pack Cross-Platform npm & Flutter Packages
+        run: pixi run just package::all
 
       - name: Export Unified Release Bundle & Verify Checksums
         run: |
@@ -176,6 +176,7 @@ jobs:
           version="${{ needs.validate.outputs.version }}"
           pixi run just package::release
           pixi run just package::verify
+          pixi run just package::release-smoke --allow-registry
           (cd "dist/release/${version}" && sha256sum -c SHA256SUMS)
           ls -lh "dist/release/${version}"
 

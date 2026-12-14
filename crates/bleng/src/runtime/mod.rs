@@ -1,4 +1,4 @@
-//! Private per-owner runtime used by the public `facade` module.
+//! Private runtime behind the public [`crate::Bleng`] facade.
 
 mod actor;
 mod backend_port;
@@ -24,4 +24,6 @@ pub(crate) use messages::{
 };
 pub(crate) use operation::{CompletionProbe, OperationControl, OperationHandoff, ResultSlot};
 pub(super) use owner::{RuntimeOwner, TaskFailure};
-pub(crate) use shared::{OperationSubmission, StartFailureTarget};
+pub(crate) use shared::{
+    AttachStart, IdGenerator, OperationSubmission, StartFailureTarget, bond_survives_disconnect,
+};

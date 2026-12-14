@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from tests.peripherals.nrftest_fixture.profile import multifunction_profile
+
 from tests.peripherals.nrf52840 import cancellation_control as control_api
 
-SERVICE = "fd000000-0000-4000-8000-000000000000"
+SERVICE = multifunction_profile("a").service_uuid
 
 MARKERS = [
     "rf:listener:registered-before-initialize",

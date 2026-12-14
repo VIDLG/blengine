@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.peripherals.nrftest_fixture.jlink_probe import EnumeratedProbe
+
 from .. import inventory
-from ..jlink_probe import EnumeratedProbe
 
 
+@patch.dict(os.environ, {}, clear=True)
 class InventoryTests(unittest.TestCase):
     def _config(self, text: str) -> Path:
         directory = Path(tempfile.mkdtemp())
-        path = directory / "blehub.local.toml"
+        path = directory / "blengine.local.toml"
         path.write_text(text, encoding="utf-8")
         self.addCleanup(lambda: shutil.rmtree(directory, ignore_errors=True))
         return path
@@ -61,6 +64,34 @@ probe_serial = "123"
         self.assertFalse(result["devices"][0]["connected"])
         self.assertEqual(len(result["unconfigured_probes"]), 1)
 
+    def test_overrides_preserve_serial_padding_and_optional_profile(self) -> None:
+        config = self._config(
+            '[peripheral_nrf52840.devices.alpha]\nprobe_serial = "123"'
+        )
+        with patch.dict(os.environ, {"BLENG_NRF52840_ALPHA_PROBE_SERIAL": "00456"}):
+            (device,) = inventory.load_configured_devices(config)
+        self.assertEqual(device.probe_serial, "00456")
+        self.assertIsNone(device.port)
+        self.assertIsNone(device.profile)
+
+    def test_empty_overrides_never_fall_back_to_config(self) -> None:
+        config = self._config(
+            """
+[peripheral_nrf52840.devices.alpha]
+probe_serial = "123"
+port = "/dev/cu.alpha"
+profile = "alpha.json"
+"""
+        )
+        for field in ("PROBE_SERIAL", "PORT", "PROFILE"):
+            variable = f"BLENG_NRF52840_ALPHA_{field}"
+            with (
+                self.subTest(field=field),
+                patch.dict(os.environ, {variable: "  "}),
+                self.assertRaisesRegex(ValueError, variable),
+            ):
+                inventory.load_configured_devices(config)
+
     def test_inventory_rejects_duplicate_or_invalid_configuration_shape(self) -> None:
         config = self._config(
             """
@@ -68,7 +99,7 @@ probe_serial = "123"
 probe_serial = "123"
 
 [peripheral_nrf52840.devices.second]
-probe_serial = "123"
+probe_serial = "00123"
 """
         )
         with self.assertRaisesRegex(ValueError, "duplicate configured probe_serial"):

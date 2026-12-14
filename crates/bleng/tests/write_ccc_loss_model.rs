@@ -1,4 +1,4 @@
-//! Canonical-evidence model, not a platform loss or same-Hub RF verdict.
+//! Canonical-evidence model, not a platform loss or same-gate RF verdict.
 use std::{
     collections::VecDeque,
     future::Future,
@@ -210,7 +210,7 @@ fn domain(command: &RecordedCommand) -> BleEvent {
 }
 
 // This lane is deliberately test-owned. ScenarioBackend still checks the exact
-// public dispatch transcript; BLeng does not own or prove native FIFO scheduling.
+// public dispatch transcript; Bleng does not own or prove native FIFO scheduling.
 struct LaneBackend {
     inner: ScenarioBackend,
     lane: Arc<Mutex<VecDeque<RecordedCommand>>>,
@@ -523,7 +523,7 @@ async fn run(case: Case) {
         },
     );
     // Native outcome order is explicit. No adapter control API or snapshot-only
-    // inference manufactures a write/CCC failure in BLeng.
+    // inference manufactures a write/CCC failure in Bleng.
     lane.lock().unwrap().clear();
     if let Some(error) = &error {
         if head_op.is_some() {

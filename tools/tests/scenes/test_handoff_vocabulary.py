@@ -1,4 +1,4 @@
-"""The `handoff` vocabulary has one source, and no consumer keeps a second copy.
+"""The `handoff` vocabulary has one source, including mobile subsets.
 
 The vocabulary forks by accident, not by decision: a name was once listed twice (the Tauri driver's
 table and the plan validator's frozen set), so a marker the fixture already executed was rejected
@@ -7,10 +7,7 @@ before a single step ran. The fix is structural, and this test is what keeps it 
 * `tests/scenes/spec/handoffs.json` is the declaration;
 * Python consumers use `handoffs.Marker.<NAME>` and never a literal (this test parses their AST);
 * the Tauri driver embeds that exact file at compile time (this test pins the path);
-* the iOS app gets a generated Swift file (this test re-renders it).
-
-A rename is therefore one spec diff. A test file is still allowed to pin a wire name, because that
-is what makes the spec a reviewed artifact rather than a mutable convenience.
+* RN and Flutter embed the exact mobile projection (this test re-renders it).
 """
 
 from __future__ import annotations
@@ -20,6 +17,7 @@ import re
 import unittest
 from pathlib import Path
 
+from tools.platform import handoff_bridge
 from tools.scenes import handoffs, plan_schema
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -170,6 +168,7 @@ class VocabularyTests(unittest.TestCase):
             {
                 "tests/peripherals/nrf52840/desktop_ccc_fault.py",
                 "tests/peripherals/nrf52840/direct_fixture.py",
+                "tests/peripherals/nrf52840/multi_fixture_peer_loss.py",
                 "tools/platform/handoff_bridge.py",
                 "tools/platform/ios/app_ipc.py",
             },
@@ -186,7 +185,7 @@ class VocabularyTests(unittest.TestCase):
             value
             for _, value in _string_literals(tree)
             if value in handoffs.NAMES
-            or value in {handoffs.applied(name) for name in handoffs.NAMES}
+            or value in {name + handoffs.ACK_SUFFIX for name in handoffs.NAMES}
         }
         self.assertEqual(flagged, {"subscription-enabled", "peer-withdraw-applied"})
 
@@ -210,7 +209,9 @@ class VocabularyTests(unittest.TestCase):
         self.assertEqual(plan_schema.HANDOFF_ACTIONS, handoffs.NAMES)
 
     def test_no_consumer_writes_a_marker_literal(self) -> None:
-        forbidden = handoffs.NAMES | {handoffs.applied(name) for name in handoffs.NAMES}
+        forbidden = handoffs.NAMES | {
+            name + handoffs.ACK_SUFFIX for name in handoffs.NAMES
+        }
         for path, tree in _python_consumers():
             for lineno, value in _string_literals(tree):
                 if value in forbidden:
@@ -229,6 +230,34 @@ class VocabularyTests(unittest.TestCase):
             [],
             "a declared marker no module handles: a plan using it would time out on a device",
         )
+
+    def test_mobile_runners_embed_exact_spec_subset(self) -> None:
+        direct_only = {handoffs.Marker.PEER_WITHDRAW, handoffs.Marker.PEER_RETURN}
+        self.assertEqual(handoffs.ACKED - handoff_bridge.MOBILE_COMMANDS, direct_only)
+        mobile = [entry for entry in handoffs.ENTRIES if entry.name not in direct_only]
+        consumers = PROJECT_ROOT / "tests/consumers"
+        rn = consumers / "react-native-bleng/src/sceneRunner.ts"
+        flutter = consumers / "flutter-bleng/lib/scene/scene_runner.dart"
+        # Include both delimiters so a single extra entry also fails the check.
+        self.assertIn(
+            "const HANDOFF_ACKED = new Map<string, boolean>([\n"
+            + "".join(f"  ['{e.name}', {str(e.acked).lower()}],\n" for e in mobile)
+            + "])\n",
+            rn.read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            "const _handoffAcked = <String, bool>{\n"
+            + "".join(f"  '{e.name}': {str(e.acked).lower()},\n" for e in mobile)
+            + "};\n",
+            flutter.read_text(encoding="utf-8"),
+        )
+
+    def test_only_commands_have_legacy_ack_names(self) -> None:
+        for name in handoffs.GATES | {"unknown"}:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                handoffs.applied(name)
+        for name in handoffs.ACKED:
+            self.assertEqual(handoffs.applied(name), f"{name}-applied")
 
     def test_the_tauri_driver_embeds_this_spec(self) -> None:
         source = (PROJECT_ROOT / "tests/consumers/tauri-bleng/src/scene.rs").read_text(

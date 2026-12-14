@@ -192,7 +192,7 @@ fn advertisement_decodes_services_manufacturer_service_data_and_connectable() {
     let sd_a = NSData::with_bytes(&[0x01]);
     let sd_b = NSData::with_bytes(&[0x02]);
     let service_data_dict = NSDictionary::from_retained_objects(&[&*svc_b, &*svc_a], &[sd_b, sd_a]);
-    let name = NSString::from_str("BleHubPeer");
+    let name = NSString::from_str("TestPeer");
     let connectable = NSNumber::new_bool(false);
 
     let dict = unsafe {
@@ -222,7 +222,7 @@ fn advertisement_decodes_services_manufacturer_service_data_and_connectable() {
         &dict,
         &rssi,
     );
-    assert_eq!(obs.local_name.as_deref(), Some("BleHubPeer"));
+    assert_eq!(obs.local_name.as_deref(), Some("TestPeer"));
     assert_eq!(obs.rssi, Some(-52));
     assert_eq!(obs.connectable, Some(false));
     assert_eq!(obs.advertised_services.len(), 2);

@@ -7,10 +7,10 @@ CoreBluetooth abort the process instead of returning an error. What no Rust test
 the **app bundle** actually declares it: a plist edit that drops the mode turns restoration off
 silently, with every test still green.
 
-This is the native-path precondition, not the relaunch proof. A developer-initiated termination
-(`devicectl device process terminate`) does not make iOS relaunch the app, so a deterministic
-"restored state adopted" test needs a system-initiated relaunch, which the lane cannot provoke. The
-mode being declared, and the owner starting, is what can be checked on every run.
+These offline checks establish plist prerequisites only. Apple TN3115 lists both a crash and
+removal from memory as eligible for background relaunch when a pending Core Bluetooth request
+receives its matching event. The opt-in Tauri probe (`tools.rf.probe_ios_restore`) checks for a
+new process and a matching `willRestoreState` callback. Termination alone proves neither.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[4]
 
 #: Every shipped iOS app that assembles the Rust Apple owner.
 APPS = (
-    ROOT / "tests/consumers/react-native-bleng/ios/BleHubBlengHost/Info.plist",
+    ROOT / "tests/consumers/react-native-bleng/ios/BlengHost/Info.plist",
     ROOT / "tests/consumers/tauri-bleng/Info.plist",
     ROOT / "examples/tauri-quickstart/Info.plist",
 )

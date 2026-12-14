@@ -1,4 +1,6 @@
-# nRF52840 provider independence
+# nRF52840 provider independence — historical proposal
+
+> The [current ownership guide](peripheral-provider-ownership.md) documents the separate production, direct BTP, firmware and physical lease boundaries. The following text preserves the earlier migration proposal and names.
 
 ## Purpose
 

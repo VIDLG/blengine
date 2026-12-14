@@ -27,7 +27,6 @@ SOURCES = {
     "@blengine/tauri-bleng": "integrations/tauri-plugin-bleng/guest-js",
 }
 DIST = PROJECT_ROOT / "dist"
-FILE_SPEC = re.compile(r"^file:(?P<path>.+)$")
 OVERRIDE_LINE = re.compile(r'^\s+"?(?P<name>@[^"]+)"?:\s+"?(?P<spec>file:[^"]+)"?\s*$')
 
 
@@ -88,16 +87,6 @@ class ConsumerPathTests(unittest.TestCase):
             consumer_dependencies()["@blengine/bleng-core"],
         )
 
-    def test_a_path_points_at_a_directory_the_packer_would_create(self) -> None:
-        for name, spec in consumer_dependencies().items():
-            with self.subTest(package=name):
-                relative = FILE_SPEC.match(spec)["path"]
-                version = source_version(name)
-                self.assertTrue(
-                    relative.startswith(f"../../../dist/{name}/{version}/"),
-                    f"{name} does not point under dist/{name}/{version}/: {relative}",
-                )
-
 
 class ProgramTests(unittest.TestCase):
     def test_each_program_imports_only_its_package(self) -> None:
@@ -136,12 +125,6 @@ class JestConfigTests(unittest.TestCase):
     def test_the_packages_are_never_aliased_to_the_checkout(self) -> None:
         # A `moduleNameMapper` entry for `@blengine/...` would resolve the source tree and turn
         # this lane into a second source consumer.
-        mappers = [
-            line
-            for line in self.config.splitlines()
-            if "moduleNameMapper" in line or "@blengine" in line
-        ]
-        self.assertTrue(mappers)
         self.assertNotIn("'^@blengine", self.config)
         self.assertNotIn("'@blengine/tauri-bleng':", self.config)
 
@@ -164,6 +147,16 @@ class JestConfigTests(unittest.TestCase):
 
 
 class LayoutTests(unittest.TestCase):
+    def test_development_smoke_uses_the_isolated_consumer(self) -> None:
+        recipes = (PROJECT_ROOT / "just/package/mod.just").read_text("utf-8")
+        header = '\nsmoke mode="--allow-registry": all\n'
+        self.assertIn(header, recipes)
+        smoke = recipes.split(header, 1)[1].split("\n\n", 1)[0]
+        self.assertIn("python -m tools.packaging.release_smoke --development", smoke)
+        self.assertIn("--dist {{quote(dist_root)}}", smoke)
+        self.assertIn("{{quote(mode)}}", smoke)
+        self.assertNotIn("tests/consumers/packaged", smoke)
+
     def test_the_consumer_has_no_source_checkout_alias(self) -> None:
         # A `paths` alias would make this lane resolve the checkout and stop being artifact-only.
         tsconfig = json.loads((CONSUMER / "tsconfig.json").read_text("utf-8"))

@@ -31,54 +31,98 @@ travels as `{ operation }` and the guest wrappers below turn it back into `{ wai
 
 ## Quick start
 
-Six steps, no hidden state. The same flow, verbs and word order as the React Native package.
+With Bluetooth permissions granted, look for a device whose name starts with `Sensor`.
+This example waits for each submitted operation to settle. A `bleng.timeout` on a receipt
+retries the same wait. Each event pull gets one ten-second window.
 
 ```ts
 import * as bleng from "@blengine/tauri-bleng";
 
-// 1. An owner exists and its adapter snapshot is known. A radio that is off or denied still
-//    resolves: read the snapshot, do not assume.
-const start = await bleng.initialize();
-
-// 2. Watch the adapter. A link's end is read per link (see Connect).
-const stopAdapter = await bleng.watchAdapter((adapter) => console.log(adapter.state));
-
-// 3. Scan. `beginScan` submits; `waitUntilStarted` is the receipt and hands back the cursor.
-const scan = await bleng.beginScan({ millis: 5_000, filters: { name_prefix: "BleHub" } });
-await scan.waitUntilStarted(5_000);
-let found;
-for (;;) {
-  const event = await scan.nextEvent(10_000);   // one item; a quiet radio is `bleng.timeout`
-  if (event.kind === "advertisement") { found = event; break; }
-  if (event.kind === "ended") throw new Error("the scan ended with nothing");
+async function receipt<T>(wait: () => Promise<T>): Promise<T> {
+  for (;;) {
+    try { return await wait(); }
+    catch (error) { if (!bleng.isBlengTimeout(error)) throw error; }
+  }
 }
 
-// 4. Connect. Submission is cheap; `wait` is the answer.
-const connect = await bleng.beginConnect(found.peripheral);
-const { connection } = await connect.wait(10_000);
+async function sample() {
+  const start = await bleng.initialize();
+  if (start.adapter.state !== "poweredOn") return;
+  const stopAdapter = await bleng.watchAdapter(
+    adapter => console.log(adapter.state), start.adapterVersion, console.error,
+  );
+  try {
+    const scan = await bleng.beginScan({ filters: { namePrefix: "Sensor" } });
+    await receipt(() => scan.waitUntilStarted(5_000));
+    let found: bleng.ScanEvent | undefined;
+    try {
+      found = await scan.nextEvent(10_000);
+    } finally {
+      if (found?.kind !== "ended") {
+        const stop = await scan.beginStop();
+        await receipt(() => stop.wait(5_000));
+        await scan.detach();
+      }
+    }
+    if (found.kind === "ended") {
+      if (found.reason === "failed") throw new bleng.BlengError(found.failure);
+      return;
+    }
+    if (found.connectable === false) return;
 
-// 5. Discover and read. A discovery is a fresh topology every call.
-const discovery = await bleng.beginDiscoverGatt(connection);
-const gatt = await discovery.wait(10_000);
-const where = {
-  connection,
-  session: gatt.session,
-  characteristic: gatt.services[0].characteristics[0].id,
-};
-const read = await bleng.beginReadCharacteristic(where);
-const value = await read.wait(5_000);            // Uint8Array (decoded from IPC base64)
+    const connect = await bleng.beginConnect(found.peripheral);
+    const { connection } = await receipt(() => connect.wait(10_000));
+    let linkClosed = false;
+    try {
+      const discovery = await bleng.beginDiscoverGatt(connection);
+      const gatt = await receipt(() => discovery.wait(10_000));
+      const target = gatt.services.flatMap(s => s.characteristics).find(({ properties: p }) =>
+        p.readable && (p.notifiable || p.indicatable),
+      );
+      if (!target) return;
+      const where = { connection, session: gatt.session, characteristic: target.id };
+      const read = await bleng.beginReadCharacteristic(where);
+      console.log(await receipt(() => read.wait(5_000)));
 
-// 6. Subscribe and pull values; `beginDisable` is the terminal.
-const subscription = await bleng.beginSubscription(where, "platformDefault");
-await subscription.waitUntilEnabled(5_000);
-for (;;) {
-  const item = await subscription.nextEvent(10_000);
-  if (item.kind === "value") console.log(item.value);   // Uint8Array
-  if (item.kind === "ended") break;
+      const sub = await bleng.beginSubscription(where, "platformDefault");
+      await receipt(() => sub.waitUntilEnabled(5_000));
+      let ended = false;
+      try {
+        const item = await sub.nextEvent(10_000);
+        if (item.kind === "ended") {
+          ended = true;
+          linkClosed = item.reason === "connectionClosed" || item.reason === "ownerClosed";
+          return;
+        }
+        console.log(item.value);
+      } finally {
+        if (!ended) {
+          const disable = await sub.beginDisable();
+          await receipt(() => disable.wait(5_000));
+        }
+      }
+    } finally {
+      if (!linkClosed) {
+        const disconnect = await bleng.beginDisconnect(connection);
+        await receipt(() => disconnect.wait(5_000));
+      }
+    }
+  } finally {
+    stopAdapter();
+  }
 }
-const disable = await subscription.beginDisable();
-await disable.wait(5_000);
+
+try {
+  await sample();
+} catch (error) {
+  if (!bleng.isBlengError(error)) throw error;
+  console.warn(error.domain, error.code, error.message);
+}
 ```
+
+Reading `ended` retires the subscription. Disable only when leaving earlier, such as after
+one value or a pull timeout. The disconnect receipt confirms submission. Use `connectionEnd`
+if you need the link's terminal reason. The Rust host shuts down the shared owner at app exit.
 
 ## The model: three shapes, one contract
 
@@ -95,17 +139,18 @@ flowchart LR
 
 | shape | examples | how you wait |
 |---|---|---|
-| **capability** | `beginConnect`, `beginReadCharacteristic`, `beginBond` | `wait(ms)` once, `cancel()` any time |
+| **capability** | `beginConnect`, `beginReadCharacteristic`, `beginBond` | `wait(ms)` consumes one terminal result; retry after `bleng.timeout`, or request `cancel()` while pending |
 | **cursor** (lane) | `beginScan`, `beginSubscription`, `adapterNext`, `connectionEnd` | `nextEvent(ms)` / the pull itself, one pull at a time |
-| **retained** | `connectionEnd`, `bondNext` | re-readable; the fact does not disappear |
+| **retained** | `connectionEnd`, `awaitGattInvalidated`, `bondNext` | repeated waits can read a retained fact |
 
 Every `begin*()` **submits** and resolves with `{ operation }` (or with a lane that carries the
 same `operation`). It never waits, and it never means the BLE operation succeeded:
 
 ```ts
 const submission = await bleng.beginReadCharacteristic(where);
-const value = await submission.wait(5_000);   // the terminal
-// submission.cancel() is still available until the terminal
+const pending = submission.wait(5_000);
+// A Cancel button can call submission.cancel() independently while pending.
+const value = await pending;
 ```
 
 Why an id instead of an object: a Tauri command is one `invoke`, so the plugin keeps the
@@ -114,7 +159,7 @@ into `{ wait, cancel }`, so application code reads exactly like the React Native
 number is meaningless after a webview reload, exactly like an RN native handle after a JS runtime
 restart.
 
-**Cancellation is a request, not a rollback.** `cancel()` resolves with an `outcome`; only
+**Cancellation is a request, not a rollback.** `cancel()` resolves with the `CancelOutcome` string; only
 `"requested"` means a controller accepted it, the operation's own terminal still follows, and a
 peer may still finish the write or the pairing.
 
@@ -149,6 +194,7 @@ silently.
 **GATT**
 
 - `begin_discover_gatt`
+- `gatt_invalidated` — wait for one discovered database to become invalid
 - `begin_read_characteristic`, `begin_write_characteristic`
 - `begin_read_descriptor`, `begin_write_descriptor`
 - `begin_read_rssi`, `begin_query_mtu`, `begin_request_mtu`
@@ -199,7 +245,7 @@ const { actualMode } = await lane.waitUntilEnabled(5_000);
 for (;;) {
   const item = await lane.nextEvent(10_000);
   if (item.kind === "value") handle(item.value);
-  if (item.kind === "ended") break;          // 'requested' | 'connectionClosed' | 'ownerClosed'
+  if (item.kind === "ended") break;          // 'disabled' | 'connectionClosed' | 'gattInvalidated' | 'ownerClosed'
 }
 ```
 
@@ -321,20 +367,35 @@ const started = await scan.waitUntilStarted(5_000);  // { session }
 const next = await scan.nextEvent(5_000);            // { kind: "advertisement" } | { kind: "ended" }
 ```
 
-- The filters reach the platform's scan predicate, so a peer the radio excludes is never
-  delivered; an unusable filter rejects with `invalid_filter` and nothing is submitted.
-- `isScanning` is this **lane's own** knowledge: `true` only between the start it confirmed and a
-  terminal it observed. The `beginScanStop` receipt does not clear it — the lane's `ended` item
-  does, exactly as `scan.isScanning` behaves in React Native and Flutter.
+- With `millis`, the host starts the timer on engine confirmation and requests a stop for that scan when it expires. Delaying `waitUntilStarted()` does not extend the scan.
+- Before IPC, `beginScan` rejects invalid numeric filters with `BlengError` (`input/invalid_scan_options`).
+  `companyId` and `manufacturerData.companyId` must be integers in 0–65535, `minRssi` in
+  −32768–32767, and `android.reportDelayMs` in 0–4294967295. Nullable fields accept `null`.
+  A supplied `manufacturerData` requires its own `companyId`. The host checks filter semantics
+  and rejects unusable filters with `invalid_filter`.
+- On Android, omit `android.reportDelayMs` or set it to `0` for immediate delivery. BLEngine forwards
+  positive values unchanged. Android batches results for the longer of the requested delay and
+  5,000 ms, but may deliver them sooner if its buffers fill.
+- `isScanning` describes local observation, not the radio. A successful `detach()` clears it and
+  discards late successful replies with `delivery.detached`. A failed detach leaves the pending
+  pull intact. To stop scanning, call `beginStop()` and wait for its receipt.
 - `for await (const event of scan.events())` transparently skips `bleng.timeout` and calls
   `detach()` on early exit (without stopping the radio scan).
-- A second `nextEvent` while one is outstanding rejects with `delivery.pull_busy` in the
-  `delivery` domain; it leaves the pending pull and the native scan untouched.
+  Calling the iterator’s `return()` during a pending `next()` exits once that pull settles, with no further idle retries.
+  The iterator yields the terminal event once. A `delivery.detached` failure ends iteration quietly.
+  Neither path sends another detach. A competing iterator reports `delivery.pull_busy` without
+  detaching the pending pull.
+- `nextEvent()` and `nextEvents(maxItems, timeoutMs)` share one cursor. An overlapping pull
+  rejects with `delivery.pull_busy`. A batch contains 1 to `maxItems` items (default 64, maximum
+  256), including the end when it fits. An empty batch is a `bridge_failure`.
 - A `bleng.timeout` is your own idle bound. It never stops native scanning.
 - Scan lanes are bounded (64 events); a consumer that stops pulling makes the next pull reject
   with `delivery.advertisement_overflow` (or `delivery.byte_overflow`), so the lane fails closed
-  instead of losing advertisements silently. `ended.reason` is `"requested" | "systemSuspended" |
-  "failed"`.
+  instead of losing advertisements silently.
+- After a confirmed start, a BLE failure arrives as an `ended` item with `reason: "failed"`.
+  Branch on `failure.domain` and `failure.code`. `failure.platform` holds any native diagnostics.
+  `error` mirrors `failure.message` for display. The `"requested"` and `"systemSuspended"` ends
+  omit `failure` and carry `error: null`.
 - `cancelStart()` withdraws a start that has not settled. A stop is the teardown authority, so it
   is not cancellable.
 
@@ -357,12 +418,22 @@ const stop = await bleng.watchEnd(connection, onEnd);
 
 ## Notifications
 
+On Android API 33+ a stable subscription permits explicit reads of the same characteristic.
+Older Android versions and Apple require exclusive access. A pending read and a subscription
+change exclude each other. Writes can queue in the native FIFO. On Apple, rediscovery after
+disable can return the same native object. If a read is still rejected, explicitly reconnect
+and rediscover before reading. Resubscription remains available and is always explicit.
+
 ```ts
 const lane = await bleng.beginSubscription(where, "indication");
 const { actualMode } = await lane.waitUntilEnabled(5_000);   // 'notification' | 'indication' | null
-const item = await lane.nextEvent(5_000);                     // { kind: "value" } | { kind: "ended" }
-const disable = await lane.beginDisable();
-await disable.wait(5_000);                                    // also the lane's terminal
+let item: bleng.NotificationEvent | undefined;
+try {
+  item = await lane.nextEvent(5_000);
+  if (item.kind === "value") console.log(item.value);
+} finally {
+  if (item?.kind !== "ended") await (await lane.beginDisable()).wait(5_000);
+}
 ```
 
 - The request mode is `"platformDefault"` (default when omitted) | `"notification"` | `"indication"`; the answer's `actualMode`
@@ -371,9 +442,17 @@ await disable.wait(5_000);                                    // also the lane's
   `waitUntilEnabled` was pending is already readable.
 - `nextEvent` needs the confirmed subscription: call `waitUntilEnabled` first. Pulling or
   disabling before that is a caller bug, rejected as `subscription_not_enabled`.
-- An end is retained until `beginDisable` retires the subscription. A consumer that stops pulling
-  makes the next pull reject with `delivery.value_overflow` (or `delivery.byte_overflow`); the
-  native subscription keeps running.
+- `status()` excludes subscriptions whose native session ended, even before their buffered values
+  are read. Up to 64 ended subscription lanes are kept across links for draining; the oldest are
+  evicted first. Detaching a live lane alone does not disable notifications.
+- `nextEvents(maxValues, timeoutMs)` returns 1 to `maxValues` items (default 64, limit 256).
+  The end counts as one item and follows all values. Reading it retires the host ID. An empty
+  batch is a `bridge_failure`; a zero-byte value is valid. `nextEvent()` and `nextEvents()`
+  share one cursor. Overlapping pulls reject with `delivery.pull_busy`.
+- After `detach()` succeeds, a pending pull discards a late successful reply and rejects with
+  `delivery.detached`. A failed detach does not invalidate that reply.
+- Native backlog overflow rejects a pull with `delivery.value_overflow` or `delivery.byte_overflow`.
+  This ends observation without disabling a live subscription.
 
 ## GATT, MTU and bonds
 
@@ -392,8 +471,25 @@ const rssi = await (await bleng.beginReadRssi(connection)).wait(5_000);   // 0 a
 - The API does not chunk: a payload longer than the negotiated limit must be split by the app.
 - `beginRequestMtu` is refused on Apple (`not_supported`); `beginQueryMtu` reports only the
   maximum write lengths there.
-- A discovery's session id is new every time (and after `beginGattCacheRefresh`), so never reuse a
-  characteristic id across sessions.
+- Each successful discovery returns a new session id. Use the exact `connection` and `gatt.session`
+  from that discovery. Discard its attribute ids when it expires and rediscover on a live link.
+
+`awaitGattInvalidated(connection: string, session: string, timeoutMs?: number): Promise<void>`
+resolves on a native service change, a newer database commit, a successful GATT cache refresh,
+or loss of the link or owner. No notification subscription is needed. The wait leaves queued
+notifications untouched and also works when the database expired before `discovery.wait()` returned.
+
+```ts
+await bleng.awaitGattInvalidated(connection, gatt.session, 30_000);
+```
+
+The default is 10 seconds. Pass an integer from 1 to 86,400,000 ms. `bleng.timeout` ends only this
+wait. Retry with the same pair. The host retains the latest discovery per live link and up to 32
+past discoveries across links. A retained revocation stays readable after shutdown until the
+owner reopens and clears that history. An unknown connection rejects with `unknown_connection`.
+A mismatched or evicted session on a known link rejects with
+`bleng.not_ready.gatt_not_ready`. Custom ACLs can grant `bleng:allow-gatt-invalidated`.
+The `default`, `read-only` and `admin` presets include it.
 
 ```ts
 const bond = await bleng.beginBond(connection, "123456");   // pin is Android-only, never logged
@@ -420,12 +516,18 @@ const { peripheral } = await bleng.adoptPeripheral(devices[0].key);
   until `beginConnect`.
 - `kind` is `"connected" | "bonded" | "companion"`. Android supports all three; Apple supports
   `connected` only.
-- `beginCompanionPresence` is the edge-triggered lane over opted-in companion associations; call
-  `detachCompanionPresence` when the window no longer observes it.
+- `beginCompanionPresence` opens an edge-triggered lane over opted-in companion associations.
+  Opening a new lane replaces the previous one. Use `lane.detach()` for cleanup: an old handle
+  cannot detach its replacement, and its `nextEvent()` rejects with `delivery.detached`.
+  The top-level `companionPresenceNext()` and `detachCompanionPresence()` target the current lane.
 - Adapter power state is read-only (`adapter_next` / `watchAdapter`): neither Apple nor modern
   Android exposes a public API for apps to toggle system Bluetooth power.
 
 ## Failures, bounds and lifecycle
+
+When the Rust host calls `reopen()` within one plugin instance, scan, connection, GATT session
+and subscription IDs are never reused. Discard old handles and rediscover peripherals after
+reopen: peripheral keys belong to the backend and are not persistent device identities.
 
 A rejected promise is a `Failure` with the same fields as the React Native projection:
 
@@ -438,21 +540,31 @@ interface Failure {
 }
 ```
 
-- The projection is the **same table** the React Native bridge renders (`bleng_host::OperationFailure`,
+- The projection is the **same table** the React Native bridge renders (`bleng_core::OperationFailure`,
   built by `bleng::failure`), so a code cannot mean one thing here and another there:
   `bleng.timeout`, `bleng.cancelled`, `bleng.dispatch_rejected.not_supported`,
   `delivery.pull_busy`, `central.busy` are shared words.
 - `domain` names the boundary; `code` is stable. `platform` carries `{ platform, code?, name?,
-  message?, status?, att_code? }` — diagnostics for logs, never for control flow.
+  message?, status?, attCode? }` — diagnostics for logs, never for control flow.
 - Window bookkeeping has its own codes, because React Native holds objects where this surface
   holds ids: `unknown_operation`, `wrong_operation`, `unknown_connection`, `no_scan`,
   `no_subscription`, `scan_active`.
-- `BlengError` (`extends Error implements Failure`) is thrown by commands and input validation (with `error.isTimeout`); `isBlengError(error)` / `isBlengTimeout(error)` (plus aliases `isFailure` / `isIdle`) narrow a caught rejection, and `run(capability, { timeoutMs, signal })` forwards an `AbortSignal` to `cancel()`.
+- Commands wrap serialized failures in `BlengError` (`extends Error implements Failure`), as does
+  input validation. `isBlengError` checks the instance; `isFailure` and `isBlengTimeout` (alias
+  `isIdle`) also accept plain failure objects. `run(capability, { timeoutMs, signal })` forwards
+  an `AbortSignal` to `cancel()`.
 - Every wait takes an explicit `timeoutMs` (defaulting to `DEFAULT_OPERATION_TIMEOUT_MS = 10_000` when omitted); there is no global deadline and no implicit retry.
-- **A wait is one-shot; a deadline is not a terminal.** A timeout ends that wait, but the operation
-  is still in flight: `cancel_operation` can still withdraw it, a retry answers
-  `bleng.operation_result_consumed`, and a real terminal spends the id
-  (`unknown_operation` afterwards). A refusal of the wrong kind (`wrong_operation`) spends nothing.
+- **The terminal result is one-shot.** A caller deadline (`bleng.timeout`) ends only that wait.
+  You can wait again on the same operation or request cancellation. Reading the terminal result
+  (including `bleng.cancelled`) spends the id (`unknown_operation` afterwards).
+  A refusal of the wrong kind (`wrong_operation`) spends nothing.
+- The host keeps up to 256 submissions. At capacity it can prune idle, unclaimed connection
+  and subscription attempts after five minutes if failure or native retirement is confirmed.
+  A scan that has ended may be pruned earlier. An idle timeout alone cannot release a live
+  or pending resource. Claim results or shut down the owner; new work may otherwise be refused.
+- A resource wait that has already started can still publish a successful handle after its IPC
+  caller goes away. Use `status()` to recover control. Detach and observation overflow do not
+  prove a scan stopped or a remote subscription was disabled.
 - At most one pending pull per lane. A second pull is a contract violation, not a queue.
 - `close()` (the `shutdown` command) retires the owner; it is not a substitute for
   `beginDisconnect` or `beginDisable`, and it proves nothing about native resources beyond the
@@ -463,8 +575,9 @@ interface Failure {
 
 Because Tauri `invoke` already returns a rejecting `Promise`, `@blengine/tauri-bleng` shares the exact same
 direct-return + throwing mental model as `@blengine/react-native-bleng` and `flutter_bleng`. Every one-shot `begin*()` command wraps the
-numeric Rust operation id into one plain `Capability<T>` object, and `run()` is just a 15-line
-`AbortSignal` adapter over `capability.wait()` / `capability.cancel()` (`guest-js/index.ts`):
+numeric Rust operation id into one plain `Capability<T>` object. `run()` validates the budget before
+handling even an already-aborted signal. Invalid budgets neither wait nor cancel. Once the wait
+settles, including on a caller deadline, a later abort cannot cancel a retry.
 
 ```ts
 export interface Capability<T> {
@@ -490,6 +603,7 @@ export async function run<T>(
   options: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<T> {
   const { timeoutMs, signal } = options;
+  validateOptionalDuration(timeoutMs, "timeoutMs");
   const onAbort = () => { void cap.cancel().catch(() => undefined); };
   if (signal !== undefined) {
     if (signal.aborted) onAbort();
@@ -502,7 +616,11 @@ export async function run<T>(
   }
 }
 
-export function isBlengError(error: unknown): error is Failure {
+export function isBlengError(error: unknown): error is BlengError {
+  return error instanceof BlengError;
+}
+
+export function isFailure(error: unknown): error is Failure {
   return typeof error === "object" && error !== null
     && typeof (error as Failure).code === "string"
     && typeof (error as Failure).domain === "string"
@@ -510,10 +628,9 @@ export function isBlengError(error: unknown): error is Failure {
 }
 
 export function isBlengTimeout(error: unknown): boolean {
-  return isBlengError(error) && error.code === "bleng.timeout";
+  return isFailure(error) && error.code === "bleng.timeout";
 }
 
-export const isFailure = isBlengError;
 export const isIdle = isBlengTimeout;
 ```
 

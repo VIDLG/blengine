@@ -31,12 +31,14 @@ class BlengCompanionPresence {
   BlengCompanionPresence(this._presence);
 
   final ffi.CentralCompanionPresenceObservationInterface _presence;
+  final _guard = LanePullGuard('another companion presence pull is pending');
 
   /// Pulls the next companion presence transition or terminal event within [timeout].
   Future<BlengCompanionPresenceEvent> nextEvent([
     Duration timeout = defaultOperationTimeout,
   ]) async {
     final timeoutMs = durationToTimeoutMs(timeout);
+    _guard.acquire();
     try {
       final obs = await _presence.nextObservation(timeoutMs: timeoutMs);
       if (obs is ffi.PresenceForeignCompanionPresenceObservation) {
@@ -52,6 +54,8 @@ class BlengCompanionPresence {
       throw BlengOperationException(
         toFfiFailure(error, 'Native adapter bridge failed.'),
       );
+    } finally {
+      _guard.release();
     }
   }
 
@@ -60,6 +64,7 @@ class BlengCompanionPresence {
     Duration pollTimeout = defaultStreamPollTimeout,
   }) =>
       pullLaneStream<BlengCompanionPresenceEvent>(
+        guard: _guard,
         nextEvent: nextEvent,
         isTerminal: (event) => event is BlengCompanionPresenceEnded,
         onDetach: detach,

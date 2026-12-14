@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+from importlib.resources import files
 from pathlib import Path
-from typing import NotRequired, TypedDict, cast
+from typing import Any
+
+from tests.peripherals.nrftest_fixture.fixture_contract import load_contract
+from tests.peripherals.nrftest_fixture.fixture_session import load_session_profile
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCENARIO_ROOT = PROJECT_ROOT / "tests" / "conformance"
-NRF_PROFILE_PATH = SCENARIO_ROOT / "blehub-nrf-indication-v2.json"
-NRF_PROFILE_B_PATH = SCENARIO_ROOT / "blehub-nrf-indication-v2-b.json"
 NRF_MULTIFUNCTION_PATH = (
     PROJECT_ROOT
     / "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-b.json"
@@ -18,45 +20,20 @@ NRF_MULTIFUNCTION_A_PATH = (
 )
 
 
-class CharacteristicDefinition(TypedDict):
-    role: str
-    uuid: str
-    properties: list[str]
-    initial_value_hex: NotRequired[str]
-    read_authorization: NotRequired[bool]
-
-
-class ServiceDefinition(TypedDict):
-    uuid: str
-    primary: bool
-    advertise: bool
-    characteristics: list[CharacteristicDefinition]
-
-
-class AdvertisingDefinition(TypedDict):
-    local_name: str
-    require_local_name: bool
-    service_uuids: list[str]
-
-
-class ProviderProfile(TypedDict):
-    schema_version: int
-    profile_id: str
-    advertising: AdvertisingDefinition
-    services: list[ServiceDefinition]
-
-
-def load_profile(path: Path, *, evidence_only: bool = False) -> ProviderProfile:
+def load_profile(path: Path, *, evidence_only: bool = False) -> dict[str, Any]:
     """Read historical schemas only by explicit opt-in; discovery is v2-only."""
-    raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
+    raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise TypeError(f"{path.name}: profile root must be an object")
-    document = cast(ProviderProfile, cast(object, raw))
-    if document.get("schema_version") != 1:
+    document = raw
+    if (
+        type(document.get("schema_version")) is not int
+        or document["schema_version"] != 1
+    ):
         raise ValueError(f"{path.name}: schema_version must be 1")
     if not evidence_only and document.get("profile_id") not in {
-        "blehub-nrf52840-multifunction-v2-a",
-        "blehub-nrf52840-multifunction-v2-b",
+        "nrf52840-multifunction-v2-a",
+        "nrf52840-multifunction-v2-b",
     }:
         raise ValueError(f"{path.name}: evidence-only profile is not a live v2 fixture")
     services = document["services"]
@@ -70,106 +47,48 @@ def load_profile(path: Path, *, evidence_only: bool = False) -> ProviderProfile:
     return document
 
 
-def semantic_signature(profile: ProviderProfile) -> dict[str, object]:
-    service = profile["services"][0]
-    characteristics: list[dict[str, object]] = [
-        {
-            "role": characteristic["role"],
-            "uuid": characteristic["uuid"].casefold(),
-            "properties": sorted(characteristic["properties"]),
-            "initial_value_hex": characteristic.get("initial_value_hex"),
-        }
-        for characteristic in service["characteristics"]
-    ]
-    return {
-        "schema_version": profile["schema_version"],
-        "require_local_name": profile["advertising"]["require_local_name"],
-        "primary": service["primary"],
-        "advertise": service["advertise"],
-        "characteristics": characteristics,
-    }
-
-
 def require_distinct(values: list[str], label: str) -> None:
     if len(set(values)) != len(values):
         raise ValueError(f"provider profiles must use distinct {label} values")
 
 
 def main() -> int:
-    nrf_profile = load_profile(NRF_PROFILE_PATH, evidence_only=True)
-    nrf_profile_b = load_profile(NRF_PROFILE_B_PATH, evidence_only=True)
-    multifunction_profile = load_profile(NRF_MULTIFUNCTION_PATH)
-    multifunction_profile_a = load_profile(NRF_MULTIFUNCTION_A_PATH)
-    all_profiles = [
-        nrf_profile,
-        nrf_profile_b,
-        multifunction_profile,
-        multifunction_profile_a,
-    ]
+    inputs = {"a": NRF_MULTIFUNCTION_A_PATH, "b": NRF_MULTIFUNCTION_PATH}
+    profiles = [load_profile(path) for path in inputs.values()]
+    require_distinct([item["profile_id"] for item in profiles], "profile_id")
     require_distinct(
-        [profile["profile_id"] for profile in all_profiles],
-        "profile_id",
+        [item["advertising"]["local_name"] for item in profiles], "local name"
     )
     require_distinct(
-        [profile["advertising"]["local_name"] for profile in all_profiles],
-        "local name",
+        [item["services"][0]["uuid"].casefold() for item in profiles],
+        "advertised/root service UUID",
     )
-    all_service_uuids = [
-        profile["services"][0]["uuid"].casefold() for profile in all_profiles
-    ]
-    require_distinct(all_service_uuids, "advertised/root service UUID")
-
-    nrf_roles = {
-        characteristic["role"]
-        for characteristic in nrf_profile["services"][0]["characteristics"]
-    }
-    if nrf_roles != {"read-write", "updates", "indications", "read-only", "write-only"}:
-        raise ValueError("nRF52840 profile must contain exactly the five v2 GATT roles")
-    print(
-        f"profile={nrf_profile['profile_id']} file={NRF_PROFILE_PATH.name} status=evidence-only"
-    )
-    if semantic_signature(nrf_profile_b) != semantic_signature(nrf_profile):
-        raise ValueError("nRF multi-DK profiles must preserve GATT semantics")
-    if (
-        nrf_profile_b["profile_id"] != "blehub-nrf52840-indication-v2-b"
-        or nrf_profile_b["advertising"]["local_name"] != "BleHubNrf52840B"
-        or nrf_profile_b["services"][0]["uuid"]
-        != "fd200000-0000-4000-8000-000000000000"
-    ):
-        raise ValueError("nRF multi-DK profile B identity drift")
-    print(
-        f"profile={nrf_profile_b['profile_id']} file={NRF_PROFILE_B_PATH.name} status=evidence-only"
-    )
-    for path, profile, profile_id, local_name, service_uuid in (
-        (
-            NRF_MULTIFUNCTION_PATH,
-            multifunction_profile,
-            "blehub-nrf52840-multifunction-v2-b",
-            "BleHubMultiRfV2DKB",
-            "fd700000-0000-4000-8000-000000000000",
-        ),
-        (
-            NRF_MULTIFUNCTION_A_PATH,
-            multifunction_profile_a,
-            "blehub-nrf52840-multifunction-v2-a",
-            "BleHubMultiRfV2DKA",
-            "fd600000-0000-4000-8000-000000000000",
-        ),
-    ):
-        if (
-            profile["profile_id"] != profile_id
-            or profile["advertising"]["local_name"] != local_name
-            or profile["services"][0]["uuid"] != service_uuid
-            or semantic_signature(profile) != semantic_signature(nrf_profile)
-            or any(
-                "read_authorization" in char
-                for char in profile["services"][0]["characteristics"]
-            )
-        ):
-            raise ValueError(
-                "multifunction profile identity or normal GATT semantics drift"
-            )
-        print(f"profile={profile['profile_id']} file={path.name} status=valid")
+    reference = None
+    for slot, path in inputs.items():
+        name = f"multifunction-rf-v2-{slot}.json"
+        contract_path = (
+            PROJECT_ROOT / "tests/peripherals/nrf52840/firmware/contracts" / name
+        )
+        contract = load_contract(contract_path)
+        try:
+            plan = load_session_profile(contract, path)
+        except ValueError as error:
+            raise ValueError(f"multifunction profile {slot}: {error}") from error
+        catalog = files("tests.peripherals.nrftest_fixture") / "firmware"
+        for group, local in (("profiles", path), ("contracts", contract_path)):
+            if local.read_bytes() != (catalog / group / name).read_bytes():
+                raise ValueError(
+                    f"multifunction profile {slot}: {group} differ from pinned nrftest inputs"
+                )
+        signature = (
+            plan.characteristics,
+            plan.notification_value,
+            plan.require_local_name,
+        )
+        if reference is not None and reference != signature:
+            raise ValueError("multifunction profile GATT semantics differ across slots")
+        reference = signature
+        print(f"profile={plan.profile_id} file={path.name} status=valid")
     print("provider_profile_isolation=passed")
     return 0
 

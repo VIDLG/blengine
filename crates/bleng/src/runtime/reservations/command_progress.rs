@@ -120,6 +120,12 @@ impl CommandProgress {
         self.cancellation.try_claim_native_dispatch()
     }
 
+    pub(super) fn has_buffered_invalidation(&self, session: bleng_core::GattSessionId) -> bool {
+        self.dispatch_pending_events.iter().any(|event| {
+            matches!(event, BleEvent::GattInvalidated { gatt_session_id, .. } if *gatt_session_id == session)
+        })
+    }
+
     pub(super) fn buffer_dispatch_pending_event(
         &mut self,
         event: BleEvent,

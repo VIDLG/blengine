@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import signal
 import struct
 from collections import deque
 from collections.abc import Iterator
@@ -10,11 +11,22 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.peripherals.nrf52840 import direct_fixture, fixture_session
-from tests.peripherals.nrf52840.btp_commands import CORE, GAP, GATT
-from tests.peripherals.nrf52840.btp_protocol import BtpFrame
-from tests.peripherals.nrf52840.btp_session import BtpSession
-from tests.peripherals.nrf52840.resource_lease import DeviceLease, ResourceLeaseError
+from tests.peripherals.nrftest_fixture import direct_fixture, fixture_session
+from tests.peripherals.nrftest_fixture.btp_commands import (
+    ADVERTISING_POLICY_CODES,
+    ADVERTISING_POLICY_NAMES,
+    CORE,
+    GAP,
+    GATT,
+    VENDOR,
+    VENDOR_SET_ADVERTISING_POLICY,
+)
+from tests.peripherals.nrftest_fixture.btp_protocol import BtpFrame
+from tests.peripherals.nrftest_fixture.btp_session import BtpSession
+from tests.peripherals.nrftest_fixture.resource_lease import (
+    DeviceLease,
+    ResourceLeaseError,
+)
 
 
 def sample_plan(
@@ -38,6 +50,7 @@ class ServiceWire:
     ) -> None:
         self.events, self.fault = events, fault
         self.registered = {GAP, GATT} if warm else set()
+        self.advertising_policy = "one-shot"
         self.frames: deque[BtpFrame] = deque()
         self.sent: list[BtpFrame] = []
         self.attestation: bytes | None = None
@@ -50,6 +63,13 @@ class ServiceWire:
             self.events.append("attest")
             assert self.attestation is not None
             payload = self.attestation
+        elif (service, opcode, index) == (VENDOR, VENDOR_SET_ADVERTISING_POLICY, 255):
+            if self.fault != "policy-stuck":
+                self.advertising_policy = ADVERTISING_POLICY_NAMES[frame.payload[0]]
+            self.events.append(f"policy-{self.advertising_policy}")
+            payload = bytes(
+                (1, ADVERTISING_POLICY_CODES[self.advertising_policy])
+            ) + bytes(7)
         elif service == CORE and opcode == 2 and index == 0xFF:
             self.events.append("services")
             payload = (6).to_bytes(4, "little")
@@ -79,10 +99,10 @@ class ServiceWire:
                         0,
                         1,
                         1,
-                        20,
+                        244,
                         4 if self.fault == "foreign" else 0,
                         10000,
-                        20000,
+                        40000,
                         2000,
                         5000,
                         0,
@@ -132,7 +152,7 @@ def startup_mocks(
             "_start_advertising",
             side_effect=lambda: resources.step("advertise"),
         ),
-        patch.object(direct_fixture.signal, "signal"),
+        patch.object(signal, "signal"),
         patch.object(Path, "mkdir"),
     ):
         doctor.return_value.run.side_effect = lambda _: resources.step(
@@ -163,6 +183,12 @@ def resources(
     owner.identity = "jlink:123456"
 
     @contextmanager
+    def transport():
+        yield lambda: owner.require("jlink", "123456")
+
+    owner.transport.side_effect = transport
+
+    @contextmanager
     def lease(*args: object, **kwargs: object) -> Iterator[DeviceLease]:
         step("acquire")
         try:
@@ -172,7 +198,7 @@ def resources(
 
     serial = Mock()
     serial.close.side_effect = lambda: step("serial-close")
-    session = Mock()
+    session = Mock(closed=False)
     session.request.return_value = BtpFrame(
         255,
         0x10,
@@ -185,10 +211,10 @@ def resources(
             0,
             1,
             1,
-            20,
+            244,
             0,
             10000,
-            20000,
+            40000,
             2000,
             5000,
             0,

@@ -17,7 +17,7 @@ pub fn advertisement_observation_fixture() -> AdvertisementObservation {
     AdvertisementObservation {
         scan_session_id: ScanSessionId { value: 101 },
         peripheral_id: PeripheralId { value: 201 },
-        local_name: Some("BleHub Fixture".to_owned()),
+        local_name: Some("Sensor Fixture".to_owned()),
         advertised_services: vec![uuid("0000180d-0000-1000-8000-00805f9b34fb")],
         manufacturer_data: vec![ManufacturerData {
             company_id: 0x1234,

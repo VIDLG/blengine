@@ -58,7 +58,10 @@ def run(
 
 
 def start(
-    command: list[str], *, cwd: Path | None = PROJECT_ROOT
+    command: list[str],
+    *,
+    cwd: Path | None = PROJECT_ROOT,
+    env: dict[str, str] | None = None,
 ) -> subprocess.Popen[bytes]:
     """Start a long-running command whose output the caller streams."""
     try:
@@ -69,6 +72,7 @@ def start(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             start_new_session=os.name == "posix",
+            env=env,
         )
     except OSError as error:
         raise HostCommandError(

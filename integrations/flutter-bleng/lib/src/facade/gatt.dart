@@ -73,6 +73,23 @@ class BlengGattSession {
     }
   }
 
+  /// Waits up to [timeout] for this GATT discovery generation to become invalid.
+  ///
+  /// Invalidation is retained even if the link stays connected. A `bleng.timeout`
+  /// leaves the session available for another wait.
+  Future<void> awaitInvalidated([
+    Duration timeout = defaultOperationTimeout,
+  ]) async {
+    final timeoutMs = durationToTimeoutMs(timeout);
+    try {
+      await _session.awaitInvalidated(timeoutMs: timeoutMs);
+    } on BlengOperationException {
+      rethrow;
+    } catch (error) {
+      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
+    }
+  }
+
   /// Whether [other] refers to the same native GATT discovery generation.
   bool sameSession(BlengGattSession other) {
     final selfNative = _session;
@@ -168,6 +185,9 @@ class BlengGattCharacteristic {
   }
 
   /// Submits a notification/indication subscription and returns its observation lane.
+  ///
+  /// Only Android API 33+ supports reads of this characteristic while notifications
+  /// are stably enabled. During enable and disable, writes queue and reads fail.
   BlengSubscription beginSubscription([
     core.NotificationModeRequest mode =
         core.NotificationModeRequest.platformDefault,
@@ -289,7 +309,7 @@ class BlengSubscription {
   final Queue<BlengSubscriptionEvent> _buffered =
       Queue<BlengSubscriptionEvent>();
   bool _detached = false;
-  int _generation = 0;
+  final _guard = LanePullGuard('another notification pull is pending');
 
   /// Waits up to [timeout] for the platform to confirm subscription enablement.
   ///
@@ -341,14 +361,14 @@ class BlengSubscription {
     if (_buffered.isNotEmpty) {
       return _buffered.removeFirst();
     }
-    final generation = _generation;
+    // Native may have drained the batch before Dart receives its completion.
+    _guard.acquire();
     try {
       final batch = await _notifications.nextObservations(
         maxValues: _notificationBatchSize,
         timeoutMs: timeoutMs,
       );
-      final items = _toSubscriptionBatch(batch);
-      if (_detached || _generation != generation) {
+      if (_detached) {
         throw const BlengOperationException(
           BlengFailureInfo(
             domain: core.FailureDomain.delivery,
@@ -363,6 +383,7 @@ class BlengSubscription {
           BlengEnd(reason: BlengEndReason.ownerClosed),
         );
       }
+      final items = _toSubscriptionBatch(batch);
       final first = items.first;
       for (var i = 1; i < items.length; i++) {
         _buffered.addLast(items[i]);
@@ -372,6 +393,8 @@ class BlengSubscription {
       rethrow;
     } catch (error) {
       throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
+    } finally {
+      _guard.release();
     }
   }
 
@@ -383,6 +406,7 @@ class BlengSubscription {
     Duration pollTimeout = defaultStreamPollTimeout,
   }) =>
       pullLaneStream<BlengSubscriptionEvent>(
+        guard: _guard,
         nextEvent: nextEvent,
         isTerminal: (event) => event is BlengSubscriptionEnded,
         onDetach: detach,
@@ -406,7 +430,6 @@ class BlengSubscription {
   /// Detaches local observation without disabling notifications on the remote peer.
   void detach() {
     _detached = true;
-    _generation += 1;
     _buffered.clear();
     try {
       _notifications.detach();

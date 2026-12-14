@@ -96,7 +96,7 @@ test("a second link to the same peer is refused, not merged into the first", asy
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByTestId("connection")).toContainText("connection");
 
-  // BLeng allows one link per peripheral, so a second connect to the same peer is the
+  // Bleng allows one link per peripheral, so a second connect to the same peer is the
   // engine's typed refusal. The dashboard must keep the first view and say why, instead of
   // inventing a second connection or dropping the one it has.
   await page.getByRole("button", { name: "Connect", exact: true }).click();

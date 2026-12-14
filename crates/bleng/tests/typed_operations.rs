@@ -254,7 +254,7 @@ fn external_consumer_names_and_executes_all_eleven_typed_operations() {
                 connection_id: 2.into(),
             }),
         ];
-        // The backend would accept control, so NotCancellable must be BLeng's local policy.
+        // The backend would accept control, so NotCancellable must be Bleng's local policy.
         let (backend, handle) = ScenarioBackend::scripted_with_cancellation(
             commands.clone().into_iter().map(EventScenario::accept),
             CancellationPolicy::Accept,
@@ -488,7 +488,7 @@ fn external_consumer_names_and_executes_all_eleven_typed_operations() {
         );
         assert_eq!(handle.commands(), commands);
         // Terminal-first is deliberately adversarial backend evidence. The
-        // backend tracker flags it; BLeng must still correlate without inventing success.
+        // backend tracker flags it; Bleng must still correlate without inventing success.
         assert_eq!(
             handle.contract_violations(),
             [1, 3, 5, 7, 9, 11].map(|id| {
@@ -804,7 +804,93 @@ fn cancel_by_id_for_an_unknown_operation_is_not_in_flight_not_a_fault() {
 }
 
 #[test]
-fn typed_begin_deadline_is_not_the_later_wait_deadline_and_pending_close_is_closed() {
+fn scoped_scan_lane_and_waiter_agree_across_owner_replacement() {
+    use bleng::{ResourceScope, lanes::ScanEvent};
+
+    caller().block_on(async {
+        let scope = ResourceScope::default();
+        let mut previous = None;
+        for generation in 1..=2 {
+            let scan_id = ScanSessionId::from(generation);
+            let stop = if previous.is_some() { 4 } else { 3 };
+            let result = ScanStopResult::Ok {
+                reason: ScanStopReason::Requested {
+                    command_id: stop.into(),
+                },
+            };
+            let (backend, handle) = ScenarioBackend::scripted([
+                EventScenario::emit_before_return(
+                    initialize_command(),
+                    vec![initialized(), terminal(1)],
+                ),
+                EventScenario::emit_before_return(
+                    RecordedCommand::StartScan(StartScanCommand {
+                        command_id: 2.into(),
+                        scan_session_id: scan_id,
+                        options: ScanOptions::default(),
+                    }),
+                    vec![
+                        terminal(2),
+                        BleEvent::ScanStarted {
+                            command_id: 2.into(),
+                            scan_id,
+                        },
+                    ],
+                ),
+                EventScenario::emit_before_return(
+                    RecordedCommand::StopScan(StopScanCommand {
+                        command_id: stop.into(),
+                        scan_session_id: scan_id,
+                    }),
+                    vec![
+                        BleEvent::ScanStopped {
+                            scan_id,
+                            result: result.clone(),
+                        },
+                        terminal(stop),
+                    ],
+                ),
+            ]);
+            let (bleng, _) = scope
+                .open(Arc::new(backend), Duration::from_secs(2))
+                .await
+                .unwrap();
+            let scan = bleng.begin_scan_lane(ScanOptions::default()).unwrap();
+            assert_eq!(scan.operation.wait(2000).await.unwrap(), scan_id);
+            assert_eq!(scan.delivery.observed_scan_id(), Some(scan_id));
+            if let Some(stale) = previous {
+                assert!(matches!(
+                    bleng.begin_stop_scan(stale).unwrap().wait(2000).await,
+                    Err(BlengError::NotReady {
+                        reason: BlengNotReadyReason::ScanNotActive
+                    })
+                ));
+                assert!(scan.delivery.is_scanning());
+            }
+            bleng
+                .begin_stop_scan(scan_id)
+                .unwrap()
+                .wait(2000)
+                .await
+                .unwrap();
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), scan.delivery.next_event())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                ScanEvent::Stopped { scan_id, result }
+            );
+            assert!(scan.delivery.is_native_ended());
+            assert_eq!(handle.commands().len(), 3);
+            bleng.shutdown().await.unwrap();
+            assert_eq!(handle.dispose_count(), 1);
+            previous = Some(scan_id);
+        }
+    });
+}
+
+#[test]
+fn typed_initialize_allows_wait_retry_after_timeout_and_reports_pending_close() {
     caller().block_on(async {
         for close in [false, true] {
             let (backend, handle) =
@@ -815,7 +901,6 @@ fn typed_begin_deadline_is_not_the_later_wait_deadline_and_pending_close_is_clos
             let id = init.command_id();
             assert_eq!(id, 1.into());
             accepted(&handle, 1).await;
-            tokio::time::sleep(Duration::from_millis(120)).await;
             if close {
                 bleng.shutdown().await.unwrap();
                 assert!(matches!(init.wait(2000).await, Err(BlengError::Closed)));
@@ -824,6 +909,7 @@ fn typed_begin_deadline_is_not_the_later_wait_deadline_and_pending_close_is_clos
                     CancelOutcome::OwnerUnavailable
                 );
             } else {
+                assert!(matches!(init.wait(1).await, Err(BlengError::Timeout)));
                 let value = complete(
                     &handle,
                     1,
@@ -912,9 +998,13 @@ fn non_read_completed_success_and_error_survive_close_without_cancel_consuming_t
             emit(&handle, BleEvent::RssiRead { command_id: 3.into(), connection_id: 1.into(), rssi: -48 });
             emit(&handle, BleEvent::CommandCompleted { command_id: 3.into(), error: failed.then(|| error.clone()) });
             // Poll control cancellation until dispatch reconciliation and settlement finish.
-            while !matches!(rssi.cancel().await.unwrap(), CancelOutcome::AlreadyTerminal) {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while rssi.cancel().await.unwrap() != CancelOutcome::AlreadyTerminal {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("RSSI did not settle after its terminal");
             // Actor-linearized cancel observes completion without taking the result.
             assert_eq!(rssi.cancel().await.unwrap(), CancelOutcome::AlreadyTerminal);
             bleng.shutdown().await.unwrap();
@@ -1139,11 +1229,12 @@ fn synchronous_begin_without_caller_runtime_is_eager_and_never_calls_native_on_c
         .unwrap();
     // No caller executor is running, and native initialize is held until after begin returns.
     let operation: Arc<InitializeOperation> = bleng.begin_initialize().unwrap();
+    let id = operation.command_id();
+    assert_eq!(id, 1.into());
     let native_thread = entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_ne!(native_thread, std::thread::current().id());
     // A synchronous correlation read needs no caller executor or native progress.
-    assert_eq!(operation.command_id(), 1.into());
-    assert_eq!(operation.command_id(), 1.into());
+    assert_eq!(operation.command_id(), id);
     assert!(handle.commands().is_empty());
     assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
     drop(operation);
@@ -1157,14 +1248,137 @@ fn synchronous_begin_without_caller_runtime_is_eager_and_never_calls_native_on_c
         .await
         .unwrap()
         .unwrap();
-        while !matches!(
-            bleng.cancel_operation(1.into()).await.unwrap(),
-            CancelOutcome::NotInFlight
-        ) {
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while bleng.cancel_operation(id).await.unwrap() != CancelOutcome::NotInFlight {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("initialize command was not retired");
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(handle.commands(), vec![initialize_command()]);
+        bleng.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn mtu_snapshots_and_priority_receipts_overlap_discovery_in_both_orders() {
+    caller().block_on(async {
+        let connection = ConnectionId::from(1);
+        let mtu = |id: u64, request| {
+            RecordedCommand::Mtu(MtuCommand {
+                command_id: id.into(),
+                connection_id: connection,
+                request,
+            })
+        };
+        let priority = |id: u64| {
+            RecordedCommand::SetConnectionPriority(SetConnectionPriorityCommand {
+                command_id: id.into(),
+                connection_id: connection,
+                priority: ConnectionPriority::High,
+            })
+        };
+        let (backend, handle) = ScenarioBackend::scripted_with_capabilities(
+            BackendCapabilities::new(Platform::Android),
+            [
+                EventScenario::emit_before_return(
+                    initialize_command(),
+                    vec![initialized(), terminal(1)],
+                ),
+                EventScenario::emit_before_return(
+                    RecordedCommand::Connect(ConnectCommand {
+                        auto_connect: false,
+                        command_id: 2.into(),
+                        connection_id: connection,
+                        peripheral_id: 10.into(),
+                    }),
+                    vec![connected(), terminal(2)],
+                ),
+                EventScenario::accept(mtu(3, None)),
+                EventScenario::accept(priority(4)),
+                EventScenario::accept(RecordedCommand::DiscoverGatt(DiscoverGattCommand {
+                    command_id: 5.into(),
+                    connection_id: connection,
+                    gatt_session_id: 2.into(),
+                })),
+                EventScenario::accept(mtu(6, None)),
+                EventScenario::accept(priority(7)),
+                EventScenario::accept(mtu(8, Some(247))),
+            ],
+        );
+        let bleng = Bleng::new().unwrap();
+        bleng.assemble_backend(Arc::new(backend)).await.unwrap();
+        bleng.begin_initialize().unwrap().wait(2000).await.unwrap();
+        let link = bleng
+            .begin_connect(10.into())
+            .unwrap()
+            .wait(2000)
+            .await
+            .unwrap();
+        let set_priority = || {
+            bleng
+                .begin_set_connection_priority(link, ConnectionPriority::High)
+                .unwrap()
+        };
+        let first = bleng.begin_query_mtu(link).unwrap();
+        let first_priority = set_priority();
+        let discovery = bleng.begin_discover_gatt(link).unwrap();
+        let second = bleng.begin_query_mtu(link).unwrap();
+        let second_priority = set_priority();
+        accepted(&handle, 7).await;
+
+        let report = |id: u64, value: u16| {
+            let info = MtuInfo {
+                mtu: Some(value),
+                maximum_write_with_response: Some(value - 3),
+                maximum_write_without_response: Some(value - 3),
+            };
+            emit(
+                &handle,
+                BleEvent::MtuRead {
+                    command_id: id.into(),
+                    connection_id: link,
+                    info,
+                },
+            );
+            emit(&handle, terminal(id));
+            info
+        };
+        emit(&handle, terminal(7));
+        second_priority.wait(2000).await.unwrap();
+        let latest = report(6, 185);
+        assert_eq!(second.wait(2000).await.unwrap(), latest);
+        let discovered = GattDatabase {
+            connection_id: link,
+            gatt_session_id: 2.into(),
+            services: vec![],
+        };
+        emit(
+            &handle,
+            BleEvent::GattDiscovered {
+                command_id: discovery.command_id(),
+                database: discovered.clone(),
+            },
+        );
+        emit(&handle, terminal(5));
+        assert_eq!(discovery.wait(2000).await.unwrap(), discovered);
+        emit(&handle, terminal(4));
+        first_priority.wait(2000).await.unwrap();
+        let earlier = report(3, 23);
+        assert_eq!(first.wait(2000).await.unwrap(), earlier);
+
+        let negotiation = bleng.begin_request_mtu(link, 247).unwrap();
+        let blocked = bleng.begin_discover_gatt(link).unwrap();
+        assert!(matches!(
+            blocked.wait(2000).await,
+            Err(BlengError::Busy {
+                reason: BlengBusyReason::Gatt
+            })
+        ));
+        let negotiated = report(8, 200);
+        assert_eq!(negotiation.wait(2000).await.unwrap(), negotiated);
+        assert_eq!(handle.commands().len(), 8);
         bleng.shutdown().await.unwrap();
     });
 }
@@ -1377,6 +1591,147 @@ fn auto_connect_is_a_connect_option_not_a_separate_command() {
         )
         .await;
         assert_eq!(handle.commands(), commands);
+        bleng.shutdown().await.unwrap();
+    });
+}
+
+// The scripted backend records dispatch before it takes the next scenario. Wait until it has
+// queued the first reply so the two blocking dispatch tasks cannot race for the same scenario.
+async fn inventory_reply_queued(handle: &ScenarioBackendHandle) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while handle.pending_event_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("first inventory reply was never queued");
+}
+
+#[test]
+fn overlapping_inventory_queries_return_their_own_results_in_reverse_order() {
+    caller().block_on(async {
+        let query = |id: u64, service: &str| {
+            RecordedCommand::QueryDevices(QueryDevicesCommand {
+                command_id: id.into(),
+                kind: DeviceQueryKind::Connected,
+                service_uuids: vec![BluetoothUuid::canonicalize(service).unwrap()],
+            })
+        };
+        let device = DeviceRecord {
+            key: "7".into(),
+            platform_id: Some("AA:BB:CC:DD:EE:FF".into()),
+            local_name: None,
+            connected: true,
+            bonded: false,
+        };
+        let (backend, handle) = ScenarioBackend::scripted([
+            EventScenario::emit_before_return(
+                initialize_command(),
+                vec![initialized(), terminal(1)],
+            ),
+            EventScenario::complete(
+                query(2, "180d"),
+                vec![
+                    terminal(2),
+                    BleEvent::DevicesListed {
+                        command_id: 2.into(),
+                        devices: vec![],
+                    },
+                ],
+            ),
+            EventScenario::emit_before_return(
+                query(3, "180f"),
+                vec![
+                    BleEvent::DevicesListed {
+                        command_id: 3.into(),
+                        devices: vec![device.clone()],
+                    },
+                    terminal(3),
+                ],
+            ),
+        ]);
+        let bleng = Bleng::new().unwrap();
+        bleng.assemble_backend(Arc::new(backend)).await.unwrap();
+        bleng.begin_initialize().unwrap().wait(2000).await.unwrap();
+        let begin = |service: &str| {
+            bleng
+                .begin_query_devices(
+                    DeviceQueryKind::Connected,
+                    vec![BluetoothUuid::canonicalize(service).unwrap()],
+                )
+                .unwrap()
+        };
+        let first = begin("180d");
+        inventory_reply_queued(&handle).await;
+        assert_eq!(handle.advance(), Some(EventIngressStatus::Delivered));
+        let second = begin("180f");
+        assert_eq!(second.wait(2000).await.unwrap(), vec![device]);
+        assert_eq!(first.cancel().await.unwrap(), CancelOutcome::NotCancellable);
+        assert!(matches!(first.wait(1).await, Err(BlengError::Timeout)));
+        assert_eq!(handle.advance(), Some(EventIngressStatus::Delivered));
+        assert!(first.wait(2000).await.unwrap().is_empty());
+        assert_eq!(
+            first.cancel().await.unwrap(),
+            CancelOutcome::AlreadyTerminal
+        );
+        bleng.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn overlapping_platform_adoptions_resolve_in_reverse_order() {
+    caller().block_on(async {
+        let adopt = |id: u64, platform: &str| {
+            RecordedCommand::AdoptPlatform(AdoptPlatformCommand {
+                command_id: id.into(),
+                platform_id: platform.into(),
+            })
+        };
+        let a = "AA:BB:CC:DD:EE:01";
+        let b = "AA:BB:CC:DD:EE:02";
+        let (backend, handle) = ScenarioBackend::scripted_with_cancellation(
+            [
+                EventScenario::emit_before_return(
+                    initialize_command(),
+                    vec![initialized(), terminal(1)],
+                ),
+                EventScenario::complete(
+                    adopt(2, a),
+                    vec![
+                        BleEvent::PlatformPeerAdopted {
+                            command_id: 2.into(),
+                            peripheral_id: 10.into(),
+                        },
+                        terminal(2),
+                    ],
+                ),
+                EventScenario::emit_before_return(
+                    adopt(3, b),
+                    vec![
+                        terminal(3),
+                        BleEvent::PlatformPeerAdopted {
+                            command_id: 3.into(),
+                            peripheral_id: 20.into(),
+                        },
+                    ],
+                ),
+            ],
+            CancellationPolicy::Accept,
+        );
+        let bleng = Bleng::new().unwrap();
+        bleng.assemble_backend(Arc::new(backend)).await.unwrap();
+        bleng.begin_initialize().unwrap().wait(2000).await.unwrap();
+        let first = bleng.begin_adopt_platform(a.into()).unwrap();
+        inventory_reply_queued(&handle).await;
+        let second = bleng.begin_adopt_platform(b.into()).unwrap();
+        assert_eq!(second.wait(2000).await.unwrap(), PeripheralId::from(20));
+        assert_eq!(
+            second.cancel().await.unwrap(),
+            CancelOutcome::AlreadyTerminal
+        );
+        assert_eq!(first.cancel().await.unwrap(), CancelOutcome::NotCancellable);
+        assert_eq!(handle.advance_all(), vec![EventIngressStatus::Delivered; 2]);
+        assert_eq!(first.wait(2000).await.unwrap(), PeripheralId::from(10));
         bleng.shutdown().await.unwrap();
     });
 }
@@ -1658,6 +2013,108 @@ fn connection_priority_is_a_terminal_receipt_not_a_measured_link_mode() {
 }
 
 #[test]
+fn remove_bond_lane_and_waiter_survive_link_loss_until_the_same_terminal() {
+    use bleng::lanes::{BondProgressEnd, BondProgressStep};
+
+    caller().block_on(async {
+        for terminal_first in [false, true] {
+            let connect = |command: u64, link: u64| {
+                EventScenario::emit_before_return(
+                    RecordedCommand::Connect(ConnectCommand {
+                        auto_connect: false,
+                        command_id: command.into(),
+                        connection_id: link.into(),
+                        peripheral_id: 10.into(),
+                    }),
+                    vec![
+                        BleEvent::ConnectionStateChanged {
+                            command_id: Some(command.into()),
+                            connection_id: link.into(),
+                            result: ConnectionStateResult::Ok {
+                                state: ConnectionState::Connected,
+                            },
+                        },
+                        terminal(command),
+                    ],
+                )
+            };
+            let mut evidence = vec![
+                BleEvent::BondStateChanged {
+                    command_id: Some(3.into()),
+                    connection_id: 1.into(),
+                    state: BondState::None,
+                },
+                terminal(3),
+            ];
+            if terminal_first {
+                evidence.reverse();
+            }
+            evidence.insert(
+                0,
+                BleEvent::ConnectionStateChanged {
+                    command_id: None,
+                    connection_id: 1.into(),
+                    result: ConnectionStateResult::Ok {
+                        state: ConnectionState::Disconnected,
+                    },
+                },
+            );
+            let (backend, handle) = ScenarioBackend::scripted([
+                EventScenario::emit_before_return(
+                    initialize_command(),
+                    vec![initialized(), terminal(1)],
+                ),
+                connect(2, 1),
+                EventScenario::emit_before_return(
+                    RecordedCommand::RemoveBond(RemoveBondCommand {
+                        command_id: 3.into(),
+                        connection_id: 1.into(),
+                    }),
+                    evidence,
+                ),
+                connect(4, 2),
+            ]);
+            let (bleng, _) = Bleng::open(Arc::new(backend), Duration::from_secs(2))
+                .await
+                .unwrap();
+            let link = bleng.begin_connect_lane(10.into(), false).unwrap();
+            let connection = link.operation.wait(2000).await.unwrap();
+            let removal = bleng.begin_remove_bond_lane(connection).unwrap();
+            let state = removal.operation.wait(2000).await.unwrap();
+            assert_eq!(state, BondState::None);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                assert_eq!(
+                    link.lane.next_end().await.unwrap().reason,
+                    ConnectionEndReason::Unrequested
+                );
+                assert_eq!(
+                    removal.lane.next_state().await.unwrap(),
+                    BondProgressStep::State { state, ended: true }
+                );
+                assert_eq!(
+                    removal.lane.next_state().await.unwrap(),
+                    BondProgressStep::End(BondProgressEnd::Terminal)
+                );
+            })
+            .await
+            .unwrap();
+            // Reconnecting the same peripheral proves its old reservation retired.
+            assert_eq!(
+                bleng
+                    .begin_connect(10.into())
+                    .unwrap()
+                    .wait(2000)
+                    .await
+                    .unwrap(),
+                2.into()
+            );
+            bleng.shutdown().await.unwrap();
+            assert_eq!(handle.dispose_count(), 1);
+        }
+    });
+}
+
+#[test]
 fn bonding_waits_for_the_platform_terminal_state() {
     caller().block_on(async {
         let commands = vec![
@@ -1811,7 +2268,7 @@ fn an_unsupported_connection_priority_is_a_typed_dispatch_rejection() {
 }
 
 #[test]
-fn refresh_gatt_cache_drops_committed_topology_and_excludes_active_subscriptions() {
+fn foreign_error_preserves_subscription_and_refresh_excludes_it_until_disable() {
     caller().block_on(async {
         let mut discovered = database();
         discovered.connection_id = 1.into();
@@ -1926,17 +2383,40 @@ fn refresh_gatt_cache_drops_committed_topology_and_excludes_active_subscriptions
             .unwrap();
         let session = db.gatt_session_id;
 
-        let sub = bleng
-            .begin_enable_notifications(
+        let notifications = bleng
+            .begin_enable_notifications_lane(
                 connection,
                 session,
                 30.into(),
                 NotificationModeRequest::PlatformDefault,
             )
-            .unwrap()
-            .wait(2000)
-            .await
             .unwrap();
+        let sub = notifications.operation.wait(2000).await.unwrap();
+
+        emit(
+            &handle,
+            BleEvent::ConnectionStateChanged {
+                command_id: Some(99.into()),
+                connection_id: connection,
+                result: ConnectionStateResult::Err {
+                    error: BleEventError {
+                        category: BleErrorCategory::Connection,
+                        message: "foreign connection error".into(),
+                        platform_details: None,
+                    },
+                },
+            },
+        );
+        emit(
+            &handle,
+            BleEvent::NotificationReceived {
+                connection_id: connection,
+                gatt_session_id: session,
+                subscription_id: sub.subscription,
+                characteristic_id: 30.into(),
+                value: vec![42],
+            },
+        );
 
         // While a subscription is active, cache refresh is refused with GattBusy (cmd 5).
         let busy_refresh = bleng.begin_refresh_gatt_cache(connection).unwrap();
@@ -1946,6 +2426,14 @@ fn refresh_gatt_cache_drops_committed_topology_and_excludes_active_subscriptions
                 reason: BlengBusyReason::Gatt
             })
         ));
+
+        assert!(!notifications.delivery.is_native_ended());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), notifications.delivery.next_event())
+                .await
+                .unwrap(),
+            Ok(bleng::lanes::NotificationEvent::Value { value: vec![42] })
+        );
 
         bleng
             .begin_disable_notifications(connection, session, sub.subscription)
@@ -1973,6 +2461,60 @@ fn refresh_gatt_cache_drops_committed_topology_and_excludes_active_subscriptions
         ));
 
         assert_eq!(handle.commands().len(), 6);
+        bleng.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn foreign_disconnect_cannot_end_a_live_lane_before_its_own_disconnect() {
+    caller().block_on(async {
+        let disconnected = |command: u64| BleEvent::ConnectionStateChanged {
+            command_id: Some(command.into()),
+            connection_id: 1.into(),
+            result: ConnectionStateResult::Ok {
+                state: ConnectionState::Disconnected,
+            },
+        };
+        let (backend, handle) = ScenarioBackend::scripted([
+            EventScenario::emit_before_return(
+                initialize_command(),
+                vec![initialized(), terminal(1)],
+            ),
+            EventScenario::emit_before_return(
+                RecordedCommand::Connect(ConnectCommand {
+                    auto_connect: false,
+                    command_id: 2.into(),
+                    connection_id: 1.into(),
+                    peripheral_id: 10.into(),
+                }),
+                vec![connected(), terminal(2)],
+            ),
+            EventScenario::emit_before_return(
+                RecordedCommand::Disconnect(DisconnectCommand {
+                    command_id: 3.into(),
+                    connection_id: 1.into(),
+                }),
+                vec![disconnected(3), terminal(3)],
+            ),
+        ]);
+        let (bleng, _) = Bleng::open(Arc::new(backend), Duration::from_secs(2))
+            .await
+            .unwrap();
+        let handoff = bleng.begin_connect_lane(10.into(), false).unwrap();
+        let connection = handoff.operation.wait(2000).await.unwrap();
+        emit(&handle, disconnected(99));
+        // The actor processes the foreign callback before admitting our disconnect.
+        bleng
+            .begin_disconnect(connection)
+            .unwrap()
+            .wait(2000)
+            .await
+            .unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(2), handoff.lane.next_end())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(end.reason, ConnectionEndReason::Requested);
         bleng.shutdown().await.unwrap();
     });
 }

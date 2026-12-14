@@ -8,11 +8,11 @@ flutter_host := "tests/consumers/flutter-bleng"
 uniffi-dart-build-port:
     sh tools/uniffi-dart/build-port.sh
 
-# Rebuild the host metadata image and regenerate checked-in Dart bindings + SHA256SUMS.
+# Rebuild host metadata and regenerate Dart bindings, SHA256SUMS and both Apple anchors.
 generate:
     sh {{ flutter_integration }}/scripts/regenerate-dart.sh
 
-# Fail when the checked-in `lib/src/generated/` tree drifts from a fresh generation.
+# Verify the checked-in Dart bindings and both Apple anchors against fresh generation.
 generated-check:
     sh {{ flutter_integration }}/scripts/check-dart-generated.sh
 
@@ -27,11 +27,10 @@ analyze:
     dart analyze --fatal-infos
 
 # Run Flutter unit tests (offline, pure-Dart fakes + MethodChannel contract).
-[working-directory("integrations/flutter-bleng")]
 test:
-    flutter test --suppress-analytics
+    @python -m tools.io.run_quiet --test --cwd {{ flutter_integration }} .work/logs/flutter.log -- flutter test --no-pub --suppress-analytics
 
-# Build the macOS Apple-linked `libbleng_ffi.dylib` in its dedicated target directory.
+# Build the standalone test/dev dylib for processes without the SwiftPM plugin.
 [macos]
 macos-bleng-build:
     cargo build --locked --lib -p bleng-ffi --features native-apple-owner --target-dir .work/cargo-target/apple
@@ -41,10 +40,17 @@ macos-bleng-build:
 macos-smoke: macos-bleng-build
     cd {{ flutter_integration }} && BLENG_MACOS_SMOKE=1 BLENG_MACOS_DYLIB={{ quote(justfile_directory() + "/.work/cargo-target/apple/debug/libbleng_ffi.dylib") }} flutter test test/macos_ffi_smoke_test.dart --suppress-analytics
 
+# Build an isolated macOS Debug + Release app offline from existing DEV pub and Apple packages.
+[macos]
+macos-archive-smoke:
+    python -m tools.packaging.flutter_apple_smoke --dist {{quote(env_var_or_default("BLENG_DIST", justfile_directory() + "/dist"))}}
+
 # Analyze and run widget tests on both the quickstart sample and the RF consumer workbench.
 apps-test:
-    cd {{ flutter_quickstart }} && dart analyze --fatal-infos . && flutter test --suppress-analytics
-    cd {{ flutter_host }} && dart analyze --fatal-infos . && flutter test --suppress-analytics
+    cd {{ flutter_quickstart }} && dart analyze --fatal-infos .
+    @python -m tools.io.run_quiet --test --cwd {{ flutter_quickstart }} .work/logs/flutter-quickstart.log -- flutter test --no-pub --suppress-analytics
+    cd {{ flutter_host }} && dart analyze --fatal-infos .
+    @python -m tools.io.run_quiet --test --cwd {{ flutter_host }} .work/logs/flutter-host.log -- flutter test --no-pub --suppress-analytics
 
 # Combined offline Flutter package + consumer verification gate.
 gate: generated-check analyze test apps-test
@@ -54,25 +60,26 @@ consumer-android-minify:
     cd {{ flutter_host }} && flutter build apk --release --target-platform android-arm64,android-x64 --suppress-analytics
     pixi run -e android python -m tools.platform.android.minified_seam --expect-minified --apk {{ flutter_host }}/build/app/outputs/flutter-apk/app-release.apk
 
-# Build the formal Flutter consumer for macOS (bundles `bleng_ffi.framework` via `hook/build.dart`).
+# Link the staged static SwiftPM XCFramework and verify process exports in the macOS host.
 [macos]
-consumer-macos-build: macos-bleng-build
-    cd {{ flutter_host }} && flutter build macos --debug --suppress-analytics
+consumer-macos-build:
+    cd {{ flutter_host }} && env -u BLENG_MACOS_DYLIB -u BLENG_FFI_LIBRARY_PATH flutter build macos --debug --suppress-analytics
+    python {{ flutter_integration }}/scripts/generate-ios-ffi-anchor.py --check --macos-app {{ flutter_host }}/build/macos/Build/Products/Debug/flutter_bleng_host.app
 
-# Build the formal Flutter consumer for iOS Simulator (links staged `BlengFfi`).
+# Build the formal Flutter consumer for iOS Simulator (links staged `BlengFfiNative`).
 [macos]
 consumer-ios-sim-build:
     cd {{ flutter_host }} && flutter build ios --simulator --no-codesign --suppress-analytics
 
 # Build and sign the formal Flutter consumer for a physical iPhone using the local Apple Team ID
-# from `blehub.local.toml` (`[apple].development_team`) or `BLEHUB_APPLE_DEVELOPMENT_TEAM`.
+# from `blengine.local.toml` (`[apple].development_team`) or `BLENG_APPLE_DEVELOPMENT_TEAM`.
 [macos]
 consumer-ios-device-build:
     #!/usr/bin/env bash
     set -euo pipefail
-    team="$(python -c 'from tools.local_config import resolve_local_value; print(resolve_local_value("apple", "development_team", "BLEHUB_APPLE_DEVELOPMENT_TEAM", None).value or "")')"
+    team="$(python -c 'from tools.local_config import resolve_local_value; print(resolve_local_value("apple", "development_team", "BLENG_APPLE_DEVELOPMENT_TEAM", None).value or "")')"
     if [ -z "$team" ]; then
-        echo "missing [apple].development_team in blehub.local.toml or BLEHUB_APPLE_DEVELOPMENT_TEAM" >&2
+        echo "missing [apple].development_team in blengine.local.toml or BLENG_APPLE_DEVELOPMENT_TEAM" >&2
         exit 2
     fi
     (

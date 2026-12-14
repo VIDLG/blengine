@@ -2,13 +2,33 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_bleng/flutter_bleng.dart';
+
+import 'dual_probe.dart';
 import 'ids.dart';
 import 'run_status.dart';
 import 'scene_bridge.dart';
 import 'scene_harness_registry.dart';
 
 const String _planName = 'bleng-scene.json';
+const String _claimName = 'bleng-scene-claim.txt';
 const String _handoffDir = 'handoff';
+// Mobile projection of tests/scenes/spec/handoffs.json, pinned by test_handoff_vocabulary.py.
+const _handoffAcked = <String, bool>{
+  'subscription-enabled': false,
+  'subscription-disabled': false,
+  'connected': false,
+  'publish': true,
+  'hold-arm': true,
+  'hold-verify': true,
+  'hold-release': true,
+  'hold-reject': true,
+  'drop': true,
+  'withdraw': true,
+  'resume': true,
+  'background': true,
+  'activate': true,
+};
 const int _defaultStepTimeoutMs = 30000;
 const Duration _pollInterval = Duration(milliseconds: 50);
 const Duration _watcherPollInterval = Duration(milliseconds: 100);
@@ -27,10 +47,9 @@ String flutterDriverName([String? platformOS]) {
   }
 }
 
-String receiptFileName([String? runId]) =>
-    (runId != null && runId.isNotEmpty)
-        ? 'bleng-scene-receipt-$runId.json'
-        : 'bleng-scene-receipt.json';
+String receiptFileName([String? runId]) => (runId != null && runId.isNotEmpty)
+    ? 'bleng-scene-receipt-$runId.json'
+    : 'bleng-scene-receipt.json';
 
 class _ConditionCheck {
   const _ConditionCheck(this.matched, this.observed);
@@ -84,8 +103,8 @@ _ConditionCheck _checkCondition(
   final observed = text.isNotEmpty
       ? text
       : (spec.containsKey('enabled')
-          ? (!disabled ? 'enabled' : 'disabled')
-          : 'present');
+            ? (!disabled ? 'enabled' : 'disabled')
+            : 'present');
   return _ConditionCheck(true, observed);
 }
 
@@ -118,24 +137,31 @@ Future<void> _performHandoff(
   required int timeoutMs,
   required bool sequenced,
 }) async {
-  final reqName =
-      sequenced ? '$_handoffDir/${_padSeq(seq)}-$action.req' : '$_handoffDir/$action';
+  final acked = _handoffAcked[action];
+  if (acked == null) throw StateError('unsupported mobile handoff: $action');
+  final reqName = sequenced
+      ? '$_handoffDir/${_padSeq(seq)}-$action.req'
+      : '$_handoffDir/$action';
+  await bridge.writeText(reqName, '${jsonEncode(payload)}\n');
+  // A reader may first see a gate after the receipt. The next plan clears stale files.
+  if (!acked) return;
+
   final ackName = sequenced
       ? '$_handoffDir/${_padSeq(seq)}-$action.ack'
       : '$_handoffDir/$action-applied';
-  await bridge.writeText(reqName, '${jsonEncode(payload)}\n');
   final deadline = DateTime.now().millisecondsSinceEpoch + timeoutMs;
-  while (DateTime.now().millisecondsSinceEpoch < deadline) {
-    if (await bridge.exists(ackName)) {
-      await bridge.deletePath(reqName).catchError((_) {});
-      await bridge.deletePath(ackName).catchError((_) {});
-      return;
+  try {
+    while (DateTime.now().millisecondsSinceEpoch < deadline) {
+      if (await bridge.exists(ackName)) return;
+      await Future<void>.delayed(_pollInterval);
     }
-    await Future<void>.delayed(_pollInterval);
+    throw StateError(
+      'handoff $action timed out after ${timeoutMs}ms waiting for $ackName',
+    );
+  } finally {
+    await bridge.deletePath(reqName).catchError((_) {});
+    await bridge.deletePath(ackName).catchError((_) {});
   }
-  throw StateError(
-    'handoff $action timed out after ${timeoutMs}ms waiting for $ackName',
-  );
 }
 
 /// Executes one declarative `HarnessPlan` in-process and returns a schema-v1 receipt map.
@@ -145,6 +171,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
   SceneHarnessRegistry registry, {
   String? platformOS,
   bool resetBeforeRun = true,
+  Future<BlengCentral> Function() createCentral = createBlengCentral,
 }) async {
   final startedAt = DateTime.now().millisecondsSinceEpoch;
   final records = <Map<String, Object?>>[];
@@ -168,14 +195,31 @@ Future<Map<String, Object?>> executeHarnessPlan(
     await registry.resetSurface();
   }
 
+  final dual = DualProbe.supports(scene) ? DualProbe(createCentral) : null;
+  if (dual != null) {
+    failure = dual.prepare(plan, steps);
+  }
   var index = 0;
-  while (index < steps.length) {
+  while (failure == null && index < steps.length) {
     final step = steps[index];
     final op = (step['op'] as String?) ?? '';
     final stepStart = DateTime.now().millisecondsSinceEpoch;
     final timeoutMs = _stepTimeoutMs(step, defaultTimeout);
     try {
       switch (op) {
+        case 'dualProbe':
+          if (dual == null) throw StateError('unexpected dualProbe in $scene');
+          final observed = await dual.run(step['phase'] as String, timeoutMs);
+          records.add(<String, Object?>{
+            'index': index,
+            'op': op,
+            'step': step,
+            'ok': true,
+            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'observed': observed,
+          });
+          index += 1;
+
         case 'answerAlert':
           if (step['required'] == true) {
             throw StateError(
@@ -246,8 +290,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
 
         case 'background':
           final rawFor = step['for'];
-          final seconds =
-              rawFor is num && rawFor > 0 ? rawFor.toDouble() : 3.0;
+          final seconds = rawFor is num && rawFor > 0 ? rawFor.toDouble() : 3.0;
           const managedAfterDwell = <String>{'publish'};
           final afterDwell = <String>[];
           final coalescedIndices = <int>[];
@@ -319,9 +362,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
               'ok': true,
               'elapsed_ms': 0,
               'observed': extraOp == 'handoff'
-                  ? <String, Object?>{
-                      'handoff': extra['action'] ?? 'coalesced',
-                    }
+                  ? <String, Object?>{'handoff': extra['action'] ?? 'coalesced'}
                   : <String, Object?>{'active': true},
             });
           }
@@ -405,7 +446,9 @@ Future<Map<String, Object?>> executeHarnessPlan(
             await Future<void>.delayed(_pollInterval);
           }
           if (text == null) {
-            throw StateError('read $id failed: node absent after ${timeoutMs}ms');
+            throw StateError(
+              'read $id failed: node absent after ${timeoutMs}ms',
+            );
           }
           observations[alias] = text;
           records.add(<String, Object?>{
@@ -499,8 +542,9 @@ Future<Map<String, Object?>> executeHarnessPlan(
             throw StateError('tapUntil requires an until condition');
           }
           final rawMaxTaps = step['maxTaps'];
-          final maxTaps =
-              rawMaxTaps is num && rawMaxTaps > 0 ? rawMaxTaps.round() : 40;
+          final maxTaps = rawMaxTaps is num && rawMaxTaps > 0
+              ? rawMaxTaps.round()
+              : 40;
           final advanceKey = step['advance'] as String?;
           final deadline = DateTime.now().millisecondsSinceEpoch + timeoutMs;
           var matched = false;
@@ -589,8 +633,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
 
         case 'still':
           final rawFor = step['for'];
-          final seconds =
-              rawFor is num && rawFor > 0 ? rawFor.toDouble() : 1.0;
+          final seconds = rawFor is num && rawFor > 0 ? rawFor.toDouble() : 1.0;
           final waitDeadline =
               DateTime.now().millisecondsSinceEpoch + timeoutMs;
           var lastObserved = '';
@@ -656,13 +699,20 @@ Future<Map<String, Object?>> executeHarnessPlan(
         'step': step,
         'ok': false,
         'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+        if (op == 'dualProbe') 'observed': {'phase': step['phase']},
         'failure': message,
       });
       break;
     }
   }
 
-  await bridge.deletePath(_handoffDir);
+  if (failure != null && dual != null) {
+    try {
+      await dual.cleanup();
+    } catch (error) {
+      failure = '$failure; dual probe cleanup: $error';
+    }
+  }
   if (failure != null) {
     try {
       await registry.resetSurface();
@@ -703,6 +753,40 @@ void Function() startSceneWatcher(
     }
   }
 
+  Future<void> removeCurrentPlan(String runId) async {
+    // A successor can already be arriving when the receipt becomes visible.
+    final raw = await bridge.readText(_planName);
+    if (raw == null) return;
+    try {
+      final current = jsonDecode(raw);
+      if (current is! Map<String, Object?> || current['run_id'] != runId) {
+        return;
+      }
+    } on FormatException {
+      return;
+    }
+    await bridge.deletePath(_planName).catchError((_) {});
+  }
+
+  Future<void> planError(String failure, {String? scene, String? runId}) async {
+    final receipt = <String, Object?>{
+      'schema_version': 1,
+      'driver': flutterDriverName(platformOS),
+      'scene': scene ?? 'unknown',
+      'run_id': ?runId,
+      'verdict': 'plan-error',
+      'steps': <Object?>[],
+      'observations': <String, String>{},
+      'failure': failure,
+      'started_at_ms': DateTime.now().millisecondsSinceEpoch,
+      'duration_ms': 0,
+    };
+    await bridge.writeText(
+      receiptFileName(runId),
+      '${const JsonEncoder.withIndent('  ').convert(receipt)}\n',
+    );
+  }
+
   Future<void> tick() async {
     if (stopped || running) return;
     running = true;
@@ -728,29 +812,31 @@ void Function() startSceneWatcher(
           }
           parseFailureSince = null;
           await bridge.deletePath(_planName).catchError((_) {});
-          final receipt = <String, Object?>{
-            'schema_version': 1,
-            'driver': flutterDriverName(platformOS),
-            'scene': 'unknown',
-            'verdict': 'plan-error',
-            'steps': <Object?>[],
-            'observations': <String, String>{},
-            'failure': 'invalid plan JSON: $err',
-            'started_at_ms': DateTime.now().millisecondsSinceEpoch,
-            'duration_ms': 0,
-          };
-          await bridge.writeText(
-            receiptFileName(),
-            '${const JsonEncoder.withIndent('  ').convert(receipt)}\n',
-          );
+          await planError('invalid plan JSON: $err');
           return;
         }
         final runId = plan['run_id'] as String?;
-        if (runId != null && seenRunIds.contains(runId)) {
-          await bridge.deletePath(_planName).catchError((_) {});
-          return;
-        }
-        if (runId != null) {
+        if (runId != null && runId.isNotEmpty) {
+          final bool duplicate;
+          try {
+            duplicate =
+                seenRunIds.contains(runId) ||
+                await bridge.exists(receiptFileName(runId)) ||
+                (await bridge.readText(_claimName))?.trim() == runId.trim();
+            if (!duplicate) await bridge.writeText(_claimName, runId);
+          } catch (err) {
+            await planError(
+              'cannot claim scene: $err',
+              scene: plan['scene'] as String?,
+              runId: runId,
+            );
+            await removeCurrentPlan(runId);
+            return;
+          }
+          if (duplicate) {
+            await removeCurrentPlan(runId);
+            return;
+          }
           rememberRunId(runId);
         } else {
           await bridge.deletePath(_planName).catchError((_) {});
@@ -765,9 +851,7 @@ void Function() startSceneWatcher(
           receiptFileName(runId),
           '${const JsonEncoder.withIndent('  ').convert(receipt)}\n',
         );
-        if (runId != null) {
-          await bridge.deletePath(_planName).catchError((_) {});
-        }
+        if (runId != null && runId.isNotEmpty) await removeCurrentPlan(runId);
       } else {
         parseFailureSince = null;
       }

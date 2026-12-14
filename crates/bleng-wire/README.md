@@ -22,7 +22,7 @@ flowchart LR
 
 | Item | Meaning |
 |---|---|
-| `PROTOCOL_VERSION`, `MAX_REQUEST_FRAME_BYTES`, `MAX_RESPONSE_FRAME_BYTES` | wire revision (10), inbound request guard (64 KiB), and outbound response guard (4 MiB); the daemon compares the version **exactly** at `hello`, so any shape change bumps it |
+| `PROTOCOL_VERSION`, `MAX_REQUEST_FRAME_BYTES`, `MAX_RESPONSE_FRAME_BYTES` | wire revision (11), inbound request guard (64 KiB), and outbound response guard (4 MiB); the daemon compares the version **exactly** at `hello`, so any shape change bumps it |
 | `ClientRequest` | everything a front end may ask for (`hello`, `status`, `cancel`, `scanStart`, `scanStop`, `scanWatch`, `connect`, `disconnect`, `discoverGatt`, read/write characteristic and descriptor, `readRssi`, `queryMtu`, `requestMtu`, `setConnectionPriority`, `refreshGattCache`, `createBond`, `removeBond`, `queryDevices`, `adoptPeripheral`, `adoptPlatform`, `subscribe`, `unsubscribe`, `quit`) |
 | `ServerFrame` | everything a daemon answers with, one variant per answer kind |
 | `to_json`, `parse_request` | the one-JSON-object-per-message text form the WebSocket carrier uses; `parse_request` returns `serde_json`'s own error, because length-prefix framing belongs to `bleng-server` (`frame::JsonCodec`, `frame::FrameError`) |
@@ -32,6 +32,12 @@ flowchart LR
 | the runtime vocabulary this wire carries (`OperationKind`, `ConnectionEndReason`, `NotificationEndReason`, `CompanionPresence`) | re-exported from `bleng-core`: the runtime produces the fact and the wire carries the same type, with its spelling written as a serde attribute |
 | the wire-only vocabulary (`ScanState`, `ErrorCategory`, `AdoptSource`, `Subscription`) | closed sets that are the client protocol's, not a runtime fact |
 | `ts/` | generated TypeScript — **one** `index.ts` for the whole schema |
+
+Upgrade both peers together. Version 11 adds targeted `requestId` cancellation, requires
+`subscription` on notification values and adds the unsolicited `gattInvalidated` frame. Its
+`connection` and `session` identify the exact topology to discard. The link can remain connected.
+Version 10 could silently ignore the target and cancel
+a different connect. Never retry a rejected handshake with an older version.
 
 Wire rules, in one sentence: **ids are decimal strings, bytes are base64, absent is `null`, every
 JSON key and every tagged-enum `type` is camelCase, and the label-bearing enums spell a variant the
@@ -93,8 +99,8 @@ too. Instead `bleng-core` derives serde behind `wire` and ts-rs behind `ts`; thi
 records and owns only what the client conversation adds. A phone build that never names `wire`
 carries no serde.
 
-Every carrier (socket, stdio, WebSocket, in-process pipe) and the Tauri adapter's tests speak these
-types.
+The daemon uses these types over Unix sockets, stdio and WebSocket. Server tests also run the
+same protocol over an in-process pipe.
 
 ## The generated TypeScript is checked in — and gated
 

@@ -16,10 +16,14 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from tests.peripherals.nrf52840 import fixture_session
-from tests.peripherals.nrf52840.direct_fixture import DirectFixture
-from tests.peripherals.nrf52840.gap_commands import GAP_IO_CAP_NO_INPUT_NO_OUTPUT
-from tests.peripherals.nrf52840.resource_lease import canonical_identity, port_lease
+from tests.peripherals.nrftest_fixture import fixture_session
+from tests.peripherals.nrftest_fixture.direct_fixture import DirectFixture
+from tests.peripherals.nrftest_fixture.gap_commands import GAP_IO_CAP_NO_INPUT_NO_OUTPUT
+from tests.peripherals.nrftest_fixture.resource_lease import (
+    canonical_identity,
+    port_lease,
+)
+
 from tools.platform.android import app_ipc as android_ipc
 from tools.platform.ios import app_ipc as ios_ipc
 from tools.rf import android_runner

@@ -1,13 +1,35 @@
-# Tauri and React Native adapters: one runtime, two bindings
+# Tauri and React Native bindings for BLEngine
 
-> **2026-12 architecture update:** Both adapters (plus Flutter) now converge on the same pull-lane + `events()` `AsyncIterable` / `Stream` + throwing `BlengOperation` / `Capability` model (`isBlengError` / `isBlengTimeout`, `beginAdoptPlatform` / `begin_adopt_platform`, `10 s` default timeout) over `crates/bleng`, `backends/{apple,android}`, and `BlengSeam`. The historical sections below preserve the original 2026-11 design comparison; see [`integrations/tauri-plugin-bleng/API.md`](../../../integrations/tauri-plugin-bleng/API.md) and [`integrations/react-native-bleng/API.md`](../../../integrations/react-native-bleng/API.md) for current contracts.
+## Current adapter boundaries
 
-Two framework adapters expose the same BLE owner. This page records what they share, what they
-deliberately do differently, where the local `session` belongs, and why UniFFI appears on one side
-of the boundary and not the other. It exists so the Tauri plugin can be judged against the right
-yardstick instead of against the daemon next to it.
+Both adapters use the `Bleng` engine in `crates/bleng` and the Rust backends in `backends/apple`
+and `backends/android`. The desktop daemon uses `bleng-server` for sessions and leases and
+`bleng-wire` for its protocol. Neither adapter depends on those crates.
 
-Related: [`../react-native/pending-operation-layer.md`](../react-native/pending-operation-layer.md) (earlier Tauri/Swift spike notes were retired with the Swift backend).
+| Binding | How it reaches `Bleng` | Operation failures in JavaScript |
+|---|---|---|
+| [React Native](../../../integrations/react-native-bleng/API.md) | Generated `ubrn` JSI bindings call `bleng-ffi` on iOS and Android. `begin*` returns a native handle synchronously. | `BlengOperationError` |
+| [Tauri](../../../integrations/tauri-plugin-bleng/API.md) | [`init(BackendChoice)`](../../../integrations/tauri-plugin-bleng/src/lib.rs) assembles `Bleng` directly on macOS, iOS and Android. The guest awaits `begin*` over IPC and wraps the returned ID. | `BlengError` |
+
+On Android, both adapters initialize `BlengSeam`. Tauri compiles the Java sources in its
+[Android subproject](../../../integrations/tauri-plugin-bleng/android/build.gradle.kts).
+React Native gets the compiled classes from the AAR it shares with Flutter.
+
+Both JS APIs pull events through `nextEvent` or `events()` and expose `isBlengError` and
+`isBlengTimeout`. [`bleng-core`](../../../crates/bleng-core/src/contract/facts.rs) defines
+`FailureDomain` and `OperationFailure`. The [engine](../../../crates/bleng/src/failure.rs) maps
+errors to those records for both adapters and [Flutter](../../../integrations/flutter-bleng/API.md).
+
+The Tauri guest imports generated types from `@blengine/bleng-core`. React Native uses its
+`ubrn` bindings. Both packages take their shared JS helpers from
+[`tools/abi/shared-js.ts`](../../../tools/abi/shared-js.ts). See the
+[operation lifecycle](../react-native/pending-operation-layer.md) and
+[native package channels](native-package-channels.md) for details.
+
+> **Historical comparison from November 2026**
+>
+> The sections from “Scope” through “One failure table, two transports” preserve the original
+> design, crate names, API examples and test results. Use the linked API references above for current behavior.
 
 ## Scope
 

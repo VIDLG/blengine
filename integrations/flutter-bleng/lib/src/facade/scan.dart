@@ -43,24 +43,22 @@ class BlengScanOptions {
   final bool allowDuplicates;
 
   core.ScanOptions toCore() => core.ScanOptions(
-        serviceUuids:
-            serviceUuids.map((u) => core.BluetoothUuid(value: u)).toList(),
-        namePrefix: namePrefix,
-        exactName: exactName,
-        companyId: companyId,
-        minRssi: minRssi,
-        manufacturerData: manufacturerData,
-        android: android,
-        allowDuplicates: allowDuplicates,
-      );
+    serviceUuids: serviceUuids
+        .map((u) => core.BluetoothUuid(value: u))
+        .toList(),
+    namePrefix: namePrefix,
+    exactName: exactName,
+    companyId: companyId,
+    minRssi: minRssi,
+    manufacturerData: manufacturerData,
+    android: android,
+    allowDuplicates: allowDuplicates,
+  );
 }
 
 /// Service data advertised for one service UUID.
 class BlengServiceData {
-  const BlengServiceData({
-    required this.serviceUuid,
-    required this.payload,
-  });
+  const BlengServiceData({required this.serviceUuid, required this.payload});
 
   final String serviceUuid;
   final Uint8List payload;
@@ -163,7 +161,7 @@ class BlengScan {
 
   final Queue<BlengScanEvent> _buffered = Queue<BlengScanEvent>();
   bool _detached = false;
-  int _generation = 0;
+  final _guard = LanePullGuard('another scan pull is pending');
 
   /// Whether this scan handle currently observes an active scan.
   bool get isScanning {
@@ -220,14 +218,14 @@ class BlengScan {
     if (_buffered.isNotEmpty) {
       return _buffered.removeFirst();
     }
-    final generation = _generation;
+    // Native may have drained the batch before Dart receives its completion.
+    _guard.acquire();
     try {
       final batch = await _scan.nextObservations(
         maxItems: _scanBatchSize,
         timeoutMs: timeoutMs,
       );
-      final items = _toScanBatch(batch, _isOwnerAvailable);
-      if (_detached || _generation != generation) {
+      if (_detached) {
         throw const BlengOperationException(
           BlengFailureInfo(
             domain: core.FailureDomain.delivery,
@@ -242,6 +240,7 @@ class BlengScan {
           BlengEnd(reason: BlengEndReason.ownerClosed),
         );
       }
+      final items = _toScanBatch(batch, _isOwnerAvailable);
       final first = items.first;
       for (var i = 1; i < items.length; i++) {
         _buffered.addLast(items[i]);
@@ -251,6 +250,8 @@ class BlengScan {
       rethrow;
     } catch (error) {
       throw BlengOperationException(toFfiFailure(error, _scanBridgeMessage));
+    } finally {
+      _guard.release();
     }
   }
 
@@ -260,13 +261,13 @@ class BlengScan {
   /// to stop the radio scan.
   Stream<BlengScanEvent> events({
     Duration pollTimeout = defaultStreamPollTimeout,
-  }) =>
-      pullLaneStream<BlengScanEvent>(
-        nextEvent: nextEvent,
-        isTerminal: (event) => event is BlengScanEnded,
-        onDetach: detach,
-        pollTimeout: pollTimeout,
-      );
+  }) => pullLaneStream<BlengScanEvent>(
+    guard: _guard,
+    nextEvent: nextEvent,
+    isTerminal: (event) => event is BlengScanEnded,
+    onDetach: detach,
+    pollTimeout: pollTimeout,
+  );
 
   /// Submits a scan stop operation.
   BlengOperation<void> beginStop() {
@@ -285,7 +286,6 @@ class BlengScan {
   /// Detaches local observation without stopping the underlying scan.
   void detach() {
     _detached = true;
-    _generation += 1;
     _buffered.clear();
     try {
       _scan.detach();
@@ -304,8 +304,9 @@ List<BlengScanEvent> _toScanBatch(
       BlengScanAdvertisement(
         peripheral: BlengPeripheral(adv.peripheral, isOwnerAvailable),
         localName: adv.localName,
-        advertisedServices:
-            adv.advertisedServices.map((uuid) => uuid.value).toList(),
+        advertisedServices: adv.advertisedServices
+            .map((uuid) => uuid.value)
+            .toList(),
         manufacturerData: adv.manufacturerData
             .map(
               (entry) => core.ManufacturerData(

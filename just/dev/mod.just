@@ -1,7 +1,7 @@
 # Local developer workstation utilities (toolchain report, sccache, Mutagen sync).
 set working-directory := "../.."
 
-# Print resolved machine-local paths and endpoint settings (`blehub.local.toml`).
+# Print resolved machine-local paths and endpoint settings (`blengine.local.toml`).
 toolchain-paths:
     python -m tools.local_config report
 
@@ -9,7 +9,7 @@ toolchain-paths:
 sccache-stats:
     sccache --show-stats
 
-# Start the local Mutagen project using .gitignore and blehub.local.toml.
+# Start the local Mutagen project using .gitignore and blengine.local.toml.
 mutagen-sync-create host="" mutagen_exe="" user="" remote_path="" session_name="":
     python -m tools.mutagen_sync start --host {{ quote(host) }} --executable {{ quote(mutagen_exe) }} --user {{ quote(user) }} --remote-path {{ quote(remote_path) }} --session-name {{ quote(session_name) }}
 
