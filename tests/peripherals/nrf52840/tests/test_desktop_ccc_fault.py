@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from tests.peripherals.nrftest_fixture import fault_control as fault
+from nrftest.btp import fault
 
 from .. import desktop_ccc_fault, direct_fixture
 from ..cancellation_control import write_document

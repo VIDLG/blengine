@@ -7,13 +7,11 @@ import os
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime
-from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tests.peripherals.nrftest_fixture import fixture_session
-from tests.peripherals.nrftest_fixture.fault_control import (
+from nrftest.btp.fault import (
     Operation,
     Phase,
     Ticket,
@@ -22,9 +20,11 @@ from tests.peripherals.nrftest_fixture.fault_control import (
     owner_nonce,
     ticket_document,
 )
+from nrftest.fixture import session as fixture_session
+from nrftest.resources import image_path
+from nrftest.testing.fault_emulator import read_receipt
 
 from tests.peripherals.nrf52840 import cancellation_control as control_api
-from tests.peripherals.nrf52840.support.fault_emulator import read_receipt
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -32,14 +32,7 @@ ROOT = Path(__file__).resolve().parents[4]
 def write_v2_inputs(root: Path, variant: str = "a") -> tuple[Path, Path]:
     """Synthetic test-only digest; never export or authorize a physical image."""
     source = ROOT / "tests/peripherals/nrf52840/firmware"
-    contract = json.loads(
-        (
-            files("tests.peripherals.nrftest_fixture")
-            / "firmware"
-            / "images"
-            / f"multifunction-rf-v2-{variant}.json"
-        ).read_bytes()
-    )
+    contract = json.loads(image_path(f"multifunction-rf-v2-{variant}").read_bytes())
     contract.pop("settings")
     profile = json.loads(
         (source / f"profiles/multifunction-rf-v2-{variant}.json").read_bytes()

@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.peripherals.nrftest_fixture import profile
+from nrftest import profile
 
 from tools.rf import probe_ios_loss as loss
 from tools.scenes import receipts

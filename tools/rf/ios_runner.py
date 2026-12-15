@@ -25,12 +25,12 @@ from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
-from tests.peripherals.nrftest_fixture import fixture_session
-from tests.peripherals.nrftest_fixture.direct_fixture import (
+from nrftest.fixture import session as fixture_session
+from nrftest.fixture.direct import (
     DirectFixture,
     FixtureConstructionError,
 )
-from tests.peripherals.nrftest_fixture.resource_lease import (
+from nrftest.resource_lease import (
     canonical_identity,
     port_lease,
 )
@@ -681,8 +681,8 @@ def run_ios_scene(
         result["cleanup_order"].append("scan.run-prepared")
 
         def recover_inner_result() -> None:
-            inner = fixture_session._json(
-                fixture_session._read_bytes(attempt / "scan/result.json")
+            inner = fixture_session.parse_strict_json(
+                fixture_session.read_regular_bytes(attempt / "scan/result.json")
             )
             if (
                 inner.get("scope"),
@@ -802,7 +802,7 @@ def run_ios_scene(
             _remaining(cleanup_deadline)
             if result["cleanup_errors"]:
                 raise RuntimeError("; ".join(result["cleanup_errors"]))
-            raw = fixture_session._read_bytes(attempt / "prepared-result.json")
+            raw = fixture_session.read_regular_bytes(attempt / "prepared-result.json")
             if prepared_sha is None or hashlib.sha256(raw).hexdigest() != prepared_sha:
                 raise RuntimeError(
                     "prepared managed scan result changed before phone release"

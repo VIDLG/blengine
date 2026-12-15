@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tests.peripherals.nrftest_fixture.profile import multifunction_profile
+from nrftest.profile import multifunction_profile
 
 from tests.peripherals.nrf52840 import cancellation_control as control_api
 

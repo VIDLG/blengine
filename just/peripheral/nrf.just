@@ -19,7 +19,7 @@ nrf52840-inventory:
 # Read the installed image identity from the physical DK control plane.
 # This never flashes, resets, advertises, or infers identity from a local build.
 nrf52840-attestation probe_serial output:
-    python -m tests.peripherals.nrftest_fixture.attestation --probe-serial {{ quote(probe_serial) }} --output {{ quote(output) }}
+    python -m nrftest.fixture.capture --probe-serial {{ quote(probe_serial) }} --output {{ quote(output) }}
 
 # Run the non-destructive Core/GAP/GATT/profile doctor over the configured serial port.
 nrf52840-doctor:

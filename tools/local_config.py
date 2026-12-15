@@ -180,7 +180,6 @@ def report() -> None:
         print(f"{name}_root_source={configured.source}")
 
     for table, key, environment_variable in (
-        ("toolchains", "nrftest_root", "BLENG_NRFTEST_ROOT"),
         ("tools", "nrfutil_home", "BLENG_NRFUTIL_HOME"),
         ("peripheral_nrf52840", "port", "BLENG_NRF52840_PORT"),
         (

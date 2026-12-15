@@ -39,7 +39,7 @@ from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
-from tests.peripherals.nrftest_fixture.fault_control import (
+from nrftest.btp.fault import (
     REJECT_ATT_RESULT,
     Decision,
     Operation,

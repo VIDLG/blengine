@@ -10,10 +10,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from tests.peripherals.nrftest_fixture.fixture_contract import (
+from nrftest.fixture.contract import (
     MULTIFUNCTION_CAPABILITIES,
 )
-from tests.peripherals.nrftest_fixture.fixture_session import (
+from nrftest.fixture.session import (
     FixtureSession,
     verify_receipt,
 )
@@ -396,7 +396,7 @@ class ControlRelay:
             or names.count(boundary_name) != 1
         ):
             raise ValueError("RF signal lacks matching physical boundary")
-        from tests.peripherals.nrftest_fixture.fault_control import (
+        from nrftest.btp.fault import (
             Operation,
             Outcome,
             Phase,
@@ -530,7 +530,7 @@ def validate_preparation(
     armed_at: float,
 ) -> None:
     """Validate continuous flow-8 preparation without weakening the hold ledger."""
-    from tests.peripherals.nrftest_fixture.gap_commands import (
+    from nrftest.btp.gap import (
         GAP_DEVICE_CONNECTED,
         GAP_DEVICE_DISCONNECTED,
     )
@@ -646,7 +646,7 @@ def validate_preparation(
 
 def check_physical_evidence(path: Path | None, log: str, service_uuid: str) -> None:
     """Offline gate: correlate physical boundaries with the frozen live receipt."""
-    from tests.peripherals.nrftest_fixture.fixture_session import (
+    from nrftest.fixture.session import (
         REQUEST_NAME,
         load_session,
         load_session_profile,
@@ -734,7 +734,7 @@ def check_physical_evidence(path: Path | None, log: str, service_uuid: str) -> N
     if not isinstance(boundaries, list) or len(boundaries) != len(names):
         raise ValueError("physical boundary coverage is incomplete")
     times: list[float] = []
-    from tests.peripherals.nrftest_fixture.fault_control import (
+    from nrftest.btp.fault import (
         Operation,
         Phase,
         decode_status,

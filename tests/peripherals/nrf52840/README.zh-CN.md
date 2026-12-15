@@ -13,7 +13,7 @@ flowchart TD
 
 ## 冻结的 A/B 输入
 
-`nrftest/host/nrftest_fixture/` 是直连驱动、原生 `DeviceLease`、协议编解码和固件输入的唯一来源，A/B 镜像声明位于 `firmware/images/`。BLEngine 通过[测试 ZIP](../nrftest-fixture.zip) 及[摘要](../nrftest-fixture.zip.sha256)固定这些源码和输入。两块 DK 均已刷写 Zephyr `d3e0d6716ef8` 的最终两遍构建产物。即时 BTP 读回与各自契约一致，含中性命名的 profile ID、广播名和有序能力列表。
+`nrftest`（`src/nrftest/`、`firmware/`、`profiles/`）是直连驱动、原生 `DeviceLease`、协议编解码和静态固件输入的唯一来源（Python 侧通过 `nrftest.resources` 访问）。BLEngine 通过 `pixi.toml` / `pixi.lock` 固定打包后的 `nrftest` wheel。两块 DK 均已刷写 Zephyr `d3e0d6716ef8` 的最终两遍构建产物。即时 BTP 读回与各自契约一致，含中性命名的 profile ID、广播名和有序能力列表。
 
 | 输入 | A（`dk_a`） | B（`dk_b`） |
 |---|---|---|
@@ -23,16 +23,16 @@ flowchart TD
 | 能力 | 统一 15 项有序能力（含 `att-fault-hold-timeout-40000`、`att-fault-value-244`、`att-reject-error-v1`、`notification-tx-observation-v1`） | 与 A 完全一致的统一 15 项有序能力 |
 | 主服务 UUID | `fd600000-0000-4000-8000-000000000000` | `fd700000-0000-4000-8000-000000000000` |
 
-在 BLEngine 根目录执行 `pixi run just peripheral::profiles-check`。它逐字节比对两份 profile、两份契约与 ZIP 内副本，并检查两个槽位身份各异、GATT 语义一致。
+在 BLEngine 根目录执行 `pixi run just peripheral::profiles-check`。它通过 `nrftest.resources` 逐字节比对两份 profile、两份契约与已安装 `nrftest` wheel 内的副本，并检查两个槽位身份各异、GATT 语义一致。
 
 宿主按冻结的 profile 通过 BTP 下发广播数据、GATT 值和描述符。两个槽位的厂商 ID 都是 `0x0059`，载荷不同。`read-only` 的值 `READ_1` 与 `updates` 的描述 `Events` 可区分两个读取目标。选择目标特征下的 `0x2902` 描述符，数据库中第一个 CCC 可能属于其他特征。
 
-`nrftest/host/nrftest_fixture/firmware/contracts/multifunction-rf-v2-{a,b}.json` 是唯一的现行契约。旧版 v1 / 旧品牌契约与 `installed-v2.json` 兼容层均已退役；`prepare_session()` 与 `attest_session()` 严格要求中性 v2 身份和统一的 15 项能力集。
+`nrftest/firmware/contracts/multifunction-rf-v2-{a,b}.json`（经由 `nrftest.resources.contract_path` 读取）是唯一的现行契约。旧版 v1 / 旧品牌契约与 `installed-v2.json` 兼容层均已退役；`prepare_session()` 与 `attest_session()` 严格要求中性 v2 身份和统一的 15 项能力集。
 
 ## 安全启动会话
 
 1. 在本机配置 `blengine.local.toml` 的 `peripheral_nrf52840.devices` 下填写每块 DK 的完整 USB 序列号、BTP 端口和 profile，参见[配置示例](../../../blengine.local.example.toml)。该文件不纳入版本控制。双连接需要两块独立开发板，各自冻结请求并取得实时证明。
-2. 驱动按规范化的 USB 身份加锁，重新核对端口并匹配请求后才打开串口。所有 `nrftest` CLI 探针均直接经由 `nrftest_fixture` 复用同一把物理锁（AutoPTS 与 `socat` 已退役）。禁止在已租用的 DK 上另开传输通道。
+2. 驱动按规范化的 USB 身份加锁，重新核对端口并匹配请求后才打开串口。所有 `nrftest` CLI 探针均直接经由 `nrftest.btp` / `nrftest.fixture` 复用同一把物理锁（AutoPTS 与 `socat` 已退役）。禁止在已租用的 DK 上另开传输通道。
 3. 驱动通过 BTP 读取已装镜像身份，在配置 GATT 或广播前确认故障引擎空闲且对端未连接。拒绝接管未知会话。故障票据结算、迟到事件排空和清理均在同一条传输通道与同一租约内完成。
 4. 每次会话都要声明[广播策略](advertising-policy.md)。固件默认 `one-shot`，桌面会话准备工具默认 `persistent`。[Tauri 恢复和指示场景](../../../docs/testing/desktop.zh-CN.md)各自在 `dk_a` 上新建 `one-shot` 会话。
 
@@ -42,7 +42,7 @@ flowchart TD
 
 BLEngine 的 [DirectFixture 子类](direct_fixture.py)继承包内的 `DirectFixture`，导入时别名为 `FixtureSessionDriver`。子类只增加测试宿主的场景文件交接。[Provider](provider.py)负责启动、就绪检查和关闭本次启动的进程。应用执行生产 BLE 命令并上报观测，UART 由 Mac 控制。RN 工作台切换视图时须保留当前运行。
 
-注入故障前先连接并发现目标属性。宿主核验对端、句柄和初始状态，收到 `ARMED` 后才放行应用操作。只有匹配的 `HELD` 回执能证明已捕获请求。包内 `nrftest_fixture.fault_control` 实现厂商服务及索引 `0xff/0xff`、协议 v2 和操作码 `0x10–0x16`。三类操作共用一个槽位。无响应写命令、准备写和长写不能占用该槽位。
+注入故障前先连接并发现目标属性。宿主核验对端、句柄和初始状态，收到 `ARMED` 后才放行应用操作。只有匹配的 `HELD` 回执能证明已捕获请求。包内 `nrftest.btp.fault` 实现厂商服务及索引 `0xff/0xff`、协议 v2 和操作码 `0x10–0x16`。三类操作共用一个槽位。无响应写命令、准备写和长写不能占用该槽位。
 
 | 场景 | 必须取得的证据 |
 |---|---|
@@ -78,11 +78,11 @@ pixi run just tauri::android-managed-sequence --help
 pixi run just tauri::ios-managed-sequence --help
 ```
 
-无硬件回归可用 `pixi run just test::nrf52840` 单独检查夹具，或用 `pixi run just test::tools-fixture` 一并检查工具和夹具。[本地测试](tests/)覆盖交接、准入、回滚和清理。实机代码不引用[合成辅助模块](support/)。通用驱动和协议回归由 `nrftest/tests/unit/direct/` 维护。
+无硬件回归可用 `pixi run just test::nrf52840` 单独检查夹具，或用 `pixi run just test::tools-fixture` 一并检查工具和夹具。[本地测试](tests/)覆盖交接、准入、回滚和清理。通用仿真器与合成夹具资源位于 `nrftest.testing`；[本地辅助目录](support/)仅保留 BLEngine 场景辅助且实机代码不引用。通用驱动和协议回归由 `nrftest/tests/{btp,core,fixture,testing}/` 维护。
 
 ## 固件构建与刷写
 
-在 `nrftest` 根目录使用已配置的工具链执行固件命令。从 `host/nrftest_fixture/firmware/` 选择同槽位的声明和 profile。使用本次构建打印的 `build_dir/images/<image_id>/nrftest-build-manifest.json`。
+在 `nrftest` 根目录使用已配置的工具链执行固件命令。从 `firmware/images/` 与 `profiles/` 选择同槽位的声明和 profile。使用本次构建打印的 `build_dir/images/<image_id>/nrftest-build-manifest.json`。
 
 ```text
 pixi run just firmware-build-dk-image <declaration.json> <profile.json>

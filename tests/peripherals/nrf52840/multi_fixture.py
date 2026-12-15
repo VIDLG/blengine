@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from tests.peripherals.nrftest_fixture import fixture_session, resource_lease
+from nrftest import resource_lease
+from nrftest.fixture import session as fixture_session
 
 from tools.local_config import LOCAL_CONFIG_PATH, PROJECT_ROOT
 

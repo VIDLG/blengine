@@ -13,8 +13,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import cast
 
-from tests.peripherals.nrftest_fixture import fixture_session, resource_lease
-from tests.peripherals.nrftest_fixture import profile as nrf_profile
+from nrftest import profile as nrf_profile
+from nrftest import resource_lease
+from nrftest.fixture import session as fixture_session
 
 from tests.peripherals.nrf52840 import desktop_session
 from tools.io import evidence_io

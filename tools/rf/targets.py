@@ -11,9 +11,9 @@ derivations; the profile stays the only source.
 
 from __future__ import annotations
 
-from tests.peripherals.nrftest_fixture import fixture_session
-from tests.peripherals.nrftest_fixture.fixture_session import FixtureSession
-from tests.peripherals.nrftest_fixture.profile import (
+from nrftest.fixture import session as fixture_session
+from nrftest.fixture.session import FixtureSession
+from nrftest.profile import (
     PROPERTY_BITS,
     ProfilePlan,
     load_profile,

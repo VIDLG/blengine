@@ -12,11 +12,12 @@ import uuid
 from builtins import BaseExceptionGroup
 from pathlib import Path
 
-from tests.peripherals.nrftest_fixture import fixture_session, profile
-from tests.peripherals.nrftest_fixture.fault_control import (
+from nrftest import profile
+from nrftest.btp.fault import (
     REJECT_ATT_RESULT,
     valid_reject_att_error,
 )
+from nrftest.fixture import session as fixture_session
 
 from tests.peripherals.nrf52840 import (
     desktop_ccc_fault,

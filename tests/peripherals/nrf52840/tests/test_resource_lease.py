@@ -1,4 +1,4 @@
-"""Hardware-free checks of the pinned runtime against a configured nrftest checkout."""
+"""Verify installed nrftest package interop, profile agreement, and cross-process leases."""
 
 from __future__ import annotations
 
@@ -13,98 +13,50 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.peripherals.nrftest_fixture import direct_fixture, resource_lease
-from tests.peripherals.nrftest_fixture.fixture_contract import load_contract
-from tests.peripherals.nrftest_fixture.fixture_session import load_session_profile
-from tests.peripherals.nrftest_fixture.profile import (
-    PERMISSION_READ,
-    PERMISSION_WRITE,
-    PROPERTY_BITS,
-)
-
-from tools import local_config
+from nrftest import resource_lease
+from nrftest.fixture import direct as direct_fixture
+from nrftest.fixture.contract import load_contract
+from nrftest.fixture.session import load_session_profile
+from nrftest.profile import PERMISSION_READ, PERMISSION_WRITE, PROPERTY_BITS
+from nrftest.profile_schema import PeripheralProfile
+from nrftest.resources import contract_path, image_path, profile_path
 
 
 class FixtureInteropTests(unittest.TestCase):
-    def setUp(self) -> None:
-        configured = local_config.resolve_local_value(
-            "toolchains", "nrftest_root", "BLENG_NRFTEST_ROOT", None
-        ).value
-        if configured is None:
-            self.skipTest("cross-repo tests require a configured nrftest checkout")
-        self.root = Path(configured).expanduser().resolve()
-
-    def test_exported_fixture_runtime_matches_checkout(self) -> None:
-        runtime = Path(__file__).absolute().parents[2] / "nrftest-fixture.zip"
-        for module in (resource_lease, direct_fixture):
-            self.assertTrue(Path(module.__file__).is_relative_to(runtime))
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "tools.export_fixture_runtime",
-                "--check",
-                "--output",
-                str(runtime),
-            ],
-            cwd=self.root,
-            text=True,
-            capture_output=True,
-            timeout=15,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_frozen_profiles_agree_with_the_firmware_builders_interpretation(
+    def test_installed_nrftest_package_provides_fixture_runtime_and_declarations(
         self,
     ) -> None:
+        for module in (resource_lease, direct_fixture):
+            self.assertIsNotNone(module.__file__)
+            self.assertTrue(Path(str(module.__file__)).is_file())
+        for helper in (profile_path, image_path, contract_path):
+            for slot in ("a", "b"):
+                entry = helper(f"multifunction-rf-v2-{slot}")
+                self.assertTrue(
+                    entry.is_file(), f"missing bundled declaration: {entry}"
+                )
+
+    def test_frozen_profiles_agree_with_nrftest_profile_schema(self) -> None:
         firmware = Path(__file__).parents[1] / "firmware"
         for slot in ("a", "b"):
             name = f"multifunction-rf-v2-{slot}.json"
-            declaration = self.root / "host/nrftest_fixture/firmware/images" / name
             source = firmware / "profiles" / name
+            bundled_profile = profile_path(name)
             with self.subTest(slot=slot):
-                result = json.loads(
-                    subprocess.check_output(
-                        [
-                            sys.executable,
-                            "-m",
-                            "tools.profile_check",
-                            "--profile",
-                            str(source),
-                            "--image-declaration",
-                            str(declaration),
-                        ],
-                        cwd=self.root,
-                        text=True,
-                        timeout=15,
-                    )
+                self.assertEqual(
+                    hashlib.sha256(source.read_bytes()).hexdigest(),
+                    hashlib.sha256(bundled_profile.read_bytes()).hexdigest(),
                 )
-
+                parsed = PeripheralProfile.load(source)
                 plan = load_session_profile(
                     load_contract(firmware / "contracts" / name), source
                 )
-                self.assertEqual(
-                    result["source_sha256"],
-                    hashlib.sha256(source.read_bytes()).hexdigest(),
-                )
-                self.assertEqual(
-                    result["image_declaration"], json.loads(declaration.read_bytes())
-                )
-                self.assertEqual(result["profile_id"], plan.profile_id)
-                self.assertEqual(
-                    result["advertising"],
-                    {
-                        "local_name": plan.local_name,
-                        "require_local_name": plan.require_local_name,
-                        "service_uuids": [plan.service_uuid],
-                    },
-                )
-                self.assertEqual(result["root_service_uuid"], plan.service_uuid)
-                self.assertEqual(
-                    result["notification_value_hex"], plan.notification_value.hex()
-                )
-                signature = result["semantic_signature"]
+                self.assertEqual(parsed.profile_id, plan.profile_id)
+                self.assertEqual(parsed.local_name, plan.local_name)
+                self.assertEqual(parsed.require_local_name, plan.require_local_name)
+                self.assertEqual(parsed.service.uuid, plan.service_uuid)
+                self.assertEqual(parsed.notification_value, plan.notification_value)
+                signature = parsed.semantic_signature()
                 for key, field, data in (
                     ("manufacturer_data", "company_id", plan.manufacturer_data),
                     ("service_data", "uuid", plan.service_data),
@@ -163,7 +115,7 @@ class FixtureInteropTests(unittest.TestCase):
         ]
         script = """
 import json, sys
-from host.nrftest_fixture.resource_lease import canonical_identity, resource_from_usb, ResourceLeaseError
+from nrftest.resource_lease import canonical_identity, resource_from_usb, ResourceLeaseError
 results = []
 for row in json.load(sys.stdin):
     try:
@@ -176,7 +128,6 @@ print(json.dumps(results))
             subprocess.check_output(
                 [sys.executable, "-c", script],
                 input=json.dumps(devices),
-                cwd=self.root,
                 text=True,
                 timeout=10,
             )
@@ -189,12 +140,10 @@ print(json.dumps(results))
                 else:
                     self.assertEqual(resource_lease.usb_identity(*device), identity)
 
-    def test_cli_and_exported_leases_exclude_usb_aliases_in_both_directions(
+    def test_cli_and_inprocess_leases_exclude_usb_aliases_in_both_directions(
         self,
     ) -> None:
         home = self.enterContext(tempfile.TemporaryDirectory())
-        # The CLI derives its namespace at import time. Relocate the already
-        # imported ZIP module under the same temporary home.
         relative = resource_lease.RESOURCE_LOCK_ROOT.relative_to(Path.home())
         self.enterContext(
             patch.object(resource_lease, "RESOURCE_LOCK_ROOT", Path(home) / relative)
@@ -205,11 +154,11 @@ print(json.dumps(results))
             (0x2FE3, 0x0004, "test-dongle", "TEST-DONGLE", "other-dongle"),
         ):
             kind, usb_serial = resource_lease.resource_from_usb(vid, pid, serial)
-            owner = resource_lease.DeviceLease(kind, usb_serial, purpose="ZIP owner")
+            owner = resource_lease.DeviceLease(kind, usb_serial, purpose="SDK owner")
             command = [
                 sys.executable,
                 "-m",
-                "host.nrftest.resource_lease",
+                "nrftest.resource_lease",
                 "--kind",
                 kind,
                 "--serial",
@@ -217,10 +166,9 @@ print(json.dumps(results))
                 "--purpose",
                 "CLI owner",
             ]
-            with self.subTest(kind=kind, holder="ZIP"), owner:
+            with self.subTest(kind=kind, holder="SDK"), owner:
                 conflict = subprocess.run(
                     command,
-                    cwd=self.root,
                     env=env,
                     input="",
                     capture_output=True,
@@ -239,7 +187,6 @@ print(json.dumps(results))
                     with (
                         subprocess.Popen(
                             command,
-                            cwd=self.root,
                             env=env,
                             stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE,
@@ -270,7 +217,6 @@ print(json.dumps(results))
                                 self.assertIsNone(child.poll())
                             if shutdown == "kill":
                                 child.kill()
-                            # communicate closes stdin, delivering EOF on normal exit.
                             _, stderr = child.communicate(timeout=10)
                             if shutdown == "eof":
                                 self.assertEqual(child.returncode, 0, stderr)
@@ -281,30 +227,6 @@ print(json.dumps(results))
                                 child.kill()
                     with owner:
                         owner.require(kind, alias)
-
-
-class ResourceLeaseConfigurationTests(unittest.TestCase):
-    def test_missing_configuration_skips_cross_repo_tests_without_subprocesses(
-        self,
-    ) -> None:
-        suite = unittest.defaultTestLoader.loadTestsFromTestCase(FixtureInteropTests)
-        result = unittest.TestResult()
-        with (
-            patch.object(
-                local_config,
-                "resolve_local_value",
-                return_value=local_config.ConfiguredValue(None, "unset"),
-            ),
-            patch.object(subprocess, "Popen") as popen,
-        ):
-            suite.run(result)
-        self.assertTrue(result.wasSuccessful())
-        self.assertGreater(result.testsRun, 0)
-        self.assertEqual(len(result.skipped), result.testsRun)
-        self.assertTrue(
-            all("configured nrftest checkout" in reason for _, reason in result.skipped)
-        )
-        popen.assert_not_called()
 
 
 if __name__ == "__main__":

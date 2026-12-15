@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from tests.peripherals.nrftest_fixture.fault_control import (
+from nrftest.btp.fault import (
     Decision,
     Operation,
     cleanup_ready,
@@ -56,7 +56,7 @@ from .desktop_fault import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a runtime import cycle
-    from tests.peripherals.nrftest_fixture.direct_fixture import (
+    from nrftest.fixture.direct import (
         ArmedHold,
         DirectFixture,
     )
@@ -206,7 +206,7 @@ def run(
     """Hold the declared CCC write, refuse it, and publish the peer's receipt."""
     declared, digest = _load_control(coordination_path, expected_mode=mode)
     plan = require_multifunction(
-        fixture._fixture_session, required_capabilities=REQUIRED_CAPABILITIES
+        fixture.fixture_session, required_capabilities=REQUIRED_CAPABILITIES
     )
     if ROLE not in handles:
         raise ValueError(f"installed profile has no {ROLE!r} handle")

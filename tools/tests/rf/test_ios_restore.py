@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.peripherals.nrftest_fixture import profile
+from nrftest import profile
 
 from tools.rf import probe_ios_restore as restore
 
@@ -122,7 +122,7 @@ class RestorationTests(unittest.TestCase):
             )
         )
         self.link = bytes.fromhex("01010203040506")
-        self.peer.fixture._single_observed_peer.return_value = self.link
+        self.peer.fixture.single_observed_peer.return_value = self.link
         self.peer.fixture.drop_peer.side_effect = self.drop
         self.peer.fixture.settle_no_peer.side_effect = lambda **_: self.calls.append(
             "disconnected"
@@ -497,13 +497,13 @@ class RestorationTests(unittest.TestCase):
         self.peer.fixture.drop_peer.assert_not_called()
 
     def test_refuses_ambiguous_peer(self):
-        self.peer.fixture._single_observed_peer.side_effect = RuntimeError("two peers")
+        self.peer.fixture.single_observed_peer.side_effect = RuntimeError("two peers")
         self.assertIn("two peers", self.execute()["error"])
         self.peer.fixture.drop_peer.assert_not_called()
         self.peer.close.assert_called_once()
 
     def test_peer_changes_during_restored_process_check(self):
-        self.peer.fixture._single_observed_peer.side_effect = [self.link, bytes(7)]
+        self.peer.fixture.single_observed_peer.side_effect = [self.link, bytes(7)]
         self.assertIn("peer changed", self.execute()["error"])
         self.peer.fixture.drop_peer.assert_not_called()
 

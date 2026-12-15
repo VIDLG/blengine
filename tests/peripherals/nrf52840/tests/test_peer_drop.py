@@ -7,7 +7,8 @@ import time
 import unittest
 from pathlib import Path
 
-from ..support.fault_emulator import PEER
+from nrftest.testing.fault_emulator import PEER
+
 from ..support.hold_fixture import bind
 
 

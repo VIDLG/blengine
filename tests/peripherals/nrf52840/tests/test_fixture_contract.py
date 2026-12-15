@@ -7,36 +7,31 @@ import tempfile
 import unittest
 from collections.abc import Mapping
 from dataclasses import replace
-from importlib.resources import files
 from pathlib import Path
 
-from tests.peripherals.nrftest_fixture.fixture_attestation import (
+from nrftest.fixture.attestation import (
     FixtureAttestationError,
     InstalledImageAttestation,
     assert_attestation,
     assert_fixture_contract,
     load_attestation,
 )
-from tests.peripherals.nrftest_fixture.fixture_contract import (
+from nrftest.fixture.contract import (
     MULTIFUNCTION_CAPABILITIES,
     NOTIFICATION_OBSERVATION_CAPABILITY,
     FixtureContractError,
     load_contract,
     validate_profile_contract,
 )
-from tests.peripherals.nrftest_fixture.fixture_session import (
+from nrftest.fixture.session import (
     load_session_profile,
     validate_fixture_inputs,
 )
-from tests.peripherals.nrftest_fixture.profile import load_profile
+from nrftest.profile import load_profile
+from nrftest.resources import image_path
 
 ROOT = Path(__file__).resolve().parents[4]
-MULTIFUNCTION_IMAGE = (
-    files("tests.peripherals.nrftest_fixture")
-    / "firmware"
-    / "images"
-    / "multifunction-rf-v2-b.json"
-)
+MULTIFUNCTION_IMAGE = image_path("multifunction-rf-v2-b")
 MULTIFUNCTION_PROFILE = (
     ROOT / "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-b.json"
 )
@@ -128,12 +123,7 @@ class FixtureContractTests(unittest.TestCase):
         for variant, prefix in (("a", "fd600000"), ("b", "fd700000")):
             root = ROOT / "tests/peripherals/nrf52840/firmware"
             declaration = json.loads(
-                (
-                    files("tests.peripherals.nrftest_fixture")
-                    / "firmware"
-                    / "images"
-                    / f"multifunction-rf-v2-{variant}.json"
-                ).read_bytes()
+                image_path(f"multifunction-rf-v2-{variant}").read_bytes()
             )
             profile = load_profile(
                 root / f"profiles/multifunction-rf-v2-{variant}.json"

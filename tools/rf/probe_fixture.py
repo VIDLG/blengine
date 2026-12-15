@@ -9,9 +9,10 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from tests.peripherals.nrftest_fixture import fixture_session, resource_lease
-from tests.peripherals.nrftest_fixture.direct_fixture import DirectFixture
-from tests.peripherals.nrftest_fixture.fault_control import ArmedHold, Decision, Phase
+from nrftest import resource_lease
+from nrftest.btp.fault import ArmedHold, Decision, Phase
+from nrftest.fixture import session as fixture_session
+from nrftest.fixture.direct import DirectFixture
 
 from tests.peripherals.nrf52840 import desktop_session
 from tools.io.capture import publish_new_json

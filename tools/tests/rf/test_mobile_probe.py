@@ -16,8 +16,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock, patch
 
-from tests.peripherals.nrftest_fixture import profile as nrf_profile
-from tests.peripherals.nrftest_fixture.fault_control import Decision, Phase
+from nrftest import profile as nrf_profile
+from nrftest.btp.fault import Decision, Phase
 
 from tools.platform.android.candidate import PinnedCleanup
 from tools.rf import (

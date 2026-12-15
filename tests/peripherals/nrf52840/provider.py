@@ -12,7 +12,7 @@ from builtins import BaseExceptionGroup
 from collections.abc import Callable
 from pathlib import Path
 
-from tests.peripherals.nrftest_fixture.direct_fixture import DirectFixture
+from nrftest.fixture.direct import DirectFixture
 
 from tools.local_config import resolve_local_value
 
@@ -41,7 +41,7 @@ class Nrf52840Error(RuntimeError):
 
 def _require_fixture_request(request: Path | None) -> Path:
     if request is None:
-        from tests.peripherals.nrftest_fixture.fixture_contract import load_contract
+        from nrftest.fixture.contract import load_contract
 
         load_contract(EXPECTED_CONTRACT)
         raise Nrf52840Error(
@@ -286,7 +286,7 @@ def direct_serve(
             "direct nRF fixture requires peripheral_nrf52840.port or "
             + "BLENG_NRF52840_PORT"
         )
-    from tests.peripherals.nrftest_fixture.fixture_session import load_session
+    from nrftest.fixture.session import load_session
 
     plan = load_session(fixture_request)
     serve(
@@ -309,7 +309,7 @@ def direct_start(
     fixture_request = _require_fixture_request(fixture_request)
     selected_port = _port(port)
     if coordination_mode == "desktop-write-reject":
-        from tests.peripherals.nrftest_fixture.fixture_session import load_session
+        from nrftest.fixture.session import load_session
 
         from .cancellation_control import require_multifunction
         from .desktop_fault import REQUIRED_CAPABILITIES, load_control

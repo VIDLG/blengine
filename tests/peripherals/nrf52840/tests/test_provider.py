@@ -13,9 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from tests.peripherals.nrftest_fixture import fixture_session
-from tests.peripherals.nrftest_fixture.profile import load_profile
-from tests.peripherals.nrftest_fixture.resource_lease import ResourceLeaseError
+from nrftest.fixture import session as fixture_session
+from nrftest.profile import load_profile
+from nrftest.resource_lease import ResourceLeaseError
 
 from tests.peripherals.nrf52840 import direct_fixture, provider
 
@@ -759,8 +759,10 @@ class ProviderRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             coordination_path = Path(temporary) / "coordination"
             fixture = Mock()
-            fixture._profile = SimpleNamespace(profile_id="test-profile")
-            fixture._stop_requested = True
+            fixture.profile = SimpleNamespace(profile_id="test-profile")
+            fixture.last_advertising_state = None
+            fixture.stop_requested = True
+            fixture.fixture_session = None
             fixture.start.return_value = {"updates": 37}
             with (
                 patch.object(direct_fixture, "DirectFixture", return_value=fixture),

@@ -10,60 +10,58 @@ from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
 from functools import partial
-from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.peripherals.nrftest_fixture import (
-    direct_fixture,
-    doctor,
-    fixture_session,
-    resource_lease,
+from nrftest import resource_lease
+from nrftest.btp.attestation_wire import (
+    encode_attestation,
 )
-from tests.peripherals.nrftest_fixture.btp_commands import GAP, GATT, BtpCommandError
-from tests.peripherals.nrftest_fixture.btp_session import BtpSession
-from tests.peripherals.nrftest_fixture.btp_transport import FramedTransport
-from tests.peripherals.nrftest_fixture.fault_control import (
+from nrftest.btp.commands import GAP, GATT, BtpCommandError
+from nrftest.btp.fault import (
     FaultController,
     FaultWireError,
 )
-from tests.peripherals.nrftest_fixture.fixture_attestation import (
-    FixtureAttestationError,
-    parse_attestation,
-)
-from tests.peripherals.nrftest_fixture.fixture_attestation_wire import (
-    encode_attestation,
-)
-from tests.peripherals.nrftest_fixture.gap_commands import CONTROLLER_INFO
-from tests.peripherals.nrftest_fixture.gatt_commands import (
+from nrftest.btp.gap import CONTROLLER_INFO
+from nrftest.btp.gatt import (
     GattAttribute,
     GattAttributeValue,
     uuid_to_le_bytes,
 )
-from tests.peripherals.nrftest_fixture.gatt_commands import (
+from nrftest.btp.gatt import (
     tester_characteristic_native_permissions as native_permissions,
 )
-from tests.peripherals.nrftest_fixture.profile import (
+from nrftest.btp.serial_transport import SerialByteTransport
+from nrftest.btp.session import BtpSession
+from nrftest.btp.transport import FramedTransport
+from nrftest.fixture import direct as direct_fixture
+from nrftest.fixture import doctor
+from nrftest.fixture import session as fixture_session
+from nrftest.fixture.attestation import (
+    FixtureAttestationError,
+    parse_attestation,
+)
+from nrftest.profile import (
     ProfileError,
     load_profile,
     multifunction_profile,
 )
-from tests.peripherals.nrftest_fixture.resource_lease import (
+from nrftest.resource_lease import (
     DeviceLease,
     ResourceLeaseError,
 )
-from tests.peripherals.nrftest_fixture.serial_transport import SerialByteTransport
-
-from tests.peripherals.nrf52840 import direct_fixture as scene_fixture
-from tests.peripherals.nrf52840.support.direct_fixture_resources import (
+from nrftest.resources import image_path
+from nrftest.testing.direct_fixture_resources import (
     ServiceWire,
     bind_btp_session,
     sample_plan,
 )
-from tests.peripherals.nrf52840.support.direct_fixture_resources import (
+from nrftest.testing.direct_fixture_resources import (
     resources as fixture_resources,
 )
+
+from tests.peripherals.nrf52840 import direct_fixture as scene_fixture
 
 
 class DirectFixtureActiveSessionTests(unittest.TestCase):
@@ -72,14 +70,7 @@ class DirectFixtureActiveSessionTests(unittest.TestCase):
         firmware = Path(__file__).resolve().parents[1] / "firmware"
         profile_path = firmware / "profiles/multifunction-rf-v2-b.json"
         profile = load_profile(profile_path)
-        declaration = json.loads(
-            (
-                files("tests.peripherals.nrftest_fixture")
-                / "firmware"
-                / "images"
-                / "multifunction-rf-v2-b.json"
-            ).read_bytes()
-        )
+        declaration = json.loads(image_path("multifunction-rf-v2-b").read_bytes())
         declaration.pop("settings")
         declaration.update(
             image_sha256="ab" * 32,
@@ -1061,7 +1052,7 @@ class DirectFixtureCycleTests(unittest.TestCase):
     def test_require_idle_drained_waits_for_transient_uart_busy(self) -> None:
         from types import SimpleNamespace
 
-        from tests.peripherals.nrftest_fixture.fault_control import EngineFlags
+        from nrftest.btp.fault import EngineFlags
 
         fixture = object.__new__(direct_fixture.DirectFixture)
         drained: list[str] = []
@@ -1080,7 +1071,7 @@ class DirectFixtureCycleTests(unittest.TestCase):
     def test_require_idle_drained_fails_closed_immediately_on_quarantine(self) -> None:
         from types import SimpleNamespace
 
-        from tests.peripherals.nrftest_fixture.fault_control import (
+        from nrftest.btp.fault import (
             EngineFlags,
             FaultWireError,
         )
@@ -1105,7 +1096,7 @@ class DirectFixtureCycleTests(unittest.TestCase):
     def test_require_idle_drained_fails_closed_if_busy_persists(self) -> None:
         from types import SimpleNamespace
 
-        from tests.peripherals.nrftest_fixture.fault_control import (
+        from nrftest.btp.fault import (
             EngineFlags,
             FaultWireError,
         )

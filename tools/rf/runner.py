@@ -23,12 +23,12 @@ from pathlib import Path
 from traceback import format_exception_only
 from typing import Any, Protocol
 
-from tests.peripherals.nrftest_fixture import fixture_session
-from tests.peripherals.nrftest_fixture.direct_fixture import (
+from nrftest.fixture import session as fixture_session
+from nrftest.fixture.direct import (
     AdvertisingCloseReceipt,
     DirectFixture,
 )
-from tests.peripherals.nrftest_fixture.fixture_session import FixtureSession
+from nrftest.fixture.session import FixtureSession
 
 from tools.io.capture import publish_new_json
 from tools.platform.android.candidate import AndroidCandidateOwner
@@ -251,7 +251,7 @@ def run_prepared_scene(
     http_budget(deadline)
     fixture.require_active_session(plan)
     snapshots = {
-        name: fixture_session._read_bytes(path)
+        name: fixture_session.read_regular_bytes(path)
         for name, path in (
             ("fixture-request.json", plan.request_path),
             ("fixture-receipt.json", plan.receipt_path),
@@ -263,7 +263,7 @@ def run_prepared_scene(
             ("fixture-request.json", plan.request_path),
             ("fixture-receipt.json", plan.receipt_path),
         ):
-            if fixture_session._read_bytes(path) != snapshots[name]:
+            if fixture_session.read_regular_bytes(path) != snapshots[name]:
                 raise RuntimeError("prepared scan fixture evidence changed")
 
     def require_fixture() -> None:
@@ -377,7 +377,7 @@ def run_prepared_scene(
         # Bound its BTP requests too, and leave this scope before owned cleanup.
         with (
             phase_scope(progress, "scene", kind=scene.kind),
-            fixture._session.budget(deadline),
+            fixture.session.budget(deadline),
         ):
             scene_driver.drive(scene, scene_options)
             _remaining(deadline)
@@ -442,7 +442,7 @@ def run_prepared_scene(
             raise RuntimeError("; ".join(result["cleanup_errors"]))
         require_snapshots()
         scene_driver.require_closed()
-        raw = fixture_session._read_bytes(output / "prepared-result.json")
+        raw = fixture_session.read_regular_bytes(output / "prepared-result.json")
         if prepared_sha is None or hashlib.sha256(raw).hexdigest() != prepared_sha:
             raise RuntimeError("prepared scan result changed before phone release")
         _remaining(cleanup_deadline)
@@ -467,7 +467,7 @@ def run_prepared_scene(
         "status": phone.document["status"],
     }
     try:
-        raw = fixture_session._read_bytes(phone.path)
+        raw = fixture_session.read_regular_bytes(phone.path)
         result["phone_journal"]["sha256"] = hashlib.sha256(raw).hexdigest()
     except Exception as error:  # noqa: BLE001 -- a missing journal cannot become a pass.
         result["cleanup_errors"].append("phone.evidence: " + _error(error))

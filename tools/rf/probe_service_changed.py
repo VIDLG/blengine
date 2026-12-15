@@ -5,8 +5,8 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from tests.peripherals.nrftest_fixture.fixture_session import FixtureSession
-from tests.peripherals.nrftest_fixture.service_changed import ServiceChange
+from nrftest.fixture.service_changed import ServiceChange
+from nrftest.fixture.session import FixtureSession
 
 from tools.rf import action_ledger, probe_tauri
 from tools.rf.driver import SUBSCRIPTION_LEDGER

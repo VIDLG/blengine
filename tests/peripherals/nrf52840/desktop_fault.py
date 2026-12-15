@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from tests.peripherals.nrftest_fixture.fault_control import (
+from nrftest.btp.fault import (
     HOLD_MAX_MS,
     REJECT_ATT_RESULT,
     RESOLUTION_MAX_MS,
@@ -56,7 +56,7 @@ from tools.io.document import MAX_DOCUMENT_BYTES, write_document
 from .cancellation_control import require_multifunction
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a runtime import cycle
-    from tests.peripherals.nrftest_fixture.direct_fixture import (
+    from nrftest.fixture.direct import (
         ArmedHold,
         DirectFixture,
     )
@@ -197,7 +197,7 @@ def step_deadline(seconds: float, deadline: float | None) -> float:
 
 
 def check_running(fixture: DirectFixture, deadline: float, action: str) -> float:
-    if fixture._stop_requested:
+    if fixture.stop_requested:
         raise RuntimeError(f"fixture stop requested during {action}")
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -215,7 +215,7 @@ def fault_commands(
         check_running(fixture, deadline, action)
 
     guard()
-    with fixture._session.before_request(guard):
+    with fixture.session.before_request(guard):
         yield
 
 
@@ -234,15 +234,15 @@ def wait_for_peer(
     requirement through one implementation.
     """
     plan = require_multifunction(
-        fixture._fixture_session, required_capabilities=required_capabilities
+        fixture.fixture_session, required_capabilities=required_capabilities
     )
-    fault = FaultController(fixture._session, plan.session_id)
+    fault = FaultController(fixture.session, plan.session_id)
     limit = step_deadline(CONNECT_SECONDS, deadline)
     action = f"{label} peer wait"
     while True:
         remaining = check_running(fixture, limit, action)
         # Discovery can still be busy. Only require the channel ARM will bind.
-        with fixture._session.budget(limit):
+        with fixture.session.budget(limit):
             present = fault.get_limits(
                 timeout=min(POLL_SECONDS, remaining)
             ).peer_present
@@ -510,10 +510,8 @@ def _record_reluctant_status(
     """Keep a returned STATUS or make one bounded read without retrying resolution."""
     try:
         if status is None:
-            fault = FaultController(
-                fixture._session, fixture._fixture_session.session_id
-            )
-            with fixture._session.budget(time.monotonic() + 1.0):
+            fault = FaultController(fixture.session, fixture.fixture_session.session_id)
+            with fixture.session.budget(time.monotonic() + 1.0):
                 status = fault.status(hold.ticket, timeout=1.0)
         evidence.update(
             refused=injected_reject(status),
@@ -549,7 +547,7 @@ def run(
     """
     control, digest = _load_control(coordination_path)
     plan = require_multifunction(
-        fixture._fixture_session, required_capabilities=REQUIRED_CAPABILITIES
+        fixture.fixture_session, required_capabilities=REQUIRED_CAPABILITIES
     )
     if control.role not in handles:
         raise ValueError(f"installed profile has no {control.role!r} handle")

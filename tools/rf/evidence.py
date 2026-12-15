@@ -26,8 +26,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tests.peripherals.nrftest_fixture import fixture_session
-from tests.peripherals.nrftest_fixture.profile import parse_profile
+from nrftest.fixture import session as fixture_session
+from nrftest.profile import parse_profile
 
 from tools.io import evidence_files, evidence_io
 from tools.io.capture import publish_new_json
@@ -1174,7 +1174,7 @@ def _fixture_selection_facts(request: dict) -> None:
     )
     try:
         kind, serial = request["fixture_resource_identity"].split(":", 1)
-        from tests.peripherals.nrftest_fixture.resource_lease import canonical_identity
+        from nrftest.resource_lease import canonical_identity
 
         _require(
             canonical_identity(kind, serial) == request["fixture_resource_identity"],
@@ -1422,7 +1422,7 @@ def _lease_facts(
             "invalid observed fixture identity",
         )
         try:
-            from tests.peripherals.nrftest_fixture.resource_lease import (
+            from nrftest.resource_lease import (
                 canonical_identity,
             )
 
@@ -1534,8 +1534,8 @@ def _fixture_facts(
     profile = plan = receipt = None
     try:
         if present[2]:
-            fixture_request = fixture_session._json(
-                fixture_session._read_bytes(root / REQUEST_NAME)
+            fixture_request = fixture_session.parse_strict_json(
+                fixture_session.read_regular_bytes(root / REQUEST_NAME)
             )
             _require(
                 set(fixture_request) == fixture_session.REQUEST_KEYS,
@@ -1558,8 +1558,8 @@ def _fixture_facts(
         if all(present[:3]):
             plan = fixture_session.load_session(root / REQUEST_NAME)
         if present[3]:
-            receipt_document = fixture_session._json(
-                fixture_session._read_bytes(root / RECEIPT_NAME)
+            receipt_document = fixture_session.parse_strict_json(
+                fixture_session.read_regular_bytes(root / RECEIPT_NAME)
             )
             if plan is not None:
                 receipt = fixture_session.verify_receipt_contents(

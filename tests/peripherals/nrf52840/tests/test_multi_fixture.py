@@ -13,10 +13,11 @@ from types import SimpleNamespace
 from typing import TextIO, cast
 from unittest.mock import Mock, call, patch
 
-from tests.peripherals.nrftest_fixture import fixture_session, resource_lease
-from tests.peripherals.nrftest_fixture.btp_commands import AdvertisingState
-from tests.peripherals.nrftest_fixture.direct_fixture import AdvertisingCloseReceipt
-from tests.peripherals.nrftest_fixture.fixture_attestation import parse_attestation
+from nrftest import resource_lease
+from nrftest.btp.commands import AdvertisingState
+from nrftest.fixture import session as fixture_session
+from nrftest.fixture.attestation import parse_attestation
+from nrftest.fixture.direct import AdvertisingCloseReceipt
 
 from tests.peripherals.nrf52840 import (
     desktop_session,

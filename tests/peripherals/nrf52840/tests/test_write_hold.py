@@ -12,9 +12,9 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.peripherals.nrftest_fixture import fault_control as fault
+from nrftest.btp import fault
+from nrftest.testing.fault_emulator import PEER
 
-from ..support.fault_emulator import PEER
 from ..support.hold_fixture import ROLE, VALUE_HANDLE, bind
 
 REQUEST = b"\x11"

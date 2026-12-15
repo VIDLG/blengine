@@ -9,39 +9,36 @@ import unittest
 from builtins import BaseExceptionGroup
 from collections import deque
 from contextlib import contextmanager
-from importlib.resources import files
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tests.peripherals.nrftest_fixture import (
-    direct_fixture,
-    doctor,
-    fixture_session,
-    resource_lease,
-)
-from tests.peripherals.nrftest_fixture.btp_commands import GAP, BtpCommandError
-from tests.peripherals.nrftest_fixture.btp_protocol import BtpFrame, BtpSessionError
-from tests.peripherals.nrftest_fixture.btp_session import BtpSession
-from tests.peripherals.nrftest_fixture.btp_transport import (
-    BtpTransportError,
-    FramedTransport,
-)
-from tests.peripherals.nrftest_fixture.fault_control import FaultWireError
-from tests.peripherals.nrftest_fixture.fixture_attestation import parse_attestation
-from tests.peripherals.nrftest_fixture.fixture_attestation_wire import (
+from nrftest import resource_lease
+from nrftest.btp.attestation_wire import (
     encode_attestation,
 )
-from tests.peripherals.nrftest_fixture.gap_commands import (
+from nrftest.btp.commands import GAP, BtpCommandError
+from nrftest.btp.fault import FaultWireError
+from nrftest.btp.gap import (
     CONTROLLER_INFO,
     GAP_DEVICE_CONNECTED,
     GAP_DEVICE_DISCONNECTED,
     GapCommands,
 )
-from tests.peripherals.nrftest_fixture.profile import load_profile
-from tests.peripherals.nrftest_fixture.resource_lease import ResourceLeaseError
-from tests.peripherals.nrftest_fixture.serial_transport import SerialByteTransport
-
-from tests.peripherals.nrf52840.support.direct_fixture_resources import (
+from nrftest.btp.protocol import BtpFrame, BtpSessionError
+from nrftest.btp.serial_transport import SerialByteTransport
+from nrftest.btp.session import BtpSession
+from nrftest.btp.transport import (
+    BtpTransportError,
+    FramedTransport,
+)
+from nrftest.fixture import direct as direct_fixture
+from nrftest.fixture import doctor
+from nrftest.fixture import session as fixture_session
+from nrftest.fixture.attestation import parse_attestation
+from nrftest.profile import load_profile
+from nrftest.resource_lease import ResourceLeaseError
+from nrftest.resources import image_path
+from nrftest.testing.direct_fixture_resources import (
     ServiceWire,
     resources,
 )
@@ -117,14 +114,7 @@ class PassiveCloseTests(unittest.TestCase):
         firmware = Path(__file__).parents[1] / "firmware"
         profile_path = firmware / "profiles/multifunction-rf-v2-b.json"
         profile = load_profile(profile_path)
-        declaration = json.loads(
-            (
-                files("tests.peripherals.nrftest_fixture")
-                / "firmware"
-                / "images"
-                / "multifunction-rf-v2-b.json"
-            ).read_bytes()
-        )
+        declaration = json.loads(image_path("multifunction-rf-v2-b").read_bytes())
         declaration.pop("settings")
         declaration.update(
             image_sha256="ab" * 32,

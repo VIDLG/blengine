@@ -103,7 +103,7 @@ class DesktopSessionTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch(
-                "tests.peripherals.nrftest_fixture.fixture_session.identity_for_port",
+                "nrftest.fixture.session.identity_for_port",
                 return_value="jlink:1000000101",
             ),
         ):
@@ -117,7 +117,7 @@ class DesktopSessionTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch(
-                "tests.peripherals.nrftest_fixture.fixture_session.identity_for_port",
+                "nrftest.fixture.session.identity_for_port",
                 return_value="jlink:1000000101",
             ),
         ):

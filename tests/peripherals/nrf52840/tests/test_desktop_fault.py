@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from tests.peripherals.nrftest_fixture import fault_control as fault
+from nrftest.btp import fault
 
 from .. import desktop_fault
 from ..cancellation_control import write_document

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tests.peripherals.nrftest_fixture.fixture_session import (
+from nrftest.fixture.session import (
     ADVERTISING_POLICIES,
     FixtureSession,
     prepare_session,

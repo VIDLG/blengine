@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.peripherals.nrftest_fixture import profile
+from nrftest import profile
 
 from tools.desktop import peer_loss
 

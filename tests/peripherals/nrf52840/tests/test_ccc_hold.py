@@ -14,8 +14,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.peripherals.nrftest_fixture import fault_control as fault
-from tests.peripherals.nrftest_fixture.gatt_commands import GattAttribute
+from nrftest.btp import fault
+from nrftest.btp.gatt import GattAttribute
 
 from ..support.hold_fixture import (
     CCC_HANDLE,

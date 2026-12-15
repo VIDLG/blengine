@@ -42,7 +42,7 @@ class MultifunctionProfileIsolationTests(unittest.TestCase):
     def test_historical_indication_pair_keeps_its_original_roles_and_distinct_identity(
         self,
     ) -> None:
-        from tests.peripherals.nrftest_fixture.profile import load_profile
+        from nrftest.profile import load_profile
 
         a, b = (
             load_profile(

@@ -7,9 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tests.peripherals.nrftest_fixture import fixture_session
-from tests.peripherals.nrftest_fixture.fixture_contract import load_contract
-from tests.peripherals.nrftest_fixture.profile import PROPERTY_BITS
+from nrftest.fixture import session as fixture_session
+from nrftest.fixture.contract import load_contract
+from nrftest.profile import PROPERTY_BITS
 
 from tools.rf.evidence import DESCRIPTOR_IO_SCENE, IO_SCENE, LINK_FACTS_SCENE
 from tools.rf.targets import (

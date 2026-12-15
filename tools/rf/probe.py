@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tests.peripherals.nrftest_fixture import fixture_session
-from tests.peripherals.nrftest_fixture.profile import ProfilePlan
+from nrftest.fixture import session as fixture_session
+from nrftest.profile import ProfilePlan
 
 from tools.io import evidence_io
 from tools.io.capture import publish_new_json

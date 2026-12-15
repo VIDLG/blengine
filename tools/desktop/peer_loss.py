@@ -12,7 +12,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from tests.peripherals.nrftest_fixture import fixture_session, profile
+from nrftest import profile
+from nrftest.fixture import session as fixture_session
 
 from tests.peripherals.nrf52840 import desktop_session, multi_fixture
 from tools.desktop import bundle_window

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tests.peripherals.nrftest_fixture import profile
+from nrftest import profile
 
 from tools.rf import targets
 from tools.rf.plans import build_harness_plan

@@ -5,13 +5,13 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from tests.peripherals.nrftest_fixture import service_changed as sc
-from tests.peripherals.nrftest_fixture.btp_commands import GATT
-from tests.peripherals.nrftest_fixture.gatt_commands import (
+from nrftest.btp.commands import GATT
+from nrftest.btp.gatt import (
     GattAttribute,
     GattAttributeValue,
     GattCommands,
 )
+from nrftest.fixture import service_changed as sc
 
 from tools.rf import probe_service_changed as probe
 

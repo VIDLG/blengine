@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.peripherals.nrftest_fixture import profile
+from nrftest import profile
 
 from tools.desktop import faults
 

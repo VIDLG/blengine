@@ -64,5 +64,6 @@ CARGO_TARGET_DIR = "$PIXI_PROJECT_ROOT/.work/cargo-target"
 
 [pypi-dependencies]
 bleak = ">=1, <2"
+nrftest = { path = "../nrftest/dist/nrftest-0.2.0-py3-none-any.whl" }
 pyserial = ">=3.5, <4"
 scapy = ">=2.5, <3"

@@ -13,8 +13,9 @@ from builtins import BaseExceptionGroup
 from contextlib import ExitStack
 from pathlib import Path
 
-from tests.peripherals.nrftest_fixture import fault_control as fault
-from tests.peripherals.nrftest_fixture import fixture_session, resource_lease
+from nrftest import resource_lease
+from nrftest.btp import fault
+from nrftest.fixture import session as fixture_session
 
 from tests.peripherals.nrf52840 import multi_fixture
 from tools.io import host_command

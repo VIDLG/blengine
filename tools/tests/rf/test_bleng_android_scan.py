@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Self
 from unittest.mock import ANY, patch
 
-from tests.peripherals.nrftest_fixture.direct_fixture import AdvertisingCloseReceipt
+from nrftest.fixture.direct import AdvertisingCloseReceipt
 
 from tools.platform.android import adb, candidate, sdk
 from tools.rf import android_runner as bleng_android_scan

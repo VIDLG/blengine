@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.peripherals.nrftest_fixture.jlink_probe import EnumeratedProbe
+from nrftest.btp.jlink_probe import EnumeratedProbe
 
 from .. import inventory
 

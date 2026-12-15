@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import json
-from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from tests.peripherals.nrftest_fixture.fixture_contract import load_contract
-from tests.peripherals.nrftest_fixture.fixture_session import load_session_profile
+from nrftest.fixture.contract import load_contract
+from nrftest.fixture.session import load_session_profile
+from nrftest.resources import (
+    contract_path as bundled_contract_path,
+)
+from nrftest.resources import (
+    profile_path as bundled_profile_path,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCENARIO_ROOT = PROJECT_ROOT / "tests" / "conformance"
@@ -74,9 +79,11 @@ def main() -> int:
             plan = load_session_profile(contract, path)
         except ValueError as error:
             raise ValueError(f"multifunction profile {slot}: {error}") from error
-        catalog = files("tests.peripherals.nrftest_fixture") / "firmware"
-        for group, local in (("profiles", path), ("contracts", contract_path)):
-            if local.read_bytes() != (catalog / group / name).read_bytes():
+        for group, local, bundled in (
+            ("profiles", path, bundled_profile_path(name)),
+            ("contracts", contract_path, bundled_contract_path(name)),
+        ):
+            if local.read_bytes() != bundled.read_bytes():
                 raise ValueError(
                     f"multifunction profile {slot}: {group} differ from pinned nrftest inputs"
                 )

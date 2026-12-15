@@ -9,13 +9,13 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.peripherals.nrftest_fixture.fault_control import (
+from nrftest.btp.fault import (
     RESOLUTION_MAX_MS,
     RETIREMENT_MAX_MS,
     Opcode,
     Phase,
 )
-from tests.peripherals.nrftest_fixture.gap_commands import GAP_DEVICE_DISCONNECTED
+from nrftest.btp.gap import GAP_DEVICE_DISCONNECTED
 
 from tests.peripherals.nrf52840.support.hold_fixture import bind
 from tools.io.digest import sha256_file

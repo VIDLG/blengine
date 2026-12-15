@@ -15,8 +15,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from tests.peripherals.nrftest_fixture import fixture_session
-from tests.peripherals.nrftest_fixture import profile as nrf_profile
+from nrftest import profile as nrf_profile
+from nrftest.fixture import session as fixture_session
 
 from tools.io import evidence_io
 from tools.io.capture import publish_new_json
@@ -436,7 +436,7 @@ class _Experiment:
                 raise RuntimeError("unexpected DK-A fixture or advertising state")
             # A restored link can precede ATT adoption. Use the fixture's drained
             # GAP observation and the same wire identity its drop command returns.
-            return fixture._single_observed_peer()
+            return fixture.single_observed_peer()
 
         expected = single_peer()
         self._require_restored_process(self.replacement["pid"])

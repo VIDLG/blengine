@@ -30,7 +30,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from tests.peripherals.nrftest_fixture.fault_control import REJECT_ATT_RESULT, Operation
+from nrftest.btp.fault import REJECT_ATT_RESULT, Operation
 
 from tests.peripherals.nrf52840.support.hold_fixture import bind
 from tools.rf import run_status

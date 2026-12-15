@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.peripherals.nrftest_fixture import fixture_session
+from nrftest.fixture import session as fixture_session
 
 from tests.peripherals.nrf52840.support.session_receipts import write_v2_inputs
 from tools.rf import evidence

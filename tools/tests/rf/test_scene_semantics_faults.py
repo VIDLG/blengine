@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from dataclasses import replace
 
-from tests.peripherals.nrftest_fixture.fault_control import Operation, Winner
+from nrftest.btp.fault import Operation, Winner
 
 from tools.tests.support.scene_semantics_harness import (
     CANCEL_CONNECT_SCENE,

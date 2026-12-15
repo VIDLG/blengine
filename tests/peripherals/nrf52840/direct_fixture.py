@@ -8,29 +8,28 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-#: How long one coordinated fixture step may wait for the host before it gives up. Generous on
-#: purpose: the host is a scene driving a real phone, not a race against the radio.
-COORDINATION_BUDGET_SECONDS = 240
-from tests.peripherals.nrftest_fixture.btp_commands import GAP, BtpCommandError
-from tests.peripherals.nrftest_fixture.btp_protocol import BtpFrame
-from tests.peripherals.nrftest_fixture.gap_commands import (
+from nrftest.btp.commands import GAP, BtpCommandError
+from nrftest.btp.gap import (
     GAP_DEVICE_CONNECTED,
     GAP_DEVICE_DISCONNECTED,
 )
-from tests.peripherals.nrftest_fixture.gatt_commands import (
+from nrftest.btp.gatt import (
     tester_characteristic_native_permissions,
+)
+from nrftest.btp.protocol import BtpFrame
+from nrftest.fixture.direct import COORDINATION_POLL_INTERVAL
+from nrftest.fixture.direct import (
+    DirectFixture as FixtureSessionDriver,
 )
 
 from tools.scenes import handoffs
 
 if TYPE_CHECKING:
-    from tests.peripherals.nrftest_fixture.fixture_session import FixtureSession
+    from nrftest.fixture.session import FixtureSession
 
-
-from tests.peripherals.nrftest_fixture.direct_fixture import COORDINATION_POLL_INTERVAL
-from tests.peripherals.nrftest_fixture.direct_fixture import (
-    DirectFixture as FixtureSessionDriver,
-)
+#: How long one coordinated fixture step may wait for the host before it gives up. Generous on
+#: purpose: the host is a scene driving a real phone, not a race against the radio.
+COORDINATION_BUDGET_SECONDS = 240
 
 COORDINATION_MODES = (
     "notification",
@@ -73,13 +72,13 @@ class DirectFixture(FixtureSessionDriver):
         post_disable = coordination_path / "post-disable-triggered"
         deadline = time.monotonic() + 240
         while not enabled.is_file():
-            if self._stop_requested or time.monotonic() >= deadline:
+            if self.stop_requested or time.monotonic() >= deadline:
                 raise TimeoutError("timed out waiting for host subscription enable")
             time.sleep(COORDINATION_POLL_INTERVAL)
-        self._gatt.set_value(handles[value_role], self._profile.notification_value)
+        self.gatt.set_value(handles[value_role], self.profile.notification_value)
         applied.write_text("ready\n", encoding="ascii")
         while not disabled.is_file():
-            if self._stop_requested or time.monotonic() >= deadline:
+            if self.stop_requested or time.monotonic() >= deadline:
                 raise TimeoutError("timed out waiting for host subscription disable")
             time.sleep(COORDINATION_POLL_INTERVAL)
         post_disable.write_text("ready\n", encoding="ascii")
@@ -95,7 +94,7 @@ class DirectFixture(FixtureSessionDriver):
         if cycles < 1:
             raise ValueError("subscription soak requires at least one cycle")
         for cycle in range(1, cycles + 1):
-            self._gatt.set_value(handles["read-write"], b"\x00")
+            self.gatt.set_value(handles["read-write"], b"\x00")
             cycle_path = coordination_path / f"cycle-{cycle}"
             cycle_path.mkdir(parents=True, exist_ok=True)
             enabled = cycle_path / handoffs.Marker.SUBSCRIPTION_ENABLED
@@ -104,22 +103,22 @@ class DirectFixture(FixtureSessionDriver):
             post_disable = cycle_path / "post-disable-triggered"
             deadline = time.monotonic() + 240
             while not enabled.is_file():
-                if self._stop_requested or time.monotonic() >= deadline:
+                if self.stop_requested or time.monotonic() >= deadline:
                     raise TimeoutError(
                         f"timed out waiting for host subscription enable in cycle {cycle}"
                     )
                 time.sleep(COORDINATION_POLL_INTERVAL)
-            self._gatt.set_value(handles[value_role], self._profile.notification_value)
+            self.gatt.set_value(handles[value_role], self.profile.notification_value)
             applied.write_text("ready\\n", encoding="ascii")
             while not disabled.is_file():
-                if self._stop_requested or time.monotonic() >= deadline:
+                if self.stop_requested or time.monotonic() >= deadline:
                     raise TimeoutError(
                         f"timed out waiting for host subscription disable in cycle {cycle}"
                     )
                 time.sleep(COORDINATION_POLL_INTERVAL)
             post_disable.write_text("ready\\n", encoding="ascii")
             while True:
-                if self._stop_requested or time.monotonic() >= deadline:
+                if self.stop_requested or time.monotonic() >= deadline:
                     raise TimeoutError(
                         f"timed out waiting for host disconnect in cycle {cycle}"
                     )
@@ -128,14 +127,14 @@ class DirectFixture(FixtureSessionDriver):
                     event, GAP_DEVICE_DISCONNECTED
                 ):
                     break
-            self._start_advertising()
+            self.start_advertising()
 
     @staticmethod
     def _is_gap_event(event: BtpFrame, opcode: int) -> bool:
         return event.service == 1 and event.opcode == opcode
 
     def _next_coordination_event(self) -> BtpFrame | None:
-        return self._session.pop_event() or self._session.poll_event(
+        return self.session.pop_event() or self.session.poll_event(
             COORDINATION_POLL_INTERVAL
         )
 
@@ -156,13 +155,13 @@ class DirectFixture(FixtureSessionDriver):
         # Establish an event boundary before the RN runner can create the first
         # connection. Events already buffered by an earlier fixture generation
         # must not satisfy this generation's connection/disconnect checks.
-        self._gatt.get_attributes()
-        while self._session.pop_event() is not None:
+        self.gatt.get_attributes()
+        while self.session.pop_event() is not None:
             pass
 
         connected = False
         while not connected or not subscription_enabled.is_file():
-            if self._stop_requested or time.monotonic() >= deadline:
+            if self.stop_requested or time.monotonic() >= deadline:
                 raise TimeoutError("timed out waiting for RN host-close connection")
             event = self._next_coordination_event()
             if event is None:
@@ -178,11 +177,11 @@ class DirectFixture(FixtureSessionDriver):
                     )
                 connected = True
 
-        self._gatt.set_value(handles["updates"], self._profile.notification_value)
+        self.gatt.set_value(handles["updates"], self.profile.notification_value)
         value_applied.write_text("ready\n", encoding="ascii")
 
         while not active.is_file():
-            if self._stop_requested or time.monotonic() >= deadline:
+            if self.stop_requested or time.monotonic() >= deadline:
                 raise TimeoutError("timed out waiting for RN host-close active marker")
             event = self._next_coordination_event()
             if event is not None and self._is_gap_event(event, GAP_DEVICE_DISCONNECTED):
@@ -193,39 +192,39 @@ class DirectFixture(FixtureSessionDriver):
         # Flush and inspect queued events before arming the runner. The host
         # schedules native reload with a short grace period after the active
         # marker; events queued across that boundary must not be lost.
-        self._gatt.get_attributes()
-        while (event := self._session.pop_event()) is not None:
+        self.gatt.get_attributes()
+        while (event := self.session.pop_event()) is not None:
             if self._is_gap_event(event, GAP_DEVICE_DISCONNECTED):
                 raise BtpCommandError(
                     "nRF host-close observed GAP disconnect before armed ACK"
                 )
         armed.write_text("ready\n", encoding="ascii")
 
-        self._gatt.get_attributes()
+        self.gatt.get_attributes()
         disconnected = False
-        while (event := self._session.pop_event()) is not None:
+        while (event := self.session.pop_event()) is not None:
             if self._is_gap_event(event, GAP_DEVICE_DISCONNECTED):
                 disconnected = True
                 break
         while not disconnected:
-            if self._stop_requested or time.monotonic() >= deadline:
+            if self.stop_requested or time.monotonic() >= deadline:
                 raise TimeoutError("timed out waiting for host GAP disconnect")
             event = self._next_coordination_event()
             disconnected = event is not None and self._is_gap_event(
                 event, GAP_DEVICE_DISCONNECTED
             )
         host_disconnected.write_text("ready\n", encoding="ascii")
-        self._start_advertising()
+        self.start_advertising()
 
         subscription_enabled = generation_1 / handoffs.Marker.SUBSCRIPTION_ENABLED
         value_applied = generation_1 / "value-applied"
         while not subscription_enabled.is_file():
-            if self._stop_requested or time.monotonic() >= deadline:
+            if self.stop_requested or time.monotonic() >= deadline:
                 raise TimeoutError(
                     "timed out waiting for RN second-generation subscription"
                 )
             time.sleep(COORDINATION_POLL_INTERVAL)
-        self._gatt.set_value(handles["updates"], self._profile.notification_value)
+        self.gatt.set_value(handles["updates"], self.profile.notification_value)
         value_applied.write_text("ready\n", encoding="ascii")
 
     def run_passive_disconnect_coordination(
@@ -237,13 +236,13 @@ class DirectFixture(FixtureSessionDriver):
         triggered = coordination_path / "fault-triggered"
         deadline = time.monotonic() + 240
         while not subscription_enabled.is_file():
-            if self._stop_requested or time.monotonic() >= deadline:
+            if self.stop_requested or time.monotonic() >= deadline:
                 raise TimeoutError("timed out waiting for host notification enable")
             time.sleep(COORDINATION_POLL_INTERVAL)
-        self._gatt.set_value(handles["updates"], self._profile.notification_value)
+        self.gatt.set_value(handles["updates"], self.profile.notification_value)
         value_applied.write_text("ready\n", encoding="ascii")
         while not connected.is_file():
-            if self._stop_requested or time.monotonic() >= deadline:
+            if self.stop_requested or time.monotonic() >= deadline:
                 raise TimeoutError("timed out waiting for host connection")
             time.sleep(COORDINATION_POLL_INTERVAL)
 
@@ -253,7 +252,7 @@ class DirectFixture(FixtureSessionDriver):
         # Hold the next connect until the controller readback has completed.
         resume = coordination_path / handoffs.Marker.RESUME
         while not resume.is_file():
-            if self._stop_requested or time.monotonic() >= deadline:
+            if self.stop_requested or time.monotonic() >= deadline:
                 raise TimeoutError("timed out waiting for recovery resume")
             time.sleep(COORDINATION_POLL_INTERVAL)
         if resume.read_bytes() != connected.read_bytes():
@@ -277,20 +276,20 @@ class DirectFixture(FixtureSessionDriver):
         _ = handles
         deadline = time.monotonic() + COORDINATION_BUDGET_SECONDS
         while not (coordination_path / handoffs.Marker.PEER_WITHDRAW).is_file():
-            if self._stop_requested or time.monotonic() >= deadline:
+            if self.stop_requested or time.monotonic() >= deadline:
                 raise TimeoutError(
                     "timed out waiting for the host to withdraw the peer"
                 )
             time.sleep(COORDINATION_POLL_INTERVAL)
-        self._gap.stop_advertising()
+        self.gap.stop_advertising()
         (
             coordination_path / handoffs.applied(handoffs.Marker.PEER_WITHDRAW)
         ).write_text("ready\n", encoding="ascii")
         while not (coordination_path / handoffs.Marker.PEER_RETURN).is_file():
-            if self._stop_requested or time.monotonic() >= deadline:
+            if self.stop_requested or time.monotonic() >= deadline:
                 raise TimeoutError("timed out waiting for the host to return the peer")
             time.sleep(COORDINATION_POLL_INTERVAL)
-        self._start_advertising()
+        self.start_advertising()
         (coordination_path / handoffs.applied(handoffs.Marker.PEER_RETURN)).write_text(
             "ready\n", encoding="ascii"
         )
@@ -307,7 +306,7 @@ class DirectFixture(FixtureSessionDriver):
         import os
         from dataclasses import asdict
 
-        from tests.peripherals.nrftest_fixture.fault_control import (
+        from nrftest.btp.fault import (
             Decision,
             FaultController,
             Phase,
@@ -327,11 +326,11 @@ class DirectFixture(FixtureSessionDriver):
             write_document,
         )
 
-        plan = require_multifunction(self._fixture_session)
+        plan = require_multifunction(self.fixture_session)
         control = verify_control(root, plan, (os.getpid(), os.getpgid(0)))
         directory = root / control.directory
         directory.mkdir(exist_ok=True)
-        rw = next(c for c in self._profile.characteristics if c.role == "read-write")
+        rw = next(c for c in self.profile.characteristics if c.role == "read-write")
         if rw.initial_value != b"\x00" or rw.permissions != 0x03:
             raise ValueError("cancellation requires ordinary RW with initial 00")
         target = handles["read-write"]
@@ -353,7 +352,7 @@ class DirectFixture(FixtureSessionDriver):
         }
         if preparation is not None:
             evidence["preparation"] = preparation
-        fault = FaultController(self._session, plan.session_id)
+        fault = FaultController(self.session, plan.session_id)
         ticket = None
         armed_at = 0.0
         peer = None
@@ -371,8 +370,8 @@ class DirectFixture(FixtureSessionDriver):
 
         def guard(*, active: bool = False) -> None:
             parent_guard()
-            self._transport.require()
-            if self._stop_requested or (directory / "abort").exists():
+            self.require_transport()
+            if self.stop_requested or (directory / "abort").exists():
                 raise RuntimeError("cancellation barrier aborted by owner")
             if active and time.monotonic() >= armed_at + RELEASE_BUDGET:
                 raise TimeoutError(
@@ -382,7 +381,7 @@ class DirectFixture(FixtureSessionDriver):
         def drain() -> None:
             nonlocal disconnected
             for _ in range(256):
-                event = self._session.pop_event()
+                event = self.session.pop_event()
                 if event is None:
                     break
                 if event.service != GAP or event.opcode not in (
@@ -403,13 +402,13 @@ class DirectFixture(FixtureSessionDriver):
                     raise RuntimeError("malformed cancellation GAP peer event")
                 observed = (event.payload[1:7][::-1].hex(), event.payload[0])
                 if event.opcode == GAP_DEVICE_CONNECTED:
-                    if peer is not None or self._connected_peers:
+                    if peer is not None or self.connected_peers:
                         raise RuntimeError(
                             "foreign or duplicate cancellation GAP connection"
                         )
-                    self._connected_peers.add(observed)
+                    self.connected_peers.add(observed)
                 else:
-                    if observed not in self._connected_peers or (
+                    if observed not in self.connected_peers or (
                         peer is not None and observed != peer
                     ):
                         raise RuntimeError(
@@ -417,11 +416,11 @@ class DirectFixture(FixtureSessionDriver):
                         )
                     if peer is not None and not closing:
                         raise RuntimeError("cancellation peer disconnected during hold")
-                    self._connected_peers.remove(observed)
+                    self.connected_peers.remove(observed)
                     disconnected = peer is not None
             else:
                 raise RuntimeError("cancellation GAP backlog did not reach idle")
-            if peer is not None and self._connected_peers != (
+            if peer is not None and self.connected_peers != (
                 set() if disconnected else {peer}
             ):
                 raise RuntimeError("cancellation GAP peer changed during hold/close")
@@ -450,7 +449,7 @@ class DirectFixture(FixtureSessionDriver):
 
         try:
             request("arm", time.monotonic() + 300)
-            attributes = self._gatt.get_attributes(attribute_uuid=rw.uuid)
+            attributes = self.gatt.get_attributes(attribute_uuid=rw.uuid)
             if (
                 len(attributes) != 1
                 or attributes[0].handle != target
@@ -462,10 +461,10 @@ class DirectFixture(FixtureSessionDriver):
                     "cancellation target does not match provider profile/ATT handle"
                 )
             drain()
-            if len(self._connected_peers) != 1:
+            if len(self.connected_peers) != 1:
                 raise RuntimeError("cancellation requires exactly one GAP peer")
-            peer = next(iter(self._connected_peers))
-            before = self._gatt.get_attribute_value(target)
+            peer = next(iter(self.connected_peers))
+            before = self.gatt.get_attribute_value(target)
             if before.att_response != 0 or before.value != rw.initial_value:
                 raise RuntimeError("cancellation before value mismatch")
             if preparation is not None:
@@ -624,7 +623,7 @@ class DirectFixture(FixtureSessionDriver):
         def wait_for(path: Path, label: str) -> None:
             deadline = time.monotonic() + 90
             while not path.is_file():
-                if self._stop_requested or time.monotonic() >= deadline:
+                if self.stop_requested or time.monotonic() >= deadline:
                     raise TimeoutError(f"timed out waiting for RN recovery {label}")
                 time.sleep(COORDINATION_POLL_INTERVAL)
 
@@ -638,12 +637,12 @@ class DirectFixture(FixtureSessionDriver):
             wait_for(
                 directory / handoffs.Marker.SUBSCRIPTION_ENABLED, "subscription enable"
             )
-            self._gatt.set_value(handles["updates"], self._profile.notification_value)
+            self.gatt.set_value(handles["updates"], self.profile.notification_value)
             (directory / "value-applied").write_text("ready\n", encoding="ascii")
             wait_for(directory / handoffs.Marker.CONNECTED, "value observation")
-            self._gatt.get_attributes()
+            self.gatt.get_attributes()
             peer: tuple[str, int] | None = None
-            while (event := self._session.pop_event()) is not None:
+            while (event := self.session.pop_event()) is not None:
                 if (
                     event.service == GAP
                     and event.opcode == GAP_DEVICE_CONNECTED
@@ -654,11 +653,11 @@ class DirectFixture(FixtureSessionDriver):
                 raise BtpCommandError(
                     f"cycle {cycle} GAP connected event did not expose a peer"
                 )
-            self._gap.disconnect(*peer)
+            self.gap.disconnect(*peer)
             (directory / "fault-triggered").write_text("ready\n", encoding="ascii")
             deadline = time.monotonic() + 30
-            while time.monotonic() < deadline and not self._stop_requested:
-                event = self._session.pop_event() or self._session.poll_event(0.2)
+            while time.monotonic() < deadline and not self.stop_requested:
+                event = self.session.pop_event() or self.session.poll_event(0.2)
                 if (
                     event is not None
                     and event.service == 1
@@ -670,13 +669,13 @@ class DirectFixture(FixtureSessionDriver):
                     f"cycle {cycle} fixture did not observe GAP disconnect"
                 )
             wait_for(directory / "passive-disconnected", "passive disconnect ACK")
-            self._start_advertising()
+            self.start_advertising()
             (directory / "recovery-ready").write_text("ready\n", encoding="ascii")
             wait_for(directory / "cycle-passed", "cycle completion ACK")
             if wait_for_next_disconnect and cycle < first_cycle + cycles - 1:
                 deadline = time.monotonic() + 30
-                while time.monotonic() < deadline and not self._stop_requested:
-                    event = self._session.pop_event() or self._session.poll_event(0.2)
+                while time.monotonic() < deadline and not self.stop_requested:
+                    event = self.session.pop_event() or self.session.poll_event(0.2)
                     if (
                         event is not None
                         and event.service == 1
@@ -687,7 +686,7 @@ class DirectFixture(FixtureSessionDriver):
                     raise TimeoutError(
                         f"cycle {cycle} recovery disconnect was not observed by fixture"
                     )
-                self._start_advertising()
+                self.start_advertising()
 
 
 def serve(
@@ -703,24 +702,20 @@ def serve(
     primary: BaseException | None = None
     try:
         handles = fixture.start()
-        fixture._transport.require()
+        fixture.require_transport()
 
         def ready() -> None:
-            state = fixture._advertising_state
+            state = fixture.last_advertising_state
             policy = state.policy if state is not None else "one-shot"
             print(
                 "NRF52840_DIRECT_READY "
-                f"profile={fixture._profile.profile_id} handles={handles} "
+                f"profile={fixture.profile.profile_id} handles={handles} "
                 f"advertising={policy}",
                 flush=True,
             )
 
-        signal.signal(
-            signal.SIGTERM, lambda *_: setattr(fixture, "_stop_requested", True)
-        )
-        signal.signal(
-            signal.SIGINT, lambda *_: setattr(fixture, "_stop_requested", True)
-        )
+        signal.signal(signal.SIGTERM, lambda *_: fixture.request_stop())
+        signal.signal(signal.SIGINT, lambda *_: fixture.request_stop())
         ready()
         if coordination_path is not None:
             coordination_path.mkdir(parents=True, exist_ok=True)
@@ -757,13 +752,13 @@ def serve(
                 raise ValueError(
                     f"unsupported direct RF coordination mode: {coordination_mode}"
                 )
-        fixture._transport.require()
-        while not fixture._stop_requested:
-            fixture._transport.require()
-            event = fixture._session.pop_event() or fixture._session.poll_event(0.2)
+        fixture.require_transport()
+        while not fixture.stop_requested:
+            fixture.require_transport()
+            event = fixture.session.pop_event() or fixture.session.poll_event(0.2)
             if event is not None:
-                fixture._observe_gap_event(event)
-        if fixture._fixture_session is not None:
+                fixture.observe_gap_event(event)
+        if fixture.fixture_session is not None:
             # Best-effort diagnostics, never evidence: report what the image itself says about
             # the declared advertising policy and how many disconnects it resumed.
             try:

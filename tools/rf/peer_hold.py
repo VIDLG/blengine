@@ -18,8 +18,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from tests.peripherals.nrftest_fixture.direct_fixture import DirectFixture
-from tests.peripherals.nrftest_fixture.fault_control import (
+from nrftest.btp.fault import (
     RESOLUTION_MAX_MS,
     RETIREMENT_MAX_MS,
     ArmedHold,
@@ -31,6 +30,7 @@ from tests.peripherals.nrftest_fixture.fault_control import (
     mutation_committed,
     read_completed,
 )
+from nrftest.fixture.direct import DirectFixture
 
 
 class PeerHold:

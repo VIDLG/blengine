@@ -14,16 +14,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from tests.peripherals.nrftest_fixture import direct_fixture
-from tests.peripherals.nrftest_fixture.btp_session import BtpSession
-from tests.peripherals.nrftest_fixture.fault_control import FaultController
-from tests.peripherals.nrftest_fixture.gap_commands import GapCommands
-from tests.peripherals.nrftest_fixture.gatt_commands import (
+from nrftest.btp.fault import FaultController
+from nrftest.btp.gap import GapCommands
+from nrftest.btp.gatt import (
     GattAttribute,
     GattAttributeValue,
 )
+from nrftest.btp.session import BtpSession
+from nrftest.fixture import direct as direct_fixture
+from nrftest.testing.fault_emulator import Clock, Wire
 
-from .fault_emulator import Clock, Wire
 from .session_receipts import fake_attempt
 
 ROLE = "read-write"

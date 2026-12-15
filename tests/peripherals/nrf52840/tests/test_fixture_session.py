@@ -16,41 +16,38 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from tests.peripherals.nrftest_fixture import (
-    direct_fixture,
-    fixture_session,
-    resource_lease,
-)
-from tests.peripherals.nrftest_fixture.btp_commands import (
-    VENDOR_SET_ADVERTISING_POLICY,
-    BtpCommandError,
-)
-from tests.peripherals.nrftest_fixture.btp_protocol import BtpFrame
-from tests.peripherals.nrftest_fixture.btp_session import BtpSession, FrameTransport
-from tests.peripherals.nrftest_fixture.fixture_attestation import (
-    FixtureAttestationError,
-    InstalledImageAttestation,
-    load_attestation,
-    parse_attestation,
-)
-from tests.peripherals.nrftest_fixture.fixture_attestation_wire import (
+from nrftest import resource_lease
+from nrftest.btp.attestation_wire import (
     INDEX_NONE,
     READ_IMAGE_ATTESTATION,
     VENDOR,
     FixtureAttestationWireError,
     encode_attestation,
 )
-from tests.peripherals.nrftest_fixture.fixture_contract import (
+from nrftest.btp.commands import (
+    VENDOR_SET_ADVERTISING_POLICY,
+    BtpCommandError,
+)
+from nrftest.btp.protocol import BtpFrame
+from nrftest.btp.session import BtpSession, FrameTransport
+from nrftest.fixture import direct as direct_fixture
+from nrftest.fixture import session as fixture_session
+from nrftest.fixture.attestation import (
+    FixtureAttestationError,
+    InstalledImageAttestation,
+    load_attestation,
+    parse_attestation,
+)
+from nrftest.fixture.contract import (
     MULTIFUNCTION_CAPABILITIES,
     FixtureContractError,
     load_contract,
 )
-from tests.peripherals.nrftest_fixture.fixture_session import (
+from nrftest.fixture.session import (
     CONTRACT_NAME,
     PROFILE_NAME,
     FixtureSession,
@@ -60,11 +57,12 @@ from tests.peripherals.nrftest_fixture.fixture_session import (
     prepare_session,
     verify_receipt,
 )
-from tests.peripherals.nrftest_fixture.profile import ProfileError, load_profile
-from tests.peripherals.nrftest_fixture.resource_lease import (
+from nrftest.profile import ProfileError, load_profile
+from nrftest.resource_lease import (
     DeviceLease,
     ResourceLeaseError,
 )
+from nrftest.resources import image_path
 
 from tests.peripherals.nrf52840 import direct_fixture as scene_fixture
 
@@ -73,12 +71,7 @@ PROFILE = ROOT / "tests/conformance/blehub-nrf-indication-v2.json"
 MULTIFUNCTION_PROFILE = (
     ROOT / "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-b.json"
 )
-MULTIFUNCTION_IMAGE = (
-    files("tests.peripherals.nrftest_fixture")
-    / "firmware"
-    / "images"
-    / "multifunction-rf-v2-b.json"
-)
+MULTIFUNCTION_IMAGE = image_path("multifunction-rf-v2-b")
 PORT = "/dev/cu.hardware-free-test"
 IDENTITY = "jlink:123456"
 
@@ -565,7 +558,7 @@ class FixtureSessionTests(unittest.TestCase):
         self.profile_path.unlink()
         code = (
             "import sys; from pathlib import Path; "
-            "from tests.peripherals.nrftest_fixture.fixture_session import load_session; "
+            "from nrftest.fixture.session import load_session; "
             "load_session(Path(sys.argv[1]))"
         )
 
@@ -1080,7 +1073,7 @@ class FixtureSessionTests(unittest.TestCase):
         session, transport = self.vendor_session(response)
         transport.send.side_effect = lambda _: events.append("vendor")
         attestation_reply = transport.receive.return_value
-        from ..support.direct_fixture_resources import ServiceWire
+        from nrftest.testing.direct_fixture_resources import ServiceWire
 
         wire = ServiceWire([])
 

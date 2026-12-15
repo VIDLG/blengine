@@ -10,8 +10,8 @@ from dataclasses import asdict
 from pathlib import Path
 from types import FrameType
 
-from tests.peripherals.nrftest_fixture.direct_fixture import DirectFixture
-from tests.peripherals.nrftest_fixture.fixture_session import FixtureSession
+from nrftest.fixture.direct import DirectFixture
+from nrftest.fixture.session import FixtureSession
 
 from tools.scenes import handoffs
 

@@ -16,10 +16,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from tests.peripherals.nrftest_fixture import fixture_session
-from tests.peripherals.nrftest_fixture.direct_fixture import DirectFixture
-from tests.peripherals.nrftest_fixture.gap_commands import GAP_IO_CAP_NO_INPUT_NO_OUTPUT
-from tests.peripherals.nrftest_fixture.resource_lease import (
+from nrftest.btp.gap import GAP_IO_CAP_NO_INPUT_NO_OUTPUT
+from nrftest.fixture import session as fixture_session
+from nrftest.fixture.direct import DirectFixture
+from nrftest.resource_lease import (
     canonical_identity,
     port_lease,
 )
@@ -300,18 +300,18 @@ def run_manual_bonding_cli(
                 f"fixture port {args.fixture_port!r} resolved to {lease.identity!r}, "
                 f"expected {fixture_identity!r}"
             )
+        # Preserve the resident dynamic GATT DB so teardown never triggers Zephyr's
+        # GATT_RESET_SERVER ccc_values[] leak across runs.
         fixture = DirectFixture(
             args.fixture_port,
             args.fixture_profile.absolute(),
             lease=lease,
+            preserve_gatt=True,
         )
-        # Preserve the resident dynamic GATT DB so teardown never triggers Zephyr's
-        # GATT_RESET_SERVER ccc_values[] leak across runs.
-        fixture._preserve_gatt = True
         try:
             # Enable Just Works bondable mode on the BTP peripheral for this manual run.
-            fixture._gap.set_bondable(True)
-            fixture._gap.set_io_cap(GAP_IO_CAP_NO_INPUT_NO_OUTPUT)
+            fixture.gap.set_bondable(True)
+            fixture.gap.set_io_cap(GAP_IO_CAP_NO_INPUT_NO_OUTPUT)
             fixture.start(deadline=deadline)
             if platform == "android":
                 component = (
@@ -340,7 +340,7 @@ def run_manual_bonding_cli(
             verify_manual_bonding_receipt(receipt, platform=platform)
         finally:
             try:
-                fixture._gap.set_bondable(False)
+                fixture.gap.set_bondable(False)
             except BaseException:  # noqa: BLE001, S110
                 pass
             try:

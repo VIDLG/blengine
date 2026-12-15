@@ -13,7 +13,7 @@ flowchart TD
 
 ## Frozen A/B inputs
 
-`nrftest/host/nrftest_fixture/` is the sole source for the direct driver, native `DeviceLease`, codecs and firmware inputs, including the A/B declarations in `firmware/images/`. The [test ZIP](../nrftest-fixture.zip) and [digest](../nrftest-fixture.zip.sha256) pin these sources. Both DKs were flashed with the final two-pass builds from Zephyr `d3e0d6716ef8`. Immediate BTP readback matched each contract, including the neutral profile ID, advertised name and ordered capabilities.
+`nrftest` (`src/nrftest/`, `firmware/`, `profiles/`) is the sole source for the direct driver, native `DeviceLease`, codecs, and static firmware inputs (exposed via `nrftest.resources`). BLEngine pins the packaged `nrftest` wheel in `pixi.toml` / `pixi.lock`. Both DKs were flashed with the final two-pass builds from Zephyr `d3e0d6716ef8`. Immediate BTP readback matched each contract, including the neutral profile ID, advertised name and ordered capabilities.
 
 | Input | A (`dk_a`) | B (`dk_b`) |
 |---|---|---|
@@ -23,16 +23,16 @@ flowchart TD
 | Capabilities | Unified 15 ordered entries (including `att-fault-hold-timeout-40000`, `att-fault-value-244`, `att-reject-error-v1`, `notification-tx-observation-v1`) | Identical unified 15 ordered entries |
 | Primary service UUID | `fd600000-0000-4000-8000-000000000000` | `fd700000-0000-4000-8000-000000000000` |
 
-Run `pixi run just peripheral::profiles-check` in BLEngine. It compares both profiles and both contracts byte for byte with the ZIP, checks distinct identities and requires matching GATT semantics.
+Run `pixi run just peripheral::profiles-check` in BLEngine. It compares both profiles and both contracts byte for byte with the installed `nrftest` wheel via `nrftest.resources`, checks distinct identities and requires matching GATT semantics.
 
 The host supplies advertising data, GATT values and descriptors over BTP from the frozen profile. Both slots advertise manufacturer ID `0x0059` with different payloads. The `read-only` value `READ_1` and the `updates` description `Events` distinguish the two read targets. Select the `0x2902` descriptor under the target characteristic. The first CCC in the database can belong to another route.
 
-`nrftest/host/nrftest_fixture/firmware/contracts/multifunction-rf-v2-{a,b}.json` are the only active contracts. Legacy v1/branded contracts and `installed-v2.json` compatibility shims have been retired; both `prepare_session()` and `attest_session()` require the canonical neutral v2 identity and unified 15-capability set.
+`nrftest/firmware/contracts/multifunction-rf-v2-{a,b}.json` (accessed via `nrftest.resources.contract_path`) are the only active contracts. Legacy v1/branded contracts and `installed-v2.json` compatibility shims have been retired; both `prepare_session()` and `attest_session()` require the canonical neutral v2 identity and unified 15-capability set.
 
 ## Starting a session safely
 
 1. Map each DK's full USB serial, BTP port and profile in the ignored `blengine.local.toml` under `peripheral_nrf52840.devices`. See the [example](../../../blengine.local.example.toml). A dual-link run needs two distinct boards, each with its own frozen request and live proof.
-2. The driver locks the canonical USB identity, rechecks the port and matches the request before serial open. All `nrftest` CLI probes run directly over `nrftest_fixture` under the same physical lock (AutoPTS and `socat` are retired). Never start a second transport on a leased DK.
+2. The driver locks the canonical USB identity, rechecks the port and matches the request before serial open. All `nrftest` CLI probes run directly over `nrftest.btp` / `nrftest.fixture` under the same physical lock (AutoPTS and `socat` are retired). Never start a second transport on a leased DK.
 3. The driver reads the installed image over BTP and requires an idle fault engine with no existing peer before GATT setup or advertising. Refuse unknown sessions. Keep the same transport and lease through ticket settlement, late event draining and cleanup.
 4. Declare the [advertising policy](advertising-policy.md) for each session. Firmware defaults to `one-shot`. The desktop helper defaults to `persistent`. The [Tauri recovery and indication scenes](../../../docs/testing/desktop.md) each request a fresh `one-shot` session on `dk_a`.
 
@@ -42,7 +42,7 @@ On cold boot, `nrftest`'s direct-BTP `host-notification-observation` probe verif
 
 BLEngine's [DirectFixture subclass](direct_fixture.py) extends the packaged `DirectFixture` imported as `FixtureSessionDriver`. It adds file handoffs for test hosts. The [provider](provider.py) manages launch, readiness and owned shutdown. The App runs production BLE commands and reports observations. UART stays on the Mac. Switching views in the RN workbench must preserve the active run.
 
-For fault injection, connect and discover the exact route first. The host checks the peer, handle and pre-state, then waits for `ARMED` before the App dispatches. Only a matching `HELD` receipt proves capture. The packaged `nrftest_fixture.fault_control` implements vendor service/index `0xff/0xff`, protocol v2, opcodes `0x10–0x16`. The three operations share one slot. Write Commands and prepared or long writes cannot claim it.
+For fault injection, connect and discover the exact route first. The host checks the peer, handle and pre-state, then waits for `ARMED` before the App dispatches. Only a matching `HELD` receipt proves capture. The packaged `nrftest.btp.fault` implements vendor service/index `0xff/0xff`, protocol v2, opcodes `0x10–0x16`. The three operations share one slot. Write Commands and prepared or long writes cannot claim it.
 
 | Scene | Required evidence |
 |---|---|
@@ -78,11 +78,11 @@ pixi run just tauri::android-managed-sequence --help
 pixi run just tauri::ios-managed-sequence --help
 ```
 
-For hardware-free checks, choose `pixi run just test::nrf52840` for the fixture or `pixi run just test::tools-fixture` for the combined suite. [Local tests](tests/) cover handoffs, admission, rollback and cleanup. [Synthetic helpers](support/) stay out of live code. Generic driver and protocol regressions live in `nrftest/tests/unit/direct/`.
+For hardware-free checks, choose `pixi run just test::nrf52840` for the fixture or `pixi run just test::tools-fixture` for the combined suite. [Local tests](tests/) cover handoffs, admission, rollback and cleanup. Generic emulators and synthetic fixture resources live in `nrftest.testing`; [local support helpers](support/) cover BLEngine-specific scene receipts and stay out of live code. Generic driver and protocol regressions live in `nrftest/tests/{btp,core,fixture,testing}/`.
 
 ## Building and provisioning firmware
 
-Run the firmware recipes in `nrftest` with its configured toolchain. Select the matching declaration and profile under `host/nrftest_fixture/firmware/`. Use the manifest printed by that build under `build_dir/images/<image_id>/nrftest-build-manifest.json`.
+Run the firmware recipes in `nrftest` with its configured toolchain. Select the matching declaration under `firmware/images/` and profile under `profiles/`. Use the manifest printed by that build under `build_dir/images/<image_id>/nrftest-build-manifest.json`.
 
 ```text
 pixi run just firmware-build-dk-image <declaration.json> <profile.json>

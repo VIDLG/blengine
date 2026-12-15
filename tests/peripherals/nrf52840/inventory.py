@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import tomllib
-from tests.peripherals.nrftest_fixture.jlink_probe import (
+from nrftest.btp.jlink_probe import (
     EnumeratedProbe,
     ProbeDetectionError,
     canonical_probe_serial,

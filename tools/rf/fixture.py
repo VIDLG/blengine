@@ -26,8 +26,8 @@ def preflight_fixture(
         raise RfFixtureError(
             "RF gate requires explicit --fixture-contract and --fixture-profile"
         )
-    from tests.peripherals.nrftest_fixture.fixture_contract import load_contract
-    from tests.peripherals.nrftest_fixture.fixture_session import (
+    from nrftest.fixture.contract import load_contract
+    from nrftest.fixture.session import (
         validate_fixture_inputs,
     )
 

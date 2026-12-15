@@ -4,9 +4,8 @@
 # ANDROID_HOME and ANDROID_SDK_ROOT, then defaults to the platform's shared Android SDK
 # location. Project-managed toolchains fall back to ~/.cache/blengine/toolchains/<name>.
 # BLENG_MUTAGEN_EXE/HOST/USER/REMOTE_PATH/SESSION_NAME override the corresponding
-# [mutagen] values. BLENG_NRFTEST_ROOT, BLENG_NRF52840_PORT, and
-# BLENG_NRF52840_SNIFFER_PORT override the external nRF52840 provider and independent
-# sniffer. BLENG_NRFUTIL_HOME overrides the nrfutil installation root.
+# [mutagen] values. BLENG_NRF52840_PORT and BLENG_NRF52840_SNIFFER_PORT
+# override the external nRF52840 provider and independent sniffer. BLENG_NRFUTIL_HOME overrides the nrfutil installation root.
 # Pass the physical iPhone via --device. BLENG_APPLE_DEVELOPMENT_TEAM overrides
 # [apple].development_team for development signing.
 
@@ -19,7 +18,6 @@
 # Platform defaults are ~/Library/Android/sdk on macOS,
 # %LOCALAPPDATA%/Android/Sdk on Windows, and ~/Android/Sdk on Linux.
 # android_root = "~/Library/Android/sdk"
-# nrftest_root = "/path/to/nrftest"
 
 [tools]
 # nrfutil_home = "/path/to/nrftest/.work/firmware-tools/nrfutil-8.2.1"

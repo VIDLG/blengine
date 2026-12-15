@@ -9,9 +9,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
-from tests.peripherals.nrftest_fixture import fault_control as fault
+from nrftest.btp import fault
+from nrftest.testing.fault_emulator import read_receipt
 
-from tests.peripherals.nrf52840.support.fault_emulator import read_receipt
 from tests.peripherals.nrf52840.support.hold_fixture import bind
 from tools.rf import apple_watchdog
 
