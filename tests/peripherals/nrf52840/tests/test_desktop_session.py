@@ -40,6 +40,8 @@ class DesktopSessionTests(unittest.TestCase):
         self.assertEqual(b.contract.name, "multifunction-rf-v2-b.json")
         self.assertEqual(a.port, "/dev/cu.usbmodem0010000001011")
         self.assertEqual(b.port, "/dev/cu.usbmodem0010000001001")
+        self.assertEqual(a.probe_serial, "001000000101")
+        self.assertEqual(b.probe_serial, "001000000100")
         self.assertEqual(a.service_uuid, "fd600000-0000-4000-8000-000000000000")
         self.assertEqual(b.service_uuid, "fd700000-0000-4000-8000-000000000000")
         self.assertNotEqual(a.service_uuid, b.service_uuid)
@@ -103,7 +105,7 @@ class DesktopSessionTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch(
-                "nrftest.fixture.session.identity_for_port",
+                "nrfix.fixture.session.identity_for_port",
                 return_value="jlink:1000000101",
             ),
         ):
@@ -117,7 +119,7 @@ class DesktopSessionTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch(
-                "nrftest.fixture.session.identity_for_port",
+                "nrfix.fixture.session.identity_for_port",
                 return_value="jlink:1000000101",
             ),
         ):

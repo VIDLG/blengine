@@ -39,7 +39,7 @@ from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
-from nrftest.btp.fault import (
+from nrfix.btp.fault import (
     REJECT_ATT_RESULT,
     Decision,
     Operation,
@@ -48,6 +48,7 @@ from nrftest.btp.fault import (
 from tools.io.capture import publish_new_json
 from tools.rf import action_ledger
 from tools.rf.evidence import (
+    FAULT_KINDS,
     GATT_VALUE_TEXT,
     SceneEvidence,
     att_status_token,
@@ -63,7 +64,7 @@ from tools.rf.plans import (
     plans,
     require_descriptor_target,
 )
-from tools.rf.receipt import decode_projection
+from tools.rf.receipt import decode_projection, require_plan_receipt
 from tools.scenes import receipts
 
 
@@ -228,6 +229,12 @@ def _ccc_request(mode: str, *, enabled: bool) -> bytes:
     if mode not in CCC_BITS:
         raise ValueError(f"unsupported notification mode {mode!r}")
     return CCC_BITS[mode] if enabled else bytes(2)
+
+
+def fault_decision(kind: str) -> Decision:
+    if kind not in FAULT_KINDS:
+        raise ValueError(f"no fault decision for {kind!r}")
+    return Decision.COMMIT if kind == "cancellation" else Decision.REJECT
 
 
 def _peer_hold_spec(
@@ -811,6 +818,7 @@ class NativeSceneDriver:
         self._subscription = subscription
         self._gatt = gatt
         self._hold: PeerHold | None = None
+        self._completed_handoffs: list[str] = []
         self._handoff_deadline: float | None = None
         self._run_id: str | None = None
         self._driven = False
@@ -913,6 +921,9 @@ class NativeSceneDriver:
             raise RuntimeError("the native driver is one-shot per scene")
         self._handoff_deadline = deadline
         self._run_id = run_id
+        return self._handoff_document()
+
+    def _handoff_document(self) -> dict[str, Any]:
         return {
             "kind": self.kind,
             "session_id": self.session,
@@ -971,6 +982,22 @@ class NativeSceneDriver:
 
     # -- scene ----------------------------------------------------------------
 
+    def _plan_document(self) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "scene": self._scene.name,
+            "attach": True,
+            "fresh_install": self._fresh_install,
+            "phases": [
+                {
+                    "name": phase.name,
+                    "host": phase.host,
+                    "steps": list(self._steps(phase)),
+                }
+                for phase in self._phases
+            ],
+        }
+
     def drive(self, scene: SceneEvidence, options: dict[str, Any]) -> None:
         if scene is not self._scene:
             raise RuntimeError("native driver scene differs from the prepared scene")
@@ -994,7 +1021,7 @@ class NativeSceneDriver:
             deadline = min(deadline, self._handoff_deadline)
         options = {**options, "deadline": deadline}
         expected = [phase.host for phase in self._phases if phase.host is not None]
-        completed: list[str] = []
+        completed = self._completed_handoffs
         handoff_error: BaseException | None = None
 
         def handoff(action: str) -> None:
@@ -1015,23 +1042,7 @@ class NativeSceneDriver:
                 raise
             completed.append(action)
 
-        publish_new_json(
-            self._output / "plan.json",
-            {
-                "schema_version": 1,
-                "scene": scene.name,
-                "attach": True,
-                "fresh_install": self._fresh_install,
-                "phases": [
-                    {
-                        "name": phase.name,
-                        "host": phase.host,
-                        "steps": list(self._steps(phase)),
-                    }
-                    for phase in self._phases
-                ],
-            },
-        )
+        publish_new_json(self._output / "plan.json", self._plan_document())
         # The raw runs (xcresult, xcodebuild log, staged xctestrun) are tool storage, not
         # evidence: they stay outside the bundle so a replay reads the derived witnesses
         # below rather than a multi-gigabyte result bundle.
@@ -1057,12 +1068,24 @@ class NativeSceneDriver:
                         self._run_document = merged
                         if handoff_error is not None:
                             raise handoff_error
-                        per_phase = self._split_phases(merged)
                         merged_verdict = (
                             (merged.get("receipt") or {}).get("verdict")
                             if isinstance(merged.get("receipt"), dict)
                             else None
                         )
+                        if (
+                            scene.kind in FAULT_KINDS
+                            and merged.get("status") == "passed"
+                            and merged_verdict == "passed"
+                        ):
+                            require_plan_receipt(
+                                merged["receipt"],
+                                driver=self._artifact()["driver"],
+                                run_id=self._run_id,
+                                scene=scene.name,
+                                steps=self._merged_steps(),
+                            )
+                        per_phase = self._split_phases(merged)
                         if merged.get("status") != "passed" or (
                             merged_verdict is not None and merged_verdict != "passed"
                         ):
@@ -1118,24 +1141,19 @@ class NativeSceneDriver:
                     raise RuntimeError(
                         f"incomplete host handoffs: completed {completed!r}, expected {expected!r}"
                     )
-                if scene.kind in {
-                    "cancellation",
-                    "write-reject",
-                    "ccc-enable-reject",
-                    "ccc-disable-reject",
-                }:
+                if scene.kind in FAULT_KINDS:
                     if self._hold is None:
                         raise RuntimeError("missing peer hold receipt")
                     operation, _, _ = _peer_hold_spec(
                         scene.kind, self._gatt, self._subscription
                     )
-                    decision = (
-                        Decision.COMMIT
-                        if scene.kind == "cancellation"
-                        else Decision.REJECT
-                    )
-                    self._hold.require_receipt(operation, decision)
+                    self._hold.require_receipt(operation, fault_decision(scene.kind))
                 observations = self._observations(per_phase)
+                if scene.kind in FAULT_KINDS:
+                    assert self._hold is not None and self._hold.receipt is not None
+                    self._require_fault_target(
+                        per_phase, operation, self._hold.receipt.before
+                    )
             except BaseException as error:  # noqa: BLE001 -- publish, then re-raise
                 failure = error
             self._publish(raw, scene, per_phase, failure)
@@ -1380,6 +1398,23 @@ class NativeSceneDriver:
             return
         raise RuntimeError(f"unknown host action {action!r}")
 
+    def _require_fault_target(
+        self, phases: dict, operation: Operation, before: bytes
+    ) -> None:
+        target = self._subscription if operation is Operation.CCC_WRITE else self._gatt
+        assert target is not None
+        uuid = target["uuid"]
+        self._assert_fact(phases["open"]["projection"], "topology", "gattTarget", uuid)
+        if operation is Operation.CCC_WRITE:
+            return
+        phase, key = (
+            ("settle", "completed-value")
+            if operation is Operation.READ
+            else ("open", "initial-value")
+        )
+        if self._value_read(phases[phase], key, uuid) != render_gatt_value(before):
+            raise RuntimeError("App read disagrees with the held peer value")
+
     def _peer_hold(self, options: dict[str, Any]) -> PeerHold:
         """The one hold this scene may arm, re-guarded on every fixture command."""
         if self._hold is None:
@@ -1389,9 +1424,14 @@ class NativeSceneDriver:
             operation, requested, before = _peer_hold_spec(
                 self._scene.kind, self._gatt, self._subscription
             )
+            target = (
+                self._subscription if operation is Operation.CCC_WRITE else self._gatt
+            )
+            assert target is not None
             self._hold = PeerHold(
                 fixture=options["fixture"],
                 role=role,
+                target_uuid=target["uuid"],
                 operation=operation,
                 requested=requested,
                 before=before,
@@ -2269,8 +2309,8 @@ class NativeSceneDriver:
 
         # Nothing is published while a write waits, so the App's own record is the fact
         # that the submission was accepted and its wait is outstanding.
-        entries = self._ledger_entries(dispatch)
-        accepted = [(action, outcome) for _, action, outcome, _ in entries][-2:]
+        dispatched = self._require_complete_ledger(dispatch)
+        accepted = [(action, outcome) for _, action, outcome, _ in dispatched[-2:]]
         if accepted != [("gatt-write", "succeeded"), ("gatt-write-wait", "pending")]:
             raise RuntimeError(
                 "the App did not record an accepted write whose wait is outstanding: "
@@ -2317,7 +2357,7 @@ class NativeSceneDriver:
             )
         observed.append("value:stored")
 
-        self._require_write_reject_ledger(settle)
+        self._require_write_reject_ledger(settle, dispatched)
         observed.append(
             self._fact(settle["projection"], "closed", "state", "closed", "closed")
         )
@@ -3205,35 +3245,34 @@ class NativeSceneDriver:
             return int(reported)
         raise RuntimeError("the scene receipt has no disjunction step")
 
-    def _require_write_reject_ledger(self, result: dict[str, Any]) -> None:
-        """The App's own record: one refused write, in the sequence this scene ran."""
-        entries = self._require_collapsed(result, WRITE_REJECT_LEDGER)
-        failed = [
-            (action, detail)
-            for _, action, outcome, detail in entries
-            if outcome != "succeeded"
+    def _require_write_reject_ledger(
+        self, result: dict[str, Any], dispatched: list[tuple[int, str, str, str]]
+    ) -> None:
+        """The parked wait must become the sole refusal before a successful retry."""
+        entries = self._require_complete_ledger(result)
+        # Only the scan can legitimately repeat. Collapsing all adjacent names would
+        # hide a duplicate write submission or wait.
+        names = [
+            action
+            for index, (_, action, _, _) in enumerate(entries)
+            if action != "scan-pull" or not index or entries[index - 1][1] != action
         ]
-        if [action for action, _ in failed] != ["gatt-write-wait"]:
-            raise RuntimeError(
-                f"the refused write is not the App's only failure: {failed}"
-            )
-        if att_status_token(failed[0][1]) != str(REJECT_ATT_RESULT):
+        if names != list(WRITE_REJECT_LEDGER):
+            raise RuntimeError(f"unexpected write-reject action order: {names}")
+        first = next(i for i, row in enumerate(entries) if row[1] == "gatt-write-wait")
+        if entries[:first] != dispatched[:-1] or entries[first][0] != dispatched[-1][0]:
+            raise RuntimeError("the first write wait differs from the parked dispatch")
+        for index, (_, _, outcome, _) in enumerate(entries):
+            if outcome != ("failed" if index == first else "succeeded"):
+                raise RuntimeError(
+                    "the parked write wait must be the App's only failure"
+                )
+        detail = entries[first][3]
+        if att_status_token(detail) != str(REJECT_ATT_RESULT):
             raise RuntimeError(
                 "the App's failed write wait does not name the peer's ATT status "
-                f"{REJECT_ATT_RESULT}: {failed[0][1]!r}"
+                f"{REJECT_ATT_RESULT}: {detail!r}"
             )
-
-    def _require_collapsed(
-        self, result: dict[str, Any], expected: tuple[str, ...]
-    ) -> list[tuple[int, str, str, str]]:
-        entries = self._require_complete_ledger(result)
-        names = _collapse([(action, outcome) for _, action, outcome, _ in entries])
-        if names != list(expected):
-            raise RuntimeError(
-                "the App's recorded actions do not describe this scene: "
-                f"{names} != {list(expected)}"
-            )
-        return entries
 
     def _require_cancellation_ledger(self, result: dict[str, Any]) -> None:
         """The App's own record: three reads, the 2nd (queued) wait cancelled, one close."""
@@ -3637,6 +3676,17 @@ class NativeSceneDriver:
             if failure is None
             else "".join(format_exception_only(failure)).strip(),
         }
+        if scene.kind in FAULT_KINDS:
+            record["completed_handoffs"] = self._completed_handoffs
+            if self._hold is not None:
+                try:
+                    record["peer_hold"] = self._hold.evidence()
+                except (
+                    Exception
+                ) as error:  # Keep a failed scene's original error and App receipts.
+                    if failure is None:
+                        raise
+                    record["peer_hold_error"] = str(error)
         publish_new_json(self._output / "record.json", record)
 
     # -- retirement -----------------------------------------------------------

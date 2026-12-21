@@ -20,34 +20,34 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from nrftest import resource_lease
-from nrftest.btp.attestation_wire import (
+from nrfix import resource_lease
+from nrfix.btp.attestation_wire import (
     INDEX_NONE,
     READ_IMAGE_ATTESTATION,
     VENDOR,
     FixtureAttestationWireError,
     encode_attestation,
 )
-from nrftest.btp.commands import (
+from nrfix.btp.commands import (
     VENDOR_SET_ADVERTISING_POLICY,
     BtpCommandError,
 )
-from nrftest.btp.protocol import BtpFrame
-from nrftest.btp.session import BtpSession, FrameTransport
-from nrftest.fixture import direct as direct_fixture
-from nrftest.fixture import session as fixture_session
-from nrftest.fixture.attestation import (
+from nrfix.btp.protocol import BtpFrame
+from nrfix.btp.session import BtpSession, FrameTransport
+from nrfix.fixture import direct as direct_fixture
+from nrfix.fixture import session as fixture_session
+from nrfix.fixture.attestation import (
     FixtureAttestationError,
     InstalledImageAttestation,
     load_attestation,
     parse_attestation,
 )
-from nrftest.fixture.contract import (
+from nrfix.fixture.contract import (
     MULTIFUNCTION_CAPABILITIES,
     FixtureContractError,
     load_contract,
 )
-from nrftest.fixture.session import (
+from nrfix.fixture.session import (
     CONTRACT_NAME,
     PROFILE_NAME,
     FixtureSession,
@@ -57,12 +57,12 @@ from nrftest.fixture.session import (
     prepare_session,
     verify_receipt,
 )
-from nrftest.profile import ProfileError, load_profile
-from nrftest.resource_lease import (
+from nrfix.profile import ProfileError, load_profile, multifunction_profile
+from nrfix.resource_lease import (
     DeviceLease,
     ResourceLeaseError,
 )
-from nrftest.resources import image_path
+from nrfix.resources import image_path
 
 from tests.peripherals.nrf52840 import direct_fixture as scene_fixture
 
@@ -227,13 +227,18 @@ class FixtureSessionTests(unittest.TestCase):
             )
             self.addCleanup(fixture.stop)
             self.assertEqual(fixture.start(), handles)
-            resources.doctor.run.assert_called_once_with(loaded)
+            resources.doctor.ensure_services.assert_called_once_with()
+            resources.doctor.run.assert_called_once_with(
+                loaded, services=resources.doctor.ensure_services.return_value
+            )
             # Attest and check idle before declaring one-shot. Never ARM or reset.
             self.assertEqual(
                 [call.args[0] for call in resources.transport.send.call_args_list],
                 [
                     BtpFrame(VENDOR, READ_IMAGE_ATTESTATION, INDEX_NONE),
-                    BtpFrame(VENDOR, 0x10, INDEX_NONE, b"\x02"),
+                    BtpFrame(VENDOR, 0x10, INDEX_NONE, b"\x02"),  # Pin boot.
+                    BtpFrame(VENDOR, 0x10, INDEX_NONE, b"\x02"),  # After hook.
+                    BtpFrame(VENDOR, 0x10, INDEX_NONE, b"\x02"),  # After provisioning.
                     BtpFrame(
                         VENDOR, VENDOR_SET_ADVERTISING_POLICY, INDEX_NONE, b"\x00"
                     ),
@@ -261,34 +266,37 @@ class FixtureSessionTests(unittest.TestCase):
         for drift in (
             capabilities[:-1],
             capabilities[1:],
+            tuple(reversed(capabilities)),
             (*capabilities, "unknown-observer-v2"),
         ):
             with (
                 self.subTest(drift=drift),
-                self.assertRaisesRegex(ProfileError, "unified firmware capabilities"),
+                self.assertRaisesRegex(
+                    ProfileError,
+                    "capabilities must match the exact unified ordered set",
+                ),
             ):
                 fixture_session.load_session_profile(
-                    replace(self.contract, capabilities=frozenset(drift)),
+                    replace(self.contract, capabilities=drift),
                     plan.profile_path,
                 )
         base = load_session(self.root / "unified" / fixture_session.REQUEST_NAME)
-        self.assertEqual(
-            base.contract.capabilities,
-            frozenset(MULTIFUNCTION_CAPABILITIES),
-        )
+        self.assertEqual(base.contract.capabilities, MULTIFUNCTION_CAPABILITIES)
 
     def test_matching_contract_and_profile_cannot_borrow_the_other_slot_service(
         self,
     ) -> None:
         self.configure_multifunction()
         document = json.loads(self.profile_path.read_bytes())
-        other_service = fixture_session.multifunction_profile("a").service_uuid
+        other_service = multifunction_profile("a").service_uuid
         self.assertNotEqual(other_service, self.contract.service_uuid)
         document["services"][0]["uuid"] = other_service
         document["advertising"]["service_uuids"] = [other_service]
         self.profile_path.write_text(json.dumps(document), encoding="utf-8")
         contract = replace(self.contract, service_uuid=other_service)
-        with self.assertRaisesRegex(ProfileError, "service_uuid.*selected slot"):
+        with self.assertRaisesRegex(
+            ProfileError, "service_uuid.*selected v2 A/B image_id"
+        ):
             fixture_session.load_session_profile(contract, self.profile_path)
 
     def test_multifunction_runtime_permission_and_topology_drift_rejected(self) -> None:
@@ -399,22 +407,32 @@ class FixtureSessionTests(unittest.TestCase):
                     fixture_session.load_session_profile(
                         self.contract, self.profile_path
                     )
-        self.profile_path.write_text(json.dumps(original), encoding="utf-8")
-        with (
-            patch.object(
-                fixture_session,
-                "parse_profile",
-                return_value=replace(
-                    load_profile(self.profile_path),
-                    characteristics=tuple(
-                        replace(c, permissions=0x43) if c.role == "read-write" else c
-                        for c in load_profile(self.profile_path).characteristics
-                    ),
-                ),
+
+    def test_changed_runtime_permissions_are_rejected_before_attestation(self) -> None:
+        plan = self.prepare()
+        profile = plan.profile_plan
+        self.assertEqual(
+            profile.characteristic_for_role("read-write").permissions, 0x03
+        )
+        changed = replace(
+            profile,
+            characteristics=tuple(
+                replace(c, permissions=0x43) if c.role == "read-write" else c
+                for c in profile.characteristics
             ),
-            self.assertRaisesRegex(ProfileError, "ordinary read/write permissions"),
+        )
+        session, transport = self.vendor_session()
+        with self.assertRaisesRegex(
+            FixtureSessionError, "changed before live attestation"
         ):
-            fixture_session.load_session_profile(self.contract, self.profile_path)
+            attest_session(
+                replace(plan, profile_plan=changed),
+                session,
+                lease=self.lease,
+                port=PORT,
+            )
+        transport.send.assert_not_called()
+        self.assertFalse(plan.receipt_path.exists())
 
     def test_hold_caps_and_reserved_services_require_explicit_roles_not_prefixes(
         self,
@@ -433,7 +451,9 @@ class FixtureSessionTests(unittest.TestCase):
                 fixture_session.load_session_profile(
                     replace(
                         self.contract,
-                        capabilities=self.contract.capabilities - {capability},
+                        capabilities=tuple(
+                            c for c in self.contract.capabilities if c != capability
+                        ),
                     ),
                     self.profile_path,
                 )
@@ -455,7 +475,7 @@ class FixtureSessionTests(unittest.TestCase):
                     replace(
                         self.contract,
                         fixture_role="normal-rf",
-                        capabilities=frozenset({"normal-rf"}),
+                        capabilities=("normal-rf",),
                     ),
                     self.profile_path,
                 )
@@ -465,7 +485,7 @@ class FixtureSessionTests(unittest.TestCase):
                 replace(
                     self.contract,
                     fixture_role="normal-rf",
-                    capabilities=frozenset({"normal-rf", "diagnostic-btp"}),
+                    capabilities=("normal-rf", "diagnostic-btp"),
                 ),
                 self.profile_path,
             )
@@ -504,8 +524,12 @@ class FixtureSessionTests(unittest.TestCase):
             with self.subTest(role=role):
                 contract["fixture_role"] = role
                 self.contract_path.write_text(json.dumps(contract), encoding="utf-8")
-                with self.assertRaisesRegex(ProfileError, "retired v1 diagnostic"):
+                with self.assertRaisesRegex(ProfileError, "retired AUTH_READ"):
                     self.prepare(f"diagnostic-{index}")
+                with self.assertRaisesRegex(ProfileError, "retired v1 diagnostic"):
+                    fixture_session.load_session_profile(
+                        replace(self.contract, fixture_role=role), MULTIFUNCTION_PROFILE
+                    )
                 # Invalid authorization shapes must fail too, not select another lane.
                 for field, value in (
                     ("read_authorization", False),
@@ -558,7 +582,7 @@ class FixtureSessionTests(unittest.TestCase):
         self.profile_path.unlink()
         code = (
             "import sys; from pathlib import Path; "
-            "from nrftest.fixture.session import load_session; "
+            "from nrfix.fixture.session import load_session; "
             "load_session(Path(sys.argv[1]))"
         )
 
@@ -767,15 +791,16 @@ class FixtureSessionTests(unittest.TestCase):
 
     def test_snapshot_edit_during_loader_validation_is_rejected(self) -> None:
         plan = self.prepare()
-        validate = fixture_session.validate_fixture_inputs
+        validate = fixture_session.validate_profile_contract
 
-        def edit(*args: object, **kwargs: object) -> object:
-            contract = validate(*args, **kwargs)
+        def edit(contract, profile) -> None:
+            validate(contract, profile)
             self.overwrite(plan.profile_path, plan.profile_path.read_bytes() + b"\n")
-            return contract
 
         with (
-            patch.object(fixture_session, "validate_fixture_inputs", side_effect=edit),
+            patch.object(
+                fixture_session, "validate_profile_contract", side_effect=edit
+            ),
             self.assertRaisesRegex(FixtureSessionError, "changed during validation"),
         ):
             load_session(plan.request_path)
@@ -894,7 +919,7 @@ class FixtureSessionTests(unittest.TestCase):
                 original = source.read_bytes()
                 self.overwrite(source, b'{"schema_version": 1,' + original.lstrip()[1:])
                 with self.assertRaisesRegex(
-                    FixtureSessionError, "duplicate session JSON key"
+                    FixtureSessionError, "duplicate JSON field: schema_version"
                 ):
                     self.prepare(source.stem)
                 self.overwrite(source, original)
@@ -909,8 +934,9 @@ class FixtureSessionTests(unittest.TestCase):
             with self.subTest(path=path.name):
                 original = path.read_bytes()
                 self.overwrite(path, b"{" + duplicate + original.lstrip()[1:])
+                key = "board" if path == plan.receipt_path else "schema_version"
                 with self.assertRaisesRegex(
-                    FixtureSessionError, "duplicate session JSON key"
+                    FixtureSessionError, f"duplicate JSON field: {key}"
                 ):
                     self.receipt(plan)
                 self.overwrite(path, original)
@@ -1055,7 +1081,9 @@ class FixtureSessionTests(unittest.TestCase):
             usb.assert_not_called()
         self.rewrite_json(self.profile_path, profile_id="different-profile")
         with patch.object(fixture_session, "identity_for_port") as usb:
-            with self.assertRaisesRegex(FixtureContractError, "profile_id"):
+            with self.assertRaisesRegex(
+                ProfileError, "profile_id does not match the selected slot"
+            ):
                 prepare_session(
                     self.contract_path,
                     self.profile_path,
@@ -1073,7 +1101,7 @@ class FixtureSessionTests(unittest.TestCase):
         session, transport = self.vendor_session(response)
         transport.send.side_effect = lambda _: events.append("vendor")
         attestation_reply = transport.receive.return_value
-        from nrftest.testing.direct_fixture_resources import ServiceWire
+        from nrfix.testing.direct_fixture_resources import ServiceWire
 
         wire = ServiceWire([])
 
@@ -1150,9 +1178,11 @@ class FixtureSessionTests(unittest.TestCase):
             self.assertLess(
                 resources.events.index("vendor"), resources.events.index("mutation")
             )
-            self.assertEqual(fixture._profile, load_profile(plan.profile_path))
+            self.assertEqual(fixture.profile, load_profile(plan.profile_path))
+            resources.doctor.ensure_services.assert_called_once_with()
             resources.doctor.run.assert_called_once_with(
-                load_profile(plan.profile_path)
+                load_profile(plan.profile_path),
+                services=resources.doctor.ensure_services.return_value,
             )
             fixture.stop()
             resources.gatt.reset_server.assert_not_called()
@@ -1261,7 +1291,7 @@ class LiveSnapshotAtomicPublicationTests(unittest.TestCase):
                     with self.assertRaisesRegex(
                         FixtureSessionError, "session input is linked"
                     ):
-                        fixture_session._read_bytes(path)
+                        fixture_session.read_regular_bytes(path)
                     opened.assert_called_once()
 
     def test_unlinked_lstat_preserves_independent_fd_checks_and_diagnostics(

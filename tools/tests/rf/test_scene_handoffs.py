@@ -6,12 +6,12 @@ import json
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools.platform.android import app_ipc as android_ipc
 from tools.platform.ios import app_ipc as ios_ipc
-from tools.rf import android_session, inproc_driver
-from tools.rf.plans import STATUS_ID
+from tools.rf import android_session, inproc_driver, probe
+from tools.rf.plans import STATUS_ID, build_harness_plan, handoff_step
 from tools.tests.support.scene_semantics_harness import (
     ADVERTISED,
     AUTO_CONNECT_LEDGER,
@@ -157,6 +157,29 @@ class InProcessHandoffTests(SceneSemanticsMixin, unittest.TestCase):
         ipc.assert_not_called()
         self.assertEqual(self.now, 100)
 
+    def test_probe_first_scan_and_ipc_share_the_earlier_absolute_deadline(self):
+        args = SimpleNamespace(device="test-phone", use_root=True)
+        session = Mock(
+            spec=android_session.AndroidSceneSession,
+            app_id="test.bundle",
+            activity="test.Main",
+            phone=Mock(),
+            candidate=Mock(),
+        )
+        self.fill_window(5)
+        with patch.object(android_ipc, "run_harness_plan") as ipc:
+            for session_end, end in ((132, 140), (140, 132)):
+                session.deadline = session_end
+                with self.assertRaisesRegex(TimeoutError, "scan pacing"):
+                    probe._ipc(args, session, {}, self.fail, deadline=end)
+                self.assertEqual(self.now, 100)
+                ipc.assert_not_called()
+
+            probe._ipc(args, session, {}, self.fail, deadline=134)
+            self.assertEqual(self.now, 132)
+            self.assertEqual(ipc.call_args.kwargs["timeout"], 2)
+            self.assertEqual(ipc.call_args.kwargs["deadline"], 134)
+
     def test_android_resume_throttle_cannot_ack_a_late_scan(self):
         self.fill_window(4)
         driver = self.driver(scene=RECOVERY_SCENE)
@@ -252,6 +275,153 @@ class InProcessHandoffTests(SceneSemanticsMixin, unittest.TestCase):
             )
         self.assertIn("cleanup transport lost", str(caught.exception.__notes__))
         self.assertEqual(self.peer.calls, ["withdraw"])
+
+    def run_ios_plan(self, steps, pull, *, timeout=10):
+        plan = build_harness_plan(
+            "offline", steps, run_id=self.run_id, sequenced_handoffs=True
+        )
+        self.actions = []
+        with (
+            patch.object(ios_ipc, "copy_from_container", side_effect=pull),
+            patch.object(ios_ipc, "copy_to_container") as self.push,
+            patch.object(ios_ipc, "_devicectl", side_effect=self.fail),
+        ):
+            return ios_ipc.run_harness_plan(
+                device="test-phone",
+                bundle_id="test.bundle",
+                plan=plan,
+                timeout=timeout,
+                on_handoff=self.actions.append,
+                launch=False,
+            )
+
+    def test_ios_acks_advance_without_sleep_or_intermediate_receipt_pulls(self):
+        pulls = []
+        requests = iter([None, "001-drop.req", "002-resume.req", "003-drop.req", None])
+        receipt = {"run_id": self.run_id, "verdict": "passed"}
+
+        def pull(device, bundle, source, destination, **_):
+            pulls.append((source, self.now))
+            if source == ios_ipc.HANDOFF_DIR:
+                name = next(requests)
+                if name:
+                    (destination / name).write_text(json.dumps({"run_id": self.run_id}))
+            elif len(self.actions) == 3:
+                destination.write_text(json.dumps(receipt))
+            return True
+
+        steps = [
+            {"op": "activate"},
+            *(handoff_step(a) for a in ("drop", "resume", "drop")),
+        ]
+        self.assertEqual(self.run_ios_plan(steps, pull), receipt)
+        self.assertEqual(self.actions, ["drop", "resume", "drop"])
+        self.assertEqual(
+            [call.args[3] for call in self.push.call_args_list],
+            [
+                ios_ipc.PLAN_NAME,
+                "Documents/handoff/001-drop.ack",
+                "Documents/handoff/002-resume.ack",
+                "Documents/handoff/003-drop.ack",
+            ],
+        )
+        self.assertEqual(
+            [source for source, _ in pulls],
+            [ios_ipc.HANDOFF_DIR] * 5 + [ios_ipc.receipt_container_path(self.run_id)],
+        )
+        self.assertEqual({at for _, at in pulls[1:]}, {100 + ios_ipc.POLL})
+
+    def test_ios_unexpected_request_after_last_ack_cannot_be_hidden_by_pass(self):
+        def pull(device, bundle, source, destination, **_):
+            if source == ios_ipc.HANDOFF_DIR:
+                name = "002-resume.req" if self.actions else "001-drop.req"
+                (destination / name).write_text(json.dumps({"run_id": self.run_id}))
+            else:
+                destination.write_text(
+                    json.dumps({"run_id": self.run_id, "verdict": "passed"})
+                )
+            return True
+
+        with self.assertRaisesRegex(ios_ipc.IosDeviceSceneError, "unexpected"):
+            self.run_ios_plan([handoff_step("drop")], pull)
+        self.assertEqual(self.actions, ["drop"])
+        self.assertEqual(self.push.call_count, 2)
+
+    def test_ios_early_failure_is_visible_while_a_handoff_is_missing(self):
+        receipt = {"run_id": self.run_id, "verdict": "failed", "failure": "before drop"}
+        probes = []
+
+        def pull(device, bundle, source, destination, **_):
+            if source == ios_ipc.HANDOFF_DIR:
+                return False
+            probes.append(self.now)
+            destination.write_text(json.dumps(receipt))
+            return True
+
+        steps = [handoff_step("drop")]
+        self.assertEqual(self.run_ios_plan(steps, pull), receipt)
+        self.assertLessEqual(self.now - 100, 1.0)
+        self.assertEqual(self.actions, [])
+        self.assertEqual(len(probes), 1)
+        self.assertEqual(self.run_ios_plan(steps, pull, timeout=0.05), receipt)
+
+    def test_ios_pending_handoff_ignores_foreign_requests_and_receipts(self):
+        probes = []
+
+        def pull(device, bundle, source, destination, **_):
+            if source == ios_ipc.HANDOFF_DIR:
+                (destination / "001-resume.req").write_text('{"run_id":"old"}')
+                return True
+            probes.append(self.now)
+            receipt = (
+                {"run_id": "old", "verdict": "passed"}
+                if len(probes) == 1
+                else {"run_id": self.run_id, "verdict": "failed"}
+            )
+            destination.write_text(json.dumps(receipt))
+            return True
+
+        result = self.run_ios_plan([handoff_step("drop")], pull)
+        self.assertEqual(result["verdict"], "failed")
+        self.assertEqual(len(probes), 2)
+        self.assertLessEqual(probes[1] - probes[0], 1.0)
+        self.assertEqual(self.actions, [])
+        self.push.assert_called_once()
+
+    def test_ios_failed_ack_stops_without_replaying_the_action(self):
+        def pull(device, bundle, source, destination, **_):
+            self.assertEqual(source, ios_ipc.HANDOFF_DIR)
+            (destination / "001-drop.req").write_text(
+                json.dumps({"run_id": self.run_id})
+            )
+            return True
+
+        with (
+            patch.object(
+                ios_ipc, "_ack_handoff", side_effect=OSError("lost ACK")
+            ) as ack,
+            self.assertRaisesRegex(OSError, "lost ACK"),
+        ):
+            self.run_ios_plan([handoff_step("drop"), handoff_step("resume")], pull)
+        ack.assert_called_once()
+        self.assertEqual(self.actions, ["drop"])
+
+    def test_ios_compound_background_does_not_predict_acks_from_steps(self):
+        def pull(device, bundle, source, destination, **_):
+            if source == ios_ipc.HANDOFF_DIR:
+                return False
+            destination.write_text(
+                json.dumps({"run_id": self.run_id, "verdict": "plan-error"})
+            )
+            return True
+
+        steps = [
+            {"op": "background", "for": 15},
+            handoff_step("publish"),
+            {"op": "activate"},
+        ]
+        self.assertEqual(self.run_ios_plan(steps, pull)["verdict"], "plan-error")
+        self.assertEqual(self.now, 100)
 
     def test_ios_handoff_finishing_at_deadline_sends_no_ack_or_receipt_poll(self):
         def pull(device, bundle, source, destination, **_):

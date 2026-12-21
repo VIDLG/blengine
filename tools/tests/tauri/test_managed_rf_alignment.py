@@ -11,8 +11,8 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from nrftest.fixture import session as fixture_session
-from nrftest.resource_lease import canonical_identity
+from nrfix.fixture import session as fixture_session
+from nrfix.resource_lease import canonical_identity
 
 from tools.platform.android import app_ipc as android_scene
 from tools.platform.ios import app_ipc as ios_device_scene

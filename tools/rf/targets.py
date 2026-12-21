@@ -11,13 +11,8 @@ derivations; the profile stays the only source.
 
 from __future__ import annotations
 
-from nrftest.fixture import session as fixture_session
-from nrftest.fixture.session import FixtureSession
-from nrftest.profile import (
-    PROPERTY_BITS,
-    ProfilePlan,
-    load_profile,
-)
+from nrfix.fixture.session import FixtureSession
+from nrfix.profile import PROPERTY_BITS, ProfilePlan
 
 # Deterministic 64-byte ASCII payload (> 20-byte default ATT MTU-3 limit, fits cleanly within
 # a single post-negotiation ATT PDU on both Android 248/248 and iOS 512/248).
@@ -62,7 +57,12 @@ def subscription_target(
     profile is the only source. The App requests exactly the mode a characteristic
     advertises, so the mode this scene must see follows those same properties.
     """
-    profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
+    return profile_subscription(plan.profile_plan, characteristic_role)
+
+
+def profile_subscription(
+    profile: ProfilePlan, characteristic_role: str
+) -> tuple[str, str, str]:
     characteristic = profile.characteristic_for_role(characteristic_role)
     if characteristic.properties & PROPERTY_BITS["notify"]:
         mode = "notification"
@@ -82,7 +82,10 @@ def read_only_target(
     plan: FixtureSession, characteristic_role: str
 ) -> tuple[str, bytes]:
     """Derive a read-only target and its provisioned value from the fixture profile alone."""
-    profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
+    return _read_target(plan.profile_plan, characteristic_role)
+
+
+def _read_target(profile: ProfilePlan, characteristic_role: str) -> tuple[str, bytes]:
     characteristic = profile.characteristic_for_role(characteristic_role)
     if not characteristic.properties & PROPERTY_BITS["read"]:
         raise ValueError(
@@ -109,7 +112,10 @@ def read_write_target(
     `invalid attribute length`, so the fixture — not the scene — decides how many bytes a
     legal write has. What the peer reports when read stays an observation.
     """
-    profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
+    return _write_target(plan.profile_plan, characteristic_role)
+
+
+def _write_target(profile: ProfilePlan, characteristic_role: str) -> tuple[str, bytes]:
     characteristic = profile.characteristic_for_role(characteristic_role)
     if not characteristic.properties & PROPERTY_BITS["read"]:
         raise ValueError(
@@ -194,36 +200,36 @@ def advertising_service_data(plan: FixtureSession) -> tuple[str, bytes] | None:
     """The service-data section the fixture advertises, straight from the profile.
 
     A scene asserts what the peer really sent, so this is the profile's declaration rather than a
-    constant in the driver — the same rule the characteristic targets follow. It reads the profile
-    file the run already leased; the fixture's own `prepare_session` is what authorizes it.
+    constant in the driver — the same rule the characteristic targets follow.
     """
-    return load_profile(plan.profile_path).service_data
+    return plan.profile_plan.service_data
 
 
 def advertising_manufacturer_data(plan: FixtureSession) -> tuple[int, bytes] | None:
     """The manufacturer-data section the fixture advertises, straight from the profile."""
-    return load_profile(plan.profile_path).manufacturer_data
+    return plan.profile_plan.manufacturer_data
 
 
-def derive_scene_targets(
-    plan: FixtureSession, scene: object
-) -> tuple[
-    dict[str, str] | None,
-    dict[str, str] | None,
-    tuple[str, bytes] | None,
-    str,
-]:
-    """Derive `(subscription, gatt, expected_service_data, expected_local_name)` for one scene."""
+SceneTargets = tuple[
+    dict[str, str] | None, dict[str, str] | None, tuple[str, bytes] | None, str
+]
+
+
+def derive_scene_targets(plan: FixtureSession, scene: object) -> SceneTargets:
+    return derive_profile_targets(plan.profile_plan, scene)
+
+
+def derive_profile_targets(profile: ProfilePlan, scene: object) -> SceneTargets:
+    """Derive the same targets for a managed session and a frozen native profile."""
     from tools.rf.driver import GATT_TARGET_KEYS, SUBSCRIPTION_KINDS
 
-    profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
     kind = scene.kind
     role = scene.characteristic_role
     sub: dict[str, str] | None = None
     if kind in SUBSCRIPTION_KINDS:
         if role is None:
             raise ValueError("a subscription scene needs a profile role")
-        target_uuid, target_mode, target_value = subscription_target(plan, role)
+        target_uuid, target_mode, target_value = profile_subscription(profile, role)
         sub = {
             "uuid": target_uuid,
             "mode": target_mode,
@@ -248,13 +254,13 @@ def derive_scene_targets(
                     cud_write="Changed" if initial != b"Changed" else "Updated",
                 )
         elif kind == "link-facts":
-            target_uuid, _ = read_write_target(plan, role)
+            target_uuid, _ = _write_target(profile, role)
             gatt = {"uuid": target_uuid, "write": LARGE_MTU_PAYLOAD}
         elif "expected_hex" in required_gatt:
-            target_uuid, initial_value = read_only_target(plan, role)
+            target_uuid, initial_value = _read_target(profile, role)
             gatt = {"uuid": target_uuid, "expected_hex": initial_value.hex()}
         elif "write" in required_gatt:
-            target_uuid, provisioned_value = read_write_target(plan, role)
+            target_uuid, provisioned_value = _write_target(profile, role)
             write_payload = _io_write_payload(provisioned_value)
             gatt = {"uuid": target_uuid, "write": write_payload.decode("ascii")}
             if "write_no_response" in required_gatt:
@@ -263,7 +269,7 @@ def derive_scene_targets(
                 )
                 gatt["write_no_response"] = nr_payload.decode("ascii")
         else:
-            target_uuid, _ = read_write_target(plan, role)
+            target_uuid, _ = _write_target(profile, role)
             gatt = {"uuid": target_uuid}
 
     return sub, gatt, profile.service_data, profile.local_name
@@ -273,6 +279,7 @@ __all__ = [
     "LARGE_MTU_PAYLOAD",
     "advertising_manufacturer_data",
     "advertising_service_data",
+    "derive_profile_targets",
     "derive_scene_targets",
     "io_target",
     "read_only_target",

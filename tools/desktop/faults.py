@@ -12,12 +12,12 @@ import uuid
 from builtins import BaseExceptionGroup
 from pathlib import Path
 
-from nrftest import profile
-from nrftest.btp.fault import (
+from nrfix import profile
+from nrfix.btp.fault import (
     REJECT_ATT_RESULT,
     valid_reject_att_error,
 )
-from nrftest.fixture import session as fixture_session
+from nrfix.fixture import session as fixture_session
 
 from tests.peripherals.nrf52840 import (
     desktop_ccc_fault,
@@ -91,14 +91,25 @@ def _run_host(
 
 
 def _validate_subscription(
-    plan: dashboard.Document, frozen: profile.ProfilePlan, *, recovery: bool
+    plan: dashboard.Document,
+    frozen: profile.ProfilePlan,
+    *,
+    recovery: bool,
+    value_role: str | None = None,
 ) -> None:
     steps = plan["steps"]
-    target = frozen.characteristic_for_role("updates" if recovery else "indications")
+    target_role = "updates" if recovery else (value_role or "indications")
+    if target_role not in ("updates", "indications"):
+        raise ValueError(f"unsupported subscription role: {target_role}")
+    target = frozen.characteristic_for_role(target_role)
     selector = target.uuid.split("-")[0]
     controls = ("Subscribe",) if recovery else ("Subscribe", "Unsubscribe")
     value = dashboard.display_value(frozen.notification_value)
-    delivery = f"{target.uuid} read notify indicate {value}" if recovery else value
+    delivery = (
+        f"{target.uuid} read notify indicate {value}"
+        if target_role == "updates"
+        else value
+    )
     if (
         not frozen.notification_value
         or not any(
@@ -139,7 +150,11 @@ def _verify_recovery(seen: dashboard.Document, frozen: profile.ProfilePlan) -> N
 
 
 def _verify_subscription(
-    receipt: dashboard.Document, frozen: profile.ProfilePlan, *, recovery: bool
+    receipt: dashboard.Document,
+    frozen: profile.ProfilePlan,
+    *,
+    recovery: bool,
+    value_role: str | None = None,
 ) -> None:
     seen = receipts.observations(receipt)
     if not seen:
@@ -149,9 +164,12 @@ def _verify_subscription(
         for record in receipt["steps"]
         if record["op"] == "read"
     }
-    label = "notification" if recovery else "indication"
-    target = frozen.characteristic_for_role("updates" if recovery else "indications")
-    properties = "read notify indicate" if recovery else "read indicate"
+    target_role = "updates" if recovery else (value_role or "indications")
+    if target_role not in ("updates", "indications"):
+        raise ValueError(f"unsupported subscription role: {target_role}")
+    label = "notification" if target_role == "updates" else "indication"
+    target = frozen.characteristic_for_role(target_role)
+    properties = "read notify indicate" if target_role == "updates" else "read indicate"
     value = dashboard.display_value(frozen.notification_value)
     # Dashboard textContent appends the controls and any nested descriptor rows.
     row = seen[label].partition("descriptor ")[0].removesuffix("ReadUnsubscribe")
@@ -284,9 +302,7 @@ def run_case(
     )
     recovery = mode == "passive-disconnect"
     if mode in WINDOW_SCENES:
-        frozen = fixture_session.load_session_profile(
-            session.contract, session.profile_path
-        )
+        frozen = session.profile_plan
         _validate_subscription(plan, frozen, recovery=recovery)
     elif mode == desktop_fault.MODE:
         (write,) = (step for step in plan["steps"] if step.get("op") == "type")

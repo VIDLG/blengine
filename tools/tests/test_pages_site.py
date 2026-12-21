@@ -2,14 +2,32 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from tools import pages_site
+from tools.packaging.release_assets import ARCHIVES
 
 
 class PagesSiteTests(unittest.TestCase):
+    def test_release_grid_uses_the_exported_archive_names(self) -> None:
+        for version, label in (("0.3.0", "x.y.z"), ("1.2.3", "1.2.3")):
+            with self.subTest(version=version):
+                page = pages_site.render_index_html(version, has_typedoc=False)
+                grid = page.split('id="releases"', 1)[1].split("</section>", 1)[0]
+                self.assertCountEqual(
+                    re.findall(r"<code>([^<]+(?:\.tgz|\.tar\.gz|\.zip))</code>", grid),
+                    [a.filename(label) for a in ARCHIVES],
+                )
+                self.assertIn(f"/releases/tag/v{version}", page)
+                self.assertIn("tauri-plugin-bleng", grid)
+                self.assertNotIn("-pods", grid)
+                if version == "0.3.0":
+                    self.assertIn("下一版", grid)
+                    self.assertNotIn("tauri-bleng-0.3.0.tgz", grid)
+
     def test_builds_bilingual_homepage_without_external_cdn_links(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             out = Path(scratch) / "site"

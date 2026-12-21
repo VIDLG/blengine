@@ -26,6 +26,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 #: imports the door is held to "no literal", so a new producer cannot quietly spell a name itself.
 CONSUMER_ROOTS = (
     PROJECT_ROOT / "tools/rf",
+    PROJECT_ROOT / "tools/desktop",
     PROJECT_ROOT / "tools/platform",
     PROJECT_ROOT / "tools/tauri_mobile",
     PROJECT_ROOT / "tools/react_native",
@@ -169,6 +170,12 @@ class VocabularyTests(unittest.TestCase):
                 "tests/peripherals/nrf52840/desktop_ccc_fault.py",
                 "tests/peripherals/nrf52840/direct_fixture.py",
                 "tests/peripherals/nrf52840/multi_fixture_peer_loss.py",
+                "tools/desktop/faults.py",
+                "tools/desktop/native_faults.py",
+                "tools/desktop/native_peer_loss.py",
+                "tools/desktop/native_recovery.py",
+                "tools/desktop/native_subscription.py",
+                "tools/desktop/peer_loss.py",
                 "tools/platform/handoff_bridge.py",
                 "tools/platform/ios/app_ipc.py",
             },
@@ -232,7 +239,12 @@ class VocabularyTests(unittest.TestCase):
         )
 
     def test_mobile_runners_embed_exact_spec_subset(self) -> None:
-        direct_only = {handoffs.Marker.PEER_WITHDRAW, handoffs.Marker.PEER_RETURN}
+        direct_only = {
+            handoffs.Marker.PEER_WITHDRAW,
+            handoffs.Marker.PEER_RETURN,
+            handoffs.Marker.FIXTURE_READY,
+            handoffs.Marker.FAULT_TERMINAL,
+        }
         self.assertEqual(handoffs.ACKED - handoff_bridge.MOBILE_COMMANDS, direct_only)
         mobile = [entry for entry in handoffs.ENTRIES if entry.name not in direct_only]
         consumers = PROJECT_ROOT / "tests/consumers"

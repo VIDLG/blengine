@@ -11,80 +11,31 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from tools.platform.ios.app_artifact import fingerprint
 from tools.platform.ios.radio_lease import SCAN_OBSERVATION_SCOPE
 from tools.rf import evidence
+from tools.tests.support.ios_session_evidence import (
+    SESSION_ID,
+    write_ios_release,
+    write_json,
+)
 
-SESSION_ID = "11111111-2222-4333-8444-555555555555"
 RUN_ID = "12345678-1234-4234-8234-123456789abc"
 DEVICE = "00008110-001234567890ABCD"
 APP_ID = "FWVYQ287W5.bleng-rn-host"
-
-
-def write_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value), encoding="utf-8")
 
 
 class IosSessionEvidenceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.session = self.root / "session" / SESSION_ID
-        self.session.mkdir(parents=True)
         app = self.session / "candidate.app"
-        app.mkdir()
+        app.mkdir(parents=True)
         (app / "Info.plist").write_bytes(b"<plist/>")
         (app / "BlengHost").write_bytes(b"executable")
-        self.sha = fingerprint(app)
+        self.sha = write_ios_release(self.session, DEVICE, APP_ID)["app_tree_sha256"]
         self.scene = self.root / "scan" / RUN_ID
-        self.scene.mkdir(parents=True)
-        write_json(
-            self.session / "phone.json",
-            {
-                "platform": "ios",
-                "run_id": SESSION_ID,
-                "device": DEVICE,
-                "scope": SCAN_OBSERVATION_SCOPE,
-                "status": "released",
-                "primary_error": None,
-                "cleanup_errors": [],
-            },
-        )
-        write_json(
-            self.session / "session.json",
-            {
-                "schema_version": 1,
-                "scope": evidence.IOS_SESSION_SCOPE,
-                "session_id": SESSION_ID,
-                "device": DEVICE,
-                "app_id": APP_ID,
-                "app_tree_sha256": self.sha,
-                "status": "released",
-                "cleanup_errors": [],
-                "phone": {
-                    "path": str(self.session / "phone.json"),
-                    "status": "released",
-                },
-            },
-        )
-        write_json(
-            self.session / "candidate/finalization/result.json",
-            {
-                "scope": "formal-ios-candidate-finalization",
-                "run_id": SESSION_ID,
-                "action": "terminate",
-                "released_retained_app": True,
-                "identity": {
-                    "device": DEVICE,
-                    "run_id": SESSION_ID,
-                    "bundle_id": APP_ID,
-                    "pid": 4321,
-                },
-                "status": "passed",
-                "error": None,
-            },
-        )
         write_json(self.scene / "result.json", self.scene_result())
 
     def scene_result(self, **changes: object) -> dict:
@@ -230,10 +181,35 @@ class IosSessionEvidenceTests(unittest.TestCase):
 
     # ------------------------------------------------------- session release
 
-    def test_the_session_release_is_proven_once(self) -> None:
-        document = evidence.verify_ios_session(
-            self.session, [self.scene], deadline=evidence._deadline()
+    def test_result_alone_cannot_prove_a_released_sessions_scene(self) -> None:
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "manifest.json"):
+            evidence.verify_ios_session(self.session, [self.scene])
+
+    def test_session_replays_every_child_with_the_same_absolute_deadline(self) -> None:
+        second = self.root / "second"
+        second.mkdir()
+        deadline = evidence.time.monotonic() + 10
+        with (
+            patch.object(
+                evidence,
+                "_verify",
+                side_effect=[self.scene_result(), TimeoutError("expired")],
+            ) as replay,
+            self.assertRaisesRegex(TimeoutError, "expired"),
+        ):
+            evidence.verify_ios_session(
+                self.session, [self.scene, second], deadline=deadline
+            )
+        self.assertEqual(
+            [(call.args, call.kwargs) for call in replay.call_args_list],
+            [
+                ((path, deadline), {"session_root": self.session})
+                for path in (self.scene, second)
+            ],
         )
+
+    def test_a_session_without_passes_can_still_prove_release(self) -> None:
+        document = evidence.verify_ios_session(self.session, [], require_bound=False)
         self.assertEqual(document["session_id"], SESSION_ID)
 
     def test_a_released_session_must_name_its_covering_scene(self) -> None:
@@ -245,10 +221,16 @@ class IosSessionEvidenceTests(unittest.TestCase):
         value = json.loads(final.read_text())
         value["identity"] = None
         write_json(final, value)
-        with self.assertRaisesRegex(evidence.ScanEvidenceError, "bound App identity"):
-            evidence.verify_ios_session(
-                self.session, [self.scene], deadline=evidence._deadline()
-            )
+        for require_bound in (True, False):
+            with (
+                self.subTest(require_bound=require_bound),
+                self.assertRaisesRegex(
+                    evidence.ScanEvidenceError, "bound App identity"
+                ),
+            ):
+                evidence.verify_ios_session(
+                    self.session, [self.scene], require_bound=require_bound
+                )
 
     def test_a_held_lease_is_not_a_release(self) -> None:
         write_json(
@@ -272,11 +254,13 @@ class IosSessionEvidenceTests(unittest.TestCase):
             )
 
     def test_a_scene_from_another_session_is_rejected(self) -> None:
-        write_json(self.scene / "result.json", self.scene_result(session_id=RUN_ID))
-        with self.assertRaisesRegex(evidence.ScanEvidenceError, "did not run"):
-            evidence.verify_ios_session(
-                self.session, [self.scene], deadline=evidence._deadline()
-            )
+        with (
+            patch.object(
+                evidence, "_verify", return_value=self.scene_result(session_id=RUN_ID)
+            ),
+            self.assertRaisesRegex(evidence.ScanEvidenceError, "did not run"),
+        ):
+            evidence.verify_ios_session(self.session, [self.scene])
 
 
 if __name__ == "__main__":

@@ -15,14 +15,14 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from nrftest.btp import fault
+from nrfix.btp import fault
+
+from tools.io.document import write_document
 
 from .. import desktop_ccc_fault, direct_fixture
-from ..cancellation_control import write_document
 from ..support.hold_fixture import VALUE_HANDLE, bind
 
 ENABLE = "desktop-ccc-enable-reject"
@@ -114,7 +114,16 @@ class ControlDocumentTests(unittest.TestCase):
                 )
 
     def test_a_missing_control_document_is_refused(self) -> None:
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(
+            ValueError, "desktop CCC fault requires the control"
+        ):
+            desktop_ccc_fault.load_control(self.directory)
+
+    def test_malformed_json_is_reported_as_a_ccc_control_error(self) -> None:
+        (self.directory / desktop_ccc_fault.CONTROL_NAME).write_bytes(b"{")
+        with self.assertRaisesRegex(
+            ValueError, "malformed desktop CCC control document"
+        ):
             desktop_ccc_fault.load_control(self.directory)
 
 
@@ -127,7 +136,9 @@ class ExecuteTests(unittest.TestCase):
         self.directory.mkdir()
         fixture_root = self.root / "fixture"
         fixture_root.mkdir()
-        self.case = bind(fixture_root, role=ROLE)
+        self.case = bind(
+            fixture_root, role=ROLE, fixture_type=direct_fixture.DirectFixture
+        )
 
     def execute(self, mode: str) -> dict[str, Any]:
         case = self.case
@@ -188,6 +199,8 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(result["before_hex"], "0000")
         self.assertEqual(result["after_hex"], "0000")
         self.assertEqual(result["observed_hex"], "0100")
+        self.assertEqual(result["target_handle"], result["ticket"]["handle"])
+        self.assertNotEqual(result["target_handle"], HANDLES[ROLE])
 
     def test_a_disable_is_refused_and_the_ccc_stays_enabled(self) -> None:
         result = self.execute(DISABLE)
@@ -273,6 +286,29 @@ class ExecuteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, str(failure)):
             desktop_ccc_fault.verify_receipt(self.directory)
 
+    def test_invalid_returned_status_is_not_replaced_by_a_later_snapshot(self) -> None:
+        release = self.case.fixture.release_hold
+        wire = self.case.wire
+
+        def inconsistent(*args: Any, **kwargs: Any) -> fault.Status:
+            status = release(*args, **kwargs)
+            wire.commands.clear()
+            return replace(status, refs=replace(status.refs, evidence_pending=1))
+
+        with (
+            patch.object(self.case.fixture, "release_hold", side_effect=inconsistent),
+            self.assertRaisesRegex(RuntimeError, "did not refuse"),
+        ):
+            self.execute(ENABLE)
+        self.assertEqual(wire.commands, [])
+        path = self.directory / desktop_ccc_fault.RECEIPT_NAME
+        receipt = json.loads(path.read_bytes())
+        self.assertEqual(receipt["status"], "failed")
+        self.assertFalse(receipt["refused"])
+        retained = fault.status_from_document(receipt["firmware"])
+        self.assertEqual(retained.refs.evidence_pending, 1)
+        self.assertFalse(fault.injected_reject(retained))
+
     def test_legacy_failed_disable_without_firmware_reports_the_resolver_error(
         self,
     ) -> None:
@@ -293,22 +329,73 @@ class ExecuteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, error):
             desktop_ccc_fault.verify_receipt(self.directory)
 
+    def test_ccc_arm_returned_at_deadline_keeps_ticket_without_resolving(self) -> None:
+        desktop_ccc_fault.write_control(self.directory, ENABLE)
+        fixture = self.case.fixture
+        arm = fixture.arm_ccc_hold
+
+        def delayed_arm(*args: Any, **kwargs: Any) -> fault.ArmedHold:
+            hold = arm(*args, **kwargs)
+            clock.return_value = kwargs["deadline"]
+            return hold
+
+        with (
+            patch.object(time, "monotonic", return_value=100.0) as clock,
+            patch.object(fixture, "arm_ccc_hold", side_effect=delayed_arm),
+            patch.object(fixture, "require_hold_held") as wait,
+            patch.object(fixture, "release_hold") as release,
+            self.assertRaises(TimeoutError),
+        ):
+            desktop_ccc_fault.run(
+                fixture, self.directory, HANDLES, mode=ENABLE, deadline=101.0
+            )
+        wait.assert_not_called()
+        release.assert_not_called()
+        path = self.directory / desktop_ccc_fault.RECEIPT_NAME
+        receipt = json.loads(path.read_bytes())
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["ticket"], receipt["firmware"]["ticket"])
+        self.assertNotIn("resolve_request_hex", receipt)
+
+    def test_a_different_armed_request_fails_before_held_wait(self) -> None:
+        desktop_ccc_fault.write_control(self.directory, ENABLE)
+        fixture = self.case.fixture
+        arm = fixture.arm_ccc_hold
+
+        def changed_request(*args: Any, **kwargs: Any) -> fault.ArmedHold:
+            return replace(arm(*args, **kwargs), requested=b"\x00\x00")
+
+        with (
+            patch.object(fixture, "arm_ccc_hold", side_effect=changed_request),
+            patch.object(fixture, "require_hold_held") as wait,
+            patch.object(fixture, "release_hold") as release,
+            self.assertRaisesRegex(ValueError, "request"),
+        ):
+            desktop_ccc_fault.run(fixture, self.directory, HANDLES, mode=ENABLE)
+        wait.assert_not_called()
+        release.assert_not_called()
+        path = self.directory / desktop_ccc_fault.RECEIPT_NAME
+        receipt = json.loads(path.read_bytes())
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["requested_hex"], "0100")
+        self.assertEqual(receipt["ticket"], receipt["firmware"]["ticket"])
+        self.assertNotIn("resolve_request_hex", receipt)
+
     def test_failed_status_query_does_not_replace_the_hold_failure(self) -> None:
         desktop_ccc_fault.write_control(self.directory, ENABLE)
         failure = TimeoutError("CCC hold expired")
+        fixture = self.case.fixture
         with (
-            patch.object(self.case.fixture, "require_hold_held", side_effect=failure),
+            patch.object(time, "monotonic", return_value=100.0),
+            patch.object(fixture, "require_hold_held", side_effect=failure) as wait,
             patch.object(
-                fault.FaultController,
-                "status",
-                side_effect=TimeoutError("STATUS timeout"),
-            ),
+                fixture, "inspect_hold", side_effect=TimeoutError("STATUS timeout")
+            ) as inspect,
             self.assertRaises(TimeoutError) as raised,
         ):
-            desktop_ccc_fault.run(
-                self.case.fixture, self.directory, HANDLES, mode=ENABLE
-            )
+            desktop_ccc_fault.run(fixture, self.directory, HANDLES, mode=ENABLE)
         self.assertIs(raised.exception, failure)
+        inspect.assert_called_once_with(wait.call_args.args[0], deadline=101.0)
         path = self.directory / desktop_ccc_fault.RECEIPT_NAME
         receipt = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(receipt["status"], "failed")
@@ -326,6 +413,10 @@ class ExecuteTests(unittest.TestCase):
         for field, value in (
             ("after_hex", "0000"),
             ("control_sha256", "00" * 32),
+            ("contract_sha256", "g" * 64),
+            ("profile_sha256", False),
+            ("fixture_pid", -1),
+            ("fixture_pgid", 2.0),
             ("resolve_request_hex", receipt["resolve_request_hex"] + "0e"),
             ("requested_att_error_code", 3),
             ("coordination_mode", ENABLE),
@@ -349,19 +440,16 @@ class ExecuteTests(unittest.TestCase):
     ) -> None:
         desktop_ccc_fault.write_control(self.directory, DISABLE)
         fixture = self.case.fixture
-        fixture._profile = SimpleNamespace(profile_id="test")
-        fixture._advertising_state = None
         handlers = {}
 
         def interrupt(seconds: float) -> None:
             self.assertLessEqual(seconds, desktop_ccc_fault.POLL_SECONDS)
-            self.assertFalse(fixture._stop_requested, "marker wait ignored SIGTERM")
+            self.assertFalse(fixture.stop_requested, "marker wait ignored SIGTERM")
             handlers[signal.SIGTERM](signal.SIGTERM, None)
 
         with (
             patch.object(direct_fixture, "DirectFixture", return_value=fixture),
             patch.object(fixture, "start", return_value=HANDLES),
-            patch.object(fixture, "_transport", create=True),
             patch.object(fixture, "arm_ccc_hold") as arm,
             patch.object(
                 fixture, "stop", side_effect=RuntimeError("cleanup failed")
@@ -390,7 +478,7 @@ class ExecuteTests(unittest.TestCase):
 
         def observed(path: Path) -> bool:
             self.assertEqual(path.name, "subscription-enabled")
-            fixture._stop_requested = True
+            fixture.request_stop()
             return True
 
         with (

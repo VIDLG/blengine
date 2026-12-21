@@ -1,7 +1,7 @@
 nrf_control := "python -m tests.peripherals.nrf52840.provider"
 
 # Run nRF software regressions without hardware or firmware tools.
-# Cross-repository checks skip if nrftest is not configured.
+
 nrf52840-test:
     python -W error::ResourceWarning -m unittest discover -s tests/peripherals/nrf52840/tests -t .
     python -W error::ResourceWarning -m unittest tools.tests.rf.test_rf_fixture
@@ -19,15 +19,20 @@ nrf52840-inventory:
 # Read the installed image identity from the physical DK control plane.
 # This never flashes, resets, advertises, or infers identity from a local build.
 nrf52840-attestation probe_serial output:
-    python -m nrftest.fixture.capture --probe-serial {{ quote(probe_serial) }} --output {{ quote(output) }}
+    python -m nrfix.fixture.capture --probe-serial {{ quote(probe_serial) }} --output {{ quote(output) }}
 
 # Run the non-destructive Core/GAP/GATT/profile doctor over the configured serial port.
 nrf52840-doctor:
     {{ nrf_control }} doctor
 
-# Require all explicitly configured DKs to pass BTP/profile readiness.
-# This never flashes or resets firmware and cleans up both fixture processes.
-nrf52840-multi-readiness:
+# Two Rust DKs. Require the CLI and image pins and explicit advertising authorization.
+[unix]
+[positional-arguments]
+nrf52840-multi-readiness +args:
+    python -BS -m tests.peripherals.nrf52840.native_readiness "$@"
+
+# Only for boards already running the Zephyr v2 reference.
+nrf52840-zephyr-readiness:
     python -m tests.peripherals.nrf52840.multi_fixture readiness
 
 # Freeze one desktop radio session for a DK slot (a or b) and print its request path.

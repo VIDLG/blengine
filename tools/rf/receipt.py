@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from tools.io.evidence_io import canonical
 from tools.rf import run_status
 from tools.rf.plans import STATUS_ID
 from tools.scenes import receipts
@@ -58,6 +59,105 @@ def require_receipt(receipt: Any, *, driver: str, steps: int) -> dict[str, Any]:
             f"a passed scene receipt must report all {steps} steps, not {len(reported)}"
         )
     return receipt
+
+
+def require_same_json(actual: Any, expected: Any, label: str) -> None:
+    # JSON comparisons must distinguish true from 1, including inside nested receipts.
+    if canonical(actual) != canonical(expected):
+        raise ValueError(f"{label} mismatch")
+
+
+def _step_echo(value: Any, *, tauri: bool) -> Any:
+    # JS echoes integral seconds as integers. Rust also serializes absent options as null.
+    if isinstance(value, dict):
+        return {
+            k: _step_echo(v, tauri=tauri)
+            for k, v in value.items()
+            if v is not None or not tauri
+        }
+    if isinstance(value, list):
+        return [_step_echo(v, tauri=tauri) for v in value]
+    if type(value) is float and value.is_integer():
+        return int(value)
+    return value
+
+
+def require_plan_receipt(
+    receipt: dict, *, driver: str, run_id: str, scene: str, steps: tuple[dict, ...]
+) -> None:
+    """Check raw rows before slicing replaces their echoed steps with phase-local ones."""
+    require_receipt(receipt, driver=driver, steps=len(steps))
+    tauri = driver == receipts.TAURI.driver
+    if (
+        type(receipt.get("schema_version")) is not int
+        or receipt["schema_version"] != receipts.SCHEMA_VERSION
+        or receipt.get("run_id") != run_id
+        or receipts.scene(receipt) != scene
+        or receipts.verdict(receipt) != "passed"
+        or receipt.get("failure") is not None
+        or (tauri and receipt.get("mode") != "harness")
+    ):
+        raise ValueError("foreign or failed scene receipt")
+    reads = {}
+    for index, (step, row) in enumerate(zip(steps, receipt["steps"], strict=True)):
+        op = step["op"]
+        if (
+            type(row) is not dict
+            or type(row.get("index")) is not int
+            or row["index"] != index
+            or row.get("op") != op
+            or row.get("ok") is not True
+            or row.get("failure") is not None
+            or type(row.get("step")) is not dict
+        ):
+            raise ValueError(f"invalid scene row {index}")
+        echo = _step_echo(row["step"], tauri=tauri)
+        step = _step_echo(step, tauri=tauri)
+        if tauri:
+            if op == "read" and echo.get("optional") is False:
+                del echo["optional"]
+            if op == "answerAlert":
+                # Step::AnswerAlert retains rules and required only.
+                step.pop("timeout", None)
+                step.pop("grace", None)
+        require_same_json(echo, step, f"scene step {index}")
+        observed = row.get("observed")
+        if op in ("handoff", "read", "setText") and type(observed) is not dict:
+            raise ValueError(f"missing scene observation {index}")
+        if op == "handoff":
+            if tauri:
+                if observed.get("acknowledged") is not True:
+                    raise ValueError(f"unacknowledged scene handoff {index}")
+                action = observed.get("action")
+            else:
+                action = observed.get("handoff")
+            require_same_json(action, step["action"], f"scene handoff {index}")
+        elif op == "read":
+            if type(observed.get("text")) is not str:
+                raise ValueError(f"missing scene read {index}")
+            reads[step["as"]] = observed["text"]
+        elif op == "setText":
+            require_same_json(
+                observed.get("typed"),
+                True if tauri else step["id"],
+                f"scene input target {index}",
+            )
+            require_same_json(
+                observed.get("value"), step["text"], f"scene input {index}"
+            )
+    require_same_json(receipt.get("observations"), reads, "scene read observations")
+
+
+def require_shutdown_resources(receipt: dict, driver: str) -> None:
+    if driver == receipts.TAURI.driver:
+        resources = receipt.get("resources")
+        if (
+            not isinstance(resources, dict)
+            or not {"callbacks", "connections", "pending_io", "peripherals"}
+            <= resources.keys()
+            or any(type(v) is not int or v != 0 for v in resources.values())
+        ):
+            raise ValueError("missing or nonzero Tauri shutdown resources")
 
 
 def decode_projection(

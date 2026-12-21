@@ -20,12 +20,12 @@ from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
-from nrftest.fixture import session as fixture_session
-from nrftest.fixture.direct import (
+from nrfix.fixture import session as fixture_session
+from nrfix.fixture.direct import (
     DirectFixture,
     FixtureConstructionError,
 )
-from nrftest.resource_lease import (
+from nrfix.resource_lease import (
     canonical_identity,
     port_lease,
 )
@@ -72,7 +72,10 @@ from tools.rf.progress import (
 from tools.rf.runner import (
     MAX_SCENE_SECONDS,
     PreparedScanHandoff,
+    SceneFixtureStart,
+    borrowed_scene_deadline,
     cleanup_scene_fixture,
+    require_scene_owner,
     run_prepared_scene,
 )
 from tools.rf.targets import advertising_manufacturer_data, derive_scene_targets
@@ -229,7 +232,7 @@ def run_android_scene(
     phone_acquired = False
     candidate: AndroidCandidateOwner | None = None
     fixture: DirectFixture | None = None
-    fixture_started = fixture_start_verified = start_attempted = False
+    startup = SceneFixtureStart()
     handoff = PreparedScanHandoff()
     lease_context = None
     lease_attempted = lease_entered = False
@@ -250,12 +253,11 @@ def run_android_scene(
     permission_scope: AndroidBluetoothPermissionScope | None = None
     try:
         if session is not None:
+            deadline = borrowed_scene_deadline(deadline, session.deadline)
             frozen_apk = session.frozen
             phone = session.phone
-            phone_acquired = True
             permission_scope = session.permission_scope
             candidate = session.candidate
-            phone.require_owner()
         else:
             with phase_scope(progress, "candidate.freeze"):
                 frozen_apk = attempt / "candidate.apk"
@@ -277,7 +279,35 @@ def run_android_scene(
             with phase_scope(progress, "phone.acquire"):
                 phone.acquire()
             phone_acquired = True
-        _remaining(deadline)
+
+        def guard() -> None:
+            require_scene_owner(
+                phone,
+                session=session,
+                platform="android",
+                device=device,
+                run_id=run_id,
+                app_id=app_id,
+                sha256=apk_sha256,
+                deadline=deadline,
+            )
+            if session is not None and (
+                session.candidate is not candidate
+                or session.apk_sha256 != apk_sha256
+                or session.activity != activity
+                or session.frozen != frozen_apk
+                or frozen_apk != session.attempt / "candidate.apk"
+                or session.permission_scope is not permission_scope
+                or permission_scope.device != device
+                or permission_scope.package != app_id
+                or permission_scope.run_id != session.session_id
+                or permission_scope.controller.use_root is not use_root
+                or not permission_scope.prepared
+                or permission_scope.finished
+            ):
+                raise RuntimeError("borrowed Android App or permission scope changed")
+
+        guard()
         lease_context = port_lease(
             fixture_port, purpose=f"BLEngine {surface} Android managed scene"
         )
@@ -306,49 +336,24 @@ def run_android_scene(
                 service_uuid=service_uuid,
                 session_id=run_id,
             )
-            if plan.resource_identity != fixture_resource_identity:
-                raise RuntimeError("fixture session USB identity drift")
+            if (
+                plan.resource_identity != fixture_resource_identity
+                or plan.port != fixture_port
+                or plan.session_id != run_id
+            ):
+                raise RuntimeError("fixture session identity drift")
             _remaining(deadline)
             fixture = DirectFixture(
                 plan.port, plan.profile_path, lease=lease, fixture_session=plan
             )
-        start_attempted = True
-        result["fixture_status"] = "failed"
-        start_record: dict[str, Any] = {
-            "run_id": run_id,
-            "resource_identity": fixture_resource_identity,
-            "status": "failed",
-            "error": None,
-        }
-        start_error: BaseException | None = None
         with phase_scope(progress, "fixture.start"):
-            try:
-                fixture.start(deadline=deadline)
-                fixture.require_active_session(plan)
-                fixture_session.verify_receipt(
-                    plan, fixture_identity=(os.getpid(), os.getpgid(0))
-                )
-                _remaining(deadline)
-                fixture_started = True
-                start_record["status"] = "passed"
-            except BaseException as error:  # noqa: BLE001 -- preserve startup interruption through independent evidence publication.
-                start_error = error
-                start_record["error"] = _error(error)
-            try:
-                publish_new_json(attempt / "fixture/start.json", start_record)
-                fixture_start_verified = start_record["status"] == "passed"
-            except BaseException as publication:  # noqa: BLE001 -- never replace the startup primary with a recording failure.
-                result["cleanup_errors"].append(
-                    "fixture.start-record: " + _error(publication)
-                )
-                if start_error is not None:
-                    start_error.add_note(
-                        "fixture start evidence: " + _error(publication)
-                    )
-                else:
-                    start_error = publication
-            if start_error is not None:
-                raise start_error
+            startup.run(
+                fixture,
+                plan,
+                deadline=deadline,
+                before_mutations=guard,
+                cleanup_errors=result["cleanup_errors"],
+            )
 
         if session is None:
             permission_scope = AndroidBluetoothPermissionScope(
@@ -494,7 +499,7 @@ def run_android_scene(
                 result["primary_error"] = _error(primary)
             result["fixture_status"] = (
                 "passed"
-                if fixture_start_verified and inner["fixture_close"] is not None
+                if startup.verified and inner["fixture_close"] is not None
                 else "failed"
             )
 
@@ -526,10 +531,10 @@ def run_android_scene(
                 resource_identity=fixture_resource_identity,
                 deadline=cleanup_deadline,
                 cleanup=cleanup,
-                started=fixture_started,
-                start_attempted=start_attempted,
+                started=startup.started,
+                start_attempted=startup.attempted,
             )
-            if fixture_start_verified and result["fixture_close"] is not None:
+            if startup.verified and result["fixture_close"] is not None:
                 result["fixture_status"] = "passed"
     elif primary is not None and phone is not None:
         if result["phone_status"] == "not_acquired":
@@ -706,6 +711,11 @@ def build_android_parser(surface: Surface = "rn") -> argparse.ArgumentParser:
     parser.add_argument(
         "--authorize-bluetooth-permissions", action="store_true", required=True
     )
+    parser.add_argument(
+        "--reference-only",
+        action="store_true",
+        help="required for the legacy DirectFixture reference runner",
+    )
     parser.add_argument("--use-root", action="store_true")
     parser.add_argument(
         "--scene",
@@ -721,6 +731,10 @@ def _run_parsed(
     *,
     session: AndroidSceneSession | None,
 ) -> int:
+    if not args.reference_only:
+        raise ValueError(
+            "legacy DirectFixture runner requires --reference-only; production uses --fixture-backend native"
+        )
     scene = SCENES[args.scene]
     tag = {
         "rn": "formal_android_managed_scene",
@@ -822,13 +836,7 @@ def run_android_sequence_cli(
     )
     tier, forwarded = seq.take_flag(arguments, seq.TIER_FLAG)
     only, forwarded = seq.take_flag(forwarded, seq.ONLY_FLAG)
-    if tier is not None:
-        base_order = seq.select_tier(seq.ORDER, tier)
-        scenes = seq.select_order(base_order, only)
-    elif only is not None:
-        scenes = seq.select_order(seq.ORDER, only)
-    else:
-        scenes = seq.select_tier(seq.ORDER, None)
+    scenes = seq.select_order(seq.select_tier(seq.ORDER, tier), only)
     seq.create_root(output)
     parse_args = list(forwarded)
     if seq.flag_value(parse_args, seq.OUTPUT_FLAG) is None:

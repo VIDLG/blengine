@@ -12,8 +12,9 @@ from builtins import BaseExceptionGroup
 from collections.abc import Callable
 from pathlib import Path
 
-from nrftest.fixture.direct import DirectFixture
+from nrfix.fixture.direct import DirectFixture
 
+from tools.fixture_runtime import runtime_identity
 from tools.local_config import resolve_local_value
 
 from .direct_fixture import COORDINATION_MODES, require_v2_coordination, serve
@@ -41,12 +42,13 @@ class Nrf52840Error(RuntimeError):
 
 def _require_fixture_request(request: Path | None) -> Path:
     if request is None:
-        from nrftest.fixture.contract import load_contract
+        from nrfix.fixture.contract import load_contract
 
         load_contract(EXPECTED_CONTRACT)
         raise Nrf52840Error(
             "explicit immutable --fixture-request required; v2 contract alone is not live authorization"
         )
+    runtime_identity()
     return request
 
 
@@ -286,7 +288,7 @@ def direct_serve(
             "direct nRF fixture requires peripheral_nrf52840.port or "
             + "BLENG_NRF52840_PORT"
         )
-    from nrftest.fixture.session import load_session
+    from nrfix.fixture.session import load_session
 
     plan = load_session(fixture_request)
     serve(
@@ -309,9 +311,8 @@ def direct_start(
     fixture_request = _require_fixture_request(fixture_request)
     selected_port = _port(port)
     if coordination_mode == "desktop-write-reject":
-        from nrftest.fixture.session import load_session
+        from nrfix.fixture.session import load_session, require_multifunction
 
-        from .cancellation_control import require_multifunction
         from .desktop_fault import REQUIRED_CAPABILITIES, load_control
 
         assert coordination_path is not None

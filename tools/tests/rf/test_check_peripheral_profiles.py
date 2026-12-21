@@ -31,18 +31,16 @@ class MultifunctionProfileIsolationTests(unittest.TestCase):
                 self.assertTrue(historical["profile_id"])
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(checker.main(), 0)
-        live = [
-            line
-            for line in output.getvalue().splitlines()
-            if line.endswith("status=valid")
-        ]
+        lines = output.getvalue().splitlines()
+        self.assertRegex(lines[0], r"^nrfix=\d+\.\d+\.\d+ sha256=[0-9a-f]{64}$")
+        live = [line for line in lines if line.endswith("status=valid")]
         self.assertEqual(len(live), 2)
         self.assertTrue(all("multifunction-v2-" in line for line in live))
 
     def test_historical_indication_pair_keeps_its_original_roles_and_distinct_identity(
         self,
     ) -> None:
-        from nrftest.profile import load_profile
+        from nrfix.profile import load_profile
 
         a, b = (
             load_profile(
@@ -109,7 +107,7 @@ class MultifunctionProfileIsolationTests(unittest.TestCase):
             path.write_bytes(checker.NRF_MULTIFUNCTION_A_PATH.read_bytes() + b"\n")
             with (
                 patch.object(checker, "NRF_MULTIFUNCTION_A_PATH", path),
-                self.assertRaisesRegex(ValueError, "pinned nrftest inputs"),
+                self.assertRaisesRegex(ValueError, "pinned nrfix inputs"),
             ):
                 checker.main()
 

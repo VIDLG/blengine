@@ -25,12 +25,12 @@ from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
-from nrftest.fixture import session as fixture_session
-from nrftest.fixture.direct import (
+from nrfix.fixture import session as fixture_session
+from nrfix.fixture.direct import (
     DirectFixture,
     FixtureConstructionError,
 )
-from nrftest.resource_lease import (
+from nrfix.resource_lease import (
     canonical_identity,
     port_lease,
 )
@@ -68,7 +68,10 @@ from tools.rf.progress import (
 from tools.rf.runner import (
     MAX_SCENE_SECONDS,
     PreparedScanHandoff,
+    SceneFixtureStart,
+    borrowed_scene_deadline,
     cleanup_scene_fixture,
+    require_scene_owner,
     run_prepared_scene,
 )
 from tools.rf.targets import advertising_manufacturer_data, derive_scene_targets
@@ -467,7 +470,7 @@ def run_ios_scene(
     phone_acquired = False
     candidate: IosCandidateOwner | None = None
     fixture: DirectFixture | None = None
-    fixture_started = fixture_start_verified = start_attempted = False
+    startup = SceneFixtureStart()
     handoff = PreparedScanHandoff()
     lease_context = None
     lease_attempted = lease_entered = False
@@ -509,11 +512,34 @@ def run_ios_scene(
             phone_acquired = True
             _remaining(deadline)
         else:
+            deadline = borrowed_scene_deadline(deadline, session.deadline)
             frozen = session.frozen
             phone = session.phone
-            phone_acquired = True
+            candidate = session.candidate
             result["phone_display"] = session.display
 
+        def guard() -> None:
+            require_scene_owner(
+                phone,
+                session=session,
+                platform="ios",
+                device=device,
+                run_id=run_id,
+                app_id=app_id,
+                sha256=app_tree_sha256,
+                deadline=deadline,
+            )
+            if session is not None and (
+                session.candidate is not candidate
+                or session.app_tree_sha256 != app_tree_sha256
+                or session.frozen != frozen
+                or frozen != session.attempt / "candidate.app"
+                or _app_identity(frozen) != (app_id, executable)
+            ):
+                raise RuntimeError("borrowed iOS App identity changed")
+            _remaining(deadline)
+
+        guard()
         lease_context = port_lease(
             fixture_port, purpose=f"BLEngine {surface} iOS managed scene"
         )
@@ -542,49 +568,24 @@ def run_ios_scene(
                 service_uuid=service_uuid,
                 session_id=run_id,
             )
-            if plan.resource_identity != fixture_resource_identity:
-                raise RuntimeError("fixture session USB identity drift")
+            if (
+                plan.resource_identity != fixture_resource_identity
+                or plan.port != fixture_port
+                or plan.session_id != run_id
+            ):
+                raise RuntimeError("fixture session identity drift")
             _remaining(deadline)
             fixture = DirectFixture(
                 plan.port, plan.profile_path, lease=lease, fixture_session=plan
             )
-        start_attempted = True
-        result["fixture_status"] = "failed"
-        start_record: dict[str, Any] = {
-            "run_id": run_id,
-            "resource_identity": fixture_resource_identity,
-            "status": "failed",
-            "error": None,
-        }
-        start_error: BaseException | None = None
         with phase_scope(progress, "fixture.start"):
-            try:
-                fixture.start(deadline=deadline)
-                fixture.require_active_session(plan)
-                fixture_session.verify_receipt(
-                    plan, fixture_identity=(os.getpid(), os.getpgid(0))
-                )
-                _remaining(deadline)
-                fixture_started = True
-                start_record["status"] = "passed"
-            except BaseException as error:  # noqa: BLE001 -- preserve startup interruption through independent evidence publication.
-                start_error = error
-                start_record["error"] = _error(error)
-            try:
-                publish_new_json(attempt / "fixture/start.json", start_record)
-                fixture_start_verified = start_record["status"] == "passed"
-            except BaseException as publication:  # noqa: BLE001 -- never replace the startup primary with a recording failure.
-                result["cleanup_errors"].append(
-                    "fixture.start-record: " + _error(publication)
-                )
-                if start_error is not None:
-                    start_error.add_note(
-                        "fixture start evidence: " + _error(publication)
-                    )
-                else:
-                    start_error = publication
-            if start_error is not None:
-                raise start_error
+            startup.run(
+                fixture,
+                plan,
+                deadline=deadline,
+                before_mutations=guard,
+                cleanup_errors=result["cleanup_errors"],
+            )
 
         if session is None:
             candidate = IosCandidateOwner(
@@ -602,8 +603,6 @@ def run_ios_scene(
             )
             with phase_scope(progress, "app.install-launch"):
                 candidate.install_and_launch()
-        else:
-            candidate = session.candidate
 
         subscription, gatt, service_data, local_name = derive_scene_targets(plan, scene)
         manufacturer_data = advertising_manufacturer_data(plan)
@@ -710,7 +709,7 @@ def run_ios_scene(
                 result["primary_error"] = _error(primary)
             result["fixture_status"] = (
                 "passed"
-                if fixture_start_verified and inner["fixture_close"] is not None
+                if startup.verified and inner["fixture_close"] is not None
                 else "failed"
             )
 
@@ -729,10 +728,10 @@ def run_ios_scene(
                 resource_identity=fixture_resource_identity,
                 deadline=cleanup_deadline,
                 cleanup=cleanup,
-                started=fixture_started,
-                start_attempted=start_attempted,
+                started=startup.started,
+                start_attempted=startup.attempted,
             )
-            if fixture_start_verified and result["fixture_close"] is not None:
+            if startup.verified and result["fixture_close"] is not None:
                 result["fixture_status"] = "passed"
     elif primary is not None and phone is not None:
         if result["phone_status"] == "not_acquired":
@@ -895,6 +894,11 @@ def build_ios_parser(surface: Surface = "rn") -> argparse.ArgumentParser:
     parser.add_argument("--cleanup-seconds", type=float, default=CLEANUP_SECONDS)
     parser.add_argument("--authorize-install", action="store_true", required=True)
     parser.add_argument("--authorize-fixture-start", action="store_true", required=True)
+    parser.add_argument(
+        "--reference-only",
+        action="store_true",
+        help="required for the legacy DirectFixture reference runner",
+    )
     parser.add_argument("--release-before-install", action="store_true")
     parser.add_argument("--release-retained-app", action="store_true")
     parser.add_argument(
@@ -932,6 +936,10 @@ def _run_parsed(
     *,
     session: IosSceneSession | None,
 ) -> int:
+    if not args.reference_only:
+        raise ValueError(
+            "legacy DirectFixture runner requires --reference-only; production uses --fixture-backend native"
+        )
     scene = SCENES[args.scene]
     tag = {
         "rn": "formal_ios_managed_scene",
@@ -1039,13 +1047,7 @@ def run_ios_sequence_cli(surface: Surface, argv: Sequence[str] | None = None) ->
     )
     tier, forwarded = seq.take_flag(arguments, seq.TIER_FLAG)
     only, forwarded = seq.take_flag(forwarded, seq.ONLY_FLAG)
-    if tier is not None:
-        base_order = seq.select_tier(seq.ORDER, tier)
-        scenes = seq.select_order(base_order, only)
-    elif only is not None:
-        scenes = seq.select_order(seq.ORDER, only)
-    else:
-        scenes = seq.select_tier(seq.ORDER, None)
+    scenes = seq.select_order(seq.select_tier(seq.ORDER, tier), only)
     if seq.flag_value(forwarded, "--device") is None:
         raise seq.SceneSequenceError("the sequence requires an explicit --device")
     seq.create_root(output)

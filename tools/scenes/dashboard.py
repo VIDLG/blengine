@@ -168,10 +168,61 @@ def require_read_only(
         raise RuntimeError(f"unexpected read-only value on {label}")
 
 
+def _require_probe_observation(record: Document, seen: Document) -> None:
+    step = record["step"]
+    raw = record.get("observed")
+    if step["op"] == "handoff":
+        if (
+            not isinstance(raw, dict)
+            or raw.get("action") != step["action"]
+            or raw.get("acknowledged") is not True
+        ):
+            raise RuntimeError(
+                "missing or mismatched Dashboard handoff acknowledgement"
+            )
+        return
+    if step["op"] != "read":
+        return
+
+    texts = raw.get("texts") if isinstance(raw, dict) else None
+    if (
+        not isinstance(texts, list)
+        or not texts
+        or not all(isinstance(text, str) for text in texts)
+        or raw.get("found") is not True
+        or type(raw.get("count")) is not int
+        or raw["count"] != len(texts)
+        or raw.get("text") != "\n".join(texts)
+    ):
+        raise RuntimeError("inconsistent Dashboard read observation")
+
+    # Step::Read projects the joined text only for unfiltered queries. A
+    # characteristic selector projects the matching node checked by require_read.
+    if step.get("contains") is not None:
+        return
+    if raw["text"] != seen.get(step["as"]):
+        raise RuntimeError("Dashboard read differs from its summary")
+    if step["id"] == "connection" and len(texts) != 1:
+        raise RuntimeError("ambiguous Dashboard connection")
+    if step["id"] == "connection-tab":
+        # The plan taps the first tab to return to A. Connection labels may
+        # include bond, RSSI or MTU details after the identifier.
+        links = (seen["first_link"], seen["second_link"])
+        if (
+            len(texts) != 2
+            or texts[0] == texts[1]
+            or any(
+                link.split(maxsplit=2)[:2] != ["connection", tab]
+                for link, tab in zip(links, texts, strict=True)
+            )
+        ):
+            raise RuntimeError("Dashboard tabs do not identify A and B")
+
+
 def verify_pair(
     plan: Document, receipt: Document, driver: str, uuid: str, payload: bytes
 ) -> Document:
-    """Require exact readbacks and a unique matching raw row for every characteristic read."""
+    """Require exact readbacks and bind the mobile probes to their App observations."""
     require_completion(plan, receipt, driver, mode="dashboard")
     seen = receipts.observations(receipt)
     if not seen:
@@ -188,7 +239,11 @@ def verify_pair(
         raise RuntimeError("expected distinct links and B surviving A")
     for key in ("first_value", "surviving_value"):
         require_read_only(seen, key, uuid, payload)
+    # Desktop peer loss uses one-way fixture markers with separate coordination proof.
+    mobile_probe = plan["scene"] in ("radio-two-links", "dual-att-progress")
     for record in receipt["steps"]:
         if record["op"] == "read" and record["step"]["id"] == "characteristic":
             require_read(record, seen)
+        if mobile_probe:
+            _require_probe_observation(record, seen)
     return seen

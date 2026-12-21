@@ -12,8 +12,9 @@ import time
 import unittest
 from pathlib import Path
 
-from nrftest.btp import fault
-from nrftest.testing.fault_emulator import PEER
+from nrfix.btp import fault
+from nrfix.testing.direct_fixture_resources import emulator_session
+from nrfix.testing.fault_emulator import PEER
 
 from ..support.hold_fixture import ROLE, VALUE_HANDLE, bind
 
@@ -120,14 +121,13 @@ class WriteHoldTests(unittest.TestCase):
         self.assertEqual(case.wire.commands, before)
 
     def test_an_inactive_fixture_session_refuses_to_arm(self) -> None:
-        for attribute, value in (
-            ("_started", False),
-            ("_stop_requested", True),
-            ("_mutation_allowed", False),
-        ):
-            with self.subTest(attribute=attribute):
+        for revoke in ("request_stop", "close_resources", "close_session"):
+            with self.subTest(revoke=revoke):
                 case = self.make()
-                setattr(case.fixture, attribute, value)
+                if revoke == "close_session":
+                    emulator_session(case.fixture).close()
+                else:
+                    getattr(case.fixture, revoke)()
                 before = list(case.wire.commands)
                 with self.assertRaises(RuntimeError):
                     case.fixture.arm_write_hold(ROLE, REQUEST)

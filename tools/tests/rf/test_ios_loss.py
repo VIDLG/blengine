@@ -8,11 +8,12 @@ import json
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from nrftest import profile
+from nrfix import profile
 
 from tools.rf import probe_ios_loss as loss
 from tools.scenes import receipts
@@ -160,19 +161,18 @@ class IosLossTests(unittest.TestCase):
             )
         )
         self.enterContext(patch.object(loss, "preflight_fixture"))
+        self.profile = replace(
+            profile.multifunction_profile("a"), local_name="Frozen-A"
+        )
         self.prepare = self.enterContext(
             patch.object(
                 loss.fixture_session,
                 "prepare_session",
-                return_value=Mock(
-                    resource_identity=self.lease.identity, session_id="dk-a"
+                return_value=SimpleNamespace(
+                    resource_identity=self.lease.identity,
+                    session_id="dk-a",
+                    profile_plan=self.profile,
                 ),
-            )
-        )
-        self.profile = profile.multifunction_profile("a")
-        self.load_profile = self.enterContext(
-            patch.object(
-                loss.fixture_session, "load_session_profile", return_value=self.profile
             )
         )
         self.start = self.enterContext(patch.object(loss.probe_fixture, "start_peer"))
@@ -280,8 +280,7 @@ class IosLossTests(unittest.TestCase):
         self.assertEqual(
             self.prepare.call_args.kwargs["advertising_policy"], "persistent"
         )
-        target = self.prepare.return_value
-        self.load_profile.assert_called_once_with(target.contract, target.profile_path)
+
         self.lease.require.assert_called_once_with("jlink", "42")
         self.assertIs(self.open.call_args.args[1], loss.probe.HOSTS["rn"])
         options = self.ipc.call_args.kwargs

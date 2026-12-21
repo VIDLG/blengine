@@ -4,27 +4,15 @@ from __future__ import annotations
 
 import json
 import os
-import time
-from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from nrftest.btp.fault import (
-    Operation,
-    Phase,
-    Ticket,
-    Winner,
-    encode_status,
-    owner_nonce,
-    ticket_document,
-)
-from nrftest.fixture import session as fixture_session
-from nrftest.resources import image_path
-from nrftest.testing.fault_emulator import read_receipt
+from nrfix.fixture import session as fixture_session
+from nrfix.resources import image_path
 
-from tests.peripherals.nrf52840 import cancellation_control as control_api
+from tools.io.document import write_document
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -64,10 +52,9 @@ def fake_attempt(root: Path) -> SimpleNamespace:
             port="/dev/fake-only",
             service_uuid=contract["service_uuid"],
         )
-    profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
     installed = dict(contract)
     installed.pop("fixture_role")
-    control_api.write_document(
+    write_document(
         plan.receipt_path,
         {
             "schema_version": fixture_session.RECEIPT_SCHEMA_VERSION,
@@ -84,80 +71,4 @@ def fake_attempt(root: Path) -> SimpleNamespace:
             "installed_identity": installed,
         },
     )
-    control, _watchdog = control_api.prepare_suite_controls(coordination, plan)
-    directory = coordination / control.directory
-    directory.mkdir()
-    boundaries = []
-    ticket = Ticket(
-        bytes(range(1, 17)),
-        owner_nonce(plan.session_id),
-        7,
-        1,
-        1,
-        1,
-        Operation.READ,
-        51,
-    )
-    anchor = time.monotonic() - 1
-    for index, name in enumerate(
-        (
-            "armed",
-            "held",
-            "still-held",
-            "resolve-dispatched",
-            "read-completed",
-            "closed",
-        )
-    ):
-        boundary = {
-            "boundary": name,
-            "monotonic": anchor + index * 0.1,
-            "ticket": ticket_document(ticket),
-        }
-        if name != "resolve-dispatched":
-            phase = (
-                Phase.ARMED
-                if name == "armed"
-                else Phase.RETIRED
-                if name in ("read-completed", "closed")
-                else Phase.HELD
-            )
-            boundary["status_wire"] = encode_status(
-                read_receipt(
-                    ticket,
-                    phase,
-                    Winner.COMMIT if phase is Phase.RETIRED else Winner.NONE,
-                    peer=bytes.fromhex("01665544332211"),
-                )
-            ).hex()
-        if name == "closed":
-            boundary.update(hold_inactive=True, peer_count=0)
-        elif name != "resolve-dispatched":
-            boundary["peer"] = ["112233445566", 1]
-        boundaries.append(boundary)
-    evidence = {
-        "schema_version": 2,
-        "control": asdict(control),
-        "session_id": plan.session_id,
-        "contract_sha256": plan.contract_sha256,
-        "profile_sha256": plan.profile_sha256,
-        "resource_identity": plan.resource_identity,
-        "fixture_pid": os.getpid(),
-        "fixture_pgid": os.getpgid(0),
-        "target_uuid": profile.characteristic_for_role("read-write").uuid,
-        "target_handle": 51,
-        "release_budget_seconds": control_api.RELEASE_BUDGET,
-        "status": "passed",
-        "boundaries": boundaries,
-        "cleanup_errors": [],
-    }
-    path = directory / "physical-evidence.json"
-    control_api.write_document(path, evidence)
-    return SimpleNamespace(
-        root=coordination,
-        plan=plan,
-        control=control,
-        directory=directory,
-        evidence=evidence,
-        path=path,
-    )
+    return SimpleNamespace(plan=plan)

@@ -46,8 +46,9 @@ _ANDROID_SCAN_STARTS: dict[tuple[str, str], deque[float]] = {}
 
 
 def pace_android_scan_start(
-    device: str, app_id: str, *, deadline: float | None = None
+    device: str, app_id: str, *, deadline: float | None = None, reserve: bool = True
 ) -> None:
+    """Wait for capacity. Before a short DK window, only IPC reserves the scan."""
     if deadline is not None and (
         type(deadline) not in (int, float) or not math.isfinite(deadline)
     ):
@@ -68,7 +69,8 @@ def pace_android_scan_start(
             starts.popleft()
     if deadline is not None and now >= deadline:
         raise TimeoutError("Android scan pacing exceeded the scene deadline")
-    starts.append(now)
+    if reserve:
+        starts.append(now)
 
 
 @dataclass

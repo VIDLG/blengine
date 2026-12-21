@@ -12,8 +12,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from nrftest import profile
-from nrftest.fixture import session as fixture_session
+from nrfix import profile
+from nrfix.fixture import session as fixture_session
 
 from tests.peripherals.nrf52840 import desktop_session, multi_fixture
 from tools.desktop import bundle_window
@@ -206,10 +206,7 @@ def run(window: Path, soak_seconds: int) -> None:
         for slot in ("a", "b")
     }
     a, b = sessions["dk_a"], sessions["dk_b"]
-    profiles = (
-        fixture_session.load_session_profile(a.contract, a.profile_path),
-        fixture_session.load_session_profile(b.contract, b.profile_path),
-    )
+    profiles = (a.profile_plan, b.profile_plan)
     plan = build_plan(run_id, soak_seconds, profiles)
     (root / "plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     pair = multi_fixture.MultiFixtureController(work_root=root)
@@ -222,10 +219,14 @@ def run(window: Path, soak_seconds: int) -> None:
             coordination_mode="persistent-peer-loss",
         )
         owned = pair.owned
-        for peer in owned:
-            fixture_session.verify_receipt(
-                sessions[peer.config.name], fixture_identity=(peer.pid, peer.pgid)
-            )
+
+        def verify_receipts() -> None:
+            for peer in owned:
+                fixture_session.verify_receipt(
+                    sessions[peer.config.name], fixture_identity=(peer.pid, peer.pgid)
+                )
+
+        verify_receipts()
         pair.check_health()
         subprocess.run(
             [
@@ -244,6 +245,7 @@ def run(window: Path, soak_seconds: int) -> None:
             timeout=soak_seconds + 150,
         )
         pair.check_health()
+        verify_receipts()
         receipt = json.loads((root / "receipt.json").read_bytes())
         verify(
             plan, receipt, coordination / "dk_a", profiles, soak_seconds=soak_seconds
@@ -262,7 +264,9 @@ def run(window: Path, soak_seconds: int) -> None:
     ):
         raise RuntimeError("unverified DK-A cleanup")
     result = {
-        "resume": json.loads((fault_peer / "resume.json").read_bytes()),
+        handoffs.Marker.RESUME: json.loads(
+            (fault_peer / f"{handoffs.Marker.RESUME}.json").read_bytes()
+        ),
         "run_id": run_id,
         "window_sha256": digest,
         "sessions": {name: s.session_id for name, s in sessions.items()},

@@ -24,11 +24,9 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from nrftest.fixture import session as fixture_session
-from nrftest.profile import parse_profile
-
+from tools.fixture_runtime import rf_runtime, runtime_identity
 from tools.io import evidence_files, evidence_io
 from tools.io.capture import publish_new_json
 from tools.platform.ios.radio_lease import SCAN_OBSERVATION_SCOPE
@@ -281,6 +279,15 @@ CCC_DISABLE_REJECT_SCENE = SceneEvidence(
     ),
     characteristic_role="updates",
     kind="ccc-disable-reject",
+)
+FAULT_KINDS = frozenset(
+    scene.kind
+    for scene in (
+        CANCELLATION_SCENE,
+        WRITE_REJECT_SCENE,
+        CCC_ENABLE_REJECT_SCENE,
+        CCC_DISABLE_REJECT_SCENE,
+    )
 )
 # One end this App itself submitted, after a live subscription has been proven to deliver.
 #
@@ -770,10 +777,8 @@ CLOSE_RECEIPT_FIELDS = {
 }
 # These are the provider's canonical snapshot names. Do not create a second
 # fixture codec here: load_session/verify_receipt remain the source of truth.
-CONTRACT_NAME = fixture_session.CONTRACT_NAME
-PROFILE_NAME = fixture_session.PROFILE_NAME
-REQUEST_NAME = fixture_session.REQUEST_NAME
-RECEIPT_NAME = fixture_session.RECEIPT_NAME
+if TYPE_CHECKING:
+    from nrfix.fixture.session import FixtureSession
 
 
 class ScanEvidenceError(ValueError):
@@ -1174,7 +1179,7 @@ def _fixture_selection_facts(request: dict) -> None:
     )
     try:
         kind, serial = request["fixture_resource_identity"].split(":", 1)
-        from nrftest.resource_lease import canonical_identity
+        from nrfix.resource_lease import canonical_identity
 
         _require(
             canonical_identity(kind, serial) == request["fixture_resource_identity"],
@@ -1422,7 +1427,7 @@ def _lease_facts(
             "invalid observed fixture identity",
         )
         try:
-            from nrftest.resource_lease import (
+            from nrfix.resource_lease import (
                 canonical_identity,
             )
 
@@ -1508,8 +1513,21 @@ def _close_facts(doc: dict, result: dict, resource: str) -> None:
 
 
 def _fixture_facts(
-    attempt: Path, docs: dict[str, dict], result: dict, request: dict | None
-) -> None:
+    attempt: Path,
+    docs: dict[str, dict],
+    files: list[dict],
+    result: dict,
+    request: dict | None,
+) -> FixtureSession | None:
+    from nrfix.fixture import session as fixture_session
+    from nrfix.fixture.session import (
+        CONTRACT_NAME,
+        PROFILE_NAME,
+        RECEIPT_NAME,
+        REQUEST_NAME,
+    )
+    from nrfix.profile import parse_profile
+
     root = attempt / "fixture"
     names = [
         f"fixture/{name}"
@@ -1557,6 +1575,18 @@ def _fixture_facts(
             )
         if all(present[:3]):
             plan = fixture_session.load_session(root / REQUEST_NAME)
+            # The provider checks the files independently. Bind its execution plan
+            # to both the inventoried bytes and the profile decoded for this replay.
+            profile_digest = next(
+                row["sha256"] for row in files if row["path"] == names[1]
+            )
+            _require(
+                plan.profile_sha256
+                == profile_digest
+                == docs[names[2]]["profile_sha256"]
+                and plan.profile_plan == profile,
+                "fixture session profile differs from sealed snapshot",
+            )
         if present[3]:
             receipt_document = fixture_session.parse_strict_json(
                 fixture_session.read_regular_bytes(root / RECEIPT_NAME)
@@ -1682,6 +1712,7 @@ def _fixture_facts(
                 (attempt / inner_name).read_bytes() == outer_path.read_bytes(),
                 f"inner fixture {name} differs from outer snapshot",
             )
+    return plan
 
 
 def _candidate_facts(
@@ -2462,6 +2493,39 @@ def _phone_facts(
         )
 
 
+def _successful_inner_transition(
+    prepared: dict | None, inner: dict, result: dict
+) -> None:
+    """Only phone finalization and the session verdict follow the inner snapshot."""
+    borrowed = result["phone_status"] == "borrowed"
+    order = ["driver.close"]
+    if not borrowed:
+        order.append("candidate.finalize")
+    order.extend(("fixture.close", "fixture.evidence", "bundle.prepare"))
+    _require(
+        inner.get("cleanup_order")
+        == [*order, "phone.borrowed" if borrowed else "phone.finish"]
+        and "primary_error" in inner
+        and inner["primary_error"] is None
+        and (borrowed or "phone_status" not in inner)
+        and inner.get("cleanup_errors") == []
+        and inner.get("phone_cleanup_errors") == []
+        and type(inner.get("fixture")) is dict,
+        "incomplete or failed inner scene cleanup",
+    )
+    expected = dict(inner, session_status="pending", cleanup_order=order)
+    expected.pop("phone_journal", None)
+    if borrowed:
+        _require(
+            expected.pop("phone_status", None) == "borrowed",
+            "invalid inner phone borrow",
+        )
+    _require(
+        evidence_io.canonical(prepared) == evidence_io.canonical(expected),
+        "missing or inconsistent prepared inner scene",
+    )
+
+
 def _inner_facts(
     attempt: Path,
     docs: dict[str, dict],
@@ -2470,6 +2534,8 @@ def _inner_facts(
     request: dict | None,
     scene: SceneEvidence,
 ) -> None:
+    from nrfix.fixture.session import RECEIPT_NAME, REQUEST_NAME
+
     inner = docs.get("scan/result.json")
     prepared = docs.get("scan/prepared-result.json")
     if inner is None:
@@ -2477,7 +2543,8 @@ def _inner_facts(
         return
     _require(
         type(inner) is dict
-        and inner.get("schema_version") == 1
+        and type(inner.get("schema_version")) is int
+        and inner["schema_version"] == 1
         and inner.get("scope") == scene.inner_scope
         and inner.get("run_id") == result["run_id"]
         and inner.get("platform") == result["platform"]
@@ -2504,8 +2571,10 @@ def _inner_facts(
             and observations == list(scene.trace),
             "inner scan trace/status cannot support success",
         )
+        _successful_inner_transition(prepared, inner, result)
         _require(
-            inner.get("fixture_close") == result["fixture_close"],
+            evidence_io.canonical(inner.get("fixture_close"))
+            == evidence_io.canonical(result["fixture_close"]),
             "inner/outer fixture close conflict",
         )
         # Both platforms run in process, so the session the inner result names is the one
@@ -2552,7 +2621,7 @@ def _inner_facts(
                 row is not None and inputs[name] == row["sha256"],
                 "inner fixture input hash conflict",
             )
-    if prepared is not None:
+    if prepared is not None and result["status"] != "passed":
         _require(
             prepared.get("schema_version") == 1
             and prepared.get("scope") == inner.get("scope")
@@ -2580,6 +2649,16 @@ def _inner_facts(
 def _prepared_facts(
     prepared: dict | None, result: dict, scene: SceneEvidence = SCAN_SCENE
 ) -> None:
+    if result["status"] == "passed":
+        # Both outer producers retain the initial failed verdict until cleanup.complete.
+        order = result["cleanup_order"]
+        expected = dict(result, status="failed", cleanup_order=order[:-1])
+        _require(
+            order[-1:] == ["cleanup.complete"]
+            and evidence_io.canonical(prepared) == evidence_io.canonical(expected),
+            "missing or inconsistent prepared outer scene",
+        )
+        return
     if prepared is None:
         return
     _result(prepared, prepared=True, scene=scene)
@@ -2743,6 +2822,8 @@ def _facts(
     deadline: float,
     scene: SceneEvidence = SCAN_SCENE,
     session_root: Path | None = None,
+    *,
+    on_scene=None,
 ) -> None:
     _result(result, scene=scene)
     session = _session_evidence(result, session_root, deadline)
@@ -2754,8 +2835,9 @@ def _facts(
     elif result["status"] == "passed":
         raise ScanEvidenceError("successful scan lacks stable request")
     _permission_scope_facts(docs, result, request, session)
+    plan = None
     if request is not None or any(name.startswith("fixture/") for name in docs):
-        _fixture_facts(attempt, docs, result, request)
+        plan = _fixture_facts(attempt, docs, files, result, request)
     elif any(name.startswith("scan/") for name in docs):
         raise ScanEvidenceError("scan evidence lacks stable fixture lifecycle")
     _phone_facts(attempt, docs, files, result, session)
@@ -2776,6 +2858,25 @@ def _facts(
         _require(
             result["fixture_status"] == "passed", "successful scan lacks fixture pass"
         )
+        fault = scene.name in FAULT_KINDS or scene.kind in FAULT_KINDS
+        if fault or on_scene is not None:
+            _require(SCENES.get(scene.name) == scene, "noncanonical scene descriptor")
+            # Comparison also needs the original App steps for non-fault scenes.
+            from tools.rf.fault_evidence import verify_managed_scene
+
+            assert plan is not None and request is not None
+            try:
+                replay = verify_managed_scene(scene, plan, docs, result, request)
+            except (
+                KeyError,
+                TypeError,
+                ValueError,
+                RuntimeError,
+                AttributeError,
+                IndexError,
+            ) as error:
+                kind = "fault" if fault else "scene"
+                raise ScanEvidenceError(f"invalid {kind} evidence: {error}") from error
         required = [
             "scan.run-prepared",
             "scan.result",
@@ -2792,34 +2893,10 @@ def _facts(
             == sorted(order.index(label) for label in required),
             "invalid scan cleanup order",
         )
-        inner = docs.get("scan/result.json")
-        _require(type(inner) is dict, "successful scan lacks inner result")
-        assert isinstance(inner, dict)
-        inner_order = inner.get("cleanup_order")
-        if result["phone_status"] == "borrowed":
-            # The scene borrowed the session's lease; releasing it is the session's job and
-            # `verify_ios_session` is what proves it happened exactly once.
-            _require(
-                type(inner_order) is list
-                and inner_order.count("phone.borrowed") == 1
-                and "phone.finish" not in inner_order,
-                "a borrowed session lease must not be released by its scene",
-            )
-        else:
-            _require(
-                type(inner_order) is list and inner_order.count("phone.finish") == 1,
-                "fixture lease released before inner phone finalization",
-            )
-        _require(
-            order.index("fixture.lease-release") > order.index("scan.run-prepared"),
-            "fixture lease released before the prepared scene finished",
-        )
-        lease = docs.get("fixture/lease.json")
-        _require(lease is not None, "successful scan lacks lease evidence")
-        assert lease is not None
-        _require(
-            lease.get("status") == "released", "successful scan lease was not released"
-        )
+        if on_scene is not None:
+            # Consume the very documents checked above, inside the drift guard.
+            on_scene(attempt, result, plan, docs, replay)
+
     else:
         # A failed observation is evidence, not a license to invent absent stage
         # receipts. Validate only documents that actually made it to disk.
@@ -2878,7 +2955,12 @@ def publish_scan_bundle(
         and {k: v for k, v in sealed[2].items() if k != "result.json"} == before[2],
         "evidence drift during result publication",
     )
-    manifest = {**_summary(result), "files": sealed[0], "directories": sealed[1]}
+    manifest = {
+        **_summary(result),
+        "nrfix": runtime_identity(),
+        "files": sealed[0],
+        "directories": sealed[1],
+    }
     _require(
         len(json.dumps(manifest).encode()) <= MAX_JSON_BYTES,
         "manifest exceeds JSON limit",
@@ -2948,7 +3030,11 @@ def _scene_for(result: dict) -> SceneEvidence:
 
 @contextmanager
 def _bundle_inventory(
-    attempt: Path, deadline: float, scene: SceneEvidence | None = None
+    attempt: Path,
+    deadline: float,
+    scene: SceneEvidence | None = None,
+    *,
+    historical: bool = False,
 ) -> Iterator[tuple[dict, list[dict], SceneEvidence]]:
     """Check the sealed inventory and bracket any fact checks with drift detection."""
     manifest_path = attempt / "manifest.json"
@@ -2962,6 +3048,24 @@ def _bundle_inventory(
     scene = _scene_for(result) if scene is None else scene
     _result(result, scene=scene)
     expected = {**_summary(result), "files": before[0], "directories": before[1]}
+    identities = {"nrfix", "nrftest"}.intersection(manifest)
+    _require(len(identities) <= 1, "ambiguous fixture runtime identity")
+    if not historical:
+        expected["nrfix"] = runtime_identity()
+        _require(manifest.get("nrfix") == expected["nrfix"], "nrfix runtime mismatch")
+    elif identities:
+        # Some inventories predate the pin. Keep any recorded identity under its original name.
+        (package,) = identities
+        recorded = manifest[package]
+        _require(
+            type(recorded) is dict
+            and set(recorded) == {"version", "sha256"}
+            and type(recorded["version"]) is str
+            and bool(recorded["version"]),
+            f"invalid historical {package} identity",
+        )
+        _sha(recorded["sha256"], f"invalid historical {package} digest")
+        expected[package] = recorded
     _require(
         json.dumps(manifest, sort_keys=True) == json.dumps(expected, sort_keys=True),
         "manifest inventory/summary mismatch",
@@ -2980,7 +3084,11 @@ def _bundle_inventory(
 
 def read_historical_scan_bundle(attempt: Path) -> dict:
     """Read the original local record without certifying policy or a borrowed session."""
-    with _bundle_inventory(_path(attempt), _deadline()) as (result, _, _):
+    with _bundle_inventory(_path(attempt), _deadline(), historical=True) as (
+        result,
+        _,
+        _,
+    ):
         return {
             "verification": "historical_inventory_only",
             "current_policy_verified": False,
@@ -2993,19 +3101,68 @@ def _verify(
     deadline: float,
     scene: SceneEvidence | None = None,
     session_root: Path | None = None,
+    *,
+    on_scene=None,
 ) -> dict:
     with _bundle_inventory(attempt, deadline, scene) as (result, files, descriptor):
-        _facts(attempt, result, files, deadline, descriptor, session_root)
+        _facts(
+            attempt,
+            result,
+            files,
+            deadline,
+            descriptor,
+            session_root,
+            on_scene=on_scene,
+        )
         return result
 
 
 def verify_scan_bundle(attempt: Path, *, session_root: Path | None = None) -> dict:
     """Verify a movable bundle using local files only; never authorize hardware.
 
-    A scene produced inside a batched iOS session names that session and must be verified
-    with its directory (`session_root`); a scene that installed its own App needs none.
+    Pass `session_root` for a batched iOS or Android scene. For the same SDK
+    provenance as the CLI, enter `rf_runtime()` before importing SDK consumers.
     """
     return _verify(_path(attempt), _deadline(), session_root=session_root)
+
+
+def _verify_session_children(
+    root: Path,
+    scenes: Sequence[Path],
+    document: dict,
+    platform: str,
+    deadline: float,
+    on_scene=None,
+) -> None:
+    digest = "apk_sha256" if platform == "android" else "app_tree_sha256"
+    seen: set[str] = set()
+    for scene_root in scenes:
+        evidence_io.check_deadline(deadline)
+        bundle = _path(scene_root)
+        try:
+            if on_scene is None:
+                result = _verify(bundle, deadline, session_root=root)
+            else:
+                result = _verify(bundle, deadline, session_root=root, on_scene=on_scene)
+        except TimeoutError:
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            raise ScanEvidenceError(
+                f"invalid {platform} child {bundle.name}: {error}"
+            ) from error
+        _require(
+            result["platform"] == platform
+            and all(
+                result.get(key) == document[key]
+                for key in ("session_id", "device", "app_id", digest)
+            )
+            and result["status"] == "passed"
+            and result["phone_status"] == "borrowed",
+            f"scene {bundle.name} did not run in this {platform} session",
+        )
+        _require(result["run_id"] not in seen, "duplicate session scene run")
+        seen.add(result["run_id"])
+    evidence_io.check_deadline(deadline)
 
 
 def verify_ios_session(
@@ -3014,6 +3171,7 @@ def verify_ios_session(
     *,
     require_bound: bool = True,
     deadline: float | None = None,
+    on_scene=None,
 ) -> dict:
     """Recheck the one App install/launch/boot and lease release a batched session owned.
 
@@ -3025,6 +3183,16 @@ def verify_ios_session(
     """
     deadline = _deadline(deadline)
     root = _path(session_root)
+    document = _ios_release(root, deadline, require_bound or bool(scenes))
+    _require(
+        len(scenes) >= 1 or not require_bound,
+        "a session that claims passing scenes must name them",
+    )
+    _verify_session_children(root, scenes, document, "ios", deadline, on_scene)
+    return document
+
+
+def _ios_release(root: Path, deadline: float, require_bound: bool) -> dict:
     document = evidence_io.read_document(root / "session.json", deadline)
     _require(
         type(document) is dict and set(document) == IOS_SESSION_FIELDS,
@@ -3108,23 +3276,6 @@ def verify_ios_session(
             and identity["pid"] > 0,
             "a passing session has no bound App identity",
         )
-    _require(
-        len(scenes) >= 1 or not require_bound,
-        "a session that claims passing scenes must name them",
-    )
-    for scene_root in scenes:
-        bundle = _path(scene_root)
-        result = evidence_io.read_document(bundle / "result.json", deadline)
-        _require(
-            result.get("platform") == "ios"
-            and result.get("session_id") == document["session_id"]
-            and result.get("device") == document["device"]
-            and result.get("app_id") == document["app_id"]
-            and result.get("app_tree_sha256") == document["app_tree_sha256"]
-            and result.get("status") == "passed"
-            and result.get("phone_status") == "borrowed",
-            f"scene {bundle.name} did not run in this session",
-        )
     return document
 
 
@@ -3134,10 +3285,21 @@ def verify_android_session(
     *,
     require_bound: bool = True,
     deadline: float | None = None,
+    on_scene=None,
 ) -> dict:
     """Recheck the one APK install/launch, permission scope, and lease release a batched Android session owned."""
     deadline = _deadline(deadline)
     root = _path(session_root)
+    document = _android_release(root, deadline, require_bound or bool(scenes))
+    _require(
+        len(scenes) >= 1 or not require_bound,
+        "a session that claims passing scenes must name them",
+    )
+    _verify_session_children(root, scenes, document, "android", deadline, on_scene)
+    return document
+
+
+def _android_release(root: Path, deadline: float, require_bound: bool) -> dict:
     _, files, docs = _session_snapshot(root, deadline)
     document = docs.get("session.json")
     _require(
@@ -3227,24 +3389,18 @@ def verify_android_session(
             and identity["pid"] > 0,
             "a passing Android session has no bound App identity",
         )
-    _require(
-        len(scenes) >= 1 or not require_bound,
-        "a session that claims passing scenes must name them",
-    )
-    for scene_root in scenes:
-        bundle = _path(scene_root)
-        result = evidence_io.read_document(bundle / "result.json", deadline)
-        _require(
-            result.get("platform") == "android"
-            and result.get("session_id") == document["session_id"]
-            and result.get("device") == document["device"]
-            and result.get("app_id") == document["app_id"]
-            and result.get("apk_sha256") == document["apk_sha256"]
-            and result.get("status") == "passed"
-            and result.get("phone_status") == "borrowed",
-            f"scene {bundle.name} did not run in this Android session",
-        )
     return document
+
+
+def verify_bound_release(session_root: Path, platform: str) -> dict:
+    """Check App identity, installation and owned cleanup for a standalone probe.
+
+    The probe separately verifies its plan and receipt. A batched scene gate
+    must use verify_ios_session or verify_android_session with its children.
+    """
+    _require(platform in ("ios", "android"), "unknown mobile platform")
+    release = _ios_release if platform == "ios" else _android_release
+    return release(_path(session_root), _deadline(None), True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -3260,7 +3416,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        result = verify_scan_bundle(args.attempt, session_root=args.session_root)
+        with rf_runtime():
+            result = verify_scan_bundle(args.attempt, session_root=args.session_root)
     except Exception as error:  # noqa: BLE001 - CLI reports a bounded verification failure.
         print(f"scan offline integrity verification failed: {error}", file=sys.stderr)
         return 2

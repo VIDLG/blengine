@@ -7,9 +7,12 @@ import time
 import unittest
 from pathlib import Path
 
-from nrftest.testing.fault_emulator import PEER
+from nrfix.btp.fault import Opcode
+from nrfix.testing.direct_fixture_resources import emulator_session
+from nrfix.testing.fault_emulator import PEER
 
 from ..support.hold_fixture import bind
+from ..support.session_receipts import fake_attempt
 
 
 class PeerDropTests(unittest.TestCase):
@@ -20,6 +23,15 @@ class PeerDropTests(unittest.TestCase):
     def make(self, *, connected: bool = True):
         root = Path(tempfile.mkdtemp(dir=self._temporary.name))
         return bind(root, connected=connected)
+
+    def test_existing_attempt_is_bound_once_before_peer_operations(self) -> None:
+        root = Path(self._temporary.name)
+        plan = fake_attempt(root).plan
+        case = bind(root, plan=plan)
+        self.addCleanup(case.fixture.close_resources)
+        self.assertIs(case.fixture.fixture_session, plan)
+        case.fixture.require_active_session(plan)
+        self.assertEqual([f.opcode for f in case.wire.commands], [Opcode.GET_LIMITS])
 
     def test_a_drop_ends_the_link_the_controller_reported(self) -> None:
         case = self.make()
@@ -44,14 +56,13 @@ class PeerDropTests(unittest.TestCase):
         )
 
     def test_an_inactive_session_refuses_to_drop(self) -> None:
-        for attribute, value in (
-            ("_started", False),
-            ("_stop_requested", True),
-            ("_mutation_allowed", False),
-        ):
-            with self.subTest(attribute=attribute):
+        for revoke in ("request_stop", "close_resources", "close_session"):
+            with self.subTest(revoke=revoke):
                 case = self.make()
-                setattr(case.fixture, attribute, value)
+                if revoke == "close_session":
+                    emulator_session(case.fixture).close()
+                else:
+                    getattr(case.fixture, revoke)()
                 with self.assertRaises(RuntimeError):
                     case.fixture.drop_peer(deadline=time.monotonic() + 1)
                 self.assertEqual(case.wire.drops, [])

@@ -7,9 +7,13 @@ import plistlib
 import tempfile
 import time
 import unittest
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
+
+from nrfix.fixture.direct import AdvertisingCloseReceipt
+from nrfix.profile import multifunction_profile
 
 from tools.platform.ios.app_artifact import fingerprint
 from tools.platform.ios.radio_lease import SCAN_OBSERVATION_SCOPE
@@ -122,28 +126,52 @@ class IosScanInputTests(unittest.TestCase):
             ):
                 producer.run_ios_scene(**{**base, name: value})
 
-    def test_unadmitted_settlement_and_release_failures_are_both_recorded(self) -> None:
+    def borrowed(self):
+        session_id = str(uuid.uuid4())
+        root = self.output / "session" / session_id
+        root.mkdir(parents=True)
+        frozen = root / "candidate.app"
+        producer._freeze_app(self.app, frozen, self.sha, time.monotonic() + 60)
+        candidate = Mock()
+        candidate.require_scan_handoff.return_value = {
+            "platform": "ios",
+            "sha256": self.sha,
+            "evidence_directory": str(root / "candidate"),
+        }
+        return producer.IosSceneSession(
+            session_id=session_id,
+            app_id=self.bundle,
+            app_tree_sha256=self.sha,
+            frozen=frozen,
+            phone=Mock(device=self.device, run_id=session_id),
+            display={},
+            candidate=candidate,
+            attempt=root,
+            deadline=time.monotonic() + 45,
+        )
+
+    def run_borrowed(self, session, fixture, *, verify=None):
         identity = "jlink:123456"
         lease = MagicMock()
         lease.__enter__.return_value.identity = identity
-        fixture = Mock()
-        fixture.settle_no_peer.side_effect = TimeoutError("settle expired")
-        fixture.close_resources.side_effect = OSError("local release failed")
-        session = SimpleNamespace(
-            session_id="test-session",
-            frozen=self.app,
-            phone=Mock(),
-            display={},
-            candidate=Mock(),
-            attempt=self.root,
+        run_id = str(uuid.uuid4())
+        fixture.stop_advertising_and_close.return_value = AdvertisingCloseReceipt(
+            run_id, identity, "ab" * 16, 1 << 10, 0
         )
+        if fixture.start.side_effect is None:
+            fixture.start.side_effect = lambda **kwargs: kwargs["before_mutations"]()
         inputs = self.values()
         inputs.pop("deadline")
 
         def prepare(contract, profile, root, **kwargs):
             root.mkdir()
             return SimpleNamespace(
-                port="test-port", profile_path=profile, resource_identity=identity
+                root=root,
+                session_id=kwargs["session_id"],
+                port="test-port",
+                profile_path=profile,
+                profile_plan=multifunction_profile("a"),
+                resource_identity=identity,
             )
 
         with (
@@ -152,7 +180,9 @@ class IosScanInputTests(unittest.TestCase):
             patch.object(
                 producer.fixture_session, "prepare_session", side_effect=prepare
             ),
-            patch.object(producer.fixture_session, "verify_receipt"),
+            patch.object(
+                producer.fixture_session, "verify_receipt", side_effect=verify
+            ),
             patch.object(producer, "DirectFixture", return_value=fixture),
             patch.object(
                 producer,
@@ -172,8 +202,112 @@ class IosScanInputTests(unittest.TestCase):
                 authorize_install=True,
                 authorize_fixture_start=True,
                 session=session,
+                run_id=run_id,
             )
-        result = publish.call_args.args[1]
+        session.phone.finish_observation.assert_not_called()
+        session.candidate.finalize.assert_not_called()
+        return publish.call_args.args[1], lease
+
+    def test_invalid_borrow_never_leases_the_dk(self):
+        for fault in (
+            "lost",
+            "device",
+            "run",
+            "app",
+            "digest",
+            "owner",
+            "expired",
+            "nan",
+        ):
+            with self.subTest(fault=fault):
+                session = self.borrowed()
+                if fault == "lost":
+                    session.phone.require_owner.side_effect = RuntimeError("lease lost")
+                elif fault == "device":
+                    session.phone.device = "00008110-001234567890ABCE"
+                elif fault == "run":
+                    session.phone.run_id = str(uuid.uuid4())
+                elif fault == "app":
+                    session.app_id = "other.app"
+                elif fault == "digest":
+                    session.app_tree_sha256 = "0" * 64
+                elif fault == "owner":
+                    session.candidate.require_scan_handoff.return_value["sha256"] = (
+                        "0" * 64
+                    )
+                else:
+                    session.deadline = (
+                        time.monotonic() - 1 if fault == "expired" else float("nan")
+                    )
+                fixture = Mock()
+                result, lease = self.run_borrowed(session, fixture)
+                self.assertEqual(result["status"], "failed")
+                lease.__enter__.assert_not_called()
+                fixture.start.assert_not_called()
+
+    def test_phone_loss_at_attestation_blocks_fixture_mutations(self):
+        session = self.borrowed()
+        fixture = Mock()
+
+        def start(*, deadline, before_mutations):
+            session.phone.require_owner.side_effect = RuntimeError("phone lost")
+            before_mutations()
+            self.fail("fixture mutated after phone loss")
+
+        fixture.start.side_effect = start
+        result, lease = self.run_borrowed(session, fixture)
+        self.assertIn("phone lost", result["primary_error"])
+        fixture.close_resources.assert_called_once_with()
+        fixture.stop_advertising_and_close.assert_not_called()
+        lease.__exit__.assert_called_once()
+
+    def test_session_expiry_during_attestation_blocks_fixture_mutations(self):
+        session = self.borrowed()
+        fixture = Mock()
+        with patch.object(
+            time, "monotonic", return_value=session.deadline - 1
+        ) as clock:
+
+            def start(*, deadline, before_mutations):
+                clock.return_value = session.deadline
+                before_mutations()
+                self.fail("fixture mutated after session expiry")
+
+            fixture.start.side_effect = start
+            result, lease = self.run_borrowed(session, fixture)
+        self.assertIn("deadline exceeded", result["primary_error"])
+        fixture.close_resources.assert_called_once_with()
+        fixture.stop_advertising_and_close.assert_not_called()
+        lease.__exit__.assert_called_once()
+
+    def test_post_start_session_expiry_spends_only_fresh_cleanup_budget(self):
+        session = self.borrowed()
+        fixture = Mock()
+        with patch.object(
+            time, "monotonic", return_value=session.deadline - 1
+        ) as clock:
+
+            def expire(*args, **kwargs):
+                clock.return_value = session.deadline
+
+            result, lease = self.run_borrowed(session, fixture, verify=expire)
+        self.assertEqual(fixture.start.call_args.kwargs["deadline"], session.deadline)
+        self.assertIn("deadline exceeded", result["primary_error"])
+        self.assertEqual(result["fixture_status"], "failed")
+        self.assertEqual(result["cleanup_errors"], [])
+        self.assertTrue(result["fixture_close"]["resources_closed"])
+        fixture.settle_no_peer.assert_called_once_with(deadline=session.deadline + 20)
+        fixture.stop_advertising_and_close.assert_called_once_with(
+            deadline=session.deadline + 20
+        )
+        lease.__exit__.assert_called_once()
+
+    def test_unadmitted_settlement_and_release_failures_are_both_recorded(self) -> None:
+        session = self.borrowed()
+        fixture = Mock()
+        fixture.settle_no_peer.side_effect = TimeoutError("settle expired")
+        fixture.close_resources.side_effect = OSError("local release failed")
+        result, lease = self.run_borrowed(session, fixture)
         self.assertIn("targets changed", result["primary_error"])
         self.assertIn("settle expired", result["cleanup_errors"][0])
         self.assertIn("local release failed", result["cleanup_errors"][1])

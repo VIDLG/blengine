@@ -113,6 +113,7 @@ def is_support(name: str) -> bool:
             "tools.tests",
             "tests.support",
             "tests.peripherals.nrf52840.support",
+            "nrfix.testing",
         )
     )
 
@@ -149,6 +150,44 @@ class ToolingLayoutTests(unittest.TestCase):
                     self.assertFalse(
                         dependencies & CLI, "shared implementation imports its CLI"
                     )
+
+    def test_live_fixture_consumers_leave_device_commands_to_nrfix(self) -> None:
+        # Codecs and event constants are needed for evidence. Live command and
+        # transport objects would bypass the fixture's boot and lease checks.
+        commands = {
+            "BtpSession",
+            "CoreCommands",
+            "FaultController",
+            "GapCommands",
+            "GattCommands",
+            "VendorCommands",
+            "FramedTransport",
+            "open_serial",
+        }
+        for directory in (TOOLS / "rf", TOOLS / "desktop", PERIPHERAL):
+            for path in directory.glob("*.py"):
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                private = {
+                    node.attr
+                    for node in ast.walk(tree)
+                    if isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in {"fixture", "self"}
+                    and node.attr
+                    in {"_lifecycle", "_peers", "_gap", "_session", "_gatt"}
+                    and (node.value.id == "fixture" or path.name == "direct_fixture.py")
+                }
+                forbidden = {
+                    dep
+                    for dep in imports(tree)
+                    if dep.startswith("nrfix.")
+                    and (
+                        dep.rsplit(".", 1)[-1] in commands
+                        or dep.split(".")[1] in {"firmware", "setup", "tooling"}
+                    )
+                }
+                with self.subTest(path=path.relative_to(ROOT)):
+                    self.assertFalse(private | forbidden)
 
     def test_tools_packages_respect_acyclic_layering(self) -> None:
         for rel_dir, forbidden_prefixes in FORBIDDEN_IMPORTS.items():

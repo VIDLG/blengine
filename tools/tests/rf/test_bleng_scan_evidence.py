@@ -7,18 +7,40 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 import zipfile
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from nrftest.fixture import session as fixture_session
+from nrfix.btp.fault import (
+    StatusFlags,
+    Winner,
+    status_document,
+    status_from_document,
+    ticket_document,
+)
+from nrfix.fixture import session as fixture_session
 
 from tests.peripherals.nrf52840.support.session_receipts import write_v2_inputs
-from tools.rf import evidence
+from tools.rf import evidence, inproc_driver
+from tools.rf.fault_evidence import verify_fault_scene
+from tools.rf.receipt import require_plan_receipt
+from tools.rf.targets import advertising_manufacturer_data, derive_scene_targets
+from tools.tests.support.ios_session_evidence import (
+    SESSION_ID,
+    write_ios_release,
+    write_json,
+)
+from tools.tests.support.scene_semantics_harness import (
+    _write_reject_ledger,
+    drive_fault,
+)
 
 RUN = "12345678-1234-4234-8234-123456789abc"
 DEVICE = "TESTPHYSICAL42"
@@ -304,6 +326,9 @@ class ScanEvidenceTests(unittest.TestCase):
             "scenario_status": "passed",
             "session_status": "passed",
             "host_gate_status": "pending",
+            "primary_error": None,
+            "cleanup_errors": [],
+            "phone_cleanup_errors": [],
             "observations": TRACE,
             "cleanup_order": [
                 "driver.close",
@@ -345,6 +370,8 @@ class ScanEvidenceTests(unittest.TestCase):
         self.write("scan/result.json", inner)
         prepared = copy.deepcopy(inner)
         prepared["session_status"] = "pending"
+        prepared.pop("phone_journal")
+        prepared["cleanup_order"].pop()
         self.write("scan/prepared-result.json", prepared)
         self.result = {
             "schema_version": 1,
@@ -379,7 +406,22 @@ class ScanEvidenceTests(unittest.TestCase):
         # phone lease, so a successful bundle carries that scope by construction.
         self.enable_permission_scope()
 
+    def _prepare_outer(self) -> None:
+        self.write(
+            "prepared-result.json",
+            dict(
+                self.result,
+                status="failed",
+                cleanup_order=self.result["cleanup_order"][:-1],
+            ),
+        )
+
     def publish(self) -> None:
+        if (
+            self.result["status"] == "passed"
+            and not (self.attempt / "prepared-result.json").exists()
+        ):
+            self._prepare_outer()
         evidence.publish_scan_bundle(self.attempt, self.result)
 
     def enable_permission_scope(self) -> None:
@@ -515,7 +557,7 @@ class ScanEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(evidence.ScanEvidenceError, "install"):
             self.publish()
 
-    def test_borrowed_scene_and_released_session_both_reject_root_install(self) -> None:
+    def _borrow_android(self, scene=evidence.SCAN_SCENE):
         session = self.root / "12345678-1234-4234-8234-000000000001"
         session.mkdir()
         for name in ("candidate", "candidate.apk", "phone.json", "platform"):
@@ -540,20 +582,83 @@ class ScanEvidenceTests(unittest.TestCase):
             "phone": {"path": phone, "status": "passed"},
         }
         (session / "session.json").write_text(json.dumps(release), encoding="utf-8")
+        self._publish_borrowed(session, scene, "running")
+        self.assertEqual(
+            evidence.verify_android_session(session, [self.attempt]), release
+        )
+        return session
+
+    def _publish_borrowed(self, session, scene, phone_status):
+        phone = str(session / "phone.json")
         self.result.update(session_id=session.name, phone_status="borrowed")
         request = json.loads((self.attempt / "request.json").read_bytes())
         self.write("request.json", {**request, "session_id": session.name})
         for relative in ("scan/result.json", "scan/prepared-result.json"):
             inner = json.loads((self.attempt / relative).read_bytes())
-            inner["phone_journal"] = {"path": phone, "status": "running"}
             inner["cleanup_order"].remove("candidate.finalize")
-            inner["cleanup_order"][-1] = "phone.borrowed"
+            if relative == "scan/result.json":
+                inner["phone_journal"] = {"path": phone, "status": phone_status}
+                inner["phone_status"] = "borrowed"
+                inner["cleanup_order"][-1] = "phone.borrowed"
             self.write(relative, inner)
-        evidence.publish_scan_bundle(self.attempt, self.result, session_root=session)
-        self.assertEqual(
-            evidence.verify_android_session(session, [self.attempt]), release
+        self._prepare_outer()
+        evidence.publish_scan_bundle(
+            self.attempt, self.result, scene=scene, session_root=session
         )
 
+    def test_ios_session_replays_the_sealed_fault_and_its_application_receipt(self):
+        scene = evidence.CANCELLATION_SCENE
+        request = self._fault_scene(scene, platform="ios")
+        session = self.root / "session" / SESSION_ID
+        session.mkdir(parents=True)
+        (self.root / "Synthetic.app").rename(session / "candidate.app")
+        release = write_ios_release(session, DEVICE, APP)
+        for filename, command in (
+            ("02-install", "install.app"),
+            ("04-launch", "process.launch"),
+        ):
+            write_json(
+                session / f"candidate/{filename}.json",
+                {
+                    "info": {
+                        "commandType": f"devicectl.device.{command}",
+                        "arguments": ["--device", DEVICE, APP],
+                    },
+                    "result": {
+                        "deviceIdentifier": "synthetic-core",
+                        "installedApplications": [{"bundleID": APP}],
+                    },
+                },
+            )
+        write_json(session / "candidate/ios-identity-test/01-processes-before.json", {})
+        for directory in ("candidate", "platform"):
+            shutil.rmtree(self.attempt / directory)
+        for file in ("candidate.apk", "phone.json"):
+            (self.attempt / file).unlink()
+        for field in (
+            "apk_sha256",
+            "activity",
+            "authorize_bluetooth_permissions",
+            "use_root",
+        ):
+            del request[field]
+        request.update(
+            executable="Synthetic",
+            team="TESTTEAM01",
+            identity="Apple Development: Test",
+        )
+        self.write("request.json", request)
+        del self.result["apk_sha256"]
+        self.result["app_tree_sha256"] = request["app_tree_sha256"]
+        self._publish_borrowed(session, scene, "held")
+        self.assertEqual(evidence.verify_ios_session(session, [self.attempt]), release)
+        (self.attempt / "driver/receipt-settle.json").unlink()
+        self.reseal()
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "receipt-settle"):
+            evidence.verify_ios_session(session, [self.attempt])
+
+    def test_borrowed_scene_and_released_session_both_reject_root_install(self) -> None:
+        session = self._borrow_android()
         path = session / "candidate/001-install.json"
         receipt = json.loads(path.read_bytes())
         receipt["use_root"] = True
@@ -575,6 +680,106 @@ class ScanEvidenceTests(unittest.TestCase):
         self.reseal()
         with self.assertRaisesRegex(evidence.ScanEvidenceError, "install"):
             evidence.verify_scan_bundle(self.attempt, session_root=session)
+
+    def test_session_replays_sealed_fault_proof_and_runtime(self):
+        scene = evidence.CCC_ENABLE_REJECT_SCENE
+        self._fault_scene(scene)
+        session = self._borrow_android(scene)
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "duplicate"):
+            evidence.verify_android_session(session, [self.attempt, self.attempt])
+        manifest = json.loads((self.attempt / "manifest.json").read_bytes())
+        base = manifest.copy()
+        current = base.pop("nrfix")
+        for recorded in (
+            {"nrfix": {"version": "old", "sha256": "a" * 64}},
+            {"nrftest": current},
+        ):
+            with self.subTest(recorded=recorded):
+                self.write("manifest.json", {**base, **recorded})
+                with self.assertRaisesRegex(
+                    evidence.ScanEvidenceError, "nrfix runtime mismatch"
+                ):
+                    evidence.verify_android_session(session, [self.attempt])
+        self.write("manifest.json", manifest)
+        name = "driver/record.json"
+        record = json.loads((self.attempt / name).read_bytes())
+        del record["peer_hold"]
+        self.write(name, record)
+        self.reseal()
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "peer_hold"):
+            evidence.verify_android_session(session, [self.attempt])
+
+    def test_missing_or_foreign_fixture_runtime_is_inventory_only(self) -> None:
+        self.publish()
+        manifest = json.loads((self.attempt / "manifest.json").read_bytes())
+        current = manifest.pop("nrfix")
+        self.assertEqual(current, evidence.runtime_identity())
+        self.assertNotIn("nrftest", manifest)
+        for recorded in (
+            {},
+            {"nrfix": dict(current, version="0.0.1")},
+            {"nrfix": dict(current, sha256="a" * 64)},
+            {"nrftest": {"version": "old", "sha256": "b" * 64}},
+            {"nrftest": current},
+        ):
+            with self.subTest(recorded=recorded):
+                self.write("manifest.json", {**manifest, **recorded})
+                path = self.attempt / "manifest.json"
+                original = path.read_bytes()
+                with self.assertRaisesRegex(
+                    evidence.ScanEvidenceError, "nrfix runtime mismatch"
+                ):
+                    evidence.verify_scan_bundle(self.attempt)
+                history = evidence.read_historical_scan_bundle(self.attempt)
+                self.assertEqual(history["verification"], "historical_inventory_only")
+                self.assertIs(history["current_policy_verified"], False)
+                self.assertEqual(history["recorded_result"], self.result)
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_ambiguous_or_malformed_runtime_is_never_valid_inventory(self):
+        self.publish()
+        manifest = json.loads((self.attempt / "manifest.json").read_bytes())
+        current = manifest.pop("nrfix")
+        self.write("manifest.json", dict(manifest, nrfix=current, nrftest=current))
+        for verify in (
+            evidence.verify_scan_bundle,
+            evidence.read_historical_scan_bundle,
+        ):
+            with (
+                self.subTest(verify=verify.__name__),
+                self.assertRaisesRegex(
+                    evidence.ScanEvidenceError, "ambiguous fixture runtime"
+                ),
+            ):
+                verify(self.attempt)
+        for package in ("nrftest", "nrfix"):
+            for identity in (
+                None,
+                dict(current, version=""),
+                dict(current, sha256="invalid"),
+                dict(current, extra=True),
+            ):
+                with self.subTest(package=package, identity=identity):
+                    self.write("manifest.json", {**manifest, package: identity})
+                    with self.assertRaisesRegex(
+                        evidence.ScanEvidenceError, f"invalid historical {package}"
+                    ):
+                        evidence.read_historical_scan_bundle(self.attempt)
+
+    def test_historical_inventory_never_requires_current_sdk_admission(self):
+        self.publish()
+        manifest = json.loads((self.attempt / "manifest.json").read_bytes())
+        current = manifest.pop("nrfix")
+        with patch.object(
+            evidence, "runtime_identity", side_effect=ValueError("no SDK")
+        ):
+            for package in ("nrfix", "nrftest"):
+                with self.subTest(package=package):
+                    self.write("manifest.json", {**manifest, package: current})
+                    history = evidence.read_historical_scan_bundle(self.attempt)
+                    self.assertIs(history["current_policy_verified"], False)
+                    with self.assertRaisesRegex(ValueError, "no SDK"):
+                        evidence.verify_scan_bundle(self.attempt)
 
     def test_success_replays_offline_and_survives_relocation(self) -> None:
         self.publish()
@@ -604,6 +809,7 @@ class ScanEvidenceTests(unittest.TestCase):
             self.write(name, inner)
         self.result["scope"] = scene.scope("android")
         self.result["rf"] = scene.rf
+        self._prepare_outer()
 
     def test_an_authorized_release_replays_and_an_unauthorized_one_does_not(
         self,
@@ -638,11 +844,7 @@ class ScanEvidenceTests(unittest.TestCase):
 
     def test_notification_scene_publishes_and_replays_under_its_own_scope(self) -> None:
         self._rewrite_as_scene(evidence.NOTIFICATION_SCENE)
-        # The prepared result is the producer's pre-finalization view: a successful
-        # scene still publishes with `session_status=pending`, and that must verify.
-        prepared = copy.deepcopy(self.result)
-        prepared["session_status"] = "pending"
-        self.write("prepared-result.json", prepared)
+
         path = evidence.publish_scan_bundle(
             self.attempt, self.result, scene=evidence.NOTIFICATION_SCENE
         )
@@ -651,15 +853,9 @@ class ScanEvidenceTests(unittest.TestCase):
         self.assertEqual(replayed["scope"], "formal-android-managed-notification")
         self.assertEqual(replayed["rf"], "notification-ui-observation")
 
-    def test_the_three_fault_scenes_publish_and_replay_under_their_own_scopes(
-        self,
-    ) -> None:
-        """Each fault scene is a scene: its scope, rf name and ordered trace are its own.
-
-        The evidence layer must not accept one scene's trace under another scene's scope,
-        and the three rejection scenes are otherwise ordinary managed bundles.
-        """
+    def test_relabelled_scan_cannot_prove_a_peer_fault(self) -> None:
         cases = (
+            evidence.CANCELLATION_SCENE,
             evidence.WRITE_REJECT_SCENE,
             evidence.CCC_ENABLE_REJECT_SCENE,
             evidence.CCC_DISABLE_REJECT_SCENE,
@@ -672,11 +868,430 @@ class ScanEvidenceTests(unittest.TestCase):
                 shutil.copytree(pristine, attempt)
                 self.attempt = attempt
                 self._rewrite_as_scene(scene)
-                path = evidence.publish_scan_bundle(attempt, self.result, scene=scene)
-                replayed = evidence.verify_scan_bundle(path.parent)
-                self.assertEqual(replayed, self.result)
-                self.assertEqual(replayed["scope"], scene.scope("android"))
-                self.assertEqual(replayed["rf"], scene.rf)
+                with self.assertRaisesRegex(
+                    evidence.ScanEvidenceError, "fault evidence"
+                ):
+                    evidence.publish_scan_bundle(attempt, self.result, scene=scene)
+                self.assertFalse((attempt / "manifest.json").exists())
+
+    def _fault_scene(self, scene, surface="rn", platform="android"):
+        plan = self.fixture["plan"]
+        sub, gatt, service_data, local_name = derive_scene_targets(plan, scene)
+        request = json.loads((self.attempt / "request.json").read_bytes())
+        request.pop("test_apk_sha256")
+        output = self.attempt / "driver"
+        output.rename(self.root / f"unused-{scene.name}-{surface}-{platform}")
+        args = {
+            "scene": scene,
+            "surface": surface,
+            "device": DEVICE,
+            "app_id": APP,
+            "output": output,
+            "cwd": self.root,
+            "expected_local_name": local_name,
+            "service_filter": plan.contract.service_uuid,
+            "expected_service_data": service_data,
+            "expected_manufacturer_data": advertising_manufacturer_data(plan),
+            "subscription": sub,
+            "gatt": gatt,
+        }
+        if platform == "android":
+            driver = inproc_driver.InProcessAndroidSceneDriver(
+                apk=self.attempt / "candidate.apk", activity=request["activity"], **args
+            )
+        else:
+            app = self.root / "Synthetic.app"
+            app.mkdir(exist_ok=True)
+            (app / "Info.plist").write_text("offline")
+            driver = inproc_driver.InProcessIosSceneDriver(app_path=app, **args)
+            request["app_tree_sha256"] = driver._app_tree_sha256
+        info, observations, boot = drive_fault(
+            driver, plan, self.root / f"peer-{scene.name}-{surface}-{platform}"
+        )
+        request.update(scope=scene.scope(platform), driver_kind=driver.kind)
+        self.write("request.json", request)
+        self.result.update(platform=platform, scope=scene.scope(platform), rf=scene.rf)
+        self.result["fixture_close"]["boot_nonce"] = boot
+        close = json.loads((self.attempt / "fixture/close.json").read_bytes())
+        close["receipt"] = self.result["fixture_close"]
+        self.write("fixture/close.json", close)
+        for name in ("scan/result.json", "scan/prepared-result.json"):
+            inner = json.loads((self.attempt / name).read_bytes())
+            inner.update(
+                scope=scene.inner_scope,
+                platform=platform,
+                observations=observations,
+                fixture_close=close["receipt"],
+                driver=info,
+                driver_session_id=driver.session,
+            )
+            self.write(name, inner)
+        self._prepare_outer()
+        return request
+
+    def test_fault_receipt_rejects_changed_timeouts_and_extra_fields(self):
+        self._fault_scene(evidence.CANCELLATION_SCENE, platform="ios")
+        driver = self.attempt / "driver"
+        receipt = json.loads((driver / "scene-cancellation.json").read_bytes())[
+            "receipt"
+        ]
+        # The synthetic driver normally starts at activate (no fresh-install prompts).
+        receipt["steps"][0].update(
+            op="answerAlert", step={"op": "answerAlert", "grace": 0.5, "timeout": 4.0}
+        )
+        steps = tuple(copy.deepcopy(row["step"]) for row in receipt["steps"])
+
+        def validate():
+            require_plan_receipt(
+                receipt,
+                driver=receipt["driver"],
+                run_id=receipt["run_id"],
+                scene="cancellation",
+                steps=steps,
+            )
+
+        echo = receipt["steps"][0]["step"]
+        echo["timeout"] = 4
+        validate()
+        for changed in (True, 4.1, "4", None):
+            with (
+                self.subTest(changed=changed),
+                self.assertRaisesRegex(ValueError, "step 0 mismatch"),
+            ):
+                echo["timeout"] = changed
+                validate()
+        echo["timeout"] = 4
+        echo["extra"] = None
+        with self.assertRaisesRegex(ValueError, "step 0 mismatch"):
+            validate()
+
+    def test_in_process_fault_witnesses_replay_for_every_mobile_client(self):
+        for platform in ("android", "ios"):
+            for surface in ("rn", "tauri", "flutter"):
+                for kind in sorted(evidence.FAULT_KINDS):
+                    with self.subTest(platform=platform, surface=surface, kind=kind):
+                        scene = evidence.SCENES[kind]
+                        request = self._fault_scene(scene, surface, platform)
+                        docs = {
+                            str(p.relative_to(self.attempt)): json.loads(p.read_bytes())
+                            for p in self.attempt.rglob("*.json")
+                        }
+                        evidence._automation_facts(
+                            docs, self.result, docs["scan/result.json"]
+                        )
+                        verify_fault_scene(
+                            scene, self.fixture["plan"], docs, self.result, request
+                        )
+                        self.attempt = self.root / f"next-{platform}-{surface}-{kind}"
+                        self.attempt.mkdir()
+                        self._make_success()
+
+    def test_fault_replay_uses_the_verified_plan_even_if_the_profile_is_replaced(self):
+        scene = evidence.WRITE_REJECT_SCENE
+        request = self._fault_scene(scene)
+        evidence.publish_scan_bundle(self.attempt, self.result, scene=scene)
+        files = json.loads((self.attempt / "manifest.json").read_bytes())["files"]
+        docs = evidence._documents(self.attempt, files, time.monotonic() + 30)
+        plan = self.fixture["plan"]
+        plan.profile_path.write_bytes(b"{}")
+
+        verify_fault_scene(scene, plan, docs, self.result, request)
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "manifest inventory"):
+            evidence.verify_scan_bundle(self.attempt)
+
+    def test_resealed_profile_requires_the_same_bytes_and_execution_plan(self):
+        self.publish()
+        plan = self.fixture["plan"]
+        changed = replace(plan.profile_plan, local_name="Other")
+        with (
+            patch.object(
+                fixture_session,
+                "load_session",
+                return_value=replace(plan, profile_plan=changed),
+            ),
+            self.assertRaisesRegex(evidence.ScanEvidenceError, "profile differs"),
+        ):
+            evidence.verify_scan_bundle(self.attempt)
+
+        plan.profile_path.write_bytes(plan.profile_path.read_bytes() + b"\n")
+        self.reseal()
+        with self.assertRaisesRegex(
+            evidence.ScanEvidenceError, "snapshot hash mismatch"
+        ):
+            evidence.verify_scan_bundle(self.attempt)
+        # Simulate the original file reappearing only during the provider's read.
+        with (
+            patch.object(fixture_session, "load_session", return_value=plan),
+            self.assertRaisesRegex(evidence.ScanEvidenceError, "profile differs"),
+        ):
+            evidence.verify_scan_bundle(self.attempt)
+
+    def test_all_four_fault_scenes_seal_and_replay_with_emulated_peer(self):
+        for kind in sorted(evidence.FAULT_KINDS):
+            with self.subTest(kind=kind):
+                scene = evidence.SCENES[kind]
+                self._fault_scene(scene)
+                evidence.publish_scan_bundle(self.attempt, self.result, scene=scene)
+                self.assertEqual(evidence.verify_scan_bundle(self.attempt), self.result)
+                self.attempt = self.root / f"after-{kind}"
+                self.attempt.mkdir()
+                self._make_success()
+
+    def test_offline_cli_replays_sealed_fault_from_cold_imports(self):
+        scene = evidence.WRITE_REJECT_SCENE
+        self._fault_scene(scene)
+        evidence.publish_scan_bundle(self.attempt, self.result, scene=scene)
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "tools.rf.evidence", str(self.attempt)],
+            cwd=Path(__file__).resolve().parents[3],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["integrity_status"], "passed")
+        self.assertNotIn("found in sys.modules", result.stderr)
+
+    def test_resealed_prepared_documents_cannot_contradict_a_pass(self):
+        scene = evidence.CANCELLATION_SCENE
+        self._fault_scene(scene)
+        evidence.publish_scan_bundle(self.attempt, self.result, scene=scene)
+        for name in ("scan/prepared-result.json", "prepared-result.json"):
+            original = json.loads((self.attempt / name).read_bytes())
+            for field, value in (
+                ("scenario_status", "failed"),
+                ("session_status", "failed"),
+                ("host_gate_status", "failed"),
+                ("platform", "ios"),
+                ("cleanup_order", ["phone.finish", "fixture.close"]),
+                ("cleanup_errors", ["failed cleanup"]),
+                ("phone_cleanup_errors", ["phone failed"]),
+            ):
+                with self.subTest(name=name, field=field):
+                    self.write(name, {**original, field: value})
+                    self.reseal()
+                    with self.assertRaisesRegex(evidence.ScanEvidenceError, "prepared"):
+                        evidence.verify_scan_bundle(self.attempt)
+            (self.attempt / name).unlink()
+            self.reseal()
+            with self.assertRaisesRegex(evidence.ScanEvidenceError, "prepared"):
+                evidence.verify_scan_bundle(self.attempt)
+            self.write(name, original)
+
+    def test_resealed_write_refusal_cannot_move_to_recovery(self):
+        scene = evidence.WRITE_REJECT_SCENE
+        self._fault_scene(scene)
+        evidence.publish_scan_bundle(self.attempt, self.result, scene=scene)
+        inverted = _write_reject_ledger(refused_attempt=2)
+        for filename in (
+            "scene-write-reject.json",
+            "phase-settle.json",
+            "receipt-settle.json",
+        ):
+            name = f"driver/{filename}"
+            document = json.loads((self.attempt / name).read_bytes())
+            receipt = document.get("receipt", document)
+            key = "settle::ledger" if filename.startswith("scene-") else "ledger"
+            receipt["observations"][key] = inverted
+            row = next(row for row in receipt["steps"] if row["step"].get("as") == key)
+            row["observed"]["text"] = inverted
+            self.write(name, document)
+        self.reseal()
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "only failure"):
+            evidence.verify_scan_bundle(self.attempt)
+
+    def test_failed_scene_preserves_a_missing_prepared_snapshot(self):
+        scene = evidence.WRITE_REJECT_SCENE
+        self._fault_scene(scene)
+        (self.attempt / "scan/prepared-result.json").unlink()
+        (self.attempt / "prepared-result.json").unlink()
+        failure = "bundle.prepare: publication failed"
+        path = "scan/result.json"
+        inner = json.loads((self.attempt / path).read_bytes())
+        inner.update(
+            session_status="failed", host_gate_status="failed", cleanup_errors=[failure]
+        )
+        self.write(path, inner)
+        self.result.update(
+            status="failed",
+            session_status="failed",
+            host_gate_status="failed",
+            cleanup_errors=[failure],
+        )
+        evidence.publish_scan_bundle(self.attempt, self.result, scene=scene)
+        self.assertEqual(evidence.verify_scan_bundle(self.attempt), self.result)
+
+    def test_failed_fault_scene_keeps_partial_witnesses(self):
+        scene = evidence.CANCELLATION_SCENE
+        self._fault_scene(scene)
+        failure = "lost RESOLVE reply"
+        record = json.loads((self.attempt / "driver/record.json").read_bytes())
+        record.update(
+            status="failed",
+            primary_error=failure,
+            completed_handoffs=["hold-arm", "hold-verify"],
+        )
+        record["peer_hold"]["firmware"] = None
+        self.write("driver/record.json", record)
+        for name in ("scan/prepared-result.json", "scan/result.json"):
+            inner = json.loads((self.attempt / name).read_bytes())
+            inner.update(
+                primary_error=failure, scenario_status="failed", observations=[]
+            )
+            if name == "scan/result.json":
+                inner.update(session_status="failed", host_gate_status="failed")
+            self.write(name, inner)
+        self.result.update(
+            status="failed",
+            primary_error=failure,
+            scenario_status="failed",
+            session_status="failed",
+            host_gate_status="failed",
+        )
+        self.write(
+            "prepared-result.json",
+            dict(
+                self.result,
+                host_gate_status="pending",
+                cleanup_order=self.result["cleanup_order"][:-1],
+            ),
+        )
+        evidence.publish_scan_bundle(self.attempt, self.result, scene=scene)
+        replayed = evidence.verify_scan_bundle(self.attempt)
+        self.assertEqual(replayed["status"], "failed")
+        self.assertEqual(replayed["primary_error"], failure)
+
+    def test_sealed_write_rejection_requires_peer_and_application_proof(self):
+        scene = evidence.WRITE_REJECT_SCENE
+        self._fault_scene(scene)
+        evidence.publish_scan_bundle(self.attempt, self.result, scene=scene)
+        self.assertEqual(evidence.verify_scan_bundle(self.attempt), self.result)
+        record = json.loads((self.attempt / "driver/record.json").read_bytes())
+        proof = record["peer_hold"]
+        status = status_from_document(proof["firmware"])
+
+        def reticket(**changes):
+            ticket = replace(status.ticket, **changes)
+            return dict(
+                proof,
+                arm=dict(proof["arm"], ticket=ticket_document(ticket)),
+                firmware=status_document(replace(status, ticket=ticket)),
+            )
+
+        cases = [
+            ("missing", None),
+            ("owner", reticket(owner_nonce=b"x" * 16)),
+            ("boot", reticket(boot_nonce=b"y" * 16)),
+            ("handle", reticket(handle=status.ticket.handle + 1)),
+            (
+                "changed request and capture",
+                dict(
+                    proof,
+                    arm=dict(proof["arm"], requested_hex="7a"),
+                    firmware=status_document(replace(status, observed=b"z")),
+                ),
+            ),
+            (
+                "outstanding owner",
+                dict(
+                    proof,
+                    firmware=status_document(
+                        replace(status, refs=replace(status.refs, evidence_pending=1))
+                    ),
+                ),
+            ),
+            ("held", dict(proof, held=1)),
+            ("decision", dict(proof, decision="COMMIT")),
+            (
+                "winner",
+                dict(
+                    proof,
+                    firmware=status_document(replace(status, winner=Winner.COMMIT)),
+                ),
+            ),
+            (
+                "transmit",
+                dict(
+                    proof,
+                    firmware=status_document(
+                        replace(status, flags=status.flags | StatusFlags.TX_FAILED)
+                    ),
+                ),
+            ),
+            (
+                "payload",
+                dict(proof, firmware=status_document(replace(status, observed=b"z"))),
+            ),
+        ]
+        for field, bad in (
+            ("role", "updates"),
+            ("target_uuid", "foreign"),
+            ("target_handle", 42),
+            ("peer", "00"),
+            ("profile_sha256", "0" * 64),
+            ("requested_hex", "78"),
+        ):
+            cases.append((field, dict(proof, arm={**proof["arm"], field: bad})))
+        for label, bad in cases:
+            with self.subTest(label=label):
+                changed = dict(record, peer_hold=bad)
+                if bad is None:
+                    del changed["peer_hold"]
+                self.write("driver/record.json", changed)
+                self.reseal()
+                with self.assertRaises(evidence.ScanEvidenceError):
+                    evidence.verify_scan_bundle(self.attempt)
+                if bad is None:
+                    self.assertFalse(
+                        evidence.read_historical_scan_bundle(self.attempt)[
+                            "current_policy_verified"
+                        ]
+                    )
+        self.write("driver/record.json", record)
+        for name, change in (
+            ("record.json", lambda d: d["phases"][1].update(host=None)),
+            ("record.json", lambda d: d["completed_handoffs"].reverse()),
+            ("plan.json", lambda d: d["phases"][1].update(steps=[])),
+            ("scene-write-reject.json", lambda d: d["receipt"].update(scene="scan")),
+            (
+                "scene-write-reject.json",
+                lambda d: d["receipt"].update(run_id="foreign"),
+            ),
+            ("scene-write-reject.json", lambda d: d["receipt"].update(steps=[])),
+            (
+                "scene-write-reject.json",
+                lambda d: d["receipt"].update(driver="foreign"),
+            ),
+            (
+                "scene-write-reject.json",
+                lambda d: d["receipt"]["steps"][0].update(ok=False),
+            ),
+            (
+                "scene-write-reject.json",
+                lambda d: next(
+                    r for r in d["receipt"]["steps"] if r["op"] == "setText"
+                )["step"].update(text="foreign"),
+            ),
+            (
+                "scene-write-reject.json",
+                lambda d: next(
+                    r for r in d["receipt"]["steps"] if r["op"] == "handoff"
+                )["observed"].update(handoff="publish"),
+            ),
+            ("phase-dispatch.json", lambda d: d["receipt"].update(driver="foreign")),
+            ("receipt-settle.json", lambda d: d.update(observations={})),
+        ):
+            with self.subTest(filename=name):
+                path = self.attempt / "driver" / name
+                original = path.read_bytes()
+                doc = json.loads(original)
+                change(doc)
+                self.write(f"driver/{name}", doc)
+                self.reseal()
+                with self.assertRaises(evidence.ScanEvidenceError):
+                    evidence.verify_scan_bundle(self.attempt)
+                path.write_bytes(original)
 
     def test_a_rejection_scene_cannot_borrow_another_scene_s_trace(self) -> None:
         self._rewrite_as_scene(evidence.WRITE_REJECT_SCENE)
@@ -752,6 +1367,8 @@ class ScanEvidenceTests(unittest.TestCase):
         (self.attempt / "result.json").write_text(
             json.dumps(result, sort_keys=True), encoding="utf-8"
         )
+        prepared = json.loads((self.attempt / "prepared-result.json").read_bytes())
+        self.write("prepared-result.json", dict(prepared, fixture_status="failed"))
         self.reseal()
         self.assertEqual(evidence.verify_scan_bundle(self.attempt), result)
         self.assertEqual(
@@ -879,6 +1496,7 @@ class ScanEvidenceTests(unittest.TestCase):
         self.publish()
 
     def test_late_success_publication_retracts_manifest_on_deadline(self) -> None:
+        self._prepare_outer()
         original = evidence.publish_new_json
 
         def delayed(path, value, **kwargs):

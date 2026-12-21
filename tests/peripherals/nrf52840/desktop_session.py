@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from nrftest.fixture.session import (
+from nrfix.fixture.session import (
     ADVERTISING_POLICIES,
     FixtureSession,
     prepare_session,
@@ -49,6 +49,7 @@ class DeviceInputs:
     contract: Path
     profile: Path
     port: str
+    probe_serial: str
     service_uuid: str
 
 
@@ -75,7 +76,12 @@ def resolve_inputs(config_path: Path, slot: str) -> DeviceInputs:
             f"dk_{slot} profile has no first service UUID: {error}"
         ) from error
     return DeviceInputs(
-        slot, contract_path, device.profile, device.port, str(service_uuid)
+        slot,
+        contract_path,
+        device.profile,
+        device.port,
+        device.probe_serial,
+        str(service_uuid),
     )
 
 

@@ -4,14 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from nrftest.fixture.contract import load_contract
-from nrftest.fixture.session import load_session_profile
-from nrftest.resources import (
-    contract_path as bundled_contract_path,
-)
-from nrftest.resources import (
-    profile_path as bundled_profile_path,
-)
+from tools.fixture_runtime import rf_runtime, runtime_identity
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCENARIO_ROOT = PROJECT_ROOT / "tests" / "conformance"
@@ -58,6 +51,13 @@ def require_distinct(values: list[str], label: str) -> None:
 
 
 def main() -> int:
+    runtime = runtime_identity()
+    from nrfix.fixture.contract import load_contract
+    from nrfix.fixture.session import load_session_profile
+    from nrfix.resources import contract_path as bundled_contract_path
+    from nrfix.resources import profile_path as bundled_profile_path
+
+    print(f"nrfix={runtime['version']} sha256={runtime['sha256']}")
     inputs = {"a": NRF_MULTIFUNCTION_A_PATH, "b": NRF_MULTIFUNCTION_PATH}
     profiles = [load_profile(path) for path in inputs.values()]
     require_distinct([item["profile_id"] for item in profiles], "profile_id")
@@ -85,7 +85,7 @@ def main() -> int:
         ):
             if local.read_bytes() != bundled.read_bytes():
                 raise ValueError(
-                    f"multifunction profile {slot}: {group} differ from pinned nrftest inputs"
+                    f"multifunction profile {slot}: {group} differ from pinned nrfix inputs"
                 )
         signature = (
             plan.characteristics,
@@ -101,4 +101,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    with rf_runtime():
+        raise SystemExit(main())

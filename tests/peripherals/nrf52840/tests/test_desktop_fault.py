@@ -18,10 +18,12 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from nrftest.btp import fault
+from nrfix.btp import fault
+from nrfix.testing.direct_fixture_resources import emulator_session
+
+from tools.io.document import write_document
 
 from .. import desktop_fault
-from ..cancellation_control import write_document
 from ..support.hold_fixture import ROLE, VALUE_HANDLE, bind
 
 REQUEST = b"x"
@@ -56,6 +58,25 @@ class ControlDocumentTests(unittest.TestCase):
         self.assertEqual(control.role, ROLE)
         self.assertEqual(control.request, REQUEST)
         self.assertEqual(control.decision, "reject")
+
+    def test_invalid_declaration_does_not_replace_a_valid_control(self) -> None:
+        path = desktop_fault.write_control(self.directory, request=REQUEST)
+        original = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "only valid with reject"):
+            desktop_fault.write_control(
+                self.directory, request=REQUEST, decision="commit", att_error_code=3
+            )
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_publication_checks_the_actual_declaration_on_readback(self) -> None:
+        def swap(path: Path, document: dict[str, Any]) -> None:
+            write_document(path, {**document, "decision": "commit"})
+
+        with (
+            patch.object(desktop_fault, "write_document", side_effect=swap),
+            self.assertRaisesRegex(ValueError, "control.*changed"),
+        ):
+            desktop_fault.write_control(self.directory, request=REQUEST)
 
     def test_malformed_controls_are_refused(self) -> None:
         cases = [
@@ -97,8 +118,23 @@ class ControlDocumentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             desktop_fault.load_control(self.directory)
 
+    def test_invalid_json_is_a_control_error_before_schema_validation(self) -> None:
+        path = self.directory / desktop_fault.CONTROL_NAME
+        for raw, message in (
+            (b"{", "malformed desktop-write-reject control document"),
+            (b"[]", "JSON object"),
+            (b'{"value":NaN}', "invalid JSON number"),
+            (b'{"value":1e999}', "invalid JSON number"),
+            (b"\xff", "invalid/deep JSON"),
+            (b"[" * 50_000 + b"]" * 50_000, "invalid/deep JSON"),
+        ):
+            with self.subTest(message=message):
+                path.write_bytes(raw)
+                with self.assertRaisesRegex(ValueError, message):
+                    desktop_fault.load_control(self.directory)
+
     def test_a_missing_control_document_is_refused(self) -> None:
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "requires the control document"):
             desktop_fault.load_control(self.directory)
 
 
@@ -341,6 +377,30 @@ class ExecuteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "release failed"):
             desktop_fault.verify_receipt(self.directory)
 
+    def test_publication_failure_only_adds_a_note_to_the_original_failure(self) -> None:
+        desktop_fault.write_control(self.directory, request=REQUEST)
+        fixture = self.case.fixture
+        failure = TimeoutError("HELD expired")
+
+        def publish(path: Path, document: dict[str, Any]) -> None:
+            if document["status"] == "failed":
+                raise OSError("receipt unavailable")
+            write_document(path, document)
+
+        with (
+            patch.object(fixture, "require_hold_held", side_effect=failure),
+            patch.object(desktop_fault, "write_document", side_effect=publish),
+            self.assertRaises(TimeoutError) as raised,
+        ):
+            desktop_fault.run(fixture, self.directory, HANDLES)
+        self.assertIs(raised.exception, failure)
+        self.assertIn(
+            "desktop-write-reject failure publication: receipt unavailable",
+            failure.__notes__,
+        )
+        with self.assertRaisesRegex(ValueError, "incomplete: armed"):
+            desktop_fault.verify_receipt(self.directory)
+
     def test_failed_receipt_reports_the_original_error_with_or_without_firmware(
         self,
     ) -> None:
@@ -379,6 +439,10 @@ class ExecuteTests(unittest.TestCase):
             ("winner", "COMMIT"),
             ("target_handle", receipt["target_handle"] + 1),
             ("session_id", "12345678-1234-4234-8234-123456789abc"),
+            ("contract_sha256", None),
+            ("profile_sha256", "FF" * 32),
+            ("fixture_pid", True),
+            ("fixture_pgid", 0),
             ("peer", "ff" * 7),
             ("ticket", {**receipt["ticket"], "sequence": 99}),
             ("firmware", None),
@@ -397,22 +461,22 @@ class ExecuteTests(unittest.TestCase):
 
     def test_stop_while_checking_the_peer_wins_over_a_connected_result(self) -> None:
         fixture = self.case.fixture
-        limits = fault.FaultController(
-            fixture._session, fixture._fixture_session.session_id
-        ).get_limits()
+        poll = fixture.fault_limits
+        limit = time.monotonic() + 5.0
 
-        def stop_during_poll(*, timeout: float) -> fault.Limits:
+        def stop_during_poll(*, deadline: float, timeout: float) -> fault.Limits:
+            self.assertEqual(deadline, limit)
             self.assertLessEqual(timeout, desktop_fault.POLL_SECONDS)
-            fixture._stop_requested = True
+            limits = poll(deadline=deadline, timeout=timeout)
+            self.assertTrue(limits.peer_present)
+            fixture.request_stop()
             return limits
 
         with (
-            patch.object(
-                fault.FaultController, "get_limits", side_effect=stop_during_poll
-            ),
+            patch.object(fixture, "fault_limits", side_effect=stop_during_poll),
             self.assertRaisesRegex(RuntimeError, "stop requested"),
         ):
-            desktop_fault.wait_for_peer(fixture)
+            desktop_fault.wait_for_peer(fixture, deadline=limit)
 
     def test_expired_or_invalid_deadlines_do_not_start_an_arm(self) -> None:
         fixture = self.case.fixture
@@ -437,7 +501,7 @@ class ExecuteTests(unittest.TestCase):
 
         def stop_during_read(handle: int) -> Any:
             value = read(handle)
-            fixture._stop_requested = True
+            fixture.request_stop()
             return value
 
         with (
@@ -457,24 +521,45 @@ class ExecuteTests(unittest.TestCase):
 
         def interrupt(seconds: float) -> None:
             self.assertEqual(self.case.wire.phase, fault.Phase.ARMED)
-            self.assertFalse(fixture._stop_requested, "HELD wait ignored stop")
-            fixture._stop_requested = True
+            self.assertFalse(fixture.stop_requested, "HELD wait ignored stop")
+            fixture.request_stop()
 
         with (
             patch.object(time, "sleep", side_effect=interrupt),
             patch.object(fixture, "release_hold") as release,
+            patch.object(
+                fixture, "inspect_hold", wraps=fixture.inspect_hold
+            ) as inspect,
             self.assertRaisesRegex(RuntimeError, "stop requested"),
         ):
             desktop_fault.run(fixture, self.directory, HANDLES)
         release.assert_not_called()
+        inspect.assert_called_once()
         receipt = json.loads((self.directory / desktop_fault.RECEIPT_NAME).read_bytes())
         self.assertEqual(receipt["status"], "failed")
         self.assertEqual(receipt["phase"], "ARMED")
         self.assertFalse(receipt["cleanup_ready"])
         self.assertEqual(receipt["ticket"], receipt["firmware"]["ticket"])
         self.assertNotIn("resolve_request_hex", receipt)
-        self.assertFalse(fixture._session.closed)
-        self.assertNotIn("request", vars(fixture._session))
+        session = emulator_session(fixture)
+        self.assertFalse(session.closed)
+        self.assertNotIn("request", vars(session))
+
+    def test_wrong_value_handle_stops_before_resolving_a_commit(self) -> None:
+        fixture = self.case.fixture
+        desktop_fault.write_control(self.directory, request=REQUEST, decision="commit")
+        with (
+            patch.object(fixture, "require_hold_held") as wait,
+            patch.object(fixture, "release_hold") as release,
+            self.assertRaisesRegex(ValueError, "handle"),
+        ):
+            desktop_fault.run(fixture, self.directory, {ROLE: VALUE_HANDLE + 1})
+        wait.assert_not_called()
+        release.assert_not_called()
+        receipt = json.loads((self.directory / desktop_fault.RECEIPT_NAME).read_bytes())
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["ticket"], receipt["firmware"]["ticket"])
+        self.assertNotIn("resolve_request_hex", receipt)
 
     def test_expired_arm_keeps_returned_ticket_without_starting_held_wait(self) -> None:
         fixture = self.case.fixture
@@ -532,7 +617,7 @@ class ExecuteTests(unittest.TestCase):
         def interrupt(
             controller: fault.FaultController, *args: Any, **kwargs: Any
         ) -> Any:
-            fixture._stop_requested = True
+            fixture.request_stop()
             return resolve(controller, *args, **kwargs)
 
         with (
@@ -556,7 +641,7 @@ class ExecuteTests(unittest.TestCase):
         def interrupted_release(*args: Any, **kwargs: Any) -> fault.Status:
             status = release(*args, **kwargs)
             submitted.extend(self.case.wire.commands)
-            fixture._stop_requested = True
+            fixture.request_stop()
             return status
 
         with (

@@ -20,35 +20,37 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from nrftest.btp.fault import (
+from nrfix.btp.fault import (
     Decision,
     Operation,
     cleanup_ready,
     injected_reject,
     mutation_committed,
-    status_document,
-    ticket_document,
 )
+from nrfix.fixture.session import require_multifunction
 
 from tools.io.document import write_document
 from tools.scenes import handoffs
 
-from .cancellation_control import require_multifunction
 from .desktop_fault import (
     ARM_SECONDS,
-    HOLD_SECONDS,
-    RECEIPT_SCHEMA_VERSION,
-    _record_reluctant_status,
+    POLL_SECONDS,
+    SCHEMA_VERSION,
     check_running,
     fault_commands,
+    initial_receipt,
+    publish_armed,
+    publish_failure,
     read_fault_document,
+    record_outcome,
+    require_control_schema,
     resolve_when_held,
     step_deadline,
     verify_write_status,
@@ -56,17 +58,12 @@ from .desktop_fault import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a runtime import cycle
-    from nrftest.fixture.direct import (
-        ArmedHold,
-        DirectFixture,
-    )
-
-SCHEMA_VERSION = 1
+    from nrfix.btp.fault import ArmedHold, Status
+    from nrfix.fixture.direct import DirectFixture
 ROLE = "updates"
 CONTROL_NAME = "desktop-ccc-reject-control.json"
 RECEIPT_NAME = "desktop-ccc-reject-receipt.json"
-REQUIRED_CAPABILITIES = frozenset({"att-ccc-fault-v2"})
-POLL_SECONDS = 0.05
+REQUIRED_CAPABILITIES = ("att-ccc-fault-v2",)
 MARKER_SECONDS = 120.0
 
 
@@ -136,15 +133,7 @@ def _load_control(
     except json.JSONDecodeError as error:
         raise ValueError(f"malformed desktop CCC control document: {error}") from error
 
-    _require(
-        set(document) == {"schema_version", "mode", "scenario", "role", "request_hex"},
-        "desktop CCC control has unexpected fields",
-    )
-    _require(
-        type(document["schema_version"]) is int
-        and document["schema_version"] == SCHEMA_VERSION,
-        f"desktop CCC control schema_version must be {SCHEMA_VERSION}",
-    )
+    require_control_schema(document, "desktop CCC", required={"mode"})
     _require(isinstance(document["mode"], str), "desktop CCC mode must be a string")
     declared = case(document["mode"])
     if expected_mode is not None:
@@ -198,7 +187,7 @@ def wait_for_marker(
 def run(
     fixture: DirectFixture,
     coordination_path: Path,
-    handles: dict[str, int],
+    handles: Mapping[str, int],
     *,
     mode: str,
     deadline: float | None = None,
@@ -211,24 +200,18 @@ def run(
     if ROLE not in handles:
         raise ValueError(f"installed profile has no {ROLE!r} handle")
     receipt_path = coordination_path / RECEIPT_NAME
-    evidence: dict[str, Any] = {
-        "schema_version": RECEIPT_SCHEMA_VERSION,
-        "control_sha256": digest,
-        "scenario": declared.scenario,
-        "coordination_mode": declared.mode,
-        "session_id": plan.session_id,
-        "contract_sha256": plan.contract_sha256,
-        "profile_sha256": plan.profile_sha256,
-        "fixture_pid": os.getpid(),
-        "fixture_pgid": os.getpgid(0),
-        "role": ROLE,
-        "marker": declared.marker,
-        "requested_hex": declared.request.hex(),
-        "decision": "reject",
-        "status": "waiting-for-peer",
-    }
+    evidence = initial_receipt(plan, digest)
+    evidence.update(
+        scenario=declared.scenario,
+        coordination_mode=declared.mode,
+        role=ROLE,
+        marker=declared.marker,
+        requested_hex=declared.request.hex(),
+        decision="reject",
+    )
     write_document(receipt_path, evidence)
     hold: ArmedHold | None = None
+    status: Status | None = None
     try:
         wait_for_peer(
             fixture,
@@ -245,16 +228,16 @@ def run(
             hold = fixture.arm_ccc_hold(
                 ROLE, declared.request, before=declared.before, deadline=arm_by
             )
-        evidence.update(
-            status="armed",
-            target_handle=hold.handle,
-            before_hex=hold.before.hex(),
-            peer=hold.peer.hex(),
-            ticket=ticket_document(hold.ticket),
+        hold_by = publish_armed(
+            fixture,
+            hold,
+            receipt_path,
+            evidence,
+            operation=Operation.CCC_WRITE,
+            arm_by=arm_by,
+            deadline=deadline,
+            before=declared.before,
         )
-        check_running(fixture, arm_by, "CCC ARM")
-        hold_by = step_deadline(HOLD_SECONDS, deadline)
-        write_document(receipt_path, evidence)
         status = resolve_when_held(
             fixture,
             hold,
@@ -268,31 +251,21 @@ def run(
             raise RuntimeError("desktop CCC fault: the peer did not refuse the write")
         if mutation_committed(status, declared.request):
             raise RuntimeError("desktop CCC fault: the refused write was committed")
-        evidence.update(
-            status="rejected",
-            refused=True,
-            committed=False,
-            winner=status.winner.name,
-            outcome=status.outcome.name,
-            phase=status.phase.name,
-            after_hex=status.after.hex(),
-            observed_hex=status.observed.hex(),
-            cleanup_ready=cleanup_ready(status),
-            firmware=status_document(status),
-        )
+        record_outcome(evidence, status, refused=True, committed=False)
+        evidence["cleanup_ready"] = cleanup_ready(status)
         _verify_receipt(evidence, declared, digest)
         write_document(receipt_path, evidence)
         return evidence
     except BaseException as error:
-        evidence.update(status="failed", error=str(error))
-        if hold is not None and "firmware" not in evidence:
-            _record_reluctant_status(fixture, hold, evidence)
-        try:
-            write_document(receipt_path, evidence)
-        except BaseException as publication_error:  # noqa: BLE001 - keep the scenario failure
-            error.add_note(
-                f"desktop CCC fault failure publication: {publication_error}"
-            )
+        publish_failure(
+            fixture,
+            hold,
+            status,
+            receipt_path,
+            evidence,
+            error,
+            label="desktop CCC fault",
+        )
         raise
 
 

@@ -10,13 +10,15 @@ from dataclasses import asdict
 from pathlib import Path
 from types import FrameType
 
-from nrftest.fixture.direct import DirectFixture
-from nrftest.fixture.session import FixtureSession
+from nrfix.fixture.direct import DirectFixture
+from nrfix.fixture.session import FixtureSession
 
 from tools.scenes import handoffs
 
 
-def drop_and_confirm_resume(fixture: DirectFixture, directory: Path) -> None:
+def drop_and_confirm_resume(
+    fixture: DirectFixture, directory: Path, *, expected_peer: bytes
+) -> None:
     """Leave the restart to the tester's delayed work and require a fresh success."""
     fixture.drain_events()
     before = fixture.advertising_state()
@@ -27,9 +29,22 @@ def drop_and_confirm_resume(fixture: DirectFixture, directory: Path) -> None:
         or len(fixture.observed_peers()) != 1
     ):
         raise RuntimeError(f"expected one connected persistent peer: {before}")
-    fixture.drop_peer()
+    if fixture.single_observed_peer() != expected_peer:
+        raise RuntimeError("persistent peer changed since subscription")
+    if fixture.drop_peer(expected_peer=expected_peer) != expected_peer:
+        raise RuntimeError("fixture dropped a different persistent peer")
     (directory / "fault-triggered").write_text("ready\n", encoding="ascii")
 
+    after = confirm_resume(fixture, before)
+    (directory / "resume.json").write_text(
+        json.dumps({"before": asdict(before), "after": asdict(after)}) + "\n",
+        encoding="utf-8",
+    )
+    (directory / "recovery-ready").write_text("ready\n", encoding="ascii")
+
+
+def confirm_resume(fixture: DirectFixture, before):
+    """Require exactly one firmware restart after the last observed connection."""
     # The GAP disconnect event precedes the firmware's deferred resume. A host
     # GAP start here races the same legacy advertiser on the single-slot DK.
     deadline = time.monotonic() + 3
@@ -50,11 +65,7 @@ def drop_and_confirm_resume(fixture: DirectFixture, directory: Path) -> None:
             f"persistent advertising resume unconfirmed: {before} -> {after}"
         )
     fixture.settle_no_peer(deadline=time.monotonic() + 8)
-    (directory / "resume.json").write_text(
-        json.dumps({"before": asdict(before), "after": asdict(after)}) + "\n",
-        encoding="utf-8",
-    )
-    (directory / "recovery-ready").write_text("ready\n", encoding="ascii")
+    return after
 
 
 def serve(session: FixtureSession, directory: Path, ready_marker: str) -> None:
@@ -76,7 +87,8 @@ def serve(session: FixtureSession, directory: Path, ready_marker: str) -> None:
     try:
         print(f"{ready_marker} session={session.session_id}", flush=True)
         deadline = time.monotonic() + 240
-        for action in (handoffs.Marker.SUBSCRIPTION_ENABLED, handoffs.Marker.CONNECTED):
+
+        def wait_for(action: handoffs.Marker) -> None:
             while not (directory / action).is_file():
                 if stopping or time.monotonic() >= deadline:
                     raise TimeoutError(f"waiting for {action}")
@@ -85,11 +97,14 @@ def serve(session: FixtureSession, directory: Path, ready_marker: str) -> None:
             if stopping:
                 raise InterruptedError("fixture stopped during handoff")
             fixture.require_active_session(session)
-            if action == handoffs.Marker.SUBSCRIPTION_ENABLED:
-                fixture.publish_notification("updates")
-                (directory / "value-applied").write_text("ready\n", encoding="ascii")
-            else:
-                drop_and_confirm_resume(fixture, directory)
+
+        wait_for(handoffs.Marker.SUBSCRIPTION_ENABLED)
+        fixture.drain_events()
+        expected_peer = fixture.single_observed_peer()
+        fixture.publish_notification("updates")
+        (directory / "value-applied").write_text("ready\n", encoding="ascii")
+        wait_for(handoffs.Marker.CONNECTED)
+        drop_and_confirm_resume(fixture, directory, expected_peer=expected_peer)
         while not stopping:
             fixture.require_active_session(session)
             fixture.drain_events()

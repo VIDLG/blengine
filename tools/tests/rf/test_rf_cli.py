@@ -58,7 +58,17 @@ class UnifiedRfCliTests(unittest.TestCase):
                 args.remove(flag)
                 with self.subTest(flag=flag), self.assertRaises(SystemExit):
                     cli.main(
-                        ["scene", "--surface", "rn", "--platform", "android", *args]
+                        [
+                            "scene",
+                            "--surface",
+                            "rn",
+                            "--platform",
+                            "android",
+                            "--fixture-backend",
+                            "zephyr-v2",
+                            "--reference-only",
+                            *args,
+                        ]
                     )
             run_mock.assert_not_called()
 
@@ -87,6 +97,9 @@ class UnifiedRfCliTests(unittest.TestCase):
                     "rn",
                     "--platform",
                     "android",
+                    "--fixture-backend",
+                    "zephyr-v2",
+                    "--reference-only",
                     *self._android_args(),
                 ]
             )
@@ -154,30 +167,73 @@ class UnifiedRfCliTests(unittest.TestCase):
             ) as and_seq,
         ):
             self.assertEqual(
-                cli.main(["scene", "--surface", "rn", "--platform", "ios", "--x"]), 0
-            )
-            self.assertEqual(
                 cli.main(
-                    ["sequence", "--surface", "tauri", "--platform", "ios", "--x"]
+                    [
+                        "scene",
+                        "--surface",
+                        "rn",
+                        "--platform",
+                        "ios",
+                        "--fixture-backend",
+                        "zephyr-v2",
+                        "--reference-only",
+                        "--x",
+                    ]
                 ),
                 0,
             )
             self.assertEqual(
                 cli.main(
-                    ["scene", "--surface", "tauri", "--platform", "android", "--x"]
+                    [
+                        "sequence",
+                        "--surface",
+                        "tauri",
+                        "--platform",
+                        "ios",
+                        "--fixture-backend",
+                        "zephyr-v2",
+                        "--reference-only",
+                        "--x",
+                    ]
                 ),
                 0,
             )
             self.assertEqual(
                 cli.main(
-                    ["sequence", "--surface", "rn", "--platform", "android", "--x"]
+                    [
+                        "scene",
+                        "--surface",
+                        "tauri",
+                        "--platform",
+                        "android",
+                        "--fixture-backend",
+                        "zephyr-v2",
+                        "--reference-only",
+                        "--x",
+                    ]
                 ),
                 0,
             )
-        ios_scene.assert_called_once_with("rn", ["--x"])
-        ios_seq.assert_called_once_with("tauri", ["--x"])
-        and_scene.assert_called_once_with("tauri", ["--x"])
-        and_seq.assert_called_once_with("rn", ["--x"])
+            self.assertEqual(
+                cli.main(
+                    [
+                        "sequence",
+                        "--surface",
+                        "rn",
+                        "--platform",
+                        "android",
+                        "--fixture-backend",
+                        "zephyr-v2",
+                        "--reference-only",
+                        "--x",
+                    ]
+                ),
+                0,
+            )
+        ios_scene.assert_called_once_with("rn", ["--x", "--reference-only"])
+        ios_seq.assert_called_once_with("tauri", ["--x", "--reference-only"])
+        and_scene.assert_called_once_with("tauri", ["--x", "--reference-only"])
+        and_seq.assert_called_once_with("rn", ["--x", "--reference-only"])
 
 
 if __name__ == "__main__":

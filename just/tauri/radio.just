@@ -60,8 +60,8 @@ scene-radio name="radio-connect": apple-window-build
         --scene {{ scene_root }}/{{ name }}.json \
         --scene-out .work/desktop-scenes/{{ name }}.json
 
-# Connecting radio scenes in the workbench window against the Rust Apple backend.
-# Precondition: the peer is already advertising (`tauri::radio-fixture a`).
+# Connecting radio scenes in the workbench window against the legacy manual fixture.
+# This remains a reference lane; use `apple-native-basic-scenes` for the Rust owner.
 apple-radio-scenes: apple-window-build
     #!/usr/bin/env sh
     set -eu
@@ -87,53 +87,50 @@ apple-scene-coordinated name="radio-indication": apple-window-build
         --scene {{ scene_root }}/{{ name }}.json \
         --scene-out .work/desktop-scenes/{{ name }}.json
 
-# Verify indication delivery and the disable handshake with a fresh DK-A session.
-radio-indication: apple-window-build
-    python -m tools.desktop.faults --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --mode indication
-
-# Verify a peer-initiated end and a fresh GATT read on a new link to DK-A.
-radio-recovery: apple-window-build
-    python -m tools.desktop.faults --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --mode passive-disconnect
-
-# Two-peer radio plans in the workbench window against both DKs (managed & released on exit).
+# Native single-peer basic scenes. Reuses one pinned owner per scene and chains snapshots.
 [macos]
-apple-two-peers: apple-window-build
-    #!/usr/bin/env sh
-    set -eu
-    root=$(pwd)
-    python -m tests.peripherals.nrf52840.provider stop >/dev/null 2>&1 || true
-    a=$(python -m tests.peripherals.nrf52840.desktop_session --slot a | tail -1)
-    b=$(python -m tests.peripherals.nrf52840.desktop_session --slot b | tail -1)
-    echo "pair sessions: $a $b"
-    python -m tests.peripherals.nrf52840.multi_fixture start \
-        --work-root "$root/.work/tauri-apple-pair" \
-        --fixture-request "dk_a=$a" \
-        --fixture-request "dk_b=$b"
-    trap 'cd "$root" && python -m tests.peripherals.nrf52840.multi_fixture stop --work-root "$root/.work/tauri-apple-pair" || true' EXIT
-    status=0
-    for scene in radio-two-links radio-two-peers; do
-        echo "=== scene $scene"
-        BLENG_DESKTOP_BACKEND=apple \
-            {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} \
-            --scene {{ scene_root }}/$scene.json \
-            --scene-out .work/desktop-scenes/$scene.json || status=1
-    done
-    exit "$status"
+apple-native-basic-scenes *args: apple-window-build
+    python -m tools.desktop.native_basic --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} {{ args }}
 
-# Drop DK-A over BTP and prove a fresh read on the original DK-B link. Optional 0–300 s total dwell.
+# Verify indication delivery and the disable handshake with a pinned Rust DK-A owner.
+radio-indication *args: apple-window-build
+    python -m tools.desktop.native_subscription --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} {{ args }}
+
+# Verify generic notification delivery and the disable handshake with a pinned Rust DK-A owner.
+radio-notification *args: apple-window-build
+    python -m tools.desktop.native_subscription --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --mode notification {{ args }}
+
+# Verify a peer-initiated end and a fresh GATT read on a new link to DK-A with the Rust owner.
+# Native pins are required and missing inputs fail before opening a transport.
+radio-recovery *args: apple-window-build
+    python -m tools.desktop.native_recovery --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} {{ args }}
+
+# Two-peer radio plans in the workbench window against both DKs. Native pins are required.
+[macos]
+apple-two-peers *args: apple-window-build
+    python -m tools.desktop.native_two_peers --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --scene radio-two-links {{ args }}
+    python -m tools.desktop.native_two_peers --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --scene radio-two-peers {{ args }}
+
+# Drop DK-A through the legacy Python provider and prove a fresh read on DK-B. Reference lane.
 [macos]
 apple-peer-loss soak_seconds="0": apple-window-build
     python -m tools.desktop.peer_loss --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --soak-seconds {{ quote(soak_seconds) }}
 
-# All three peer-side fault plans in the workbench window (write-reject, ccc-enable/disable-reject).
+# Native Rust-fixture peer-loss: GAP_DISCONNECT on DK-A, surviving DK-B and unrequested end.
+# Native pins are required; the legacy peer-loss recipe above remains available for reference.
 [macos]
-apple-radio-faults: apple-window-build
-    python -m tools.desktop.faults --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }}
+apple-native-peer-loss *args: apple-window-build
+    python -m tools.desktop.native_peer_loss --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} {{ args }}
 
-# Verify a caller-selected response-write refusal on both sides of the link.
+# All three peer-side fault plans in the workbench window, using the Rust fixture owner.
 [macos]
-apple-radio-write-reject code="0x03": apple-window-build
-    python -m tools.desktop.faults --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --write-error {{ quote(code) }}
+apple-radio-faults *args: apple-window-build
+    python -m tools.desktop.native_faults --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} {{ args }}
+
+# Verify a caller-selected response-write refusal with the Rust fixture owner.
+[macos]
+apple-radio-write-reject *args: apple-window-build
+    python -m tools.desktop.native_faults --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} --mode desktop-write-reject {{ args }}
 
 # Build the workbench as an unsigned debug macOS `.app` bundle.
 workbench-bundle:

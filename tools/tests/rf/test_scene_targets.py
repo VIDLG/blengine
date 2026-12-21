@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from nrftest.fixture import session as fixture_session
-from nrftest.fixture.contract import load_contract
-from nrftest.profile import PROPERTY_BITS
+from nrfix.profile import PROPERTY_BITS, multifunction_profile
 
 from tools.rf.evidence import DESCRIPTOR_IO_SCENE, IO_SCENE, LINK_FACTS_SCENE
 from tools.rf.targets import (
@@ -23,22 +20,10 @@ from tools.rf.targets import (
     subscription_target,
 )
 
-ROOT = Path(__file__).resolve().parents[3]
-PROFILE = (
-    ROOT / "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-a.json"
-)
-CONTRACT = (
-    ROOT / "tests/peripherals/nrf52840/firmware/contracts/multifunction-rf-v2-a.json"
-)
-
 
 class SceneTargetTests(unittest.TestCase):
     def setUp(self) -> None:
-        # The derivations are pure profile reads, so the plan is the two inputs they use:
-        # a parsed contract and the exact profile bytes frozen for this session.
-        self.plan = SimpleNamespace(
-            contract=load_contract(CONTRACT), profile_path=PROFILE
-        )
+        self.plan = SimpleNamespace(profile_plan=multifunction_profile("a"))
 
     def test_subscription_target_reports_the_profile_mode_and_value(self) -> None:
         uuid, mode, value = subscription_target(self.plan, "updates")
@@ -53,10 +38,8 @@ class SceneTargetTests(unittest.TestCase):
     def test_descriptor_io_uses_the_updates_cud_on_both_fixtures(self) -> None:
         for label in ("A", "B"):
             with self.subTest(fixture=label):
-                filename = f"multifunction-rf-v2-{label.lower()}.json"
                 plan = SimpleNamespace(
-                    contract=load_contract(CONTRACT.with_name(filename)),
-                    profile_path=PROFILE.with_name(filename),
+                    profile_plan=multifunction_profile(label.lower())
                 )
                 subscription, gatt, _, local_name = derive_scene_targets(
                     plan, DESCRIPTOR_IO_SCENE
@@ -102,34 +85,20 @@ class SceneTargetTests(unittest.TestCase):
         self.assertEqual(len(gatt["write"]), len(gatt["write_no_response"]))
 
     def test_read_write_target_rejects_a_role_that_is_not_writable(self) -> None:
-        plan = SimpleNamespace(contract=load_contract(CONTRACT), profile_path=PROFILE)
-        profile = fixture_session.load_session_profile(plan.contract, plan.profile_path)
-        notify = next(
-            item for item in profile.characteristics if item.role == "indications"
-        )
+        notify = self.plan.profile_plan.characteristic_for_role("indications")
         self.assertFalse(
             notify.properties
             & (PROPERTY_BITS["write"] | PROPERTY_BITS["write_without_response"])
         )
         with self.assertRaisesRegex(ValueError, "not writable"):
-            read_write_target(plan, "indications")
+            read_write_target(self.plan, "indications")
 
     def test_advertising_manufacturer_and_service_data_match_live_profiles(
         self,
     ) -> None:
         self.assertEqual(advertising_manufacturer_data(self.plan), (89, b"\xb1\xeb"))
         self.assertEqual(advertising_service_data(self.plan), ("fe00", b"\xb1\xeb"))
-        profile_b = (
-            ROOT
-            / "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-b.json"
-        )
-        contract_b = (
-            ROOT
-            / "tests/peripherals/nrf52840/firmware/contracts/multifunction-rf-v2-b.json"
-        )
-        plan_b = SimpleNamespace(
-            contract=load_contract(contract_b), profile_path=profile_b
-        )
+        plan_b = SimpleNamespace(profile_plan=multifunction_profile("b"))
         self.assertEqual(advertising_manufacturer_data(plan_b), (89, b"\xb2\xeb"))
 
     def test_link_facts_derives_large_mtu_write_payload_above_20_bytes(self) -> None:
@@ -144,7 +113,7 @@ class SceneTargetFailureTests(unittest.TestCase):
     """A profile that cannot serve the scene is a profile defect, not something to guess."""
 
     def test_provisioned_value_longer_than_the_write_input_is_refused(self) -> None:
-        plan = SimpleNamespace(contract=load_contract(CONTRACT), profile_path=PROFILE)
+        plan = SimpleNamespace(profile_plan=multifunction_profile("a"))
         with (
             patch(
                 "tools.rf.targets.read_write_target",

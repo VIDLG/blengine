@@ -13,11 +13,12 @@ from types import SimpleNamespace
 from typing import TextIO, cast
 from unittest.mock import Mock, call, patch
 
-from nrftest import resource_lease
-from nrftest.btp.commands import AdvertisingState
-from nrftest.fixture import session as fixture_session
-from nrftest.fixture.attestation import parse_attestation
-from nrftest.fixture.direct import AdvertisingCloseReceipt
+from nrfix import resource_lease
+from nrfix.btp.commands import AdvertisingState
+from nrfix.fixture import session as fixture_session
+from nrfix.fixture.attestation import parse_attestation
+from nrfix.fixture.direct import AdvertisingCloseReceipt
+from nrfix.profile import multifunction_profile
 
 from tests.peripherals.nrf52840 import (
     desktop_session,
@@ -571,14 +572,18 @@ class PersistentPeerLossTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.fixture = Mock()
-        self.fixture.observed_peers.return_value = {("peer", 0)}
+        self.peer = bytes.fromhex("01010203040506")
+        self.fixture.observed_peers.return_value = {("060504030201", 1)}
+        self.fixture.single_observed_peer.return_value = self.peer
+        self.fixture.drop_peer.return_value = self.peer
         self.before = AdvertisingState(1, "persistent", True, False, 523, 0, 0)
 
-    def serve_interrupted(self, signum: int) -> None:
+    def serve(self, signum: int | None = None) -> None:
         session = SimpleNamespace(
             advertising_policy="persistent",
             port="test",
             profile_path=self.root / "profile",
+            profile_plan=multifunction_profile("a"),
             session_id="session",
         )
         handlers = {}
@@ -590,9 +595,10 @@ class PersistentPeerLossTests(unittest.TestCase):
             patch.object(multi_fixture_peer_loss.time, "sleep"),
             patch.object(multi_fixture_peer_loss.time, "monotonic", return_value=100.0),
         ):
-            self.fixture.drain_events.side_effect = lambda: handlers[signum](
-                signum, None
-            )
+            if signum is not None:
+                self.fixture.drain_events.side_effect = lambda: handlers[signum](
+                    signum, None
+                )
             multi_fixture_peer_loss.serve(session, self.root / "coordination", "ready")
 
     def test_interruption_settles_disconnect_before_passive_close(self) -> None:
@@ -600,7 +606,7 @@ class PersistentPeerLossTests(unittest.TestCase):
             "session", "jlink:1", "nonce", 1024, 0
         )
         with self.assertRaisesRegex(TimeoutError, "waiting for"):
-            self.serve_interrupted(signal.SIGTERM)
+            self.serve(signal.SIGTERM)
         self.fixture.assert_has_calls(
             [
                 call.settle_no_peer(deadline=110.0),
@@ -618,7 +624,7 @@ class PersistentPeerLossTests(unittest.TestCase):
         self.fixture.settle_no_peer.side_effect = settle
         self.fixture.close_resources.side_effect = release
         with self.assertRaises(BaseExceptionGroup) as caught:
-            self.serve_interrupted(signal.SIGINT)
+            self.serve(signal.SIGINT)
         primary, *cleanup = caught.exception.exceptions
         self.assertIsInstance(primary, TimeoutError)
         self.assertEqual(cleanup, [settle, release])
@@ -631,12 +637,43 @@ class PersistentPeerLossTests(unittest.TestCase):
         close = RuntimeError("passive close refused")
         self.fixture.stop_advertising_and_close.side_effect = close
         with self.assertRaises(BaseExceptionGroup) as caught:
-            self.serve_interrupted(signal.SIGTERM)
+            self.serve(signal.SIGTERM)
         primary, cleanup = caught.exception.exceptions
         self.assertIsInstance(primary, TimeoutError)
         self.assertIs(cleanup, close)
         self.fixture.close_resources.assert_called_once_with()
         self.assertFalse((self.root / "coordination/close.json").exists())
+
+    def test_replacement_after_subscription_is_never_disconnected(self) -> None:
+        directory = self.root / "coordination"
+
+        def ready(**kwargs):
+            (directory / "subscription-enabled").touch()
+            (directory / "connected").touch()
+
+        self.fixture.start.side_effect = ready
+        self.fixture.single_observed_peer.side_effect = [self.peer, bytes(7)]
+        self.fixture.advertising_state.return_value = self.before
+        self.fixture.stop_advertising_and_close.return_value = AdvertisingCloseReceipt(
+            "session", "jlink:1", "nonce", 1024, 0
+        )
+        with self.assertRaisesRegex(RuntimeError, "changed since subscription"):
+            self.serve()
+        self.fixture.publish_notification.assert_called_once_with("updates")
+        self.fixture.drop_peer.assert_not_called()
+        self.assertFalse((directory / "fault-triggered").exists())
+        self.assertTrue((directory / "close.json").is_file())
+
+    def test_different_drop_receipt_cannot_publish_fault_or_recovery(self) -> None:
+        self.fixture.advertising_state.return_value = self.before
+        self.fixture.drop_peer.return_value = bytes(7)
+        with self.assertRaisesRegex(RuntimeError, "dropped a different"):
+            multi_fixture_peer_loss.drop_and_confirm_resume(
+                self.fixture, self.root, expected_peer=self.peer
+            )
+        self.fixture.drop_peer.assert_called_once_with(expected_peer=self.peer)
+        for name in ("fault-triggered", "resume.json", "recovery-ready"):
+            self.assertFalse((self.root / name).exists())
 
     def test_waits_for_firmware_only_resume_after_disconnect(self) -> None:
         self.fixture.advertising_state.side_effect = [
@@ -644,8 +681,10 @@ class PersistentPeerLossTests(unittest.TestCase):
             self.before,
             AdvertisingState(1, "persistent", True, True, 524, 0, 0),
         ]
-        multi_fixture_peer_loss.drop_and_confirm_resume(self.fixture, self.root)
-        self.fixture.drop_peer.assert_called_once_with()
+        multi_fixture_peer_loss.drop_and_confirm_resume(
+            self.fixture, self.root, expected_peer=self.peer
+        )
+        self.fixture.drop_peer.assert_called_once_with(expected_peer=self.peer)
         self.fixture.resume_advertising.assert_not_called()
         self.fixture._start_advertising.assert_not_called()
         self.fixture.settle_no_peer.assert_called_once()
@@ -658,8 +697,10 @@ class PersistentPeerLossTests(unittest.TestCase):
             AdvertisingState(1, "persistent", True, False, 523, 1, -12),
         ]
         with self.assertRaisesRegex(RuntimeError, "-12"):
-            multi_fixture_peer_loss.drop_and_confirm_resume(self.fixture, self.root)
-        self.fixture.drop_peer.assert_called_once_with()
+            multi_fixture_peer_loss.drop_and_confirm_resume(
+                self.fixture, self.root, expected_peer=self.peer
+            )
+        self.fixture.drop_peer.assert_called_once_with(expected_peer=self.peer)
         self.fixture.resume_advertising.assert_not_called()
         self.assertFalse((self.root / "recovery-ready").exists())
 
@@ -672,14 +713,18 @@ class PersistentPeerLossTests(unittest.TestCase):
             patch.object(multi_fixture_peer_loss.time, "monotonic", side_effect=[1, 5]),
             self.assertRaisesRegex(RuntimeError, "unconfirmed"),
         ):
-            multi_fixture_peer_loss.drop_and_confirm_resume(self.fixture, self.root)
+            multi_fixture_peer_loss.drop_and_confirm_resume(
+                self.fixture, self.root, expected_peer=self.peer
+            )
         self.assertFalse((self.root / "recovery-ready").exists())
 
     def test_absent_peer_does_not_trigger_gap_drop(self) -> None:
         self.fixture.observed_peers.return_value = set()
         self.fixture.advertising_state.return_value = self.before
         with self.assertRaisesRegex(RuntimeError, "connected persistent peer"):
-            multi_fixture_peer_loss.drop_and_confirm_resume(self.fixture, self.root)
+            multi_fixture_peer_loss.drop_and_confirm_resume(
+                self.fixture, self.root, expected_peer=self.peer
+            )
         self.fixture.drop_peer.assert_not_called()
 
 

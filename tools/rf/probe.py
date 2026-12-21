@@ -14,8 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from nrftest.fixture import session as fixture_session
-from nrftest.profile import ProfilePlan
+from nrfix.profile import ProfilePlan
 
 from tools.io import evidence_io
 from tools.io.capture import publish_new_json
@@ -40,6 +39,24 @@ from tools.rf.probe_fixture import Peer, ReadHandoffs, prepare_peers, start_peer
 Session = android_session.AndroidSceneSession | ios_runner.IosSceneSession
 Document = dict[str, Any]
 TAURI_ANDROID_SINGLE = (probe_subscribed.NAME, probe_service_changed.NAME)
+NATIVE_DUAL = {"native-pair": "pair", "native-overlap": "overlap"}
+NATIVE_BASE = ("notification", "indication", "cancellation")
+NATIVE_REJECTIONS = ("write-reject", "ccc-enable-reject", "ccc-disable-reject")
+NATIVE_APP_IO = ("io", "descriptor-io", "link-facts")
+NATIVE_LIFECYCLE = ("disconnect", "background")
+NATIVE_ADVERTISING = ("scan", "connect-failure")
+NATIVE_RECONNECT = ("cancel-connect", "auto-connect", "inventory-adopt")
+NATIVE_RECOVERY = ("recovery", "recovery-ten")
+# Freeze earlier matrices as the live probe catalog grows.
+NATIVE_GROUPS = (
+    NATIVE_BASE,
+    NATIVE_REJECTIONS,
+    NATIVE_APP_IO + NATIVE_LIFECYCLE,
+    NATIVE_ADVERTISING,
+    NATIVE_RECONNECT,
+    NATIVE_RECOVERY,
+)
+NATIVE_SCENES = tuple(scene for group in NATIVE_GROUPS for scene in group)
 
 
 @dataclass(frozen=True)
@@ -76,6 +93,26 @@ HOSTS: dict[Surface, ProbeHost] = {
 }
 
 
+def add_mobile_inputs(parser: argparse.ArgumentParser, platform: str) -> None:
+    parser.add_argument("--device", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--timeout", type=float, default=360.0)
+    parser.add_argument("--dk-a-identity", required=True)
+    parser.add_argument("--authorize-install", action="store_true", required=True)
+    parser.add_argument("--authorize-fixture-start", action="store_true", required=True)
+    if platform == "ios":
+        parser.add_argument("--app", type=Path, required=True)
+        parser.add_argument("--app-tree-sha256", required=True)
+        parser.add_argument(ios_runner.RECLAIM_FLAG, action="store_true")
+    else:
+        parser.add_argument("--apk", type=Path, required=True)
+        parser.add_argument("--apk-sha256", required=True)
+        parser.add_argument(
+            "--authorize-bluetooth-permissions", action="store_true", required=True
+        )
+        parser.add_argument("--use-root", action="store_true", required=True)
+
+
 def _arguments(
     surface: Surface, platform: str, argv: Sequence[str]
 ) -> argparse.Namespace:
@@ -86,31 +123,64 @@ def _arguments(
         parser.error(f"no probe host for {surface}/{platform}")
     parser.add_argument(
         "--probe",
-        choices=("pair", "overlap", "permission", *TAURI_ANDROID_SINGLE),
+        choices=(
+            "pair",
+            "overlap",
+            "permission",
+            "native",
+            *NATIVE_DUAL,
+            *TAURI_ANDROID_SINGLE,
+        ),
         required=True,
     )
-    parser.add_argument("--device", required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--timeout", type=float, default=360.0)
-    parser.add_argument("--dk-a-identity", required=True)
+    add_mobile_inputs(parser, platform)
     parser.add_argument("--dk-b-identity")
-    parser.add_argument("--authorize-install", action="store_true", required=True)
-    parser.add_argument("--authorize-fixture-start", action="store_true", required=True)
-    if platform == "ios":
-        parser.add_argument("--app", type=Path, required=True)
-        parser.add_argument("--app-tree-sha256", required=True)
-    else:
-        parser.add_argument("--apk", type=Path, required=True)
-        parser.add_argument("--apk-sha256", required=True)
-        parser.add_argument(
-            "--authorize-bluetooth-permissions", action="store_true", required=True
-        )
+    native = parser.add_argument_group("native DK A probe")
+    native.add_argument("--scene", choices=NATIVE_SCENES)
+    for name in ("native", "frozen-host", "image"):
+        native.add_argument("--" + name, nargs=2, metavar=("PATH", "SHA256"))
+    native.add_argument("--snapshot")
+    second = parser.add_argument_group("native DK B for native-pair/native-overlap")
+    for name in ("b-frozen-host", "b-image"):
+        second.add_argument("--" + name, nargs=2, metavar=("DIR", "SHA256"))
+    second.add_argument("--b-snapshot", metavar="SHA256")
+    if platform == "android":
         parser.add_argument("--authorize-revoke-connect", action="store_true")
-        parser.add_argument("--use-root", action="store_true", required=True)
     args = parser.parse_args(argv)
     if not 0 < args.timeout <= 2400:
         parser.error("timeout must be positive and at most 2400 seconds")
-    if args.probe == "permission":
+    inputs = (args.scene, args.native, args.frozen_host, args.image, args.snapshot)
+    b_inputs = (args.b_frozen_host, args.b_image, args.b_snapshot)
+    if any(value is not None for value in b_inputs) and (
+        args.probe not in NATIVE_DUAL or not all(b_inputs)
+    ):
+        parser.error(
+            "--b-frozen-host, --b-image and --b-snapshot must be supplied together for native-pair or native-overlap"
+        )
+    if args.probe in NATIVE_DUAL:
+        if (
+            args.scene is not None
+            or not all(inputs[1:])
+            or not args.dk_b_identity
+            or args.dk_a_identity == args.dk_b_identity
+            or getattr(args, "authorize_revoke_connect", False)
+        ):
+            parser.error(
+                "native dual probes require distinct DK A/B identities, --native, --frozen-host, --image and --snapshot, without --scene or revocation"
+            )
+        args.scene = NATIVE_DUAL[args.probe]
+    elif args.probe == "native":
+        if (
+            not all(inputs)
+            or args.dk_b_identity is not None
+            or getattr(args, "authorize_revoke_connect", False)
+        ):
+            parser.error(
+                "native requires DK A only, --scene, --native, --frozen-host, --image and --snapshot, without revocation"
+            )
+    elif any(item is not None for item in inputs):
+        parser.error("native fixture inputs require --probe native")
+    elif args.probe == "permission":
         if (
             surface != "tauri"
             or platform != "android"
@@ -159,6 +229,7 @@ def _open(args: argparse.Namespace, host: ProbeHost) -> Session:
             executable=executable,
             team=signing["team"],
             identity=signing["identity"],
+            release_before_install=args.release_before_install,
             **common,
         )
     app_id, activity = host.android_app
@@ -194,12 +265,27 @@ def _ipc(
     session: Session,
     plan: Document,
     handoff: Callable[[str], None],
+    *,
+    deadline: float | None = None,
 ) -> Document:
+    end = session.deadline if deadline is None else min(session.deadline, deadline)
     options = {"plan": deepcopy(plan), "on_handoff": handoff, "launch": False}
     if isinstance(session, android_session.AndroidSceneSession):
         if not args.use_root:
             raise RuntimeError("Android probes require explicit --use-root")
-        android_session.pace_android_scan_start(args.device, session.app_id)
+        if plan.get("scene") in NATIVE_RECOVERY:
+
+            def paced_handoff(action):
+                if action == "resume":
+                    android_session.pace_android_scan_start(
+                        args.device, session.app_id, deadline=end
+                    )
+                handoff(action)
+
+            options["on_handoff"] = paced_handoff
+        android_session.pace_android_scan_start(
+            args.device, session.app_id, deadline=end
+        )
         execute = android_ipc.run_harness_plan
         options.update(
             serial=args.device,
@@ -211,10 +297,41 @@ def _ipc(
         options.update(device=args.device, bundle_id=session.app_id)
     session.phone.require_owner()
     session.candidate.require_scan_authority()
-    remaining = session.deadline - time.monotonic()
+    remaining = end - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("probe IPC deadline expired")
-    return execute(timeout=min(160, remaining), **options)
+    return execute(timeout=min(160, remaining), deadline=end, **options)
+
+
+def bind_session(
+    session: Session, run_id: str
+) -> tuple[Callable[[], None], Callable[[], None]]:
+    session.phone.require_owner()
+    session.candidate.require_scan_handoff(
+        phone=session.phone,
+        run_id=run_id,
+        app_id=session.app_id,
+        deadline=session.deadline,
+    )
+    checkpoint = session.candidate.bind_native(
+        require_owner=session.phone.require_owner, deadline=session.deadline
+    )
+
+    def guard() -> None:
+        session.phone.require_owner()
+        session.candidate.require_scan_authority()
+        if time.monotonic() >= session.deadline:
+            raise TimeoutError("probe deadline exceeded")
+
+    def check_process() -> None:
+        guard()
+        if isinstance(session, android_session.AndroidSceneSession):
+            session.candidate.inspect_running_identity(deadline=session.deadline)
+        else:
+            checkpoint()
+
+    check_process()
+    return guard, check_process
 
 
 def _unexpected(action: str) -> None:
@@ -252,10 +369,7 @@ def _execute(args: argparse.Namespace, result: Document, cleanup: list[str]) -> 
             plan = change.plan
         else:
             profiles = {
-                slot: fixture_session.load_session_profile(
-                    target.contract, target.profile_path
-                )
-                for slot, (target, _) in targets.items()
+                slot: target.profile_plan for slot, (target, _) in targets.items()
             }
             plan = host.build_plan(args.probe, result["run_id"], profiles)
         publish_new_json(args.output / "plan.json", plan)
@@ -267,33 +381,7 @@ def _execute(args: argparse.Namespace, result: Document, cleanup: list[str]) -> 
         try:
             result["session_id"] = session.session_id
             result["fixtures"] = {k: t.session_id for k, (t, _) in targets.items()}
-            session.phone.require_owner()
-            session.candidate.require_scan_handoff(
-                phone=session.phone,
-                run_id=result["run_id"],
-                app_id=session.app_id,
-                deadline=session.deadline,
-            )
-            checkpoint = session.candidate.bind_native(
-                require_owner=session.phone.require_owner, deadline=session.deadline
-            )
-
-            def guard() -> None:
-                session.phone.require_owner()
-                session.candidate.require_scan_authority()
-                if time.monotonic() >= session.deadline:
-                    raise TimeoutError("probe deadline exceeded")
-
-            def check_process() -> None:
-                guard()
-                if isinstance(session, android_session.AndroidSceneSession):
-                    session.candidate.inspect_running_identity(
-                        deadline=session.deadline
-                    )
-                else:
-                    checkpoint()
-
-            check_process()
+            guard, check_process = bind_session(session, result["run_id"])
             revoke = None
             if args.probe == "permission":
                 permission = AndroidPermissionController(
@@ -420,13 +508,13 @@ def _execute(args: argparse.Namespace, result: Document, cleanup: list[str]) -> 
         change.verify(change_receipt)
 
 
-def _seal(output: Path, result: Document) -> None:
-    publish_new_json(output / "result.json", result)
+def inventory(output: Path) -> Document:
     files, directories, _ = evidence_io.snapshot(
         output,
         time.monotonic() + 90,
         allowed_directories={"session", "a", "b"},
         allowed_root_files={
+            "manifest.json",
             "plan.json",
             "receipt.json",
             "result.json",
@@ -440,13 +528,20 @@ def _seal(output: Path, result: Document) -> None:
         },
         opaque_directories=frozenset({"session"}),
     )
-    publish_new_json(
-        output / "manifest.json", {"files": files, "directories": directories}
-    )
+    return {"files": files, "directories": directories}
+
+
+def _seal(output: Path, result: Document) -> str:
+    publish_new_json(output / "result.json", result)
+    return publish_new_json(output / "manifest.json", inventory(output))
 
 
 def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
     args = _arguments(surface, platform, argv)
+    if args.probe == "native" or args.probe in NATIVE_DUAL:
+        from tools.rf.native_mobile import run_cli
+
+        return run_cli(args)
     evidence_io.no_links(args.output)
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     cleanup: list[str] = []

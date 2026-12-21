@@ -15,8 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from nrftest import profile as nrf_profile
-from nrftest.fixture import session as fixture_session
+from nrfix import profile as nrf_profile
 
 from tools.io import evidence_io
 from tools.io.capture import publish_new_json
@@ -436,7 +435,7 @@ class _Experiment:
                 raise RuntimeError("unexpected DK-A fixture or advertising state")
             # A restored link can precede ATT adoption. Use the fixture's drained
             # GAP observation and the same wire identity its drop command returns.
-            return fixture.single_observed_peer()
+            return fixture.single_observed_peer(deadline=self.deadline)
 
         expected = single_peer()
         self._require_restored_process(self.replacement["pid"])
@@ -444,7 +443,8 @@ class _Experiment:
             raise RuntimeError("DK-A peer changed before disconnect")
         self.guard()
         self.result["peer_drop_attempted"] = time.monotonic()
-        if fixture.drop_peer(deadline=self.deadline) != expected:
+        dropped = fixture.drop_peer(expected_peer=expected, deadline=self.deadline)
+        if dropped != expected:
             raise RuntimeError("DK-A dropped a different peer")
         fixture.settle_no_peer(deadline=self.deadline)
         peer.check()
@@ -563,11 +563,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         with ExitStack() as stack:
             target = prepare_peers(stack, args.output, {"a": args.dk_a_identity})["a"]
-            fixture = target[0]
-            profile = fixture_session.load_session_profile(
-                fixture.contract, fixture.profile_path
-            )
-            plan = _plan(result["run_id"], profile)
+            plan = _plan(result["run_id"], target[0].profile_plan)
             publish_new_json(args.output / "plan.json", plan)
             experiment = _Experiment(probe._open(args, probe.HOSTS["tauri"]), result)
             try:

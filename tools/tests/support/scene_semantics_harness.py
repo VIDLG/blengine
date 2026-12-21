@@ -29,11 +29,14 @@ import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from unittest.mock import patch
 
-from nrftest.btp.fault import REJECT_ATT_RESULT, Operation
+from nrfix.btp.fault import REJECT_ATT_RESULT, Operation
+from nrfix.fixture.session import FixtureSession
+from nrfix.testing.fault_emulator import PEER
 
 from tests.peripherals.nrf52840.support.hold_fixture import bind
-from tools.rf import run_status
+from tools.rf import inproc_driver, run_status
 from tools.rf.driver import (
     _RECOVERY_CYCLE_LEDGER,
     AUTO_CONNECT_LEDGER,
@@ -76,6 +79,8 @@ from tools.rf.evidence import (
     WRITE_REJECT_SCENE,
     render_gatt_value,
 )
+from tools.rf.plans import STATUS_ID
+from tools.scenes import receipts
 
 LOCAL_NAME = "RF-Test-A"
 DEVICE = "00000000-0000-0000-0000-000000000000"
@@ -726,7 +731,7 @@ class _Peer:
 
     def drop_peer(self, *, deadline: float) -> bytes:
         self.calls.append("drop")
-        return b"\x11\x22"
+        return PEER
 
     def settle_no_peer(self, *, deadline: float) -> None:
         self.calls.append("settle")
@@ -745,10 +750,20 @@ class _Peer:
 
 
 class _FaultPeer(_Peer):
-    def __init__(self, root: Path, scene, mode: str = "notification") -> None:
-        super().__init__(bytes.fromhex(SUBSCRIPTION["value"]))
-        root.mkdir(parents=True)
-        self.board = bind(root, role=scene.characteristic_role)
+    def __init__(
+        self,
+        root: Path,
+        scene,
+        mode: str = "notification",
+        *,
+        plan: FixtureSession | None = None,
+    ) -> None:
+        if plan is None:
+            root.mkdir(parents=True)
+        self.board = bind(root, role=scene.characteristic_role, plan=plan)
+        fixture = self.board.fixture
+        super().__init__(fixture.profile.notification_value)
+        self.fixture_session = fixture.fixture_session
         if scene is CCC_DISABLE_REJECT_SCENE:
             self.board.wire.ccc_value = (
                 b"\x02\x00" if mode == "indication" else b"\x01\x00"
@@ -814,18 +829,15 @@ def _write_reject_projection() -> dict[str, dict[str, dict[str, str]]]:
 
 def _dispatch_ledger(*, pending: bool = True) -> str:
     """The App's record at the moment the parked write is still outstanding."""
-    waited = "pending" if pending else "succeeded"
-    return "\n".join(
-        [
-            "omitted=0",
-            "1|start|succeeded|",
-            "2|gatt-write|succeeded|",
-            f"3|gatt-write-wait|{waited}|",
-        ]
-    )
+    first_wait = WRITE_REJECT_LEDGER.index("gatt-write-wait")
+    entries = [(action, "succeeded", "") for action in WRITE_REJECT_LEDGER[:first_wait]]
+    entries.append(("gatt-write-wait", "pending" if pending else "succeeded", ""))
+    return _ledger_from(entries)
 
 
-def _write_reject_ledger(*, outcome: str = "failed", detail: str | None = None) -> str:
+def _write_reject_ledger(
+    *, outcome: str = "failed", detail: str | None = None, refused_attempt: int = 1
+) -> str:
     """The App's own record: one refused write wait, in the sequence this scene ran.
 
     The sequence comes from the contract (`WRITE_REJECT_LEDGER`), so a change to what this
@@ -836,12 +848,13 @@ def _write_reject_ledger(*, outcome: str = "failed", detail: str | None = None) 
         "CBATTErrorDomain: The value's length is invalid.]"
     )
     lines = ["omitted=0"]
-    marked = False
+    attempt = 0
     for sequence, action in enumerate(WRITE_REJECT_LEDGER, start=1):
-        if action == "gatt-write-wait" and not marked:
-            marked = True
-            lines.append(f"{sequence}|{action}|{outcome}|{refused}")
-            continue
+        if action == "gatt-write-wait":
+            attempt += 1
+            if attempt == refused_attempt:
+                lines.append(f"{sequence}|{action}|{outcome}|{refused}")
+                continue
         lines.append(f"{sequence}|{action}|succeeded|")
     return "\n".join(lines)
 
@@ -1181,6 +1194,163 @@ def _recovery_ledger(
     if closed:
         entries.append(("close", "succeeded", ""))
     return _ledger_from(entries)
+
+
+def drive_fault(
+    driver: NativeSceneDriver, plan: FixtureSession, root: Path
+) -> tuple[dict, list[str], str]:
+    """Exercise a real in-process driver and the wheel's emulated peer, replacing only IPC."""
+    scene = driver._scene
+    peer = _FaultPeer(root, scene, plan=plan)
+    driver._run_id = plan.session_id
+    tauri = driver._receipt_driver == receipts.TAURI.driver
+    target = driver._subscription or driver._gatt
+    characteristic = target["uuid"]
+    value = f"{characteristic}: {render_gatt_value(peer.board.wire.remote_value)}"
+    notification = render_gatt_value(peer.value)
+    if scene == CANCELLATION_SCENE:
+        frames = _cancellation_projection()
+        values = {
+            "queue::cancel": "operation/bleng.cancelled: Bleng operation was cancelled",
+            "settle::completed-value": value,
+            "settle::recovered-value": value,
+            "settle::ledger": _cancellation_ledger(),
+        }
+    elif scene == WRITE_REJECT_SCENE:
+        frames = _write_reject_projection()
+        payload = target["write"].encode("ascii")
+        values = {
+            "open::initial-value": value,
+            "dispatch::ledger": _dispatch_ledger(),
+            "settle::rejection": f"gatt/gatt: refused [apple/{REJECT_ATT_RESULT} ATT]",
+            "settle::unchanged": value,
+            "settle::recovered": f"{characteristic}: wrote {len(payload)} bytes (withResponse)",
+            "settle::stored": f"{characteristic}: {render_gatt_value(payload)}",
+            "settle::ledger": _write_reject_ledger(),
+        }
+    elif scene == CCC_ENABLE_REJECT_SCENE:
+        frames = _ccc_enable_projection()
+        values = {
+            "enable::ledger": _parked_ledger("notify-enable", "pending"),
+            "collect::notify-value": notification,
+            "collect::ledger": _ccc_enable_ledger(),
+        }
+    else:
+        assert scene == CCC_DISABLE_REJECT_SCENE
+        frames = _ccc_disable_projection(delivered=True)
+        values = {
+            "hold::ledger": _parked_ledger("notify-disable", "pending"),
+            "value::notify-value": notification,
+            "probe::probe-value": notification,
+            "probe::ledger": _ccc_disable_ledger(delivered=True),
+        }
+    frames["open"]["topology"]["gattTarget"] = characteristic
+
+    def app(*, plan, on_handoff, **_):
+        rows = []
+        reads = {}
+        for index, step in enumerate(plan["steps"]):
+            op = step["op"]
+            echo = dict(step)
+            observed = {}
+            if op == "handoff":
+                action = step["action"]
+                on_handoff(action)
+                observed = (
+                    {"action": action, "acknowledged": True}
+                    if tauri
+                    else {"handoff": action}
+                )
+            elif op == "tapUntil":
+                service, data = driver._expected_service_data
+                company, manufacturer = driver._expected_manufacturer_data
+                observed = {
+                    "scan-latest": (
+                        f'exists label=name="{driver._expected_local_name}"; rssi=-50; '
+                        f"service=0000{service}-0000-1000-8000-00805f9b34fb: {render_gatt_value(data)}; "
+                        f"company={company}: {render_gatt_value(manufacturer)}"
+                    )
+                }
+                if tauri:
+                    echo["until"] = {**step["until"], "exists": None}
+            elif op == "read":
+                key = step["as"]
+                phase, name = key.split("::")
+                if step["id"] == STATUS_ID:
+                    text = ";".join(f"{k}={v}" for k, v in frames[phase][name].items())
+                else:
+                    text = values[key]
+                reads[key] = text
+                observed = {"text": text}
+                if tauri:
+                    echo.update(optional=False, contains=None)
+            elif op == "setText":
+                observed = {
+                    "value": step["text"],
+                    "typed": True if tauri else step["id"],
+                }
+            elif op == "waitAny":
+                observed = {"waitAny": "0"}
+            elif op == "answerAlert" and tauri:
+                echo.pop("timeout", None)
+                echo.pop("grace", None)
+            rows.append(
+                {
+                    "index": index,
+                    "op": op,
+                    "step": echo,
+                    "ok": True,
+                    "observed": observed,
+                }
+            )
+        receipt = {
+            "schema_version": 1,
+            "driver": driver._receipt_driver,
+            "scene": plan["scene"],
+            "run_id": plan["run_id"],
+            "verdict": "passed",
+            "failure": None,
+            "steps": rows,
+            "observations": reads,
+        }
+        if tauri:
+            receipt.update(
+                mode="harness",
+                resources={
+                    "callbacks": 0,
+                    "connections": 0,
+                    "pending_io": 0,
+                    "peripherals": 0,
+                },
+            )
+        return receipt
+
+    ipc = (
+        inproc_driver.android_ipc
+        if driver.platform_name == "android"
+        else inproc_driver.ios_ipc
+    )
+    observations = []
+    with (
+        patch.object(ipc, "run_harness_plan", side_effect=app),
+        patch.object(inproc_driver, "_pace_android_scan_start"),
+    ):
+        driver.drive(
+            scene,
+            {
+                "deadline": time.monotonic() + 30,
+                "timeout": 30,
+                "fixture": peer,
+                "plan": plan,
+                "require_app_authority": lambda: None,
+                "observations": observations,
+            },
+        )
+    return (
+        driver._handoff_document(),
+        observations,
+        peer.board.wire.ticket.boot_nonce.hex(),
+    )
 
 
 class _InProcessDriver(NativeSceneDriver):

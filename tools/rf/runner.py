@@ -17,18 +17,19 @@ import hashlib
 import math
 import os
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from traceback import format_exception_only
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-from nrftest.fixture import session as fixture_session
-from nrftest.fixture.direct import (
+from nrfix.fixture import session as fixture_session
+from nrfix.fixture.direct import (
     AdvertisingCloseReceipt,
     DirectFixture,
 )
-from nrftest.fixture.session import FixtureSession
+from nrfix.fixture.session import FixtureSession
 
 from tools.io.capture import publish_new_json
 from tools.platform.android.candidate import AndroidCandidateOwner
@@ -37,6 +38,10 @@ from tools.platform.ios.candidate import IosCandidateOwner
 from tools.platform.ios.radio_lease import IosRadioLease
 from tools.rf.evidence import SCAN_SCENE, SceneEvidence
 from tools.rf.progress import ProgressReporter, ReportedObservations, phase_scope
+
+if TYPE_CHECKING:
+    from tools.rf.android_session import AndroidSceneSession
+    from tools.rf.ios_runner import IosSceneSession
 
 # One scene's own round-trip budget: the envelope takes this much of a run's single finite
 # budget (or whatever is left of it) and never extends it.
@@ -120,6 +125,106 @@ class SceneDriver(Protocol):
     def close(self, deadline: float) -> None: ...
 
 
+def borrowed_scene_deadline(deadline: float, session_deadline: float) -> float:
+    if type(session_deadline) not in (int, float) or not math.isfinite(
+        session_deadline
+    ):
+        raise ValueError("finite absolute session deadline required")
+    end = min(deadline, session_deadline)
+    _remaining(end)
+    return end
+
+
+def require_scene_owner(
+    phone: AndroidRadioController | IosRadioLease,
+    *,
+    session: AndroidSceneSession | IosSceneSession | None,
+    platform: str,
+    device: str,
+    run_id: str,
+    app_id: str,
+    sha256: str,
+    deadline: float,
+) -> None:
+    """Check the scene's phone and any borrowed launch before touching the DK."""
+    _remaining(deadline)
+    owner_id = run_id if session is None else session.session_id
+    if phone.device != device or phone.run_id != owner_id:
+        raise RuntimeError("scene phone device or lease identity changed")
+    phone.require_owner()
+    if session is not None:
+        if (
+            type(owner_id) is not str
+            or str(uuid.UUID(owner_id)) != owner_id
+            or owner_id == run_id
+            or session.phone is not phone
+            or session.app_id != app_id
+            or session.attempt.name != owner_id
+            or borrowed_scene_deadline(deadline, session.deadline) != deadline
+        ):
+            raise RuntimeError("borrowed scene session identity or deadline changed")
+        # The platform owner checks its own lease scope, launch receipts and frozen App.
+        proof = session.candidate.require_scan_handoff(
+            phone=phone, run_id=run_id, app_id=app_id, deadline=deadline
+        )
+        if (
+            proof["platform"] != platform
+            or proof["sha256"] != sha256
+            or proof["evidence_directory"] != str(session.attempt / "candidate")
+        ):
+            raise RuntimeError("borrowed candidate differs from the reviewed App")
+    _remaining(deadline)
+
+
+@dataclass
+class SceneFixtureStart:
+    """A returned start owes passive cleanup even if proving it subsequently fails."""
+
+    attempted: bool = False
+    started: bool = False
+    verified: bool = False
+
+    def run(
+        self,
+        fixture: DirectFixture,
+        plan: FixtureSession,
+        *,
+        deadline: float,
+        before_mutations: Callable[[], None],
+        cleanup_errors: list[str],
+    ) -> None:
+        record = {
+            "run_id": plan.session_id,
+            "resource_identity": plan.resource_identity,
+            "status": "failed",
+            "error": None,
+        }
+        primary: BaseException | None = None
+        self.attempted = True
+        try:
+            fixture.start(deadline=deadline, before_mutations=before_mutations)
+            self.started = True
+            fixture.require_active_session(plan)
+            fixture_session.verify_receipt(
+                plan, fixture_identity=(os.getpid(), os.getpgid(0))
+            )
+            _remaining(deadline)
+            record["status"] = "passed"
+        except BaseException as error:  # noqa: BLE001 -- publish failed starts, including interruptions
+            primary = error
+            record["error"] = _error(error)
+        try:
+            publish_new_json(plan.root / "start.json", record)
+        except BaseException as publication:
+            cleanup_errors.append("fixture.start-record: " + _error(publication))
+            if primary is None:
+                raise
+            primary.add_note("fixture start evidence: " + _error(publication))
+        if primary is not None:
+            raise primary
+        self.verified = True
+
+
 def cleanup_scene_fixture(
     fixture: DirectFixture,
     *,
@@ -129,6 +234,8 @@ def cleanup_scene_fixture(
     cleanup: Callable[[str, Callable[[], None]], object],
     started: bool = True,
     start_attempted: bool = True,
+    require_owner: Callable[[], None] | None = None,
+    before_stop: Callable[[], None] | None = None,
 ) -> dict[str, Any] | None:
     """Retire one owned fixture, on either side of prepared scene admission."""
     closed = None
@@ -143,14 +250,22 @@ def cleanup_scene_fixture(
             return
         # The App's disconnect can still be queued. Only a settled fixture may
         # attempt the one-shot passive close, even after phone ownership is lost.
+        if require_owner is not None:
+            require_owner()
         fixture.settle_no_peer(deadline=deadline)
+        if before_stop is not None:
+            before_stop()
+        if require_owner is not None:
+            require_owner()
         receipt = fixture.stop_advertising_and_close(deadline=deadline)
         if (
             type(receipt) is not AdvertisingCloseReceipt
             or receipt.session_id != session_id
             or receipt.resource_identity != resource_identity
+            or receipt.advertising_inactive is not True
+            or receipt.resources_closed is not True
         ):
-            raise RuntimeError("foreign passive fixture close receipt")
+            raise RuntimeError("foreign or incomplete passive fixture close receipt")
         closed = asdict(receipt)
 
     cleanup("fixture.close", close_fixture)
@@ -377,7 +492,7 @@ def run_prepared_scene(
         # Bound its BTP requests too, and leave this scope before owned cleanup.
         with (
             phase_scope(progress, "scene", kind=scene.kind),
-            fixture.session.budget(deadline),
+            fixture.command_budget(deadline),
         ):
             scene_driver.drive(scene, scene_options)
             _remaining(deadline)

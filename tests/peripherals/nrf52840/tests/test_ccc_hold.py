@@ -14,8 +14,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from nrftest.btp import fault
-from nrftest.btp.gatt import GattAttribute
+from nrfix.btp import fault
+from nrfix.btp.gatt import GattAttribute
 
 from ..support.hold_fixture import (
     CCC_HANDLE,
@@ -246,7 +246,7 @@ class CccHoldTests(unittest.TestCase):
 
     def test_an_inactive_fixture_session_refuses_to_arm(self) -> None:
         case = self.make()
-        case.fixture._stop_requested = True
+        case.fixture.request_stop()
         with self.assertRaises(RuntimeError):
             case.fixture.arm_ccc_hold(ROLE, ENABLE)
         self.assertEqual(case.inventory.inventory_reads, 0)

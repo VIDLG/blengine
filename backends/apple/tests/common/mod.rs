@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -73,6 +73,32 @@ pub fn assemble(backend: AppleBackend) -> (Arc<BackendGate>, Events) {
     )
     .expect("assemble the Apple backend gate");
     (gate, Events { receiver })
+}
+
+pub fn publish(directory: &Path, name: &str, session: &str) {
+    let temporary = directory.join(format!("{name}.tmp"));
+    std::fs::write(&temporary, session).expect("write handoff");
+    std::fs::rename(temporary, directory.join(name)).expect("publish handoff");
+}
+
+pub fn wait_for_marker(directory: &Path, name: &str, session: &str, timeout: Duration) {
+    let path = directory.join(name);
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if path.is_file() {
+            assert_eq!(
+                std::fs::read_to_string(&path).expect("read handoff"),
+                session
+            );
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!(
+        "the fixture never published {} in {}",
+        name,
+        directory.display()
+    );
 }
 
 pub fn coordination_directory(recipe_hint: &str) -> PathBuf {

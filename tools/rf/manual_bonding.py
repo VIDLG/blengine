@@ -1,6 +1,6 @@
 """Interactive (human-consent) OS-popup bonding RF check (`CreateBond` / `RemoveBond`).
 
-Deliberately excluded from the 18-scene unattended RF catalog (`smoke` / `gate` / `full`):
+Deliberately excluded from every tier of the unattended RF catalog:
 OS pairing dialogs require a human to tap "Pair" on the phone and mutate persistent OS bond
 state. This module provides the explicit pre-release manual check that exercises the full
 `beginBond` → `QueryDevices("bonded")` → `beginRemoveBond` → `QueryDevices("bonded")` loop
@@ -10,23 +10,20 @@ on real physical phones (Android full round-trip; iOS programmatic `not_supporte
 from __future__ import annotations
 
 import argparse
-import time
+import tempfile
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from nrftest.btp.gap import GAP_IO_CAP_NO_INPUT_NO_OUTPUT
-from nrftest.fixture import session as fixture_session
-from nrftest.fixture.direct import DirectFixture
-from nrftest.resource_lease import (
-    canonical_identity,
-    port_lease,
-)
+from nrfix.fixture import session as fixture_session
+from nrfix.resource_lease import canonical_identity, port_lease
 
 from tools.platform.android import app_ipc as android_ipc
+from tools.platform.handoff_bridge import plan_deadline, remaining
 from tools.platform.ios import app_ipc as ios_ipc
 from tools.rf import android_runner
+from tools.rf.fixture import preflight_fixture
 from tools.rf.inproc_driver import Surface
 from tools.rf.plans import (
     DEFAULT_OBSERVATION_TIMEOUT_MS,
@@ -35,7 +32,6 @@ from tools.rf.plans import (
 )
 from tools.rf.run_status import parse as parse_run_status
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BOND_CONSENT_TIMEOUT_MS = 60_000
 
 
@@ -253,6 +249,7 @@ def run_manual_bonding_cli(
     surface: Surface, platform: str, argv: Sequence[str] | None = None
 ) -> int:
     args = build_parser(surface, platform).parse_args(argv)
+    deadline = plan_deadline(args.timeout, None)
     run_id = str(uuid.uuid4())
     if ":" not in args.fixture_resource_identity:
         raise ValueError(
@@ -266,53 +263,60 @@ def run_manual_bonding_cli(
             "fixture resource identity must be canonical: "
             f"{args.fixture_resource_identity!r} != {fixture_identity!r}"
         )
-    contract = fixture_session.load_contract(args.fixture_contract.absolute())
-    profile = fixture_session.load_session_profile(
-        contract, args.fixture_profile.absolute()
-    )
-    print(
-        f"manual_bonding=started surface={surface} platform={platform} "
-        f"device={args.device} peer={profile.local_name}",
-        flush=True,
-    )
-    if platform == "android":
+    contract = args.fixture_contract.absolute()
+    profile = args.fixture_profile.absolute()
+    service_uuid = preflight_fixture(fixture_contract=contract, fixture_profile=profile)
+    # Load the bonding provider only for this explicitly authorized RF lane.
+    from nrfix.fixture.bonding import bondable_fixture
+
+    remaining(deadline)
+    with (
+        tempfile.TemporaryDirectory(prefix="bleng-manual-bonding-") as scratch,
+        port_lease(args.fixture_port, purpose=f"manual-bonding:{run_id}") as lease,
+    ):
+        lease.require(kind, serial)
+        target = fixture_session.prepare_session(
+            contract,
+            profile,
+            Path(scratch) / "fixture",
+            port=args.fixture_port,
+            service_uuid=service_uuid,
+            session_id=run_id,
+        )
+        if (
+            lease.identity != fixture_identity
+            or target.resource_identity != fixture_identity
+            or target.port != args.fixture_port
+            or target.session_id != run_id
+        ):
+            raise RuntimeError("manual bonding fixture session identity drift")
+        local_name = target.local_name
+        steps = manual_bonding_steps(
+            platform=platform,
+            expected_local_name=local_name,
+            service_filter=target.service_uuid,
+        )
+        plan = build_harness_plan(
+            "manual-bonding",
+            steps,
+            run_id=run_id,
+            sequenced_handoffs=True,
+            step_timeout_ms=max(
+                DEFAULT_OBSERVATION_TIMEOUT_MS, BOND_CONSENT_TIMEOUT_MS
+            ),
+        )
         print(
-            "ACTION REQUIRED: when the Android phone shows the Bluetooth pairing dialog "
-            "for this fixture, tap Pair / Allow within 60 seconds.",
+            f"manual_bonding=started surface={surface} platform={platform} "
+            f"device={args.device} peer={local_name}",
             flush=True,
         )
-    deadline = time.monotonic() + args.timeout
-    steps = manual_bonding_steps(
-        platform=platform,
-        expected_local_name=profile.local_name,
-        service_filter=profile.service_uuid,
-    )
-    plan = build_harness_plan(
-        "manual-bonding",
-        steps,
-        run_id=run_id,
-        sequenced_handoffs=True,
-        step_timeout_ms=max(DEFAULT_OBSERVATION_TIMEOUT_MS, BOND_CONSENT_TIMEOUT_MS),
-    )
-    with port_lease(args.fixture_port, purpose=f"manual-bonding:{run_id}") as lease:
-        if lease.identity != fixture_identity:
-            raise RuntimeError(
-                f"fixture port {args.fixture_port!r} resolved to {lease.identity!r}, "
-                f"expected {fixture_identity!r}"
+        if platform == "android":
+            print(
+                "ACTION REQUIRED: when the Android phone shows the Bluetooth pairing dialog "
+                "for this fixture, tap Pair / Allow within 60 seconds.",
+                flush=True,
             )
-        # Preserve the resident dynamic GATT DB so teardown never triggers Zephyr's
-        # GATT_RESET_SERVER ccc_values[] leak across runs.
-        fixture = DirectFixture(
-            args.fixture_port,
-            args.fixture_profile.absolute(),
-            lease=lease,
-            preserve_gatt=True,
-        )
-        try:
-            # Enable Just Works bondable mode on the BTP peripheral for this manual run.
-            fixture.gap.set_bondable(True)
-            fixture.gap.set_io_cap(GAP_IO_CAP_NO_INPUT_NO_OUTPUT)
-            fixture.start(deadline=deadline)
+        with bondable_fixture(target, lease=lease, deadline=deadline):
             if platform == "android":
                 component = (
                     args.activity
@@ -322,7 +326,8 @@ def run_manual_bonding_cli(
                 receipt = android_ipc.run_harness_plan(
                     serial=args.device,
                     plan=plan,
-                    timeout=max(30.0, deadline - time.monotonic()),
+                    timeout=remaining(deadline),
+                    deadline=deadline,
                     on_handoff=lambda _action: None,
                     app_id=args.app_id,
                     activity=component,
@@ -333,20 +338,15 @@ def run_manual_bonding_cli(
                     device=args.device,
                     bundle_id=args.app_id,
                     plan=plan,
-                    timeout=max(30.0, deadline - time.monotonic()),
+                    timeout=remaining(deadline),
+                    deadline=deadline,
                     on_handoff=lambda _action: None,
                     launch=True,
                 )
+            remaining(deadline)
+            if receipt.get("run_id") != run_id:
+                raise RuntimeError("manual bonding receipt belongs to another run")
             verify_manual_bonding_receipt(receipt, platform=platform)
-        finally:
-            try:
-                fixture.gap.set_bondable(False)
-            except BaseException:  # noqa: BLE001, S110
-                pass
-            try:
-                fixture.stop()
-            except BaseException:  # noqa: BLE001, S110
-                pass
     print(
         f"manual_bonding=passed surface={surface} platform={platform} run_id={run_id}",
         flush=True,

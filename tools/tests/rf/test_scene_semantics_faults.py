@@ -5,7 +5,12 @@ from __future__ import annotations
 import unittest
 from dataclasses import replace
 
-from nrftest.btp.fault import Operation, Winner
+from nrfix.btp.fault import (
+    Operation,
+    Winner,
+    status_from_document,
+    ticket_from_document,
+)
 
 from tools.tests.support.scene_semantics_harness import (
     CANCEL_CONNECT_SCENE,
@@ -97,6 +102,15 @@ class SceneSemanticsFaultTests(SceneSemanticsMixin, unittest.TestCase):
             [phase["host"] for phase in record["phases"]],
             [None, "hold-arm", "hold-verify", "hold-release"],
         )
+
+    def test_a_matching_read_and_recovery_must_agree_with_the_held_value(self):
+        driver, _, options = self._cancellation()
+        reads = driver.results["settle"]["receipt"]["observations"]
+        for key in ("completed-value", "recovered-value"):
+            reads[key] = f"{IO['uuid']}: 1 bytes [11]"
+        with self.assertRaisesRegex(RuntimeError, "held peer value"):
+            driver.drive(CANCELLATION_SCENE, options)
+        self.assertEqual(options["observations"], [])
 
     def test_a_read_that_was_not_queued_cannot_pass(self) -> None:
         # One outstanding read is the held one; the queued read only exists because the App
@@ -215,6 +229,45 @@ class SceneSemanticsFaultTests(SceneSemanticsMixin, unittest.TestCase):
             [None, "hold-arm", "hold-reject"],
         )
 
+    def test_failed_app_observation_retains_the_actual_retired_peer_status(
+        self,
+    ) -> None:
+        driver, fixture, options = self._write_reject(values={"rejection": "timeout"})
+        with self.assertRaisesRegex(RuntimeError, "ATT status"):
+            driver.drive(WRITE_REJECT_SCENE, options)
+        record = json.loads((self.last_output / "record.json").read_bytes())
+        self.assertEqual(record["status"], "failed")
+        proof = record["peer_hold"]
+        self.assertEqual(
+            ticket_from_document(proof["arm"]["ticket"]), fixture.board.wire.ticket
+        )
+        self.assertEqual(status_from_document(proof["firmware"]), driver._hold.receipt)
+        self.assertEqual(proof["decision"], "REJECT")
+
+    def test_lost_resolution_reply_retains_arm_without_claiming_a_terminal(
+        self,
+    ) -> None:
+        driver, fixture, options = self._cancellation()
+        resolve = fixture.release_hold
+
+        def lose_reply(*args, **kwargs):
+            resolve(*args, **kwargs)
+            raise TimeoutError("lost RESOLVE reply")
+
+        fixture.release_hold = lose_reply
+        with self.assertRaisesRegex(TimeoutError, "lost RESOLVE reply"):
+            driver.drive(CANCELLATION_SCENE, options)
+        record = json.loads((self.last_output / "record.json").read_bytes())
+        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["completed_handoffs"], ["hold-arm", "hold-verify"])
+        proof = record["peer_hold"]
+        self.assertEqual(
+            ticket_from_document(proof["arm"]["ticket"]), fixture.board.wire.ticket
+        )
+        self.assertIs(proof["held"], True)
+        self.assertEqual(proof["decision"], "COMMIT")
+        self.assertIsNone(proof["firmware"])
+
     def test_a_refusal_that_is_not_the_peer_s_status_cannot_pass(self) -> None:
         # The refusal has to be the ATT status the firmware contract declares; a local
         # timeout or an observation error is a different failure wearing the same scene.
@@ -270,6 +323,31 @@ class SceneSemanticsFaultTests(SceneSemanticsMixin, unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "only failure"):
             driver.drive(WRITE_REJECT_SCENE, options)
 
+    def test_the_recovery_write_cannot_be_the_refused_wait(self) -> None:
+        driver, _, options = self._write_reject(
+            ledger=_write_reject_ledger(refused_attempt=2)
+        )
+        with self.assertRaisesRegex(RuntimeError, "only failure"):
+            driver.drive(WRITE_REJECT_SCENE, options)
+
+    def test_the_parked_wait_must_belong_to_the_final_write_ledger(self) -> None:
+        prefix, wait = _dispatch_ledger().rsplit("\n", 1)
+        driver, _, options = self._write_reject(
+            dispatched=prefix + "\n999|" + wait.split("|", 1)[1]
+        )
+        with self.assertRaisesRegex(RuntimeError, "parked dispatch"):
+            driver.drive(WRITE_REJECT_SCENE, options)
+
+    def test_a_duplicate_write_submission_cannot_be_collapsed(self) -> None:
+        ledger = _write_reject_ledger().splitlines()
+        index = next(i for i, row in enumerate(ledger) if "|gatt-write|" in row)
+        ledger.insert(index, ledger[index])
+        for i in range(index + 1, len(ledger)):
+            ledger[i] = f"{i}|{ledger[i].split('|', 1)[1]}"
+        driver, _, options = self._write_reject(ledger="\n".join(ledger))
+        with self.assertRaisesRegex(RuntimeError, "action order"):
+            driver.drive(WRITE_REJECT_SCENE, options)
+
     def test_the_refused_wait_must_name_the_peer_s_status_in_the_record(self) -> None:
         driver, _, options = self._write_reject(
             ledger=_write_reject_ledger(
@@ -323,6 +401,14 @@ class SceneSemanticsFaultTests(SceneSemanticsMixin, unittest.TestCase):
             ["arm", "held", "release", "publish"],
         )
         self.assertEqual(fixture.roles, [CCC_ENABLE_REJECT_SCENE.characteristic_role])
+
+    def test_a_refusal_on_another_app_target_fails_even_with_a_valid_ticket(self):
+        projections = _ccc_enable_projection()
+        projections["open"]["topology"]["gattTarget"] = "foreign"
+        driver, _, options = self._ccc_enable(projections=projections)
+        with self.assertRaisesRegex(RuntimeError, "gattTarget"):
+            driver.drive(CCC_ENABLE_REJECT_SCENE, options)
+        self.assertEqual(options["observations"], [])
 
     def test_a_refused_enable_the_app_calls_subscribed_cannot_pass(self) -> None:
         projections = _ccc_enable_projection()

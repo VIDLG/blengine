@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from nrftest import profile
+from nrfix import profile
 
 from tools.rf import probe_ios_restore as restore
 
@@ -106,22 +106,15 @@ class RestorationTests(unittest.TestCase):
             app_tree_sha256=self.digest,
         )
         self.peer = Mock()
+        self.profile = profile.multifunction_profile("a")
         self.peer.target = SimpleNamespace(
             session_id="a",
             resource_identity="usb:A",
             advertising_policy="one-shot",
-            contract=Mock(),
-            profile_path=root / "frozen-profile.json",
-        )
-        self.profile = profile.multifunction_profile("a")
-        self.load_profile = self.enterContext(
-            patch.object(
-                restore.fixture_session,
-                "load_session_profile",
-                return_value=self.profile,
-            )
+            profile_plan=self.profile,
         )
         self.link = bytes.fromhex("01010203040506")
+        self.dropped = self.link
         self.peer.fixture.single_observed_peer.return_value = self.link
         self.peer.fixture.drop_peer.side_effect = self.drop
         self.peer.fixture.settle_no_peer.side_effect = lambda **_: self.calls.append(
@@ -222,12 +215,14 @@ class RestorationTests(unittest.TestCase):
         self.calls.append("resume")
         self.pid = self.new_pid
 
-    def drop(self, *, deadline):
+    def drop(self, *, expected_peer, deadline):
         self.assertEqual(self.pid, 42)
         self.assertEqual(self.phone.document["status"], "held")
-        self.assertTrue(self.clock < deadline <= self.session.deadline)
+        self.assertEqual(expected_peer, self.link)
+        self.assertGreater(deadline, self.clock)
+        self.assertEqual(deadline, min(self.session.deadline, self.clock + 20))
         self.calls.append("drop")
-        return self.link
+        return self.dropped
 
     def command(self, cmd, *, timeout, **_kwargs):
         def arg(flag):
@@ -303,7 +298,7 @@ class RestorationTests(unittest.TestCase):
         return result
 
     def test_wrong_frozen_advertisement_fails_before_install(self):
-        self.load_profile.return_value = replace(
+        self.peer.target.profile_plan = replace(
             self.profile, local_name=self.profile.local_name + "-other"
         )
         self.assertIn("selector", self.execute()["error"])
@@ -313,9 +308,7 @@ class RestorationTests(unittest.TestCase):
     def test_restore_and_close_only_verified_boot(self):
         result = self.execute(success=True)
         self.assertEqual(self.prepare.call_args.args[-1], {"a": "usb:A"})
-        self.load_profile.assert_called_once_with(
-            self.peer.target.contract, self.peer.target.profile_path
-        )
+
         self.assertEqual(
             self.calls,
             [
@@ -513,7 +506,7 @@ class RestorationTests(unittest.TestCase):
         self.peer.fixture.drop_peer.assert_not_called()
 
     def test_drop_must_confirm_the_same_peer(self):
-        self.peer.fixture.drop_peer.side_effect = [bytes(7)]
+        self.dropped = bytes(7)
         result = self.execute()
         self.assertIn("different peer", result["error"])
         self.assertNotIn("peer_disconnected", result)

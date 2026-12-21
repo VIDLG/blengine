@@ -44,14 +44,13 @@ OUTPUT_FLAG = "--output"
 TIMEOUT_FLAG = "--timeout"
 #: Select a comma-separated subset for one run, in the sequence's own order.
 ONLY_FLAG = "--only"
-#: Select a predefined tier (`smoke` = 5 fast scenes; `gate` = 17 non-redundant scenes without 10x soak; `full` = all 18).
+#: Quick iteration and smoke subsets never count as a gate or a full run.
 TIER_FLAG = "--tier"
-TIERS: tuple[str, ...] = ("smoke", "gate", "full")
-#: Fast daily verification tier covering scan, GATT R/W+NR, notify, disconnect, and ATT fault reject.
-SMOKE_SCENES: frozenset[str] = frozenset(
-    {"scan", "io", "notification", "disconnect", "write-reject"}
-)
-#: Long-running soak scenes excluded from the default `gate` tier.
+TIERS: tuple[str, ...] = ("quick", "smoke", "gate", "full")
+#: Exercise a normal exchange, a subscribed disconnect and a rejected write with recovery.
+QUICK_SCENES = frozenset({"io", "disconnect", "write-reject"})
+SMOKE_SCENES = QUICK_SCENES | {"scan", "notification"}
+#: Long-running soak scenes excluded from `gate` but included by default.
 SOAK_SCENES: frozenset[str] = frozenset({"recovery-ten"})
 #: Adapter-only scenes that neither scan nor connect to a peripheral (none in the current 18-scene set).
 NO_PEER_SCENES: frozenset[str] = frozenset()
@@ -166,12 +165,13 @@ def select_order(order: Sequence[str], value: str | None) -> tuple[str, ...]:
 
 
 def select_tier(order: Sequence[str], tier: str | None) -> tuple[str, ...]:
-    """Filter `order` by tier (`smoke` = 5 fast scenes; `gate` = excludes soak; `full` or `None` = all)."""
+    """Preserve dependency order for every tier. No selection means the full run."""
     names = require_order(order)
     if tier is None or tier == "full":
         return names
-    if tier == "smoke":
-        return tuple(name for name in names if name in SMOKE_SCENES)
+    if tier in ("quick", "smoke"):
+        selected = QUICK_SCENES if tier == "quick" else SMOKE_SCENES
+        return tuple(name for name in names if name in selected)
     if tier == "gate":
         return tuple(name for name in names if name not in SOAK_SCENES)
     raise SceneSequenceError(
@@ -443,6 +443,7 @@ __all__ = [
     "NO_PEER_SCENES",
     "ORDER",
     "OUTPUT_FLAG",
+    "QUICK_SCENES",
     "SCENE_FLAG",
     "SMOKE_SCENES",
     "SOAK_SCENES",

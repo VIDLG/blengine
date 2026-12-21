@@ -5,17 +5,18 @@ from __future__ import annotations
 import json
 import time
 import unittest
-from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from nrftest.btp.fault import (
+from nrfix.btp.commands import VENDOR
+from nrfix.btp.fault import (
     RESOLUTION_MAX_MS,
     RETIREMENT_MAX_MS,
     Opcode,
     Phase,
 )
-from nrftest.btp.gap import GAP_DEVICE_DISCONNECTED
+from nrfix.btp.gap import GAP_DEVICE_DISCONNECTED
+from nrfix.testing import direct_fixture_resources
 
 from tests.peripherals.nrf52840.support.hold_fixture import bind
 from tools.io.digest import sha256_file
@@ -52,10 +53,28 @@ class SceneDeadlineTests(SceneSemanticsMixin, unittest.TestCase):
     def commands(self) -> list[Opcode]:
         return [Opcode(frame.opcode) for frame in self.wire.commands[self.first :]]
 
+    def delay_reply_past(
+        self, opcode: Opcode, deadline: float, *, occurrence: int = 1
+    ) -> None:
+        # Let the session spend its normal GAP polling budget between replies.
+        receive = self.wire.receive
+
+        def delayed(timeout):
+            nonlocal occurrence
+            frame = receive(timeout)
+            if (frame.service, frame.opcode) == (VENDOR, opcode):
+                occurrence -= 1
+                if occurrence == 0:
+                    self.assertLess(self.clock.now, deadline)
+                    self.clock.now = deadline + 0.001
+            return frame
+
+        self.enterContext(patch.object(self.wire, "receive", delayed))
+
     def test_second_limits_reply_crosses_scene_deadline_before_arm(self) -> None:
         driver = self._ready(self._driver_for(CANCELLATION_SCENE))
-        # Each GET_LIMITS takes 1 ms, safely inside its own request timeout.
-        deadline = self.clock.now + 0.0015
+        deadline = self.clock.now + 0.5
+        self.delay_reply_past(Opcode.GET_LIMITS, deadline, occurrence=2)
         self.options.update(
             deadline=deadline, require_app_authority=lambda: driver.arm(deadline)
         )
@@ -116,9 +135,10 @@ class SceneDeadlineTests(SceneSemanticsMixin, unittest.TestCase):
 
     def test_reject_stops_when_held_proof_arrives_late(self) -> None:
         driver = self._driver_for(WRITE_REJECT_SCENE)
-        self.options["deadline"] = self.clock.now + 0.0035
+        self.options["deadline"] = self.clock.now + 0.5
         driver._host_action("hold-arm", self.options)
         self.wire.capture_write(self.wire.requested)
+        self.delay_reply_past(Opcode.STATUS, self.options["deadline"])
         with self.assertRaises(TimeoutError):
             driver._host_action("hold-reject", self.options)
         self.assertEqual(self.commands()[-1], Opcode.STATUS)
@@ -212,11 +232,9 @@ class SceneDeadlineTests(SceneSemanticsMixin, unittest.TestCase):
         self.assertEqual(self.options["observations"], [])
 
     def prepared_scene(self, run_ipc):
-        plan = self.fixture._fixture_session
-        self.fixture._port = plan.port
-        self.fixture._lease = SimpleNamespace(identity=plan.resource_identity)
-        self.fixture._transport = Mock()
-        self.fixture._resources = ExitStack()
+        plan = self.fixture.fixture_session
+        self.assertIsNotNone(plan)
+        self.fixture.require_active_session(plan)
         self.local_close = Mock()
         self.fixture._resources.callback(self.local_close)
         phone = runner.AndroidRadioController(
@@ -325,7 +343,7 @@ class SceneDeadlineTests(SceneSemanticsMixin, unittest.TestCase):
 
     def test_changed_snapshot_at_handoff_blocks_arm_before_wire_io(self) -> None:
         def tamper(*, on_handoff, **_):
-            self.fixture._fixture_session.receipt_path.write_bytes(b"{}")
+            self.fixture.fixture_session.receipt_path.write_bytes(b"{}")
             self.wire.gap(GAP_DEVICE_DISCONNECTED)
             on_handoff("hold-arm")
 
@@ -342,7 +360,7 @@ class SceneDeadlineTests(SceneSemanticsMixin, unittest.TestCase):
             ticket = arm(*args, **kwargs)
             replacement = self.root / "changed-request.json"
             replacement.write_bytes(b"{}")
-            replacement.replace(self.fixture._fixture_session.request_path)
+            replacement.replace(self.fixture.fixture_session.request_path)
             self.wire.gap(GAP_DEVICE_DISCONNECTED)
             return ticket
 
@@ -359,14 +377,20 @@ class SceneDeadlineTests(SceneSemanticsMixin, unittest.TestCase):
     def test_wire_timeout_keeps_primary_and_settlement_failure_without_retry(
         self,
     ) -> None:
-        def late_handoff(*, on_handoff, **_):
+        def late_handoff(*, on_handoff, timeout, **_):
             self.local_close.side_effect = OSError("local release failed")
-            self.clock.sleep(8 - 0.0015)
+            deadline = self.clock.now + timeout
+            self.clock.sleep(timeout - 0.5)
+            self.delay_reply_past(Opcode.GET_LIMITS, deadline, occurrence=2)
             on_handoff("hold-arm")
 
         result, close = self.prepared_scene(late_handoff)
         self.assertIn("BTP request timed out", result["primary_error"])
-        self.assertIn("BTP session is closed", result["cleanup_errors"][0])
+        self.assertTrue(direct_fixture_resources.emulator_session(self.fixture).closed)
+        self.assertIn(
+            "fixture.close: RuntimeError: direct fixture session is not active",
+            result["cleanup_errors"][0],
+        )
         self.assertIn("local release failed", result["cleanup_errors"][1])
         self.assertEqual(result["phone_journal"]["status"], "quarantined")
         self.assertEqual(self.commands(), [Opcode.GET_LIMITS, Opcode.GET_LIMITS])

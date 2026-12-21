@@ -48,6 +48,7 @@ RECEIPT_NAME = f"Documents/{receipts.TAURI.scene_receipt}"
 BOOTSTRAP_RECEIPT = f"Documents/{receipts.TAURI.bootstrap_name}"
 HANDOFF_DIR = "Documents/handoff"
 POLL = FAST_POLL_SECONDS
+_PENDING_RECEIPT_INTERVAL = 0.5
 BACKGROUND_HOST_BUNDLE_ID = "com.apple.Preferences"
 POST_BACKGROUND_PUBLISH_SETTLE_SECONDS = 1.5
 
@@ -233,6 +234,21 @@ def _ack_handoff(
     raise last_error
 
 
+def _sequenced_requests(steps: list[Any]) -> tuple[str, ...]:
+    """Predict only one-request-per-handoff plans, never compound background actions."""
+    requests = []
+    for step in steps:
+        if not isinstance(step, dict) or step.get("op") == BACKGROUND_ACTION:
+            return ()
+        if step.get("op") != "handoff":
+            continue
+        action = step.get("action")
+        if not isinstance(action, str) or action not in MANAGED_HOST_ACTIONS:
+            return ()
+        requests.append(f"{len(requests) + 1:03}-{action}.req")
+    return tuple(requests)
+
+
 def _poll_ios_handoffs_once(
     device: str,
     bundle_id: str,
@@ -245,6 +261,7 @@ def _poll_ios_handoffs_once(
     scratch: Path,
     run_id: str | None = None,
     deadline: float | None = None,
+    expected: tuple[str, ...] = (),
 ) -> None:
     """Pull `Documents/handoff/` once, execute any new host request once, and push its ack."""
     shutil.rmtree(local_handoff, ignore_errors=True)
@@ -279,6 +296,12 @@ def _poll_ios_handoffs_once(
         if not request_matches_run(raw_body, run_id):
             continue
         action, ack_name = parse_request_name(name)
+        if (
+            expected
+            and (ack_name is not None or name.endswith(".req"))
+            and (len(handled) >= len(expected) or name != expected[len(handled)])
+        ):
+            raise IosDeviceSceneError("unexpected sequenced iOS handoff")
         dispatched = dispatch_handoff_request(
             action=action,
             raw_body=raw_body,
@@ -391,9 +414,20 @@ def run_harness_plan(
             isinstance(step, dict) and step.get("op") in {BACKGROUND_ACTION, "handoff"}
             for step in raw_steps
         )
+        expected = ()
+        if (
+            run_id
+            and plan.get("sequenced_handoffs") is True
+            and isinstance(raw_steps, list)
+            and on_background is None
+            and on_activate is None
+        ):
+            expected = _sequenced_requests(raw_steps)
+        next_receipt = time.monotonic() + _PENDING_RECEIPT_INTERVAL
         receipt_local = scratch / Path(remote_receipt).name
         document: dict[str, Any] | None = None
         while time.monotonic() < deadline:
+            before = len(handled)
             if has_handoffs:
                 _poll_ios_handoffs_once(
                     device,
@@ -406,8 +440,21 @@ def run_harness_plan(
                     scratch=scratch,
                     run_id=run_id,
                     deadline=deadline,
+                    expected=expected,
                 )
-            remaining(deadline)
+            left = remaining(deadline)
+            advanced = bool(expected) and len(handled) > before
+            if advanced and len(handled) == len(expected):
+                # Poll for unexpected requests after the last ACK, even if a verdict is ready.
+                continue
+            if (
+                len(handled) < len(expected)
+                and left > _PENDING_RECEIPT_INTERVAL
+                and time.monotonic() < next_receipt
+            ):
+                if not advanced:
+                    wait(POLL, deadline)
+                continue
             receipt_local.unlink(missing_ok=True)
             if (
                 copy_from_container(
@@ -431,7 +478,10 @@ def run_harness_plan(
                 ):
                     document = parsed
                     break
-            wait(POLL, deadline)
+            # A failed App may never send the next request. ACKs must not reset this bound.
+            next_receipt = time.monotonic() + _PENDING_RECEIPT_INTERVAL
+            if not advanced:
+                wait(POLL, deadline)
         if document is None:
             raise IosDeviceSceneError(
                 f"the iOS harness did not write {remote_receipt} within {timeout:.0f}s"

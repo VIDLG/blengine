@@ -13,9 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from nrftest.fixture import session as fixture_session
-from nrftest.profile import load_profile
-from nrftest.resource_lease import ResourceLeaseError
+from nrfix.fixture import session as fixture_session
+from nrfix.resource_lease import ResourceLeaseError
+from nrfix.testing.direct_fixture_resources import resources as fixture_resources
 
 from tests.peripherals.nrf52840 import direct_fixture, provider
 
@@ -776,7 +776,7 @@ class ProviderRegressionTests(unittest.TestCase):
                 )
 
         fixture.run_recovery_coordination.assert_called_once_with(
-            coordination_path, {"updates": 37}, cycles=10
+            coordination_path, cycles=10
         )
         fixture.stop.assert_called_once_with()
 
@@ -795,69 +795,24 @@ class ProviderRegressionTests(unittest.TestCase):
                 ):
                     (directory / marker).write_text("ready\n", encoding="ascii")
 
-            fixture = object.__new__(direct_fixture.DirectFixture)
-            fixture._stop_requested = False
-            fixture._profile = load_profile(provider.PROFILE)
-            pending_events: list[SimpleNamespace] = []
-
-            session = Mock()
-
-            def pop_event() -> SimpleNamespace | None:
-                return pending_events.pop(0) if pending_events else None
-
-            session.pop_event.side_effect = pop_event
-            session.poll_event.return_value = None
-
-            gatt = Mock()
-
-            def get_attributes() -> None:
-                pending_events.append(
-                    SimpleNamespace(
-                        service=1,
-                        opcode=0x82,
-                        payload=b"\x00\x01\x02\x03\x04\x05\x06",
-                    )
+            self.enterContext(fixture_resources([]))
+            fixture = direct_fixture.DirectFixture("test-port", provider.PROFILE)
+            self.addCleanup(fixture.close_resources)
+            fixture.publish_notification = Mock()
+            fixture.drop_peer = Mock()
+            fixture.resume_advertising = Mock()
+            fixture.prepare_next_cycle = Mock()
+            fixture.poll_event = Mock(
+                return_value=SimpleNamespace(
+                    service=direct_fixture.GAP,
+                    opcode=direct_fixture.GAP_DEVICE_DISCONNECTED,
                 )
-
-            gatt.get_attributes.side_effect = get_attributes
-            gap = Mock()
-
-            def disconnect(*_: object) -> None:
-                pending_events.append(
-                    SimpleNamespace(
-                        service=1,
-                        opcode=direct_fixture.GAP_DEVICE_DISCONNECTED,
-                        payload=b"",
-                    )
-                )
-
-            gap.disconnect.side_effect = disconnect
-            fixture._session = session
-            fixture._gatt = gatt
-            fixture._gap = gap
-            advertising_calls = 0
-
-            def start_advertising() -> None:
-                nonlocal advertising_calls
-                advertising_calls += 1
-                if advertising_calls < 2 * cycles - 1:
-                    pending_events.append(
-                        SimpleNamespace(
-                            service=1,
-                            opcode=direct_fixture.GAP_DEVICE_DISCONNECTED,
-                            payload=b"",
-                        )
-                    )
-
-            fixture._start_advertising = Mock(side_effect=start_advertising)
-            fixture.run_recovery_coordination(
-                coordination_path, {"updates": 37}, cycles=cycles
             )
-
-            self.assertEqual(gatt.set_value.call_count, cycles)
-            self.assertEqual(gatt.get_attributes.call_count, cycles)
-            self.assertEqual(gap.disconnect.call_count, cycles)
-            self.assertEqual(advertising_calls, 2 * cycles - 1)
+            fixture.run_recovery_coordination(coordination_path, cycles=cycles)
+            self.assertEqual(fixture.publish_notification.call_count, cycles)
+            self.assertEqual(fixture.drop_peer.call_count, cycles)
+            self.assertEqual(fixture.resume_advertising.call_count, cycles)
+            self.assertEqual(fixture.prepare_next_cycle.call_count, cycles - 1)
             for cycle in range(cycles):
                 directory = coordination_path / f"cycle-{cycle}"
                 for marker in (

@@ -239,6 +239,26 @@ class IosCandidateTests(unittest.TestCase):
             binding()
         self.assertEqual(len(self.commands), before)
 
+    def test_handoff_requires_full_binding_then_checks_the_pinned_process(self):
+        owner = self.owner()
+        owner.install_and_launch()
+        with self.assertRaisesRegex(RuntimeError, "requires a bound"):
+            owner.inspect_running_identity(deadline=self.clock + 20)
+        checkpoint = owner.bind_native(require_owner=lambda: None)
+        start = len(self.commands)
+        owner.inspect_running_identity(deadline=self.clock + 20)
+        self.assertEqual(
+            [c[3:5] for c in self.commands[start:]], [["info", "processes"]]
+        )
+        start = len(self.commands)
+        checkpoint()
+        self.assertGreaterEqual(len(self.commands) - start, 6)
+        self.rows = []
+        with self.assertRaises(RuntimeError):
+            owner.inspect_running_identity(deadline=self.clock + 20)
+        with self.assertRaisesRegex(RuntimeError, "invalidated"):
+            checkpoint()
+
     def test_reject_existing_before_install_and_after_install(self) -> None:
         for after_install in (False, True):
             with self.subTest(after_install=after_install):
@@ -284,6 +304,7 @@ class IosCandidateTests(unittest.TestCase):
                 "executable": self.installed + self.executable,
             }
         ]
+        self.installed_apps = [{"bundleIdentifier": self.bundle, "url": self.installed}]
         self.commands.clear()
         owner = self.owner(attempt=self.root / "released", release_running=True)
 
@@ -303,6 +324,34 @@ class IosCandidateTests(unittest.TestCase):
         self.assertEqual(receipt["status"], "passed")
         self.assertEqual(receipt["terminated_pids"], [77])
 
+    def test_release_refuses_a_basename_match_outside_the_installed_bundle(
+        self,
+    ) -> None:
+        self.rows = [
+            {
+                "processIdentifier": 77,
+                "executable": "file:///Other.app/" + self.executable,
+            }
+        ]
+        self.installed_apps = [{"bundleIdentifier": self.bundle, "url": self.installed}]
+        owner = self.owner(attempt=self.root / "foreign", release_running=True)
+        with self.assertRaisesRegex(RuntimeError, "refusing release"):
+            owner.install_and_launch()
+        self.assertNotIn(["process", "terminate"], [c[3:5] for c in self.commands])
+
+    def test_release_rejects_multiple_processes_even_inside_the_same_bundle(
+        self,
+    ) -> None:
+        self.rows = [
+            {"processIdentifier": pid, "executable": self.installed + self.executable}
+            for pid in (77, 78)
+        ]
+        self.installed_apps = [{"bundleIdentifier": self.bundle, "url": self.installed}]
+        owner = self.owner(attempt=self.root / "ambiguous", release_running=True)
+        with self.assertRaisesRegex(RuntimeError, "refusing release"):
+            owner.install_and_launch()
+        self.assertNotIn(["process", "terminate"], [c[3:5] for c in self.commands])
+
     def test_authorized_release_that_does_not_take_effect_still_refuses(self) -> None:
         self.rows = [
             {
@@ -310,6 +359,7 @@ class IosCandidateTests(unittest.TestCase):
                 "executable": self.installed + self.executable,
             }
         ]
+        self.installed_apps = [{"bundleIdentifier": self.bundle, "url": self.installed}]
         owner = self.owner(attempt=self.root / "sticky", release_running=True)
 
         def hook(action, document):

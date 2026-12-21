@@ -10,6 +10,8 @@
     { "name": "hold-verify", "acked": true },
     { "name": "hold-release", "acked": true },
     { "name": "hold-reject", "acked": true },
+    { "name": "fixture-ready", "acked": true },
+    { "name": "fault-terminal", "acked": true },
     { "name": "drop", "acked": true },
     { "name": "withdraw", "acked": true },
     { "name": "resume", "acked": true },

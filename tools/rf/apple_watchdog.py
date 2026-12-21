@@ -13,9 +13,8 @@ from builtins import BaseExceptionGroup
 from contextlib import ExitStack
 from pathlib import Path
 
-from nrftest import resource_lease
-from nrftest.btp import fault
-from nrftest.fixture import session as fixture_session
+from nrfix import resource_lease
+from nrfix.btp import fault
 
 from tests.peripherals.nrf52840 import multi_fixture
 from tools.io import host_command
@@ -26,7 +25,7 @@ from tools.rf.probe_fixture import Peer, prepare_peers, start_peer
 TEST = "retires_a_link_whose_read_never_completes"
 
 
-def _test_binary() -> Path:
+def _test_binary(target: str = "rf_timeout") -> Path:
     result = host_command.run(
         [
             "cargo",
@@ -34,7 +33,7 @@ def _test_binary() -> Path:
             "-p",
             "bleng-backend-apple",
             "--test",
-            "rf_timeout",
+            target,
             "--no-run",
             "--message-format=json",
         ],
@@ -47,12 +46,12 @@ def _test_binary() -> Path:
             record = json.loads(line)
             if (
                 record.get("reason") == "compiler-artifact"
-                and record["target"]["name"] == "rf_timeout"
+                and record["target"]["name"] == target
                 and record.get("executable")
             ):
                 binaries.append(Path(record["executable"]))
     if len(binaries) != 1 or not binaries[0].is_file():
-        raise RuntimeError("expected the built rf_timeout test executable")
+        raise RuntimeError(f"expected the built {target} test executable")
     return binaries[0]
 
 
@@ -162,9 +161,7 @@ def _drive(peer: Peer, root: Path, child: subprocess.Popen, deadline: float) -> 
 def _run_test(
     peer: Peer, root: Path, binary: Path, deadline: float, policy: str
 ) -> dict:
-    profile = fixture_session.load_session_profile(
-        peer.target.contract, peer.target.profile_path
-    )
+    profile = peer.target.profile_plan
     env = {
         **os.environ,
         "BLENG_RF_COORDINATION": str(root),

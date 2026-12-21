@@ -9,26 +9,26 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
-from nrftest.fixture.attestation import (
+from nrfix.fixture.attestation import (
     FixtureAttestationError,
     InstalledImageAttestation,
     assert_attestation,
     assert_fixture_contract,
     load_attestation,
 )
-from nrftest.fixture.contract import (
+from nrfix.fixture.contract import (
     MULTIFUNCTION_CAPABILITIES,
     NOTIFICATION_OBSERVATION_CAPABILITY,
     FixtureContractError,
     load_contract,
     validate_profile_contract,
 )
-from nrftest.fixture.session import (
+from nrfix.fixture.session import (
     load_session_profile,
     validate_fixture_inputs,
 )
-from nrftest.profile import load_profile
-from nrftest.resources import image_path
+from nrfix.profile import load_profile
+from nrfix.resources import image_path
 
 ROOT = Path(__file__).resolve().parents[4]
 MULTIFUNCTION_IMAGE = image_path("multifunction-rf-v2-b")
@@ -55,14 +55,12 @@ class FixtureContractTests(unittest.TestCase):
             self.assertEqual(contract.fixture_role, "normal-rf")
             self.assertEqual(
                 contract.capabilities,
-                frozenset(
-                    {
-                        "normal-rf",
-                        "gatt-reset",
-                        "notification",
-                        "indication",
-                        "passive-disconnect",
-                    }
+                (
+                    "normal-rf",
+                    "gatt-reset",
+                    "notification",
+                    "indication",
+                    "passive-disconnect",
                 ),
             )
             declaration = json.loads(
@@ -82,7 +80,7 @@ class FixtureContractTests(unittest.TestCase):
                 "fixture_role",
             ):
                 self.assertEqual(declaration[field], getattr(contract, field))
-            self.assertEqual(set(declaration["capabilities"]), contract.capabilities)
+            self.assertEqual(tuple(declaration["capabilities"]), contract.capabilities)
             contracts.append(contract)
             profiles.append(profile)
         self.assertNotEqual(contracts[0].image_sha256, contracts[1].image_sha256)
@@ -186,9 +184,7 @@ class FixtureContractTests(unittest.TestCase):
                 "fixture_role",
             ):
                 self.assertEqual(getattr(contract, field), declaration[field])
-            self.assertEqual(
-                contract.capabilities, frozenset(declaration["capabilities"])
-            )
+            self.assertEqual(contract.capabilities, tuple(declaration["capabilities"]))
             self.assertNotEqual(contract.image_sha256, "0" * 64)
             with (
                 tempfile.TemporaryDirectory() as directory,
@@ -224,9 +220,12 @@ class FixtureContractTests(unittest.TestCase):
                 self.assertTrue(contract_path.is_file())
                 self.assertTrue(profile_path.is_file())
                 service = json.loads(profile_path.read_bytes())["services"][0]["uuid"]
-                with self.assertRaisesRegex(
-                    ValueError, "explicit v2|unified|retired v1"
-                ):
+                rejection = (
+                    "retired AUTH_READ"
+                    if contract_name in ("watchdog-v1", "diagnostic-pending-read-v1")
+                    else "explicit v2|unified|retired v1"
+                )
+                with self.assertRaisesRegex(ValueError, rejection):
                     validate_fixture_inputs(
                         contract_path, profile_path, service_uuid=service
                     )
@@ -276,9 +275,9 @@ class FixtureContractTests(unittest.TestCase):
                         load_contract(path)
             for capability in MULTIFUNCTION_CAPABILITIES:
                 with self.subTest(missing=capability):
-                    missing = contract.capabilities - {capability}
+                    missing = tuple(c for c in contract.capabilities if c != capability)
                     path.write_text(
-                        json.dumps({**document, "capabilities": sorted(missing)}),
+                        json.dumps({**document, "capabilities": missing}),
                         encoding="utf-8",
                     )
                     with self.assertRaisesRegex(
@@ -290,12 +289,7 @@ class FixtureContractTests(unittest.TestCase):
                     ):
                         assert_attestation(
                             contract,
-                            replace(
-                                installed,
-                                capabilities=tuple(
-                                    c for c in installed.capabilities if c != capability
-                                ),
-                            ),
+                            replace(installed, capabilities=missing),
                         )
             for extra in ("central-cancellation", "watchdog", "diagnostic-btp"):
                 with self.subTest(extra=extra):
@@ -365,7 +359,7 @@ class FixtureContractTests(unittest.TestCase):
                     profile,
                     service_uuid=document["service_uuid"],
                 ).capabilities,
-                frozenset(MULTIFUNCTION_CAPABILITIES),
+                MULTIFUNCTION_CAPABILITIES,
             )
             with tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "contract.json"
@@ -425,7 +419,7 @@ class FixtureContractTests(unittest.TestCase):
             "profile_id": contract.profile_id,
             "service_uuid": contract.service_uuid,
             "local_name": contract.local_name,
-            "capabilities": sorted(contract.capabilities),
+            "capabilities": list(contract.capabilities),
         }
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "attestation.json"

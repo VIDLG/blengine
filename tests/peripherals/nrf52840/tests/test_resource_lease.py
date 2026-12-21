@@ -1,4 +1,4 @@
-"""Verify installed nrftest package interop, profile agreement, and cross-process leases."""
+"""Verify installed nrfix package interop, profile agreement, and cross-process leases."""
 
 from __future__ import annotations
 
@@ -13,17 +13,17 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from nrftest import resource_lease
-from nrftest.fixture import direct as direct_fixture
-from nrftest.fixture.contract import load_contract
-from nrftest.fixture.session import load_session_profile
-from nrftest.profile import PERMISSION_READ, PERMISSION_WRITE, PROPERTY_BITS
-from nrftest.profile_schema import PeripheralProfile
-from nrftest.resources import contract_path, image_path, profile_path
+from nrfix import resource_lease
+from nrfix.fixture import direct as direct_fixture
+from nrfix.fixture.contract import load_contract
+from nrfix.fixture.session import load_session_profile
+from nrfix.profile import PERMISSION_READ, PERMISSION_WRITE, PROPERTY_BITS
+from nrfix.profile_schema import PeripheralProfile
+from nrfix.resources import contract_path, image_path, profile_path
 
 
 class FixtureInteropTests(unittest.TestCase):
-    def test_installed_nrftest_package_provides_fixture_runtime_and_declarations(
+    def test_installed_nrfix_package_provides_fixture_runtime_and_declarations(
         self,
     ) -> None:
         for module in (resource_lease, direct_fixture):
@@ -36,7 +36,7 @@ class FixtureInteropTests(unittest.TestCase):
                     entry.is_file(), f"missing bundled declaration: {entry}"
                 )
 
-    def test_frozen_profiles_agree_with_nrftest_profile_schema(self) -> None:
+    def test_frozen_profiles_agree_with_nrfix_profile_schema(self) -> None:
         firmware = Path(__file__).parents[1] / "firmware"
         for slot in ("a", "b"):
             name = f"multifunction-rf-v2-{slot}.json"
@@ -115,7 +115,7 @@ class FixtureInteropTests(unittest.TestCase):
         ]
         script = """
 import json, sys
-from nrftest.resource_lease import canonical_identity, resource_from_usb, ResourceLeaseError
+from nrfix.resource_lease import canonical_identity, resource_from_usb, ResourceLeaseError
 results = []
 for row in json.load(sys.stdin):
     try:
@@ -158,7 +158,7 @@ print(json.dumps(results))
             command = [
                 sys.executable,
                 "-m",
-                "nrftest.resource_lease",
+                "nrfix.resource_lease",
                 "--kind",
                 kind,
                 "--serial",

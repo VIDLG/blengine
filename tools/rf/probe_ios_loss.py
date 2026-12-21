@@ -13,9 +13,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import cast
 
-from nrftest import profile as nrf_profile
-from nrftest import resource_lease
-from nrftest.fixture import session as fixture_session
+from nrfix import profile as nrf_profile
+from nrfix import resource_lease
+from nrfix.fixture import session as fixture_session
 
 from tests.peripherals.nrf52840 import desktop_session
 from tools.io import evidence_io
@@ -351,9 +351,7 @@ def _execute(args: argparse.Namespace, result: Document) -> None:
     run_id = result["run_id"]
     with ExitStack() as stack:
         target, lease = _prepare_a(stack, args)
-        profile = fixture_session.load_session_profile(
-            target.contract, target.profile_path
-        )
+        profile = target.profile_plan
         plan = build_plan(run_id, profile)
         publish_new_json(args.output / "plan.json", plan)
         result["fixtures"] = {"a": target.session_id}

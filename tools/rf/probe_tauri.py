@@ -7,7 +7,7 @@ from os.path import commonprefix
 from pathlib import Path
 from typing import Any
 
-from nrftest import profile
+from nrfix import profile
 
 from tools.rf import android_runner, targets
 from tools.rf.receipt import require_receipt

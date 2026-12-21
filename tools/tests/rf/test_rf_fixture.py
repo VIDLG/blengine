@@ -8,8 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from nrftest.fixture import contract as fixture_contract
-from nrftest.fixture import session as fixture_session
+from nrfix.fixture import contract as fixture_contract
+from nrfix.fixture import session as fixture_session
 
 from tools.rf import fixture as api
 

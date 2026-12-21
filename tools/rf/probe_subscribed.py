@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from nrftest.fixture.session import FixtureSession
+from nrfix.fixture.session import FixtureSession
 
 from tools.platform.android import adb
 from tools.rf import action_ledger, probe_tauri

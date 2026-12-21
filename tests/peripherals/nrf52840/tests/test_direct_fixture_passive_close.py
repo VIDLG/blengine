@@ -12,38 +12,42 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from nrftest import resource_lease
-from nrftest.btp.attestation_wire import (
+from nrfix import resource_lease
+from nrfix.btp.attestation_wire import (
     encode_attestation,
 )
-from nrftest.btp.commands import GAP, BtpCommandError
-from nrftest.btp.fault import FaultWireError
-from nrftest.btp.gap import (
+from nrfix.btp.commands import GAP, BtpCommandError
+from nrfix.btp.fault import FaultWireError
+from nrfix.btp.gap import (
     CONTROLLER_INFO,
     GAP_DEVICE_CONNECTED,
     GAP_DEVICE_DISCONNECTED,
     GapCommands,
 )
-from nrftest.btp.protocol import BtpFrame, BtpSessionError
-from nrftest.btp.serial_transport import SerialByteTransport
-from nrftest.btp.session import BtpSession
-from nrftest.btp.transport import (
+from nrfix.btp.protocol import BtpFrame, BtpSessionError
+from nrfix.btp.serial_transport import SerialByteTransport
+from nrfix.btp.session import BtpSession
+from nrfix.btp.transport import (
     BtpTransportError,
     FramedTransport,
 )
-from nrftest.fixture import direct as direct_fixture
-from nrftest.fixture import doctor
-from nrftest.fixture import session as fixture_session
-from nrftest.fixture.attestation import parse_attestation
-from nrftest.profile import load_profile
-from nrftest.resource_lease import ResourceLeaseError
-from nrftest.resources import image_path
-from nrftest.testing.direct_fixture_resources import (
+from nrfix.fixture import direct as direct_fixture
+from nrfix.fixture import doctor
+from nrfix.fixture import session as fixture_session
+from nrfix.fixture.attestation import parse_attestation
+from nrfix.profile import load_profile
+from nrfix.resource_lease import ResourceLeaseError
+from nrfix.resources import image_path
+from nrfix.testing.direct_fixture_resources import (
     ServiceWire,
+    emulator_session,
     resources,
 )
+from nrfix.testing.fault_emulator import PEER
 
 ADVERTISING = 1 << 10  # Zephyr tests/bluetooth/tester/src/btp/btp_gap.h
+CONNECTED = BtpFrame(GAP, GAP_DEVICE_CONNECTED, 0, PEER + bytes(6))
+DISCONNECTED = BtpFrame(GAP, GAP_DEVICE_DISCONNECTED, 0, PEER)
 
 
 class PassiveWire(ServiceWire):
@@ -97,7 +101,7 @@ class PassiveWire(ServiceWire):
             payload = bytearray(response.payload)
             if self.peer and len(payload) == 61:
                 fields = list(struct.unpack_from("<BBBBBHIIIIB7sIII", payload, 18))
-                fields[10:] = [1, b"\x00\x01\x02\x03\x04\x05\x06", 1, 1, 1]
+                fields[10:] = [1, PEER, 1, 1, 1]
                 struct.pack_into("<BBBBBHIIIIB7sIII", payload, 18, *fields)
             if self.reboot:
                 payload[2:18] = b"z" * 16
@@ -171,7 +175,6 @@ class PassiveCloseTests(unittest.TestCase):
             ("BtpSession", BtpSession),
             ("FramedTransport", FramedTransport),
             ("GapCommands", GapCommands),
-            ("load_profile", load_profile),
         ):
             self.enterContext(patch.object(direct_fixture, name, value))
         self.enterContext(
@@ -184,7 +187,7 @@ class PassiveCloseTests(unittest.TestCase):
             self.plan.port, self.plan.profile_path, fixture_session=self.plan
         )
         # Assertion failures must never fall back to legacy destructive cleanup.
-        self.addCleanup(self.fixture._resources.close)
+        self.addCleanup(self.fixture.close_resources)
 
     def write(self, data: bytes) -> int:
         self.resources.step("serial-write")
@@ -193,12 +196,14 @@ class PassiveCloseTests(unittest.TestCase):
 
     def read(self, size: int) -> bytes:
         self.resources.step("serial-read")
+        if not self.pending and not self.wire.frames:
+            # An idle serial poll spends its entire remaining read allowance.
+            if self.clock is not None:
+                self.clock[0] += self.port.timeout
+            return b""
         if self.clock is not None:
             self.clock[0] += min(self.read_delay, self.port.timeout)
         if not self.pending:
-            if not self.wire.frames:
-                # A real serial read with a timeout returns empty when the tester is idle.
-                return b""
             self.pending.extend(self.wire.frames.popleft().encode())
         return bytes(
             self.pending.popleft() for _ in range(min(size, len(self.pending)))
@@ -249,8 +254,13 @@ class PassiveCloseTests(unittest.TestCase):
         self.assertEqual(self.wire.events.count("release"), 1)
         self.assertEqual(self.wire.events[-1], "release")
         self.resources.gatt.reset_server.assert_not_called()
-        self.assertFalse(self.fixture._started)
-        self.assertFalse(self.fixture._mutation_allowed)
+        self.assertTrue(emulator_session(self.fixture).closed)
+        with self.assertRaisesRegex(RuntimeError, "not active"):
+            self.fixture.require_active_session(self.plan)
+        with self.assertRaisesRegex(RuntimeError, "not active"):
+            self.fixture.publish_notification("read-write")
+        with self.assertRaisesRegex(RuntimeError, "not active"):
+            self.fixture.start_advertising()
 
     def refuse_start_deadline(self, deadline: object) -> None:
         with self.assertRaises(ValueError):
@@ -450,7 +460,8 @@ class PassiveCloseTests(unittest.TestCase):
         serial_error = RuntimeError("serial close failed")
 
         def hook() -> None:
-            self.port.read.side_effect = primary
+            # Fail the first mutation reply, after the post-hook boot check.
+            self.wire.on_stop = lambda: setattr(self.port.read, "side_effect", primary)
             self.port.close.side_effect = serial_error
             self.session_error = RuntimeError("session close failed")
             self.lease_error = ResourceLeaseError("lease release failed")
@@ -638,7 +649,7 @@ class PassiveCloseTests(unittest.TestCase):
 
     def test_malformed_queued_peer_event_is_not_ignored(self) -> None:
         self.start()
-        self.wire.frames.append(BtpFrame(GAP, 0x82, 0, b""))
+        self.wire.frames.append(BtpFrame(GAP, GAP_DEVICE_CONNECTED, 0, b""))
         with self.assertRaisesRegex(RuntimeError, "peer|GAP"):
             self.close()
         self.assert_closed_once(stops=0)
@@ -651,9 +662,7 @@ class PassiveCloseTests(unittest.TestCase):
         is the only order that can notice them, and then the one-shot close runs.
         """
         self.start()
-        address = bytes([1]) + bytes(6)
-        self.wire.frames.append(BtpFrame(GAP, GAP_DEVICE_CONNECTED, 0, address))
-        self.wire.frames.append(BtpFrame(GAP, GAP_DEVICE_DISCONNECTED, 0, address))
+        self.wire.frames.extend((CONNECTED, DISCONNECTED))
         self.fixture.settle_no_peer(deadline=time.monotonic() + 5)
         self.assertEqual(self.fixture.observed_peers(), frozenset())
         receipt = self.close()
@@ -664,16 +673,14 @@ class PassiveCloseTests(unittest.TestCase):
         self.start()
         for _ in range(64):
             self.wire.frames.append(BtpFrame(GAP, 0x81, 0, b""))
-        self.wire.frames.append(BtpFrame(GAP, GAP_DEVICE_CONNECTED, 0, bytes(7)))
+        self.wire.frames.append(CONNECTED)
         with self.assertRaisesRegex(RuntimeError, "peer never disconnected"):
             self.fixture.settle_no_peer(deadline=time.monotonic() + 5)
         self.assertTrue(self.fixture.observed_peers())
 
     def test_settle_checks_events_arriving_during_the_last_limits_query(self) -> None:
         self.start()
-        self.wire.on_limits = lambda: self.wire.frames.appendleft(
-            BtpFrame(GAP, GAP_DEVICE_CONNECTED, 0, bytes(7))
-        )
+        self.wire.on_limits = lambda: self.wire.frames.appendleft(CONNECTED)
         with self.assertRaisesRegex(RuntimeError, "peer never disconnected"):
             self.fixture.settle_no_peer(deadline=time.monotonic() + 5)
         self.assertTrue(self.fixture.observed_peers())
@@ -681,9 +688,9 @@ class PassiveCloseTests(unittest.TestCase):
     def test_settle_clears_a_cached_peer_whose_disconnect_was_queued(self) -> None:
         """The cached peer is evidence this owner has not read its own queue yet."""
         self.start()
-        address = bytes([1]) + bytes(6)
-        self.fixture._connected_peers.add((address[1:7][::-1].hex(), address[0]))
-        self.wire.frames.append(BtpFrame(GAP, GAP_DEVICE_DISCONNECTED, 0, address))
+        self.wire.frames.extend((CONNECTED, DISCONNECTED))
+        self.assertEqual(self.fixture.drain_events(limit=1), 1)
+        self.assertEqual(self.fixture.observed_peers(), {("112233445566", 1)})
         self.fixture.settle_no_peer(deadline=time.monotonic() + 5)
         self.assertEqual(self.fixture.observed_peers(), frozenset())
         self.close()
@@ -692,9 +699,8 @@ class PassiveCloseTests(unittest.TestCase):
     def test_settle_refuses_to_wait_out_a_peer_that_stays_connected(self) -> None:
         """Settling is a wait for a fact, never a way to force a close through."""
         self.start()
-        address = bytes([1]) + bytes(6)
         self.wire.peer = True
-        self.wire.frames.append(BtpFrame(GAP, GAP_DEVICE_CONNECTED, 0, address))
+        self.wire.frames.append(CONNECTED)
         with self.assertRaisesRegex(RuntimeError, "peer never disconnected"):
             self.fixture.settle_no_peer(deadline=time.monotonic() + 5)
         with self.assertRaisesRegex(RuntimeError, "peer"):
@@ -832,13 +838,15 @@ class PassiveCloseTests(unittest.TestCase):
         self,
     ) -> None:
         self.start()
-        self.fixture._connected_peers.add(("010203040506", 0))
+        self.wire.frames.append(CONNECTED)
+        self.assertEqual(self.fixture.drain_events(limit=1), 1)
+        self.assertEqual(self.fixture.single_observed_peer(), PEER)
         with self.assertRaisesRegex(RuntimeError, "peer"):
             self.close()
         self.assert_closed_once(stops=0)
 
     def test_borrowed_lease_scope_closes_without_releasing_external_owner(self) -> None:
-        self.fixture._resources.close()
+        self.fixture.close_resources()
         self.wire.events[:] = ["acquire"]
         lock_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(resource_lease, "RESOURCE_LOCK_ROOT", lock_root))
@@ -861,7 +869,7 @@ class PassiveCloseTests(unittest.TestCase):
                 fixture_session=self.plan,
                 lease=lease,
             )
-            self.addCleanup(self.fixture._resources.close)
+            self.addCleanup(self.fixture.close_resources)
             self.start()
             receipt = self.close()
             self.fixture.stop()
@@ -887,7 +895,7 @@ class PassiveCloseTests(unittest.TestCase):
         self.start()
         self.wire.stop_status = b"\x01"
         with (
-            patch.object(self.fixture, "_disconnect_connected_peers") as disconnect,
+            patch.object(self.fixture._peers, "disconnect_all") as disconnect,
             self.assertRaisesRegex(BtpCommandError, "status 0x01"),
         ):
             self.fixture.stop()
@@ -899,23 +907,17 @@ class PassiveCloseTests(unittest.TestCase):
 
     def test_late_event_drain_cannot_grant_a_new_withdrawal_budget(self) -> None:
         self.start()
-        sent = len(self.wire.sent)
-        clock = [100.0]
-
-        def late_drain(**_kwargs):
-            clock[0] = 100.05
-            return 0
-
+        self.clock = [100.0]
+        deadline = self.clock[0] + 0.005
+        self.wire.frames.extend((CONNECTED, DISCONNECTED))
         with (
-            patch.object(
-                direct_fixture.time, "monotonic", side_effect=lambda: clock[0]
-            ),
-            patch.object(self.fixture, "drain_events", side_effect=late_drain),
+            patch.object(time, "monotonic", side_effect=lambda: self.clock[0]),
             self.assertRaises(TimeoutError),
         ):
-            self.fixture.withdraw_advertising(deadline=100.045)
-        self.assertTrue(self.wire.sent[sent:])
-        self.assertFalse(any(frame.service == GAP for frame in self.wire.sent[sent:]))
+            self.fixture.withdraw_advertising(deadline=deadline)
+        self.assertEqual(self.clock[0], deadline)
+        self.assertEqual([(f.service, f.opcode) for f in self.wire.sent], [(255, 0x10)])
+        self.assertFalse(self.fixture.observed_peers())
         self.fixture.require_active_session(self.plan)
 
     def test_expired_ccc_lookup_does_not_read_the_inventory(self) -> None:

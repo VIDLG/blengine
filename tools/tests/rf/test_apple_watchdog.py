@@ -7,10 +7,11 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from nrftest.btp import fault
-from nrftest.testing.fault_emulator import read_receipt
+from nrfix.btp import fault
+from nrfix.testing.fault_emulator import read_receipt
 
 from tests.peripherals.nrf52840.support.hold_fixture import bind
 from tools.rf import apple_watchdog
@@ -20,10 +21,36 @@ class WatchdogTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         case = bind(self.root, role="read-write")
+        self.target = case.fixture.fixture_session
         self.hold = case.fixture.arm_read_hold("read-write")
         self.held = read_receipt(self.hold.ticket, fault.Phase.HELD)
         self.final = read_receipt(
             self.hold.ticket, fault.Phase.RETIRED, fault.Winner.DISCONNECT
+        )
+
+    def test_watchdog_host_uses_the_session_profile_without_reopening_it(self) -> None:
+        profile = self.target.profile_plan
+        self.target.profile_path.unlink()
+        peer = SimpleNamespace(target=self.target)
+        with (
+            patch.object(apple_watchdog.host_command, "start") as start,
+            patch.object(apple_watchdog, "_drive", return_value={}),
+        ):
+            child = start.return_value
+            child.returncode = 0
+            child.communicate.return_value = (
+                b"watchdog_elapsed_ms=30100 watchdog_budget_ms=30000",
+                None,
+            )
+            apple_watchdog._run_test(
+                peer, self.root, self.root / "host", time.monotonic() + 10, "production"
+            )
+        env = start.call_args.kwargs["env"]
+        self.assertEqual(env["BLENG_RF_SESSION"], self.target.session_id)
+        self.assertEqual(env["BLENG_RF_SERVICE"], profile.service_uuid)
+        self.assertEqual(
+            env["BLENG_RF_CHARACTERISTIC"],
+            profile.characteristic_for_role("read-write").uuid,
         )
 
     def test_only_the_held_read_retiring_on_disconnect_is_accepted(self) -> None:

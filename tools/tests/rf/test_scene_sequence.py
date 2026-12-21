@@ -439,6 +439,14 @@ class OrderVocabularyTests(unittest.TestCase):
         self.assertEqual(len(sequence.select_tier(sequence.ORDER, "gate")), 17)
         self.assertEqual(len(sequence.select_tier(sequence.ORDER, "full")), 18)
 
+    def test_quick_is_an_ordered_subset_and_never_the_default(self) -> None:
+        quick = sequence.select_tier(sequence.ORDER, "quick")
+        self.assertEqual(quick, ("io", "disconnect", "write-reject"))
+        self.assertLess(set(quick), set(sequence.select_tier(sequence.ORDER, "smoke")))
+        self.assertEqual(sequence.select_tier(sequence.ORDER, None), sequence.ORDER)
+        with self.assertRaises(sequence.SceneSequenceError):
+            sequence.select_order(quick, "scan")
+
     def test_the_shared_order_is_the_dependency_order(self) -> None:
         position = {name: index for index, name in enumerate(sequence.ORDER)}
         # Discovery before subscription before the read/write path ...

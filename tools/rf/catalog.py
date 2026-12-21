@@ -1,4 +1,4 @@
-"""Canonical 18-scene RF catalog, tiers (`smoke` = 5, `gate` = 17, `full` = 18), and target derivation."""
+"""Canonical RF catalog, selection tiers and target derivation."""
 
 from __future__ import annotations
 

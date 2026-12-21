@@ -14,15 +14,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from nrftest.btp.fault import FaultController
-from nrftest.btp.gap import GapCommands
-from nrftest.btp.gatt import (
+from nrfix.btp.gap import GAP_DEVICE_CONNECTED, GapCommands
+from nrfix.btp.gatt import (
     GattAttribute,
     GattAttributeValue,
+    GattCommands,
+    tester_characteristic_native_permissions,
 )
-from nrftest.btp.session import BtpSession
-from nrftest.fixture import direct as direct_fixture
-from nrftest.testing.fault_emulator import Clock, Wire
+from nrfix.btp.session import BtpSession
+from nrfix.fixture.direct import DirectFixture
+from nrfix.fixture.session import FixtureSession
+from nrfix.profile import CharacteristicPlan
+from nrfix.testing.direct_fixture_resources import activate_emulator
+from nrfix.testing.fault_emulator import Clock, Wire
 
 from .session_receipts import fake_attempt
 
@@ -30,7 +34,6 @@ ROLE = "read-write"
 VALUE_HANDLE = 0x31
 # The managed CCC descriptor sits between its characteristic's value and the next
 # declaration, which is the ordering the real server uses and the resolver relies on.
-VALUE_UUID = "fff10000-0000-1000-8000-00805f9b34fb"
 CCC_HANDLE = 0x33
 CCC_UUID = "2902"
 NEXT_DECLARATION = 0x40
@@ -44,11 +47,12 @@ class Inventory:
     how "the CCC handle came from the table" differs from "the test passed a literal".
     """
 
-    def __init__(self, wire: Wire) -> None:
+    def __init__(self, wire: Wire, target: CharacteristicPlan) -> None:
         self.wire = wire
+        permissions = tester_characteristic_native_permissions(target.permissions)
         self.attributes = (
             GattAttribute(0x0030, 0x01, "2803"),
-            GattAttribute(VALUE_HANDLE, 0x43, VALUE_UUID),
+            GattAttribute(VALUE_HANDLE, permissions, target.uuid),
             GattAttribute(CCC_HANDLE, 0x03, CCC_UUID),
             GattAttribute(NEXT_DECLARATION, 0x01, "2803"),
         )
@@ -76,34 +80,54 @@ class SyntheticHold:
     """The firmware, the fixture that owns it, and the inventory it reads."""
 
     wire: Wire
-    fixture: direct_fixture.DirectFixture
+    fixture: DirectFixture
     inventory: Inventory
 
 
-def bind(root: Path, *, connected: bool = True, role: str = ROLE) -> SyntheticHold:
+def bind_session[T: DirectFixture](
+    fixture_type: type[T],
+    plan: FixtureSession,
+    wire: Wire,
+    gatt: Inventory | GattCommands,
+    handles: dict[str, int],
+    *,
+    connected: bool = False,
+) -> T:
+    """Activate on an idle controller before the central can connect."""
+    fixture = object.__new__(fixture_type)
+    fixture._fixture_session = plan
+    fixture._profile = plan.profile_plan
+    fixture._advertising_state = None
+    fixture._session = BtpSession(wire)
+    fixture._gatt = gatt
+    fixture._gap = GapCommands(fixture._session)
+    activate_emulator(fixture, handles)
+    if connected:
+        wire.gap(GAP_DEVICE_CONNECTED)
+        fixture.drain_events()
+    return fixture
+
+
+def bind(
+    root: Path,
+    *,
+    connected: bool = True,
+    role: str = ROLE,
+    fixture_type: type[DirectFixture] = DirectFixture,
+    plan: FixtureSession | None = None,
+) -> SyntheticHold:
     """One fixture whose BTP session is the synthetic v2 firmware, not a serial port.
 
-    `root` is an empty directory the caller owns: the session receipt lives there, so the
-    test that created it decides when it disappears instead of this module holding a
-    lifetime it cannot observe.
+    Use the scene's frozen plan if supplied. Otherwise create a synthetic session
+    and receipt in the caller's empty directory.
     """
-    attempt = fake_attempt(root)
+    if plan is None:
+        plan = fake_attempt(root).plan
+    target = plan.profile_plan.characteristic_for_role(role)
     wire = Wire(Clock(), "")
-    if connected:
-        wire.gap(direct_fixture.GAP_DEVICE_CONNECTED)
-    inventory = Inventory(wire)
-    fixture = object.__new__(direct_fixture.DirectFixture)
-    fixture._fixture_session = attempt.plan
-    fixture._session = BtpSession(wire)
-    fixture._gatt = inventory
-    fixture._gap = GapCommands(fixture._session)
-    fixture._connected_peers = set()
-    fixture._started = True
-    fixture._stopping = False
-    fixture._stop_requested = False
-    fixture._mutation_allowed = True
-    fixture._role_handles = {role: VALUE_HANDLE}
-    # The provider observes the connection before any host ARM, exactly as the firmware
-    # requires: GET_LIMITS is the receipt that carries the live peer.
-    FaultController(fixture._session, attempt.plan.session_id).get_limits()
+    wire.remote_value = target.initial_value
+    inventory = Inventory(wire, target)
+    fixture = bind_session(
+        fixture_type, plan, wire, inventory, {role: VALUE_HANDLE}, connected=connected
+    )
     return SyntheticHold(wire, fixture, inventory)

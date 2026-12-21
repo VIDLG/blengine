@@ -16,8 +16,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock, patch
 
-from nrftest import profile as nrf_profile
-from nrftest.btp.fault import Decision, Phase
+from nrfix import profile as nrf_profile
+from nrfix.btp.fault import Decision, Phase
 
 from tools.platform.android.candidate import PinnedCleanup
 from tools.rf import (
@@ -29,84 +29,7 @@ from tools.rf import (
     probe_tauri,
 )
 from tools.scenes import receipts
-
-
-def pair_receipt(plan: dict) -> dict:
-    read = nrf_profile.multifunction_profile("a").characteristic_for_role("read-only")
-    value = f'char {read.uuid} read "{read.initial_value.decode()}" ({read.initial_value.hex(" ")})Read'
-    return {
-        "run_id": plan["run_id"],
-        "driver": "tauri",
-        "scene": plan["scene"],
-        "mode": "dashboard",
-        "verdict": "passed",
-        "resources": {
-            "connections": 0,
-            "pending_io": 0,
-            "callbacks": 0,
-            "peripherals": 0,
-        },
-        "steps": [
-            {
-                "index": i,
-                "ok": True,
-                "op": step["op"],
-                "step": step.copy(),
-                "observed": {"texts": [value]}
-                if step.get("as") in ("first_value", "surviving_value")
-                else {},
-            }
-            for i, step in enumerate(plan["steps"])
-        ],
-        "observations": {
-            "first_link": "connection 2",
-            "second_link": "connection 3",
-            "surviving_link": "connection 3",
-            "first_value": value,
-            "surviving_value": value,
-        },
-    }
-
-
-def native_receipt(plan: dict, driver: str) -> dict:
-    read = nrf_profile.multifunction_profile("a").characteristic_for_role("read-only")
-    records = []
-    for index, step in enumerate(plan["steps"]):
-        if step["op"] == "handoff":
-            observed = {"handoff": step["action"]}
-        else:
-            phase = step["phase"]
-            observed = {"phase": phase}
-            if phase == "open":
-                observed.update(a="link-1", b="link-2")
-            if phase in ("readA", "leaveA"):
-                observed["link"] = "link-1"
-            if phase in ("finishB", "survivorB"):
-                observed["link"] = "link-2"
-            if phase in ("readA", "finishB", "survivorB"):
-                observed["hex"] = read.initial_value.hex()
-            if phase == "close":
-                observed["zero"] = True
-        records.append(
-            {
-                "index": index,
-                "op": step["op"],
-                "step": deepcopy(step),
-                "ok": True,
-                "observed": observed,
-                "elapsed_ms": 1,
-            }
-        )
-    return {
-        "schema_version": receipts.SCHEMA_VERSION,
-        "driver": driver,
-        "run_id": plan["run_id"],
-        "scene": plan["scene"],
-        "verdict": "passed",
-        "failure": None,
-        "steps": records,
-        "observations": {},
-    }
+from tools.tests.support.dual_probe import native_receipt, pair_receipt
 
 
 class NativeProbeTests(unittest.TestCase):
@@ -353,17 +276,11 @@ class MobileProbeTests(unittest.TestCase):
         self.ios = self.enterContext(patch.object(probe.ios_ipc, "run_harness_plan"))
         self.open = self.enterContext(patch.object(probe, "_open"))
         self.prepare = self.enterContext(patch.object(probe, "prepare_peers"))
-        self.prepare.return_value = {
-            k: (Mock(session_id=k, profile_path=Path(k)), Mock()) for k in "ab"
-        }
         self.profiles = {k: nrf_profile.multifunction_profile(k) for k in "ab"}
-        self.load_profile = self.enterContext(
-            patch.object(
-                probe.fixture_session,
-                "load_session_profile",
-                side_effect=lambda contract, path: self.profiles[path.name],
-            )
-        )
+        self.prepare.return_value = {
+            k: (SimpleNamespace(session_id=k, profile_plan=profile), Mock())
+            for k, profile in self.profiles.items()
+        }
         self.start = self.enterContext(patch.object(probe, "start_peer"))
         self.a, self.b = Mock(), Mock()
         self.start.side_effect = [self.a, self.b]
@@ -512,8 +429,9 @@ class MobileProbeTests(unittest.TestCase):
         self.open.assert_not_called()
 
     def test_managed_pair_uses_frozen_profiles_for_generation_and_verification(self):
-        for slot, profile in self.profiles.items():
-            self.profiles[slot] = replace(
+        for fixture, _ in self.prepare.return_value.values():
+            profile = fixture.profile_plan
+            fixture.profile_plan = replace(
                 profile, local_name=profile.local_name + "-frozen"
             )
         self.android.side_effect = lambda **kw: native_receipt(
@@ -522,14 +440,14 @@ class MobileProbeTests(unittest.TestCase):
         self.assertEqual(cli.main(self.args(surface="flutter")), 0)
         target = self.android.call_args.kwargs["plan"]["steps"][0]["target"]
         for slot, (fixture, _) in self.prepare.return_value.items():
-            self.load_profile.assert_any_call(fixture.contract, fixture.profile_path)
             self.assertEqual(
-                target["name" + slot.upper()], self.profiles[slot].local_name
+                target["name" + slot.upper()], fixture.profile_plan.local_name
             )
 
     def test_tauri_profile_mismatch_fails_before_install(self):
-        self.profiles["b"] = replace(
-            self.profiles["b"], local_name=self.profiles["b"].local_name + "-other"
+        fixture, _ = self.prepare.return_value["b"]
+        fixture.profile_plan = replace(
+            fixture.profile_plan, local_name=fixture.profile_plan.local_name + "-other"
         )
         self.assertEqual(cli.main(self.args()), 1)
         self.assertIn("selector", self.result()["error"])
@@ -591,7 +509,9 @@ class MobileProbeTests(unittest.TestCase):
             usb.assert_not_called()
 
     def test_port_drift_prevents_serial_open(self):
-        target = Mock(port="offline", resource_identity="jlink:1")
+        target = SimpleNamespace(
+            port="offline", resource_identity="jlink:1", profile_plan=self.profiles["a"]
+        )
         with (
             patch.object(
                 probe_fixture.resource_lease,

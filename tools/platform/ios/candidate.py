@@ -281,9 +281,8 @@ class IosCandidateOwner:
     def _running_pids(self, receipt: Path) -> list[int]:
         """Processes this bundle owns, matched from the installed inventory plus PATH.
 
-        Process inventory need not include bundle IDs, so the installed directory of our
-        own bundle id and the executable name are both accepted evidence; anything else is
-        left alone.
+        A basename collision can block installation but cannot authorize termination.
+        A previous build may have a different executable name in the same bundle.
         """
         installed = self._sdk(
             ios_sdk.devicectl_device_apps(
@@ -334,6 +333,15 @@ class IosCandidateOwner:
                 or Path(path).name == self._executable
                 or (old_directory is not None and path.startswith(old_directory + "/"))
             ):
+                if self._release_running and (
+                    old_directory is None
+                    or Path(path).parent != Path(old_directory)
+                    or row.get("bundleIdentifier") not in (None, self._bundle_id)
+                    or running
+                ):
+                    raise RuntimeError(
+                        "ambiguous running iOS App identity; refusing release"
+                    )
                 running.append(row["processIdentifier"])
         return running
 
@@ -512,8 +520,8 @@ class IosCandidateOwner:
         this lane the driver runs inside the same test process; the scene receipt is what
         shows the App actually answered.
 
-        Returns the full-tier checkpoint. A scene cannot take the cheaper per-click tier
-        between its own taps, so the checkpoint belongs at scene entry and exit.
+        Use the full checkpoint at scene entry and exit. Only a live host handoff
+        inside that interval may use inspect_running_identity on this binding.
         """
         if self._binding_attempted:
             raise RuntimeError(
@@ -555,31 +563,47 @@ class IosCandidateOwner:
             to close a process it can no longer prove. A scene-budget expiry is not that —
             it is re-raised untouched so cleanup can still run under its own budget.
             """
-            budget = (
-                self._deadline if deadline is None else min(deadline, self._deadline)
+            self._check_native_identity(
+                identity, require_owner, deadline, pinned_only=False
             )
-            with self._checking():
-                # The owner's own liveness comes first: a retired candidate or a lost phone
-                # lease is not a device question.
-                self._guard()
-                current = ios_sdk.read_app_identity(
-                    device=self._device,
-                    run_id=self._run_id,
-                    bundle_id=self._bundle_id,
-                    install_receipt=self.install_receipt,
-                    launch_receipt=self.launch_receipt,
-                    attempt=self._attempt,
-                    expected_identity=identity,
-                    require_owner=require_owner,
-                    cwd=self._cwd,
-                    deadline=budget,
-                )
-                if current != identity:
-                    raise RuntimeError(
-                        "iOS pinned App process/install identity changed"
-                    )
 
         return require_current
+
+    def inspect_running_identity(self, *, deadline: float) -> None:
+        """Check an already bound process inside a time-limited fixture handoff."""
+        self.require_candidate_provenance()
+        if self._identity is None:
+            raise RuntimeError("iOS handoff requires a bound native App")
+        self._check_native_identity(
+            self._identity, self._require_phone_owner, deadline, pinned_only=True
+        )
+
+    def _check_native_identity(
+        self,
+        identity: ios_sdk.IosAppIdentity,
+        require_owner: Callable[[], None],
+        deadline: float | None,
+        *,
+        pinned_only: bool,
+    ) -> None:
+        budget = self._deadline if deadline is None else min(deadline, self._deadline)
+        with self._checking():
+            self._guard()
+            current = ios_sdk.read_app_identity(
+                device=self._device,
+                run_id=self._run_id,
+                bundle_id=self._bundle_id,
+                install_receipt=self.install_receipt,
+                launch_receipt=self.launch_receipt,
+                attempt=self._attempt,
+                expected_identity=identity,
+                require_owner=require_owner,
+                cwd=self._cwd,
+                deadline=budget,
+                pinned_only=pinned_only,
+            )
+            if current != identity:
+                raise RuntimeError("iOS pinned App process/install identity changed")
 
     def finalize(
         self,

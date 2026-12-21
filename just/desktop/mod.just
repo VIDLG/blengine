@@ -163,36 +163,41 @@ apple-scenes filter="":
     BLENG_RADIO_COORDINATION="$root/.work/apple-coordination-a" \
     pnpm run test {{ if filter != "" { "-g " + quote(filter) } else { "" } }}
 
-# The three peer-side fault plans against the Rust Apple backend, each with its own fixture mode
-# and its own peer receipt. Physical control and real radio; never part of a gate.
+# The desktop rejection plans now use the pinned Rust nrfix owner. Native inputs are explicit;
+# missing pins fail before opening a transport. Physical control and real radio; never a gate.
 [macos]
-apple-faults: web apple-build
-    python -m tools.desktop.faults --daemon {{ quote(apple_target_dir + "/debug/bleng-desktop") }}
+apple-faults *args: web apple-build
+    python -m tools.desktop.native_faults --daemon {{ quote(apple_target_dir + "/debug/bleng-desktop") }} {{ args }}
 
-# The two-peer radio scenes against the Rust Apple backend: both DKs advertising at once.
-# The pair is managed by `multi_fixture` (it records exactly the processes it started) and is
-# released on exit. Physical control; never part of a gate.
+# Native basic single-peer scenes through the desktop daemon/browser carrier.
 [macos]
-apple-two-peers:
-    #!/usr/bin/env sh
-    set -eu
-    root=$(pwd)
-    python -m tests.peripherals.nrf52840.provider stop >/dev/null 2>&1 || true
-    a=$(python -m tests.peripherals.nrf52840.desktop_session --slot a | tail -1)
-    b=$(python -m tests.peripherals.nrf52840.desktop_session --slot b | tail -1)
-    echo "pair sessions: $a $b"
-    python -m tests.peripherals.nrf52840.multi_fixture start \
-        --work-root "$root/.work/apple-pair" \
-        --fixture-request "dk_a=$a" \
-        --fixture-request "dk_b=$b"
-    trap 'cd "$root" && python -m tests.peripherals.nrf52840.multi_fixture stop --work-root "$root/.work/apple-pair" || true' EXIT
-    apple_dir={{ quote(apple_target_dir) }}
-    case "$apple_dir" in
-        /*) ;;
-        *) apple_dir="$root/$apple_dir" ;;
-    esac
-    cd tests/consumers/desktop
-    BLENG_DESKTOP_BIN="$apple_dir/debug/bleng-desktop" \
-    BLENG_DESKTOP_BACKEND=apple \
-    BLENG_DESKTOP_SCENES=radio \
-    pnpm run test -g "scene radio-(two-links|two-peers)"
+apple-native-basic-scenes *args: web apple-build
+    python -m tools.desktop.native_basic --daemon {{ quote(apple_target_dir + "/debug/bleng-desktop") }} {{ args }}
+
+# Explicit alias retained for scripts that already name the native lane.
+[macos]
+apple-native-faults *args:
+    just desktop::apple-faults {{ args }}
+
+# Native Rust fixture passive-disconnect using the Tauri Apple workbench window.
+# Requires explicit Rust CLI/manifest/profile/snapshot pins; never falls back to DirectFixture.
+[macos]
+workbench_apple_target_dir := target_dir + "/tauri-apple"
+
+apple-native-recovery *args:
+    just tauri::apple-window-build
+    python -m tools.desktop.native_recovery --window {{ quote(workbench_apple_target_dir + "/debug/bleng-desktop-window") }} {{ args }}
+
+# Native Rust-fixture two-peer scenes. Each DK gets its own manifest, profile, port, probe and
+# opening snapshot. Both workbench-window and daemon browser carriers are supported.
+[macos]
+apple-native-two-peers *args:
+    just tauri::apple-window-build
+    python -m tools.desktop.native_two_peers --window {{ quote(workbench_apple_target_dir + "/debug/bleng-desktop-window") }} {{ args }}
+
+# Public two-peer entry now uses the Rust fixture owner; invoke once per reviewed scene.
+[macos]
+apple-two-peers *args:
+    just tauri::apple-window-build
+    python -m tools.desktop.native_two_peers --window {{ quote(workbench_apple_target_dir + "/debug/bleng-desktop-window") }} --scene radio-two-links {{ args }}
+    python -m tools.desktop.native_two_peers --window {{ quote(workbench_apple_target_dir + "/debug/bleng-desktop-window") }} --scene radio-two-peers {{ args }}

@@ -20,10 +20,10 @@
 # android_root = "~/Library/Android/sdk"
 
 [tools]
-# nrfutil_home = "/path/to/nrftest/.work/firmware-tools/nrfutil-8.2.1"
+# nrfutil_home = "/path/to/nrfix/.work/firmware-tools/nrfutil-8.2.1"
 
 [peripheral_nrf52840]
-# Single-DK recipes may use this legacy selection when nrftest.local.toml
+# Single-DK recipes may use this legacy selection when nrfix.local.toml
 # already selects the unique application device.
 # port = "/dev/cu.usbmodem..."
 # Independent nRF52840 sniffer port; this belongs only in ignored local config.

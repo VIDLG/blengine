@@ -1,4 +1,4 @@
-//! The GATT watchdog's **expiry** path against the real nRF52840 fixture.
+//! Fixture expiry, GATT watchdog expiry and queued cancellation against a real held read.
 //!
 //! Run `pixi run just peripheral::apple-watchdog` with a powered DK-A and Bluetooth
 //! permission for the test binary. The host owns the lease and the v2 ATT ticket.
@@ -7,48 +7,33 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bleng_backend_apple::AppleBackend;
 use bleng_core::{
-    AdapterState, BleErrorCategory, BleEvent, BluetoothUuid, CommandDispatchError, CommandId,
-    ConnectionId, ConnectionState, ConnectionStateResult, DiscoverGattCommand, GattDatabase,
-    GattSessionId, InitializeCommand, ReadCharacteristicCommand, ScanOptions, ScanSessionId,
-    StartScanCommand, StopScanCommand,
+    AdapterState, BackendGate, BleErrorCategory, BleEvent, BluetoothUuid, CancelOutcome,
+    CommandDispatchError, CommandId, ConnectionId, ConnectionState, ConnectionStateResult,
+    DiscoverGattCommand, GattDatabase, GattSessionId, InitializeCommand, ReadCharacteristicCommand,
+    ScanOptions, ScanSessionId, StartScanCommand, StopScanCommand,
 };
 
 use bleng_backend_kit::DEFAULT_IO_TIMEOUT;
 
-fn publish(directory: &Path, name: &str, session: &str) {
-    let temporary = directory.join(format!("{name}.tmp"));
-    std::fs::write(&temporary, session).expect("write handoff");
-    std::fs::rename(temporary, directory.join(name)).expect("publish handoff");
+use common::{publish, wait_for_marker};
+
+struct HeldRead {
+    gate: Arc<BackendGate>,
+    events: common::Events,
+    coordination: PathBuf,
+    session: String,
+    read: ReadCharacteristicCommand,
+    watchdog: Duration,
+    started: Instant,
 }
 
-fn wait_for_marker(directory: &Path, name: &str, session: &str, timeout: Duration) {
-    let path = directory.join(name);
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if path.is_file() {
-            assert_eq!(
-                std::fs::read_to_string(&path).expect("read handoff"),
-                session
-            );
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!(
-        "the fixture never published {} in {}",
-        name,
-        directory.display()
-    );
-}
-
-#[test]
-#[ignore = "needs the nRF52840 multifunction fixture and a human-granted privacy permission"]
-fn retires_a_link_whose_read_never_completes() {
+fn start_held_read() -> HeldRead {
     let coordination = common::coordination_directory("pixi run just peripheral::apple-watchdog");
     let session = std::env::var("BLENG_RF_SESSION").expect("frozen fixture session ID");
     let service =
@@ -159,16 +144,189 @@ fn retires_a_link_whose_read_never_completes() {
 
     publish(&coordination, "discovered", &session);
     wait_for_marker(&coordination, "armed", &session, Duration::from_secs(8));
-    let read_command = CommandId { value: 9 };
+    let read = ReadCharacteristicCommand {
+        command_id: CommandId { value: 9 },
+        connection_id: connection,
+        gatt_session_id: gatt_session,
+        characteristic_id: target,
+    };
     let started = Instant::now();
-    gate.dispatch(ReadCharacteristicCommand {
+    gate.dispatch(read).expect("read the held characteristic");
+    HeldRead {
+        gate,
+        events,
+        coordination,
+        session,
+        read,
+        watchdog,
+        started,
+    }
+}
+
+impl HeldRead {
+    fn expected_read(&self) -> Vec<u8> {
+        std::fs::read(self.coordination.join("expected-read")).expect("frozen read value")
+    }
+
+    fn read_event(&self, command: CommandId, timeout: Duration) -> Option<BleEvent> {
+        self.events.wait(timeout, |event| {
+            event.command_id() == Some(command)
+                || matches!(event, BleEvent::CharacteristicRead { .. })
+        })
+    }
+
+    fn verify_read(&self, command_id: CommandId, expected: &[u8]) {
+        assert_eq!(
+            self.read_event(command_id, Duration::from_secs(5)),
+            Some(BleEvent::CharacteristicRead {
+                command_id,
+                connection_id: self.read.connection_id,
+                gatt_session_id: self.read.gatt_session_id,
+                characteristic_id: self.read.characteristic_id,
+                value: expected.to_vec(),
+            })
+        );
+    }
+
+    fn reread_and_verify(&self, expected: &[u8]) {
+        let next = ReadCharacteristicCommand {
+            command_id: CommandId { value: 11 },
+            ..self.read
+        };
+        self.gate
+            .dispatch(next)
+            .expect("read again on the same link");
+        self.verify_read(next.command_id, expected);
+    }
+
+    fn disconnect_and_dispose(self) {
+        let disconnect = CommandId { value: 12 };
+        self.gate
+            .dispatch(bleng_core::DisconnectCommand {
+                command_id: disconnect,
+                connection_id: self.read.connection_id,
+            })
+            .expect("disconnect");
+        self.events
+            .wait(Duration::from_secs(10), |event| {
+                matches!(event, BleEvent::ConnectionStateChanged {
+                    command_id: Some(command),
+                    connection_id,
+                    result: ConnectionStateResult::Ok { state: ConnectionState::Disconnected },
+                } if *command == disconnect && *connection_id == self.read.connection_id)
+            })
+            .expect("disconnected by the matching command");
+        dispose(&self.gate, &self.coordination, &self.session);
+    }
+}
+
+fn dispose(gate: &BackendGate, coordination: &Path, session: &str) {
+    gate.dispose().expect("dispose");
+    let counts = gate.active_resource_counts();
+    assert!(
+        !counts.is_empty() && counts.iter().all(|(_, count)| *count == 0),
+        "{counts:?}"
+    );
+    publish(coordination, "disposed", session);
+}
+
+#[test]
+#[ignore = "requires a managed fixture that holds the read for 2000 ms without release"]
+fn held_read_expires_without_release() {
+    const HOLD: Duration = Duration::from_millis(2000);
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    let held = start_held_read();
+    // A slow coordinator must not make an early ATT rejection look like a full hold.
+    let (terminal, elapsed) = std::thread::scope(|scope| {
+        scope.spawn(|| wait_for_marker(&held.coordination, "held", &held.session, LIMIT));
+        let remaining = LIMIT.saturating_sub(held.started.elapsed());
+        let terminal = held.read_event(held.read.command_id, remaining);
+        (terminal, held.started.elapsed())
+    });
+    let Some(BleEvent::CommandCompleted {
+        command_id,
+        error: Some(error),
+    }) = terminal
+    else {
+        panic!("held read did not return the expected ATT failure: {terminal:?}");
+    };
+    assert_eq!(command_id, held.read.command_id);
+    assert_eq!(error.category, BleErrorCategory::Gatt);
+    assert_eq!(
+        error
+            .platform_details
+            .as_ref()
+            .and_then(|detail| detail.att_code),
+        Some(0x0e)
+    );
+    assert!(
+        elapsed >= HOLD - Duration::from_millis(200) && elapsed <= LIMIT && elapsed < held.watchdog,
+        "unexpected held read duration: {elapsed:?}"
+    );
+    println!("held_elapsed_ms={}", elapsed.as_millis());
+    publish(&held.coordination, "expired", &held.session);
+
+    held.reread_and_verify(&held.expected_read());
+    publish(&held.coordination, "read-verified", &held.session);
+    held.disconnect_and_dispose();
+}
+
+#[test]
+#[ignore = "requires a fixture that releases the held read on the cancelled marker"]
+fn cancels_only_the_queued_read() {
+    let held = start_held_read();
+    let expected = held.expected_read();
+    wait_for_marker(
+        &held.coordination,
+        "held",
+        &held.session,
+        Duration::from_secs(5),
+    );
+    let queued = CommandId { value: 10 };
+    held.gate
+        .dispatch(ReadCharacteristicCommand {
+            command_id: queued,
+            ..held.read
+        })
+        .unwrap();
+    assert_eq!(
+        held.gate.cancel_operation(queued).unwrap(),
+        CancelOutcome::Requested
+    );
+    assert_eq!(
+        held.gate.cancel_operation(held.read.command_id).unwrap(),
+        CancelOutcome::NotCancellable
+    );
+    let terminal = held.read_event(queued, Duration::from_secs(2));
+    assert!(
+        matches!(terminal, Some(BleEvent::CommandCompleted { error: Some(error), .. }) if error.category == BleErrorCategory::Cancelled)
+    );
+    publish(&held.coordination, "cancelled", &held.session);
+
+    held.verify_read(held.read.command_id, &expected);
+    held.reread_and_verify(&expected);
+    held.disconnect_and_dispose();
+}
+
+#[test]
+#[ignore = "needs the nRF52840 multifunction fixture and a human-granted privacy permission"]
+fn retires_a_link_whose_read_never_completes() {
+    let HeldRead {
+        gate,
+        events,
+        coordination,
+        session,
+        read,
+        watchdog,
+        started,
+    } = start_held_read();
+    let ReadCharacteristicCommand {
         command_id: read_command,
         connection_id: connection,
         gatt_session_id: gatt_session,
         characteristic_id: target,
-    })
-    .expect("read the held characteristic");
-
+    } = read;
     let terminal = events
         .wait(watchdog + Duration::from_secs(5), |event| {
             matches!(
@@ -227,13 +385,7 @@ fn retires_a_link_whose_read_never_completes() {
         .expect("watchdog did not retire the matching native link before disposal");
     publish(&coordination, "disconnected", &session);
     wait_for_marker(&coordination, "retired", &session, Duration::from_secs(8));
-    gate.dispose().expect("dispose");
-    let counts = gate.active_resource_counts();
-    assert!(
-        !counts.is_empty() && counts.iter().all(|(_, count)| *count == 0),
-        "{counts:?}"
-    );
-    publish(&coordination, "disposed", &session);
+    dispose(&gate, &coordination, &session);
     println!("watchdog_budget_ms={}", watchdog.as_millis());
     println!("watchdog_elapsed_ms={}", elapsed.as_millis());
 }

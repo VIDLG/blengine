@@ -22,14 +22,14 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Self
-from unittest.mock import ANY, patch
+from unittest.mock import ANY, Mock, patch
 
-from nrftest.fixture.direct import AdvertisingCloseReceipt
+from nrfix.fixture.direct import AdvertisingCloseReceipt
+from nrfix.profile import multifunction_profile
 
 from tools.platform.android import adb, candidate, sdk
 from tools.rf import android_runner as bleng_android_scan
 from tools.rf import android_session, probe
-from tools.rf import targets as rf_targets
 from tools.rf.evidence import (
     IO_SCENE,
     NOTIFICATION_SCENE,
@@ -42,11 +42,7 @@ APP_ID = "dev.blengine.reactnative.host"
 ACTIVITY = "dev.blengine.reactnative.host.MainActivity"
 FIXTURE_PORT = "/dev/cu.usbmodem0010000001011"
 FIXTURE_IDENTITY = "jlink:1000000101"
-SERVICE_UUID = "fff00000-0000-4000-8000-000000000000"
-SUBSCRIPTION_UUID = "fff00000-0000-4000-8000-000000000001"
-IO_UUID = "fff00000-0000-4000-8000-000000000002"
-IO_PAYLOAD = b"\x01\x02"
-NOTIFY_VALUE = "1 bytes [ef]"
+PROFILE = multifunction_profile("a")
 # The service-data section the profile declares: a 16-bit vendor UUID and a two-byte payload.
 SERVICE_DATA = ("fe00", b"\xb1\xeb")
 
@@ -145,16 +141,18 @@ class _FakeHost:
 class _FakePlan:
     def __init__(self, attempt: Path, session_id: str) -> None:
         self.session_id = session_id
+        self.root = attempt / "fixture"
         self.port = FIXTURE_PORT
         self.resource_identity = FIXTURE_IDENTITY
         self.profile_path = attempt / "fixture/profile.json"
+        self.profile_plan = PROFILE
         self.receipt_path = attempt / "fixture/receipt.json"
         self.contract = _FakeContract()
 
 
 class _FakeContract:
-    local_name = "RF-Test-A"
-    service_uuid = SERVICE_UUID
+    local_name = PROFILE.local_name
+    service_uuid = PROFILE.service_uuid
     fixture_role = "multifunction-rf"
 
 
@@ -183,7 +181,8 @@ class _FakeFixture:
         self.started = False
         self.resources_closed = False
 
-    def start(self, *, deadline: float) -> None:
+    def start(self, *, deadline: float, before_mutations) -> None:
+        before_mutations()
         self.events.append("fixture.start")
         self.started = True
 
@@ -237,7 +236,9 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
 
         self.enterContext(
             patch.object(
-                bleng_android_scan, "preflight_fixture", return_value=SERVICE_UUID
+                bleng_android_scan,
+                "preflight_fixture",
+                return_value=PROFILE.service_uuid,
             )
         )
         self.enterContext(
@@ -291,39 +292,7 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
         self.enterContext(
             patch.object(bleng_android_scan, "InProcessAndroidSceneDriver", _FakeDriver)
         )
-        self.enterContext(
-            patch.object(
-                rf_targets,
-                "subscription_target",
-                return_value=(SUBSCRIPTION_UUID, "notify", NOTIFY_VALUE),
-            )
-        )
-        self.enterContext(
-            patch.object(rf_targets, "io_target", return_value=(IO_UUID, IO_PAYLOAD))
-        )
-        self.enterContext(
-            patch.object(
-                rf_targets,
-                "read_write_target",
-                return_value=(IO_UUID, b"\x00"),
-            )
-        )
-        self.enterContext(
-            patch.object(
-                rf_targets.fixture_session,
-                "load_session_profile",
-                return_value=SimpleNamespace(
-                    local_name="RF-Test-A", service_data=SERVICE_DATA
-                ),
-            )
-        )
-        self.enterContext(
-            patch.object(
-                bleng_android_scan,
-                "advertising_manufacturer_data",
-                return_value=None,
-            )
-        )
+
         self.enterContext(
             patch.object(bleng_android_scan, "run_prepared_scene", self._run_scene)
         )
@@ -401,7 +370,7 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
 
     # --- actions -------------------------------------------------------------------
 
-    def scan(self, *, scene=SCAN_SCENE) -> dict:
+    def scan(self, *, scene=SCAN_SCENE, session=None) -> dict:
         path = bleng_android_scan.run_android_scene(
             surface="rn",
             device=DEVICE,
@@ -423,6 +392,7 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
             cwd=self.root,
             run_id=self.run_id,
             scene=scene,
+            session=session,
         )
         self.assertEqual(path, self.output / self.run_id)
         return self.published[-1]["result"]
@@ -597,13 +567,21 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
         self.assertEqual(
             call["scene_driver"].kwargs["expected_service_data"], SERVICE_DATA
         )
+        self.assertEqual(
+            call["scene_driver"].kwargs["expected_manufacturer_data"],
+            PROFILE.manufacturer_data,
+        )
 
     def test_subscription_scene_target_comes_from_the_profile_role(self) -> None:
         self.scan(scene=NOTIFICATION_SCENE)
         (call,) = self.scene_calls
         self.assertEqual(
             call["scene_driver"].kwargs["subscription"],
-            {"uuid": SUBSCRIPTION_UUID, "mode": "notify", "value": NOTIFY_VALUE},
+            {
+                "uuid": PROFILE.characteristic_for_role("updates").uuid,
+                "mode": "notification",
+                "value": PROFILE.notification_value.hex(),
+            },
         )
         self.assertIsNone(call["scene_driver"].kwargs["gatt"])
 
@@ -611,7 +589,9 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
         self.scan(scene=IO_SCENE)
         (call,) = self.scene_calls
         gatt = call["scene_driver"].kwargs["gatt"]
-        self.assertEqual(gatt["uuid"], IO_UUID)
+        self.assertEqual(
+            gatt["uuid"], PROFILE.characteristic_for_role("read-write").uuid
+        )
         self.assertEqual(gatt["write"], "7")
         self.assertEqual(gatt["write_no_response"], "8")
         self.assertIsNone(call["scene_driver"].kwargs["subscription"])
@@ -715,8 +695,145 @@ class AndroidManagedScanProducerTests(unittest.TestCase):
         self.assertEqual(result["phone_status"], "quarantined")
         self.assertIn(("candidate.finalize", True), self.events)
 
+    def test_unverified_start_still_closes_and_cannot_pass(self) -> None:
+        with patch.object(
+            bleng_android_scan.fixture_session,
+            "verify_receipt",
+            side_effect=RuntimeError("foreign proof"),
+        ):
+            result = self.scan()
+        self.assertIn("foreign proof", result["primary_error"])
+        self.assertEqual(result["fixture_status"], "failed")
+        self.assertEqual(result["cleanup_errors"], [])
+        self.assertTrue(result["fixture_close"]["advertising_inactive"])
+        root = self.output / self.run_id / "fixture"
+        self.assertEqual(
+            json.loads((root / "start.json").read_bytes())["status"], "failed"
+        )
+        self.assertEqual(
+            json.loads((root / "close.json").read_bytes())["status"], "passed"
+        )
+        self.assertNotIn("candidate.install-launch", self.events)
+
+    def test_failed_start_publication_preserves_verification_error_and_close(self):
+        with (
+            patch.object(
+                bleng_android_scan.fixture_session,
+                "verify_receipt",
+                side_effect=RuntimeError("receipt rejected"),
+            ),
+            patch("tools.rf.runner.publish_new_json", side_effect=OSError("disk full")),
+        ):
+            result = self.scan()
+        self.assertIn("receipt rejected", result["primary_error"])
+        self.assertIn(
+            "fixture.start-record: OSError: disk full", result["cleanup_errors"]
+        )
+        self.assertEqual(result["fixture_status"], "failed")
+        self.assertTrue(result["fixture_close"]["resources_closed"])
+        self.assertEqual(self.scene_calls, [])
+
+    def test_failed_post_start_guard_and_passive_close_are_both_recorded(self) -> None:
+        with (
+            patch.object(
+                _FakeFixture,
+                "require_active_session",
+                side_effect=RuntimeError("lease lost"),
+            ),
+            patch.object(
+                _FakeFixture,
+                "stop_advertising_and_close",
+                side_effect=OSError("stop failed"),
+            ) as stop,
+        ):
+            result = self.scan()
+        stop.assert_called_once()
+        self.assertTrue(self.fixture.resources_closed)
+        self.assertIn("lease lost", result["primary_error"])
+        self.assertIn("stop failed", result["cleanup_errors"][0])
+        self.assertIsNone(result["fixture_close"])
+
+    def borrowed(self):
+        session_id = str(uuid.uuid4())
+        root = self.output / "session" / session_id
+        root.mkdir(parents=True)
+        phone = _FakePhone(DEVICE, session_id, root / "phone.json", self.events)
+        phone.acquire()
+        owner = Mock()
+        owner.require_scan_handoff.return_value = {
+            "platform": "android",
+            "sha256": self.apk_sha256,
+            "evidence_directory": str(root / "candidate"),
+        }
+        permissions = Mock(
+            device=DEVICE,
+            run_id=session_id,
+            package=APP_ID,
+            prepared=True,
+            finished=False,
+        )
+        permissions.controller.use_root = True
+        return android_session.AndroidSceneSession(
+            session_id=session_id,
+            app_id=APP_ID,
+            activity=ACTIVITY,
+            apk_sha256=self.apk_sha256,
+            frozen=root / "candidate.apk",
+            phone=phone,
+            permission_scope=permissions,
+            candidate=owner,
+            attempt=root,
+            deadline=time.monotonic() + 60,
+        )
+
+    def test_borrowed_scene_uses_the_earlier_deadline_and_keeps_the_lease(self):
+        session = self.borrowed()
+        with patch.object(
+            _FakeFixture, "start", autospec=True, side_effect=_FakeFixture.start
+        ) as start:
+            result = self.scan(session=session)
+        self.assertEqual(start.call_args.kwargs["deadline"], session.deadline)
+        self.assertEqual(self.scene_calls[0]["deadline"], session.deadline)
+        self.assertEqual(result["phone_status"], "borrowed")
+        self.assertNotIn("phone.finish", self.events)
+        session.permission_scope.finish.assert_not_called()
+        session.candidate.finalize.assert_not_called()
+
+    def test_invalid_android_borrow_never_leases_the_dk(self):
+        for field, value in (
+            ("deadline", float("nan")),
+            ("deadline", time.monotonic() - 1),
+            ("activity", "other.Activity"),
+            ("app_id", "other.app"),
+            ("apk_sha256", "0" * 64),
+        ):
+            with self.subTest(field=field, value=value):
+                self.run_id = str(uuid.uuid4())
+                session = self.borrowed()
+                setattr(session, field, value)
+                result = self.scan(session=session)
+                self.assertEqual(result["status"], "failed")
+                self.assertNotIn("lease.enter", self.events)
+                session.permission_scope.finish.assert_not_called()
+                session.candidate.finalize.assert_not_called()
+
+    def test_permission_scope_retired_during_start_blocks_dk_mutations(self):
+        session = self.borrowed()
+
+        def retire(fixture, *, deadline, before_mutations):
+            session.permission_scope.finished = True
+            before_mutations()
+            self.fail("fixture mutated under a retired permission scope")
+
+        with patch.object(_FakeFixture, "start", retire):
+            result = self.scan(session=session)
+        self.assertIn("permission scope", result["primary_error"])
+        self.assertTrue(self.fixture.resources_closed)
+        self.assertEqual(self.scene_calls, [])
+        self.assertNotIn("phone.finish", self.events)
+
     def test_fixture_start_failure_never_constructs_or_installs_the_app(self) -> None:
-        def refuse(fixture, *, deadline):
+        def refuse(fixture, *, deadline, before_mutations):
             raise RuntimeError("fixture is not advertising")
 
         with patch.object(_FakeFixture, "start", refuse):

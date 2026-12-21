@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 from tests.peripherals.nrf52840 import provider
+from tools.fixture_runtime import runtime_identity
 
 
 class RfFixtureError(RuntimeError):
@@ -26,12 +27,13 @@ def preflight_fixture(
         raise RfFixtureError(
             "RF gate requires explicit --fixture-contract and --fixture-profile"
         )
-    from nrftest.fixture.contract import load_contract
-    from nrftest.fixture.session import (
+    from nrfix.fixture.contract import load_contract
+    from nrfix.fixture.session import (
         validate_fixture_inputs,
     )
 
     try:
+        runtime_identity()
         contract = load_contract(fixture_contract)
         if service_uuid is None:
             service_uuid = contract.service_uuid

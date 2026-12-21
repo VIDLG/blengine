@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 from tools.tests.support.scene_semantics_harness import (
+    ADVERTISED,
     CANCELLATION_SCENE,
     CCC_DISABLE_REJECT_SCENE,
     CCC_ENABLE_REJECT_SCENE,
@@ -240,6 +241,20 @@ class SceneSemanticsCoreTests(SceneSemanticsMixin, unittest.TestCase):
         )
         with self.assertRaisesRegex(RuntimeError, "does not name the fixture"):
             driver.drive(SCAN_SCENE, self._options())
+
+    def test_matching_the_peer_does_not_establish_a_usable_scan_rssi(self) -> None:
+        for value in ("not reported", "127", "0", "-128"):
+            driver = self._scripted(
+                SCAN_SCENE,
+                {"scan": _scan_projection()},
+                ledgers={"scan": _ledger(*SCAN_LEDGER)},
+                advertised=ADVERTISED.replace("rssi=-50", f"rssi={value}"),
+            )
+            with (
+                self.subTest(rssi=value),
+                self.assertRaisesRegex(RuntimeError, "unusable RSSI"),
+            ):
+                driver.drive(SCAN_SCENE, self._options())
 
     def test_a_ledger_that_does_not_describe_the_scene_cannot_pass(self) -> None:
         # The App's own ordered record is the second witness: it says the operations ran in

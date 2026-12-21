@@ -11,21 +11,21 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from nrftest import profile
+from nrfix import profile
 
-from tools.desktop import faults
+from tools.desktop import faults, native_subscription
 
 
 class DesktopFaultTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "attempt"
+        self.frozen = profile.multifunction_profile("a")
         self.session = SimpleNamespace(
             session_id="fresh",
             contract_sha256="a" * 64,
             profile_sha256="b" * 64,
             request_path=self.root / "request.json",
-            contract=object(),
-            profile_path=self.root / "profile.json",
+            profile_plan=self.frozen,
         )
         self.fixture = Mock()
         self.peer = SimpleNamespace(
@@ -47,12 +47,6 @@ class DesktopFaultTests(unittest.TestCase):
         self.enterContext(patch.object(faults.desktop_session, "resolve_inputs"))
         self.mint = self.enterContext(
             patch.object(faults.desktop_session, "mint", return_value=self.session)
-        )
-        self.frozen = profile.multifunction_profile("a")
-        self.load_profile = self.enterContext(
-            patch.object(
-                faults.fixture_session, "load_session_profile", return_value=self.frozen
-            )
         )
         self.enterContext(patch.object(faults.multi_fixture, "load_devices"))
         self.enterContext(
@@ -310,9 +304,6 @@ class DesktopFaultTests(unittest.TestCase):
         self.assertEqual(plan["scene"], "radio-recovery")
         self.assertEqual(plan["run_id"], self.session.session_id)
         self.assertIs(plan["sequenced_handoffs"], False)
-        self.load_profile.assert_called_once_with(
-            self.session.contract, self.session.profile_path
-        )
         self.assertEqual(self.mint.call_args.kwargs["advertising_policy"], "one-shot")
         self.fixture.start.assert_called_once_with(
             fixture_requests={"dk_a": self.session.request_path},
@@ -415,6 +406,27 @@ class DesktopFaultTests(unittest.TestCase):
         clock.sleep.assert_called_once()
         self.fixture.stop.assert_called_once_with()
 
+    def test_notification_plan_uses_the_updates_characteristic(self) -> None:
+        plan = json.loads(
+            (faults.PROJECT_ROOT / "tests/scenes/radio-notification.json").read_bytes()
+        )
+        faults._validate_subscription(
+            plan, self.frozen, recovery=False, value_role="updates"
+        )
+        self.assertEqual(plan["scene"], "radio-notification")
+
+    def test_native_subscription_modes_keep_role_and_delivery_aligned(self) -> None:
+        self.assertEqual(
+            native_subscription._mode_values("notification"),
+            ("radio-notification", "updates", "notify", "notification"),
+        )
+        self.assertEqual(
+            native_subscription._mode_values("indication"),
+            ("radio-indication", "indications", "indicate", "indication"),
+        )
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            native_subscription._mode_values("unknown")
+
     def test_indication_value_must_belong_only_to_the_indicate_characteristic(
         self,
     ) -> None:
@@ -471,7 +483,7 @@ class DesktopFaultTests(unittest.TestCase):
 
     def test_wrong_frozen_profile_never_starts_the_board(self) -> None:
         for change in ({"local_name": "other"}, {"notification_value": b"\xff"}):
-            self.load_profile.return_value = replace(self.frozen, **change)
+            self.session.profile_plan = replace(self.frozen, **change)
             with (
                 self.subTest(change=change),
                 self.assertRaisesRegex(ValueError, "selectors"),

@@ -6,9 +6,10 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import ANY, call, patch
 
-from nrftest import profile
+from nrfix import profile
 
 from tools.desktop import peer_loss
 
@@ -164,6 +165,39 @@ class PeerLossTests(unittest.TestCase):
                 self.assertRaises(RuntimeError),
             ):
                 self.verify()
+
+    def test_run_binds_both_plans_and_rechecks_receipts_after_the_window(self) -> None:
+        window = self.coordination / "window"
+        window.write_bytes(b"offline")
+        a = SimpleNamespace(profile_plan=self.a, request_path=self.coordination / "a")
+        b = SimpleNamespace(profile_plan=self.b, request_path=self.coordination / "b")
+        with (
+            patch.object(peer_loss, "PROJECT_ROOT", self.coordination),
+            patch.object(peer_loss.desktop_session, "resolve_inputs"),
+            patch.object(peer_loss.desktop_session, "mint", side_effect=[a, b]),
+            patch.object(peer_loss, "build_plan", return_value=self.plan) as build,
+            patch.object(
+                peer_loss.multi_fixture, "MultiFixtureController"
+            ) as controller,
+            patch.object(peer_loss.fixture_session, "verify_receipt") as proof,
+            patch.object(peer_loss.subprocess, "run") as run,
+        ):
+            pair = controller.return_value
+            pair.owned = [
+                SimpleNamespace(config=SimpleNamespace(name=name), pid=pid, pgid=pid)
+                for name, pid in (("dk_a", 11), ("dk_b", 12))
+            ]
+            proof.side_effect = [None, None, None, RuntimeError("profile drift")]
+            with self.assertRaisesRegex(RuntimeError, "profile drift"):
+                peer_loss.run(window, 10)
+        build.assert_called_once_with(ANY, 10, (self.a, self.b))
+        run.assert_called_once()
+        self.assertEqual(
+            proof.call_args_list,
+            [call(a, fixture_identity=(11, 11)), call(b, fixture_identity=(12, 12))]
+            * 2,
+        )
+        pair.stop.assert_called_once_with()
 
     def test_subscribe_and_notification_use_the_frozen_profile(self) -> None:
         a = replace(self.a, notification_value=self.a.notification_value * 2)
