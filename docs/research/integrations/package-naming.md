@@ -2,21 +2,29 @@
 
 §0 列出 BLEngine 当前使用的包名和标识。§1–§3 保留 2026-11-29 坐标迁移时的名称与决策。
 
-## 0. 当前生效结论
+## 0. 包标识与发布文件名
 
-| 用途 | 当前命名 | 状态 |
+已发布的 `v0.3.0` 附件保持原样。从下一次 GitHub Release 起，包标识不变，公开附件为以下五个归档及 `SHA256SUMS`、`release.json`。`<v>` 是根目录 [`VERSION`](../../../VERSION) 中的版本号，不含 Git 标签前缀 `v`。
+
+| 包标识或目标 | 公开归档 | 内容 |
 |---|---|---|
-| npm scope（对外 `dist/` 三条线） | `@blengine/bleng-core`、`@blengine/react-native-bleng`、`@blengine/tauri-bleng` | **已执行** |
-| npm（内部守护进程线协议，不进 `dist/`） | `@blengine/bleng-wire`（`crates/bleng-wire/ts`） | **已执行** |
-| Flutter pub 包 | [`flutter_bleng`](../../../integrations/flutter-bleng/pubspec.yaml)（`publish_to: none`），iOS 和 macOS 的 SwiftPM 产品名为 `flutter-bleng` | **已执行** |
-| Maven group & artifact（RN 与 Flutter 共用的单个 AAR） | **`dev.blengine:bleng`**（含 `libbleng_ffi.so`、Java 接缝、生命周期支持和 Kotlin UniFFI 绑定） | **已执行** |
-| `dist/` 目录名 | npm 和 pub 沿用包名，原生包用产品标签 `bleng-android` / `bleng-apple` | **已执行** |
-| 版本 / license | 版本取自根目录的 [`VERSION`](../../../VERSION)，许可证为 MIT。由 `tools/tests/packaging/test_versions.py` 校验 | **已执行** |
-| RN 适配器 | iOS SwiftPM 包名为 [`BlengReactNative`](../../../integrations/react-native-bleng/Package.swift)，`BlengReactNative.podspec` 仅供 CLI 自动链接发现。Android 使用 `dev.blengine.reactnative` 和 `dev.blengine.reactnative.bridge` | **已执行** |
-| Apple 原生包与二进制目标 | [`BlengFfi`](../../../crates/bleng-ffi/apple/Package.swift) 包含生成的 Swift 封装。RN 和 Flutter 的 SwiftPM 清单直接引用 `BlengFfiNative`，共用 `BlengFfiNative-<v>.xcframework.zip` | **已执行** |
-| Android Java 接缝与 Kotlin 绑定 | Java 接缝位于 `dev.blengine.bleng.rust`，AAR 中的 Kotlin 绑定位于 `dev.bleng_core` 和 `dev.bleng_ffi` | **已执行** |
-| Tauri 插件（Rust crate 和 Android 子工程） | `tauri-plugin-bleng`（`publish = false`），Android Gradle namespace 为 `dev.blengine.bleng` | **已执行** |
-| App / bundle 身份（样例与测试宿主） | `dev.blengine.<role>`（测试宿主、取证 App、Tauri 应用、桌面 launchd job） | **已执行**（见 §3.2） |
+| `@blengine/react-native-bleng` | `react-native-bleng-<v>.tgz` | React Native 双端桥接与生成绑定 |
+| `@blengine/tauri-bleng` | `tauri-bleng-<v>.tgz` | Tauri guest，自带生成类型，无 `@blengine/bleng-core` 传递依赖 |
+| [`flutter_bleng`](../../../integrations/flutter-bleng/pubspec.yaml) | `flutter_bleng-<v>.tar.gz` | Flutter 插件（`publish_to: none`），iOS 和 macOS 的 SwiftPM 产品名为 `flutter-bleng` |
+| `dev.blengine:bleng` | `bleng-android-maven-<v>.tar.gz` | RN 和 Flutter 共用的 Maven 仓库。精简 AAR 含 `libbleng_ffi.so`、Java 接缝与生命周期支持 |
+| `BlengFfiNative` | `BlengFfiNative-<v>.xcframework.zip` | RN 和 Flutter 的 SwiftPM 清单直接引用的静态二进制目标 |
+
+`package::all` 只打包表中前三项。开发包沿用包名建目录，`dist/@blengine/<name>/<version>/` 下保留 pnpm 原生文件名 `blengine-react-native-bleng-<v>.tgz` 和 `blengine-tauri-bleng-<v>.tgz`，仅在发布导出时去掉 `blengine-` 前缀。原生目录沿用 `dist/bleng-android/<version>/` 与 `dist/bleng-apple/<version>/`。详见[打包布局](packaging.md)。
+
+| 用途 | 名称与使用范围 |
+|---|---|
+| 内部 TS 源码 | `@blengine/bleng-core` 供 wire 与 dashboard 共享，`@blengine/bleng-wire` 定义守护进程线协议。两者均不单独打包 |
+| RN 适配器 | iOS SwiftPM 包名为 [`BlengReactNative`](../../../integrations/react-native-bleng/Package.swift)，`BlengReactNative.podspec` 仅供 CLI 自动链接发现。Android 使用 `dev.blengine.reactnative` 和 `dev.blengine.reactnative.bridge` |
+| Apple 测试工程 | [`BlengFfi`](../../../crates/bleng-ffi/apple/Package.swift) 含生成的 Swift 封装。完整 SwiftPM 工程仅供本地和 CI 测试 |
+| Android Java 接缝 | `dev.blengine.bleng.rust`。生成的 Kotlin 绑定与 JNA 仅供内部测试 |
+| Tauri Rust 插件与 Android 子工程 | `tauri-plugin-bleng`（`publish = false`），Android Gradle namespace 为 `dev.blengine.bleng`。宿主从匹配的 Git 标签或源码路径引入插件，按平台选择后端并配置 ACL |
+| App / bundle 身份 | `dev.blengine.<role>`（测试宿主、取证 App、Tauri 应用、桌面 launchd job，见 §3.2） |
+| 版本与许可证 | `tools/tests/packaging/test_versions.py` 校验版本与 MIT 许可证 |
 
 > 历史背景（2026-11-29 迁移记录，保留供审计）：下方 §1–§3 记录了最初从 `dev.blehub` 迁到 `dev.blengine` 时的分析与边界取舍；其中提到的 `blehub-*`、`BleHubApple`、`platforms/*` 均已在 2026-12-05 重构中进一步收敛为上述单层命名。
 

@@ -1,0 +1,210 @@
+{
+  "scope": "nrfix-native-mobile-matrix-v1",
+  "worker_sha256": "85592187974bb4e798231e06ac8a850965a9ca93eab2e1bdde8c4c326c572d7f",
+  "runs": [
+    {
+      "directory": "flutter-android-notification-01",
+      "manifest_sha256": "70a571401fba6218bf834cc8851f332ce958fbb9b8636833e609f10add4092dd",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "notification"
+    },
+    {
+      "directory": "flutter-android-indication-01",
+      "manifest_sha256": "0f7ce09a72bddb25a5dabd52bd36558b69fcec8c78e787dd6a7e40d4cac65fbe",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "indication"
+    },
+    {
+      "directory": "flutter-android-cancellation-01",
+      "manifest_sha256": "2b98e7e5708c1a39646d1786b638aba98e74954c0864da507a5d0af7db3da847",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "cancellation"
+    },
+    {
+      "directory": "rn-android-notification-01",
+      "manifest_sha256": "2cd3a09740cd50ef364367482aa82f2b9aeef18e3a43bbe76b55e1b52ca9f65f",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "notification"
+    },
+    {
+      "directory": "rn-android-indication-01",
+      "manifest_sha256": "324c0776320f3d6a6bc8c393a8b163ab459bb3ef4df60ffc5923cfcb2a0d8256",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "indication"
+    },
+    {
+      "directory": "rn-android-cancellation-01",
+      "manifest_sha256": "dbca0bf83df06af1dac059eb1549f6dfea4a02d82b2d0600debd75007e765991",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "cancellation"
+    },
+    {
+      "directory": "tauri-android-notification-01",
+      "manifest_sha256": "4403674d5c1b4c44c07f4a678d7f4031abec7ebc02677cf3d58338f4e9a21ba3",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "notification"
+    },
+    {
+      "directory": "tauri-android-indication-01",
+      "manifest_sha256": "1d4fe0d9c03a873699b098cee0f8a9328bb2017d5863b62fbb72a5e039357133",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "indication"
+    },
+    {
+      "directory": "tauri-android-cancellation-01",
+      "manifest_sha256": "f1a0b318d3657c73574099003dc6a14c5a93a3402a243e0f5739f3e5f64457e7",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "cancellation"
+    },
+    {
+      "directory": "flutter-ios-notification-current",
+      "manifest_sha256": "ca9b010291678fd68113109b1cae7bbf2a5ae422e99a09b5d007096959b28265",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "notification"
+    },
+    {
+      "directory": "flutter-ios-indication-01",
+      "manifest_sha256": "ebf576ab24a131d580428a575d76f11ff50e5c63c0d663625a78ba12122a510f",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "indication"
+    },
+    {
+      "directory": "flutter-ios-cancellation-01",
+      "manifest_sha256": "4da107a9a705edd74cf2c787f9a7d9c695a935b9223b56484f0aebd287c2a4dd",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "cancellation"
+    },
+    {
+      "directory": "rn-ios-notification-current",
+      "manifest_sha256": "b9cb0a0982cdbdc38c1649a4863f796f5a53019b7059e68f5458cd1dd96d5b9c",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "notification"
+    },
+    {
+      "directory": "rn-ios-indication-01",
+      "manifest_sha256": "0256c832d6d1cd3109e662f8538a7e2c6b55482f02d15a4ff956588f33f925eb",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "indication"
+    },
+    {
+      "directory": "rn-ios-cancellation-01",
+      "manifest_sha256": "f58507b900538a3769b54ef05589cbd0541d817086ac0920528af48ddb3d11a8",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "cancellation"
+    },
+    {
+      "directory": "tauri-ios-notification-current",
+      "manifest_sha256": "3b493da7835946291cf349b9b3031ef9ee572117a6f30a05f6ca66b5d608f3da",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "notification"
+    },
+    {
+      "directory": "tauri-ios-indication-01",
+      "manifest_sha256": "baecc23f878b574eb38fb86f5e1d9ed324a96dc9d4e1e36303a1d3d4057dcb20",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "indication"
+    },
+    {
+      "directory": "tauri-ios-cancellation-01",
+      "manifest_sha256": "ac4de2146a88b1cf66123b4dc42491a2745892c730b661a97cc21c04b95e5b16",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "cancellation"
+    }
+  ],
+  "boundaries": [
+    {
+      "file": "before-13.json",
+      "sha256": "38348adfa37fab1f628ee8a60b8ae8c4ee22d44a87fe8ac31a265c810ba320d3"
+    },
+    {
+      "file": "before-15.json",
+      "sha256": "3c0958b860a2fcae456d79df8673de76e0892b4d36b56cbd84bfb58c5402d626"
+    },
+    {
+      "file": "before-17.json",
+      "sha256": "4efa06e3d39cfd357ecaa422c9b66ac87f45899422c0686ae94a204a02caa617"
+    },
+    {
+      "file": "before-19.json",
+      "sha256": "38d3ecf93a4c3b9d4d9ebf057b833b21d5b0b0e8dd93cb0a683ce4161baeda8a"
+    },
+    {
+      "file": "before-21.json",
+      "sha256": "0ac617dfabcd8ab770b41db4d453ddab3bc98edee766577ba323fa77877d4c50"
+    },
+    {
+      "file": "before-23.json",
+      "sha256": "29b1d0afbdf6a26e4f22d131a68c82e440b526e7f486d0cd48fd79fc09ceda70"
+    },
+    {
+      "file": "before-25.json",
+      "sha256": "4125b18335cdf619bdf2efcefdbebb1bc2560c4a0e9e4ee1f22ef23aefb6bbcd"
+    },
+    {
+      "file": "before-27.json",
+      "sha256": "de2630b35ac24731290e8247e28a803d79d2103aac79fdf2b5255bae01d1daad"
+    },
+    {
+      "file": "before-29.json",
+      "sha256": "0ba64682b1b0b65cfc2e8f7473e7c5f185538c09a6a1740f5c8f36e3a6f7072c"
+    },
+    {
+      "file": "before-31.json",
+      "sha256": "bc4f0cf3cd8221ea1b61bfaeb762ed135e562df9e6638eef4408e8d5b8229e15"
+    },
+    {
+      "file": "before-33.json",
+      "sha256": "98f277cfa46d4f1eee0a8ad1e8ecdb252f4893b8cc1d3c1a68acdd514cd6a5db"
+    },
+    {
+      "file": "before-35.json",
+      "sha256": "0a2dc68bbe8003aff17d643ae82b1b459802844dfad417e4d3e80564da69f490"
+    },
+    {
+      "file": "before-37.json",
+      "sha256": "81d6e9cd5d88e4b01034f67e55a82492484618e536152aba014fb5ec981158bc"
+    },
+    {
+      "file": "before-39.json",
+      "sha256": "c77bb0d6aabd16de8914dbbdb7e7be24033209970a2445c62c1cf94962c3a2cf"
+    },
+    {
+      "file": "before-41.json",
+      "sha256": "4372a1318b063beb1ad13f24ec1d927a23c3a40fde42520ebf8b9049d1042263"
+    },
+    {
+      "file": "before-43.json",
+      "sha256": "d670cb5d2b8cdb721e85f37c4a43116616dea6566d04e09b98ebd96c7e1340c5"
+    },
+    {
+      "file": "before-45.json",
+      "sha256": "49c227831bc93300c0fc67d5005f8e04ac465147ceb87a8da4b7d7524bdb157a"
+    },
+    {
+      "file": "before-47.json",
+      "sha256": "b50dc5d1c951ffbdef0f0c7898a9ec7ac868cf6af5afb6dfc1882fd6edf071fc"
+    },
+    {
+      "file": "before-49.json",
+      "sha256": "62283c651c14fc4b95383b52b71c6d17ce23bc4d46077b98b1ab8b3e49e1cc76"
+    }
+  ]
+}

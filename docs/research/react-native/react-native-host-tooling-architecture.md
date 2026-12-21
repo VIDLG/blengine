@@ -372,8 +372,8 @@ linktype、文件大小、record 数、timestamp fraction、capture/wire length 
 普通 RF、非阻塞读、响应写和受管 CCC 共用 [multifunction v2 夹具](../../../tests/peripherals/nrf52840/README.zh-CN.md)和单个故障槽位。现场不再支持 v1 read-hold 或旧协议回退。
 
 - 两块 DK 共用 15 项有序能力，含 244 字节故障值、可指定 ATT 拒绝码和通知观测。两者均支持冷启动只读 `QUERY 0x23`。观测器默认关闭。禁止回退到会改变广播策略的 `0x20`。
-- `nrftest/firmware/contracts/` 下的 `multifunction-rf-v2-{a,b}.json`（经由 `nrftest.resources.contract_path` 读取）是现行契约。旧版兼容层已退役。历史报告仅适用于原候选。
-- `nrftest` 维护构建工具、物理锁和直连 BTP 会话。BLEngine 通过[固定版本的 `nrftest` wheel](../../../tests/peripherals/README.zh-CN.md) 调用驱动，负责宿主、场景交接和证据验收。`pixi run just peripheral::profiles-check` 逐字节比对 `tests/peripherals/nrf52840/firmware/` 下的 profile、现行契约与包内副本。产品发布包不依赖夹具。
+- `nrfix/firmware/contracts/` 下的 `multifunction-rf-v2-{a,b}.json`（经由 `nrfix.resources.contract_path` 读取）是现行契约。旧版兼容层已退役。历史报告仅适用于原候选。
+- `nrfix` 维护构建工具、物理锁和直连 BTP 会话。BLEngine 通过[固定版本的 `nrfix` wheel](../../../tests/peripherals/README.zh-CN.md) 调用驱动，负责宿主、场景交接和证据验收。`pixi run just peripheral::profiles-check` 逐字节比对 `tests/peripherals/nrf52840/firmware/` 下的 profile、现行契约与包内副本。产品发布包不依赖夹具。
 
 Host 冻结输入并独占物理租约和 BTP 会话。每轮须实读镜像证明，按冻结契约核对完整能力顺序和身份，再配置 GATT、广播和安装启动 App。**连接并发现目标属性后才能 ARM**。Host 核对唯一对端、实际 ATT 句柄、初始状态和票据，收到 `ARMED` 后才放行 App 操作。匹配的 `HELD` 回执证明请求已到达且目标回调尚未执行。相同载荷不能证明原生命令身份。App 沿用 Tests → Current run → Evidence，UART 控制留在 Host。
 
@@ -499,7 +499,7 @@ pixi run just peripheral nrf52840-test
 - 仅验证 transport close 直接委托的测试已删除；fragmentation、EOF、事件只消费一次、身份/lease/deadline、raw proof mutation 与独立 cleanup 顺序回归继续保留。
 - `run_android_rf_lab_suite.py` / `run_ios_rf_lab_suite.py` 及旧 `_wait_for_suite` / `_suite_logcat` 已删除；不要恢复兼容入口。总计划用 `run_rf_lab_full`，strict 十轮用 `run_rf_recovery_ten`，不是已移除的 `run_ios_rf_scan --recovery-ten`。
 - 旧 local-HEX iPhone pending CLI 和专属 refusal test 曾归档在 `tools/archive/react_native/`（现已随退役 lane 清理），不进入 active recipes/discovery。现行 `host-ios-device-pending-read-reload` 不是其参数别名，不继承历史通过。
-- 旧 `diagnostic/` read-hold 实现曾归档在 `tests/peripherals/archive/nrf_att_read_hold/`（现已清理），不再是 live multifunction 依赖。当前 attestation、doctor 与 `nrftest.btp.fault` 由 `nrftest`（`src/nrftest/`）维护；历史 JSON/报告可保留 evidence-only，但不得进入当前 recipes 或 runtime admission。
+- 旧 `diagnostic/` read-hold 实现曾归档在 `tests/peripherals/archive/nrf_att_read_hold/`（现已清理），不再是 live multifunction 依赖。当前 attestation、doctor 与 `nrfix.btp.fault` 由 `nrfix`（`src/nrfix/`）维护；历史 JSON/报告可保留 evidence-only，但不得进入当前 recipes 或 runtime admission。
 - `btp_transport` 的 socket transport 暂保留：虽无当前 serial provider 调用，approved plan 仍保留 serial/socket 控制子集；删除需先澄清该边界，而不是仅凭“未 import”宣告废弃。
 - 本轮 CCC enable/disable REJECT 去重只归并了六组逐字相同的 host safety boundaries：缺失/foreign receipt、primary/cleanup 分离、capture identity/physical failure、ledger/publication downgrade、request/receipt drift、入口参数边界。它们现在由 `test_ccc_reject_common.py` 以显式 enable/disable matrix 执行；原有每个场景的 phases、错误 payload、subscription/silence、CLI 接线和独有证据攻击仍留在具名测试中。迁移前后保留 **64 条** platform/fault/scenario records 逐项等价，未用动态 TestCase 继承或通用 registry。
 - CCC bundle 的七/八阶段 native identity attack 只提取了断言机制到 `support/ccc_reject_evidence_checks.py`，调用方仍分别提供自己的 phase sequence；不是把两个场景降级成一个样本。

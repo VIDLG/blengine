@@ -1,0 +1,144 @@
+{
+  "scope": "nrfix-native-dual-matrix-v1",
+  "worker_sha256": "85592187974bb4e798231e06ac8a850965a9ca93eab2e1bdde8c4c326c572d7f",
+  "runs": [
+    {
+      "directory": "flutter-ios-pair-v3",
+      "manifest_sha256": "4f9bf0384f3e2ae463d40fef8cb21c8307d05fdeb8ba1bbab4c23d693588830c",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "pair"
+    },
+    {
+      "directory": "flutter-ios-overlap-v3",
+      "manifest_sha256": "ab2f37baaf99b26eac846559e52ea2b2d252b2b5b9f230863fef32428474fc95",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "overlap"
+    },
+    {
+      "directory": "tauri-ios-pair-v3",
+      "manifest_sha256": "84bb5256d2171260846667868a530076ad3cf373deb9d0eba1e3692dc89ab14d",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "pair"
+    },
+    {
+      "directory": "tauri-ios-overlap-v3",
+      "manifest_sha256": "840421b41c03730e4d1c8d807495657dc0c655d6f4f6880fdc858ff04f9cd617",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "overlap"
+    },
+    {
+      "directory": "rn-ios-pair-v3",
+      "manifest_sha256": "4f261073d497e8a55f9905243e81654ddbdc4dc9ac602a8c10319fabdeb92685",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "pair"
+    },
+    {
+      "directory": "rn-ios-overlap-v3",
+      "manifest_sha256": "c35fd4c3b71df834d9583e75091ffa52a64bf359a2fccc19fec6fda4ab73593c",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "overlap"
+    },
+    {
+      "directory": "rn-android-pair-v3",
+      "manifest_sha256": "e083f4296f6e291c27f0248b3718824b4f7d16eb0c4433f54ae933501cf228e1",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "pair"
+    },
+    {
+      "directory": "rn-android-overlap-v3",
+      "manifest_sha256": "9b321a1bcaff5565ece90e1212e2622aa9a5c546761c3a1f1206911bfbf3897e",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "overlap"
+    },
+    {
+      "directory": "flutter-android-pair-v3",
+      "manifest_sha256": "07fd1f5977142f1bd29d4767030fb3563cda4c2ba4c3f93d5c46ff513cc494a2",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "pair"
+    },
+    {
+      "directory": "flutter-android-overlap-v3",
+      "manifest_sha256": "50d87e0aea7577faab455b792561ae1498e9e8d02148a2b8b3739f804efbf202",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "overlap"
+    },
+    {
+      "directory": "tauri-android-pair-v3",
+      "manifest_sha256": "2590fa1ade7b973604ac3a496af2e6f774c7d192e54bd1969770a7bfdc94dc82",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "pair"
+    },
+    {
+      "directory": "tauri-android-overlap-v3",
+      "manifest_sha256": "a8a6514ee7c2cab5dbe17ddb348762502622e5ec2f86cfdd01afbe51ba7fff45",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "overlap"
+    }
+  ],
+  "boundaries": [
+    {
+      "file": "before-29.json",
+      "sha256": "b9723e7df738f52f2b417fa8c81f10fb31d2f502d22911bd0d0980759fcf4c27"
+    },
+    {
+      "file": "before-31.json",
+      "sha256": "6bed0f3559341a2e70306885dfc681cd9bdbb9e836fdd9282c436492961ae246"
+    },
+    {
+      "file": "before-33.json",
+      "sha256": "24d565088a67fe4d013a5ce1aff9710ae5aac2eb7dcba1f48b759f33ccfbbacb"
+    },
+    {
+      "file": "before-35.json",
+      "sha256": "9affea423bb7a42dc11cbd9bdc8f49208dfb6d49b98fd0f530d7e49cbc6c8e80"
+    },
+    {
+      "file": "before-37.json",
+      "sha256": "ed99765c744ede5271149d21dd97cb639708d27a23af975e3d2ee43549d98036"
+    },
+    {
+      "file": "before-39.json",
+      "sha256": "7bfa67b30dcfb19d4e7f68f50e08c307ef99e25c3c82a331ce892cde69486da7"
+    },
+    {
+      "file": "before-41.json",
+      "sha256": "571de218730bdfccaa75c7866cc51d1b66ade4653dfcbcc83458b96839aa60f9"
+    },
+    {
+      "file": "before-43.json",
+      "sha256": "a24f3a187c7c3c231216720abcaf8b063ab0163cf2c961074f070328c037e572"
+    },
+    {
+      "file": "before-45.json",
+      "sha256": "110517d2761fdf773f0378563cfa501054c64055076ffecf7345e89e70e84ab2"
+    },
+    {
+      "file": "before-47.json",
+      "sha256": "708b7f80de548480c7023d4953f99e4ddb3491451d0a981b395b79c9628c93aa"
+    },
+    {
+      "file": "before-49.json",
+      "sha256": "4c8ba08294461780783ad1441f63dbc5c33c71ab68dd67734c49ac0989028ef8"
+    },
+    {
+      "file": "before-51.json",
+      "sha256": "bfeab8f82fb808ab0919ad17dfb0bb23f45ce8753ab90d9c5ed08c99b88407ff"
+    },
+    {
+      "file": "before-53.json",
+      "sha256": "a27cf73197a047540af14a8fe4d3379ff67da23b6f8f3ded9a263004846c4b0c"
+    }
+  ]
+}

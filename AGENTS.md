@@ -20,19 +20,22 @@ plan, freeze ABI, or turn a pending gate into a pass.
 - **Release order:** **Apple → Android → Apple + Android ABI freeze**. Windows/Linux desktop
   backends and old BLESS/QEMU/Android-Peripheral/RN-macOS lanes are historical or deferred unless
   explicitly re-admitted by the plan.
-- **Release shape (`PLAN.md` §1.6):** BLEngine ships *cross-platform packages*, never apps, and
-  Step 1 does **not** ship standalone native Swift/Kotlin SDKs (aligning with Rust BLE precedents
-  such as `btleplug`). `@blengine/bleng-core`, `@blengine/react-native-bleng`,
-  `@blengine/tauri-bleng` (+ `tauri-plugin-bleng`), and `flutter_bleng` are the package line
-  (`private` until ABI freeze + publish review); `examples/*` and `tests/consumers/*` are samples
-  and test hosts. Precompiled native binaries (`BlengFfiNative-<v>.xcframework.zip` +
-  `dev.blengine:bleng` AAR) serve as RN and Flutter's shared binary delivery channel so mobile
-  integrators never install Rust/NDK. App-level signing/notarization belongs to the integrator;
-  agents may sign development builds of repository test hosts using existing local credentials.
-  Local deliverables live
-  under `dist/` (`pixi run just package::all`, `package::maven`, `package::apple`,
-  `package::release`, `package::rn-spm-manifest`, `package::flutter-spm-manifest`,
-  `package::verify`, `package::stale`, `package::smoke`, `package::gate`). `.work/` is governed
+- **Release shape (`PLAN.md` §1.6)** — Leave the published `v0.3.0` assets unchanged. Starting
+  with the next release, attach five archives (`react-native-bleng-<v>.tgz`,
+  `tauri-bleng-<v>.tgz`, `flutter_bleng-<v>.tar.gz`, `bleng-android-maven-<v>.tar.gz`,
+  `BlengFfiNative-<v>.xcframework.zip`) plus `SHA256SUMS` and `release.json`. Package IDs stay
+  unchanged. No registry submission before ABI freeze and separate publish review. Apps and
+  standalone Swift/Kotlin SDKs are outside this release. Integrators own app signing and
+  notarization. Agents may sign development builds of test hosts using existing local credentials.
+- **Local packaging** — `pixi run just package::all` packs `@blengine/react-native-bleng`,
+  `@blengine/tauri-bleng` (guest only) and `flutter_bleng`. Keep pnpm's `blengine-` prefix on
+  development tarballs under `dist/@blengine/<name>/<version>/`. RN and Flutter share the lean
+  `dev.blengine:bleng` AAR (Java seam and native image) and the XCFramework ZIP. Keep generated
+  Kotlin bindings and JNA in internal tests only. Keep the full SwiftPM tree in
+  `dist/bleng-apple/<version>/` for local and CI tests only. Related recipes include
+  `package::maven`, `package::apple`, `package::release`, `package::rn-spm-manifest`,
+  `package::flutter-spm-manifest`,
+  `package::verify`, `package::stale`, `package::smoke` and `package::gate`. `.work/` is governed
   by `tools/clean_work.py` (`just work-audit`, `just work-clean`, `just work-clean-orphans`).
   `VERSION` is the single version source of truth (read dynamically by build scripts/Gradle and
   enforced across manifests, lockfiles, and bilingual changelogs by `just package::version-check`
@@ -61,7 +64,10 @@ plan, freeze ABI, or turn a pending gate into a pass.
     `CBlengFfiAnchor` + `BlengFfiNative.xcframework`) and macOS
     (`macos/flutter_bleng/Package.swift`); CocoaPods is retired (zero `.podspec` files).
   - **Tauri (`integrations/tauri-plugin-bleng` + `@blengine/tauri-bleng`):** `init(BackendChoice)`
-    assembles `bleng::Bleng` directly in Rust on macOS/iOS/Android. Commands and failure projections
+    assembles `bleng::Bleng` directly in Rust on macOS/iOS/Android. The guest bundles generated
+    types. Pair it with the Rust plugin from the matching git tag or checkout path, select the
+    backend (`apple-backend` on Apple, automatic on Android) and grant the required Tauri ACL
+    permissions. Tauri uses no mobile UniFFI binary. Commands and failure projections
     stay mechanically aligned across RN, Tauri, and Flutter via `tools/abi/parity.py`
     (`just binding::api-parity`). Two apps: `examples/tauri-quickstart` (minimal sample, own `ui/`)
     and `tests/consumers/tauri-bleng` (automated workbench + mobile shells, consuming
@@ -74,16 +80,25 @@ plan, freeze ABI, or turn a pending gate into a pass.
     (use `--debug` for click-through bundles; see
     `docs/testing/reports/2026-11/2026-11-29-desktop-bundle-host-ld.md`).
 - **Fixture ownership:** [repository boundaries](docs/research/peripheral/peripheral-provider-ownership.md).
-  `nrftest` owns firmware declarations, provisioning, the physical lock, and the pure-Python
-  direct BTP runtime (`nrftest_fixture` + `host/nrftest/cli.py`, zero AutoPTS or `socat`
-  dependency). Zephyr owns board handlers.
-  Use the pinned test-only `tests/peripherals/nrftest-fixture.zip` from `nrftest` and verify with
-  `just fixture-runtime-check` in its checkout. Edit the source in `nrftest/host/nrftest_fixture`.
+  `nrfix` owns firmware declarations, provisioning, the physical lock, and the pure-Python
+  direct BTP runtime in `nrfix/src/nrfix/`. Zephyr owns board handlers. AutoPTS and `socat`
+  are retired. Use the reviewed test-only wheel under `tests/peripherals/wheels/<sha256>/`.
+  Run `python -m tools.fixture_runtime` before installation and
+  `pixi run just peripheral::profiles-check` afterwards. Never link to a sibling checkout or
+  modify the wheel in place. Follow [the dependency update procedure](tests/peripherals/README.md).
   BLEngine owns the test hosts, scenario handoffs, frozen inputs and final evidence. Never run a
-  second transport on a leased DK.
+  second transport on a leased DK. The desktop native fixture slice covers write/CCC rejection, passive-disconnect/END_LINK and
+  two-peer scenes through pinned Rust `nrfix` owners; public desktop/Tauri rejection, indication,
+  recovery and two-peer recipes route to that slice. Peer-loss, caller-selected ATT error codes,
+  generic notification coordination and remaining desktop-specific soak stay explicit legacy/pending
+  until separately ported and evidenced.
 - **Active Peripheral & RF lanes:** standalone **nRF52840 Multifunction Fault v2 + BTP** (`dk_a` /
   `dk_b` mapped in git-ignored `blengine.local.toml`). Build/simulator/fake-backend passes are never
-  RF evidence. Mobile RF gates run through the unified in-process harness
+  RF evidence. `tools.rf scene` and `tools.rf sequence` require an explicit
+  `--fixture-backend native` for production, or `--fixture-backend zephyr-v2 --reference-only` for explicit reference/history replay; never rely on a default backend.
+  For managed native development, `--tier quick` is the three-scene feedback loop; it is not a
+  gate or release result. `--tier full` remains the complete 18-scene acceptance lane. Mobile RF
+  gates run through the unified in-process harness
   (`python -m tools.rf {scene,sequence} --surface {rn,flutter,tauri} --platform {ios,android}` over
   `frontends/scene-contract/` and `tools/rf/plans.py`); cross-language scene data specs live under
   `tests/scenes/spec/{handoffs,receipts}.json`, static Dashboard plans under `tests/scenes/*.json`,
@@ -98,9 +113,11 @@ Use `BLEngine` for the product, `Bleng` for the Rust engine, `BackendGate` for s
 - **4-Layer Rust Architecture:**
   - **L0 (`crates/bleng-core`, `crates/bleng-backend-kit`):** `bleng-core` owns canonical
     `BackendGate`, commands/DTOs/events/`BackendError`, `BleBackend`, shared observation/failure
-    facts (`OperationKind`, end reasons, `OperationFailure`), and `@blengine/bleng-core` TS
-    primitives. It owns no runtime, worker, timer, mailbox, or canonical BLE state; only pure value
-    DTOs derive `uniffi` behind `ffi`. `bleng-backend-kit` owns shared backend infrastructure
+    facts (`OperationKind`, end reasons, `OperationFailure`), and the internal TypeScript source
+    `@blengine/bleng-core` shared by wire and dashboard. Core has no separate tarball or packaging
+    recipe. Keep it out of the guest's dependency graph. `bleng-core` owns no runtime, worker,
+    timer, mailbox, or canonical BLE state. Only pure value DTOs derive `uniffi` behind `ffi`.
+    `bleng-backend-kit` owns shared backend infrastructure
     (watchdog, scan predicates, locked callback delivery). Neither L0 crate may depend upward.
   - **L1 (`backends/apple`, `backends/android`, `backends/in-memory`):** implement
     `bleng_core::BleBackend` and depend only on L0.
@@ -127,8 +144,9 @@ Use `BLEngine` for the product, `Bleng` for the Rust engine, `BackendGate` for s
   `ubrn` bindings are verified by `integrations/react-native-bleng/scripts/check-ubrn-generated.sh`;
   Flutter `uniffi-dart` bindings and both Apple `CBlengFfiAnchor/bleng_ffi_anchor.c` files are verified by
   `integrations/flutter-bleng/scripts/check-dart-generated.sh` (`just flutter::generated-check`).
-  The private RN/Tauri helper lives in `tools/abi/shared-js.ts`. Regenerate package copies with
-  `just binding::shared-js-update` and verify with `just binding::shared-js-check`.
+  `just binding::shared-js-update` copies the private RN/Tauri helper from `tools/abi/shared-js.ts`
+  and generates Tauri's `guest-js/core-types.ts` from `crates/bleng-core/ts/index.ts`.
+  Verify both with `just binding::shared-js-check`.
   Never hand-maintain a second copy of generated schemas or symbol anchors.
 - **SwiftPM-only Apple delivery:** Never reintroduce CocoaPods (`Podfile`, `Podfile.lock`,
   `*.xcworkspace`, `flutter_bleng.podspec`, `BlengFfi.podspec`, or `dist podspec`). Keep static

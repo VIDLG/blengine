@@ -35,8 +35,8 @@ Keep the three evidence boundaries distinct:
 
 1. **Software / simulator (`in-memory` fake backend)**: proves command routing, schema serialization,
    and pinned UI state transitions — **never RF**.
-2. **Physical RF (`tools.rf`)**: real phone Bluetooth controller + attested physical nRF52840 v2 BTP
-   peer + per-scene sealed evidence bundle (`result.json`, `manifest.json`, fixture and phone logs).
+2. **Physical RF (`tools.rf`)** uses a real phone and an attested nRF52840 peripheral. Choose the
+   fixture matching the installed image. Each backend preserves its own sealed evidence format.
 3. **ABI freeze / release**: governed solely by reviewed `api-snapshots/`, `just binding::closed-loop`,
    and `.plan/PLAN.md` phase exits; a green RF run records candidate facts under `docs/testing/reports/`
    and never freezes an ABI on its own.
@@ -97,6 +97,12 @@ For RF coordination diagnostics, Apple backend tests read the coordination direc
 
 ## 4. Step-by-step execution commands
 
+### Select the managed fixture
+
+`scene` and `sequence` require an explicit `--fixture-backend`; all production, quick, gate and full examples below use `native` and the Rust DK inputs. There is intentionally no default, so a new run cannot silently select the legacy backend. `zephyr-v2` remains available only for an explicitly labeled reference/history replay with `--reference-only`, outside release and ABI closed-loop gates. For a Rust DK A, use the [native inputs](../../tests/peripherals/README.md#managed-scenes-with-the-rust-cli) instead of the Zephyr contract and port arguments. Both backends use the same scene catalog and `--tier` / `--only` ordering. A failed check ends the run without switching protocols.
+
+The native session owns one App installation, launch and phone lease. Each scene has its own ID and DK owner. A read-only UART → SWD → UART check brackets every scene. The next scene starts from the verified closing snapshot. After phone release and complete replay, success publishes `index.json` and prints its SHA-256. Keep any `failed.json` and private sibling directory. For daily feedback use `--tier quick` (three scenes); it is deliberately not a gate. Use `--tier gate` before merge and `--tier full` for complete acceptance. The [speed report](reports/2026-12/2026-12-20-managed-speed.md) records the measured six-host quick/full timings and the separate historical failures.
+
 ### Step 1 — Run hardware-free gates & R8 seam audits first
 
 Catch pure software, binding, or ProGuard/R8 regressions offline before taking a hardware lease:
@@ -117,50 +123,64 @@ invocations that start scanning within 30 s will silently receive zero advertise
 scan; `managed-sequence` automatically spaces scan-heavy scenes to stay clear of the OS throttle.
 
 ```sh
-# 1. Single-scene smoke (`scan`) — pick surface: rn | flutter | tauri
-pixi run python -m tools.rf scene --surface flutter --platform android --scene scan \
+# 1. Daily quick tier (io + disconnect + write-reject; repeat for each surface)
+pixi run just flutter::consumer-android-managed-sequence \
+  --fixture-backend native --tier quick \
+  --output .work/flutter-android-managed/$(date +%F)-quick-a <admission flags>
+
+# 2. Single-scene smoke (`scan`) — pick surface: rn | flutter | tauri
+pixi run python -m tools.rf scene --surface flutter --platform android \
+  --fixture-backend native --scene scan \
   --output .work/flutter-android-managed/$(date +%F)-scan \
   <device / candidate / fixture / --authorize-* flags; see --help>
 
-# 2. Unattended 17-scene gate tier (`--tier gate`, excludes `recovery-ten` & OS-popup bonding)
-pixi run just react-native::formal-host-android-managed-sequence --tier gate \
+# 3. Unattended 17-scene gate tier (`--tier gate`, excludes `recovery-ten` & OS-popup bonding)
+pixi run just react-native::formal-host-android-managed-sequence \
+  --fixture-backend native --tier gate \
   --output .work/android-native-sequence/$(date +%F)-rn-a <admission flags>
 
-pixi run just flutter::consumer-android-managed-sequence --tier gate \
+pixi run just flutter::consumer-android-managed-sequence \
+  --fixture-backend native --tier gate \
   --output .work/flutter-android-managed/$(date +%F)-gate-a <admission flags>
 
-pixi run just tauri::android-managed-sequence --tier gate \
+pixi run just tauri::android-managed-sequence \
+  --fixture-backend native --tier gate \
   --output .work/tauri-android-managed/$(date +%F)-gate-a <admission flags>
 
-# 3. 10-cycle passive-disconnect endurance (`--only recovery-ten`, or `--tier full` for all 18)
+# 4. 10-cycle passive-disconnect endurance (`--only recovery-ten`, or `--tier full` for all 18)
 pixi run python -m tools.rf sequence --surface flutter --platform android \
-  --only recovery-ten --output .work/flutter-android-managed/$(date +%F)-rec10 <admission flags>
+  --fixture-backend native --only recovery-ten \
+  --output .work/flutter-android-managed/$(date +%F)-rec10 <admission flags>
 ```
 
 ### Step 3 — iOS physical RF with single-session batching (`--platform ios`)
 
-On iOS, `managed-sequence` opens **one batched App session** (`open_ios_session`): it freezes,
+On iOS, the production `managed-sequence` opens **one batched App session** (`open_ios_session`): it freezes,
 installs, and launches the signed `.app` once, acquires one `IosRadioLease`
 (`SCAN_OBSERVATION_SCOPE`), verifies the native challenge-response nonce once, and runs all selected
-scenes sequentially while giving each scene its own `DirectFixture` BTP session and sealed bundle
-(`phone_status=borrowed`). At teardown, `session.json` records the single phone release and
-`verify_ios_session(session, bundles)` validates the session and every child bundle together.
+scenes sequentially while the Rust native fixture owner provides the managed DK session and each scene
+gets its own sealed bundle (`phone_status=borrowed`). The legacy `zephyr-v2` runner remains a separate
+reference/history path and is not part of this production sequence. At teardown, `session.json` records
+the single phone release. See §5 for batch verification on both platforms.
 
 ```sh
 # Run the 17-scene gate tier or full 18-scene suite in one batched iPhone session:
-pixi run just react-native::formal-host-ios-managed-sequence --tier full \
+pixi run just react-native::formal-host-ios-managed-sequence \
+  --fixture-backend native --tier full \
   --output .work/ios-native-sequence/$(date +%F)-rn-a <admission flags>
 
-pixi run just flutter::consumer-ios-managed-sequence --tier full \
+pixi run just flutter::consumer-ios-managed-sequence \
+  --fixture-backend native --tier full \
   --output .work/flutter-ios-managed/$(date +%F)-full-a <admission flags>
 
-pixi run just tauri::ios-managed-sequence --tier full \
+pixi run just tauri::ios-managed-sequence \
+  --fixture-backend native --tier full \
   --output .work/tauri-ios-managed/$(date +%F)-full-a <admission flags>
 
 # Re-run specific scenes in canonical dependency order:
 pixi run just flutter::consumer-ios-managed-sequence \
-  --only inventory-adopt,cancel-connect,recovery \
-  --output .work/flutter-ios-managed/$(date +%F)-subset <admission flags>
+  --fixture-backend native --only inventory-adopt,cancel-connect,recovery \
+  --output .work/flutter-ios-managed/$(date +%F)-subset-a <admission flags>
 ```
 
 If an iOS sequence is interrupted (`Ctrl-C`) while a link is still active, iOS `bluetooth-central`
@@ -190,9 +210,9 @@ pixi run just tauri::ios-manual-bonding <device / fixture flags> --authorize-man
 
 ## 5. Verdict & interpretation rules
 
-- **`scene=passed` / `scene_sequence=passed`**: proves the app's pinned surface reached every
-  declared state, the BTP peer receipt matched (including fault-hook winners on `write-reject`,
-  `ccc-*-reject`, `cancellation`, and `recovery`), and host cleanup recorded `cleanup_errors=[]`.
+- A **scene pass** requires the declared app states, matching peer evidence and `cleanup_errors=[]`.
+  With Zephyr v2 both runners print `scene_sequence=passed` before final session verification. For a batch, also
+  check for `session=released` and exit code zero.
 - **Pinned surface must fit without scrolling**: `action-ledger` is the bottom anchor of the pinned
   viewport; if a UI change pushes it off screen, the Android driver fails immediately with
   `PlanError: the pinned surface overflows the screen`. Fix the layout density rather than adding
@@ -200,10 +220,43 @@ pixi run just tauri::ios-manual-bonding <device / fixture flags> --authorize-man
 - **Timeouts are never valid capability answers**: platform-optional operations (`auto-connect`,
   `request-mtu`, `connection-priority`, `gatt-cache-refresh`, `bond`) must settle explicitly to
   `done` or `unsupported` carrying a `*.not_supported` code.
-- **Offline bundle replay**: run `pixi run python -m tools.rf.evidence <attempt_dir>` (or
-  `just react-native::formal-host-scan-verify <attempt_dir>`) to verify sealed bundle hashes and
-  receipts offline without touching any device. Record candidate passes and unexecuted scope in
-  `docs/testing/reports/YYYY-MM/YYYY-MM-DD-<topic>.md`.
+
+Record the candidate digest, phone, firmware, scene results and unexecuted scope in
+`docs/testing/reports/YYYY-MM/YYYY-MM-DD-<topic>.md`.
+
+### Offline replay
+
+Use `python -m tools.rf.verify_native_mobile ROOT --managed` with the [pinned native replay inputs](../../tests/peripherals/README.md#managed-scenes-with-the-rust-cli) for a Rust session. The following `tools.rf.evidence` commands cover the Zephyr v2 bundles.
+
+Run `pixi run python -m tools.rf.evidence <attempt_dir>` to verify **one sealed scene**.
+For a borrowed Android or iOS scene, append `--session-root <output>/session/<session_id>`.
+Standalone scenes also support `just react-native::formal-host-scan-verify <attempt_dir>`.
+`manifest.json` must match the pinned `nrfix` version and wheel SHA-256. A sealed failure can
+also yield `integrity_status=passed`. Check `status` separately. Replay leaves the host gate unchanged.
+
+- For **manual Python replay**, start a fresh process. Enter
+  [`tools.fixture_runtime.rf_runtime()`](../../tests/peripherals/README.md) before importing SDK
+  consumers and stay inside it through `verify_scan_bundle()` or session verification.
+  Checking files after import cannot verify the code already in memory.
+- For a **whole batch**, pass the session directory and every successful child bundle to
+  `verify_android_session()` or `verify_ios_session()`. Each verifier checks the shared release
+  and replays every supplied bundle under one deadline. Each child must have a distinct `run_id`,
+  borrow the same session and match its device, app and candidate digest. `result.json` alone
+  cannot prove a child passed.
+- For **historical records** with a missing or different wheel identity, `read_historical_scan_bundle()`
+  checks the sealed inventory and hashes without requiring the current SDK. The recorded result
+  remains `historical_inventory_only` and certifies neither current policy nor a borrowed session.
+
+### Fault evidence
+
+For `cancellation`, `write-reject`, `ccc-enable-reject` and `ccc-disable-reject`, check
+`peer_hold` and `completed_handoffs` in `driver/record.json`. [Replay](../../tools/rf/fault_evidence.py)
+checks the original ARM ticket, held request, decision and terminal firmware STATUS against the
+frozen session and passive close. The target, bytes and boot must agree. Ordered handoffs, phase
+receipts and the app's `action-ledger` must identify the affected operation. In `cancellation`,
+the peer completes the held read (`COMMIT`) and the app cancels the queued second read.
+In `write-reject`, the first pending write wait must report the ATT rejection and the retry
+must succeed. A timeout or partial record cannot prove rejection.
 
 ## 6. Standalone mobile RF probes
 
@@ -215,8 +268,23 @@ from the 18-scene catalog. Probes run separately and do not count toward `smoke`
 | `pair` | RN, Flutter and Tauri on Android and iOS | Two distinct links open. After reading A and disconnecting it, the app can still read B on the original link. No OS bonding is involved. |
 | `overlap` | Same six combinations | The fixture holds a read on B while A completes a read. Releasing the hold lets the original B read finish without a retry. B survives the disconnect of A. |
 | `permission` | Tauri on Android only | With a connected read held on A, revoking `BLUETOOTH_CONNECT` causes Android to terminate the bound test process. |
+| `native` | RN, Flutter and Tauri on Android and iOS | DK A runs a pinned Rust fixture. Select one scene from the list below with `--scene`. |
 
-RN and Flutter use `dualProbe` phases in per-run harness plans (`dual-link-survival` for `pair`,
+Candidates 17 and 19 support the following groups.
+
+- GATT operations and lifecycle — `io`, `descriptor-io`, `link-facts`, `disconnect`, `background`.
+- Delivery and ATT decisions — `notification`, `indication`, `cancellation`, `write-reject`, `ccc-enable-reject`, `ccc-disable-reject`.
+- Advertising and connection management — `scan`, `connect-failure`, `cancel-connect`, `auto-connect`, `inventory-adopt`.
+
+Candidate 19 also supports `recovery` and `recovery-ten` with an `end-link` capable CLI. The App keeps the same owner for three or ten cycles. Each cycle ends after a successful read and an explicit fixture-side disconnect. See the [recovery report](reports/2026-12/2026-12-19-native-mobile-recovery.md).
+
+For a [cross-stack comparison](../../tests/peripherals/README.md#compare-a-native-matrix-with-zephyr), pair the native v6 matrix with six managed Zephyr sequences using the same App builds, phones and DK A. The [candidate 22 report](reports/2026-12/2026-12-19-native-mobile-parity.md) shows why passing `link-facts` on each stack still requires comparing the actual write limits.
+
+For [two Rust DKs](../../tests/peripherals/README.md#two-native-dks), pass both sets of frozen inputs. The [candidate 23 report](reports/2026-12/2026-12-20-native-mobile-dual-rust.md) covers two independent CLI processes, including a repeat after each host exited in turn.
+
+For Rust DK A with Zephyr DK B, follow the [mixed dual-link probe guide](../../tests/peripherals/README.md#mixed-dual-link-probes). `native-pair` and `native-overlap` reuse the following App plans. Their [12-probe matrix](reports/2026-12/2026-12-19-native-mobile-dual.md) is separate from the single-board matrix.
+
+For `pair` and `overlap`, RN and Flutter use `dualProbe` phases in per-run harness plans (`dual-link-survival` for `pair`,
 `dual-att-progress` for `overlap`). `tools/rf/probe_native.py` builds the plan and checks the exact
 sequence and receipt against the run ID. Tauri uses Dashboard steps from `tools/rf/probe_tauri.py`.
 `tools/scenes/plan_schema.py` checks ordinary scene plans. Dynamic probe validation stays separate,
@@ -228,7 +296,7 @@ Follow §3 and replace the quoted placeholders with the authorized device, candi
 USB identities from the `dk_a` / `dk_b` mappings. Use a fresh output directory each time. Both
 dual-link probes require distinct DKs on separately leased ports and forbid `--authorize-revoke-connect`.
 Every Android probe requires `--authorize-bluetooth-permissions --use-root` for test-host permissions
-and scene IPC. Only `permission` requires explicit revocation authority and uses DK A alone.
+and scene IPC. Only `permission` requires explicit revocation authority. Both `permission` and `native` use DK A alone. For `native`, follow the [Rust CLI and image admission steps](../../tests/peripherals/README.md#mobile-probes-with-the-rust-cli).
 
 ```sh
 pixi run python -m tools.rf probe --surface rn --platform ios --probe pair \
@@ -252,9 +320,9 @@ pixi run python -m tools.rf probe --surface tauri --platform android --probe per
 ### Reading probe evidence
 
 Keep `plan.json`, `result.json`, `manifest.json` and the session and fixture records together.
-Failures are sealed too. Check for `status=passed` and `cleanup_errors=[]` in `result.json`.
-Even `probe=passed` has `scope=mobile-rf-probe` and `host_gate_status=pending`. The scene replay
-command in §5 does not certify probes.
+Failures are sealed too. For `scope=mobile-rf-probe`, check `status=passed` and `cleanup_errors=[]` in `result.json`.
+For `native`, verify `scope=nrfix-native-mobile-probe-v1` using `tools.rf.verify_native_mobile` with the matching Python boot reference and both SWD checks. See the [six-host baseline](reports/2026-12/2026-12-18-native-mobile.md), [36-probe matrix](reports/2026-12/2026-12-19-native-mobile-rejections.md) and [96-probe replay](reports/2026-12/2026-12-19-native-mobile-reconnect.md).
+All probes retain `host_gate_status=pending`. The scene replay command in §5 does not certify probes.
 
 - For `pair` and `overlap`, `receipt.json` must match the run, scene, driver and ordered steps,
   identify distinct links and the surviving B, confirm the frozen profile's read-only value and

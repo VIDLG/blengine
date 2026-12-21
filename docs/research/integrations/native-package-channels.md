@@ -2,21 +2,23 @@
 
 本文记录 RN 与 Flutter 如何共用 Apple XCFramework 和 Android AAR。按 [PLAN.md](../../../.plan/PLAN.md) §1.6，`.work/staged/` 只缓存本机构建输入，集成方通过 SwiftPM 和 Maven 解析、校验原生依赖。
 
-## 1. 当前事实
+已发布的 `v0.3.0` 附件保持原样。从下一次 GitHub Release 起，五个公开归档中只有两个原生附件，分别是 `BlengFfiNative-<v>.xcframework.zip` 和 `bleng-android-maven-<v>.tar.gz`。包标识不变，不提供独立 Swift/Kotlin SDK。完整附件清单见[打包布局](packaging.md) §3。
+
+## 1. 原生依赖与测试输入
 
 | 事实 | 证据 |
 |---|---|
 | Apple 共用一个静态 `BlengFfiNative.xcframework`，包含 iOS 真机（arm64）、iOS Simulator（arm64、x86_64）和 macOS 12+（arm64、x86_64）三个切片。另有两个供原生测试使用的生成 Swift 封装（`bleng_core.swift`、`bleng_ffi.swift`） | [打包脚本](../../../tools/packaging/apple_uniffi.py) 与 [SwiftPM 清单](../../../crates/bleng-ffi/apple/Package.swift) |
-| [Apple 后端](../../../backends/apple/) 在 Rust 中通过 `objc2` 调用 CoreBluetooth。`BlengFfi` 是供原生测试导入的 SwiftPM 模块，RN 与 Flutter 直接引用二进制目标 `BlengFfiNative` | `dist/bleng-apple/<v>/swiftpm/BlengFfi/` |
+| [Apple 后端](../../../backends/apple/) 在 Rust 中通过 `objc2` 调用 CoreBluetooth。完整 `BlengFfi` SwiftPM 工程保留在 `dist/` 中，仅供本地和 CI 测试。RN 与 Flutter 直接引用二进制目标 `BlengFfiNative` | `dist/bleng-apple/<version>/swiftpm/BlengFfi/` |
 | RN iOS 和 Flutter iOS、macOS 通过 SwiftPM 链接上述静态库。Flutter 两端均由生成的 `CBlengFfiAnchor` 保留符号，`libbleng_ffi.dylib` 仅供显式指定的独立测试使用。头文件和 `module.modulemap` 位于 `Headers/BlengFfiNative/`，避免与 `ReactNativeHeaders.xcframework` 冲突。RN 的 podspec 仅供 CLI 发现 | [RN](../../../integrations/react-native-bleng/Package.swift)、[Flutter iOS](../../../integrations/flutter-bleng/ios/flutter_bleng/Package.swift)、[Flutter macOS](../../../integrations/flutter-bleng/macos/flutter_bleng/Package.swift) |
-| `dev.blengine:bleng:<v>` AAR 含 `arm64-v8a` 和 `x86_64` 的 `libbleng_ffi.so`、`backends/android/java` 的 `BlengSeam` 和 `CompanionDeviceService`、`crates/bleng-ffi/java` 的 `CentralLifetime` 及生成的 Kotlin 绑定 | [AAR 构建配置](../../../crates/bleng-ffi/android/bindings/build.gradle.kts) |
+| `dev.blengine:bleng:<v>` 精简 AAR 含 `arm64-v8a` 和 `x86_64` 的 `libbleng_ffi.so`、`backends/android/java` 的 Java 接缝 `BlengSeam` 和 `CompanionDeviceService`、`crates/bleng-ffi/java` 的 `CentralLifetime`。生成的 Kotlin 绑定与 JNA 仅供内部测试 | [AAR 构建配置](../../../crates/bleng-ffi/android/bindings/build.gradle.kts) |
 | RN 与 Flutter 的 Android 模块均声明 `implementation "dev.blengine:bleng:$blengVersion"`。RN 另从 AAR 提取 `jni/` 给 CMake 链接 | [RN](../../../integrations/react-native-bleng/android/build.gradle)、[Flutter](../../../integrations/flutter-bleng/android/build.gradle) |
 | Tauri 在 macOS、iOS 和 Android 上直接装配 Rust 后端。Android 子工程依次查找显式指定的 Java 源码目录、插件内的源码和仓库的 `backends/android/java`。找不到接缝时构建失败，禁止回退到含 `libbleng_ffi.so` 的 AAR | [插件构建脚本](../../../integrations/tauri-plugin-bleng/build.rs)、[Android 子工程](../../../integrations/tauri-plugin-bleng/android/build.gradle.kts) |
 
 ## 2. 判据
 
 1. Apple 端统一使用 SwiftPM，Android 端通过 Gradle 解析 Maven 坐标。
-2. `manifest.json` 和 `SHA256SUMS` 记录版本与内容哈希，便于离线复核。
+2. 本地包通过 `manifest.json` 记录输入和产物。公开附件按 `release.json` 核对版本与文件名，按 `SHA256SUMS` 校验内容。
 3. `tools/tests/packaging/test_versions.py` 按根目录的 `VERSION` 校验 npm、pub、Gradle 和 Cargo 版本。
 4. [暂存脚本](../../../tools/react_native/stage_apple.py) 从 `.work/staged/apple-bleng/BlengFfiNative.xcframework` 为 RN iOS、Flutter iOS 和 Flutter macOS 准备同一份二进制。
 
@@ -34,24 +36,24 @@
 
 | 选项 | 集成方成本 | 优点 | 代价 |
 |---|---|---|---|
-| **E. 发布到 Maven 仓库（Maven Central / GitHub Packages）**（**冻结后终局**） | 配一条 `maven { url }` | RN 与 Flutter 复用同一坐标，Gradle 自动解析 JNA 和 Coroutines 传递依赖 | 需要注册中心凭据与 ABI 冻结评审 |
-| **F. `dist/bleng-android/<v>/repo/` 本地 Maven 仓 + GitHub Release `.tar.gz`**（**冻结前已采用**） | 解压后配 `maven { url = uri(...) }` | 离线可复现、坐标就是终局坐标 `dev.blengine:bleng`，切到 E 时集成方不改依赖声明 | 需先解压或镜像到内部私服 |
-| **G. 把 AAR 塞进 npm 的 `android/libs/`** | 无 | 单一 tarball | `files()` 不传递 `jna` / `coroutines` 依赖，版本关系隐蔽 |
+| **E. 发布到 Maven 仓库（Maven Central / GitHub Packages）**（待评审） | 配一条 `maven { url }` | RN 与 Flutter 可沿用同一坐标 | 需先冻结 ABI 并单独评审发布 |
+| **F. 本地 Maven 仓 `dist/bleng-android/<v>/repo/` 与发布附件 `bleng-android-maven-<v>.tar.gz`**（采用） | 解压后将 Gradle 指向 Maven 仓库根目录 | RN 与 Flutter 通过 `dev.blengine:bleng` 解析同一个 AAR 和版本元数据 | 需先解压或镜像到内部私服 |
+| **G. 把 AAR 塞进 npm 的 `android/libs/`** | 无 | 单一 tarball | `files()` 绕过 Maven 版本元数据，难以核对两端使用的原生版本 |
 
 ### Rust / Tauri 插件
 
-- **冻结前**，`crates/*`、`backends/*` 与 [`tauri-plugin-bleng`](../../../integrations/tauri-plugin-bleng/Cargo.toml) 均为 `publish = false`，通过 git tag 或本地路径消费。JS guest 包 `@blengine/tauri-bleng` 由 `dist/` 提供。
+- `tauri-bleng-<v>.tgz` 只提供 `@blengine/tauri-bleng` guest，内含生成类型。完整接入还需从同版本 Git 标签或本地路径引入 [`tauri-plugin-bleng`](../../../integrations/tauri-plugin-bleng/Cargo.toml)，选定后端（Apple 启用 `apple-backend`，Android 自动链接）并授予所需的 Tauri ACL 权限。插件不使用移动端 UniFFI 二进制。
 - **冻结后**，Rust 插件与 JS guest 在 crates.io 和 npm 的双源发布仍需独立评审。
 
 ## 4. `dist/` 当前交付形态
 
-[打包布局](packaging.md) §3 列出三个 npm 包、`flutter_bleng`、`bleng-android`、`bleng-apple` 和 `release/<v>/` 的完整路径。
+`package::all` 生成 RN、Tauri guest 两个 npm 包和 `flutter_bleng`。`package::maven` 与 `package::apple` 分别准备 `bleng-android` 仓库和 `bleng-apple` 测试工程。`package::release` 从后者只导出 XCFramework ZIP。
 
 > **历史测量**　`0.0.1` 的 `@blengine/bleng-core`、`@blengine/react-native-bleng` 和 `@blengine/tauri-bleng` 分别约为 4.3 KB、201 KB 和 8.9 KB，`dev.blengine:bleng:0.0.1` AAR 约为 3.3 MB。
 
 ## 5. 明确不做
 
 - 不把 XCFramework 内嵌到 npm 或 pub 包。旧版纯 iOS 双切片约 77 MB，曾裁掉约 52 MB 的 macOS 切片。这两项历史测量不能用于估算当前包大小。
-- 不把 AAR 塞进 `android/libs/` 破坏 Gradle 传递依赖。
+- 不把 AAR 塞进 `android/libs/` 绕过 Maven 元数据。
 - 不在 ABI 冻结与独立评审前发布任何公共注册中心（npm / pub.dev / crates.io / Maven Central）。
 - 不为推迟中的 Windows / Linux 桌面提前造空包线。

@@ -1,0 +1,1068 @@
+{
+  "scope": "nrfix-native-mobile-matrix-v5",
+  "worker_sha256": "85592187974bb4e798231e06ac8a850965a9ca93eab2e1bdde8c4c326c572d7f",
+  "runs": [
+    {
+      "directory": "v5-tauri-ios-cancel-connect-current",
+      "manifest_sha256": "065a469d0bbe843f0f3b25c961bf59eeeab764180984171a5ae817b2cbf857bb",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "cancel-connect"
+    },
+    {
+      "directory": "v5-tauri-ios-auto-connect-current",
+      "manifest_sha256": "c16f755080e7694025bec8bf1bdcac41b62ae1d679d768131bc860f164b936a9",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "auto-connect"
+    },
+    {
+      "directory": "v5-tauri-ios-inventory-adopt-current",
+      "manifest_sha256": "bcffe8adacdd343a781d950a9fafc21419307b1d83c30c4631c37d0ce4e97ffa",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "inventory-adopt"
+    },
+    {
+      "directory": "v5-tauri-ios-scan-current",
+      "manifest_sha256": "de508ed556eba69b33d5d6ac4d034cd6e0647ad45a73782455b4e1d2a9a9e506",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "scan"
+    },
+    {
+      "directory": "v5-tauri-ios-connect-failure-current",
+      "manifest_sha256": "86074db383cef0f2f46c05814a032fb8e550360b00e61b19a7123deaa9eea8c1",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "connect-failure"
+    },
+    {
+      "directory": "v5-tauri-ios-io-current",
+      "manifest_sha256": "eae3402e56205633c583e0d1b7e45931b1e098b656ff43d6677507ed59561ebc",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "io"
+    },
+    {
+      "directory": "v5-tauri-ios-descriptor-io-current",
+      "manifest_sha256": "6652a54065e5cb4d7c1b7939010243139cd4d8a6e02790f5b83cf373f4bcb8c6",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "descriptor-io"
+    },
+    {
+      "directory": "v5-tauri-ios-link-facts-current",
+      "manifest_sha256": "ab00ad0701ec68a926ee183f2a2ffb1d61b70084b90d39c8df65c42579f78f29",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "link-facts"
+    },
+    {
+      "directory": "v5-tauri-ios-disconnect-current",
+      "manifest_sha256": "c0c1695e068f70aa4be3aedd292ba4419e6de9eacfa819fda68868fe9953b2f5",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "disconnect"
+    },
+    {
+      "directory": "v5-tauri-ios-background-current",
+      "manifest_sha256": "c209c43800fd8ed1d16dbbd43b6f7ef64b58189f1a75e9fb3813513eb3db8736",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "background"
+    },
+    {
+      "directory": "v5-tauri-ios-notification-current",
+      "manifest_sha256": "d017fda47f54fbe1f3f7d473bd34889bd21a089a27abd34f0ffb856f35d27a64",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "notification"
+    },
+    {
+      "directory": "v5-tauri-ios-indication-current",
+      "manifest_sha256": "654bd5d73433aa8aa01815b69ad57c5776413a1c1a881712f93aec538e5345a1",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "indication"
+    },
+    {
+      "directory": "v5-tauri-ios-cancellation-current",
+      "manifest_sha256": "093c8fb5ab98169afc2e3f08e826c4fa7b27138af0247e1fa9d8584a204f7fa8",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "cancellation"
+    },
+    {
+      "directory": "v5-tauri-ios-write-reject-current",
+      "manifest_sha256": "907ec349826cbd349ddd3485db77557bf97841eddef85fedec1be592611f9e7d",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "write-reject"
+    },
+    {
+      "directory": "v5-tauri-ios-ccc-enable-reject-current",
+      "manifest_sha256": "91ba3eefc4ae19b1b8860384b05a0e485ebcb198f2dcc71c844f4c1175163807",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "ccc-enable-reject"
+    },
+    {
+      "directory": "v5-tauri-ios-ccc-disable-reject-current",
+      "manifest_sha256": "ec4d6f10b645f9bdbc708b7eab658c13bda0aa5c2919daa780a5d03e2aa79f5b",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "ccc-disable-reject"
+    },
+    {
+      "directory": "v5-flutter-ios-cancel-connect-current",
+      "manifest_sha256": "5afe48fb9a2e510b47d8fcc359625e4b6fb333bee2b2465ecb890a2b39b4cba7",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "cancel-connect"
+    },
+    {
+      "directory": "v5-flutter-ios-auto-connect-current",
+      "manifest_sha256": "a77186303bbb31b72dcc4ad272ea4892246bc4782cf14142e90dda425e68ac17",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "auto-connect"
+    },
+    {
+      "directory": "v5-flutter-ios-inventory-adopt-current",
+      "manifest_sha256": "3eda4f701b3385a5d9e407de72f5aa268d0e4ea0a0f7b4d9c78fda49f0415490",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "inventory-adopt"
+    },
+    {
+      "directory": "v5-flutter-ios-scan-current",
+      "manifest_sha256": "139ccec4a7885a45ea30f32bff1b3a7653f532cd79433bc668b19adfa82351a5",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "scan"
+    },
+    {
+      "directory": "v5-flutter-ios-connect-failure-current",
+      "manifest_sha256": "f166cfbb31f06fcf9be33450ba57341ffa31e88221677f8a2fa0932489bd179f",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "connect-failure"
+    },
+    {
+      "directory": "v5-flutter-ios-io-current",
+      "manifest_sha256": "9346328c141890f1caf811cde45a3441e0f12387b062ecebfa71e435ddd3ce9c",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "io"
+    },
+    {
+      "directory": "v5-flutter-ios-descriptor-io-current",
+      "manifest_sha256": "63ff1e279d235ba6eb56c83d854150350e049c04fb0696443067e3d337f366d0",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "descriptor-io"
+    },
+    {
+      "directory": "v5-flutter-ios-link-facts-current",
+      "manifest_sha256": "1f791fea968b97e5198773bd297e555cc0ea10c1912529a1e1b7007447a6977b",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "link-facts"
+    },
+    {
+      "directory": "v5-flutter-ios-disconnect-current",
+      "manifest_sha256": "5cf71795f9fc8f876eaaf627b4764d697c1daa47bf34aec450149d086063d2a1",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "disconnect"
+    },
+    {
+      "directory": "v5-flutter-ios-background-current",
+      "manifest_sha256": "6ae4d06c7bef22c80535ea45453151c3d9220b8bc197e30e6c4e4c5e322b576a",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "background"
+    },
+    {
+      "directory": "v5-flutter-ios-notification-current",
+      "manifest_sha256": "62aa9122c4b4ce828b3df672e1faa157ad70c5ada63c90a90228895759559327",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "notification"
+    },
+    {
+      "directory": "v5-flutter-ios-indication-current",
+      "manifest_sha256": "71673d4b64fa604341c882491ee343f1844e356bf9489fefe2bf45a516d81af3",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "indication"
+    },
+    {
+      "directory": "v5-flutter-ios-cancellation-current",
+      "manifest_sha256": "7470865c40dd082ded478fb278ea7f8cd13783343daf6ddd6a449972f7bcc0a7",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "cancellation"
+    },
+    {
+      "directory": "v5-flutter-ios-write-reject-current",
+      "manifest_sha256": "895dcbd146a5ade9449012fcab50dab85964370cc7976c9ae4bbe21ed25033eb",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "write-reject"
+    },
+    {
+      "directory": "v5-flutter-ios-ccc-enable-reject-current",
+      "manifest_sha256": "a63b224bc6cd7e46caf6b3bd45a668c3ab98328796521c56feb2195b3602eb6d",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "ccc-enable-reject"
+    },
+    {
+      "directory": "v5-flutter-ios-ccc-disable-reject-current",
+      "manifest_sha256": "94a3d3e4ef0ea7ab3cc0d5e1267f176fa6b874981f610fa879a7f2af9b456519",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "ccc-disable-reject"
+    },
+    {
+      "directory": "v5-rn-ios-cancel-connect-current",
+      "manifest_sha256": "47e1a5343d1ee1419bde97234a630e468d68e84ce080800c560c8f663152cb73",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "cancel-connect"
+    },
+    {
+      "directory": "v5-rn-ios-auto-connect-current",
+      "manifest_sha256": "de6ebca2f9d8593f7e9647d8e13a0378907feb3b2fac85e0333b541da52c2bad",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "auto-connect"
+    },
+    {
+      "directory": "v5-rn-ios-inventory-adopt-current",
+      "manifest_sha256": "8f68ffbb5a0a25a4d7c5c910798ed6469df0d4f674aeec5b329c28caaae07bd7",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "inventory-adopt"
+    },
+    {
+      "directory": "v5-rn-ios-scan-current",
+      "manifest_sha256": "336111e78bfd16a5a8399e255390ce02f02df8a76713bb8ef1c7ea452f4cca69",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "scan"
+    },
+    {
+      "directory": "v5-rn-ios-connect-failure-current",
+      "manifest_sha256": "ccfebfef3b350de0d07ebc0cf9a1dcb80f54ded5378440e3f369be504ec7f428",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "connect-failure"
+    },
+    {
+      "directory": "v5-rn-ios-io-current",
+      "manifest_sha256": "5d57c99b4a868e0fcd4d5229af91bda98328765db1874d8edd1bc7e63520dc5d",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "io"
+    },
+    {
+      "directory": "v5-rn-ios-descriptor-io-current",
+      "manifest_sha256": "09af8e7eb904ccbd4d7eb6ffbe8d57db78e6405b84bb42f51b04f858e36589a1",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "descriptor-io"
+    },
+    {
+      "directory": "v5-rn-ios-link-facts-current",
+      "manifest_sha256": "cdcf93726cb16567aa282c046410446813834f0a2c3cbde2e3dff976f4037901",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "link-facts"
+    },
+    {
+      "directory": "v5-rn-ios-disconnect-current",
+      "manifest_sha256": "44abc2b1af997301d9071884a68c74e8c8788aaa6572c86f94a661871872a79b",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "disconnect"
+    },
+    {
+      "directory": "v5-rn-ios-background-current",
+      "manifest_sha256": "91530e033c7c418262caa4f284003b5ae7aac203096c2fb1675e0d274052f3e6",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "background"
+    },
+    {
+      "directory": "v5-rn-ios-notification-current",
+      "manifest_sha256": "17085c873f18bddda8a11a2548bc038fcc24b9302ce5ddf228357eed83c9b90c",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "notification"
+    },
+    {
+      "directory": "v5-rn-ios-indication-current",
+      "manifest_sha256": "6588723708cd0fe047369a2c50645d3d70660554d5e5dae5ba4fc9d35360dc03",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "indication"
+    },
+    {
+      "directory": "v5-rn-ios-cancellation-current",
+      "manifest_sha256": "d626f8ec6e20eec40bf1bda27342e2c00b540ae12383a7b5d5c23ea4483d2fe7",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "cancellation"
+    },
+    {
+      "directory": "v5-rn-ios-write-reject-current",
+      "manifest_sha256": "110b8335294c2cbe257ced3648b925c38ada9e625f85e227473f86e9ed46fcd5",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "write-reject"
+    },
+    {
+      "directory": "v5-rn-ios-ccc-enable-reject-current",
+      "manifest_sha256": "03efc946411b311dccfc89d5f5b6583ec80863f24202cdb2d0f2b6ced267f62e",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "ccc-enable-reject"
+    },
+    {
+      "directory": "v5-rn-ios-ccc-disable-reject-current",
+      "manifest_sha256": "8edadc35b1ae778d6f68ce74cba51f7d22a5d02903929fed1e7f798d964f6a20",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "ccc-disable-reject"
+    },
+    {
+      "directory": "v5-rn-android-cancel-connect-current",
+      "manifest_sha256": "2687bf9b3575ffb8e5eaa6e207697c136d54d3ae4e9843e3c2c71e2442c1c3c1",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "cancel-connect"
+    },
+    {
+      "directory": "v5-rn-android-auto-connect-current",
+      "manifest_sha256": "150559dc83f55984e4987d65b06a53564e8bc654d4bea859f29b33d017b423de",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "auto-connect"
+    },
+    {
+      "directory": "v5-rn-android-inventory-adopt-current",
+      "manifest_sha256": "2825ebc9fcfde9e44a0531f756860133806f81c1d99ed22cc30dbe5ce6680f59",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "inventory-adopt"
+    },
+    {
+      "directory": "v5-rn-android-scan-current",
+      "manifest_sha256": "b111945bb96534af3855f30d63a5170dff13d6c9ec433df516d41a8b27f7e267",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "scan"
+    },
+    {
+      "directory": "v5-rn-android-connect-failure-current",
+      "manifest_sha256": "4f6fefb752e0c62ac4c875e843745fd94d0744408e18948b6c067548005128ab",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "connect-failure"
+    },
+    {
+      "directory": "v5-rn-android-io-current",
+      "manifest_sha256": "97251254735c9864fae906aa228c65c208e3905dd7a5f5ba9d26098321ea5aa1",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "io"
+    },
+    {
+      "directory": "v5-rn-android-descriptor-io-current",
+      "manifest_sha256": "9e0db811497b4d6034dce154a6dc6c7a39af81103a8d06b30d1aec0e10487d71",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "descriptor-io"
+    },
+    {
+      "directory": "v5-rn-android-link-facts-current",
+      "manifest_sha256": "af15bba30d1605d045ad7106599671741f92d9709ac53288b1e95fb75e53a393",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "link-facts"
+    },
+    {
+      "directory": "v5-rn-android-disconnect-current",
+      "manifest_sha256": "34403395776e16483c32b621ed964cef156915a29bb97b3fe16232ade77031c0",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "disconnect"
+    },
+    {
+      "directory": "v5-rn-android-background-current",
+      "manifest_sha256": "c39f215fa05de1020ec4fc79b31669968411e00fc85e17b5f398d21df8b3c72f",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "background"
+    },
+    {
+      "directory": "v5-rn-android-notification-current",
+      "manifest_sha256": "5e0d76afd35fcc55000427c7e7960ebe6f82a4d4d86ec86e158a35334b0e3ff1",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "notification"
+    },
+    {
+      "directory": "v5-rn-android-indication-current",
+      "manifest_sha256": "3dcbbc15080778a0466dd8317ce1b71ee2bf86f042b49bbaf694c3135e4cdb44",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "indication"
+    },
+    {
+      "directory": "v5-rn-android-cancellation-current",
+      "manifest_sha256": "633212d0086c5a23b0ff620195eb96f4fb1adabca0d22eaee1cac4d1b477e2c5",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "cancellation"
+    },
+    {
+      "directory": "v5-rn-android-write-reject-current",
+      "manifest_sha256": "0b97ba1a5d5d2bafa30f758504eb358c17adad3109e5e1ee00e30a7a569312d1",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "write-reject"
+    },
+    {
+      "directory": "v5-rn-android-ccc-enable-reject-current",
+      "manifest_sha256": "b901f6db74fb0bac720653cb1d6f8bca4682f3972aca3d25ff2a6b370ebe6ebb",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "ccc-enable-reject"
+    },
+    {
+      "directory": "v5-rn-android-ccc-disable-reject-current",
+      "manifest_sha256": "1865a298c1f10888efba9d0998aee96b032bcd01c1840304e99d0f0f1fa6293e",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "ccc-disable-reject"
+    },
+    {
+      "directory": "v5-flutter-android-cancel-connect-current",
+      "manifest_sha256": "bb5725af58d6f31f696864e086549cea985bdfdf9c892ae3409664c7c898ad31",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "cancel-connect"
+    },
+    {
+      "directory": "v5-flutter-android-auto-connect-current",
+      "manifest_sha256": "860f8fe89fe947a5bd13f7d05f6b8302297e57a7fb734f7cd1fc867866302bab",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "auto-connect"
+    },
+    {
+      "directory": "v5-flutter-android-inventory-adopt-current",
+      "manifest_sha256": "39db7af39ab6900816f73284aa23bb07ebb1b0c46d36e5f0015d8ac01b3bb251",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "inventory-adopt"
+    },
+    {
+      "directory": "v5-flutter-android-scan-current",
+      "manifest_sha256": "c80ee852fe8f54c031c8939dbf35f43226741fb2231c566c5cca4bedde743f38",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "scan"
+    },
+    {
+      "directory": "v5-flutter-android-connect-failure-current",
+      "manifest_sha256": "c032529bd253beba8364b94d6df9acaa5fcc8e36a66b369391083adcce50e4f0",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "connect-failure"
+    },
+    {
+      "directory": "v5-flutter-android-io-current",
+      "manifest_sha256": "c3181dc0374855ca833cbc4bcb5cf38d0179987923d9e7a89bcbed299ce56e8d",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "io"
+    },
+    {
+      "directory": "v5-flutter-android-descriptor-io-current",
+      "manifest_sha256": "cdd9985993ecdfc7b68f723a96e322031bdee6d6835831b98ca53ac11161ac88",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "descriptor-io"
+    },
+    {
+      "directory": "v5-flutter-android-link-facts-current",
+      "manifest_sha256": "6c1e60739b80721c02edccb9edce104253d5454954d42be8df64724b88bfb23b",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "link-facts"
+    },
+    {
+      "directory": "v5-flutter-android-disconnect-current",
+      "manifest_sha256": "f3d2b98a6d35742ea2ba959502a1694ad5c6def77603dacc5e0d5e9e94d29fed",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "disconnect"
+    },
+    {
+      "directory": "v5-flutter-android-background-current",
+      "manifest_sha256": "35607030bda50bad338d708b01c084983dfc7af275f363251239b29e7e84f786",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "background"
+    },
+    {
+      "directory": "v5-flutter-android-notification-current",
+      "manifest_sha256": "71b8639d0e2b2bfacfabd1a3a36335f0668f7893cd4d628e54b7de793f0df4e4",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "notification"
+    },
+    {
+      "directory": "v5-flutter-android-indication-current",
+      "manifest_sha256": "cef358427e265f44abd91e45d44f98712b61d32d840923df51c7ad6d8499a682",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "indication"
+    },
+    {
+      "directory": "v5-flutter-android-cancellation-current",
+      "manifest_sha256": "183e4c01b302aeeaf82cf16e7cd25caec02a8d862ff3496f78b7d538a219c0bc",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "cancellation"
+    },
+    {
+      "directory": "v5-flutter-android-write-reject-current",
+      "manifest_sha256": "87b68196090b520540d6e214c9f7a70eb6430c183b30ff7154d4c4435a63fc89",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "write-reject"
+    },
+    {
+      "directory": "v5-flutter-android-ccc-enable-reject-current",
+      "manifest_sha256": "d0e9ff373b652f29882727b41ab5fd0c4a216c2e228eba49211f7ed7e7ffa8f0",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "ccc-enable-reject"
+    },
+    {
+      "directory": "v5-flutter-android-ccc-disable-reject-current",
+      "manifest_sha256": "cb102eceab5eaedbd5028cd0ece23fceac3ca7862005144faf93f8b5232c40b8",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "ccc-disable-reject"
+    },
+    {
+      "directory": "v5-tauri-android-cancel-connect-current",
+      "manifest_sha256": "89dc53c0deebe85ec968b8318cc5f82ead6a28032eb90f569d1c3efd04f16576",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "cancel-connect"
+    },
+    {
+      "directory": "v5-tauri-android-auto-connect-current",
+      "manifest_sha256": "556a69faa2a9cda55d7e164e1e513646d5bdbfc8d4dd3316ba5b3bd57fbc1c00",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "auto-connect"
+    },
+    {
+      "directory": "v5-tauri-android-inventory-adopt-current",
+      "manifest_sha256": "c8749b79c8335fb6494d57ac50cf7aef3326901dd73c65438f2da6564ec09d5b",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "inventory-adopt"
+    },
+    {
+      "directory": "v5-tauri-android-scan-current",
+      "manifest_sha256": "f8199554f8df174ae617c8164321eecf4013c4b19c025b857c17f31efbb43b3d",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "scan"
+    },
+    {
+      "directory": "v5-tauri-android-connect-failure-current",
+      "manifest_sha256": "3d1c392ba8280dde8136eb71491dc2e39a3770a10e0136c4b4746632836b1cf2",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "connect-failure"
+    },
+    {
+      "directory": "v5-tauri-android-io-current",
+      "manifest_sha256": "7645a046d146221dabfa23f6380997dd340de659934dd6a6666d0bf76a19339f",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "io"
+    },
+    {
+      "directory": "v5-tauri-android-descriptor-io-current",
+      "manifest_sha256": "7df9a53919ffee2c4746be52e6e3e52e65f7a6be635e3484f57d098c543c5740",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "descriptor-io"
+    },
+    {
+      "directory": "v5-tauri-android-link-facts-current",
+      "manifest_sha256": "6de2948d09f5a31dc2ecee4f01541706599d0974e4c7396bc39e27088b377741",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "link-facts"
+    },
+    {
+      "directory": "v5-tauri-android-disconnect-current",
+      "manifest_sha256": "68d0a473413e8d4fcea1935f2de099a49eb71fe4509af4b4cef55b5b56197c54",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "disconnect"
+    },
+    {
+      "directory": "v5-tauri-android-background-current",
+      "manifest_sha256": "382fe8a3a6c96a7cf5cdbbc8f38e49b20d425f9426beb71f75e45d40e537f5c1",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "background"
+    },
+    {
+      "directory": "v5-tauri-android-notification-current",
+      "manifest_sha256": "7aef66b23414dc20815c3c1c53f2169a0b81cf286942c88dd578771efa970b24",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "notification"
+    },
+    {
+      "directory": "v5-tauri-android-indication-current",
+      "manifest_sha256": "25c1d3132e2576c9ae524966bb34c55ae0685dc6730d23f163c00ed7be3f67a5",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "indication"
+    },
+    {
+      "directory": "v5-tauri-android-cancellation-current",
+      "manifest_sha256": "9655b1cc5bc17d41ee29f23998b633389f9b3b50d6dbbdccdbccdb698ab7945d",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "cancellation"
+    },
+    {
+      "directory": "v5-tauri-android-write-reject-current",
+      "manifest_sha256": "60619f2bef28e22afbf0112d4062988ce7b350e97d7c6b4d648a86db1d60dd6e",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "write-reject"
+    },
+    {
+      "directory": "v5-tauri-android-ccc-enable-reject-current",
+      "manifest_sha256": "adae83372e41bcf5ebcb7235bb2fdbef843e86f40506121d88e5ab479b4dd22b",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "ccc-enable-reject"
+    },
+    {
+      "directory": "v5-tauri-android-ccc-disable-reject-current",
+      "manifest_sha256": "7bea342642ee08e1afc498185ad761f4879d8edce65524a39e4b15ddce3940b4",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "ccc-disable-reject"
+    }
+  ],
+  "boundaries": [
+    {
+      "file": "before-335.json",
+      "sha256": "3ec8aef8e07f11bc61a7f165948a11463bf75108fe07eb42184950be321533f7"
+    },
+    {
+      "file": "before-337.json",
+      "sha256": "9493dbe8ddee20466923a15a29b0137eacb9d2cbb22add2a20ee2f0868ebd227"
+    },
+    {
+      "file": "before-340.json",
+      "sha256": "cc06913449db66ff70978b0463a40ee1c61a0469a6b92e3c6fe252efa8bb7901"
+    },
+    {
+      "file": "before-344.json",
+      "sha256": "8f20b2af8702cfdf05f9ff7686af128157a06c85496a5ce381e50fe8a348665e"
+    },
+    {
+      "file": "before-345.json",
+      "sha256": "b0f21e5cfac44abdd16d469e8a338ad96191a2cccef5b67412d196f366374c45"
+    },
+    {
+      "file": "before-346.json",
+      "sha256": "544fa87e9f4f996c2f20130402f6f6858ca73bd9a6539fff25fcb1d274e597c0"
+    },
+    {
+      "file": "before-348.json",
+      "sha256": "eeb13049caddc7d52d438769a08bd695867c0ffa180a58043f211508491b2efd"
+    },
+    {
+      "file": "before-350.json",
+      "sha256": "1a7d9b8fbec1e959efda1584006253fd9ad0458c519484ef6ecbfafd93f79d61"
+    },
+    {
+      "file": "before-352.json",
+      "sha256": "4460b285023d62df5059d8c431c181074759cb9efc326d20ce09a228d1f2713f"
+    },
+    {
+      "file": "before-354.json",
+      "sha256": "b9cfad4759bc1c6068f5424567024de04a05f3ece92d09a5a5b85ddd5c963bc1"
+    },
+    {
+      "file": "before-356.json",
+      "sha256": "5ffe4263878ecd105fbf83720e8efbf425d56b59a1442740303c0594e6f9bd59"
+    },
+    {
+      "file": "before-358.json",
+      "sha256": "eb326faa92fe2af95034f5b3ca14d9be959de036f9e44fda6f4334b2c7f6f989"
+    },
+    {
+      "file": "before-360.json",
+      "sha256": "ee2fb383d097634cb0485126cc869da6c863faa7f6be70046100ecc263fbe5c9"
+    },
+    {
+      "file": "before-362.json",
+      "sha256": "fad1f660cfd598955855870a90ffa20ef80d86b9eb2535a2f81fbaf923ebb0cc"
+    },
+    {
+      "file": "before-364.json",
+      "sha256": "b28d4f36db0c13ee49abb6507402813650e2589fd63ae10a118c9988e87f0781"
+    },
+    {
+      "file": "before-366.json",
+      "sha256": "e86d9a7e5f703f2c8ad57f92795dfb0e5e455d75774da991cab2cee856f54ee2"
+    },
+    {
+      "file": "before-368.json",
+      "sha256": "5d40b8af77f9901bb4aeeafa278600384c5349deb59e971127ba2c7d255435c8"
+    },
+    {
+      "file": "before-370.json",
+      "sha256": "23a0f4e665852b9313f99dbb3bba8d5aa1b8750ba5dfc508cd1422da488fac46"
+    },
+    {
+      "file": "before-373.json",
+      "sha256": "9244aff587f3d96350460d6f5bc0c61635540e3da0e4005701ea6a4543c3ea9a"
+    },
+    {
+      "file": "before-377.json",
+      "sha256": "0f0bf12d1f0d9953c9175a2ad386bb144b59918d4edd6f9b4d471b33e3e0b05a"
+    },
+    {
+      "file": "before-378.json",
+      "sha256": "2aa0046be7e60b2e19684668f2a980a408fdba409304899fe5f2f3f54182d95d"
+    },
+    {
+      "file": "before-379.json",
+      "sha256": "61758482deccffe61c536fae8fd09a2886602b4e314a5d6ed8cb2568eb3428ce"
+    },
+    {
+      "file": "before-381.json",
+      "sha256": "761fdac3c39ba7b48d223b80c617eda9c782fa71f05c88f5885ad230b00c47c1"
+    },
+    {
+      "file": "before-383.json",
+      "sha256": "9d5897819b9eb32453703d4057780b22d9bfd9b99165ebf954931c8e302c6b6b"
+    },
+    {
+      "file": "before-385.json",
+      "sha256": "2d88ca58bc633ce6d9151cb96a3925a893687ce9630ea9288232407f087c8adb"
+    },
+    {
+      "file": "before-387.json",
+      "sha256": "4b2342a381bba8c8f709ea1751e05cc1faeffc51c54cbc216565e3d503058c26"
+    },
+    {
+      "file": "before-389.json",
+      "sha256": "ce3a27861321a4e6602b4e38669e750d50ffac197e450696352efe0642ac76f3"
+    },
+    {
+      "file": "before-391.json",
+      "sha256": "007afee41b699718d8383a52519eb966744378aaf799222409809e3dcbff67c9"
+    },
+    {
+      "file": "before-393.json",
+      "sha256": "edc4747734c240f7af613544e365c5ff0b1ae41e31a9cf642cc4c232ad8f978f"
+    },
+    {
+      "file": "before-395.json",
+      "sha256": "fd959dca357bab9e836697681cb906dee0910ac48a823df2a4cfc3aa601b61fb"
+    },
+    {
+      "file": "before-397.json",
+      "sha256": "aff6eb293f3e2499954cf12cce3f224760f8f73c8157ee5a91d9a9ce6340f604"
+    },
+    {
+      "file": "before-399.json",
+      "sha256": "98e0fbbc9da60be9bb8d3e9a28d05ce2b3c5b55322e285a2c781a96fd3be67cc"
+    },
+    {
+      "file": "before-401.json",
+      "sha256": "cdeecadfa72606a135d77c3b0e625b14b37ba6e12763c0c4e408538ea41f8e22"
+    },
+    {
+      "file": "before-403.json",
+      "sha256": "507e9914792e5c112a540a823591b47a2a27248c46da2198fb4768c53327daaa"
+    },
+    {
+      "file": "before-406.json",
+      "sha256": "3252b8b66640a2d2c62419b4f1d49b6465ccc85cf0973406ab259c1e24a4a16a"
+    },
+    {
+      "file": "before-410.json",
+      "sha256": "459b03ffcfd82f981d7fcc64b96aba3a0629dd10695aec42d6ccbf94f16db781"
+    },
+    {
+      "file": "before-411.json",
+      "sha256": "3faf244282820ff3759cde39cb809ca41337c0cd50d2326d989f1ecf56749ca9"
+    },
+    {
+      "file": "before-412.json",
+      "sha256": "ee766f7bd7c9a04a95f914be234f1a44cb46946a1b6d845eabf7a4da626e1f4c"
+    },
+    {
+      "file": "before-414.json",
+      "sha256": "238e4ad73eda68facdda9dfa2563d359375eb740e5616257eeb273976cf58f30"
+    },
+    {
+      "file": "before-416.json",
+      "sha256": "31e84c9fa2e39724e04267ecbfa2eec6f9abb926ffad32e20de16efb656811e1"
+    },
+    {
+      "file": "before-418.json",
+      "sha256": "5136a73c2fb8a6a80deeb81129ab9aa228a545927c22de050f4ecbe8307b0d38"
+    },
+    {
+      "file": "before-420.json",
+      "sha256": "bb9b624b712428a3b12e5d6b96a8b907e073fc71635849c53d6862e93107f20f"
+    },
+    {
+      "file": "before-422.json",
+      "sha256": "b72796026847998d11d7ef84fdc2ea332ed8039c2c4b0428319b32ab8f9533a8"
+    },
+    {
+      "file": "before-424.json",
+      "sha256": "399f408b563910161b1f817fc3740108358b5431f84d556fe9dd62572be0e151"
+    },
+    {
+      "file": "before-426.json",
+      "sha256": "43d731e349e1284ddbbb342c557351fc9d865b9acd3a8d57a2a626cdfb90d1f0"
+    },
+    {
+      "file": "before-428.json",
+      "sha256": "4f1115c73aeef5d80604422268c0cd525661ccb2452b00dbfaeea60a87d412a7"
+    },
+    {
+      "file": "before-430.json",
+      "sha256": "a3edbf74b475a0e012e6c6ab9df8c2256383aa2d4d7a1999dd17bcdf35a868b7"
+    },
+    {
+      "file": "before-432.json",
+      "sha256": "aaf0622c589ddeb60f5787f0473fd251c4f6b8bb1b39473509f256bef8eece93"
+    },
+    {
+      "file": "before-434.json",
+      "sha256": "57e247ae15d850436c9f7994c08f36bb7ecbda0571256d5f2a463a685a85570e"
+    },
+    {
+      "file": "before-436.json",
+      "sha256": "285772dc2ea1529a73bcb08844eb2181cc97514de160b4595e3db5244e1d5d9d"
+    },
+    {
+      "file": "before-439.json",
+      "sha256": "0d9c117891f304327a9e452c3f356b680537010aaadfb1359461cd3b8ac4ca2c"
+    },
+    {
+      "file": "before-443.json",
+      "sha256": "a6b37f0558e97601e1b454cb576086e483642ea5ef98427c6f12b6ad0bff7823"
+    },
+    {
+      "file": "before-444.json",
+      "sha256": "c876cda56a5c64564ce4555aafa6b586768838f73f33f949e4362dfb858af522"
+    },
+    {
+      "file": "before-445.json",
+      "sha256": "ab0c7d3d6e82994fa87ab43215b3d8f0a030fbe1affb50890d8dae66f7006081"
+    },
+    {
+      "file": "before-447.json",
+      "sha256": "a7a4872a0013c26868df417327162fd75c031f32a3d12fca4a67e7f53c6908bc"
+    },
+    {
+      "file": "before-449.json",
+      "sha256": "3f9d8b57ac32274e6fcd99a8f0b387f8dbf3b8b4d5be5abfea3e0e32026fb851"
+    },
+    {
+      "file": "before-451.json",
+      "sha256": "1ce89b8b1597536301f0098ad9b41ace0d17810120cfdf9244b920e379e84a3e"
+    },
+    {
+      "file": "before-453.json",
+      "sha256": "67f823f86c35c8311c7926775d3301aa3381bc958885ddd702a85d5120875179"
+    },
+    {
+      "file": "before-455.json",
+      "sha256": "9fe045d1d97b734dd17ed72f84778c5315f3e7c4f26811cc557be86aafdc5011"
+    },
+    {
+      "file": "before-457.json",
+      "sha256": "8ec67df0cd29475e7c3f6efa6e694d28fedee959aaf00bf7475c648e3fd46ede"
+    },
+    {
+      "file": "before-459.json",
+      "sha256": "a1f7b6a3804dc8ea223e4df6a29f80a1105886f1e91953d91d5d9bc9ade9bde9"
+    },
+    {
+      "file": "before-461.json",
+      "sha256": "457414566da01dfffcc82ab6c8cbd80e2a37d26310baaf1677650f205949976c"
+    },
+    {
+      "file": "before-463.json",
+      "sha256": "ccec139a96b03fc772b26f563d0d0e17026803f6f8bcdf2a6206b66aa76a769a"
+    },
+    {
+      "file": "before-465.json",
+      "sha256": "7f80d637d48b27e64f251db7bdec983327ff496beae2d4f416721e64e6eedc99"
+    },
+    {
+      "file": "before-467.json",
+      "sha256": "f738e81d24db952f0f67e64302ebe881bf2c65289a24fba6c017b81ee557fc62"
+    },
+    {
+      "file": "before-469.json",
+      "sha256": "71e929d1acdae09b90aed4cc0ded7ab58e5bb7c082cfbc544548603c22b7bf4c"
+    },
+    {
+      "file": "before-472.json",
+      "sha256": "cbfdea1cb4d576206f5d03b102616deaefdaa09eb2317fc981fa61ad59b093c0"
+    },
+    {
+      "file": "before-476.json",
+      "sha256": "2f30082b9d55400930aad5d9ca3d079ffd6a74eab42897b30ac68d1e6ee160b7"
+    },
+    {
+      "file": "before-477.json",
+      "sha256": "85230fdd5652acb4efc98d7d5828216d3af84e1452f3fe9b45905e812eafe1a3"
+    },
+    {
+      "file": "before-478.json",
+      "sha256": "5e71f684f15208464fa5e19d20ac3a1e210e906834282aa98a1d6ebd340ff619"
+    },
+    {
+      "file": "before-480.json",
+      "sha256": "e3b865876e52a15d03443370a14aa285984b604d9a40c98df80fdefe16afe98f"
+    },
+    {
+      "file": "before-482.json",
+      "sha256": "536952dc61409353f41c83ef9a87c93316fe6a4e7d8d8bcb6ead27e2700b6b44"
+    },
+    {
+      "file": "before-484.json",
+      "sha256": "abd5416815e7dac374ea8455314911f230c36dbfb75f883dc5ca0b587eba5532"
+    },
+    {
+      "file": "before-486.json",
+      "sha256": "ace9c416c1a58682bb5f12c3cd33f87852bff7ea824f93634591df3deb264e46"
+    },
+    {
+      "file": "before-488.json",
+      "sha256": "6ca92bd628198ecb44a39c6d19a238fb48b5146a62d0a34c89bcd2ea382cc74c"
+    },
+    {
+      "file": "before-490.json",
+      "sha256": "a130ec2828dd43292fec6dc799185dff5dfc6f30e5790cad17efa28e5f1216c9"
+    },
+    {
+      "file": "before-492.json",
+      "sha256": "5316bf1c7072e161561ca57856837bd068d02465dc381ff2b6486fa8138a7792"
+    },
+    {
+      "file": "before-494.json",
+      "sha256": "743b5ae8038abee84d39b14bdbfa44a99e4dfd743c33e66f993b3489780c6a89"
+    },
+    {
+      "file": "before-496.json",
+      "sha256": "489f135fdff39f2c6277ceaae1415aabfa79ec381076ebc881c66fa2238bdf0c"
+    },
+    {
+      "file": "before-498.json",
+      "sha256": "8f36f3c8bece56fdc782a318a8a9fa5917927dbc76d3dd41b34cedc06d3c0792"
+    },
+    {
+      "file": "before-500.json",
+      "sha256": "0a99a46d364294cea75b341c4ff2a759318b5a35a00391e04966ecf6164138bd"
+    },
+    {
+      "file": "before-502.json",
+      "sha256": "d77466237c441777f901597b2aba710333f41740eb511ed08a1851d90d139b00"
+    },
+    {
+      "file": "before-505.json",
+      "sha256": "ebcf93c8575f5a2dc9124be2a9881ff0a8585516e65466791b3a2ebe86097e4c"
+    },
+    {
+      "file": "before-509.json",
+      "sha256": "95994b5ea4ea51555f45c4f95934e84e12ddd73ca49a88c595f71d1f1c64e613"
+    },
+    {
+      "file": "before-510.json",
+      "sha256": "d95ba5855ade91901ab15a15f420c56ad359738460ee9ed0c0e56727eb78c52b"
+    },
+    {
+      "file": "before-511.json",
+      "sha256": "2a4c46856387cb6a4a839f39f2d7b1a721cec5dc3e18e2447ce0cf625090e3cb"
+    },
+    {
+      "file": "before-513.json",
+      "sha256": "d353f21645f58e19671fbfe43441eee965c331c9e5a1716ed2ff07716e76bd08"
+    },
+    {
+      "file": "before-515.json",
+      "sha256": "e5eb4e42ae68bbd32087558cff117b6b59c47b84d755f763cb799dd5faf2d39f"
+    },
+    {
+      "file": "before-517.json",
+      "sha256": "85602947c14cd2165f25eeb779dbcfac8da5f3d0db1e310f5094c26618a9865b"
+    },
+    {
+      "file": "before-519.json",
+      "sha256": "9bd54736f71da2289ca1fc4da22bc1b0118096dfa337c8087872eeaf67d3f268"
+    },
+    {
+      "file": "before-521.json",
+      "sha256": "55160fdfca269dce0747d050111110e492a6be197c5c20b1eec0a7aee9a94c7f"
+    },
+    {
+      "file": "before-523.json",
+      "sha256": "7e2e0e95f6b1e68b1da3bb6ae3776d0a324c4c1f109fe6e5cd069a834a1c48ce"
+    },
+    {
+      "file": "before-525.json",
+      "sha256": "2709aa0a5eaa236df0e9a2f50306113f85a098b60b910bb94246a10157335ad2"
+    },
+    {
+      "file": "before-527.json",
+      "sha256": "1697c969677f277d8ac42116ba2c81d40600ab0b5944131d4ce7ea52aca01489"
+    },
+    {
+      "file": "before-529.json",
+      "sha256": "efeade0f79bd4317b40d00a62fdbdcdcc048d0aa294adb2ce9433f048b1f899b"
+    },
+    {
+      "file": "before-531.json",
+      "sha256": "226abee0a94d727971cb8ccedc7935aa08e5d2c81a253f6936028cf0679cd176"
+    },
+    {
+      "file": "before-533.json",
+      "sha256": "13f7c489a9ee3dc1306789162e84ee8b2326c5184498b391d60e8176f2179079"
+    }
+  ]
+}

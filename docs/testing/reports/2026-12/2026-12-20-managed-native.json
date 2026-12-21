@@ -1,0 +1,29 @@
+{
+  "scope": "nrfix-native-managed-matrix-v1",
+  "sessions": [
+    {
+      "directory": "flutter-ios-final",
+      "index_sha256": "9963cfa7f11736de794a894fdf8613559ac83f398fd72429ff43f003aab38267"
+    },
+    {
+      "directory": "tauri-ios-final",
+      "index_sha256": "e647283695e13d6f5fa9d587c2dc5927242af4f9e8f0d9bb0d126eb4cb391598"
+    },
+    {
+      "directory": "rn-ios-final",
+      "index_sha256": "550c0118b51bf92fc312d85dcf9613eb31d9f23438255015a87d2ddbc63bf3ab"
+    },
+    {
+      "directory": "rn-android-final",
+      "index_sha256": "b14736bbfa23a02c0f79f9d5a3333c9f0523cb6c8c1337774d34243494799186"
+    },
+    {
+      "directory": "flutter-android-final",
+      "index_sha256": "a8f6c2ed9d48b7386445fb68ec37a2c26f3ae8d4408dbd45511657340062f0fe"
+    },
+    {
+      "directory": "tauri-android-final",
+      "index_sha256": "c2365d4d8ec9379881ee3db3f55447da1667b8bd1d27e71629d934407fe63b86"
+    }
+  ]
+}

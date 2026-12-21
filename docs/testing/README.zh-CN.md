@@ -35,11 +35,11 @@ Rust、Dashboard、跨端契约、React Native 宿主、Flutter、打包和工�
 
 ## 打包检查
 
-`verify` 包含 `package::gate`，它运行打包测试并校验已有产物。空的 `dist/` 也能通过。运行 `pixi run just package::smoke` 可验证已安装的 npm 包，不映射到工作区源码。该任务先通过 `package::all` 打包三个 npm 包和 Flutter 归档。
+`verify` 包含 `package::gate`，它运行打包测试并校验已有产物，允许 `dist/` 为空。按 [v0.3.0 之后的布局](../../README.zh-CN.md#发布包下载)，`pixi run just package::smoke` 先运行 `package::all` 打包 React Native、Tauri guest 和 Flutter，再仅安装 `dist/@blengine/<name>/<version>/` 下保留 pnpm 原生 `blengine-` 前缀的两个开发用 npm 归档。检查 guest 的生成类型能否在没有仓库源码别名和独立 core 包的情况下解析。
 
-[Linux 打包 CI](../../.github/workflows/packages.yml) 校验这四个包并检查产物是否与当前输入一致。它在独立的 `BLENG_DIST` 中运行 `package::tauri-guest`（含 core），验证发布导出和校验和。导出 RN 或 Flutter 发布包时，必须有且仅有一个 `BlengFfiNative` XCFramework ZIP。[发布 CI](../../.github/workflows/release.yml) 先获取 Apple 和 Android 产物，再导出并校验完整发布包，运行 `package::release-smoke`。
+[Linux 打包 CI](../../.github/workflows/packages.yml) 检查三个开发包是否与当前输入一致。它在独立的 `BLENG_DIST` 中运行 `package::tauri-guest`，无需 Apple 输入即可检查导出与校验和。[发布 CI](../../.github/workflows/release.yml) 先获取原生产物，再完整导出。核对五个归档及 `SHA256SUMS`、`release.json`，对导出的两个 npm 归档运行 `package::release-smoke`。两种 npm 冒烟测试均不覆盖 Tauri Rust 插件或原生链接。
 
-[托管 macOS CI](../../.github/workflows/ci.yml) 执行软件检查。CI 和发布工作流均构建并审计无签名 Apple 包，运行 `package::apple-smoke` 验证 iOS Simulator 和 macOS。须核对 RN iOS 与 Flutter iOS、macOS 发布清单锁定同一 ZIP 和校验和，并检查 Flutter 两端的生成锚点。开发签名、真机测试与持租约的 RF 运行留在私有受管 Mac 上。详见 [Apple 门禁地图](apple.zh-CN.md)。
+[托管 macOS CI](../../.github/workflows/ci.yml) 执行软件检查。CI 和发布工作流均构建并审计无签名 Apple 包，运行 `package::apple-smoke` 验证 iOS Simulator 和 macOS。完整 SwiftPM 工程保留在 `dist/bleng-apple/<version>/` 供本地和 CI 测试，Apple 原生发布附件只有 XCFramework ZIP。须核对 RN iOS 与 Flutter iOS、macOS 发布清单锁定同一 ZIP 和校验和，并检查 Flutter 两端的生成锚点。开发签名、真机测试与持租约的 RF 运行留在私有受管 Mac 上。详见 [Apple 门禁地图](apple.zh-CN.md)。
 
 在 macOS 上先打包同一版本的 Flutter 和 Apple 产物，再运行 `pixi run just flutter::macos-archive-smoke`。它在仓库外创建临时应用，离线构建 Debug 和 Release，按架构核对打包锚点和动态查找所需符号。
 

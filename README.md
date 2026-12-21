@@ -13,8 +13,9 @@ code talks in commands, bounded pull lanes, and typed failures, while each backe
 callbacks, handles, and threading discipline its OS actually has.
 
 > **Status: pre-1.0.** The API/ABI is still evolving. Download matching packages and native binaries
-> from [GitHub Releases](https://github.com/VIDLG/blengine/releases). See the
-> [test reports](docs/testing/reports/) for the devices and scenarios verified on each candidate.
+> from the same [GitHub Release](https://github.com/VIDLG/blengine/releases). See the
+> [download guide](#release-downloads) for package choices and the [test reports](docs/testing/reports/)
+> for the devices and scenarios verified on each candidate.
 
 ## Quick navigation by role
 
@@ -39,7 +40,7 @@ BLEngine decides those questions once across four strict layers:
 
 - **L0 — One contract ([`crates/bleng-core`](crates/bleng-core/README.md), [`crates/bleng-backend-kit`](crates/bleng-backend-kit/README.md)).**
   Commands, DTOs, events, errors, `BackendGate`, and `BleBackend` live in `crates/bleng-core` (plus
-  `@blengine/bleng-core` shared TypeScript primitives), with shared backend helpers (watchdog, scan
+  `@blengine/bleng-core` internal TypeScript primitives), with shared backend helpers (watchdog, scan
   predicates, locked delivery) in `crates/bleng-backend-kit`. Nothing here owns a runtime, actor,
   or canonical BLE state.
 - **L1 — Platform-owned native work ([`backends/`](backends/README.md)).**
@@ -154,7 +155,7 @@ sequenceDiagram
 | Name | What it is |
 |---|---|
 | `BLEngine` / `blengine` | Product, repository, and `@blengine/*` package scope. |
-| `bleng-core` / `@blengine/bleng-core` | Canonical BLE contract, `BackendGate`, and shared primitives. |
+| `bleng-core` / `@blengine/bleng-core` | Canonical BLE contract, `BackendGate`, and internal TypeScript source shared by wire and dashboard. |
 | `bleng-backend-{apple,android,in-memory}` | Platform and simulated `BleBackend` implementations under `backends/`. |
 | `bleng` | Unified async runtime, observation lanes, failure projection, and optional backend provider. |
 | `bleng-ffi` | Shared native image delivered as the static `BlengFfiNative.xcframework` and `dev.blengine:bleng` AAR. |
@@ -162,6 +163,30 @@ sequenceDiagram
 | `@blengine/react-native-bleng` | React Native package (`ubrn` JSI bridge, iOS + Android). |
 | `flutter_bleng` | Flutter FFI plugin (`uniffi-dart` `dart:ffi` bridge, Android + iOS + macOS). |
 | `@blengine/tauri-bleng` / `tauri-plugin-bleng` | Tauri 2 guest JS package and Rust plugin (macOS + iOS + Android). |
+
+## Release downloads
+
+The published [v0.3.0 assets](https://github.com/VIDLG/blengine/releases/tag/v0.3.0) stay unchanged.
+Starting with the next release, this checkout targets five public archives plus `SHA256SUMS` and
+`release.json`. Package IDs stay the same. Use the version number without the tag's `v` for `<v>`.
+
+| Archive | What to use it for |
+|---|---|
+| `react-native-bleng-<v>.tgz` | Install `@blengine/react-native-bleng` for React Native. |
+| `tauri-bleng-<v>.tgz` | Install the `@blengine/tauri-bleng` JavaScript guest with its generated types. |
+| `flutter_bleng-<v>.tar.gz` | Extract the `flutter_bleng` Flutter plugin. |
+| `bleng-android-maven-<v>.tar.gz` | Point Gradle at the extracted Maven repository for `dev.blengine:bleng` on Android. |
+| `BlengFfiNative-<v>.xcframework.zip` | SwiftPM fetches and verifies this shared binary for React Native iOS and Flutter iOS/macOS. |
+
+**Tauri** also requires the [Rust plugin](integrations/tauri-plugin-bleng/README.md) from the matching
+Git tag or checkout path. Enable `apple-backend` on Apple targets. Android links its backend
+automatically. Register the plugin and grant the required Tauri ACL permissions. Tauri uses neither
+the mobile UniFFI binaries nor a separate `@blengine/bleng-core` package.
+
+**React Native and Flutter** share a lean Android AAR containing the Java seam and `libbleng_ffi.so`.
+Generated Kotlin bindings and JNA are for internal tests only. The full SwiftPM tree stays in
+`dist/bleng-apple/<version>/` for local and CI tests. The XCFramework ZIP is the only Apple native
+archive. There is no standalone Swift or Kotlin SDK.
 
 ## Getting started
 
@@ -198,11 +223,15 @@ pixi run just package::apple-smoke           # build the packed SwiftPM tree on 
 pixi run just package::release-smoke         # consume the final npm release assets offline
 
 pixi run just ffi::android-bleng-build        # stage the Android AAR (static build only)
-pixi run just ffi::apple-bleng-package        # stage and audit the Apple XCFramework
+pixi run just ffi::apple-bleng-package        # stage and audit BlengFfiNative.xcframework
 pixi run just react-native::formal-host-check # RN package typecheck + autolinking
 pixi run just flutter::gate                  # Flutter generated-check + analyze + unit & widget tests
 pixi run just tauri::gate                    # Tauri plugin, workbench, quickstart, and scene plan guards
 ```
+
+`pixi run just package::all` packs React Native, the Tauri guest and Flutter. The two development
+`.tgz` files under `dist/@blengine/<name>/<version>/` keep pnpm's `blengine-` filename prefix.
+Core TypeScript has no separate tarball.
 
 For a local release candidate, stage Apple and Android first, then run `package::apple`,
 `package::maven`, `package::all`, `package::release` and `package::verify` with `pixi run just`.
@@ -296,5 +325,5 @@ re-admitting it in the plan.
 ## Status and non-claims
 
 - The ABI is unfrozen. `api-snapshots/` is a review gate, not a published contract.
-- No release has been cut and no release or freeze gate is implied by this README.
+- GitHub Releases do not submit packages to registries. Registry publication requires ABI freeze and a separate review.
 - Anything recorded in this repository is scoped to the artifact, host, fixture, and run that produced it.

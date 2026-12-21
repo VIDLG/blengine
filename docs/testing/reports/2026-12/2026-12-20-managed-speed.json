@@ -1,0 +1,13 @@
+{
+  "scope": "nrfix-native-managed-matrix-v2",
+  "binding_kind": "rust-idle-v1",
+  "binding_sha256": "ee814844e924caf53a8561ce1dcce5e932ff75e4a97fed3b100e78944d92241a",
+  "sessions": [
+    {"directory": "flutter-ios-final", "index_sha256": "a28c33c8aee80b692036e5fd683dc368020c179fcc9967c1d06d230fccb65712"},
+    {"directory": "tauri-ios-final", "index_sha256": "7cb9abb96834515ae91ca50bf84646f58d4484930a78924cd85cf39f10c31c70"},
+    {"directory": "rn-ios-final", "index_sha256": "5183bdf76f1c264bdf68cf85c6e96037c9f7874c4ede8aaf36b971882ae82e9f"},
+    {"directory": "rn-android-final", "index_sha256": "1a34266331ea58e7d2dc7a352373661857a73a9aa452411d7690adeb71d75a84"},
+    {"directory": "flutter-android-final", "index_sha256": "32fd20079d6be729d861c6d32c5caf909475656701b056ec38607b01c2f6ede7"},
+    {"directory": "tauri-android-final", "index_sha256": "19a8e87470a20eb37bc25f94bafacd9ee866e531a5f85d9b3949235a2bdb21fa"}
+  ]
+}

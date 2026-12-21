@@ -87,8 +87,13 @@ The cross-platform package scope in `PLAN.md` §1.6 retired standalone native Sw
 
 Device gates (real phone/DK; flags owned by each lane — see the lane docs):
 
-8. `pixi run just react-native formal-host-android-managed-sequence <device/output args>`
-9. `pixi run just react-native formal-host-ios-managed-sequence <device/output args>`
+8. `pixi run just react-native formal-host-android-managed-sequence --fixture-backend native <native device/output + app/apk + DK/CLI/image/worker/binding pins>`
+9. `pixi run just react-native formal-host-ios-managed-sequence --fixture-backend native <native device/output + app + DK/CLI/image/worker/binding pins>`
+
+The closed loop uses the Rust `nrfix` fixture owner. Supply the native runner's required
+`--native`, `--frozen-host`, `--image`, `--worker`, `--binding`, `--snapshot`,
+`--dk-a-identity` and authorization flags in the placeholder above. `zephyr-v2` remains an
+explicit reference/replay backend and is not a production closed-loop step.
 
 Optional Android device checks outside the core closed-loop sequence:
 `pixi run just react-native formal-host-android-companion-presence <serial>` and

@@ -13,15 +13,26 @@ and `backends/android`. The desktop daemon uses `bleng-server` for sessions and 
 
 On Android, both adapters initialize `BlengSeam`. Tauri compiles the Java sources in its
 [Android subproject](../../../integrations/tauri-plugin-bleng/android/build.gradle.kts).
-React Native gets the compiled classes from the AAR it shares with Flutter.
+React Native and Flutter share the lean `dev.blengine:bleng` AAR containing the Java seam,
+lifecycle support and `libbleng_ffi.so`. Generated Kotlin bindings and JNA stay in internal tests.
 
 Both JS APIs pull events through `nextEvent` or `events()` and expose `isBlengError` and
 `isBlengTimeout`. [`bleng-core`](../../../crates/bleng-core/src/contract/facts.rs) defines
 `FailureDomain` and `OperationFailure`. The [engine](../../../crates/bleng/src/failure.rs) maps
 errors to those records for both adapters and [Flutter](../../../integrations/flutter-bleng/API.md).
 
-The Tauri guest imports generated types from `@blengine/bleng-core`. React Native uses its
-`ubrn` bindings. Both packages take their shared JS helpers from
+Starting with the release after `v0.3.0`, `tauri-bleng-<v>.tgz` bundles the generated types
+for `@blengine/tauri-bleng`. `binding::shared-js-update` generates the guest's `core-types.ts`
+from `crates/bleng-core/ts/index.ts`. This keeps `@blengine/bleng-core` internal to the wire
+schema and dashboard, with no transitive guest dependency. The published `v0.3.0` assets stay
+unchanged.
+
+The host also needs [`tauri-plugin-bleng`](../../../integrations/tauri-plugin-bleng/README.md)
+from the matching Git tag or checkout path. Enable `apple-backend` on macOS and iOS. Android
+links its backend automatically. Grant the required Tauri ACL permissions to the webview.
+Tauri uses no mobile UniFFI binary.
+
+React Native uses its `ubrn` bindings. Both packages take their shared JS helpers from
 [`tools/abi/shared-js.ts`](../../../tools/abi/shared-js.ts). See the
 [operation lifecycle](../react-native/pending-operation-layer.md) and
 [native package channels](native-package-channels.md) for details.

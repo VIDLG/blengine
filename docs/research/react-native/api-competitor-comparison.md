@@ -21,6 +21,8 @@
 
 本文只比较**对外 API 形状与语义**，不比较性能、二进制体积或 CI 覆盖。没有做任何真机 RF 或配对操作，因此不构成设备证据。
 
+需要复制到业务代码的场景级对照见 [side-by-side competitor cookbook](api-competitor-cookbook.md) / [中文版本](api-competitor-cookbook.zh-CN.md)。
+
 ## 2. 心智模型对比
 
 ```mermaid

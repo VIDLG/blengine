@@ -1,0 +1,13 @@
+{
+  "scope": "nrfix-native-managed-quick-v1",
+  "binding_kind": "rust-idle-v1",
+  "binding_sha256": "ee814844e924caf53a8561ce1dcce5e932ff75e4a97fed3b100e78944d92241a",
+  "sessions": [
+    {"directory": "flutter-ios-quick", "index_sha256": "c6e2f8cdfc0b336ad6d3c512ca83037fb04edd3426c9bfab861b2bd46e02a338"},
+    {"directory": "tauri-ios-quick", "index_sha256": "c7d2f5585e6d15edb2fefb3f55d387b0e983c6fcf2dab821c6e39473e62f89b7"},
+    {"directory": "rn-ios-quick", "index_sha256": "e6108425b6ecbbf64e162d74e122a27e21694e7ab60829b48ce0815c20b3767b"},
+    {"directory": "rn-android-quick", "index_sha256": "d1f134f59c545679ecb951e44d28d29b739882f1a0ce9170a7b9a73c3a8c2f6e"},
+    {"directory": "flutter-android-quick", "index_sha256": "0c70c595f1e2973b971400e077acd57757c7af75ae0003af1f19f7769125fbec"},
+    {"directory": "tauri-android-quick", "index_sha256": "29a5121ab983f689942195ab97c7b178bdef953cf340a20630d134bb6dd12c68"}
+  ]
+}

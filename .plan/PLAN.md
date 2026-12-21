@@ -51,7 +51,7 @@ BLEngine 是以 Rust 为核心的跨平台 BLE Central。应用使用统一的 a
 - 多应用订阅合并、后台任务调度和复杂资源仲裁
 - 通用异步 `ShutdownCommand`；四个平台都没有统一的整体 BLE shutdown completion，v0.1 只提供本地幂等 `dispose/close`
 - 等所有平台完整后才发布第一个版本
-- 让框架桥接取代 Rust 契约、复制平台实现或另起生产镜像；未通过 ABI freeze 和独立发布评审不得对外发布
+- 让框架桥接取代 Rust 契约、复制平台实现或另起生产镜像。未通过 ABI freeze 和独立发布评审不得向公共注册中心发布
 
 #### 1.3.1 已实现（2026-11-29）：平台持久身份 `platformId` 与免扫描重连
 
@@ -116,18 +116,21 @@ BLEngine 是以 Rust 为核心的跨平台 BLE Central。应用使用统一的 a
 
 ### 1.6 发布形态：第一步聚焦跨平台包 + RN / Flutter 共享预编译二进制
 
-**只交付跨平台包，不发布 App，第一步不提供独立 Swift/Kotlin SDK。** 包线在冻结和发布评审前保持私有。
+**第一步只交付跨平台包及其原生依赖，不发布 App 或独立 Swift/Kotlin SDK。** 已发布的 `v0.3.0` 保持原样。本工作树的布局从下一次 GitHub Release 起生效，包标识不变。完整公开附件为以下五个归档及 `SHA256SUMS`、`release.json`，`<v>` 取自 `VERSION`。
 
-| 包 | 边界 |
-|---|---|
-| `@blengine/bleng-core` | 从 `bleng-core` 生成的共享 TS 模型、错误与基础类型 |
-| `@blengine/react-native-bleng` | TS API、ubrn 生成的 TS/C++ JSI 绑定、双端桥接和 SwiftPM 装配 |
-| `@blengine/tauri-bleng` + `tauri-plugin-bleng` | npm guest + Rust 插件、Android 子工程和 ACL；直接装配 Rust，不消费 UniFFI 镜像；双源发布须评审 |
-| `flutter_bleng` | Dart FFI 插件，`uniffi-dart` 生成绑定及 `hook/build.dart`，覆盖 iOS、Android、macOS |
+| 公开归档 | 包标识或目标 | 边界 |
+|---|---|---|
+| `react-native-bleng-<v>.tgz` | `@blengine/react-native-bleng` | TS API、ubrn 生成的 TS/C++ JSI 绑定、双端桥接和 SwiftPM 装配 |
+| `tauri-bleng-<v>.tgz` | `@blengine/tauri-bleng` | 仅含 JS guest 及随包生成类型，无 `@blengine/bleng-core` 传递依赖 |
+| `flutter_bleng-<v>.tar.gz` | `flutter_bleng` | Dart FFI 插件、`uniffi-dart` 生成绑定及 `hook/build.dart`，覆盖 iOS、Android、macOS |
+| `bleng-android-maven-<v>.tar.gz` | `dev.blengine:bleng` | RN 与 Flutter 共用的 Maven 仓库，单个精简 AAR 含 Java 接缝、生命周期支持及 `libbleng_ffi.so` |
+| `BlengFfiNative-<v>.xcframework.zip` | `BlengFfiNative` | RN iOS 与 Flutter iOS、macOS 的 SwiftPM 清单引用同一静态二进制及校验和 |
 
-RN 与 Flutter 共享 `BlengFfiNative-<v>.xcframework.zip`（SwiftPM 二进制目标与校验和）及 `dev.blengine:bleng` AAR（Maven），移动集成方无需安装 Rust/NDK。Apple 只走 SwiftPM；RN 的 `BlengReactNative.podspec` 仅用于 CLI 自动链接发现，不承担交付；Flutter 不带 podspec。静态库头文件及 `module.modulemap` 置于 `Headers/BlengFfiNative/`，避免 Xcode 冲突。
+完整 Tauri 接入还需从同版本 git tag 或对应源码路径引入 `tauri-plugin-bleng`，选择后端（Apple 启用 `apple-backend`，Android 目标自动链接）并配置 Tauri ACL。插件直接装配 Rust，Android 子工程从源码编译 Java 接缝，不使用移动端 UniFFI 二进制。
 
-`.work/staged/` 的裸产物是构建输入。可由生态工具安装、内含或引用这些产物的包才是交付物。`@blengine/bleng-wire` 是 daemon 与 dashboard 的内部协议，不进 `dist/`；`examples/`、`tests/consumers/` 不发布。
+RN 与 Flutter 集成方无需安装 Rust/NDK。生成的 Kotlin 绑定和 JNA 仅供内部测试。Apple 只走 SwiftPM，完整 `BlengFfi` 工程保留在 `dist/bleng-apple/<version>/` 供本地和 CI 测试，公开的 Apple 原生附件只有 XCFramework ZIP。RN 的 `BlengReactNative.podspec` 仅用于 CLI 自动链接发现，Flutter 不带 podspec。静态库头文件及 `module.modulemap` 置于 `Headers/BlengFfiNative/`，避免 Xcode 冲突。
+
+`.work/staged/` 提供构建输入。`package::all` 只打包 RN、Tauri guest 和 Flutter。开发用的 `.tgz` 在 `dist/@blengine/<name>/<version>/` 保留 pnpm 原生 `blengine-` 前缀。`@blengine/bleng-core` 是 wire 和 dashboard 共用的内部 TS 源码，与 `@blengine/bleng-wire` 一样不单独打包。`examples/`、`tests/consumers/` 不发布。
 
 
 因此 **App 层面的签名与公证不是本项目交付物**，属于集成方：他们用**自己的**证书/keystore/profile
@@ -136,8 +139,7 @@ RN 与 Flutter 共享 `BlengFfiNative-<v>.xcframework.zip`（SwiftPM 二进制�
 `connectedDevice` 前台服务等）；这些义务已写在 `integrations/react-native-bleng/API.md`。
 Ad-hoc（linker-signed）签名只服务本机样例。实体 iPhone 测试宿主需要开发签名。获授权的私有受管 Mac 可使用已有 Apple Development 凭据，钥匙串解锁与系统授权仍由人工完成。
 
-包发布的前提仍是 ABI 冻结：已发布的包不能悄悄改 DTO / 错误 / handle 形状，所以 Phase 5 的
-Apple + Android ABI freeze 仍先于任何包发布，且发布本身按 §1.3 需要独立评审。
+ABI 尚未冻结。GitHub Release 不向注册中心提交包。按 §1.3，公共注册中心发布仍须先完成 Phase 5 的 Apple + Android ABI freeze 和独立发布评审。
 
 [打包分层](../docs/research/integrations/packaging.md)与 [原生包通道](../docs/research/integrations/native-package-channels.md)描述构建和分发，不是 Rust 架构层次。版本唯一来源为 `VERSION`，许可证 MIT。用 `pixi run just package::version-check` 检查清单、锁文件和双语日志；`package::all`、`package::apple`、`package::maven` 及两端 SwiftPM manifest 任务生成本地包，`package::verify`、`package::stale`、`package::smoke`、`package::gate` 校验。`package::release` 只导出含校验和、清单和说明的发布文件集，不代表已发布。[发布工作流](../.github/workflows/release.yml) 可上传 GitHub Release。工作流传入的 tag 用于选择构建对象。版本一致性检查无法证明生产环境的保护规则已配置或发布已获批准。
 
@@ -1572,12 +1574,18 @@ Android执行层、emulator定位、真机HIL和报告方式由[`docs/testing/RE
 | Rust 白盒 | 同级 `*_tests.rs` 或 `src/tests/`，模块底部用 `#[cfg(test)]` 和 `#[path]` 接入；私有竞态、状态转换、容量和清理 | 不给生产类型增加测试分支或公开私有状态 |
 | 黑盒契约与跨模块 | `<crate>/tests/*.rs` 仅经公开 API、wire fixture、`bleng-testkit` / `FakeBackend`；共享 conformance 验证 §7 | 不能证明真实 OS 回调或 RF |
 | 平台与外语 | mapping、scripted、模拟器、线程、生命周期、生成物、ABI 和异常 | 静态构建不能代替运行时 |
-| 包与宿主 | 独立 clean consumer；`packaged` 只安装 tarball，验证类型和运行；RN、Flutter、Tauri 各自正式工作台，桌面浏览器另验 daemon | 示例、源码直连或一个框架的通过不能代替其他包 |
+| 包与宿主 | 独立 clean consumer。`packaged` 只安装 RN 与 Tauri guest 两个 npm tarball，验证类型和运行。RN、Flutter、Tauri 各有正式工作台，桌面浏览器另验 daemon | guest 冒烟不覆盖 Rust 插件。示例、源码直连或一个框架的通过不能代替其他包 |
 | 实机与压力 | 按平台、candidate、宿主、设备、固件、场景、资源归零和清理证据分别判定；长期 stress 按 §14 后置 | 单次 smoke、离线模型或跳过不能关闭 RF、恢复或长稳门禁 |
 
 **场景归属。** [移动场景指南](../docs/testing/mobile-scene-lanes.md)：`tools.rf` 统一 `scene` / `sequence`，按 `rn`、`flutter`、`tauri` 和 `ios`、`android` 分别驱动进程内场景。`frontends/scene-contract/` 与 `tools/rf/plans.py` 共享契约和计划，`tests/scenes/spec/{handoffs,receipts}.json` 保存跨语言数据，`tests/scenes/*.json` 保存静态 dashboard 计划，`tools/scenes/` 提供纯校验和目录。iOS 批次可共用一次安装、启动和租约，`verify_ios_session` 同时核验会话与逐场景 bundle。完整 bundle 不自动改变 `host_gate_status=pending`。
 
-**夹具职责。** [跨仓边界](../docs/research/peripheral/peripheral-provider-ownership.zh-CN.md)按资源划分。Zephyr fork 负责板端机制，AutoPTS fork 负责其 BTP 客户端。`nrftest` 统一维护镜像声明、配置模型、物理租约、固件交付、直接 BTP 会话和独立 AutoPTS 适配。BLEngine 从固定摘要的测试依赖装配外设，维护宿主、配置快照、场景协调与验收。每块板同时只允许一把物理锁和一条串口会话。发布包不依赖夹具源码。
+**夹具职责。** [跨仓边界](../docs/research/peripheral/peripheral-provider-ownership.zh-CN.md)按资源划分。Zephyr fork 负责板端机制。`nrfix` 统一维护镜像声明、配置模型、物理租约、固件交付与 Python 直连 BTP 会话。AutoPTS 和 `socat` 已退役。BLEngine 从按 SHA-256 固定的测试专用 wheel 装配外设，维护宿主、配置快照、场景协调与验收。移动端场景清单记录 wheel 版本与摘要，故障场景复验还需核对固件票据、终态及应用回执。每块板同时只允许一把物理锁和一条串口会话。发布包不依赖夹具源码。
+
+**`nrfix` 迁移方向。** 现行 Python 包已更名为 `nrfix`，固件和 Rust 宿主切换分别验收。BLEngine 通过固定版本或提交的 Rust SDK 迁移原生夹具集成测试、RF 场景编排和证据复验。实际 RN、Flutter、Tauri 宿主继续独立验收，夹具仅用于测试。当前固定 wheel 和 v2 实机基线在切换前保持有效。
+
+- **参考与候选分离。** 保存原验证器、依赖锁、实际 wheel、App 摘要和原始验收输入。现有借用会话的批次回执绑定 `phone.json` 绝对路径。隔离复验须从归档重建对应布局，禁止改写封存记录。候选只通过显式选择的受审入口运行，独立绑定 SDK、镜像契约、Profile 和证据格式。过渡宿主运行 v2 时也须核验并记录自身制品身份。由夹具 SDK 提供协议适配，BLEngine 保留[运行身份校验](../tools/rf/runner.py)、[票据归属与终态核对](../tools/rf/peer_hold.py)及应用判据。旧 v2 检查保持严格，禁止自动降级或让候选回执进入正式 v2 验收。
+- **制品与所有权。** Rust 测试记录 SDK 来源、测试程序摘要和镜像身份。Python 调用方通过 PyO3 薄绑定过渡，按平台、架构和 Python ABI 固定原生 wheel，在加载扩展前校验摘要与安装内容。各入口共用原物理锁和通道。缺少平台所有权证明的路径单独标明支持范围。
+- **切换与回退。** 固定 v2 镜像验证过渡宿主后，再对照候选固件。逐场景核对相同 App 和等价 Profile 下的两端观察、超时、清理及整批会话释放。主动注入拒绝和超时可能产生同一 ATT 错误码，须同时核对原票据的决定来源、终态及应用回执。候选对照通过后，用新租约演练恢复原制品组合并复验，再按已通过的范围切换默认入口。历史清点 `historical_inventory_only` 只证明封存文件完整性。复验旧语义需用匹配的原验证器和依赖，旧成功记录不能计入新候选。
 
 **外设与安全。** 唯一活跃基线为 [nRF52840 Multifunction Fault v2 + BTP](../docs/research/peripheral/nrf52840-fault-firmware-v2.md)。`dk_a` / `dk_b` 来自须排除出版本控制的本机配置  `blengine.local.toml`。双设备须两块独立 DK。非阻塞 READ、response-write 和 managed CCCD fault 共用机制；capture/resolve、receipt、退休和安全上限归底层，场景选择经评审的镜像并定义时序与判据。不恢复 v1 兼容或第二套 codec。构建输入、固件身份、真实 Core/GAP/GATT 响应与 profile 要核对；构建不证明已安装。Linux/BabbleSim 不作真机前置，其调度、资源失败、非法交错缺口仍须独立记录。
 

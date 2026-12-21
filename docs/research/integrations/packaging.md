@@ -2,7 +2,7 @@
 
 ## 0. 前提
 
-- 按 [PLAN.md](../../../.plan/PLAN.md) §1.6，BLEngine 第一步交付 RN、Flutter、Tauri 跨平台包、共享核心类型以及 RN 与 Flutter 共用的预编译原生二进制。样例与测试宿主不发布。
+- 按 [PLAN.md](../../../.plan/PLAN.md) §1.6，已发布的 `v0.3.0` 附件保持原样。本工作树的布局从下一次 GitHub Release 起生效，包标识不变。公开附件为 RN、Tauri guest、Flutter 三个框架归档，RN 与 Flutter 共用的两个原生归档，以及 `SHA256SUMS` 和 `release.json`。样例、测试宿主和独立 Swift/Kotlin SDK 均不发布。
 - 原生渠道取舍与尺寸记录见 [`native-package-channels.md`](native-package-channels.md)，对外坐标系命名见 [`package-naming.md`](package-naming.md)。
 
 ## 1. 产物生成与打包的五个阶段
@@ -26,10 +26,10 @@ flowchart TD
 
 | 打包阶段 | 产出物 | 生成 / 校验入口 | 是否入 git | 是否入 `dist/` |
 |---|---|---|---|---|
-| **L0 生成绑定与 ACL** | `crates/bleng-core/ts/index.ts`、`crates/bleng-wire/ts/index.ts`（`ts-rs`）<br>`integrations/react-native-bleng/{src/generated,cpp/generated,cpp/includes}` + `SHA256SUMS`（`ubrn`）<br>`integrations/flutter-bleng/lib/src/generated/` 和两端的 `CBlengFfiAnchor`<br>`api-snapshots/bleng-{core-,}{rust,kotlin,swift}.txt`（`uniffi-bindgen`）<br>Tauri 插件 ACL（`build.rs` 读 `commands.txt` 编译期生成） | `just binding::ts-generate` / `ts-check`<br>`just react-native::ubrn-generate` / `ubrn-generated-check`<br>`just flutter::generated-check`<br>`just binding::snapshot-check` & `freeze-inventory-check`<br>`just tauri::plugin-check` | **是**（除编译期 ACL 外），消费者不跑生成器 | 对外绑定随包进入，`bleng-wire` 和 API 快照留在仓库内 |
+| **L0 生成绑定与 ACL** | `crates/bleng-core/ts/index.ts`、`crates/bleng-wire/ts/index.ts`（`ts-rs`）<br>`integrations/react-native-bleng/{src/generated,cpp/generated,cpp/includes}` + `SHA256SUMS`（`ubrn`）<br>`integrations/flutter-bleng/lib/src/generated/` 和两端的 `CBlengFfiAnchor`<br>`api-snapshots/bleng-{core-,}{rust,kotlin,swift}.txt`（`uniffi-bindgen`）<br>Tauri 插件 ACL（`build.rs` 读 `commands.txt` 编译期生成） | `just binding::ts-generate` / `ts-check`<br>`just react-native::ubrn-generate` / `ubrn-generated-check`<br>`just flutter::generated-check`<br>`just binding::snapshot-check` & `freeze-inventory-check`<br>`just tauri::plugin-check` | **是**（除编译期 ACL 外），消费者不跑生成器 | 框架绑定与 Tauri guest 所需的生成类型随包进入，core 和 wire 的 TS 工程及 API 快照留在仓库内 |
 | **L1 暂存原生构建输入** | `.work/staged/android-bleng-maven`（`dev.blengine:bleng` 单 AAR，打包描述在 `crates/bleng-ffi/android/`）<br>`.work/staged/apple-bleng`（`BlengFfi` SwiftPM + `BlengFfiNative.xcframework`，打包清单在 `crates/bleng-ffi/apple/Package.swift`） | `just ffi::android-bleng-build`（[android_aar.py](../../../tools/packaging/android_aar.py)）<br>`just ffi::apple-bleng-package`（[apple_uniffi.py](../../../tools/packaging/apple_uniffi.py)）<br>`just react-native::stage-apple-bleng`（[stage_apple.py](../../../tools/react_native/stage_apple.py)） | **否**（本机可删缓存） | 经 `package::maven` / `package::apple` 转成 L2 包 |
-| **L2 打包** | 三个 npm 包、一个 Flutter pub 包、本地 Maven 仓库和 SwiftPM 包。完整路径见 §3 | `just package::all` / `maven` / `apple`<br>`just package::verify` / `stale` / `stale-strict` / `smoke` / `gate` | **否**（`**/dist/` 忽略，可随时确定性重建） | **是** |
-| **L3 导出发布附件** | `dist/release/<v>/` 包含 §3 所列归档、SwiftPM 二进制 ZIP、索引、校验和与发布说明 | `just package::release` | **否** | 位于 `dist/release/` |
+| **L2 打包** | RN 和 Tauri guest 两个 npm 包、一个 Flutter pub 包、本地 Maven 仓库和供测试的完整 SwiftPM 工程。完整路径见 §3 | `just package::all` / `maven` / `apple`<br>`just package::verify` / `stale` / `stale-strict` / `smoke` / `gate` | **否**（`**/dist/` 忽略，可随时确定性重建） | **是** |
+| **L3 导出发布附件** | `dist/release/<v>/` 包含 §3 所列五个归档、索引、校验和与发布正文 | `just package::release` | **否** | 位于 `dist/release/` |
 | **L4 插件与内部构建** | `integrations/tauri-plugin-bleng`（独立 Cargo workspace + `android/` Gradle 子工程）<br>`frontends/dashboard/dist`、`examples/tauri-quickstart/ui/dist` | `just tauri::gate`<br>`just desktop::web` / `just tauri::quickstart-ui`（`tools/desktop/assets.py` 内容指纹） | 仅插件源码入 git，UI 构建目录忽略 | **否**（Rust 插件发布仍需评审） |
 
 ### 1.1 Swift / Kotlin UniFFI 绑定的用途
@@ -41,12 +41,11 @@ flowchart TD
 | **Tauri（macOS / iOS / Android）** | **不用** | 插件依赖 `bleng` 和 `bleng-core`，通过 `init(BackendChoice)` 直接装配 Rust 后端。Android 子工程从源码编译 Java 接缝，不链接 UniFFI 镜像。 |
 | **React Native（`ubrn` JSI）** | **生产运行时不用** | `ubrn` 生成的 C++ JSI 绑定直接调用 `bleng-ffi` 的 C ABI。iOS 通过 `NativeBlengBridge.mm` 安装桥接并静态链接 `BlengFfiNative`，Android 通过 JNI 桥接并链接 AAR 中的 `libbleng_ffi.so`。 |
 | **Flutter（Dart FFI）** | **生产运行时不用** | Android 使用 AAR 中的 `.so`。iOS 和 macOS 12+（arm64、x86_64）通过 SwiftPM 静态链接同一个 `BlengFfiNative.xcframework`，两端均用生成的 `CBlengFfiAnchor` 保留符号。`libbleng_ffi.dylib` 仅供显式指定的独立测试使用。 |
-| **内部原生测试** | **需要** | Swift 测试导入 `BlengFfi`，Kotlin 测试使用 `dev.blengine:bleng` AAR 中的 `dev.bleng_core` 和 `dev.bleng_ffi`。 |
+| **内部原生测试** | **需要** | Swift 测试从完整 SwiftPM 工程导入 `BlengFfi`。生成的 Kotlin 绑定和 JNA 仅供内部测试，均不随 AAR 分发。 |
 
-RN 与 Flutter 共用预编译二进制，集成方无需安装 Rust 或 NDK。`api-snapshots/` 中的六份快照用于评审 Rust、Kotlin 与 Swift 的 API 变化，ABI 尚未冻结。
+RN 与 Flutter 共用预编译二进制，集成方无需安装 Rust 或 NDK。精简的 `dev.blengine:bleng` AAR 包含 Java 接缝、生命周期支持和 `libbleng_ffi.so`。`api-snapshots/` 中的六份快照用于评审 Rust、Kotlin 与 Swift 的 API 变化，ABI 尚未冻结。
 
-> [!NOTE]
-> `uniffi.toml`（供 `just binding::kotlin` 与 `api-snapshots` 使用）与 `crates/bleng-ffi/android/uniffi.bleng.android.toml`（供 AAR 构建使用）当前的 Kotlin `package_name` 存在历史差异（前者 `dev.bleng_core.ffi` / `uniffi.bleng_ffi`，后者 `dev.bleng_core` / `dev.bleng_ffi`）。由于对齐涉及已评审的 `api-snapshots/`，应作为 Phase 5 ABI 冻结评审的一部分统一拍板，不可静默刷新快照。
+> 内部 Kotlin 绑定的命名仍有历史差异。快照使用的 `uniffi.toml` 将 core 包命名为 `dev.bleng_core.ffi`，Android 测试使用的 `crates/bleng-ffi/android/uniffi.bleng.android.toml` 则指定 `dev.bleng_core` 和 `dev.bleng_ffi`。调整包名须经 Phase 5 ABI 评审，不可静默刷新快照。
 
 ## 2. 「自包含」与 `files` 白名单
 
@@ -60,19 +59,18 @@ RN 与 Flutter 共用预编译二进制，集成方无需安装 Rust 或 NDK。`
 1. 每个 npm 包用 `files` 白名单排除维护者工具与缓存（例如 `integrations/react-native-bleng` 的 `scripts/`、`ubrn.config.yaml`、`ubrn.uniffi.toml`、`site/`、`android/.cxx`、`android/.gradle`、`apple/` symlink 均在白名单之外）。[RN 白名单](../../../integrations/react-native-bleng/package.json) 中的 `BlengReactNative.podspec` 仅供 CLI 自动链接发现，iOS 构建使用 SwiftPM。
 2. `tools/packaging/dist.py` 解包后检查构建文件（`Package.swift` / `.gradle` / `.kts` / `.json` / `.pom` / `.module` / `CMakeLists.txt`），拒绝指向开发机或仓库的路径。检查范围包括 `/Users/`、`/home/`、`/private/var/folders/`、`C:\Users\`、`.work/`、`/../../`。
 3. 打包 `maven` / `swiftpm` 时自动过滤 `.DS_Store`、`__MACOSX`、`.AppleDouble`、`.swiftpm`、`.build`、`build`，以及内部 staging 指纹/标记（`.bleng-fingerprint.json`、`*.flavor`）。
-4. `@blengine/bleng-wire`（`crates/bleng-wire/ts`）只用于桌面守护进程与 `frontends/dashboard` 之间的内部线协议。`tools/tests/packaging/test_versions.py` 校验其版本和 MIT 许可证，该包不进入 `dist/`。
+4. `@blengine/bleng-core` 是 wire 与 dashboard 共用的内部 TS 源码。`@blengine/bleng-wire` 定义守护进程与 dashboard 间的协议。两个内部包都没有单独的打包任务。`pixi run just binding::shared-js-update` 从 `crates/bleng-core/ts/index.ts` 生成 `integrations/tauri-plugin-bleng/guest-js/core-types.ts`，由 `binding::shared-js-check` 检查。`@blengine/tauri-bleng` 随包携带该文件，无 core 传递依赖。
 
 ## 3. `dist/` 输出目录与交付物清单
 
+`<version>` 与 `<v>` 都取自根目录 `VERSION`，不含 Git 标签前缀 `v`。开发用 `.tgz` 在 `dist/@blengine/<name>/<version>/` 保留 pnpm 原生的 `blengine-` 前缀。发布导出时只去掉文件名前缀，包名仍含 `@blengine/`。
+
 ```text
 dist/
-  @blengine/bleng-core/<version>/          # kind: npm（ts-rs 生成的共享模型与错误类型）
-    blengine-bleng-core-<version>.tgz
-    manifest.json
   @blengine/react-native-bleng/<version>/  # kind: npm（RN ubrn JSI 桥，不含原生大二进制）
     blengine-react-native-bleng-<version>.tgz
     manifest.json
-  @blengine/tauri-bleng/<version>/         # kind: npm（Tauri guest-js，按包名依赖 @blengine/bleng-core）
+  @blengine/tauri-bleng/<version>/         # kind: npm（Tauri guest 与生成类型）
     blengine-tauri-bleng-<version>.tgz
     manifest.json
   flutter_bleng/<version>/                  # kind: pub（Flutter Dart FFI 插件）
@@ -81,19 +79,29 @@ dist/
   bleng-android/<version>/                 # kind: maven（本地 Maven 仓库，单坐标 dev.blengine:bleng）
     repo/dev/blengine/bleng/<version>/…
     manifest.json
-  bleng-apple/<version>/                   # kind: swiftpm（BlengFfi + XCFramework + Package.swift）
+  bleng-apple/<version>/                   # 完整 SwiftPM 工程，仅供本地和 CI 测试
     swiftpm/BlengFfi/
     manifest.json
-  release/<version>/                       # GitHub Release 扁平附件集
-    SHA256SUMS  RELEASE.md  release.json  <3 个 .tgz + 1 个 pub .tar.gz + 2 个原生 .tar.gz + BlengFfiNative-<v>.xcframework.zip>
+  release/<version>/
+    react-native-bleng-<v>.tgz
+    tauri-bleng-<v>.tgz
+    flutter_bleng-<v>.tar.gz
+    bleng-android-maven-<v>.tar.gz
+    BlengFfiNative-<v>.xcframework.zip
+    SHA256SUMS
+    release.json
+    RELEASE.md                             # GitHub Release 正文，不作为附件上传
 ```
 
+`bleng-apple` 完整工程保留在 `dist/` 中。Apple 原生附件只有 XCFramework ZIP。Android 集成方解压 Maven 仓库归档后，将 Gradle 指向仓库根目录即可解析 `dev.blengine:bleng`。
+
+Tauri 归档只含 guest。宿主还需从同版本 Git 标签或对应源码路径引入 [`tauri-plugin-bleng`](../../../integrations/tauri-plugin-bleng/README.zh-CN.md)，注册插件并授予所需的 Tauri ACL 权限。Apple 启用 `apple-backend`，Android 目标自动链接后端。Tauri 不使用移动端 UniFFI 二进制。
 
 | 作用 | 位置 / 命令 |
 |---|---|
-| 打包三条 npm 线与 Flutter pub 线 | `just package::all`（`package::core` / `rn` / `tauri-guest` / `flutter`） |
+| 打包 RN、Tauri guest 与 Flutter | `just package::all`（`package::rn` / `package::tauri-guest` / `package::flutter`） |
 | 打包 Android Maven 本地仓 | `just package::maven` 读取 `.work/staged/android-bleng-maven` |
-| 打包 Apple SwiftPM 树 | `just package::apple` 读取 `.work/staged/apple-bleng` |
+| 打包供本地与 CI 测试的 Apple SwiftPM 树 | `just package::apple` 读取 `.work/staged/apple-bleng` |
 | 导出 GitHub Release 附件集（含 SwiftPM `.xcframework.zip`） | `just package::release` |
 | 预览发布态 RN / Flutter `Package.swift`（`url:` + `checksum:`） | `just package::rn-spm-manifest` / `just package::flutter-spm-manifest` |
 | 离线自洽校验（包 + Release） | `just package::verify` / `just package::gate`（已挂进 `just verify`） |
@@ -104,10 +112,10 @@ dist/
 
 ### 3.1 「换一台机器也能用」的证明（`package::smoke`）
 
-`tests/consumers/packaged/` 只通过 `file:../../../dist/<name>/<version>/<tarball>` 消费三条 npm 包，没有 `tsconfig` `paths`/`baseUrl` 别名也没有 Jest `@blengine` 映射，并通过 `pnpm-workspace.yaml` 的 `overrides` 解析 `@blengine/tauri-bleng -> @blengine/bleng-core` 传递依赖。`just package::smoke` 重打包后由[消费检查脚本](../../../tools/packaging/release_smoke.py) 在临时目录中安装三个开发包，再执行 `tsc --noEmit` 和 `jest --runInBand`。
+`just package::smoke` 先运行 `package::all`，再由[消费检查脚本](../../../tools/packaging/release_smoke.py) 在临时目录中为 `tests/consumers/packaged/` 安装 RN 与 Tauri guest 两个开发用 `.tgz`，执行 `tsc --noEmit` 和 `jest --runInBand`。检查不依赖仓库源码别名、Jest 映射或 core 包覆盖规则。它不覆盖 Flutter、Tauri Rust 插件或原生二进制装配。
 
 - `just package::apple-smoke` 将已打包的 `BlengFfi` 拷贝至仓库外，使用独立的 Xcode 缓存做 iOS Simulator 和 macOS 无签名构建。CI 和发布工作流均在 `macos-latest` 上执行此项。开发签名、真机和 RF 门禁由[私有受管 Mac 本地执行](../../testing/apple.zh-CN.md)。`BlengFfiModules` 由打包器按同一组件清单生成，转引 `Headers/BlengFfiNative/` 中的头文件，避免依赖宿主手加搜索路径。
-- `just package::release` 先生成唯一的 `BlengFfiNative-<v>.xcframework.zip`，再将该 ZIP 的 URL 和 SHA-256 写入 RN iOS、Flutter iOS 和 Flutter macOS 三份发布清单。开发用原包保留本地路径。`just package::verify` 同时核对包内引用与发布索引。`just package::release-smoke` 在仓库外仅安装最终导出的三个 npm 包并运行类型和行为测试。默认离线，冷缓存可显式用 `--allow-registry` 补齐第三方依赖。
+- `just package::release` 先生成唯一的 `BlengFfiNative-<v>.xcframework.zip`，再将该 ZIP 的 URL 和 SHA-256 写入 RN iOS、Flutter iOS 和 Flutter macOS 三份发布清单。开发用原包保留本地路径。`just package::verify` 同时核对包内引用与发布索引。`just package::release-smoke` 在仓库外安装最终导出的 RN 与 Tauri guest 两个 npm 包并运行类型和行为测试。默认离线，冷缓存可显式用 `--allow-registry` 补齐第三方依赖。
 
 ### 3.2 内容级新鲜度（`package::stale`）
 

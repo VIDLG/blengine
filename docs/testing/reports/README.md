@@ -18,5 +18,9 @@ and remaining limits for one validation attempt or review checkpoint.
 - Use [`.plan/PLAN.md`](../../../.plan/PLAN.md) for normative requirements, phase gates, and acceptance conditions.
 - Use [`AGENTS.md`](../../../AGENTS.md) for the maintained evidence navigation and current working boundaries.
 - Use [`../README.md`](../README.md) for execution commands and test-layer ownership.
+- The [2026-12-20 desktop native fixture report](2026-12/2026-12-20-managed-desktop-native.md) covers Apple workbench write/CCC rejection, passive-disconnect/END_LINK and two-peer scenes; remaining desktop-specific soak is still separate.
+- The [2026-12-21 native peer-loss report](2026-12/2026-12-21-native-desktop-peer-loss.md) records fresh Rust DK A/B GAP_DISCONNECT evidence with unrequested Central end, survivor readback and zero-resource cleanup.
+- The [2026-12-21 Zephyr retirement handoff](2026-12/2026-12-21-zephyr-retirement-handoff.md) is the current BLEngine continuation point, including native/reference routing and remaining gates.
+- Start with the [2026-12-20 managed speed report](2026-12/2026-12-20-managed-speed.md) for the current six-host quick/full timings; its [quick index](2026-12/2026-12-20-managed-quick.json) and [full index](2026-12/2026-12-20-managed-speed.json) are independently replayable.
 - Treat `passed`, `failed`, `blocked`, `pending`, and `unverified` as scoped to the recorded artifact, host, platform, fixture, and session.
 - Do not infer a release, ABI, platform, RF, or cleanup gate from a report outside its recorded scope.

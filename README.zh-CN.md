@@ -9,7 +9,7 @@
 
 BLEngine 是以纯 Rust 为核心的跨平台低功耗蓝牙（BLE Central）协议栈，统一服务 **React Native**、**Flutter**、**Tauri 2** 与**桌面/守护进程**应用：一份规范契约（canonical contract）、一个异步运行时（async runtime）、纯 Rust 平台后端，以及极薄的自动生成跨语言绑定。上层业务代码只面对明确的命令、有界拉取流（bounded pull lanes）与结构化错误码，而各操作系统底层的回调、句柄、线程约束与超时看门狗全部收敛在各自的后端层内。
 
-> **当前处于 1.0 之前的开发阶段。** 公共 API/ABI 尚未冻结。请从 [GitHub Releases](https://github.com/VIDLG/blengine/releases) 下载配套的开发包和原生二进制。各候选版本实际验证的设备与场景见[测试报告](docs/testing/reports/README.zh-CN.md)。
+> **当前处于 1.0 之前的开发阶段。** 公共 API/ABI 尚未冻结。请从同一次 [GitHub Release](https://github.com/VIDLG/blengine/releases) 下载配套的[发布包和原生二进制](#发布包下载)。各候选版本实际验证的设备与场景见[测试报告](docs/testing/reports/README.zh-CN.md)。
 
 ## 按角色快速导览（从哪里开始读？）
 
@@ -30,7 +30,7 @@ BLEngine 是以纯 Rust 为核心的跨平台低功耗蓝牙（BLE Central）协
 BLEngine 通过由 `tools/tests/test_layering.py` 机械守卫的**严格四层架构（L0–L3）**把这些问题在底层一次性解决：
 
 - **L0 — 唯一契约与公共底座（[`crates/bleng-core`](crates/bleng-core/README.zh-CN.md)、[`crates/bleng-backend-kit`](crates/bleng-backend-kit/README.zh-CN.md)）。**
-  所有命令、DTO、事件、错误类型、同步门卫 `BackendGate` 与 `BleBackend` trait 定义在 `bleng-core`（并导出 `@blengine/bleng-core` 共享 TS 类型）；I/O 看门狗、广播过滤谓词与锁外事件投递等无平台依赖原语位于 `bleng-backend-kit`。L0 不持有任何异步运行时、Actor 或全局状态。
+  所有命令、DTO、事件、错误类型、同步门卫 `BackendGate` 与 `BleBackend` trait 定义在 `bleng-core`（并生成 `@blengine/bleng-core` 内部共享 TS 类型）；I/O 看门狗、广播过滤谓词与锁外事件投递等无平台依赖原语位于 `bleng-backend-kit`。L0 不持有任何异步运行时、Actor 或全局状态。
 - **L1 — 纯 Rust 平台原生后端（[`backends/`](backends/README.zh-CN.md)）。**
   [`backends/apple`](backends/apple/README.zh-CN.md)（`objc2` 直连 CoreBluetooth）、[`backends/android`](backends/android/README.zh-CN.md)（薄 Java 接缝 `BlengSeam` 背后的纯 Rust 状态机）与 [`backends/in-memory`](backends/in-memory/README.zh-CN.md)（确定性内存模拟电台）实现 `BleBackend`，负责原生句柄生命周期、回调关联、单连接串行化 GATT I/O 与硬件看门狗。**原生提交成功 ≠ 对端送达，平台取消请求 ≠ 状态回滚。**
 - **L2 — 统一异步引擎与会话权威（[`crates/bleng`](crates/bleng/README.zh-CN.md)）。**
@@ -137,7 +137,7 @@ sequenceDiagram
 | 名称 | 角色与交付形态 |
 |---|---|
 | `BLEngine` / `blengine` | 项目名称、Git 仓库与 npm `@blengine/*` 作用域。 |
-| `bleng-core` / `@blengine/bleng-core` | L0 规范 BLE 契约、`BackendGate` 及跨端共享 TS 基础类型包。 |
+| `bleng-core` / `@blengine/bleng-core` | L0 规范 BLE 契约、`BackendGate` 及 wire 与 dashboard 共用的内部 TS 源码。 |
 | `bleng-backend-{apple,android,in-memory}` | L1 各平台与内存模拟 `BleBackend` 实现 crate。 |
 | `bleng` | L2 统一 Tokio 异步运行时、有界观察流、错误映射与后端装配器。 |
 | `bleng-ffi` | L3 统一原生 FFI 镜像，通过静态 `BlengFfiNative.xcframework` 和 `dev.blengine:bleng` AAR 交付。 |
@@ -145,6 +145,22 @@ sequenceDiagram
 | `@blengine/react-native-bleng` | React Native 跨平台包（基于 `ubrn` JSI，支持 iOS + Android）。 |
 | `flutter_bleng` | Flutter 跨平台 FFI 插件（基于 `uniffi-dart` `dart:ffi`，支持 Android + iOS + macOS）。 |
 | `@blengine/tauri-bleng` / `tauri-plugin-bleng` | Tauri 2 前端 TS 包与 Rust 插件（支持 macOS + iOS + Android）。 |
+
+## 发布包下载
+
+已发布的 [v0.3.0 附件](https://github.com/VIDLG/blengine/releases/tag/v0.3.0) 保持原样。本工作树的布局从下一次发布起生效，公开附件为五个归档及 `SHA256SUMS`、`release.json`。包标识不变，`<v>` 表示去掉标签前缀 `v` 的版本号。
+
+| 归档 | 用途 |
+|---|---|
+| `react-native-bleng-<v>.tgz` | 安装 React Native 包 `@blengine/react-native-bleng`。 |
+| `tauri-bleng-<v>.tgz` | 安装自带生成类型的 `@blengine/tauri-bleng` JavaScript guest。 |
+| `flutter_bleng-<v>.tar.gz` | 解压得到 Flutter 插件 `flutter_bleng`。 |
+| `bleng-android-maven-<v>.tar.gz` | 将 Gradle 指向解压后的 Maven 仓库，在 Android 上解析 `dev.blengine:bleng`。 |
+| `BlengFfiNative-<v>.xcframework.zip` | SwiftPM 为 React Native iOS 及 Flutter iOS、macOS 下载并校验同一份原生二进制。 |
+
+**Tauri** 还需从同版本 Git 标签或对应源码路径引入 [Rust 插件](integrations/tauri-plugin-bleng/README.zh-CN.md)。Apple 目标启用 `apple-backend`，Android 目标自动链接后端。宿主需注册插件并授予所需的 Tauri ACL 权限。Tauri 不使用移动端 UniFFI 二进制，也无需单独安装 `@blengine/bleng-core`。
+
+**React Native 与 Flutter** 共用精简的 Android AAR，内含 Java 接缝和 `libbleng_ffi.so`。生成的 Kotlin 绑定和 JNA 仅供内部测试。完整 SwiftPM 工程保留在 `dist/bleng-apple/<version>/` 供本地和 CI 测试。Apple 原生附件只有 XCFramework ZIP。项目不提供独立 Swift 或 Kotlin SDK。
 
 ## 快速上手
 
@@ -178,11 +194,13 @@ pixi run just package::apple-smoke           # 在 macOS 上对已打包的 Swif
 pixi run just package::release-smoke         # 离线验证最终导出的 npm 发布包
 
 pixi run just ffi::android-bleng-build        # 构建并审计 Android dev.blengine:bleng AAR（纯静态构建）
-pixi run just ffi::apple-bleng-package        # 构建并审计 Apple BlengFfi XCFramework（纯静态构建）
+pixi run just ffi::apple-bleng-package        # 构建并审计 Apple BlengFfiNative.xcframework（纯静态构建）
 pixi run just react-native::formal-host-check # React Native 包类型检查与 Autolinking 校验
 pixi run just flutter::gate                  # Flutter 生成绑定一致性 + 静态分析 + 单元与组件测试
 pixi run just tauri::gate                    # Tauri 插件、工作台、快速开始及场景计划对齐门禁
 ```
+
+`pixi run just package::all` 打包 React Native、Tauri guest 和 Flutter。`dist/@blengine/<name>/<version>/` 下的两个开发用 `.tgz` 文件保留 pnpm 原生的 `blengine-` 前缀。核心 TS 源码不单独打包。
 
 本地候选先构建 Apple 和 Android 原生产物，再依次用 `pixi run just` 执行 `package::apple`、
 `package::maven`、`package::all`、`package::release` 和 `package::verify`。分发时使用
@@ -267,4 +285,5 @@ Android API 33 及以上允许在通知订阅稳定后读取同一特征。Apple
 ## 免责声明与状态边界
 
 - 公共 ABI 尚未冻结；`api-snapshots/` 当前作为代码评审防漂移门禁运行。
-- 本仓库尚未切割正式对外版本，任何文档描述均受限于对应产物、宿主、硬件外设与单次实测范围。
+- GitHub Release 不向注册中心提交包。向注册中心发布仍须先冻结 ABI 并单独评审。
+- 任何实测结论均受限于对应产物、宿主、硬件外设与单次实测范围。

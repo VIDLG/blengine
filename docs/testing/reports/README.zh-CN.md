@@ -14,4 +14,7 @@
 - 架构规范与阶段准出条件请以 [`.plan/PLAN.md`](../../../.plan/PLAN.md) 为准。
 - 日常开发边界与最新证据导航请查阅 [`AGENTS.md`](../../../AGENTS.md)。
 - 测试命令与分层职责请查阅 [`../README.zh-CN.md`](../README.zh-CN.md)。
+- 2026-12-20 桌面 native fixture 报告见[桌面 native 迁移报告](2026-12/2026-12-20-managed-desktop-native.md)；已覆盖 Apple workbench 写入/CCC 拒绝、被动断链/END_LINK 和双板场景，其他桌面长测仍单独核销。
+- [2026-12-21 native peer-loss 报告](2026-12/2026-12-21-native-desktop-peer-loss.zh-CN.md)记录了 Rust DK A/B 的最新 `GAP_DISCONNECT` 实机证据、Central 未请求断链、survivor 读回和资源零清理。
+- 当前六宿主 quick/full 耗时和可独立复验索引见 [2026-12-20 受管矩阵提速报告](2026-12/2026-12-20-managed-speed.md)、[quick 索引](2026-12/2026-12-20-managed-quick.json)和[full 索引](2026-12/2026-12-20-managed-speed.json)。
 - 报告中的 `passed`、`failed`、`blocked`、`pending` 与 `unverified` 仅对当次记录的构建产物、设备、固件和会话有效，不得跨产物或跨平台外推为“已通过发布/冻结门禁”。

@@ -88,12 +88,15 @@ Dashboard 在 WebSocket 和 Tauri 上都独立跟踪每次尝试。`cancelResult
 |---|---|---|
 | `tauri::apple-window-gate` | 无需开发板 | 编译链接真实 CoreBluetooth 的 `bleng-desktop-window` 至 `.work/cargo-target/tauri-apple` 并校验嵌入资源。 |
 | `tauri::scenes-radio` | 无需开发板（仅 Mac 控制器） | 运行 `radio-ready`（`powered_on` 与双项授权）与 `radio-scan` 真实空中扫描。 |
-| `tauri::radio-fixture <a\|b>` → `tauri::apple-radio-scenes` | 1 块 DK（常驻广播） | 依次跑通 `radio-connect`、`radio-gatt`、`radio-io`、`radio-write-commit` 与 `radio-reconnect`；结束后执行 `just peripheral::nrf52840-stop` 释放外设。 |
-| `tauri::radio-indication` | `dk_a` | [指示计划](../../tests/scenes/radio-indication.json)要求在仅支持指示的订阅路径上收到值，并完成退订交接。 |
-| `tauri::radio-recovery` | `dk_a` | [恢复计划](../../tests/scenes/radio-recovery.json)要求外设主动断连，并在新连接上重新读取 GATT 值。 |
-| `tauri::apple-radio-faults` | 1 块 DK（故障钩子） | 连续验证 `radio-write-reject`、`radio-ccc-enable-reject` 与 `radio-ccc-disable-reject`，同时核对 App 侧 ATT `0x0E` 回执与外设侧原值未变回执。 |
-| `tauri::apple-radio-write-reject 0x03` | `dk_a` | 单独验证指定 ATT 拒绝码，核对 Central 收到的精确错误码、提交的 RESOLVE 字节、保留的票据和外设原值未变。 |
-| `tauri::apple-two-peers` | 2 块 DK（`dk_a` + `dk_b`） | `radio-two-links` 检查两条连接的 GATT 页签隔离，在双链路在线时读取 A，断开 A 后读取 B，再断开 B。`radio-two-peers` 检查 A → B 顺序切换。 |
+| `tauri::radio-fixture <a\|b>` → `tauri::apple-radio-scenes` | 1 块 DK（常驻广播） | 基础 radio 场景的 legacy/reference 入口；`radio-reconnect` 仍等待 native 多代语义。 |
+| `tauri::apple-native-basic-scenes` | `dk_a` | `radio-connect`、`radio-gatt`、`radio-io`、`radio-write-commit` 的 native 候选；每个场景使用固定 Rust owner，并把关闭 snapshot 传给下一场景。 |
+| `tauri::radio-indication` | `dk_a` | 使用已固定的 Rust subscription owner；[指示计划](../../tests/scenes/radio-indication.json)要求在仅支持指示的订阅路径上收到值，并完成退订交接。 |
+| `tauri::radio-notification` | `dk_a` | 使用已固定的 Rust subscription owner；[通知计划](../../tests/scenes/radio-notification.json)要求在 notify 路径上收到值，并完成退订交接。 |
+| `tauri::radio-recovery` | `dk_a` | 使用已固定的 Rust `nrfix end-link` owner；[恢复计划](../../tests/scenes/radio-recovery.json)要求外设主动断连，并在新连接上重新读取 GATT 值。 |
+| `tauri::apple-native-peer-loss` | `dk_a` + `dk_b` | native 候选：Rust 在 A 上执行 `GAP_DISCONNECT`，核对常驻广播恢复、Central 未请求断链以及 B 的 survivor 读回。2026-12-21 最新实机证据已通过，见[peer-loss 报告](testing/reports/2026-12/2026-12-21-native-desktop-peer-loss.zh-CN.md)。 |
+| `tauri::apple-radio-faults` | 1 块 DK（故障钩子） | 使用已固定的 Rust `nrfix gatt` owner，连续验证 `radio-write-reject`、`radio-ccc-enable-reject` 与 `radio-ccc-disable-reject`。 |
+| `tauri::apple-radio-write-reject` | `dk_a` | 使用 Rust owner 的 `--write-error CODE`，核对调用方指定的 ATT 错误码和外设原值不变。 |
+| `tauri::apple-two-peers` | 2 块 DK（`dk_a` + `dk_b`） | 使用两个已固定的 Rust owner；`radio-two-links` 检查两条连接的 GATT 页签隔离，在双链路在线时读取 A，断开 A 后读取 B，再断开 B。`radio-two-peers` 检查 A → B 顺序切换。 |
 | `tauri::bundle-radio-gate` / `bundle-radio-peer-gate` | 无 / 1 块 DK | 通过 macOS LaunchServices（`open -g -W -n`）启动 `.app` 应用包并核验包级 TCC 蓝牙授权回执。 |
 
 运行 `tauri::apple-radio-faults` 或 `desktop::apple-faults` 前，先释放自己手动启动的夹具。两个命令都为三项拒绝场景分别新建 `dk_a` 会话，将计划、日志和回执保存在 `.work/desktop-radio/faults-<uuid>/`。任一场景失败将终止序列，请检查当次会话和清理结果再重试。
@@ -102,11 +105,12 @@ Tauri 在物理 Android 手机与签名 iPhone 上的 18 场景射频序列（`t
 
 ### DK-A 指示与恢复验收条件
 
-先释放自己手动启动的夹具，再直接运行 `pixi run just tauri::radio-indication` 或 `pixi run just tauri::radio-recovery`。两者均通过 [tools/desktop/faults.py](../../tools/desktop/faults.py) 的 `--window` 入口新建 `one-shot` 会话。每轮计划、宿主日志和回执保存在 `.work/desktop-radio/faults-<uuid>/<mode>/`。执行器将窗口的 `BLENG_SCENE_COORDINATION` 指向本轮夹具的单板目录 `coordination/dk_a/`。
+先释放自己手动启动的夹具。`tauri::radio-recovery` 现在使用 [tools/desktop/native_recovery.py](../../tools/desktop/native_recovery.py)，要求显式 Rust CLI、manifest、Profile 和 Idle snapshot 摘要；native 参数缺失时在打开通道前失败。`tauri::radio-indication` 和 `tauri::radio-notification` 使用 `tools/desktop/native_subscription.py`，由一个已固定的 Rust owner 完成订阅启用、按 profile 发布值和退订协调。旧的通用 `radio-fixture` notification 模式在调用方迁移前仍明确保留为 reference。`tauri::apple-peer-loss` 仍是 legacy/reference 入口；`tauri::apple-native-peer-loss` 是 native 候选，最新实机证据已记录在[2026-12-21 报告](testing/reports/2026-12/2026-12-21-native-desktop-peer-loss.zh-CN.md)。
 
 两个计划的 `subscription-enabled` 和最后一次窗口交接均须以本轮会话 ID 作为 `run_id`。须核对 `value-applied`，且 Dashboard 中只有目标特征行可显示冻结 profile 的值 `ef`。
 
 - `radio-indication` 使用 `--mode indication`，订阅 `indications`（`fff50000`，`read indicate`）。在同一行退订，核对 `subscription-disabled` 和夹具的 `post-disable-triggered` 确认标记。
+- `radio-notification` 使用 `--mode notification`，订阅 `updates`（`fff20000`，`read notify indicate`）。在同一行退订，核对 `subscription-disabled` 和夹具的 `post-disable-triggered` 确认标记。
 - `radio-recovery` 使用 `--mode passive-disconnect`，订阅 `updates`（`fff20000`，`read notify indicate`）。收值后通过 `connected` 通知夹具断开对端。宿主确认带首条连接 ID 的 `unrequested` 结束记录、连接数归零后，发送 `resume`。夹具读回控制器状态并确认恢复广播，宿主收到确认后才重新扫描。须核对 `fault-triggered`、`recovery-ready` 和宿主回执中的确认记录。
 
 恢复时重新扫描并连接 `RF-Test-A`，新连接 ID 必须不同。先确认特征列表为空，再重新发现 GATT。`read-only` 行（`fff30000`）在 `before_read` 中须无值。点击 `Read` 后，`recovered_value` 须精确匹配 `READ_1`（`52 45 41 44 5f 31`）。`readback_link` 和最终主动断连记录均须指向第二条连接，`link-ends` 计数必须恰为 `2`。

@@ -1,0 +1,198 @@
+{
+  "scope": "nrfix-native-dual-matrix-v2",
+  "worker_sha256": "07593ea8ecf56a16366c03c46d8af4f22721bb354d84d6ea2d100523ab790428",
+  "runs": [
+    {
+      "directory": "rn-android-pair",
+      "manifest_sha256": "759b041bcde1dbe962713c6af6eceafb160e70e8b4c656d98a1761e442b32aab",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "pair"
+    },
+    {
+      "directory": "rn-android-overlap",
+      "manifest_sha256": "2d501a94964fc1d3515310e067224f1643108cb16530683f8563edf38152991f",
+      "surface": "rn",
+      "platform": "android",
+      "scene": "overlap"
+    },
+    {
+      "directory": "flutter-android-pair",
+      "manifest_sha256": "09689a2902229e4240987ef245104283f7339c9325335adb0122f5e1b5bdfb6c",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "pair"
+    },
+    {
+      "directory": "flutter-android-overlap",
+      "manifest_sha256": "c7120fe26dd129f916ac4f10065a64f6038c254f35b6bc21073eef55f3f50a78",
+      "surface": "flutter",
+      "platform": "android",
+      "scene": "overlap"
+    },
+    {
+      "directory": "tauri-android-pair",
+      "manifest_sha256": "c4db31e784b100c06ad4e8db0c3bf350f66ef2b5e202c0b3b03cb254d4b8f88a",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "pair"
+    },
+    {
+      "directory": "tauri-android-overlap",
+      "manifest_sha256": "81d7cc3cd9b94ac9fc6e73198168f5d17de9c0fe1ab01876d8f23190b13e69d7",
+      "surface": "tauri",
+      "platform": "android",
+      "scene": "overlap"
+    },
+    {
+      "directory": "flutter-ios-pair",
+      "manifest_sha256": "416dbc918795a08089077d00dddb752932a95c56c56e103d29d40cd42a8e09f2",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "pair"
+    },
+    {
+      "directory": "flutter-ios-overlap",
+      "manifest_sha256": "130f7faf79c41a17ab783adf1cfcba14aad11ea0fac6f052968375eaf108c7d2",
+      "surface": "flutter",
+      "platform": "ios",
+      "scene": "overlap"
+    },
+    {
+      "directory": "tauri-ios-pair",
+      "manifest_sha256": "8fea38d9baf842804e8d6d1917b15df836ebb2162973e41264e78f385c14d37d",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "pair"
+    },
+    {
+      "directory": "tauri-ios-overlap",
+      "manifest_sha256": "25d9751d9d865bcebe875642108f31f99eeeb1686859916f4d101068780aa539",
+      "surface": "tauri",
+      "platform": "ios",
+      "scene": "overlap"
+    },
+    {
+      "directory": "rn-ios-pair",
+      "manifest_sha256": "cfd2d034279f4fa49c6198b76a4c3f16ac0278ec3c1ebbbdd0a292fc5219fd06",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "pair"
+    },
+    {
+      "directory": "rn-ios-overlap",
+      "manifest_sha256": "05cb89cbf0df5aafc9755b937d15ef554f813b84b62e9fb91570e504e384f952",
+      "surface": "rn",
+      "platform": "ios",
+      "scene": "overlap"
+    }
+  ],
+  "boundaries": [
+    {
+      "file": "a-3.json",
+      "sha256": "a0e235bc549856f878669ac7ff92eee340f1d815737b5488ca28a22a1814d677"
+    },
+    {
+      "file": "a-5.json",
+      "sha256": "1f914d6926be5b3e8a0685e6fea5c1e32cb0891f24cba8407cb2c4f64e5d55a3"
+    },
+    {
+      "file": "a-7.json",
+      "sha256": "6f2f616d3d8873f126945c784e9a93c45489dcc386b221ee8844235a04fe5608"
+    },
+    {
+      "file": "a-9.json",
+      "sha256": "e731d0f7969052516352b7c69978f23e6ea3de6eb201e749a46de0475c6a427b"
+    },
+    {
+      "file": "a-11.json",
+      "sha256": "5e39f816bc56f772c5bc1c29dca53d39c856cee8008dd405a52e4e543334ad00"
+    },
+    {
+      "file": "a-13.json",
+      "sha256": "d1eebfbd77a283d96a1935cc5d14d6ae7e8bd38d803e9176928bcd5ec500ad06"
+    },
+    {
+      "file": "a-15.json",
+      "sha256": "b406a191898452e940437626ea76592aab59ca27163f5044dca20bcf7ba4cf42"
+    },
+    {
+      "file": "a-17.json",
+      "sha256": "d1923e5b7c921fcc03e4bf536c8c6baeddbc6652543f4c833b32c1eac288d152"
+    },
+    {
+      "file": "a-19.json",
+      "sha256": "fe704b02538e359ec8e5b967f4de75122c65f2ac9c927dff5640e196f5742863"
+    },
+    {
+      "file": "a-21.json",
+      "sha256": "bbe3272bd7f4d80e00f7fd9f7409a78731ada30c18b2733cb481eb793a3ff20c"
+    },
+    {
+      "file": "a-23.json",
+      "sha256": "69f0bda55be64a19821ee8064c82ca8eef052f6fae1c912807ce677cad4d1617"
+    },
+    {
+      "file": "a-25.json",
+      "sha256": "1512d89d5b84707d9c3ccea65b5a591bf951653585afaf6e35be2f4b45dabefa"
+    },
+    {
+      "file": "a-27.json",
+      "sha256": "49fc83bb974ccfa04f5a6213388df1be2fc2f78798f209fe20dafd15bf53bb98"
+    }
+  ],
+  "b_boundaries": [
+    {
+      "file": "b-3.json",
+      "sha256": "0dd4809a9f9716d51d88b4279f09eb363d68e1ab6a05bfdbd78857d4df8081b8"
+    },
+    {
+      "file": "b-5.json",
+      "sha256": "1803ed38628f9df0a66140cc7dc8423effea8b823499befd07bec0455342ee27"
+    },
+    {
+      "file": "b-7.json",
+      "sha256": "41fae185372cc80c863339682d42fb0b585d09ee1d1fdf50789945caae294a94"
+    },
+    {
+      "file": "b-9.json",
+      "sha256": "83fb382493f5586df775edcfef55abb744e4b77869c44836ee16508d9f8f0010"
+    },
+    {
+      "file": "b-11.json",
+      "sha256": "3c6f1553faadee93c2fef92e745329bb353767689a2f0958f636217bf378dc81"
+    },
+    {
+      "file": "b-13.json",
+      "sha256": "c0e1d15f460dcf15ba37a76c23317a534f3962b035e7fee5f05bad8e063595d1"
+    },
+    {
+      "file": "b-15.json",
+      "sha256": "61c54eb6138c6dc7bd693ce3d1d4f8864c5389d730084395b8d9c64e21a7cb11"
+    },
+    {
+      "file": "b-17.json",
+      "sha256": "18b807e78e2661db56637f21bf4676afcc1661ca76e6eb9a5292454529c12b4b"
+    },
+    {
+      "file": "b-19.json",
+      "sha256": "bb921c952065f38eeab193ba9803b5e61e25f74806a7979d7330051e9ba63a21"
+    },
+    {
+      "file": "b-21.json",
+      "sha256": "dc62098d88e295a25cf9db27f299bbac9e8a211fd971db39dfbd88ae385e95ef"
+    },
+    {
+      "file": "b-23.json",
+      "sha256": "564836c9ada60c50f7b5ddba099e08947641d19b28a0ac1d9595e6af637cb0f5"
+    },
+    {
+      "file": "b-25.json",
+      "sha256": "2f2a8722143c434c6afce980cd04b1341d89f31a3b64c7dfbdd6942075921029"
+    },
+    {
+      "file": "b-27.json",
+      "sha256": "f24e0a8238f098d1f90d96ef14fb42552141b887620abb965e2a32f109211987"
+    }
+  ]
+}

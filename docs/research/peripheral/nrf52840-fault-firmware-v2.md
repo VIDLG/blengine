@@ -11,11 +11,11 @@ DK-A 和 DK-B 均已刷写 Zephyr `d3e0d6716ef8` 的最终两遍构建产物。�
 | 位置 | 职责 |
 |---|---|
 | Zephyr 的 Bluetooth host 与 `tests/bluetooth/tester` | 捕获真实请求，执行原生回调，管理承载、响应缓冲区、期限、回执、隔离和退役。板端处理程序定义命令与响应布局。 |
-| `nrftest/src/nrftest/`（`btp/`、`fixture/`、`testing/`、`resources.py`、`profile.py`、`resource_lease.py`） | 通用直连驱动、原生物理锁、直连 BTP 协议代码（含 `QUERY 0x23` 通知观测查询）、公开资产入口（`nrftest.resources`）与合成测试工具包（`nrftest.testing`）的唯一来源。`fixture/direct.py` 管理完整会话，`btp/fault/` 编解码并核验故障票据。 |
-| `nrftest/src/nrftest/cli.py` 与 `fixture/host_ops.py` | 基于 `nrftest.btp` / `nrftest.fixture` 的统一 Typer 宿主 CLI、USB 串口选择、遥测与宿主操作（AutoPTS 与 `socat` 已退役）。 |
-| `nrftest/src/nrftest/{firmware,setup}/` 与 `toolchains.lock.toml` | 固件构建、契约导出、授权刷写、J-Link 复位和安装核验。`firmware/policy.py` 单独校验多功能夹具的身份、能力和配置。 |
-| `nrftest/firmware/{boards,images,contracts}/` 与 `profiles/` | 统一静态固件资产（板卡配置、DFU 配置、15 项能力 A/B 镜像声明、现行契约与 profile），随 wheel 打包至 `_bundled/`。 |
-| BLEngine [测试外设](../../../tests/peripherals/README.zh-CN.md)与 [RF 工具](../../../tools/rf/) | 通过 `pixi.toml` / `pixi.lock` 安装 `nrftest` wheel，冻结输入，选择目标、动作时机和预算，协调宿主，核验 Central 观测、清理结果和最终证据。 |
+| `nrfix/src/nrfix/`（`domain/`、`device/`、`btp/`、`fixture/`、`testing/`、`resources.py`、`profile.py`、`resource_lease.py`） | 通用直连驱动、原生物理锁、直连 BTP 协议代码（含 `QUERY 0x23` 通知观测查询）、公开资产入口（`nrfix.resources`）与合成测试工具包（`nrfix.testing`）的唯一来源。`fixture/direct.py` 管理完整会话，`btp/fault/` 编解码并核验故障票据。 |
+| `nrfix/src/nrfix/cli/` 与 `fixture/host_ops.py` | 基于 `nrfix.btp` / `nrfix.fixture` 的统一 Typer 宿主 CLI、USB 串口选择、遥测与宿主操作（AutoPTS 与 `socat` 已退役）。 |
+| `nrfix/src/nrfix/{firmware,setup}/` 与 `toolchains.lock.toml` | 固件构建、契约导出、授权刷写、J-Link 复位和安装核验。`firmware/policy.py` 单独校验多功能夹具的身份、能力和配置。 |
+| `nrfix/firmware/{boards,images,contracts}/` 与 `profiles/` | 统一静态固件资产（板卡配置、DFU 配置、15 项能力 A/B 镜像声明、现行契约与 profile），随 wheel 打包至 `_bundled/`。 |
+| BLEngine [测试外设](../../../tests/peripherals/README.zh-CN.md)与 [RF 工具](../../../tools/rf/) | 通过 `pixi.toml` / `pixi.lock` 安装 `nrfix` wheel，冻结输入，选择目标、动作时机和预算，协调宿主，核验 Central 观测、清理结果和最终证据。 |
 | Central 测试应用 | 执行生产 BLE 操作并报告结果。RN 沿用 Tests → Current run → Evidence 工作台，切页保留当前会话。UART 控制留在 Mac。 |
 
 `CONFIG_BTTESTER_ATT_FAULT=y` 启用默认关闭的 `CONFIG_BT_TESTING_ATT_FAULT` 和镜像证明（`CONFIG_BTTESTER_FIXTURE_ATTESTATION=y`）。固件要求 `CONFIG_BT_MAX_CONN=1`、`CONFIG_BT_EATT=n`，仅支持固定 ATT 承载、单连接、单活跃槽位；支持最多 **244 字节**故障值、**40 秒**挂起上限、写入长于原值的数据以及在 `RESOLVE(REJECT)` 中指定自定义 ATT 错误码。`CONFIG_BT_TESTING_ATT_FAULT_REGRESSION` 只用于测试注入，正式候选须关闭。
@@ -26,7 +26,7 @@ DK-A 和 DK-B 均已刷写 Zephyr `d3e0d6716ef8` 的最终两遍构建产物。�
 
 ### 启动和清理
 
-`nrftest.fixture.direct.DirectFixture` 通过 `port_lease()` 获取或核验进程内的 `DeviceLease`。系统文件锁按规范化的 J-Link 或 nRF USB 序列号互斥。加锁后重新核对 USB 身份，确认端口、资源身份和冻结请求相符，才打开串口。独立 CLI 探针共用同一把物理锁。每块 DK 同时只允许一条传输通道。
+`nrfix.fixture.direct.DirectFixture` 通过 `port_lease()` 获取或核验进程内的 `DeviceLease`。系统文件锁按规范化的 J-Link 或 nRF USB 序列号互斥。加锁后重新核对 USB 身份，确认端口、资源身份和冻结请求相符，才打开串口。独立 CLI 探针共用同一把物理锁。每块 DK 同时只允许一条传输通道。
 
 `DirectFixture._start()` 先核验实机镜像，再注册所需服务并通过 `GET_LIMITS` 确认引擎空闲。若 `peer_present` 为真，立即拒绝启动。禁止接管或断开归属不明的连接。通过检查后才允许初始化 GATT 和广播。场景交接、票据结算、迟到事件排空与清理共用原 BTP 会话和租约。单独关闭本地资源无法证明广播已停或对端已断开。
 
@@ -89,7 +89,7 @@ Apple 和 Android 共用 [30 秒生产 I/O 看门狗](../../../crates/bleng-back
 
 ## 4. 厂商协议
 
-服务和索引均为 `0xff`。镜像证明沿用 `0x01` 和 schema 1。故障协议版本为 2，整数按小端序逐字段编码，随机数保留原始字节。直连端使用 `nrftest.btp.fault`（`src/nrftest/btp/fault/`），BLEngine 通过已安装的 `nrftest` wheel 导入。
+服务和索引均为 `0xff`。镜像证明沿用 `0x01` 和 schema 1。故障协议版本为 2，整数按小端序逐字段编码，随机数保留原始字节。直连端使用 `nrfix.btp.fault`（`src/nrfix/btp/fault/`），BLEngine 通过已安装的 `nrfix` wheel 导入。
 
 | 操作码 | 命令 | 请求内容 | 请求长度（字节） |
 |---|---|---|---|
@@ -158,7 +158,7 @@ u8 outcome, u8 infrastructure_error
 | `0x22` | READ，读取通知观测记录。 |
 | `0x23` | QUERY，只读查询通知观测状态。请求为版本字节 `01`，成功响应为 156 字节。 |
 
-`nrftest` 的直连 BTP 探针 `host-notification-observation` 在同一租约和传输通道内先核验镜像。仅当镜像声明 `notification-tx-observation-v1` 时，才用 `GET_LIMITS` 取得启动随机数，发送一次 `QUERY 0x23` 并核对响应类型和启动随机数。禁止重试或回退到 `0x20`，相同的 `01` 载荷会启用持久广播。
+`nrfix` 的直连 BTP 探针 `host-notification-observation` 在同一租约和传输通道内先核验镜像。仅当镜像声明 `notification-tx-observation-v1` 时，才用 `GET_LIMITS` 取得启动随机数，发送一次 `QUERY 0x23` 并核对响应类型和启动随机数。禁止重试或回退到 `0x20`，相同的 `01` 载荷会启用持久广播。
 
 - DK-B 冷启动后，探针确认 `supported`，观测器为 `disabled`（`enabled=false`），CLI 退出码为 `0`。查询前后 GAP 和 GATT 均未注册。
 - DK-A 未声明该能力，探针止于镜像证明，返回 `unsupported`，CLI 退出码为 `2`。已声明能力却收到 `UNKNOWN_CMD` 则为 `query-unsupported`，退出码为 `1`。
@@ -167,7 +167,7 @@ u8 outcome, u8 infrastructure_error
 
 ## 5. 镜像声明、运行输入与安装证明
 
-`nrftest` 在 `firmware/images/`、`profiles/` 和 `firmware/contracts/` 维护镜像声明、运行输入和契约（Python 侧通过 `nrftest.resources` 读取）。下表列出当前 A/B 身份。每轮现场 RF 均须按冻结的现行契约核验本次 BTP 证明。
+`nrfix` 在 `firmware/images/`、`profiles/` 和 `firmware/contracts/` 维护镜像声明、运行输入和契约（Python 侧通过 `nrfix.resources` 读取）。下表列出当前 A/B 身份。每轮现场 RF 均须按冻结的现行契约核验本次 BTP 证明。
 
 | 字段 | A | B |
 |---|---|---|
@@ -177,7 +177,7 @@ u8 outcome, u8 infrastructure_error
 | 广播名 | `RF-Test-A` | `RF-Test-B` |
 | 主服务 UUID | `fd600000-0000-4000-8000-000000000000` | `fd700000-0000-4000-8000-000000000000` |
 
-BLEngine 通过 `pixi.toml` / `pixi.lock` 安装打包交付的 `nrftest` wheel。`pixi run just peripheral::profiles-check` 通过 `nrftest.resources` 逐字节比对本地冻结的 [profiles](../../../tests/peripherals/nrf52840/firmware/profiles/) 和 [contracts](../../../tests/peripherals/nrf52840/firmware/contracts/) 与包内副本，并核对槽位身份和 GATT 语义。刷新和只读校验命令见[测试包说明](../../../tests/peripherals/README.zh-CN.md)。
+BLEngine 通过 `pixi.toml` / `pixi.lock` 安装打包交付的 `nrfix` wheel。`pixi run just peripheral::profiles-check` 通过 `nrfix.resources` 逐字节比对本地冻结的 [profiles](../../../tests/peripherals/nrf52840/firmware/profiles/) 和 [contracts](../../../tests/peripherals/nrf52840/firmware/contracts/) 与包内副本，并核对槽位身份和 GATT 语义。刷新和只读校验命令见[测试包说明](../../../tests/peripherals/README.zh-CN.md)。
 
 现行契约为 `contracts/multifunction-rf-v2-{a,b}.json`。旧版 v1 / 旧品牌契约与 `installed-v2.json` 兼容层已退役。实时会话回执严格使用 schema 2 保留能力顺序；镜像证明 TLV 和独立 JSON 使用 schema 1。
 
@@ -207,10 +207,10 @@ Tester 的 BTP MTU 为 1024 字节，扣除 5 字节头部，证明载荷最多 
 
 ### 构建和授权刷写
 
-1. 在 `nrftest/toolchains.lock.toml` 固定已评审的 Zephyr 提交和 SDK 版本（AutoPTS 已退役）。核对 West 完成标记、活动项目、实际构建目录与受测提交。拒绝版本不符、未提交源码、未跟踪源码和链接输入。
-2. 复用 `nrftest` 两遍构建。检查声明、板型、受限配置和协议长度。源码审计保存 Tester、蓝牙协议栈和公共头文件的清单、哈希与归档，记录板级配置、覆盖文件、声明、profile 和锁文件。
+1. 在 `nrfix/toolchains.lock.toml` 固定已评审的 Zephyr 提交和 SDK 版本（AutoPTS 已退役）。核对 West 完成标记、活动项目、实际构建目录与受测提交。拒绝版本不符、未提交源码、未跟踪源码和链接输入。
+2. 复用 `nrfix` 两遍构建。检查声明、板型、受限配置和协议长度。源码审计保存 Tester、蓝牙协议栈和公共头文件的清单、哈希与归档，记录板级配置、覆盖文件、声明、profile 和锁文件。
 3. 核对编译命令与依赖，确认使用锁定的 ATT 源码。两遍之间及发布前复核输入。归一化摘要稳定后才发布清单，失败时撤销旧清单授权。
-4. 通过多功能夹具策略后从实际产物导出契约。构建、导出、校验和更新 `nrftest` wheel 均不能证明安装。重放证据须绑定对应的源码提交、外部版本、输入、命令和产物哈希。源码清单只覆盖审计范围。
+4. 通过多功能夹具策略后从实际产物导出契约。构建、导出、校验和更新 `nrfix` wheel 均不能证明安装。重放证据须绑定对应的源码提交、外部版本、输入、命令和产物哈希。源码清单只覆盖审计范围。
 5. 刷写须明确授权指定 DK，取得新租约并确认原始 HEX 文件的 SHA-256。在同一租约内完成刷写和 BTP 即时读回后，才可更新现行契约。保留历史契约及其摘要绑定。后续 RF 会话仍需独立的实时证明。
 
 ## 6. 场景验收与历史证据
