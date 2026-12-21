@@ -10,6 +10,33 @@
 > [`CHANGELOG.md`](CHANGELOG.md) 抽取对应版本说明，拼装进 GitHub Release 正文
 > （`dist/release/<version>/RELEASE.md`，英文置顶 + 中文折叠块）。
 
+## [0.4.0] - 2026-12-21
+
+### 变更
+
+- **精简五归档 GitHub Release 布局**：发布改为导出五个归档（`react-native-bleng-<version>.tgz`、
+  `tauri-bleng-<version>.tgz`、`flutter_bleng-<version>.tar.gz`、`bleng-android-maven-<version>.tar.gz`、
+  `BlengFfiNative-<version>.xcframework.zip`）以及 `SHA256SUMS` 与 `release.json`。npm 附件名去掉
+  `blengine-` 前缀，各生态包名与坐标保持不变。
+- **自包含 Tauri 前端包**：`@blengine/tauri-bleng` 已内含生成的类型（`guest-js/core-types.ts`）。升级时
+  请移除单独的 `@blengine/bleng-core` 归档依赖及相关包管理器覆盖配置，并配套使用同版本 Git 标签或
+  本地源码中的 `tauri-plugin-bleng`。
+- **共享精简移动端原生二进制**：React Native 与 Flutter 共用 Apple XCFramework ZIP 和精简版
+  `dev.blengine:bleng` Android AAR。AAR 不再引入 JNA 与 Kotlin 协程依赖；完整 SwiftPM 工程和生成的
+  Kotlin 绑定仅供内部测试。
+- **切换至 Rust/Embassy 原生 RF 测试夹具**：生产 RF 入口（`tools.rf`、ABI 冻结闭环设备步以及公开
+  macOS 桌面/Tauri RF 通道）现显式路由至固定摘要的 Rust/Embassy `nrfix` 原生夹具
+  （`--fixture-backend native`），旧版 `zephyr-v2` 仅保留显式 `--reference-only` 历史参考回放。
+- **逐平台原生 wheel 准入核验**：`tools/fixture_runtime.py` 支持仓库内按 SHA-256 固定的 `nrfix`
+  wheel（含逐平台 `cp312-abi3` 原生 wheel 的操作系统/架构标签与 macOS Mach-O CPU 头校验）。移动端故障
+  复验须核对夹具运行时、固件票据、终态与应用回执；旧记录请通过历史清点入口查阅。
+
+### 修复
+
+- 统一修复流测试、移动端、双板、Service Changed 与 PyO3 等原生 RF runner 的 `connected` 事件校验
+  （`expect_connected`），兼容并严格校验新版 `nrfix gatt` 携带的 `binding_sha256` 字段。
+- 完善原生桌面断链、指示、自定义 ATT 拒绝码与恢复协调的快照串联及空闲清理复核。
+
 ## [0.3.0] - 2026-12-15
 
 ### 升级须知

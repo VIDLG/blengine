@@ -10,6 +10,37 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 > [`CHANGELOG.zh-CN.md`](CHANGELOG.zh-CN.md) are automatically assembled into GitHub Release notes
 > (`dist/release/<version>/RELEASE.md`).
 
+## [0.4.0] - 2026-12-21
+
+### Changed
+
+- **Streamlined five-archive GitHub Release layout**: Releases now export five archives
+  (`react-native-bleng-<version>.tgz`, `tauri-bleng-<version>.tgz`, `flutter_bleng-<version>.tar.gz`,
+  `bleng-android-maven-<version>.tar.gz`, and `BlengFfiNative-<version>.xcframework.zip`) plus
+  `SHA256SUMS` and `release.json`. The npm filenames drop the `blengine-` prefix; package IDs are
+  unchanged.
+- **Self-contained Tauri guest**: `@blengine/tauri-bleng` now bundles its own generated types
+  (`guest-js/core-types.ts`). Remove any separate `@blengine/bleng-core` tarball or package manager
+  override and pair with `tauri-plugin-bleng` from the matching tag or checkout.
+- **Lean shared mobile binaries**: React Native and Flutter share the Apple XCFramework ZIP and the
+  lean `dev.blengine:bleng` Android AAR. The AAR no longer pulls in JNA or Kotlin coroutines; the
+  full SwiftPM project and generated Kotlin bindings remain internal test inputs only.
+- **Rust/Embassy native RF fixture cutover**: Production RF commands (`tools.rf`, ABI freeze
+  closed-loop device steps, and public macOS desktop/Tauri RF lanes) now route explicitly to the
+  pinned Rust/Embassy `nrfix` native fixture (`--fixture-backend native`), with legacy `zephyr-v2`
+  restricted to explicit `--reference-only` historical replay.
+- **Pinned native wheel admission**: `tools/fixture_runtime.py` verifies SHA-256-pinned `nrfix`
+  wheels including per-platform `cp312-abi3` native wheels with host OS/architecture and macOS
+  Mach-O CPU checks. Mobile fault replay requires the matching fixture runtime, firmware ticket,
+  terminal status, and App receipt; use historical inventory mode for older records.
+
+### Fixed
+
+- Aligned native RF runner `connected` event validation (`expect_connected`) across stream, mobile,
+  dual-DK, Service Changed, and PyO3 runners with the `nrfix gatt` `binding_sha256` event schema.
+- Hardened native desktop peer-loss, indication, custom ATT reject code, and recovery coordination
+  with explicit snapshot chaining and verified idle cleanup.
+
 ## [0.3.0] - 2026-12-15
 
 ### Upgrade notes
