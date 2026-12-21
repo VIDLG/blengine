@@ -46,12 +46,21 @@ class ClosedLoopPlanTests(unittest.TestCase):
 
     def test_only_device_steps_need_an_argument_hint(self) -> None:
         # A device step with no hint would be a command a human cannot actually run correctly;
-        # build-only artifact consumers and offline steps legitimately take no arguments.
+        # build-only artifact consumers and offline steps legitimately take no args.
         for step in freeze_closed_loop.STEPS:
             if step.kind == "device":
                 self.assertTrue(step.hint, f"{step.key} needs an argument hint")
             elif step.kind == "offline":
                 self.assertEqual(step.hint, "", step.key)
+
+    def test_production_device_steps_use_the_native_fixture_backend(self) -> None:
+        for step in freeze_closed_loop.STEPS:
+            if step.key not in {"android-sequence", "ios-sequence"}:
+                continue
+            with self.subTest(step=step.key):
+                backend_index = step.base.index("--fixture-backend")
+                self.assertEqual(step.base[backend_index + 1], "native", step.command())
+                self.assertNotIn("zephyr-v2", step.base)
 
     def test_plan_json_is_an_ordered_well_formed_list(self) -> None:
         entries = json.loads(freeze_closed_loop.plan(as_json=True))
@@ -154,7 +163,7 @@ class ClosedLoopPlanTests(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 self.assertEqual(freeze_closed_loop.run(cfg, execute=False), 0)
             self.assertIn(
-                "pixi run just react-native formal-host-android-managed-sequence 3ac5cc09",
+                "pixi run just react-native formal-host-android-managed-sequence --fixture-backend native 3ac5cc09",
                 out.getvalue(),
             )
 
@@ -245,7 +254,7 @@ class ClosedLoopPlanTests(unittest.TestCase):
                 {
                     "key": "android-sequence",
                     "kind": "device",
-                    "command": "pixi run just react-native formal-host-android-managed-sequence",
+                    "command": "pixi run just react-native formal-host-android-managed-sequence --fixture-backend native",
                     "status": "skipped",
                     "seconds": 0.0,
                     "exit_code": None,

@@ -6,7 +6,7 @@
 - `bleng_core`：纯值共享 DTO 与 `OperationFailure`；
 - `bleng_ffi`：`Central` 会话门面、`CentralFfiError` 以及绑定到特定 Owner 的全部能力视图（`Central*` / `Foreign*`）。
 
-React Native 的 `ubrn` JSI 桥、Flutter 的 `uniffi-dart` `dart:ffi` 绑定，以及预编译的 Apple `BlengFfi` XCFramework、macOS `libbleng_ffi.dylib` 和 Android `dev.blengine:bleng` AAR 全部由这一个 crate 产出。
+React Native 的 `ubrn` JSI 桥、Flutter 的 `uniffi-dart` `dart:ffi` 绑定，以及预编译的 Apple `BlengFfiNative` XCFramework、macOS `libbleng_ffi.dylib` 和 Android `dev.blengine:bleng` AAR 全部由这一个 crate 产出。
 
 ```mermaid
 flowchart TD
@@ -24,7 +24,7 @@ flowchart TD
     end
 
     subgraph Targets["原生产物与生成绑定"]
-        XCF["BlengFfi.xcframework"]
+        XCF["BlengFfiNative.xcframework"]
         AAR["dev.blengine:bleng AAR"]
         DYL["libbleng_ffi.dylib"]
         UBRN["RN ubrn JSI 绑定"]
@@ -68,7 +68,9 @@ flowchart TD
 
 ## Android Java 生命周期接缝
 
-`java/dev/blengine/bleng/rust/CentralLifetime.java` 声明了 Android 侧的 `hold` / `retire` 原生入口，与 `backends/android` 的 `BlengSeam.java` 一并打入单一的 `dev.blengine:bleng` AAR 中，确保跨端集成方永远只需加载一个 `libbleng_ffi.so`。
+`java/dev/blengine/bleng/rust/CentralLifetime.java` 声明了 Android 侧的 `hold` / `retire` 原生入口，JNI 符号由 `src/retention/android.rs` 导出。`dev.blengine:bleng` AAR 包含 `CentralLifetime`、`BlengSeam`、`CompanionDeviceService`、伴生设备清单声明和 JNI 保留规则，每个 ABI（`arm64-v8a`、`x86_64`）只带一份 `libbleng_ffi.so`。
+
+`just ffi::android-bleng-build` 生成的 Kotlin 源码供 ELF 审计和 React Native 宿主的 `androidTest` 使用。只有仪器测试使用这些绑定和 JNA，并复用应用内的原生镜像。Maven 发布物没有运行时依赖。`just binding::snapshot-check` 独立生成并校验 Kotlin ABI 快照。
 
 ## 契约与快照状态
 

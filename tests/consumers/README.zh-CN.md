@@ -8,11 +8,15 @@
 
 | 子目录 | 被验证的包边界 | 角色定位 |
 |---|---|---|
-| [`react-native-bleng/`](react-native-bleng/README.zh-CN.md) | `@blengine/react-native-bleng`（`ubrn` JSI + 预编译 `BlengFfi` / `dev.blengine:bleng` AAR） | **唯一正式 RN 测试宿主**：含原生桥测试、组件测试与 iOS/Android 18 场景真机射频工作台 |
+| [`react-native-bleng/`](react-native-bleng/README.zh-CN.md) | `@blengine/react-native-bleng`（`ubrn` JSI + 预编译 `BlengFfiNative.xcframework` / `dev.blengine:bleng` AAR） | **唯一正式 RN 测试宿主**：含原生桥测试、组件测试与 iOS/Android 18 场景真机射频工作台 |
 | [`flutter-bleng/`](flutter-bleng/README.zh-CN.md) | `flutter_bleng`（`uniffi-dart` `dart:ffi` + Android/iOS/macOS 原生插件） | **唯一正式 Flutter 测试工作台**：含离线状态机测试、R8 混淆验证与 Android/iOS 18 场景真机射频工作台 |
 | [`tauri-bleng/`](tauri-bleng/README.zh-CN.md) | `tauri-plugin-bleng` + `@blengine/tauri-bleng` + `frontends/dashboard` | **唯一 Tauri 自动化工作台**：覆盖 macOS 窗口场景以及 Android/iOS 移动真机射频工作台 |
 | [`desktop/`](desktop/README.zh-CN.md) | `bleng-desktop serve` 守护进程的 HTTP + WebSocket 浏览器承载 | **桌面浏览器端到端套件**：使用 Playwright 启动真实 Chrome 驱动守护进程工作台 |
-| [`packaged/`](packaged/README.zh-CN.md) | `dist/` 中打包生成的 npm tarball（`@blengine/bleng-core`、`react-native-bleng`、`tauri-bleng`） | **纯产物消费者**：零仓库源码别名，验证第三方工程直接安装 tarball 后的类型检查与加载运行 |
+| [`packaged/`](packaged/README.zh-CN.md) | `dist/` 下的两个 npm 归档（`@blengine/react-native-bleng`、`@blengine/tauri-bleng`） | **纯产物消费者**在没有仓库源码别名和独立 core 包的情况下验证安装、类型检查与加载运行 |
+
+`package::smoke` 检查两个开发用归档，`package::release-smoke` 检查导出的两个发布归档。Tauri guest 自带生成类型。Tauri 工作台另行验证 Rust 插件、后端和 ACL，不使用移动端 UniFFI 二进制。
+
+> 按 `.plan/PLAN.md` §1.6，独立 Swift/Kotlin SDK 消费者（`android/bleng`、`apple/bleng`）和过渡期 RN 内部探针均已退役。`just ffi::*` 覆盖 RN 与 Flutter 共用的 `BlengFfiNative.xcframework` 和精简 `dev.blengine:bleng` AAR。完整 SwiftPM 工程、生成的 Kotlin 绑定与 JNA 仅供内部测试。
 
 ## 统一进程内场景运行器（In-Process Scene Harness）
 

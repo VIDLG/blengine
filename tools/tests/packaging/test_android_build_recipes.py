@@ -48,6 +48,40 @@ class AndroidBuildRecipeTests(unittest.TestCase):
             ROOT / ".work/android-bleng/packaging/project-cache",
         )
 
+    def test_build_and_reaudit_share_the_android_packager(self) -> None:
+        for name, arguments in (("build", []), ("audit", ["--audit-only"])):
+            with self.subTest(recipe=name):
+                (command,) = expand("android-bleng-" + name)
+                self.assertEqual(
+                    command[command.index("python") :],
+                    ["python", "-m", "tools.packaging.android_aar", *arguments],
+                )
+
+    def test_kotlin_bindings_compile_only_in_the_instrumentation_host(self) -> None:
+        app = ROOT / "tests/consumers/react-native-bleng/android/app"
+        build = (app / "build.gradle").read_text(encoding="utf-8")
+        kotlin_dir = bleng_package.GENERATED_ROOT / "kotlin"
+        source = 'sourceSets.androidTest.kotlin.srcDir("../../../../../.work/android-bleng/generated/kotlin")'
+        self.assertIn(source, build)
+        self.assertEqual((app / source.split('"')[1]).resolve(), kotlin_dir)
+        self.assertEqual(build.count("android-bleng/generated"), 1)
+        for coordinate in (
+            "dev.blengine:bleng:",
+            "net.java.dev.jna:jna:",
+            "org.jetbrains.kotlinx:kotlinx-coroutines-core",
+        ):
+            with self.subTest(coordinate=coordinate):
+                self.assertEqual(build.count(coordinate), 1)
+                self.assertIn(f'androidTestImplementation("{coordinate}', build)
+        self.assertRegex(
+            build, r'androidTestImplementation\("net\.java\.dev\.jna:jna:[^"@]+@aar"\)'
+        )
+        self.assertIn(
+            'androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core")',
+            build,
+        )
+        self.assertNotIn("jniLibs.srcDir", build)
+
     def test_clean_candidate_is_explicit_scoped_and_finishes_with_the_package_build(
         self,
     ) -> None:

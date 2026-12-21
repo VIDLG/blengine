@@ -1,7 +1,7 @@
 """Guards the artifact-only consumer against a version bump it did not follow.
 
 `tests/consumers/packaged/package.json` names each tarball by a literal
-`file:../../../dist/<name>/<version>/<unscoped>-<version>.tgz` path, because a consumer delta is
+`file:../../../dist/<name>/<version>/blengine-<unscoped>-<version>.tgz` path, because a consumer delta is
 more readable than a generated project. The cost is that a version bump has to be written in two
 places. This check compares the consumer's paths with the *source* `package.json` versions (no
 `dist/` needed) and fails when they disagree, so the lane cannot point at a tarball that a pack
@@ -14,20 +14,22 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from tools.packaging import dist, release_smoke
+from tools.tests.support.packaging import write_tarball
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 CONSUMER = PROJECT_ROOT / "tests" / "consumers" / "packaged"
 
 # The packed package -> the directory whose `package.json` declares its name and version.
 SOURCES = {
-    "@blengine/bleng-core": "crates/bleng-core/ts",
     "@blengine/react-native-bleng": "integrations/react-native-bleng",
     "@blengine/tauri-bleng": "integrations/tauri-plugin-bleng/guest-js",
 }
-DIST = PROJECT_ROOT / "dist"
-OVERRIDE_LINE = re.compile(r'^\s+"?(?P<name>@[^"]+)"?:\s+"?(?P<spec>file:[^"]+)"?\s*$')
 
 
 def expected_spec(name: str, version: str) -> str:
@@ -54,22 +56,15 @@ def source_version(name: str) -> str:
 def consumer_dependencies() -> dict[str, str]:
     declared = json.loads((CONSUMER / "package.json").read_text("utf-8"))
     return {
-        name: spec for name, spec in declared["dependencies"].items() if name in SOURCES
+        name: spec
+        for name, spec in declared["dependencies"].items()
+        if name.startswith("@blengine/")
     }
 
 
-def consumer_overrides() -> dict[str, str]:
-    overrides: dict[str, str] = {}
-    text = (CONSUMER / "pnpm-workspace.yaml").read_text("utf-8")
-    for line in text.splitlines():
-        match = OVERRIDE_LINE.match(line)
-        if match:
-            overrides[match["name"]] = match["spec"]
-    return overrides
-
-
 class ConsumerPathTests(unittest.TestCase):
-    def test_every_packed_line_is_a_direct_dependency(self) -> None:
+    def test_both_smokes_use_exactly_the_two_direct_packages(self) -> None:
+        self.assertCountEqual(release_smoke.PACKAGES, SOURCES.keys())
         self.assertEqual(set(consumer_dependencies()), set(SOURCES))
 
     def test_each_path_names_the_version_its_source_declares(self) -> None:
@@ -77,15 +72,58 @@ class ConsumerPathTests(unittest.TestCase):
             with self.subTest(package=name):
                 self.assertEqual(spec, expected_spec(name, source_version(name)))
 
-    def test_the_core_override_matches_the_direct_dependency(self) -> None:
-        # `@blengine/tauri-bleng` asks for `@blengine/bleng-core@0.0.1`; pnpm resolves that range
-        # independently of the direct `file:` dependency, so the override has to exist and agree.
-        overrides = consumer_overrides()
-        self.assertEqual(set(overrides), {"@blengine/bleng-core"})
-        self.assertEqual(
-            overrides["@blengine/bleng-core"],
-            consumer_dependencies()["@blengine/bleng-core"],
-        )
+    def test_consumer_needs_no_overrides_or_workspace(self) -> None:
+        package = json.loads((CONSUMER / "package.json").read_text("utf-8"))
+        self.assertFalse((CONSUMER / "pnpm-workspace.yaml").exists())
+        for field in ("overrides", "resolutions", "pnpm", "workspaces"):
+            self.assertNotIn(field, package)
+        self.assertEqual(release_smoke._blengine_dependencies(package), set(SOURCES))
+
+    def test_facades_ship_without_internal_dependencies(self) -> None:
+        for name, source in SOURCES.items():
+            with self.subTest(package=name):
+                package = json.loads(
+                    (PROJECT_ROOT / source / "package.json").read_text("utf-8")
+                )
+                self.assertFalse(release_smoke._blengine_dependencies(package))
+
+    def test_smoke_rejects_an_internal_guest_dependency_before_install(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name, spec in consumer_dependencies().items():
+            version = source_version(name)
+            directory = root / name / version
+            directory.mkdir(parents=True)
+            tarball = directory / Path(spec).name
+            package: dict = {"name": name, "version": version, "main": "index.ts"}
+            if name == "@blengine/tauri-bleng":
+                package["dependencies"] = {"@blengine/bleng-core": version}
+            write_tarball(
+                tarball, {"package.json": json.dumps(package), "index.ts": ""}
+            )
+            manifest = {
+                "kind": "npm",
+                "name": name,
+                "version": version,
+                "tarball": tarball.name,
+                "sha256": dist.sha256(tarball),
+                "bytes": tarball.stat().st_size,
+            }
+            (directory / "manifest.json").write_text(json.dumps(manifest), "utf-8")
+
+        with patch("subprocess.run") as run:
+            with self.assertRaisesRegex(dist.PackageError, "@blengine/bleng-core"):
+                release_smoke.smoke(root, development=True, allow_registry=True)
+            run.assert_not_called()
+
+    def test_guest_packs_both_local_projections(self) -> None:
+        guest = PROJECT_ROOT / SOURCES["@blengine/tauri-bleng"]
+        package = json.loads((guest / "package.json").read_text("utf-8"))
+        entry = (guest / package["types"]).read_text("utf-8")
+        for module in ("core-types", "shared-js"):
+            with self.subTest(module=module):
+                self.assertIn(f"{module}.ts", package["files"])
+                self.assertIn(f'from "./{module}"', entry)
+        self.assertNotIn("@blengine/bleng-core", entry)
 
 
 class ProgramTests(unittest.TestCase):
@@ -99,10 +137,15 @@ class ProgramTests(unittest.TestCase):
                 self.assertIn(f"from '{name}'", program)
                 self.assertNotIn("../", program)
 
-    def test_the_tauri_program_covers_the_core_reexport(self) -> None:
-        # The guest imports `@blengine/bleng-core` by name; a downstream type must still resolve.
+    def test_the_tauri_program_uses_public_guest_types(self) -> None:
         program = (CONSUMER / "src" / "tauri.ts").read_text("utf-8")
-        self.assertIn("ScanFiltersInput", program)
+        for name in (
+            "AdapterSnapshot",
+            "DeviceRecord",
+            "GattService",
+            "ScanFiltersInput",
+        ):
+            self.assertIn(name, program)
 
     def test_each_package_also_has_a_runtime_proof(self) -> None:
         # Typecheck proves the tarball compiles; a test proves the installed entry actually loads
@@ -160,6 +203,7 @@ class LayoutTests(unittest.TestCase):
     def test_the_consumer_has_no_source_checkout_alias(self) -> None:
         # A `paths` alias would make this lane resolve the checkout and stop being artifact-only.
         tsconfig = json.loads((CONSUMER / "tsconfig.json").read_text("utf-8"))
+        self.assertNotIn("extends", tsconfig)
         self.assertNotIn("paths", tsconfig["compilerOptions"])
         self.assertNotIn("baseUrl", tsconfig["compilerOptions"])
 

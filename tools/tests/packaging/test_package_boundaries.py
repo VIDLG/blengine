@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 #: The inputs that decide what `just package::*` exports.
 RELEASE_PATH = (
     ROOT / "tools" / "packaging" / "dist.py",
+    ROOT / "tools" / "packaging" / "release_assets.py",
     ROOT / "tools" / "tests" / "packaging" / "test_dist_consumer.py",
     ROOT / "tools" / "packaging" / "android_aar.py",
     ROOT / "tools" / "packaging" / "apple_uniffi.py",
@@ -53,6 +54,47 @@ class PackageBoundaryTests(unittest.TestCase):
                     text,
                     f"{path.relative_to(ROOT)} must not reference the {marker} fixture",
                 )
+
+    def test_shared_aar_is_java_only_and_is_the_only_image_dependency(self) -> None:
+        packaging = ROOT / "crates/bleng-ffi/android"
+        publication = (packaging / "bindings/build.gradle.kts").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('java.srcDir("../../../../backends/android/java")', publication)
+        self.assertIn('java.srcDir("../../java")', publication)
+        self.assertIn(
+            'jniLibs.srcDir("../../../../.work/android-bleng/generated/jni")',
+            publication,
+        )
+        self.assertIn('consumerProguardFiles("consumer-rules.pro")', publication)
+        self.assertNotIn(
+            "org.jetbrains.kotlin",
+            (packaging / "build.gradle.kts").read_text(encoding="utf-8"),
+        )
+        for token in (
+            "org.jetbrains.kotlin",
+            "generated/kotlin",
+            "net.java.dev.jna",
+            "kotlinx-coroutines",
+            "implementation(",
+            "api(",
+        ):
+            self.assertNotIn(token, publication)
+        for integration in ("react-native-bleng", "flutter-bleng"):
+            with self.subTest(integration=integration):
+                build = (
+                    ROOT / "integrations" / integration / "android/build.gradle"
+                ).read_text(encoding="utf-8")
+                self.assertIn(
+                    'implementation "dev.blengine:bleng:$blengVersion"', build
+                )
+                for token in (
+                    "generated/kotlin",
+                    "net.java.dev.jna",
+                    "kotlinx-coroutines",
+                    "jniLibs.srcDir",
+                ):
+                    self.assertNotIn(token, build)
 
     def test_apple_ci_and_release_use_audited_recipes(self) -> None:
         for workflow, job in (("ci", "apple-and-web"), ("release", "build-apple")):

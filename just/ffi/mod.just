@@ -20,11 +20,11 @@ android-candidate-build:
     rm -rf .work/android-bleng/generated
     just ffi::android-bleng-build
 
-# Formal `bleng_core+bleng_ffi` Android AAR build & ELF audit for React Native.
+# Build and audit the shared RN/Flutter Maven stage. Generate Kotlin for ELF checks and RN androidTest.
 # Static only: never selects, installs on, or starts an Android device.
 android-bleng-build:
     {{ android_run }} python -m tools.packaging.android_aar
 
-# Re-audit the staged BLEngine AAR ELFs with NDK llvm-nm, without rebuilding.
+# Re-audit the Maven metadata, Java seams, manifest, rules and both ELFs without rebuilding.
 android-bleng-audit:
     {{ android_run }} python -m tools.packaging.android_aar --audit-only

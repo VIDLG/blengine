@@ -1,6 +1,6 @@
 """One version, one license, everywhere they are declared.
 
-The shipped version is written in more places than anyone remembers: four npm `package.json`s,
+The version appears in the two shipped npm packages, the internal core and wire manifests,
 the Flutter `pubspec.yaml`, Gradle publications, the Maven artifact path the Android packager
 asserts, the artifact-only consumer's pinned `file:` paths, and the three standalone Cargo
 manifests (the Tauri plugin and the two apps).
@@ -51,7 +51,7 @@ CARGO_MANIFESTS = (
     "tests/consumers/tauri-bleng/Cargo.toml",
 )
 CONSUMER = "tests/consumers/packaged"
-CONSUMER_OVERRIDES = "tests/consumers/packaged/pnpm-workspace.yaml"
+
 
 FILE_SPEC = re.compile(r"file:(?:[^\"\s]+/)?(\d+\.\d+\.\d+)/[^\"\s]+")
 
@@ -166,12 +166,12 @@ class VersionTests(unittest.TestCase):
             for name, spec in declared["dependencies"].items()
             if spec.startswith("file:")
         }
-        self.assertEqual(len(local), 3)
+        self.assertEqual(
+            set(local), {"@blengine/react-native-bleng", "@blengine/tauri-bleng"}
+        )
         for name, spec in local.items():
             with self.subTest(package=name):
                 self.assertEqual(FILE_SPEC.findall(spec), [version()])
-        overrides = (PROJECT_ROOT / CONSUMER_OVERRIDES).read_text(encoding="utf-8")
-        self.assertEqual(FILE_SPEC.findall(overrides), [version()])
 
     def test_every_owned_manifest_lockfile_and_doc_site_is_in_sync(self) -> None:
         self.assertEqual(

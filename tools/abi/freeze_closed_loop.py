@@ -32,6 +32,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 _CONFIG_SCHEMA = 1
+_PRODUCTION_FIXTURE_BACKEND = "native"
 
 # Build outputs this repository's own recipes produce at stable paths. They are hashed when they
 # exist (absent just means "not built here"), so a normal Android build is recorded without the
@@ -123,19 +124,37 @@ STEPS: tuple[Step, ...] = (
         "artifacts",
         ("pixi", "run", "just", "react-native", "formal-host-android-minify"),
     ),
+    # The closed loop is the production candidate path. Zephyr remains an explicit
+    # reference/replay backend outside this checklist.
     Step(
         "android-sequence",
-        "Android managed scene sequence (one run)",
+        "Android managed native scene sequence (one run)",
         "device",
-        ("pixi", "run", "just", "react-native", "formal-host-android-managed-sequence"),
-        "<device/output args>",
+        (
+            "pixi",
+            "run",
+            "just",
+            "react-native",
+            "formal-host-android-managed-sequence",
+            "--fixture-backend",
+            _PRODUCTION_FIXTURE_BACKEND,
+        ),
+        "<native device/output + app/apk + DK/CLI/image/worker/binding pins>",
     ),
     Step(
         "ios-sequence",
-        "iOS managed scene sequence (one run)",
+        "iOS managed native scene sequence (one run)",
         "device",
-        ("pixi", "run", "just", "react-native", "formal-host-ios-managed-sequence"),
-        "<device/output args>",
+        (
+            "pixi",
+            "run",
+            "just",
+            "react-native",
+            "formal-host-ios-managed-sequence",
+            "--fixture-backend",
+            _PRODUCTION_FIXTURE_BACKEND,
+        ),
+        "<native device/output + app + DK/CLI/image/worker/binding pins>",
     ),
 )
 

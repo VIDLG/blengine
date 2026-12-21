@@ -39,6 +39,18 @@ try {
 
 [iPhone 恢复报告](../../docs/testing/reports/2026-12/2026-12-14-apple-multi-link-recovery.md)和 [Android 恢复与双设备报告](../../docs/testing/reports/2026-12/2026-12-14-android-tauri-shell-recovery-overlap.md)记录了对应候选与实测范围。长时间稳定性和更多系统版本需要独立取证。
 
+## 安装前端包与宿主插件
+
+已发布的 `v0.3.0` 附件保持原样。从下一次发布起，按以下步骤配套使用同一版本的两部分。
+
+1. 在前端安装 `tauri-bleng-<v>.tgz`（包名 `@blengine/tauri-bleng`）及其对等依赖 `@tauri-apps/api`。归档仅含 guest，随附生成的类型，无 `@blengine/bleng-core` 传递依赖。
+2. 在宿主的 Cargo 依赖中从同版本 Git 标签或对应源码树的 `integrations/tauri-plugin-bleng` 路径引入 `tauri-plugin-bleng`。macOS 和 iOS 启用 `apple-backend`，Android 目标自动链接后端。按下文的宿主装配示例，将 `BackendChoice` 传给 `tauri_plugin_bleng::init` 注册插件。Tauri 不使用移动端 UniFFI 二进制。
+3. 在调用插件的 WebView 对应的 Tauri capability 中授予所需的 `bleng` ACL 权限。`bleng:default` 覆盖常规命令。若需从前端关闭引擎，还须显式授予 `bleng:allow-shutdown` 或 `bleng:admin`。
+
+开发时，`pixi run just package::tauri-guest` 将 `guest-js/` 打包为 `dist/@blengine/tauri-bleng/<version>/blengine-tauri-bleng-<version>.tgz`。Dashboard 通过别名引用仓库源码。[发布导出](../../docs/research/integrations/packaging.md)时去掉 pnpm 文件名前缀，包名不变。
+
+ABI 尚未冻结，向注册中心发布须单独评审。Rust 插件保持 `publish = false`，依赖仓库内的 Rust crate 与 Android Java 接缝（`backends/android/java`）。通过路径引用时请保留同版本完整源码树。
+
 ## 为什么不走守护进程帧隧道（Frame Tunnel）
 
 Tauri WebView 与宿主 Rust 代码本来就在同一个进程内，`invoke` 直接调用 Rust 函数。如果把跨进程守护进程的 `send(request)` + 全局 `bleng://frame` 事件隧道搬进插件，前端就不得不重新实现帧解复用与 `begin/wait/cancel` 状态机。因此，`tauri-plugin-bleng` **完全不依赖** `bleng-wire` 或 `bleng-server`，直接将 [命令清单](commands.txt) 中的类型化命令映射到 `crates/bleng`：
@@ -56,7 +68,7 @@ flowchart LR
 
 | 命令族 | 核心命令（`commands.txt`） | 返回值 / 语义 |
 |---|---|---|
-| 会话与权限 | `initialize`、`status`、`shutdown`、`check_permissions`、`request_permissions` | `StartView` 快照；`shutdown`（JS `close()`）返回资源归零表（需显式授予 `bleng:admin` 或 `allow-shutdown`）；运行时权限返回 `authorized` / `denied` / `notDetermined` |
+| 会话与权限 | `initialize`、`status`、`shutdown`、`check_permissions`、`request_permissions` | `StartView` 快照；`shutdown`（JS `close()`）返回资源归零表（需显式授予 `bleng:admin` 或 `bleng:allow-shutdown`）；运行时权限返回 `authorized` / `denied` / `notDetermined` |
 | 广播扫描 | `begin_scan` → `wait_scan_started`、`scan_next` / `scan_next_batch`、`begin_scan_stop`、`detach_scan` | 有界拉取广播与流终结，`detach_scan` 仅脱离本地观察而不停无线电 |
 | 连接与断链 | `begin_connect` / `begin_auto_connect` → `wait_connect`、`connection_end`、`begin_disconnect` | `{ connection }` 句柄；`connection_end` 返回保留型断链原因（`requested` / `unrequested` / `ownerClosed`） |
 | GATT 拓扑与读写 | `begin_discover_gatt`、`begin_read_*`、`begin_write_*`（特征与描述符） | 每次发现生成新 `session`；JS 边界统一使用 `Uint8Array`（内部自动与 IPC Base64 互转） |

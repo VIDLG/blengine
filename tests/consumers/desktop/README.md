@@ -28,14 +28,36 @@ pixi run just desktop::desktop-e2e     # builds bleng-desktop, then playwright t
 (default `fake`).
 
 The real-radio plans are a separate, explicit run; they need the Mac's Bluetooth permission and,
-for the `radio-gatt` family, the nRF52840 fixture advertising:
+for the `radio-gatt` family, the nRF52840 fixture advertising. The native desktop fixture slice uses reviewed Rust `nrfix` owners and pinned manifests/profiles/
+snapshots; it does not silently fall back to Python. `tauri::apple-native-basic-scenes` is the native candidate for the basic single-peer scenes; `apple-radio-scenes` remains reference until fresh RF evidence is accepted. The public desktop/Tauri rejection, passive
+recovery and two-peer recipes now route to these native owners. Unsupported or missing native inputs
+fail before opening a transport; indication and generic notification now have native subscription
+owners through the Tauri recipes. The old `radio-fixture` notification mode remains an explicit
+reference lane. `tauri::apple-native-peer-loss` now provides the native GAP_DISCONNECT candidate,
+but still needs fresh RF evidence; caller-selected ATT error-code lanes remain legacy until their
+native semantics are accepted.
 
 ```sh
 pixi run just desktop::apple-fixture a indication   # arm one DK slot with a coordination mode
 pixi run just desktop::apple-scenes "scene radio-indication"
 pixi run just peripheral::nrf52840-stop            # close the manual indication session first
-pixi run just desktop::apple-faults                 # the three peer-side fault plans
-pixi run just desktop::apple-two-peers              # radio-two-links + radio-two-peers (both DKs)
+pixi run just desktop::apple-faults \
+  --native-cli PATH --native-cli-sha256 SHA \
+  --native-manifest PATH --native-manifest-sha256 SHA \
+  --native-profile PROFILE_BIN --native-snapshot IDLE_SHA \
+  # native write + CCC enable/disable rejection
+pixi run just desktop::apple-native-recovery \
+  --native-cli PATH --native-cli-sha256 SHA \
+  --native-manifest PATH --native-manifest-sha256 SHA \
+  --native-profile PROFILE_BIN --native-snapshot IDLE_SHA
+pixi run just desktop::apple-two-peers \
+  --native-cli PATH --native-cli-sha256 SHA \
+  --manifest-a PATH --manifest-a-sha256 SHA \
+  --manifest-b PATH --manifest-b-sha256 SHA \
+  --profile-a PROFILE_A --profile-b PROFILE_B \
+  --snapshot-a IDLE_A --snapshot-b IDLE_B
+# `apple-peer-loss` remains the explicit reference lane; `tauri::apple-native-peer-loss` is the
+# native candidate. `apple-radio-write-reject` remains legacy until its semantics are accepted.
 ```
 
 ## Why here and not in `frontends/dashboard`
@@ -52,7 +74,8 @@ binary.
   frames, real clicks producing real requests (scan, connect, GATT discovery, cancel), the
   daemon's CSP intact, and the no-token refusal.
 - **Does not prove:** RF by default. The default backend is the fake; a radio claim belongs to the
-  `BLENG_DESKTOP_SCENES=radio` run (or the macOS Tauri lane / RN device lanes).
+  `BLENG_DESKTOP_SCENES=radio` run (or the macOS Tauri lane / RN device lanes). The native desktop
+  rejection command is a separate hardware lane and does not make the default daemon E2E test RF evidence.
 
 ## Shared scene plans
 

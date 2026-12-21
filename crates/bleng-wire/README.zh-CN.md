@@ -4,7 +4,7 @@
 
 `bleng-wire` 是**桌面本地守护进程线协议**的唯一定义处：包含客户端请求枚举 `ClientRequest`、服务端响应/推送帧枚举 `ServerFrame`、标准 JSON 文本序列化以及同步生成的 TypeScript Schema（[`@blengine/bleng-wire`](ts/README.zh-CN.md)）。
 
-> **边界区分**：`bleng-wire` **不是** BLE 底层契约（那是 `bleng-core`），Tauri 2 插件（`tauri-plugin-bleng`）在进程内运行，直接依赖 `bleng-core` / `@blengine/bleng-core`，完全不经过本线协议。
+> `bleng-core` 定义 BLE 底层契约。Tauri Rust 插件直接依赖 `bleng` 与 `bleng-core`，不经过守护进程线协议。JavaScript guest 自带生成类型，无 `@blengine/bleng-core` 依赖。
 
 ```mermaid
 flowchart LR
@@ -40,6 +40,8 @@ v10 可能静默忽略目标 ID，误取消其他连接。握手被拒绝时不�
    - `code`：稳定的机器可读错误码（如 `bleng.timeout`、`scan_active`）。
 
 ## 已检入且受双端 Fixture 保护的 TypeScript 类型
+
+线协议与 dashboard 共用内部 TypeScript 源码 `@blengine/bleng-core`。检入 `ts/` 后，dashboard 可直接导入 `@blengine/bleng-wire`，无需运行生成器。两个内部 TS 工程均不单独打包。
 
 ```sh
 pixi run cargo test -p bleng-wire -- --ignored   # 重新生成 crates/bleng-wire/ts/index.ts

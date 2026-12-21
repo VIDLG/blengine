@@ -42,7 +42,8 @@ flowchart TD
 An adapter must survive the deletion of any sample: if two consumers share code, that code belongs
 in `crates/`. `tauri-plugin-bleng` calls `crates/bleng` directly in Rust; `react-native-bleng` and
 `flutter-bleng` both bind to the single unified `crates/bleng-ffi` native image (`bleng_core` +
-`bleng_ffi`) so foreign-language hosts share one FFI surface and one native binary channel.
+`bleng_ffi`). They share the `BlengFfiNative.xcframework` on Apple and the `dev.blengine:bleng`
+AAR on Android.
 
 ## Which surface to choose
 

@@ -38,7 +38,7 @@ flowchart TD
 ```
 
 - **删除任何示例都不影响适配器编译**：所有公共逻辑沉淀在 `crates/` 中，`examples/` 与 `tests/consumers/` 单向消费适配器。
-- **跨语言宿主共享唯一 FFI 镜像**：React Native 与 Flutter 均绑定到 `crates/bleng-ffi`（严格导出 `bleng_core` + `bleng_ffi`），共用同一套 Android `dev.blengine:bleng` AAR 与 Apple `BlengFfi` 原生分发通道；而 Tauri 插件本身是 Rust 代码，直接调用 `crates/bleng`，无需经过 UniFFI 或守护进程协议帧。
+- **跨语言宿主共享唯一 FFI 镜像**：React Native 与 Flutter 均绑定到 `crates/bleng-ffi`（严格导出 `bleng_core` + `bleng_ffi`），共用同一套 Android `dev.blengine:bleng` AAR 与 Apple `BlengFfiNative.xcframework`；而 Tauri 插件本身是 Rust 代码，直接调用 `crates/bleng`，无需经过 UniFFI 或守护进程协议帧。
 
 ## 选型指南
 

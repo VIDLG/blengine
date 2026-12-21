@@ -1,6 +1,4 @@
-// The *packed* Tauri guest package, loaded as a downstream window would load it: identity
-// constants, the command list and the failure guard must be there, and the wire types must still be
-// reachable through `@blengine/bleng-core` (which the install resolved from `dist/`).
+// Load the guest through its public entry, just as a downstream window would.
 import {
   BlengError,
   COMMANDS,

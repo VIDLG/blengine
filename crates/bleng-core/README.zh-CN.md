@@ -40,7 +40,7 @@ flowchart LR
 | `src/backend.rs` | `BleBackend` trait，由 `backends/{apple,android,in-memory}` 实现 |
 | `src/gate.rs` | 同步门卫 `BackendGate`：在进入后端前统一完成参数边界校验与派发 |
 | `src/ingress.rs` | `BackendEventIngressHandle` 与 `BleEventSink` 事件上行回流接口 |
-| `src/wire.rs` + `ts/` | 按需启用的 `wire` / `ts` 特性：`ScanFilters`、`ScanState`、标准 Base64 编解码及检入版本库的 [`@blengine/bleng-core`](ts/README.zh-CN.md) TypeScript 包 |
+| `src/wire.rs` + `ts/` | 按需启用的 `wire` / `ts` 特性：`ScanFilters`、`ScanState`、标准 Base64 编解码及 wire 和 dashboard 共用的内部 TypeScript 源码 [`@blengine/bleng-core`](ts/README.zh-CN.md)（`ts/index.ts`）。Tauri guest 自带生成类型，无需独立 core 包 |
 
 ## 明确不负责的部分
 

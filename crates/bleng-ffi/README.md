@@ -6,7 +6,7 @@ The sole Stable UniFFI image of the repository, exporting strictly two UniFFI co
 `bleng_core` (pure shared DTOs and `OperationFailure`) and `bleng_ffi` (the `Central` owner facade,
 `CentralFfiError`, and all owner-scoped `Central*` / `Foreign*` capability views). Both React
 Native (`ubrn` JSI) and Flutter (`uniffi-dart` `dart:ffi`), as well as the prebuilt Apple
-`BlengFfi` XCFramework and Android `dev.blengine:bleng` AAR, are built from this single crate.
+`BlengFfiNative` XCFramework and Android `dev.blengine:bleng` AAR, are built from this single crate.
 
 ```mermaid
 flowchart TD
@@ -24,7 +24,7 @@ flowchart TD
     end
 
     subgraph Targets["Compiled Artifacts & Bindings"]
-        XCF["BlengFfi.xcframework"]
+        XCF["BlengFfiNative.xcframework"]
         AAR["dev.blengine:bleng AAR"]
         DYL["libbleng_ffi.dylib"]
         UBRN["RN ubrn JSI"]
@@ -73,8 +73,13 @@ flowchart TD
 
 `java/dev/blengine/bleng/rust/CentralLifetime.java` declares the image's Android retention entry
 points (`hold` / `retire`); the JNI symbols are exported from `src/retention/android.rs`. The
-`dev.blengine:bleng` AAR adds this directory as a Java source root alongside `backends/android`'s
-`BlengSeam.java`, preserving the single-image invariant.
+`dev.blengine:bleng` AAR ships `CentralLifetime`, `BlengSeam`, `CompanionDeviceService`, the
+companion manifest and JNI keep rules, and one `libbleng_ffi.so` per ABI (`arm64-v8a`, `x86_64`).
+
+`just ffi::android-bleng-build` generates Kotlin for the ELF audit and the React Native host's
+`androidTest` sources. Only instrumentation uses those bindings and JNA, sharing the app's native
+image. The Maven publication has no runtime dependencies. `just binding::snapshot-check` generates
+and checks the Kotlin ABI snapshots independently.
 
 ## Contract status
 

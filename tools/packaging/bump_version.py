@@ -91,18 +91,6 @@ PUBSPEC_LOCKFILES = (
 
 ANCHORED_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
-        "tests/consumers/packaged/pnpm-workspace.yaml",
-        re.compile(r"(@blengine/bleng-core@)\d+\.\d+\.\d+"),
-        r"\g<1>{version}",
-    ),
-    (
-        "tests/consumers/packaged/pnpm-workspace.yaml",
-        re.compile(
-            r"(dist/@blengine/bleng-core/)\d+\.\d+\.\d+(/blengine-bleng-core-)\d+\.\d+\.\d+(\.tgz)"
-        ),
-        r"\g<1>{version}\g<2>{version}\g<3>",
-    ),
-    (
         "integrations/react-native-bleng/README.md",
         re.compile(r"(dev\.blengine:bleng:)\d+\.\d+\.\d+"),
         r"\g<1>{version}",
@@ -120,16 +108,6 @@ ANCHORED_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "integrations/flutter-bleng/README.zh-CN.md",
         re.compile(r"(dev\.blengine:bleng:)\d+\.\d+\.\d+"),
-        r"\g<1>{version}",
-    ),
-    (
-        "integrations/tauri-plugin-bleng/README.md",
-        re.compile(r"(dist/@blengine/tauri-bleng/)\d+\.\d+\.\d+(/)"),
-        r"\g<1>{version}\g<2>",
-    ),
-    (
-        "tests/consumers/packaged/README.md",
-        re.compile(r"(@blengine/bleng-core@)\d+\.\d+\.\d+"),
         r"\g<1>{version}",
     ),
 )

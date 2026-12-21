@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import io
+import json
 import subprocess
 import tempfile
 import unittest
@@ -12,8 +12,15 @@ from unittest.mock import patch
 
 from tools.packaging import android_aar as package
 from tools.packaging import android_uniffi as native
+from tools.tests.packaging.release_fixtures import (
+    EXPECTED_CLASSES,
+    MANIFEST,
+    SEAM_RULE,
+    write_aar,
+    write_release_android,
+)
 
-# One reviewed contract, one copy. The audit constants live in `package_bleng_android`; this fixture
+# One reviewed contract, one copy. The audit constants live in `android_aar`; this fixture
 # used to duplicate them and drifted (it missed `AdoptPlatform` / `AssociateCompanionDevice`, so a
 # correct AAR looked broken). The audit's *correctness* against a real AAR is proven by
 # `ffi::android-bleng-build`, which inspects the freshly packaged artifact — not by this unit test,
@@ -31,7 +38,6 @@ EXPECTED_EXPORTS = {
     "ffi_bleng_core_uniffi_contract_version",
     "ffi_bleng_ffi_uniffi_contract_version",
 } | CENTRAL_EXPORTS
-EXPECTED_CLASSES = package.REQUIRED_CLASSES
 
 
 def write_bindings(root: Path, symbols: set[str] = EXPECTED_EXPORTS) -> None:
@@ -54,61 +60,63 @@ def write_bindings(root: Path, symbols: set[str] = EXPECTED_EXPORTS) -> None:
         destination.write_text(text, encoding="utf-8")
 
 
-def write_aar(
-    aar: Path,
-    classes: set[str] = EXPECTED_CLASSES,
-    consumer_rules: str | None = None,
-) -> None:
-    classes_buffer = io.BytesIO()
-    with zipfile.ZipFile(classes_buffer, "w") as archive:
-        for name in sorted(classes):
-            archive.writestr(name, b"class")
-    if consumer_rules is None:
-        consumer_rules = "\n".join(package.REQUIRED_CONSUMER_RULES) + "\n"
-    with zipfile.ZipFile(aar, "w") as archive:
-        archive.writestr("classes.jar", classes_buffer.getvalue())
-        archive.writestr("proguard.txt", consumer_rules)
-        for target in native.TARGETS:
-            archive.writestr(
-                f"jni/{target.abi}/{package.BLENG_LIBRARY_NAME}", b"\x7fELFfixture"
-            )
-
-
 class BlengPackagingTests(unittest.TestCase):
-    def test_consumer_rules_preserve_all_generated_namespaces(self) -> None:
-        rules = (package.PACKAGING_PROJECT / "bindings/consumer-rules.pro").read_text(
-            encoding="utf-8"
-        )
-        for namespace in (
-            "dev.bleng_core.**",
-            "dev.bleng_ffi.**",
-            # The seam Rust calls by name; see the file's comment.
-            "dev.blengine.bleng.rust.**",
+    def test_companion_manifest_requires_optional_feature_and_system_binding(
+        self,
+    ) -> None:
+        package.validate_manifest(MANIFEST)
+        for before, after in (
+            ('required="false"', 'required="true"'),
+            ('exported="true"', 'exported="false"'),
+            ("BIND_COMPANION_DEVICE_SERVICE", "OTHER_PERMISSION"),
+            ("android.companion.CompanionDeviceService", "wrong.action"),
+            ("dev.blengine.bleng.rust.CompanionDeviceService", "wrong.service"),
+            (
+                "<application>",
+                '<uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE"/><application>',
+            ),
         ):
-            with self.subTest(namespace=namespace):
-                self.assertIn(f"-keep class {namespace} {{ *; }}", rules)
+            with (
+                self.subTest(before=before),
+                self.assertRaisesRegex(RuntimeError, "manifest"),
+            ):
+                package.validate_manifest(MANIFEST.replace(before, after))
 
-    def test_jna_desktop_reference_is_suppressed(self) -> None:
-        # `net.java.dev.jna:jna` references `java.awt.Component` from `getWindowHandle0`; Android
-        # has no AWT, so a minifying app fails R8 outright unless the AAR suppresses it.
-        rules = (package.PACKAGING_PROJECT / "bindings/consumer-rules.pro").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("-dontwarn java.awt.**", rules)
-
-    def test_jna_keeps_its_reflective_fields(self) -> None:
-        # JNA reads its own fields (`Pointer.peer`, structure layouts) reflectively and its AAR
-        # ships no rules: a minified release failed with "Can't obtain peer field ID for class
-        # com.sun.jna.Pointer" on the first session.
-        rules = (package.PACKAGING_PROJECT / "bindings/consumer-rules.pro").read_text(
-            encoding="utf-8"
-        )
-        for rule in (
-            "-keep class com.sun.jna.** { *; }",
-            "-keepclassmembers class * extends com.sun.jna.** { *; }",
+    def test_aar_rejects_generated_classes_jna_and_extra_payloads(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(package.subprocess, "run") as run,
         ):
-            with self.subTest(rule=rule):
-                self.assertIn(rule, rules)
+            aar = Path(temporary) / "bleng.aar"
+            for name in (
+                "dev/bleng_core/AdapterSnapshot.class",
+                "dev/bleng_ffi/Central.class",
+                "uniffi/bleng_ffi/UniffiLib.class",
+                "com/sun/jna/Native.class",
+                "kotlinx/coroutines/Job.class",
+                "META-INF/bindings_release.kotlin_module",
+                "dev/blengine/bleng/rust/Extra.class",
+            ):
+                with self.subTest(name=name):
+                    write_aar(aar, EXPECTED_CLASSES | {name})
+                    with self.assertRaisesRegex(RuntimeError, "classes.jar"):
+                        package.audit_aar(aar, aar.parent / "llvm-nm", EXPECTED_EXPORTS)
+            write_aar(aar, class_bytes=b"Lcom/sun/jna/Pointer;")
+            with self.assertRaisesRegex(RuntimeError, "test-only reference"):
+                package.audit_aar(aar, aar.parent / "llvm-nm", EXPECTED_EXPORTS)
+            for name in (
+                "libs/jna.jar",
+                "assets/bleng_ffi.kt",
+                "classes.dex",
+                "jni/x86_64/libjnidispatch.so",
+            ):
+                with self.subTest(name=name):
+                    write_aar(aar)
+                    with zipfile.ZipFile(aar, "a") as archive:
+                        archive.writestr(name, b"test")
+                    with self.assertRaisesRegex(RuntimeError, "AAR"):
+                        package.audit_aar(aar, aar.parent / "llvm-nm", EXPECTED_EXPORTS)
+            run.assert_not_called()
 
     def test_export_audit_rejects_extra_components_and_probe_objects(self) -> None:
         expected = EXPECTED_EXPORTS
@@ -159,7 +167,7 @@ class BlengPackagingTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "FFI export mismatch"):
                         package.validate_symbols(exports, EXPECTED_EXPORTS)
 
-    def test_each_typed_class_is_required_before_elf_audit(self) -> None:
+    def test_each_java_seam_is_required_before_elf_audit(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             aar = root / "bleng.aar"
@@ -182,34 +190,38 @@ class BlengPackagingTests(unittest.TestCase):
                         )
                     run.assert_not_called()
 
-    def test_aar_audit_requires_generated_consumer_rules(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            aar = root / "bleng.aar"
-            write_aar(aar, consumer_rules="")
-            with (
-                patch.object(package, "WORK_ROOT", root),
-                patch.object(package, "validate_symbols"),
-                patch.object(package.subprocess, "run") as run,
+    def test_aar_allows_only_the_jni_consumer_rule(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(package.subprocess, "run") as run,
+        ):
+            aar = Path(temporary) / "bleng.aar"
+            for rules in (
+                "",
+                SEAM_RULE + "\n-keep class dev.bleng_core.** { *; }",
+                SEAM_RULE + "\n-keep class dev.bleng_ffi.** { *; }",
+                SEAM_RULE + "\n-keep class com.sun.jna.** { *; }",
+                SEAM_RULE + "\n-dontwarn java.awt.**",
             ):
-                run.return_value = subprocess.CompletedProcess(
-                    [], 0, "\n".join(EXPECTED_EXPORTS), ""
-                )
-                with self.assertRaisesRegex(RuntimeError, "consumer rules"):
-                    package.audit_aar(
-                        aar,
-                        root / "llvm-nm",
-                        EXPECTED_EXPORTS,
-                        library_name=package.BLENG_LIBRARY_NAME,
-                    )
-                run.assert_not_called()
+                with self.subTest(rules=rules):
+                    write_aar(aar, consumer_rules=rules)
+                    with self.assertRaisesRegex(RuntimeError, "consumer rules"):
+                        package.audit_aar(aar, aar.parent / "llvm-nm", EXPECTED_EXPORTS)
+            run.assert_not_called()
 
     def test_aar_audit_inspects_each_elf_and_rejects_a_second_image(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             aar = root / "bleng.aar"
-            exports = EXPECTED_EXPORTS
-            write_aar(aar)
+            exports = EXPECTED_EXPORTS | package.REQUIRED_JNI_EXPORTS
+            rules = (
+                package.PACKAGING_PROJECT / "bindings/consumer-rules.pro"
+            ).read_text(encoding="utf-8")
+            write_aar(
+                aar,
+                EXPECTED_CLASSES | {"dev/blengine/bleng/rust/BlengSeam$1.class"},
+                rules,
+            )
             with (
                 patch.object(package, "WORK_ROOT", root),
                 patch.object(package.subprocess, "run") as run,
@@ -220,22 +232,39 @@ class BlengPackagingTests(unittest.TestCase):
                 package.audit_aar(
                     aar,
                     root / "llvm-nm",
-                    exports,
+                    EXPECTED_EXPORTS,
                     library_name=package.BLENG_LIBRARY_NAME,
                 )
                 self.assertEqual(len(native.TARGETS), run.call_count)
                 for call in run.call_args_list:
                     self.assertIn("--dynamic", call.args[0])
                     self.assertIn("--defined-only", call.args[0])
+                run.return_value.stdout = "\n".join(EXPECTED_EXPORTS)
+                with self.assertRaisesRegex(RuntimeError, "missing JNI exports"):
+                    package.audit_aar(aar, root / "llvm-nm", EXPECTED_EXPORTS)
             with zipfile.ZipFile(aar, "a") as archive:
                 archive.writestr("jni/arm64-v8a/libsecond.so", b"\x7fELF")
             with self.assertRaises(RuntimeError):
                 package.audit_aar(
                     aar,
                     root / "llvm-nm",
-                    exports,
+                    EXPECTED_EXPORTS,
                     library_name=package.BLENG_LIBRARY_NAME,
                 )
+
+    def test_swapped_abi_images_fail_even_with_matching_symbols(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(package.subprocess, "run") as run,
+        ):
+            aar = Path(temporary) / "bleng.aar"
+            write_aar(aar, swap_abis=True)
+            with (
+                patch.object(package, "WORK_ROOT", aar.parent),
+                self.assertRaisesRegex(RuntimeError, "wrong ELF"),
+            ):
+                package.audit_aar(aar, aar.parent / "llvm-nm", EXPECTED_EXPORTS)
+            run.assert_not_called()
 
     def test_aar_rejects_probe_classes_and_duplicate_native_image(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -271,6 +300,48 @@ class BlengPackagingTests(unittest.TestCase):
                         library_name=package.BLENG_LIBRARY_NAME,
                     )
                 run.assert_not_called()
+
+    def test_maven_rejects_transitive_dependencies_and_secondary_artifacts(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            aar = write_release_android(root, package.BLENG_VERSION)
+            pom = aar.with_suffix(".pom")
+            module = aar.with_suffix(".module")
+            project = pom.read_text(encoding="utf-8")
+            metadata = json.loads(module.read_text(encoding="utf-8"))
+            variants = metadata["variants"]
+            package.audit_maven(root)
+            pom.write_text(
+                project.replace(
+                    "</project>",
+                    "<dependencies><dependency><groupId>net.java.dev.jna</groupId><artifactId>jna</artifactId></dependency></dependencies></project>",
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "POM"):
+                package.audit_maven(root)
+            pom.write_text(project, encoding="utf-8")
+            for variant in variants:
+                variant["dependencies"] = [
+                    {
+                        "group": "org.jetbrains.kotlinx",
+                        "module": "kotlinx-coroutines-core",
+                    }
+                ]
+                module.write_text(json.dumps(metadata), encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "Gradle variant"):
+                    package.audit_maven(root)
+                del variant["dependencies"]
+            module.write_text(json.dumps(metadata), encoding="utf-8")
+            aar.write_bytes(b"different image")
+            with self.assertRaisesRegex(RuntimeError, "Gradle variant"):
+                package.audit_maven(root)
+            write_aar(aar)
+            (aar.parent / "bleng-tests.jar").touch()
+            with self.assertRaisesRegex(RuntimeError, "unexpected Maven artifact"):
+                package.audit_maven(root)
 
     def test_native_builder_routes_features_and_outputs_only_to_selected_target(
         self,

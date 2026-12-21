@@ -3,11 +3,9 @@
 # `.work/staged/` stays a build cache (machine-local, no manifest, deletable at any time);
 # `dist/` is what an integrator consumes. Four package kinds exist: npm tarballs (`pnpm pack`),
 # a Flutter pub archive (`flutter_bleng`), a local Maven repository (`dev.blengine:bleng`), and an
-# Apple SwiftPM tree (`BlengFfi`).
-# `@blengine/bleng-wire` is internal to the desktop daemon/dashboard sample and is not shipped in
-# `dist/`. Every payload is *re-checked* after it is built: no absolute paths, no tool output
-# (`node_modules`, `.build`, `.cxx`, `.gradle`, `site`, `build`), no checkout-relative reference,
-# and every declared entry actually present. See `docs/research/integrations/packaging.md`.
+# Apple SwiftPM tree (`BlengFfi`) for internal checks. Only its XCFramework ZIP ships publicly.
+# Core and wire TS sources stay internal. Reject absolute paths, checkout-relative references,
+# build caches and missing entries. See `docs/research/integrations/packaging.md`.
 set working-directory := "../.."
 
 dist_root := env_var_or_default("BLENG_DIST", justfile_directory() + "/dist")
@@ -16,13 +14,9 @@ dist_root := env_var_or_default("BLENG_DIST", justfile_directory() + "/dist")
 rn:
     python -m tools.packaging.dist npm integrations/react-native-bleng --dist {{quote(dist_root)}}
 
-# Pack the generated shared core schema (`@blengine/bleng-core`). It is the dependency the Tauri
-# guest package imports by name, so it must ship before that package can resolve it.
-core:
-    python -m tools.packaging.dist npm crates/bleng-core/ts --dist {{quote(dist_root)}}
-
-# Pack the Tauri guest package (`@blengine/tauri-bleng`) into dist/ and verify it.
-tauri-guest: core
+# Pack the guest and its verified, package-local TypeScript projection.
+tauri-guest:
+    python -m tools.abi.shared_js check
     python -m tools.packaging.dist npm integrations/tauri-plugin-bleng/guest-js --dist {{quote(dist_root)}}
 
 # Pack the Flutter FFI plugin (`flutter_bleng`) into dist/ and verify it.
@@ -75,10 +69,7 @@ gate: test
 list:
     python -m tools.packaging.dist list {{quote(dist_root)}}
 
-# Turn dist/ into the exact file set to attach to one GitHub Release: each package as a single
-# asset (the Maven repository and Apple SwiftPM tree become deterministic .tar.gz archives, plus a
-# deterministic SwiftPM-ready `<Framework>-<v>.xcframework.zip`), SHA256SUMS, release.json and
-# RELEASE.md. Uploading is a human step; this recipe never reaches the network.
+# Export five public archives, SHA256SUMS, release.json and the release body.
 release:
     python -m tools.packaging.dist release {{quote(dist_root)}}
 

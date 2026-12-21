@@ -51,8 +51,9 @@ flowchart LR
 - `BleBackend`, the synchronous `BackendGate` (`src/gate.rs`), and the event ingress boundary
   (`BackendEventIngressHandle`, `BleEventSink` in `src/ingress.rs`);
 - behind optional `wire` / `ts` features: serde/ts-rs projections, `ScanFilters`, `ScanState`, ID
-  parsers, base64 helpers (`src/wire.rs`), and the checked-in `@blengine/bleng-core` TypeScript
-  package (`ts/index.ts`).
+  parsers, base64 helpers (`src/wire.rs`), and the internal [`@blengine/bleng-core`](ts/README.md)
+  TypeScript source (`ts/index.ts`) shared by wire and dashboard. The Tauri guest bundles its
+  generated types without a separate core package.
 
 **It does not own:** an async runtime, workers, timers, mailboxes, canonical BLE state bookkeeping,
 or any client/transport. `BackendGate` is a synchronous validation and dispatch gate, not a runtime.

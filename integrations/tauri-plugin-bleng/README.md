@@ -56,17 +56,31 @@ answers typed (a promise per terminal) and the streams bounded (: `begin*` retur
 `nextEvent` pulls one item at a time, exactly like `react-native-bleng`'s lane objects. See
 [`docs/research/integrations/tauri-and-react-native-adapters.md`](../../docs/research/integrations/tauri-and-react-native-adapters.md).
 
-## Surface
+## Installing the guest and host plugin
 
-- **Package**: `@blengine/tauri-bleng` (the `guest-js` directory). Its scope matches
-  `@blengine/react-native-bleng`; the name says which framework's adapter it is. The dashboard
-  consumes it by source (an alias in `tsconfig`/`vite.config.ts`), and `just package::tauri-guest`
-  packs the same directory into `dist/@blengine/tauri-bleng/0.3.0/` for an integrator. Its shared
-  types come from `@blengine/bleng-core` by **package name**, so the packed file has no
-  checkout-relative import.
+The published `v0.3.0` assets stay unchanged. Starting with the next release, use both parts
+from the same version.
+
+1. Install `tauri-bleng-<v>.tgz` in the frontend as `@blengine/tauri-bleng` alongside its
+   `@tauri-apps/api` peer. The archive contains only the guest and bundles its generated types.
+   It has no transitive dependency on `@blengine/bleng-core`.
+2. Add `tauri-plugin-bleng` to the host's Cargo dependencies from the matching Git tag or the
+   `integrations/tauri-plugin-bleng` path in that checkout. Enable `apple-backend` on macOS and
+   iOS. Android targets link their backend automatically. Register the chosen `BackendChoice`
+   with [`tauri_plugin_bleng::init`](#host-app-integration). Tauri uses no mobile UniFFI binary.
+3. In the Tauri capability for the calling webview, grant the required `bleng` ACL permissions.
+   `bleng:default` covers standard commands. Grant `bleng:allow-shutdown` or `bleng:admin`
+   explicitly if the webview must shut down the owner.
+
+For development, `pixi run just package::tauri-guest` packs `guest-js/` into
+`dist/@blengine/tauri-bleng/<version>/blengine-tauri-bleng-<version>.tgz`. The dashboard uses
+checkout source aliases. The [release layout](../../docs/research/integrations/packaging.md)
+keeps the package ID and drops the pnpm filename prefix on export.
+
+## Surface
 - **Plugin / ACL key**: `bleng` — the crate name minus `tauri-plugin-`.
 - **Commands**: [`commands.txt`](commands.txt), one per line. `build.rs` turns exactly that list into
-  the ACL (`allow-<command>`, `_` → `-`), `permissions/default.toml` names the same set, and
+  the ACL (`allow-<command>`, `_` → `-`), `permissions/default.toml` excludes `shutdown`, and
   `lib.rs` reads the same file, so the runtime surface and the permissions cannot drift. `guest-js`
   pins the same names in `COMMANDS`. A command's name is its JS function in snake_case, with the
   same word order as React Native (`begin_scan` ↔ `beginScan`, `begin_connect` + `wait_connect`,
@@ -314,8 +328,6 @@ both are git-ignored and regenerated on every build. The reviewed input is `perm
 ## Limits
 
 - A successful device scene establishes only the tested scenario and candidate. Long-term stability and broader OS coverage require separate evidence.
-- **Publishing is not done yet.** The crate is still a path dependency in this repository, and the
-  Android module adds `backends/android/java` as a source dir — the one place that assumes the
-  monorepo layout. A future release packaging step must ship that seam inside the published crate
-  (a repackaging of the one definition, not a second hand-maintained copy) before `android_path`
-  can serve an integrator outside this checkout.
+- The ABI remains unfrozen. Registry publication requires a separate review. The Rust plugin
+  keeps `publish = false` and relies on the repository layout for its Rust dependencies and
+  Android Java seam (`backends/android/java`). Keep the full matching checkout when using a path.

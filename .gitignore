@@ -184,8 +184,10 @@ id_ed25519
 
 # Archives produced by packaging; build outputs must not be committed
 *.zip
-# Reviewed offline test dependency exported by nrftest.
-!/tests/peripherals/nrftest-fixture.zip
+*.whl
+# Reviewed SDK dependency and the original wheel fixture for offline reports 1–4.
+!/tests/peripherals/wheels/*/nrfix-*-py3-none-any.whl
+!/tests/peripherals/wheels/cb12e9e18889ded56c8de058e6d886c210c91321734f7d938d7f9852b0d5a6b4/nrftest-0.2.0-py3-none-any.whl
 *.tgz
 *.tar.gz
 

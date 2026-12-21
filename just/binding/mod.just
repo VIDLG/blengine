@@ -41,11 +41,11 @@ ts-check:
     @python -m tools.io.run_quiet --test .work/logs/binding-ts-check-core.log -- cargo test --locked -p bleng-core --features ts the_checked_in_schema_is_current
     @python -m tools.io.run_quiet --test .work/logs/binding-ts-check-wire.log -- cargo test --locked -p bleng-wire the_checked_in_schema_is_current
 
-# Synchronize the private JS helpers shipped in the RN and Tauri packages.
+# Synchronize the RN and Tauri private helpers and Tauri's package-local core types.
 shared-js-update:
     python -m tools.abi.shared_js update
 
-# Check both package-local helpers without generating or staging packages.
+# Check the package-local helpers and core types without writing or staging packages.
 shared-js-check:
     python -m tools.abi.shared_js check
 

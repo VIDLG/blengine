@@ -2,74 +2,44 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-This lane answers one question: **can a stranger with nothing but the tarballs in `dist/` install
-them, compile against them, and load them?** It resolves no source checkout of `integrations/` or
-`crates/`; the only local inputs are the packed artifacts.
+This consumer installs two BLEngine npm packages, `@blengine/react-native-bleng` and
+`@blengine/tauri-bleng`. The Tauri guest includes its generated contract types. A downstream
+window imports types such as `AdapterSnapshot`, `ScanFilters` and `GattService` from the guest
+entry point. No separate schema package, workspace alias or dependency override is needed.
+
+## Run the checks
 
 ```sh
-pixi run just package::smoke   # = package::all, then install, typecheck and jest
+pixi run just package::smoke                 # pack development artifacts and test them
+pixi run just package::release-smoke         # test an existing release export offline
 ```
 
-`package::smoke` depends on `package::all`, so the lane can never pass against a stale artifact.
+`package::smoke` runs `package::all` first and allows registry access for external dependencies
+by default. Pass `--offline` for a warm pnpm store. `package::release-smoke` consumes the existing
+export without rebuilding it. Pass `--allow-registry` if its external dependencies are uncached.
 
-## What it proves, in three steps
+Both commands create a fresh project outside the checkout. The runner copies the consumer and
+its shared test vectors, verifies the copied tarballs, and sets two `file:` dependencies using
+the filenames from the development manifests or `release.json`.
 
-| Step | Command | A defect it catches |
+| Package | Development tarball | Release asset |
 |---|---|---|
-| install | `pnpm install --ignore-scripts` | a `file:` path that no pack would produce; a dependency the tarball forgot to declare |
-| compile | `tsc --noEmit` | an export that was renamed or dropped; a wire type the guest no longer re-exports |
-| run | `jest --runInBand` | an entry point that throws at load; behavior that drifted from the shipped code |
+| `@blengine/react-native-bleng` | `blengine-react-native-bleng-<version>.tgz` | `react-native-bleng-<version>.tgz` |
+| `@blengine/tauri-bleng` | `blengine-tauri-bleng-<version>.tgz` | `tauri-bleng-<version>.tgz` |
 
-The runtime step is where a packaging defect actually surfaces. The React Native barrel imports
-`react-native` and the `ubrn` JSI bridge at module load, and the Tauri guest imports the Tauri API; if
-the packed tree is missing a file or names a module it does not declare, `tsc` is still happy and
-jest is not.
+The checked-in `package.json` points to development tarballs under
+`dist/@blengine/<name>/<version>/`. The packaging tests check those paths against `VERSION`
+and the source manifests. Each smoke starts without a lockfile or `node_modules` so previous
+installs cannot supply missing files.
 
-## What it is not
+## What the checks cover
 
-It does not replace `tests/consumers/react-native-bleng`. That App is a **source-checkout host**:
-it links `integrations/react-native-bleng` directly, so an edit is testable immediately. This lane
-answers the other question — "did the *packed* thing keep working?" — and is deliberately slower
-because it repacks first. One directory cannot be both without either slowing the inner loop or
-letting the artifact proof go stale.
-
-`.work/staged` is a **build input**, never a deliverable — see
-[`packaging.md` §4.0](../../../docs/research/integrations/packaging.md).
-
-## The pinned paths
-
-`package.json` names each tarball as
-`file:../../../dist/<name>/<version>/<scope>-<name>-<version>.tgz`. Those three paths are the only
-place a version bump has to be written twice; `tools/tests/packaging/test_dist_consumer.py` and
-`tools/tests/packaging/test_versions.py` fail when they disagree with `VERSION` and the packed source's own
-`package.json`, so a bump cannot silently leave this lane pointing at a tarball that will not be
-built.
-
-`pnpm-workspace.yaml` carries one `overrides` entry: `@blengine/tauri-bleng` depends on
-`@blengine/bleng-core@0.3.0`, a version that exists only in `dist/`, and pnpm resolves each spec
-independently — a direct `file:` dependency does not satisfy the transitive range. This is also why
-the lane is real evidence: it proves an integrator can install *both* tarballs and get a
-compilable graph.
-
-`pnpm-lock.yaml` is not tracked (see `.gitignore`): the lane must run against whatever `dist/`
-currently holds, and the artifact's own `manifest.json` is where its sha256 lives.
-
-## The two facts worth copying into an App
-
-1. **The packages ship TypeScript source**, so they must pass the transform. In `jest.config.js`
-   that is the `@blengine` allowlist; under pnpm the package physically lives at
-   `node_modules/.pnpm/<hash>/node_modules/@blengine/...`, so the pattern names both layouts.
-   Without it jest fails on the first `export type`.
-2. **`react-native` and `@tauri-apps/api` are stubbed here**, and
-   only here: this lane has no native binary and no Tauri runtime. Everything else under test is
-   the installed tarball, unmocked.
-
-## Files
-
-| File | Why |
+| Step | Evidence |
 |---|---|
-| `src/react-native.ts`, `src/tauri.ts` | downstream programs: compile-time proof (a renamed export fails here) |
-| `src/react-native.test.ts`, `src/tauri.test.ts` | runtime proof: the installed entry loads and keeps its behavior |
-| `src/native/*.mock.ts` | the two stubs above (`react-native` and `@tauri-apps/api`), each stating what it replaces |
-| `tsconfig.json` | `strict`, `noEmit`, `skipLibCheck`; no `paths`/`baseUrl`, so no alias can point at the checkout |
-| `jest.config.js` | `@swc/jest` transform (this lane is not about RN rendering), `testEnvironment: 'node'` |
+| `pnpm install --ignore-scripts` | The runner checks installed package metadata and entry bytes against each verified archive. |
+| `tsc --noEmit` | `src/react-native.ts` and `src/tauri.ts` use public exports with strict checking and no `paths` or `baseUrl`. The guest must preserve the types of scan filters and operation results. |
+| `jest --runInBand` | The installed entry points load and the facade tests exercise their behavior. Only React Native and the Tauri API are stubbed. |
+
+Both packages ship TypeScript source. `jest.config.js` lets `@swc/jest` transform `@blengine`
+modules in both the regular `node_modules` layout and pnpm's `.pnpm` layout. These checks run in
+Node. Native integration and device behavior require the corresponding platform hosts.

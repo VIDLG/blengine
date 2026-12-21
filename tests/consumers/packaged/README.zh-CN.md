@@ -1,19 +1,41 @@
-# `tests/consumers/packaged` — 纯打包产物（Tarball）隔离消费者
+# `packaged/` — 仅使用打包产物的消费者
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-本测试宿主专门回答一个发布前必问的问题：**“一个完全没有仓库源码树的外部工程，仅凭 `dist/` 里打出的 `.tgz` 包，能否成功安装、通过严格 TypeScript 编译并正常加载运行？”**
+此消费者只安装两个 BLEngine npm 包，即 `@blengine/react-native-bleng` 和 `@blengine/tauri-bleng`。
+Tauri 前端包已内置自动生成的契约类型。应用窗口可以直接从包入口导入 `AdapterSnapshot`、
+`ScanFilters` 和 `GattService` 等类型，无需额外安装类型包，也无需工作区别名或依赖覆盖。
+
+## 运行检查
 
 ```sh
-pixi run just package::smoke   # 先重新执行 package::all 打包，再安装、tsc 类型检查并跑 Jest 加载测试
+pixi run just package::smoke                 # 重新打包并测试开发产物
+pixi run just package::release-smoke         # 离线测试已有的发布产物
 ```
 
-## 三步拦截的打包缺陷
+`package::smoke` 先运行 `package::all`，默认允许从注册表获取外部依赖。若 pnpm 缓存齐全，可传入
+`--offline`。`package::release-smoke` 直接使用已导出的发布产物，不会重新打包。若缺少外部依赖缓存，
+可传入 `--allow-registry`。
 
-| 步骤 | 执行命令 | 专门拦截的典型故障 |
+两条命令都会在仓库外新建临时项目。测试脚本复制消费者和共享测试数据，验证复制后的压缩包，并按开发清单
+或 `release.json` 中的文件名设置两个 `file:` 依赖。
+
+| 包名 | 开发压缩包 | 发布文件 |
 |---|---|---|
-| 1. 安装 | `pnpm install --ignore-scripts` | `package.json` 遗漏了运行时依赖，或残留了打包后失效的本地相对路径 |
-| 2. 编译 | `tsc --noEmit`（零 `paths` 别名） | 公开导出符号被意外改名/删除，或 `@blengine/tauri-bleng` 与 `@blengine/bleng-core` 传递依赖解析断裂 |
-| 3. 运行 | `jest --runInBand` | `files` 白名单漏打了某个内部模块导致入口 `import` 在运行时直接抛错 |
+| `@blengine/react-native-bleng` | `blengine-react-native-bleng-<version>.tgz` | `react-native-bleng-<version>.tgz` |
+| `@blengine/tauri-bleng` | `blengine-tauri-bleng-<version>.tgz` | `tauri-bleng-<version>.tgz` |
 
-本目录的 `package.json` 与 `pnpm-workspace.yaml` 中锁定的 `dist/.../<version>/...` 版本号由 `tools/tests/packaging/test_versions.py` 与根目录 `VERSION` 强制对齐校验，防止版本升级时测试指向旧包。
+仓库中的 `package.json` 指向 `dist/@blengine/<name>/<version>/` 下的开发压缩包。打包测试会对照
+`VERSION` 和源码包清单校验这两个路径。每次测试都从没有锁文件和 `node_modules` 的新目录开始，
+防止旧安装掩盖缺失的文件。
+
+## 检查范围
+
+| 步骤 | 验证内容 |
+|---|---|
+| `pnpm install --ignore-scripts` | 对照已验证的压缩包，检查安装后的包元数据和入口文件字节。 |
+| `tsc --noEmit` | `src/react-native.ts` 和 `src/tauri.ts` 仅通过公开入口使用包，在严格模式下编译，不配置 `paths` 或 `baseUrl`。检查 Tauri 扫描过滤条件和操作结果的类型。 |
+| `jest --runInBand` | 加载安装后的入口并测试接口行为。仅替换 React Native 和 Tauri API。 |
+
+两个包都发布 TypeScript 源码。`jest.config.js` 允许 `@swc/jest` 在常规 `node_modules` 布局和 pnpm
+的 `.pnpm` 布局中转换 `@blengine` 模块。这些检查在 Node 中运行。原生集成和设备行为由各平台宿主验证。

@@ -8,11 +8,11 @@
 
 | 架构层 | Crate | 核心职责（Owns） | 明确不负责（Does **not** own） |
 |---|---|---|---|
-| **L0** | [`bleng-core`](bleng-core/README.zh-CN.md) | 规范 BLE 契约（命令、DTO、事件、错误、UUID、GATT 拓扑）、`BleBackend` trait、同步门卫 `BackendGate` + `BackendEventIngressHandle`、跨层共享错误与终结语义（`OperationKind`、`FailureDomain`、`OperationFailure`、`ConnectionEndReason`、`NotificationEndReason`、`CompanionPresence`）以及可选 `wire`/`ts` 导出（`@blengine/bleng-core`） | 异步运行时、后台线程、定时器、消息队列或全局 BLE 状态账本 |
+| **L0** | [`bleng-core`](bleng-core/README.zh-CN.md) | 规范 BLE 契约（命令、DTO、事件、错误、UUID、GATT 拓扑）、`BleBackend` trait、同步门卫 `BackendGate` + `BackendEventIngressHandle`、跨层共享错误与终结语义（`OperationKind`、`FailureDomain`、`OperationFailure`、`ConnectionEndReason`、`NotificationEndReason`、`CompanionPresence`）以及可选 `wire`/`ts` 导出（供 wire 与 dashboard 共享的内部类型 [`@blengine/bleng-core`](bleng-core/ts/README.zh-CN.md)） | 异步运行时、后台线程、定时器、消息队列或全局 BLE 状态账本 |
 | **L0** | [`bleng-backend-kit`](bleng-backend-kit/README.zh-CN.md) | 跨平台后端复用的无 SDK 机械原语：单链路串行队列 `OperationLane`、可立即撤防看门狗 `WatchdogSlot`、单进程控制器租约 `ProcessLease`、广播过滤谓词与锁外事件投递 `Shared<State>` | 任何系统蓝牙 SDK（CoreBluetooth、Android Framework BLE） |
 | **L2** | [`bleng`](bleng/README.zh-CN.md) | 统一的 Tokio 原生异步引擎：`begin_*` 提交入口、类型化 `Operation<T>` + `CancelHandle`（`wait` / `cancel`）、有界拉取流（`lanes/`）、唯一错误码映射表（`failure.rs`）、可选后端装配器 `provider`（`BackendChoice`）与资源归零 `shutdown()` 屏障 | 进程间通信载体、多客户端策略、跨语言 FFI 保留胶水 |
 | **L3a** | [`bleng-ffi`](bleng-ffi/README.zh-CN.md) | 全仓唯一的跨语言 Stable UniFFI 原生镜像，严格导出 `bleng_core`（纯值 DTO）与 `bleng_ffi`（`Central` 门面、`CentralFfiError`、各能力视图与记录），以及平台原生生命周期保留接口（Android `CentralLifetime` JNI 与 Apple `bleng_central_retain` / `bleng_central_retire` C ABI） | React Native JS 代码、Flutter Dart 代码或各端宿主 App 壳工程 |
-| **L3b** | [`bleng-wire`](bleng-wire/README.zh-CN.md) | 桌面守护进程线协议（`ClientRequest` / `ServerFrame`）、JSON 编解码、线协议专用枚举及检入版本库的 `@blengine/bleng-wire` TypeScript 定义 | BLE 业务语义、Tauri 插件进程内命令 |
+| **L3b** | [`bleng-wire`](bleng-wire/README.zh-CN.md) | 桌面守护进程线协议（`ClientRequest` / `ServerFrame`）、JSON 编解码、线协议专用枚举及检入版本库的 `@blengine/bleng-wire` 内部 TypeScript 定义 | BLE 业务语义、Tauri 插件进程内命令 |
 | **L3b** | [`bleng-server`](bleng-server/README.zh-CN.md) | 本地多客户端守护进程服务：客户端租约（lease）、断线宽限重连（grace/reattach）、传输承载（UDS / stdio / 本地 HTTP+WS）、每客户端有界发送队列、事件扇出与单客户端操作取消 | BLE 状态机、前端 UI 页面资源（由调用方注入） |
 
 不在本目录内的同级分层：

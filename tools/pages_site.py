@@ -12,6 +12,8 @@ import html
 import shutil
 from pathlib import Path
 
+from tools.packaging import release_assets
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = PROJECT_ROOT / ".work" / "pages-site"
 DEFAULT_TYPEDOC = PROJECT_ROOT / "integrations" / "react-native-bleng" / "site" / "api"
@@ -603,8 +605,47 @@ pixi run just desktop::apple-build
 .work/cargo-target/apple/debug/bleng-desktop serve --backend apple --http 127.0.0.1:7654"""
 
 
+def _release_cards(version: str) -> str:
+    descriptions = {
+        release_assets.REACT_NATIVE: (
+            "React Native JSI package for iOS and Android.",
+            "React Native JSI 包，支持 iOS 和 Android。",
+        ),
+        release_assets.TAURI: (
+            "Tauri 2 guest with bundled types. Use the matching tauri-plugin-bleng Rust plugin and grant the required permissions.",
+            "Tauri 2 前端包内含类型定义。请配套使用同版本的 tauri-plugin-bleng Rust 插件并授予所需权限。",
+        ),
+        release_assets.FLUTTER: (
+            "Flutter FFI plugin for Android, iOS and macOS.",
+            "Flutter FFI 插件，支持 Android、iOS 和 macOS。",
+        ),
+        release_assets.ANDROID: (
+            "Local Maven repository for React Native and Flutter. Extract it and point Gradle at repo/ to resolve dev.blengine:bleng.",
+            "React Native 和 Flutter 共用的本地 Maven 仓库。解压后在 Gradle 中配置 repo/ 目录以解析 dev.blengine:bleng。",
+        ),
+        release_assets.APPLE: (
+            "SwiftPM downloads and verifies this shared binary for React Native iOS and Flutter iOS and macOS.",
+            "React Native iOS 和 Flutter iOS、macOS 共用的静态库，由 SwiftPM 自动下载并校验。",
+        ),
+    }
+    cards = []
+    for archive in release_assets.ARCHIVES:
+        en, zh = descriptions[archive]
+        cards.append(
+            f'<div class="release-item"><code>{html.escape(archive.filename(version))}</code>'
+            f'<p><span class="i18n-en">{html.escape(en)}</span>'
+            f'<span class="i18n-zh">{html.escape(zh)}</span></p></div>'
+        )
+    return "\n        ".join(cards)
+
+
 def render_index_html(version: str, *, has_typedoc: bool) -> str:
     esc_ver = html.escape(version)
+    # The already published v0.3.0 has different filenames and seven archives.
+    preview = version == "0.3.0"
+    release_cards = _release_cards("x.y.z" if preview else version)
+    release_title = "Next release" if preview else f"Release v{esc_ver}"
+    release_title_zh = "下一版发布产物" if preview else f"v{esc_ver} 发布产物"
     typedoc_href = (
         "./api/react-native/index.html"
         if has_typedoc
@@ -712,8 +753,8 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
             <span class="i18n-zh">免工具链预编译分发</span>
           </h3>
           <p>
-            <span class="i18n-en">Single audited <code>BlengFfi</code> XCFramework and <code>dev.blengine:bleng</code> AAR (28/28 R8 JNI verified) shared by React Native and Flutter.</span>
-            <span class="i18n-zh">单一受审 <code>BlengFfi</code> XCFramework 与 <code>dev.blengine:bleng</code> AAR（通过 R8 28/28 JNI 混淆审计），接入方无需安装 Rust。</span>
+            <span class="i18n-en">React Native and Flutter share the <code>BlengFfiNative</code> XCFramework and <code>dev.blengine:bleng</code> AAR.</span>
+            <span class="i18n-zh">React Native 与 Flutter 共用 <code>BlengFfiNative</code> XCFramework 和 <code>dev.blengine:bleng</code> AAR。</span>
           </p>
         </div>
         <div class="card">
@@ -770,7 +811,7 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
           <rect x="65" y="142" width="365" height="34" rx="7" fill="#131e36" stroke="#38bdf8" stroke-opacity="0.55" />
           <text x="247" y="164" fill="#e6edf8" font-size="13" font-weight="600" text-anchor="middle">crates/bleng-ffi (ubrn JSI + uniffi-dart dart:ffi)</text>
           <rect x="490" y="142" width="195" height="34" rx="7" fill="#131e36" stroke="#38bdf8" stroke-opacity="0.55" />
-          <text x="587" y="164" fill="#e6edf8" font-size="13" font-weight="600" text-anchor="middle">tauri-plugin-bleng (41 ACLs)</text>
+          <text x="587" y="164" fill="#e6edf8" font-size="13" font-weight="600" text-anchor="middle">tauri-plugin-bleng (ACL)</text>
           <rect x="715" y="142" width="205" height="34" rx="7" fill="#131e36" stroke="#38bdf8" stroke-opacity="0.55" />
           <text x="817" y="164" fill="#e6edf8" font-size="13" font-weight="600" text-anchor="middle">bleng-server + bleng-wire</text>
 
@@ -976,39 +1017,16 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
     <section id="releases">
       <div class="section-head">
         <h2>
-          <span class="i18n-en">GitHub Release Deliverables (<code>v{esc_ver}</code>)</span>
-          <span class="i18n-zh">GitHub Release 标准发布产物（<code>v{esc_ver}</code>）</span>
+          <span class="i18n-en">{release_title}</span>
+          <span class="i18n-zh">{release_title_zh}</span>
         </h2>
         <p>
-          <span class="i18n-en">Built, audited, and published by GitHub Actions CI with deterministic archives and <code>SHA256SUMS</code> verification.</span>
-          <span class="i18n-zh">由 GitHub Actions CI 自动构建、符号审计并发布到 GitHub Releases 页面，附带确定性归档与 <code>SHA256SUMS</code> 校验清单。</span>
+          <span class="i18n-en">Choose your integration below. See the <a href="{REPO_URL}/releases/tag/v{esc_ver}">published v{esc_ver} files</a> for exact filenames, <code>release.json</code> and <code>SHA256SUMS</code>.</span>
+          <span class="i18n-zh">按接入方式选择所需归档。已发布版本的实际文件名、<code>release.json</code> 和 <code>SHA256SUMS</code> 见 <a href="{REPO_URL}/releases/tag/v{esc_ver}">v{esc_ver} 下载页</a>。</span>
         </p>
       </div>
       <div class="release-grid">
-        <div class="release-item">
-          <code>blengine-react-native-bleng-{esc_ver}.tgz</code>
-          <p><span class="i18n-en">React Native JSI package (TS facade, generated C++ JSI glue, SwiftPM manifest).</span><span class="i18n-zh">React Native JSI 跨平台包（含 TS 门面、C++ JSI 绑定与 SwiftPM 清单）。</span></p>
-        </div>
-        <div class="release-item">
-          <code>flutter_bleng-{esc_ver}.tar.gz</code>
-          <p><span class="i18n-en">Flutter FFI plugin archive (Dart facade, <code>uniffi-dart</code> bindings, Native Assets hook &amp; lifecycle plugins).</span><span class="i18n-zh">Flutter FFI 插件发布包（含 Dart 类型化门面、<code>dart:ffi</code> 生成绑定与三端原生生命周期插件）。</span></p>
-        </div>
-        <div class="release-item">
-          <code>blengine-tauri-bleng-{esc_ver}.tgz</code>
-          <p><span class="i18n-en">Tauri 2 guest TypeScript package paired with <code>blengine-bleng-core-{esc_ver}.tgz</code>.</span><span class="i18n-zh">Tauri 2 前端 TypeScript 包（配合共享模型包 <code>blengine-bleng-core-{esc_ver}.tgz</code>）。</span></p>
-        </div>
-        <div class="release-item">
-          <code>bleng-android-{esc_ver}-maven.tar.gz</code>
-          <p><span class="i18n-en">Prebuilt local Maven repository shipping audited <code>dev.blengine:bleng:{esc_ver}</code> AAR (arm64-v8a + x86_64).</span><span class="i18n-zh">预编译 Android 本地 Maven 仓库，内含经单镜像 ELF 审计的 <code>dev.blengine:bleng:{esc_ver}</code> AAR。</span></p>
-        </div>
-        <div class="release-item">
-          <code>bleng-apple-{esc_ver}-pods.tar.gz</code>
-          <p><span class="i18n-en">Prebuilt Apple SwiftPM tree shipping <code>BlengFfi</code> and iOS + Simulator slices.</span><span class="i18n-zh">预编译 Apple SwiftPM 目录树（含真机与模拟器架构切片）。</span></p>
-        </div>
-        <div class="release-item">
-          <code>BlengFfiNative-{esc_ver}.xcframework.zip</code>
-          <p><span class="i18n-en">Deterministic SwiftPM <code>.binaryTarget</code> archive with verified SHA-256 checksum in <code>release.json</code>.</span><span class="i18n-zh">供 SwiftPM 远程二进制依赖直接引用的确定性 XCFramework 压缩包。</span></p>
-        </div>
+        {release_cards}
       </div>
     </section>
   </main>

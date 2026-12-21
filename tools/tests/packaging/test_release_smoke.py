@@ -11,11 +11,17 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.packaging import dist, release_smoke
-from tools.tests.packaging.release_fixtures import write_release_apple
+from tools.packaging import android_aar, dist, release_smoke
+from tools.tests.packaging.release_fixtures import (
+    write_release_android,
+    write_release_apple,
+)
 from tools.tests.support.packaging import read_tar_text, write_tarball
 
 RN = "@blengine/react-native-bleng"
+TAURI = "@blengine/tauri-bleng"
+RN_ARCHIVE = "react-native-bleng-1.2.3.tgz"
+TAURI_ARCHIVE = "tauri-bleng-1.2.3.tgz"
 
 
 class ReleaseSmokeTests(unittest.TestCase):
@@ -75,10 +81,17 @@ class ReleaseSmokeTests(unittest.TestCase):
         return dist.build_release(self.root)
 
     def test_linux_export_without_apple_requires_nonmobile_inputs(self) -> None:
-        self.pack_npm("@blengine/bleng-core", 0)
-        self.pack_npm("@blengine/tauri-bleng", 1)
-        dist.build_release(self.root)
-        self.assertEqual(dist.verify_release(self.root), {"releases": 1, "assets": 2})
+        self.pack_npm(TAURI, 1)
+        release = dist.build_release(self.root)
+        self.assertEqual(dist.verify_release(self.root), {"releases": 1, "assets": 1})
+        self.assertEqual(
+            {p.name for p in release.iterdir()},
+            {TAURI_ARCHIVE, "SHA256SUMS", "release.json", "RELEASE.md"},
+        )
+        with self.assertRaisesRegex(dist.PackageError, "missing="):
+            dist.build_release(self.root, complete=True)
+        with self.assertRaisesRegex(dist.PackageError, "missing="):
+            dist.verify_release(self.root, complete=True)
         self.assertEqual(dist.stale_release(self.root), ("fresh", []))
 
         self.pack_npm(RN, 2)
@@ -97,7 +110,8 @@ class ReleaseSmokeTests(unittest.TestCase):
         dist.verify_release(self.root)
         # A temporary rebuild directory has no version in its own name.
         self.assertEqual(dist.stale_release(self.root), ("fresh", []))
-        archive = release / local.name
+        archive = release / RN_ARCHIVE
+        self.assertFalse((release / local.name).exists())
         manifest = read_tar_text(archive, member)
         native = release / "BlengFfiNative-1.2.3.xcframework.zip"
         url = (
@@ -223,13 +237,49 @@ class ReleaseSmokeTests(unittest.TestCase):
         dist.package_pub(source, self.root)
         return source
 
+    def test_full_release_exports_only_the_five_public_archives(self) -> None:
+        self.pack_flutter()
+        self.export()
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        aar = write_release_android(repo, "1.2.3")
+        self.enterContext(patch.object(android_aar, "BLENG_VERSION", "1.2.3"))
+        self.enterContext(
+            patch.object(android_aar, "ARTIFACT_PATH", aar.relative_to(repo))
+        )
+        dist.package_maven([repo], self.root)
+        release = dist.build_release(self.root, complete=True)
+        self.assertEqual(
+            {path.name for path in release.iterdir()},
+            {
+                RN_ARCHIVE,
+                TAURI_ARCHIVE,
+                "flutter_bleng-1.2.3.tar.gz",
+                "bleng-android-maven-1.2.3.tar.gz",
+                "BlengFfiNative-1.2.3.xcframework.zip",
+                "release.json",
+                "SHA256SUMS",
+                "RELEASE.md",
+            },
+        )
+        self.assertEqual(dist.verify_release(self.root, complete=True)["assets"], 5)
+        self.assertTrue(
+            (self.root / "bleng-apple/1.2.3/swiftpm/BlengFfi/Package.swift").is_file()
+        )
+        # Even a freshly packed input can contain a stale Android SDK from an old checkout.
+        previous = (release / "SHA256SUMS").read_bytes()
+        aar.with_suffix(".module").write_text("{}", "utf-8")
+        dist.package_maven([repo], self.root)
+        with self.assertRaisesRegex(dist.PackageError, "Android release payload"):
+            dist.build_release(self.root, complete=True)
+        self.assertEqual((release / "SHA256SUMS").read_bytes(), previous)
+
     def test_release_table_describes_the_repacked_mobile_archives(self) -> None:
-        rn = self.pack_npm(RN, 0)
+        self.pack_npm(RN, 0)
         self.pack_flutter()
         self.pack_apple()
         release = dist.build_release(self.root)
         lines = (release / "RELEASE.md").read_text("utf-8").splitlines()
-        for name in (rn.name, "flutter_bleng-1.2.3.tar.gz"):
+        for name in (RN_ARCHIVE, "flutter_bleng-1.2.3.tar.gz"):
             with self.subTest(asset=name):
                 asset = release / name
                 with tarfile.open(asset) as archive:
@@ -314,15 +364,14 @@ class ReleaseSmokeTests(unittest.TestCase):
             package = json.loads((cwd / "package.json").read_text("utf-8"))
             self.assertEqual(set(package["scripts"]), {"typecheck", "test"})
             deps = package["dependencies"]
-            for i, name in enumerate(release_smoke.PACKAGES):
-                filename = f"published-{i}.tgz"
+            for name, filename in ((RN, RN_ARCHIVE), (TAURI, TAURI_ARCHIVE)):
                 self.assertEqual(
                     deps[name], f"file:../../../dist/{name}/1.2.3/{filename}"
                 )
                 target = cwd / deps[name].removeprefix("file:")
                 self.assertEqual(target.read_bytes(), (release / filename).read_bytes())
-            workspace = (cwd / "pnpm-workspace.yaml").read_text("utf-8")
-            self.assertIn(json.dumps(deps[release_smoke.CORE]), workspace)
+            self.assertNotIn("@blengine/bleng-core", deps)
+            self.assertFalse((cwd / "pnpm-workspace.yaml").exists())
             self.install(cmd, cwd=cwd)
 
         self.run_pnpm.side_effect = inspect
@@ -368,7 +417,7 @@ class ReleaseSmokeTests(unittest.TestCase):
 
     def test_development_rejects_corrupt_archive_even_with_valid_export(self) -> None:
         self.export()
-        packed = self.root / release_smoke.CORE / "1.2.3/published-0.tgz"
+        packed = self.root / RN / "1.2.3/published-0.tgz"
         packed.write_bytes(b"corrupt")
         with self.assertRaisesRegex(dist.PackageError, "sha256"):
             release_smoke.smoke(self.root, development=True)
@@ -428,14 +477,14 @@ class ReleaseSmokeTests(unittest.TestCase):
 
     def test_corrupt_export_stops_before_install(self) -> None:
         release = self.export()
-        (release / "published-0.tgz").write_bytes(b"damaged")
+        (release / RN_ARCHIVE).write_bytes(b"damaged")
         with self.assertRaises(dist.PackageError):
             release_smoke.smoke(self.root)
         self.run_pnpm.assert_not_called()
 
     def test_valid_checksums_cannot_hide_a_swapped_package(self) -> None:
         self.export()
-        packed = self.root / release_smoke.CORE / "1.2.3/published-0.tgz"
+        packed = self.root / TAURI / "1.2.3/published-1.tgz"
         wrong = {"name": "@blengine/other", "version": "1.2.3"}
         write_tarball(packed, {"package.json": json.dumps(wrong)})
         dist.build_release(self.root)

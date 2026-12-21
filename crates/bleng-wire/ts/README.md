@@ -34,10 +34,10 @@ The wire has one spelling and one vocabulary, and it is not the same on both sid
 
 A generated file is tracked only when **both** hold, and here both do:
 
-1. **Consumers import it without running a generator.** The dashboard
-   (`frontends/dashboard`) types against these files directly (while `@blengine/tauri-bleng`
-   imports `@blengine/bleng-core` without daemon wire frames). Ignoring them would make
-   `pnpm build`/`pnpm dev` depend on a Rust command,
+1. **Consumers import it without running a generator.** The dashboard (`frontends/dashboard`)
+   uses this internal schema and the shared `@blengine/bleng-core` source. The Tauri guest
+   bundles its generated types independently of both packages. Ignoring the wire schema would
+   make `pnpm build`/`pnpm dev` depend on a Rust command,
    and a fresh clone would fail with "cannot find module" instead of a useful message.
 2. **A gate fails when they drift.** `src/export_tests.rs` reads *these* files, renders the
    current Rust types into a temporary directory and compares byte for byte. Because the

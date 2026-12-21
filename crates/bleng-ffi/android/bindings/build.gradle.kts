@@ -1,6 +1,5 @@
 plugins {
     id("com.android.library")
-    id("org.jetbrains.kotlin.android")
     id("maven-publish")
 }
 
@@ -16,7 +15,6 @@ android {
     }
 
     sourceSets.getByName("main") {
-        java.srcDir("../../../../.work/android-bleng/generated/kotlin")
         // The Rust Android backend's Java seam. The image itself carries the backend
         // (`Central.nativeAndroid`), so the class the seam forwards to must ship with it — a
         // consumer would otherwise compile fine and fail at the first scan with a missing class.
@@ -38,14 +36,9 @@ android {
     }
 }
 
-kotlin {
-    jvmToolchain(17)
-}
-
 dependencies {
-    api("net.java.dev.jna:jna:5.18.1@aar")
-    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
-    implementation("androidx.annotation:annotation:1.9.1")
+    // CompanionDeviceService uses @RequiresApi only for static analysis.
+    compileOnly("androidx.annotation:annotation:1.9.1")
 }
 
 publishing {

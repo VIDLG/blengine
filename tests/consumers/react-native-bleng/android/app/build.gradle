@@ -65,8 +65,7 @@ react {
  *
  * Off by default (the RN template's value). `just react-native formal-host-android-minify` flips it
  * with `-PblengMinifyRelease=true`, because a minified release is a different program: R8 removes
- * everything only named at run time (the Rust JNI seam and JNA's reflective fields), and that
- * gate is the only thing that notices.
+ * methods reached by name from Rust unless the AAR's consumer rules preserve the JNI seam.
  */
 def enableProguardInReleaseBuilds = (findProperty("blengMinifyRelease") ?: "false").toBoolean()
 
@@ -89,6 +88,9 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "dev.blengine.reactnative.host"
+
+    // ffi::android-bleng-build generates these sources for the ELF audit and companion tests.
+    sourceSets.androidTest.kotlin.srcDir("../../../../../.work/android-bleng/generated/kotlin")
     defaultConfig {
         applicationId "dev.blengine.reactnative.host"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -132,12 +134,14 @@ dependencies {
     // The scene driver observes the App's pinned accessibility surface in-process; this is
     // the same UiAutomator the Appium server used, without the server.
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
-    // The Kotlin-level FFI tests construct the owner directly. The package keeps the
-    // image as an `implementation` detail, so the tests declare the two artifacts they compile
-    // against instead of inheriting them through `api`.
+    // The bridge's implementation dependency is private. Resolve the same coordinate for
+    // BlengSeam so AGP shares the app's image. Only instrumentation needs the Kotlin runtime bindings.
     def blengVersion = file("../../../../../VERSION").text.trim()
     androidTestImplementation("dev.blengine:bleng:${blengVersion}")
-    androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+    androidTestImplementation("net.java.dev.jna:jna:5.18.1@aar")
+    androidTestCompileOnly("androidx.annotation:annotation:1.9.1")
+    // AGP requires the test and app runtimes to use the same AndroidX-selected version.
+    androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core")
 
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")

@@ -1,5 +1,5 @@
-# Build, audit, and attach all cross-platform packages + precompiled native binaries
-# (`dev.blengine:bleng` Android AAR & `BlengFfi` / `BlengFfiNative.xcframework`) to a GitHub Release.
+# Publish three integration archives and two shared native binaries. The full SwiftPM
+# tree is used for the Apple build and smoke test only.
 name: Release
 
 on:
@@ -43,6 +43,7 @@ jobs:
             echo "error: tag '${raw_tag}' does not match VERSION '${version}' (expected '${expected_tag}')" >&2
             exit 1
           fi
+          python3 -m tools.fixture_runtime
           python3 -m tools.abi.shared_js check
           python3 -m unittest tools.tests.packaging.test_versions tools.tests.abi.test_api_parity -v
           echo "tag=${raw_tag}" >> "${GITHUB_OUTPUT}"
@@ -170,12 +171,12 @@ jobs:
       - name: Pack Cross-Platform npm & Flutter Packages
         run: pixi run just package::all
 
-      - name: Export Unified Release Bundle & Verify Checksums
+      - name: Verify the five public archives, installation and checksums
         run: |
           set -euo pipefail
           version="${{ needs.validate.outputs.version }}"
           pixi run just package::release
-          pixi run just package::verify
+          pixi run python -m tools.packaging.dist verify dist --complete
           pixi run just package::release-smoke --allow-registry
           (cd "dist/release/${version}" && sha256sum -c SHA256SUMS)
           ls -lh "dist/release/${version}"

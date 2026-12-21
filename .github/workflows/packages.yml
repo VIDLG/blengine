@@ -1,7 +1,7 @@
 # The `dist/` package contract over the unified `crates/bleng-ffi` line, proven from a clean checkout.
 #
-# Linux checks all four development packages. Only core and the Tauri guest can be
-# exported without the Apple XCFramework. release.yml checks the full native release.
+# Linux checks three development packages and exports the standalone Tauri guest.
+# release.yml requires the complete five-archive release including both native binaries.
 name: Packages
 
 on:
@@ -53,6 +53,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Verify pinned fixture wheel before installation
+        run: python3 -m tools.fixture_runtime
+
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           environments: default
@@ -70,13 +73,13 @@ jobs:
       - name: Content-level freshness check
         run: pixi run just package::stale
 
-      - name: Verify release export and checksums for core and the Tauri guest
+      - name: Verify the standalone Tauri guest export and checksums
         env:
           BLENG_DIST: ${{ runner.temp }}/dist-nonmobile
         run: |
           set -euo pipefail
           pixi run just package::tauri-guest
-          pixi run just package::release
+          pixi run python -m tools.packaging.dist release "${BLENG_DIST}" --partial
           pixi run just package::verify
           pixi run just package::stale
           version="$(cat VERSION)"

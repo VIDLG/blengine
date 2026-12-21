@@ -13,7 +13,7 @@ Four package kinds exist today, and the manifest says which one a directory is:
 | `npm` | a `pnpm pack` tarball | pnpm/npm |
 | `pub` | a deterministic `.tar.gz` Flutter FFI plugin archive | pub / Flutter |
 | `maven` | a local Maven repository (`<group path>/<artifact>/<version>/…`) | Gradle |
-| `swiftpm` | a local SwiftPM package tree (`swiftpm/<Package>/…`, `Package.swift` + XCFramework + Swift sources) | SwiftPM |
+| `swiftpm` | local SwiftPM test tree (`Package.swift` + XCFramework + Swift sources) | CI and native tests. Only the XCFramework ZIP ships. |
 
 All four are *packages*, never app releases: `private: true` is recorded as-is, nothing is
 published, and a local `file:`/`maven { url }`/`:path` reference is how a consumer uses the result
@@ -49,10 +49,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
+from tools.packaging import release_assets
 from tools.packaging.changelog import (
     find_release_notes,
     render_release_notes_markdown,
 )
+from tools.packaging.release_assets import APPLE_TARGET
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DIST = PROJECT_ROOT / "dist"
@@ -98,12 +100,11 @@ RELEASE_DIRECTORY = "release"
 RELEASE_INDEX = "release.json"
 FLUTTER_APPLE_ROOTS = ("ios/flutter_bleng", "macos/flutter_bleng")
 MOBILE_SWIFT_MANIFESTS = {
-    "@blengine/react-native-bleng": (Path("package/Package.swift"),),
-    "flutter_bleng": tuple(
+    release_assets.REACT_NATIVE.package: (Path("package/Package.swift"),),
+    release_assets.FLUTTER.package: tuple(
         Path("flutter_bleng", root, "Package.swift") for root in FLUTTER_APPLE_ROOTS
     ),
 }
-APPLE_TARGET = "BlengFfiNative"
 SWIFTPM_PACKAGE_NAME = re.compile(r'Package\s*\(\s*name:\s*"([^"]+)"')
 SWIFTPM_BINARY_PATH = re.compile(
     r'\.binaryTarget\(\s*name:\s*"([^"]+)",\s*path:\s*"([^"]+)"',
@@ -587,6 +588,19 @@ def discover_coordinates(repo: Path) -> list[Coordinate]:
     return coordinates
 
 
+def _audit_android_payload(repo: Path) -> None:
+    # The build job already audited JNI exports. Recheck the artifact and its Gradle
+    # metadata after transfer, without requiring an NDK on the release assembly host.
+    from tools.packaging import android_aar
+
+    try:
+        android_aar.audit_maven(repo)
+        with zipfile.ZipFile(repo / android_aar.ARTIFACT_PATH) as archive:
+            android_aar.validate_aar_payload(archive)
+    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
+        raise PackageError(f"invalid Android release payload: {error}") from error
+
+
 def package_maven(
     repos: list[Path],
     dist: Path = DEFAULT_DIST,
@@ -1023,8 +1037,20 @@ def _deterministic_zip(source: Path, destination: Path) -> None:
             archive.writestr(info, path.read_bytes())
 
 
-# Asset suffix for a non-npm package: the **ecosystem** an integrator consumes it with.
-ARCHIVE_SUFFIX = {"maven": "maven", "swiftpm": "swiftpm"}
+def _public_archive(package: str, kind: str, version: str) -> str:
+    archive = release_assets.BY_PACKAGE.get(package)
+    if archive is None or archive.kind != kind:
+        raise PackageError(f"unexpected release package: {package} ({kind})")
+    return archive.filename(version)
+
+
+def _check_inventory(assets: set[str], version: str, *, complete: bool) -> None:
+    expected = {a.filename(version) for a in release_assets.ARCHIVES}
+    if assets - expected or (complete and assets != expected):
+        raise PackageError(
+            f"release archive mismatch: missing={sorted(expected - assets)}, "
+            f"extra={sorted(assets - expected)}"
+        )
 
 
 def _release_contents(manifest: dict, asset: Path) -> str:
@@ -1035,8 +1061,6 @@ def _release_contents(manifest: dict, asset: Path) -> str:
             f"{coordinate['group']}:{coordinate['artifact']}"
             for coordinate in manifest["coordinates"]
         )
-    if kind == "swiftpm":
-        return f"{manifest['package']['name']} (SwiftPM)"
     if kind == "xcframework":
         return f"{manifest['framework']} (SwiftPM binaryTarget)"
     # Rewriting Package.swift can change both the compressed size and the directory entries.
@@ -1078,9 +1102,6 @@ def _release_index(
                 f"{coordinate.get('version', version)}"
                 for coordinate in manifest["coordinates"]
             ]
-        elif kind == "swiftpm":
-            entry["extract_to"] = manifest["payload"]
-            entry["swift_package"] = manifest["package"]["name"]
         elif kind == "xcframework":
             entry["framework"] = manifest["framework"]
             entry["binary_target"] = manifest["binary_target"]
@@ -1192,7 +1213,7 @@ def _verify_mobile_archive(
 
 def _verify_mobile_assets(release: Path, assets: dict[str, dict], version: str) -> None:
     """Use the artifact version even when rebuilding in a randomly named scratch directory."""
-    name = f"{APPLE_TARGET}-{version}.xcframework.zip"
+    name = release_assets.APPLE.filename(version)
     native = assets.get(name, {})
     if name in assets:
         _verify_apple_zip(release / name)
@@ -1252,6 +1273,7 @@ def _write_release(
     version: str,
     *,
     changelog_root: Path | None = PROJECT_ROOT,
+    complete: bool = False,
 ) -> Path:
     """Render one release directory from already-validated package directories."""
     release.mkdir(parents=True, exist_ok=True)
@@ -1259,42 +1281,46 @@ def _write_release(
     assets: list[tuple[str, str, dict]] = []
     mobile: list[tuple[Path, Path, tuple[Path, ...]]] = []
     for directory in directories:
-        manifest = json.loads((directory / "manifest.json").read_text("utf-8"))
+        manifest = (
+            verify_package(directory)
+            if complete
+            else json.loads((directory / "manifest.json").read_text("utf-8"))
+        )
         kind = manifest.get("kind", "npm")
         name = manifest["name"]
+        public_kind = "xcframework" if kind == "swiftpm" else kind
+        asset = release / _public_archive(name, public_kind, version)
+        if any(filename == asset.name for filename, _, _ in assets):
+            raise PackageError(f"duplicate release archive: {asset.name}")
         if kind in ("npm", "pub"):
             source = directory / manifest["tarball"]
-            asset = release / manifest["tarball"]
             if name in MOBILE_SWIFT_MANIFESTS:
                 mobile.append((source, asset, MOBILE_SWIFT_MANIFESTS[name]))
             else:
                 shutil.copy2(source, asset)
-            assets.append((asset.name, kind, manifest))
-        else:
+        elif kind == "maven":
             payload = directory / manifest["payload"]
-            suffix = ARCHIVE_SUFFIX.get(kind, manifest["payload"])
-            asset = release / f"{name}-{version}-{suffix}.tar.gz"
+            if complete:
+                _audit_android_payload(payload)
             _deterministic_tarball(payload, asset)
-            assets.append((asset.name, kind, manifest))
-            if kind == "swiftpm":
-                for framework in manifest["package"].get("binary_targets", []):
-                    framework_dir = payload / framework["path"]
-                    stem = framework_dir.name.removesuffix(FRAMEWORK_SUFFIX)
-                    zip_asset = release / f"{stem}-{version}.xcframework.zip"
-                    _deterministic_zip(framework_dir, zip_asset)
-                    assets.append(
-                        (
-                            zip_asset.name,
-                            "xcframework",
-                            {
-                                "kind": "xcframework",
-                                "name": name,
-                                "version": version,
-                                "framework": framework_dir.name,
-                                "binary_target": stem,
-                            },
-                        )
-                    )
+        elif kind == "swiftpm":
+            targets = manifest["package"]["binary_targets"]
+            if len(targets) != 1 or targets[0]["name"] != APPLE_TARGET:
+                raise PackageError(f"expected one {APPLE_TARGET} SwiftPM binary target")
+            framework = directory / manifest["payload"] / targets[0]["path"]
+            _deterministic_zip(framework, asset)
+            manifest = {
+                "kind": public_kind,
+                "name": name,
+                "version": version,
+                "framework": framework.name,
+                "binary_target": APPLE_TARGET,
+            }
+        else:
+            raise PackageError(f"unexpected package input: {kind}")
+        assets.append((asset.name, public_kind, manifest))
+
+    _check_inventory({name for name, _, _ in assets}, version, complete=complete)
 
     # The ZIP must be final before either consumer can embed its digest. Index only
     # the resulting archive bytes, independent of package traversal order.
@@ -1376,35 +1402,34 @@ def _write_release(
     archives = [
         (name, manifest["payload"])
         for name, kind, manifest in assets
-        if kind in ("maven", "swiftpm")
+        if kind == "maven"
     ]
     if archives:
         report += ["```sh"]
         report += [f"tar xzf {name}  # -> {payload}/" for name, payload in archives]
         report += ["```", ""]
     npm_assets = [(name, manifest) for name, kind, manifest in assets if kind == "npm"]
-    react_native = next(
-        (
-            (name, manifest)
-            for name, manifest in npm_assets
-            if manifest["name"] == "@blengine/react-native-bleng"
-        ),
-        None,
-    )
-    if react_native is not None:
-        name, manifest = react_native
+    for name, manifest in npm_assets:
         report += [
-            "npm — `package.json`:",
+            f"Install `{manifest['name']}`",
             "",
-            "```json",
-            f'"{manifest["name"]}": "file:./{name}"',
+            "```sh",
+            f"pnpm add file:./{name}",
             "```",
             "",
         ]
-    elif npm_assets:
-        report += ["npm — install each tarball directly:", "", "```sh"]
-        report += [f"pnpm add file:./{name}" for name, _ in npm_assets]
-        report += ["```", ""]
+        if manifest["name"] == release_assets.TAURI.package:
+            report += [
+                (
+                    f"Pair the Tauri 2 guest with `@tauri-apps/api` and the [Rust plugin at v{version}]"
+                    f"(https://github.com/VIDLG/blengine/tree/v{version}/integrations/tauri-plugin-bleng). "
+                    "Use the matching Git tag or checkout path. Enable `apple-backend` on Apple. "
+                    "Android selects its backend automatically. Grant the required Tauri ACL permissions "
+                    "(for example `bleng:default`). Tauri builds the Rust backend directly and needs "
+                    "neither mobile binary."
+                ),
+                "",
+            ]
     pub_assets = [(name, manifest) for name, kind, manifest in assets if kind == "pub"]
     if pub_assets:
         pub_name, pub_manifest = pub_assets[0]
@@ -1512,12 +1537,8 @@ def render_rn_spm_from_release(
     )
 
 
-def build_release(dist: Path = DEFAULT_DIST) -> Path:
-    """Turn `dist/` into the exact file set to attach to a GitHub Release.
-
-    Maven and SwiftPM trees are archived deterministically. Mobile archives point to
-    the exported XCFramework ZIP, while the development packages keep local paths.
-    """
+def build_release(dist: Path = DEFAULT_DIST, *, complete: bool = False) -> Path:
+    """Export public archives atomically. The complete publication requires all five inputs."""
     dist = Path(dist)
     directories = dist_packages(dist)
     if not directories:
@@ -1528,7 +1549,9 @@ def build_release(dist: Path = DEFAULT_DIST) -> Path:
     # An export is a snapshot of one version: a leftover `release/0.0.0` after a version bump is
     # never a second answer, and leaving it behind would make `verify` refuse two directories.
     with tempfile.TemporaryDirectory(dir=dist) as scratch:
-        candidate = _write_release(directories, Path(scratch) / version, version)
+        candidate = _write_release(
+            directories, Path(scratch) / version, version, complete=complete
+        )
         release.parent.mkdir(exist_ok=True)
         previous = Path(scratch) / "previous"
         if release.exists():
@@ -1583,7 +1606,7 @@ def stale_release(dist: Path = DEFAULT_DIST) -> tuple[str, list[str]]:
     return ("fresh", []) if not changes else ("stale", changes)
 
 
-def verify_release(dist: Path = DEFAULT_DIST) -> dict:
+def verify_release(dist: Path = DEFAULT_DIST, *, complete: bool = False) -> dict:
     """Re-check the release export: its index, its checksums, and every asset's bytes.
 
     Integrity only — it never re-packs (that is `verify_package` + `stale`). A release that lists
@@ -1598,6 +1621,8 @@ def verify_release(dist: Path = DEFAULT_DIST) -> dict:
         else []
     )
     if not releases:
+        if complete:
+            raise PackageError("missing complete release export")
         return {"releases": 0, "assets": 0}
     if len(releases) != 1:
         names = ", ".join(path.name for path in releases)
@@ -1635,8 +1660,14 @@ def verify_release(dist: Path = DEFAULT_DIST) -> dict:
             or asset in expected
         ):
             raise PackageError(f"release index has a malformed asset: {asset!r}")
+        if (
+            entry.get("version") != version
+            or not isinstance(entry.get("package"), str)
+            or asset != _public_archive(entry["package"], entry.get("kind"), version)
+        ):
+            raise PackageError(f"unexpected release index entry: {asset}")
         path = release / asset
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             raise PackageError(f"release index names a missing asset: {asset}")
         if path.stat().st_size != entry.get("bytes"):
             raise PackageError(f"asset size does not match the index: {asset}")
@@ -1645,6 +1676,14 @@ def verify_release(dist: Path = DEFAULT_DIST) -> dict:
         expected[asset] = entry
     if not expected:
         raise PackageError("release index lists no assets")
+    _check_inventory(set(expected), version, complete=complete)
+    extra = (
+        {path.name for path in release.iterdir()}
+        - set(expected)
+        - {RELEASE_INDEX, "SHA256SUMS", "RELEASE.md"}
+    )
+    if extra:
+        raise PackageError(f"unlisted release files: {sorted(extra)}")
     _verify_mobile_assets(release, expected, version)
     if not (release / "RELEASE.md").is_file():
         raise PackageError(f"release is missing RELEASE.md: {release}")
@@ -1658,6 +1697,8 @@ def verify_release(dist: Path = DEFAULT_DIST) -> dict:
         if len(parts) != 2:
             raise PackageError(f"SHA256SUMS line is not `hash  name`: {line!r}")
         digest, name = parts
+        if name in listed:
+            raise PackageError(f"duplicate SHA256SUMS entry: {name}")
         listed[name] = digest
     if set(listed) != set(expected) | {RELEASE_INDEX}:
         raise PackageError("SHA256SUMS does not list exactly the release files")
@@ -1706,6 +1747,9 @@ def dist_packages(dist: Path) -> list[Path]:
         directory = path.parent
         parts = directory.relative_to(root).parts
         if parts and parts[0] == RELEASE_DIRECTORY:
+            continue
+        # A checkout upgraded from 0.3.0 can still have this retired package in its cache.
+        if parts[:2] == ("@blengine", "bleng-core"):
             continue
         if len(parts) == 2 or (len(parts) == 3 and parts[0].startswith("@")):
             found.append(directory)
@@ -1944,6 +1988,9 @@ def main(argv: list[str] | None = None) -> int:
     verify = subcommands.add_parser("verify", help="re-check every package under dist/")
     verify.add_argument("dist", type=Path, nargs="?", default=DEFAULT_DIST)
     verify.add_argument(
+        "--complete", action="store_true", help="require all five public archives"
+    )
+    verify.add_argument(
         "--allow-empty",
         action="store_true",
         help="pass when nothing was packed yet (a fresh checkout has no dist/)",
@@ -1967,6 +2014,9 @@ def main(argv: list[str] | None = None) -> int:
         "release", help="write the exact file set to attach to one GitHub Release"
     )
     release.add_argument("dist", type=Path, nargs="?", default=DEFAULT_DIST)
+    release.add_argument(
+        "--partial", action="store_true", help="allow a subset for package checks"
+    )
 
     spm_release = subcommands.add_parser(
         "spm-release",
@@ -2015,6 +2065,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if arguments.command == "maven":
         try:
+            if arguments.name == release_assets.ANDROID.package:
+                for repo in arguments.repo:
+                    _audit_android_payload(repo)
             packed = package_maven(
                 arguments.repo,
                 arguments.dist,
@@ -2078,14 +2131,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if arguments.command == "release":
         try:
-            release_directory = build_release(arguments.dist)
+            release_directory = build_release(
+                arguments.dist, complete=not arguments.partial
+            )
         except PackageError as error:
             print(f"release=failed reason={error}", file=sys.stderr)
             return 1
         assets = sorted(
             path.name
             for path in release_directory.iterdir()
-            if path.name not in ("RELEASE.md", "SHA256SUMS")
+            if path.name not in ("RELEASE.md", "SHA256SUMS", RELEASE_INDEX)
         )
         print(f"release_dir={release_directory} assets={len(assets)}")
         for name in assets:
@@ -2096,7 +2151,7 @@ def main(argv: list[str] | None = None) -> int:
     directories = dist_packages(dist)
     has_release = (dist / RELEASE_DIRECTORY).is_dir()
     if not directories and not has_release:
-        if arguments.allow_empty:
+        if arguments.allow_empty and not arguments.complete:
             print(f"dist_packages=0 (nothing packed under {dist}; gate passes)")
             return 0
         print(
@@ -2114,7 +2169,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             failed += 1
     try:
-        release = verify_release(dist)
+        release = verify_release(dist, complete=arguments.complete)
     except PackageError as error:
         print(f"dist_release=failed reason={error}", file=sys.stderr)
         failed += 1

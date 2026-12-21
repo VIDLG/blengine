@@ -515,7 +515,10 @@ class DistPackagesTests(unittest.TestCase):
 
     def test_only_two_or_three_levels_under_dist_are_packages(self) -> None:
         self.manifest("bleng-android/0.0.1")
-        self.manifest("@blengine/bleng-core/0.0.1")
+        self.manifest(
+            "@blengine/bleng-core/0.0.0"
+        )  # retired cache from an earlier checkout
+        self.manifest("@blengine/tauri-bleng/0.0.1")
         self.manifest("bleng-apple/0.0.1/swiftpm/BlengFfi")
         self.manifest("weird/1.0.0/repo")
         self.manifest("release/0.0.1")
@@ -524,7 +527,7 @@ class DistPackagesTests(unittest.TestCase):
                 path.relative_to(self.dist).as_posix()
                 for path in package_dist.dist_packages(self.dist)
             ],
-            ["@blengine/bleng-core/0.0.1", "bleng-android/0.0.1"],
+            ["@blengine/tauri-bleng/0.0.1", "bleng-android/0.0.1"],
         )
 
 
@@ -550,16 +553,18 @@ class ReleaseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.dist = Path(tempfile.mkdtemp())
         # One npm package and one archive-only package, which is what a release has to cover.
-        self.npm = self.dist / "@blengine/example" / "1.2.3"
+        self.npm = self.dist / "@blengine/tauri-bleng" / "1.2.3"
         self.npm.mkdir(parents=True)
-        write_tarball(self.npm / "blengine-example-1.2.3.tgz", clean_tree())
+        files = clean_tree()
+        files["package.json"] = json.dumps(declared(name="@blengine/tauri-bleng"))
+        write_tarball(self.npm / "blengine-tauri-bleng-1.2.3.tgz", files)
         (self.npm / "manifest.json").write_text(
             json.dumps(
                 {
                     "kind": "npm",
-                    "name": "@blengine/example",
+                    "name": "@blengine/tauri-bleng",
                     "version": "1.2.3",
-                    "tarball": "blengine-example-1.2.3.tgz",
+                    "tarball": "blengine-tauri-bleng-1.2.3.tgz",
                 }
             ),
             encoding="utf-8",
@@ -610,8 +615,8 @@ class ReleaseTests(unittest.TestCase):
     def test_each_package_becomes_one_asset_with_checksums(self) -> None:
         release = package_dist.build_release(self.dist)
         self.assertEqual(release.name, "1.2.3")
-        self.assertTrue((release / "blengine-example-1.2.3.tgz").is_file())
-        self.assertTrue((release / "bleng-android-1.2.3-maven.tar.gz").is_file())
+        self.assertTrue((release / "tauri-bleng-1.2.3.tgz").is_file())
+        self.assertTrue((release / "bleng-android-maven-1.2.3.tar.gz").is_file())
         sums = (release / "SHA256SUMS").read_text("utf-8").splitlines()
         # Two package assets + the machine-readable index; every listed file is checked.
         self.assertEqual(len(sums), 3)
@@ -625,13 +630,28 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("sha256sum -c SHA256SUMS", report)
         self.assertIn("dev.blengine:bleng:1.2.3", report)
 
+    def test_verification_rejects_unlisted_release_attachments(self) -> None:
+        release = package_dist.build_release(self.dist)
+        for name in (
+            "blengine-bleng-core-1.2.3.tgz",
+            "bleng-apple-1.2.3-swiftpm.tar.gz",
+        ):
+            with self.subTest(name=name):
+                extra = release / name
+                extra.write_bytes(b"old attachment")
+                with self.assertRaisesRegex(
+                    package_dist.PackageError, "unlisted release files"
+                ):
+                    package_dist.verify_release(self.dist)
+                extra.unlink()
+
     def test_the_release_index_is_machine_readable(self) -> None:
         release = package_dist.build_release(self.dist)
         index = json.loads((release / "release.json").read_text("utf-8"))
         self.assertEqual(index["schema"], 1)
         self.assertEqual(index["version"], "1.2.3")
         entries = {entry["asset"]: entry for entry in index["assets"]}
-        native = entries["bleng-android-1.2.3-maven.tar.gz"]
+        native = entries["bleng-android-maven-1.2.3.tar.gz"]
         self.assertEqual(native["kind"], "maven")
         self.assertEqual(native["package"], "bleng-android")
         self.assertEqual(native["extract_to"], "repo")
@@ -639,7 +659,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(
             native["sha256"], package_dist.sha256(release / native["asset"])
         )
-        npm = entries["blengine-example-1.2.3.tgz"]
+        npm = entries["tauri-bleng-1.2.3.tgz"]
         self.assertEqual(npm["kind"], "npm")
         self.assertNotIn("extract_to", npm)
 
@@ -650,7 +670,7 @@ class ReleaseTests(unittest.TestCase):
         # `repo` alone reads as "source repository" on a Release page; the suffix is the ecosystem.
         self.assertFalse((release / "bleng-android-1.2.3-repo.tar.gz").exists())
         report = (release / "RELEASE.md").read_text("utf-8")
-        self.assertIn("| `bleng-android-1.2.3-maven.tar.gz` | maven |", report)
+        self.assertIn("| `bleng-android-maven-1.2.3.tar.gz` | maven |", report)
         # The table answers "which coordinate does this archive carry?" without opening it.
         self.assertIn("| dev.blengine:bleng |", report)
         # Only the ecosystems actually present get a consuming snippet.
@@ -698,6 +718,12 @@ class ReleaseTests(unittest.TestCase):
         report = (first / "RELEASE.md").read_text("utf-8")
         self.assertIn("iOS and macOS — SwiftPM", report)
         self.assertNotIn("CocoaPods", report)
+        self.assertFalse(list(first.glob("*swiftpm.tar.gz")))
+        self.assertNotIn("swiftpm", {entry["kind"] for entry in entries.values()})
+        self.assertIn("tauri-plugin-bleng", report)
+        self.assertIn("bleng:default", report)
+        self.assertIn("apple-backend", report)
+        self.assertIn("v1.2.3/integrations/tauri-plugin-bleng", report)
         self.assertIn(xcf["sha256"], report)
         package_dist.verify_release(self.dist)
 
@@ -759,11 +785,11 @@ class ReleaseTests(unittest.TestCase):
 
         verdict, reasons = package_dist.stale_release(self.dist)
         self.assertEqual(verdict, "stale")
-        self.assertIn("changed:bleng-android-1.2.3-maven.tar.gz", reasons)
+        self.assertIn("changed:bleng-android-maven-1.2.3.tar.gz", reasons)
 
     def test_an_archive_extracts_under_its_payload_name(self) -> None:
         release = package_dist.build_release(self.dist)
-        with tarfile.open(release / "bleng-android-1.2.3-maven.tar.gz") as archive:
+        with tarfile.open(release / "bleng-android-maven-1.2.3.tar.gz") as archive:
             names = archive.getnames()
         self.assertIn("repo/dev/blengine/bleng/1.2.3/bleng-1.2.3.pom", names)
 
@@ -780,7 +806,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_a_same_size_asset_change_fails_release_verification(self) -> None:
         release = package_dist.build_release(self.dist)
-        asset = release / "bleng-android-1.2.3-maven.tar.gz"
+        asset = release / "bleng-android-maven-1.2.3.tar.gz"
         original = asset.read_bytes()
         asset.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
         with self.assertRaises(package_dist.PackageError) as raised:
@@ -999,7 +1025,7 @@ class StaleCommandTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("release_assets=1", output)
 
-        (release / "bleng-android-0.0.0-maven.tar.gz").write_bytes(b"changed")
+        (release / "bleng-android-maven-0.0.0.tar.gz").write_bytes(b"changed")
         code, output = self.invoke_verify(str(dist))
         self.assertEqual(code, 1)
         self.assertIn("dist_release=failed", output)
@@ -1045,7 +1071,7 @@ class PubPackageTests(unittest.TestCase):
             package_dist.package_swiftpm(apple, dist, version=packed.version)
             release = package_dist.build_release(dist)
             self.assertTrue((release / packed.tarball.name).is_file())
-            self.assertEqual(package_dist.verify_release(dist)["assets"], 3)
+            self.assertEqual(package_dist.verify_release(dist)["assets"], 2)
             published = release / packed.tarball.name
             native = release / f"BlengFfiNative-{packed.version}.xcframework.zip"
             url = (

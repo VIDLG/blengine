@@ -13,11 +13,37 @@ import tempfile
 from pathlib import Path
 
 from tools.packaging import dist
+from tools.packaging.release_assets import ARCHIVES
 
 CONSUMER = Path("tests/consumers/packaged")
 CONTRACT = Path("testkits/facade-contract.json")
-CORE = "@blengine/bleng-core"
-PACKAGES = (CORE, "@blengine/react-native-bleng", "@blengine/tauri-bleng")
+PACKAGES = tuple(item.package for item in ARCHIVES if item.kind == "npm")
+
+
+def _blengine_dependencies(package: dict) -> set[str]:
+    names = set()
+    for section in (
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies",
+    ):
+        deps = package.get(section, {})
+        if not isinstance(deps, dict):
+            raise dist.PackageError(f"invalid {section} in package.json")
+        for name, spec in deps.items():
+            if not isinstance(spec, str):
+                raise dist.PackageError(f"invalid {section} spec for {name}")
+            if name.startswith("@blengine/") or spec.startswith("npm:@blengine/"):
+                names.add(name)
+    return names
+
+
+def _package_json(archive: tarfile.TarFile) -> dict:
+    manifest = archive.extractfile("package/package.json")
+    if manifest is None:
+        raise dist.PackageError(f"missing package.json in {archive.name}")
+    return json.load(manifest)
 
 
 def _development_assets(root: Path) -> dict[str, tuple[Path, dict]]:
@@ -76,6 +102,11 @@ def _stage_assets(root: Path, scratch: Path, *, development: bool) -> dict[str, 
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(directory / asset, target)
         dist.verify_npm(target.parent, manifest)
+        # Even a warm cache or registry access must not hide an internal dependency.
+        with tarfile.open(target) as archive:
+            extra = _blengine_dependencies(_package_json(archive))
+            if extra:
+                raise dist.PackageError(f"{name} depends on {sorted(extra)}")
         tarballs[name] = target
     return tarballs
 
@@ -92,16 +123,9 @@ def _stage_consumer(scratch: Path, specs: dict[str, str]) -> Path:
     shutil.copyfile(dist.PROJECT_ROOT / CONTRACT, scratch / CONTRACT)
 
     package = json.loads((source / "package.json").read_text("utf-8"))
-    dependencies = package["dependencies"]
-    original = f"  {json.dumps(CORE)}: {json.dumps(dependencies[CORE])}"
-    workspace = (source / "pnpm-workspace.yaml").read_text("utf-8")
-    if workspace.splitlines().count(original) != 1:
-        raise dist.PackageError("packaged consumer core override does not match")
-    override = f"  {json.dumps(CORE)}: {json.dumps(specs[CORE])}"
-    (host / "pnpm-workspace.yaml").write_text(
-        workspace.replace(original, override), encoding="utf-8"
-    )
-    dependencies.update(specs)
+    if _blengine_dependencies(package) != set(specs):
+        raise dist.PackageError("packaged consumer does not match staged npm packages")
+    package["dependencies"].update(specs)
     # Keep only the two explicit checks, not any install or pre/post hooks.
     package["scripts"] = {k: package["scripts"][k] for k in ("typecheck", "test")}
     (host / "package.json").write_text(json.dumps(package), encoding="utf-8")
@@ -112,10 +136,7 @@ def _verify_installed(host: Path, tarballs: dict[str, Path]) -> None:
     for name, tarball in tarballs.items():
         installed = host / "node_modules" / name
         with tarfile.open(tarball) as archive:
-            manifest = archive.extractfile("package/package.json")
-            if manifest is None:
-                raise dist.PackageError(f"missing package.json in {tarball.name}")
-            declared = json.load(manifest)
+            declared = _package_json(archive)
             metadata = installed / "package.json"
             if not metadata.is_file():
                 raise dist.PackageError(f"missing installed {name}/package.json")

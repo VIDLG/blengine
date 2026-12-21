@@ -10,11 +10,11 @@ perspective of an external integrator: they depend strictly on packages in `inte
 
 | Directory | Package boundary under test | Role |
 |---|---|---|
-| [`react-native-bleng/`](react-native-bleng/README.md) | `@blengine/react-native-bleng` (`ubrn` JSI + staged `BlengFfi` / `dev.blengine:bleng` AAR) | **Only formal RN test host**: Jest UI/state suite, native JSI & reload contract tests, R8 seam audit, and iOS/Android 18-scene RF workbench |
+| [`react-native-bleng/`](react-native-bleng/README.md) | `@blengine/react-native-bleng` (`ubrn` JSI + staged `BlengFfiNative.xcframework` / `dev.blengine:bleng` AAR) | **Only formal RN test host**: Jest UI/state suite, native JSI & reload contract tests, R8 seam audit, and iOS/Android 18-scene RF workbench |
 | [`flutter-bleng/`](flutter-bleng/README.md) | `flutter_bleng` (`uniffi-dart` `dart:ffi` + Android/iOS/macOS native lifecycle plugins) | **Only formal Flutter test workbench**: offline state tests, R8 seam audit, signed iPhone build, and Android/iOS 18-scene RF workbench |
 | [`tauri-bleng/`](tauri-bleng/README.md) | `tauri-plugin-bleng` + `@blengine/tauri-bleng` + `frontends/dashboard` | **Only Tauri automated workbench**: macOS fake/radio window scenes and Android/iOS 18-scene RF workbench |
 | [`desktop/`](desktop/README.md) | `bleng-desktop serve` loopback HTTP + WebSocket carrier | **Desktop browser E2E suite**: Playwright + real Chrome driving the daemon across 7 carrier specs and 20 shared scene plans |
-| [`packaged/`](packaged/README.md) | Packed npm tarballs in `dist/` (`@blengine/bleng-core`, `react-native-bleng`, `tauri-bleng`) | **Artifact-only consumer**: zero checkout aliases (`just package::smoke`), proving packed tarballs install, typecheck, and execute cleanly |
+| [`packaged/`](packaged/README.md) | Two npm tarballs from `dist/` for `@blengine/react-native-bleng` and `@blengine/tauri-bleng` | **Artifact-only consumer** for installation, type checking and runtime tests without checkout aliases or a separate core package |
 
 ```text
 tests/consumers/
@@ -25,10 +25,14 @@ tests/consumers/
 └── packaged/             # Artifact-only consumer against packed `dist/` tarballs
 ```
 
+`package::smoke` exercises the development tarballs and `package::release-smoke` exercises the
+exported pair. The Tauri guest includes generated types. The Tauri workbench separately exercises
+the Rust plugin, backend and ACL without mobile UniFFI binaries.
+
 > Standalone native Swift/Kotlin SDK consumers (`android/bleng`, `apple/bleng`) and transitional
-> internal RN probes were retired under `.plan/PLAN.md` §1.6. Precompiled native binaries
-> (`BlengFfiNative.xcframework` and `dev.blengine:bleng` AAR) are audited via `just ffi::*` and
-> consumed directly by `react-native-bleng/` and `flutter-bleng/`.
+> internal RN probes were retired under `.plan/PLAN.md` §1.6. `just ffi::*` covers the shared
+> `BlengFfiNative.xcframework` and lean `dev.blengine:bleng` AAR consumed by RN and Flutter.
+> The full SwiftPM tree, generated Kotlin bindings and JNA are internal test inputs.
 
 ## Unified in-process scene harness (`tools.rf`)
 
