@@ -8,18 +8,28 @@ import {
 import * as bleng from "@blengine/tauri-bleng";
 
 import { acceptsGatt, invalidateGatt, newerResourceId, type GattEpoch } from "@/gattEpoch";
-import { PROTOCOL_VERSION, bytesToBase64, requestIdError, type ClientRequest, type ServerFrame } from "@/protocol";
+import {
+  PROTOCOL_VERSION,
+  base64ToBytes,
+  bytesToBase64,
+  requestIdError,
+  type ClientRequest,
+  type ServerFrame,
+} from "@/protocol";
 import { observeRetained } from "@/observeRetained";
 import type { Transport, TransportEvents, TransportFrame } from "@/transport";
 
-function base64ToBytes(encoded: string): Uint8Array {
+function decodeBase64(encoded: string): Uint8Array {
   if (encoded.length === 0) return new Uint8Array(0);
-  const binary = atob(encoded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    out[i] = binary.charCodeAt(i);
+  const bytes = base64ToBytes(encoded);
+  if (!bytes) {
+    throw new bleng.BlengError({
+      domain: "input",
+      code: "invalid_value",
+      message: "value is not canonical base64",
+    });
   }
-  return out;
+  return bytes;
 }
 
 /**
@@ -276,7 +286,10 @@ export function tauriTransport(events: TransportEvents): Transport {
 
   const clearSubscriptions = (link: Link) => {
     for (const [id, entry] of subscriptions) {
-      if (entry.record.connection === link.connection) subscriptions.delete(id);
+      if (entry.record.connection === link.connection) {
+        subscriptions.delete(id);
+        void entry.lane.detach().catch(() => {});
+      }
     }
   };
 
@@ -328,7 +341,13 @@ export function tauriTransport(events: TransportEvents): Transport {
     disposed = true;
     pending.clear();
     retiredDuringConnect.clear();
+    const activeScan = scanLane;
     scanLane = null;
+    if (activeScan) void activeScan.detach().catch(() => {});
+    for (const entry of subscriptions.values()) {
+      void entry.lane.detach().catch(() => {});
+    }
+    subscriptions.clear();
     stops.forEach((stop) => stop());
     stops = [];
     for (const link of links.values()) retire(link);
@@ -394,7 +413,19 @@ export function tauriTransport(events: TransportEvents): Transport {
         });
         scanLane = lane;
         // The start receipt is not a lane item: the scan is running once it is confirmed.
-        const started = await lane.waitUntilStarted();
+        let started: bleng.ScanStartedView;
+        try {
+          started = await lane.waitUntilStarted();
+        } catch (error) {
+          if (scanLane === lane) {
+            scanLane = null;
+          }
+          throw error;
+        }
+        if (disposed || scanLane !== lane) {
+          void lane.detach().catch(() => {});
+          return;
+        }
         frame({ type: "scanStarted", session: started.session });
         void pump(
           () => lane.nextEvent(SCAN_PULL_TIMEOUT_MS),
@@ -567,7 +598,7 @@ export function tauriTransport(events: TransportEvents): Transport {
               session: request.session,
               characteristic: request.characteristic,
             },
-            base64ToBytes(request.value),
+            decodeBase64(request.value),
             request.writeType,
           ),
         );
@@ -607,7 +638,7 @@ export function tauriTransport(events: TransportEvents): Transport {
               characteristic: request.characteristic,
               descriptor: request.descriptor,
             },
-            base64ToBytes(request.value),
+            decodeBase64(request.value),
           ),
         );
         publish({
@@ -702,7 +733,10 @@ export function tauriTransport(events: TransportEvents): Transport {
         );
         const confirmed = await lane.waitUntilEnabled();
         if (current()) activateSession(link, request.session);
-        else if (disposed || links.get(connection) !== link || link.gatt.unverifiedSession !== request.session) return;
+        else if (disposed || links.get(connection) !== link || link.gatt.unverifiedSession !== request.session) {
+          void lane.detach().catch(() => {});
+          return;
+        }
         const record = {
           connection,
           session: request.session,
@@ -711,8 +745,12 @@ export function tauriTransport(events: TransportEvents): Transport {
         };
         for (const [id, previous] of subscriptions) {
           if (previous.record.connection !== connection || previous.record.characteristic !== request.characteristic) continue;
-          if (!newerResourceId(record.subscription, id)) return;
+          if (!newerResourceId(record.subscription, id)) {
+            void lane.detach().catch(() => {});
+            return;
+          }
           subscriptions.delete(id);
+          void previous.lane.detach().catch(() => {});
         }
         const entry = { lane, record };
         snapshotVersion++;

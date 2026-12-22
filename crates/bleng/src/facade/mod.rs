@@ -185,13 +185,15 @@ impl Bleng {
         ResourceScope::default().open(backend, init_timeout).await
     }
 
-    /// Runs one bounded observation on this owner's single runtime.
-    pub async fn observe_with_timeout<T: Send + 'static>(
+    /// Runs one bounded observation on this owner's single runtime without pinning [`Bleng`]
+    /// across the returned future.
+    pub fn observe_with_timeout<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
         &self,
         timeout_ms: u64,
-        observation: impl Future<Output = T> + Send + 'static,
-    ) -> Result<T, BlengError> {
-        run_with_deadline(&self.owner, timeout_ms, observation).await
+        observation: F,
+    ) -> impl Future<Output = Result<T, BlengError>> + Send + 'static + use<T, F> {
+        let owner = Arc::clone(&self.owner);
+        async move { run_with_deadline(&owner, timeout_ms, observation).await }
     }
 
     pub fn adapter_snapshot(&self) -> AdapterSnapshot {

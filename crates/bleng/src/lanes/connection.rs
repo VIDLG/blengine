@@ -41,6 +41,7 @@ enum Phase {
 struct LaneState {
     phase: Phase,
     operator_disconnect: Option<ConnectionId>,
+    failed_operator_disconnect: Option<(ConnectionId, CommandId)>,
 }
 
 /// One owner/connection-bound end observation endpoint.
@@ -68,6 +69,7 @@ impl ConnectionLane {
             state: Mutex::new(LaneState {
                 phase: Phase::Connecting,
                 operator_disconnect: None,
+                failed_operator_disconnect: None,
             }),
             changed: Notify::new(),
             pulling: AtomicBool::new(false),
@@ -101,7 +103,9 @@ impl ConnectionLane {
             return;
         };
         let mut state = self.lock();
-        let operator_disconnect_expected = state.operator_disconnect == Some(*connection_id);
+        let operator_disconnect_expected = state.operator_disconnect == Some(*connection_id)
+            || (*command_id)
+                .is_some_and(|cmd| state.failed_operator_disconnect == Some((*connection_id, cmd)));
         let next = transition(
             &state.phase,
             *command_id == Some(self.connect_command_id),
@@ -112,6 +116,9 @@ impl ConnectionLane {
         let Some(next) = next else { return };
         if !matches!(next, Phase::Linked(linked) if state.operator_disconnect == Some(linked)) {
             state.operator_disconnect = None;
+        }
+        if !matches!(next, Phase::Linked(_)) {
+            state.failed_operator_disconnect = None;
         }
         state.phase = next;
         drop(state);
@@ -134,10 +141,25 @@ impl ConnectionLane {
 
     /// Clears a previously recorded operator disconnect when that command was rejected or failed
     /// without ending the link, so a later passive loss is still reported as `Unrequested`.
-    pub(crate) fn clear_operator_disconnect(&self, connection: ConnectionId) {
+    /// When an accepted disconnect failed with `Some(command_id)`, retain that command identity so
+    /// a delayed `ConnectionStateChanged(Some(command_id), Err)` still resolves as `Requested`.
+    pub(crate) fn clear_operator_disconnect(
+        &self,
+        connection: ConnectionId,
+        failed_command: Option<CommandId>,
+    ) {
         let mut state = self.lock();
         if state.operator_disconnect == Some(connection) {
             state.operator_disconnect = None;
+        }
+        if let Some(command_id) = failed_command
+            && match state.phase {
+                Phase::Connecting => true,
+                Phase::Linked(linked) => linked == connection,
+                Phase::Ended(_) | Phase::Closed => false,
+            }
+        {
+            state.failed_operator_disconnect = Some((connection, command_id));
         }
     }
 

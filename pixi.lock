@@ -314,7 +314,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-arm64/tk-8.6.13-hbeba79b_4.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/yaml-0.2.7-h4c53d1a_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/zstd-1.5.7-hf451053_7.conda
-      - pypi: ./tests/peripherals/wheels/3223d34ae08c0523da460090e6420eeccccf9e81a947224022fc215db6aaf12c/nrfix-0.3.0-cp312-abi3-macosx_11_0_arm64.whl
+      - pypi: ./tests/peripherals/wheels/e77b066cf6e48706ee7d6b9a42b773711a0e2d38bdeb8b552955a7c1bb7350eb/nrfix-0.3.1-cp312-abi3-macosx_11_0_arm64.whl
       - pypi: https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/b9/1e/f07107ed79e69a659f1ab65ee7894d71fc1cf15108cf475782d3979a480d/scapy-2.8.0-py3-none-any.whl
       win-64:
@@ -635,7 +635,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-arm64/tk-8.6.13-hbeba79b_4.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/yaml-0.2.7-h4c53d1a_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/zstd-1.5.7-hf451053_7.conda
-      - pypi: ./tests/peripherals/wheels/3223d34ae08c0523da460090e6420eeccccf9e81a947224022fc215db6aaf12c/nrfix-0.3.0-cp312-abi3-macosx_11_0_arm64.whl
+      - pypi: ./tests/peripherals/wheels/e77b066cf6e48706ee7d6b9a42b773711a0e2d38bdeb8b552955a7c1bb7350eb/nrfix-0.3.1-cp312-abi3-macosx_11_0_arm64.whl
       - pypi: https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/b9/1e/f07107ed79e69a659f1ab65ee7894d71fc1cf15108cf475782d3979a480d/scapy-2.8.0-py3-none-any.whl
       win-64:
@@ -942,7 +942,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-arm64/tk-8.6.13-hbeba79b_4.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/yaml-0.2.7-h4c53d1a_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/zstd-1.5.7-hf451053_7.conda
-      - pypi: ./tests/peripherals/wheels/3223d34ae08c0523da460090e6420eeccccf9e81a947224022fc215db6aaf12c/nrfix-0.3.0-cp312-abi3-macosx_11_0_arm64.whl
+      - pypi: ./tests/peripherals/wheels/e77b066cf6e48706ee7d6b9a42b773711a0e2d38bdeb8b552955a7c1bb7350eb/nrfix-0.3.1-cp312-abi3-macosx_11_0_arm64.whl
       - pypi: https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/b9/1e/f07107ed79e69a659f1ab65ee7894d71fc1cf15108cf475782d3979a480d/scapy-2.8.0-py3-none-any.whl
       win-64:
@@ -1298,7 +1298,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-arm64/tk-8.6.13-hbeba79b_4.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/yaml-0.2.7-h4c53d1a_0.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/zstd-1.5.7-hf451053_7.conda
-      - pypi: ./tests/peripherals/wheels/3223d34ae08c0523da460090e6420eeccccf9e81a947224022fc215db6aaf12c/nrfix-0.3.0-cp312-abi3-macosx_11_0_arm64.whl
+      - pypi: ./tests/peripherals/wheels/e77b066cf6e48706ee7d6b9a42b773711a0e2d38bdeb8b552955a7c1bb7350eb/nrfix-0.3.1-cp312-abi3-macosx_11_0_arm64.whl
       - pypi: https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/b9/1e/f07107ed79e69a659f1ab65ee7894d71fc1cf15108cf475782d3979a480d/scapy-2.8.0-py3-none-any.whl
       win-64:
@@ -4583,9 +4583,9 @@ packages:
   purls: []
   size: 387535
   timestamp: 1786599623274
-- pypi: ./tests/peripherals/wheels/3223d34ae08c0523da460090e6420eeccccf9e81a947224022fc215db6aaf12c/nrfix-0.3.0-cp312-abi3-macosx_11_0_arm64.whl
+- pypi: ./tests/peripherals/wheels/e77b066cf6e48706ee7d6b9a42b773711a0e2d38bdeb8b552955a7c1bb7350eb/nrfix-0.3.1-cp312-abi3-macosx_11_0_arm64.whl
   name: nrfix
-  version: 0.3.0
+  version: 0.3.1
   requires_python: '>=3.12'
 - pypi: https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl
   name: pyserial

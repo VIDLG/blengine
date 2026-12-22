@@ -682,9 +682,13 @@ impl State {
             }
         }
         let id = PeripheralId { value };
-        let needs_replace = match self.peripherals.get(identifier) {
-            None => true,
-            Some(existing) => !std::ptr::eq(existing.native.as_ref(), peripheral),
+        let needs_replace = if self.connection_by_identifier.contains_key(identifier) {
+            false
+        } else {
+            match self.peripherals.get(identifier) {
+                None => true,
+                Some(existing) => !std::ptr::eq(existing.native.as_ref(), peripheral),
+            }
         };
         if needs_replace {
             let retained = unsafe {
@@ -727,6 +731,24 @@ impl State {
         }
         self.identities.pin(id.value);
         true
+    }
+
+    /// Releases a restored-peer marker and its extra identity pin once adopted or disconnected.
+    pub(crate) fn clear_restored(&mut self, id: PeripheralId) {
+        if self.restored.remove(&id.value) {
+            self.identities.unpin(id.value);
+        }
+    }
+
+    /// Releases a restored-peer marker by CoreBluetooth identifier if present.
+    pub(crate) fn clear_restored_identifier(&mut self, identifier: &str) {
+        if let Some(id) = self
+            .identities
+            .id_for(identifier)
+            .map(|value| PeripheralId { value })
+        {
+            self.clear_restored(id);
+        }
     }
 
     pub(crate) fn peripheral(&self, id: PeripheralId) -> Option<&NativeRetained<CBPeripheral>> {

@@ -65,7 +65,7 @@ def _error(error: BaseException) -> str:
     return "".join(format_exception_only(error, show_group=True)).strip()
 
 
-def _app_identity(app: Path) -> tuple[str, str]:
+def app_identity(app: Path) -> tuple[str, str]:
     info = plistlib.loads((app / "Info.plist").read_bytes())
     if type(info) is not dict:
         raise ValueError("App Info.plist is not a dictionary")
@@ -174,6 +174,7 @@ def open_ios_session(
             f"timeout must be finite, positive and at most {MAX_TOTAL_SECONDS} seconds"
         )
     deadline = time.monotonic() + timeout
+    device = canonical_physical_udid(device)
     validate_ios_inputs(
         device=device,
         app=app,
@@ -221,16 +222,23 @@ def open_ios_session(
     except BaseException as exc:
         cleanup_deadline = time.monotonic() + MAX_CLEANUP_SECONDS
         if candidate is not None:
-            try:
-                candidate.finalize(
-                    exc, deadline=cleanup_deadline, release_retained=True
+            owned_candidate = candidate
+            owned_exc = exc
+
+            def finalize_owned() -> None:
+                owned_candidate.finalize(
+                    owned_exc, deadline=cleanup_deadline, release_retained=True
                 )
-            except BaseException:  # noqa: BLE001, S110 -- preserve admission failure
-                pass
+        else:
+
+            def finalize_owned() -> None:
+                return None
+
         try:
-            phone.finish_observation(exc, finalize_owned=lambda: None)
-        except BaseException:  # noqa: BLE001, S110 -- preserve the admission failure
-            pass
+            for failure in phone.finish_observation(exc, finalize_owned=finalize_owned):
+                exc.add_note(failure)
+        except BaseException as cleanup_err:  # noqa: BLE001 -- preserve the admission failure
+            exc.add_note(f"phone.finish: {cleanup_err}")
         raise
     return IosSceneSession(
         session_id=session_id,
@@ -246,17 +254,23 @@ def open_ios_session(
 
 
 def close_ios_session(
-    session: IosSceneSession, *, cleanup_seconds: float = MAX_CLEANUP_SECONDS
+    session: IosSceneSession,
+    *,
+    cleanup_seconds: float = MAX_CLEANUP_SECONDS,
+    primary_error: BaseException | None = None,
 ) -> dict[str, Any]:
     """Terminate the session's App and release its lease once, recording the release."""
     deadline = time.monotonic() + cleanup_seconds
     errors: list[str] = []
     try:
-        session.candidate.finalize(None, deadline=deadline, release_retained=True)
-    except BaseException as error:  # noqa: BLE001 -- the lease must still be released.
-        errors.append("candidate.finalize: " + _error(error))
-    try:
-        session.phone.finish_observation(None, finalize_owned=lambda: None)
+        errors.extend(
+            session.phone.finish_observation(
+                primary_error,
+                finalize_owned=lambda: session.candidate.finalize(
+                    primary_error, deadline=deadline, release_retained=True
+                ),
+            )
+        )
     except BaseException as error:  # noqa: BLE001 -- record, never hide.
         errors.append("phone.finish: " + _error(error))
     journal = session.phone.document

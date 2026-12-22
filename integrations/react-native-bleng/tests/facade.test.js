@@ -913,7 +913,14 @@ describe('public central lifecycle', () => {
       },
     })
     expect(central.isClosed).toBe(true)
-    await expect(central.close()).resolves.toBeUndefined()
+    await expect(central.close()).rejects.toMatchObject({
+      failure: {
+        domain: 'lifecycle',
+        code: 'retirement_cleanup',
+        message: 'retirement cleanup failed',
+        platform: undefined,
+      },
+    })
     expect(mockControl.central.shutdownReceipt).toHaveBeenCalledTimes(1)
   })
 
@@ -954,7 +961,14 @@ describe('public central lifecycle', () => {
       },
     })
     expect(central.isClosed).toBe(true)
-    await expect(central.close()).resolves.toBeUndefined()
+    await expect(central.close()).rejects.toMatchObject({
+      failure: {
+        domain: 'lifecycle',
+        code: 'retirement_cleanup',
+        message: 'retirement cleanup failed',
+        platform: undefined,
+      },
+    })
     expect(mockControl.central.shutdownReceipt).toHaveBeenCalledTimes(2)
     expect(NativeModules.NativeBlengBridge.retire).toHaveBeenCalledTimes(1)
     expect(getBlengCentral()).not.toBe(central)

@@ -73,27 +73,47 @@ Future<BlengCentral> createBlengCentralForTesting({
         : toCentralFailure(error);
     final cleanup = await _shutdownCentral(central, lifecycle, held: held);
     if (!cleanup.closed || cleanup.failure != null) {
+      var settledClosed = cleanup.closed;
+      BlengFailureInfo? retainedFailure = cleanup.failure;
+      Future<void>? inFlight;
       throw BlengStartupCleanupException(
         failure,
-        cleanup.closed
-            ? () async {
-                if (cleanup.failure != null) {
-                  throw BlengOperationException(cleanup.failure!);
-                }
+        () {
+          if (settledClosed) {
+            if (retainedFailure != null) {
+              return Future<void>.error(
+                BlengOperationException(retainedFailure!),
+              );
+            }
+            return Future<void>.value();
+          }
+          if (inFlight != null) {
+            return inFlight!;
+          }
+          final attempt = () async {
+            try {
+              final retry =
+                  await _shutdownCentral(central, lifecycle, held: held);
+              if (retry.closed) {
+                settledClosed = true;
+                retainedFailure = retry.failure;
               }
-            : () async {
-                final retry =
-                    await _shutdownCentral(central, lifecycle, held: held);
-                if (!retry.closed || retry.failure != null) {
-                  throw BlengOperationException(
-                    retry.failure ??
-                        bridgeFailure(
-                          core.FailureDomain.lifecycle,
-                          'Owner retirement did not complete.',
-                        ),
-                  );
-                }
-              },
+              if (!retry.closed || retry.failure != null) {
+                throw BlengOperationException(
+                  retry.failure ??
+                      bridgeFailure(
+                        core.FailureDomain.lifecycle,
+                        'Owner retirement did not complete.',
+                      ),
+                );
+              }
+            } finally {
+              inFlight = null;
+            }
+          }();
+          inFlight = attempt;
+          return attempt;
+        },
       );
     }
     throw BlengOperationException(failure);
@@ -176,7 +196,7 @@ class BlengCentral {
   /// Explicitly retires this central owner and verifies native resource-zero cleanup.
   ///
   /// Throws [BlengOperationException] if retirement or cleanup fails. Calling [close]
-  /// again after a completed close is a no-op.
+  /// again after a clean close is a no-op; a terminal cleanup failure is retained.
   Future<void> close() {
     _closingRequested = true;
     final inFlight = _closing;

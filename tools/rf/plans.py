@@ -34,6 +34,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from tools.rf.spec import DESCRIPTOR_TARGET_KEYS
+
 # The App's own status projection (`src/runStatus.ts`) is the one node a scene polls.
 STATUS_ID = "run-status"
 
@@ -100,8 +102,6 @@ def _alert_step(grace: float = 0.0) -> dict[str, Any]:
 def _smoke(fresh_install: bool, attach: bool) -> tuple[dict[str, Any], ...]:
     steps: list[dict[str, Any]] = []
     if attach:
-        # Foreground the App the host launched. It is a step, not a mode: a system prompt
-        # must be answered first or activation fails and the scene never starts.
         if fresh_install:
             steps.append(_alert_step(0.5))
         steps.append({"op": "activate"})
@@ -116,9 +116,6 @@ def _smoke(fresh_install: bool, attach: bool) -> tuple[dict[str, Any], ...]:
     )
     steps += [
         {"op": "read", "id": STATUS_ID, "as": "started"},
-        # Navigation is the only retryable action: it carries no BLE command. Each page
-        # switch is asserted through the projection's own `page` field, so a click that
-        # silently missed cannot pass.
         {"op": "tap", "id": "workbench-tests"},
         {"op": "wait", "id": STATUS_ID, "status": {"page": "Tests"}, "timeout": 20},
         {"op": "read", "id": STATUS_ID, "as": "testsPage"},
@@ -1465,7 +1462,7 @@ def _inventory_adopt_reconnect() -> tuple[dict[str, Any], ...]:
     )
 
 
-DESCRIPTOR_TARGET_KEYS = frozenset({"uuid", "cud_uuid", "cud_initial_hex", "cud_write"})
+# Canonical descriptor target keys live in `tools.rf.spec.DESCRIPTOR_TARGET_KEYS`.
 CUD_UUID = "00002901-0000-1000-8000-00805f9b34fb"
 
 
@@ -2232,5 +2229,3 @@ def build_harness_plan(
 
 
 PLANS = plans()
-SMOKE_PLAN = PLANS["smoke"]
-SCAN_PLAN = PLANS["scan"]

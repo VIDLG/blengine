@@ -386,7 +386,7 @@ Always branch on `failure.code` (never parse `failure.message`, which is display
 
 | `domain` | `code` pattern | Meaning & recommended caller action |
 |---|---|---|
-| `input` | `invalid_timeout`, `invalid_mtu`, `invalid_scan_options` | Rejected in Dart before FFI submission. Use a whole number of milliseconds in `1ms..24h` for `Duration` (fractional milliseconds are rejected, not truncated) and `23..517` for `mtu`. |
+| `input` | `invalid_timeout`, `invalid_mtu`, `invalid_phy`, `invalid_scan_options` | Rejected in Dart before FFI submission. Use a whole number of milliseconds in `1ms..24h` for `Duration` (fractional milliseconds are rejected, not truncated), `23..517` for `mtu`, and non-empty TX/RX masks for `PhyPreference`. |
 | `observation` / `operation` | `bleng.timeout` | The caller's deadline elapsed. Retry `awaitInvalidated`, `awaitEnd`, `wait`, or `nextEvent` on the same handle. `.events()` retries idle pulls automatically. |
 | `operation` | `bleng.cancelled` | Operation settled after an explicit `.cancel()` request. |
 | `operation` | `bleng.operation_result_consumed` | The native result was already claimed. Do not repeat the command just to read its result. |

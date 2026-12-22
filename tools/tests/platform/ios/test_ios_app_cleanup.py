@@ -86,6 +86,21 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual((receipt["pid"], receipt["status"]), (7, "passed"))
         self.assertEqual(device.kinds.count("devicectl.device.process.terminate"), 1)
 
+    def test_interspersed_clean_inventories_do_not_exhaust_rounds_prematurely(
+        self,
+    ) -> None:
+        # Absent -> restored (terminate #1) -> absent -> restored (terminate #2) -> absent -> absent.
+        device = Device(
+            apps=[[app()]],
+            processes=[[], [running(7)], [], [running(8)], [], []],
+        )
+        receipt = release(device, self.output())
+        self.assertEqual(
+            (receipt["action"], receipt["terminations"], receipt["status"]),
+            ("terminated", 2, "passed"),
+        )
+        self.assertEqual(device.kinds.count("devicectl.device.process.terminate"), 2)
+
     def test_the_official_receipt_shape_the_device_stands_in_for_is_the_real_one(
         self,
     ) -> None:

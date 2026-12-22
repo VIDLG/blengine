@@ -270,6 +270,12 @@ enum LeaseSend {
     Gone,
 }
 
+enum SubscriptionRecord {
+    Recorded(LeaseSend),
+    /// The connection already ended and left the lease before `Subscribed` could be enqueued.
+    ConnectionClosed,
+}
+
 struct Lease {
     sender: mpsc::Sender<ServerFrame>,
     close: Arc<CloseFlag>,
@@ -579,7 +585,6 @@ impl Daemon {
     ) -> Result<Arc<Self>, ServeError> {
         let backend_label = source.label();
         let (bleng, capabilities) = source.assemble().await?;
-        let adapter = bleng.adapter_snapshot();
         let observation = match bleng.observe_adapter() {
             Ok(observation) => observation,
             Err(error) => {
@@ -589,6 +594,7 @@ impl Daemon {
                 );
             }
         };
+        let adapter = bleng.adapter_snapshot();
         let daemon = Arc::new(Self {
             bleng,
             capabilities,
@@ -889,14 +895,18 @@ fn filter_predicate_count(options: &ScanOptions) -> usize {
 /// leaving the caller to guess whether the file is stale.
 #[cfg(unix)]
 async fn bind(socket: &Path) -> Result<UnixListener, ServeError> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     if let Some(parent) = socket
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         && !parent.exists()
     {
-        std::fs::create_dir_all(parent).map_err(ServeError::Io)?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(ServeError::Io)?;
         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
             .map_err(ServeError::Io)?;
     }
@@ -1240,7 +1250,17 @@ pub async fn serve_stdio(source: OwnerSource, options: ServeOptions) -> Result<(
 /// `bleng-desktop serve --once`.
 #[cfg(unix)]
 pub async fn serve_once(source: OwnerSource, socket: &Path) -> Result<(), ServeError> {
-    let daemon = Daemon::new(source, ServeOptions::default()).await?;
+    serve_once_with_options(source, socket, ServeOptions::default()).await
+}
+
+/// Serves exactly one client with explicit [`ServeOptions`], then shuts the owner down.
+#[cfg(unix)]
+pub async fn serve_once_with_options(
+    source: OwnerSource,
+    socket: &Path,
+    options: ServeOptions,
+) -> Result<(), ServeError> {
+    let daemon = Daemon::new(source, options).await?;
     let listener = match bind(socket).await {
         Ok(listener) => listener,
         Err(error) => return daemon.finish_serving(Err(error)).await,

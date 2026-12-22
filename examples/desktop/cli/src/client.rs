@@ -17,8 +17,8 @@ use tokio_util::codec::Framed;
 
 use bleng_server::frame::ClientCodec;
 use bleng_wire::{
-    AdapterSnapshot, AdapterState, BondState, ClientRequest, ConnectionPriority, DeviceQueryKind,
-    DeviceRecord, GattCharacteristic, GattService, NotificationEndReason, NotificationModeRequest,
+    AdapterSnapshot, BondState, ClientRequest, ConnectionPriority, DeviceQueryKind, DeviceRecord,
+    GattCharacteristic, GattService, MtuInfo, NotificationEndReason, NotificationModeRequest,
     PROTOCOL_VERSION, PhyInfo, PhyPreference, Platform, PlatformErrorDetails, ScanState,
     ServerFrame, WriteType, base64_decode, base64_encode,
 };
@@ -26,17 +26,6 @@ use bleng_wire::{
 /// How long one request/response exchange may take before the client gives up. The
 /// daemon's own operation timeout is shorter; this only bounds a dead socket.
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The daemon's `hello` answer, projected for humans and scripts.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StatusReport {
-    pub client_id: String,
-    pub platform: Platform,
-    pub adapter: AdapterState,
-    pub contract_version: u32,
-    /// The active scan session, when the daemon is scanning.
-    pub scan_session: Option<String>,
-}
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -70,67 +59,13 @@ impl From<std::io::Error> for ClientError {
 
 /// Asks a running daemon for its capabilities, adapter state and scan state.
 ///
-/// Sends `hello` (no client id: this is a fresh, short lease) and `quit`, so the
-/// daemon releases the lease immediately instead of waiting out its grace window.
-pub async fn status(socket: &Path) -> Result<StatusReport, ClientError> {
-    let stream = UnixStream::connect(socket).await?;
-    let mut framed = Framed::new(stream, ClientCodec::new());
-    framed
-        .send(ClientRequest::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            client_id: None,
-        })
-        .await?;
-
-    let report = match next_frame(&mut framed).await? {
-        ServerFrame::Hello {
-            client_id,
-            contract_version,
-            platform,
-            adapter,
-            scan,
-            ..
-        } => StatusReport {
-            client_id,
-            platform,
-            adapter: adapter.state,
-            contract_version,
-            scan_session: match scan {
-                ScanState::Idle => None,
-                ScanState::Active { session } => Some(session),
-            },
-        },
-        ServerFrame::Error {
-            category, failure, ..
-        } => {
-            return Err(ClientError::Daemon(with_platform(
-                format!("{}/{}: {}", category, failure.code, failure.message),
-                failure.platform_details.as_ref(),
-            )));
-        }
-        other => {
-            return Err(ClientError::Protocol(format!(
-                "expected hello from the daemon, got {other:?}"
-            )));
-        }
-    };
-
-    // Best effort: the reply is already read and the socket closes either way.
-    let _ = framed.send(ClientRequest::Quit).await;
+/// Opens one short lease (`hello`) and immediately leaves it (`quit`), so the daemon releases
+/// the lease instead of waiting out its grace window.
+pub async fn status(socket: &Path) -> Result<HelloReport, ClientError> {
+    let session = Session::open(socket).await?;
+    let report = session.hello().clone();
+    session.close().await;
     Ok(report)
-}
-
-async fn next_frame(
-    framed: &mut Framed<UnixStream, ClientCodec>,
-) -> Result<ServerFrame, ClientError> {
-    match tokio::time::timeout(EXCHANGE_TIMEOUT, framed.next()).await {
-        Ok(Some(Ok(frame))) => Ok(frame),
-        Ok(Some(Err(error))) => Err(ClientError::Protocol(error.to_string())),
-        Ok(None) => Err(ClientError::Protocol(
-            "the daemon closed the connection without answering".to_owned(),
-        )),
-        Err(_) => Err(ClientError::Timeout),
-    }
 }
 
 #[cfg(test)]
@@ -140,25 +75,22 @@ mod tests;
 // ---------------------------------------------------------------------------
 // Durable client session and the typed flows the CLI drives.
 //
-// `status` above stays a five-line exchange. Everything else a front end needs (scan for a
-// peer, connect, discover, read, write, subscribe) is expressed here once so the CLI and
-// tests share one path: no second DTO, no second dispatch.
+// Everything a front end needs (status, scan for a peer, connect, discover, read, write,
+// subscribe) goes through `Session` once so the CLI and tests share one path: no second DTO,
+// no second dispatch.
 // ---------------------------------------------------------------------------
 
 /// One bounded client session over a daemon carrier.
 pub struct Session {
-    wire: Wire,
+    framed: Framed<UnixStream, ClientCodec>,
     hello: HelloReport,
-}
-
-enum Wire {
-    Socket(Framed<UnixStream, ClientCodec>),
 }
 
 /// The daemon's `hello`, projected for a front end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HelloReport {
     pub client_id: String,
+    pub contract_version: u32,
     pub platform: Platform,
     /// The daemon's adapter snapshot, the same struct the `adapter` frame carries.
     pub adapter: AdapterSnapshot,
@@ -196,19 +128,39 @@ pub enum SubscriptionEvent {
     },
 }
 
+async fn next_raw_frame(
+    framed: &mut Framed<UnixStream, ClientCodec>,
+    timeout: Duration,
+) -> Result<ServerFrame, ClientError> {
+    let raw = match tokio::time::timeout(timeout, framed.next()).await {
+        Ok(Some(Ok(frame))) => frame,
+        Ok(Some(Err(error))) => return Err(ClientError::Protocol(error.to_string())),
+        Ok(None) => {
+            return Err(ClientError::Protocol(
+                "the daemon closed the connection without answering".to_owned(),
+            ));
+        }
+        Err(_) => return Err(ClientError::Timeout),
+    };
+    reject_error_frame(raw)
+}
+
 impl Session {
     /// Open one lease and read the daemon's hello.
     pub async fn open(socket: &Path) -> Result<Self, ClientError> {
         let stream = UnixStream::connect(socket).await?;
-        let mut wire = Wire::Socket(Framed::new(stream, ClientCodec::new()));
-        wire.send(ClientRequest::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            client_id: None,
-        })
-        .await?;
-        let frame = reject_error_frame(wire.next(EXCHANGE_TIMEOUT).await?)?;
+        let mut framed = Framed::new(stream, ClientCodec::new());
+        framed
+            .send(ClientRequest::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                client_id: None,
+            })
+            .await
+            .map_err(|error| ClientError::Protocol(error.to_string()))?;
+        let frame = next_raw_frame(&mut framed, EXCHANGE_TIMEOUT).await?;
         let ServerFrame::Hello {
             client_id,
+            contract_version,
             platform,
             adapter,
             scan,
@@ -221,9 +173,10 @@ impl Session {
             )));
         };
         Ok(Self {
-            wire,
+            framed,
             hello: HelloReport {
                 client_id,
+                contract_version,
                 platform,
                 adapter,
                 scan_session: match scan {
@@ -240,34 +193,51 @@ impl Session {
     }
 
     pub async fn send(&mut self, request: ClientRequest) -> Result<(), ClientError> {
-        self.wire.send(request).await
+        self.framed
+            .send(request)
+            .await
+            .map_err(|error| ClientError::Protocol(error.to_string()))
     }
 
     /// Next frame, bounded by `timeout`; `Error` frames become `ClientError::Daemon`.
     pub async fn next(&mut self, timeout: Duration) -> Result<ServerFrame, ClientError> {
-        reject_error_frame(self.wire.next(timeout).await?)
+        next_raw_frame(&mut self.framed, timeout).await
     }
 
-    /// Read until `matches` accepts a response, skipping unsolicited observations.
-    pub async fn expect<F>(
+    /// Send `request` and wait until `extract` maps the matching response, skipping unsolicited
+    /// observations.
+    pub async fn exchange<T>(
         &mut self,
+        request: ClientRequest,
         timeout: Duration,
-        matches: F,
-    ) -> Result<ServerFrame, ClientError>
-    where
-        F: Fn(&ServerFrame) -> bool,
-    {
+        mut extract: impl FnMut(ServerFrame) -> Result<Option<T>, ClientError>,
+    ) -> Result<T, ClientError> {
+        let deadline = tokio::time::Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| ClientError::Protocol("timeout duration out of range".to_owned()))?;
+        self.send(request).await?;
         loop {
-            let frame = self.next(timeout).await?;
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(ClientError::Timeout);
+            }
+            let frame = self.next(remaining).await?;
             match frame {
                 ServerFrame::Adapter { .. }
                 | ServerFrame::GattInvalidated { .. }
                 | ServerFrame::Notification { .. }
-                | ServerFrame::NotificationEnded { .. } => continue,
-                frame if matches(&frame) => return Ok(frame),
+                | ServerFrame::NotificationEnded { .. }
+                | ServerFrame::Event { .. }
+                | ServerFrame::ScanDone { .. }
+                | ServerFrame::StopRequested { .. }
+                | ServerFrame::ConnectionEnded { .. } => continue,
                 other => {
+                    let debug_name = format!("{other:?}");
+                    if let Some(value) = extract(other)? {
+                        return Ok(value);
+                    }
                     return Err(ClientError::Protocol(format!(
-                        "unexpected frame from the daemon: {other:?}"
+                        "unexpected frame from the daemon: {debug_name}"
                     )));
                 }
             }
@@ -276,31 +246,7 @@ impl Session {
 
     /// Leave the lease. Best effort: the reply is already read and the socket closes.
     pub async fn close(mut self) {
-        let _ = self.wire.send(ClientRequest::Quit).await;
-    }
-}
-
-impl Wire {
-    async fn send(&mut self, request: ClientRequest) -> Result<(), ClientError> {
-        match self {
-            Self::Socket(framed) => framed
-                .send(request)
-                .await
-                .map_err(|error| ClientError::Protocol(error.to_string())),
-        }
-    }
-
-    async fn next(&mut self, timeout: Duration) -> Result<ServerFrame, ClientError> {
-        match self {
-            Self::Socket(framed) => match tokio::time::timeout(timeout, framed.next()).await {
-                Ok(Some(Ok(frame))) => Ok(frame),
-                Ok(Some(Err(error))) => Err(ClientError::Protocol(error.to_string())),
-                Ok(None) => Err(ClientError::Protocol(
-                    "the daemon closed the connection without answering".to_owned(),
-                )),
-                Err(_) => Err(ClientError::Timeout),
-            },
-        }
+        let _ = self.send(ClientRequest::Quit).await;
     }
 }
 
@@ -344,9 +290,11 @@ pub async fn resolve_peer(
         ));
     };
     let needle = needle.to_lowercase();
+    let deadline = tokio::time::Instant::now()
+        .checked_add(selector.scan_timeout)
+        .ok_or_else(|| ClientError::Protocol("scan timeout duration out of range".to_owned()))?;
     let millis = selector.scan_timeout.as_millis().min(u128::from(u64::MAX)) as u64;
     session.send(ClientRequest::scan(Some(millis))).await?;
-    let deadline = tokio::time::Instant::now() + selector.scan_timeout;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -363,9 +311,9 @@ pub async fn resolve_peer(
                     ..
                 } if name.to_lowercase().contains(&needle) => {
                     let _ = session.send(ClientRequest::ScanStop).await;
-                    // Drain the scan's terminal, or `StopRequested`/`ScanDone` arrive as
-                    // unexpected frames at the next request. Both may appear in either order.
-                    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                    // Drain the scan's terminal within the daemon's 10s stop budget, or
+                    // `StopRequested`/`ScanDone` arrive as unexpected frames at the next request.
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                     let mut stopped = false;
                     let mut done = false;
                     while !(stopped && done) {
@@ -435,22 +383,20 @@ pub async fn connect_peer(
     timeout: Duration,
 ) -> Result<String, ClientError> {
     session
-        .send(ClientRequest::Connect {
-            request_id: None,
-            peripheral: peripheral.to_owned(),
-            auto_connect,
-            timeout_ms: None,
-        })
-        .await?;
-    match session
-        .expect(timeout, |frame| {
-            matches!(frame, ServerFrame::Connected { .. })
-        })
-        .await?
-    {
-        ServerFrame::Connected { connection, .. } => Ok(connection),
-        _ => unreachable!("expect() only returns a matching frame"),
-    }
+        .exchange(
+            ClientRequest::Connect {
+                request_id: None,
+                peripheral: peripheral.to_owned(),
+                auto_connect,
+                timeout_ms: None,
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::Connected { connection, .. } => Ok(Some(connection)),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Discover the GATT database of one connection.
@@ -460,24 +406,24 @@ pub async fn discover_gatt(
     timeout: Duration,
 ) -> Result<GattView, ClientError> {
     session
-        .send(ClientRequest::DiscoverGatt {
-            connection: connection.to_owned(),
-        })
-        .await?;
-    match session
-        .expect(timeout, |frame| matches!(frame, ServerFrame::Gatt { .. }))
-        .await?
-    {
-        ServerFrame::Gatt {
-            session: gatt_session,
-            services,
-            ..
-        } => Ok(GattView {
-            session: gatt_session,
-            services,
-        }),
-        _ => unreachable!("expect() only returns a matching frame"),
-    }
+        .exchange(
+            ClientRequest::DiscoverGatt {
+                connection: connection.to_owned(),
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::Gatt {
+                    session: gatt_session,
+                    services,
+                    ..
+                } => Ok(Some(GattView {
+                    session: gatt_session,
+                    services,
+                })),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Find one characteristic by UUID (16-bit short form or full text), optionally
@@ -568,16 +514,14 @@ pub async fn disconnect_peer(
     timeout: Duration,
 ) -> Result<(), ClientError> {
     session
-        .send(ClientRequest::Disconnect {
-            connection: connection.to_owned(),
-        })
-        .await?;
-    session
-        .expect(timeout, |frame| {
-            matches!(frame, ServerFrame::Disconnected { .. })
-        })
-        .await?;
-    Ok(())
+        .exchange(
+            ClientRequest::Disconnect {
+                connection: connection.to_owned(),
+            },
+            timeout,
+            |frame| Ok(matches!(frame, ServerFrame::Disconnected { .. }).then_some(())),
+        )
+        .await
 }
 
 /// Ask the backend for one device inventory; `companion` may be a typed refusal.
@@ -588,17 +532,15 @@ pub async fn query_devices(
     timeout: Duration,
 ) -> Result<(DeviceQueryKind, Vec<DeviceRecord>), ClientError> {
     session
-        .send(ClientRequest::QueryDevices { kind, services })
-        .await?;
-    match session
-        .expect(timeout, |frame| {
-            matches!(frame, ServerFrame::Devices { .. })
-        })
-        .await?
-    {
-        ServerFrame::Devices { kind, devices } => Ok((kind, devices)),
-        _ => unreachable!("expect() only returns a matching frame"),
-    }
+        .exchange(
+            ClientRequest::QueryDevices { kind, services },
+            timeout,
+            |frame| match frame {
+                ServerFrame::Devices { kind, devices } => Ok(Some((kind, devices))),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Read one characteristic; returns the decoded bytes.
@@ -610,19 +552,19 @@ pub async fn read_characteristic(
     timeout: Duration,
 ) -> Result<Vec<u8>, ClientError> {
     session
-        .send(ClientRequest::ReadCharacteristic {
-            connection: connection.to_owned(),
-            session: gatt_session.to_owned(),
-            characteristic: characteristic.to_owned(),
-        })
-        .await?;
-    match session
-        .expect(timeout, |frame| matches!(frame, ServerFrame::Read { .. }))
-        .await?
-    {
-        ServerFrame::Read { value, .. } => decode_value(&value),
-        _ => unreachable!("expect() only returns a matching frame"),
-    }
+        .exchange(
+            ClientRequest::ReadCharacteristic {
+                connection: connection.to_owned(),
+                session: gatt_session.to_owned(),
+                characteristic: characteristic.to_owned(),
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::Read { value, .. } => decode_value(&value).map(Some),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Write one characteristic from raw bytes.
@@ -637,20 +579,18 @@ pub async fn write_characteristic(
     timeout: Duration,
 ) -> Result<(), ClientError> {
     session
-        .send(ClientRequest::WriteCharacteristic {
-            connection: connection.to_owned(),
-            session: gatt_session.to_owned(),
-            characteristic: characteristic.to_owned(),
-            value: base64_encode(value),
-            write_type,
-        })
-        .await?;
-    session
-        .expect(timeout, |frame| {
-            matches!(frame, ServerFrame::Written { .. })
-        })
-        .await?;
-    Ok(())
+        .exchange(
+            ClientRequest::WriteCharacteristic {
+                connection: connection.to_owned(),
+                session: gatt_session.to_owned(),
+                characteristic: characteristic.to_owned(),
+                value: base64_encode(value),
+                write_type,
+            },
+            timeout,
+            |frame| Ok(matches!(frame, ServerFrame::Written { .. }).then_some(())),
+        )
+        .await
 }
 
 /// Subscribe and return the daemon's subscription id.
@@ -663,22 +603,20 @@ pub async fn subscribe(
     timeout: Duration,
 ) -> Result<String, ClientError> {
     session
-        .send(ClientRequest::Subscribe {
-            connection: connection.to_owned(),
-            session: gatt_session.to_owned(),
-            characteristic: characteristic.to_owned(),
-            mode,
-        })
-        .await?;
-    match session
-        .expect(timeout, |frame| {
-            matches!(frame, ServerFrame::Subscribed { .. })
-        })
-        .await?
-    {
-        ServerFrame::Subscribed { subscription, .. } => Ok(subscription),
-        _ => unreachable!("expect() only returns a matching frame"),
-    }
+        .exchange(
+            ClientRequest::Subscribe {
+                connection: connection.to_owned(),
+                session: gatt_session.to_owned(),
+                characteristic: characteristic.to_owned(),
+                mode,
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::Subscribed { subscription, .. } => Ok(Some(subscription)),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Next event on a subscription; `Ended` is reported, not swallowed.
@@ -686,14 +624,21 @@ pub async fn next_subscription_event(
     session: &mut Session,
     timeout: Duration,
 ) -> Result<SubscriptionEvent, ClientError> {
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = tokio::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| ClientError::Protocol("timeout duration out of range".to_owned()))?;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(ClientError::Timeout);
         }
         match session.next(remaining).await? {
-            ServerFrame::Adapter { .. } | ServerFrame::GattInvalidated { .. } => continue,
+            ServerFrame::Adapter { .. }
+            | ServerFrame::GattInvalidated { .. }
+            | ServerFrame::Event { .. }
+            | ServerFrame::ScanDone { .. }
+            | ServerFrame::StopRequested { .. }
+            | ServerFrame::ConnectionEnded { .. } => continue,
             ServerFrame::Notification {
                 characteristic,
                 value,
@@ -725,18 +670,16 @@ pub async fn unsubscribe(
     timeout: Duration,
 ) -> Result<(), ClientError> {
     session
-        .send(ClientRequest::Unsubscribe {
-            connection: connection.to_owned(),
-            session: gatt_session.to_owned(),
-            subscription: subscription.to_owned(),
-        })
-        .await?;
-    session
-        .expect(timeout, |frame| {
-            matches!(frame, ServerFrame::Unsubscribed { .. })
-        })
-        .await?;
-    Ok(())
+        .exchange(
+            ClientRequest::Unsubscribe {
+                connection: connection.to_owned(),
+                session: gatt_session.to_owned(),
+                subscription: subscription.to_owned(),
+            },
+            timeout,
+            |frame| Ok(matches!(frame, ServerFrame::Unsubscribed { .. }).then_some(())),
+        )
+        .await
 }
 
 fn decode_value(value: &str) -> Result<Vec<u8>, ClientError> {
@@ -779,22 +722,20 @@ pub async fn read_descriptor(
     timeout: Duration,
 ) -> Result<Vec<u8>, ClientError> {
     session
-        .send(ClientRequest::ReadDescriptor {
-            connection: connection.to_owned(),
-            session: gatt_session.to_owned(),
-            characteristic: characteristic.to_owned(),
-            descriptor: descriptor.to_owned(),
-        })
-        .await?;
-    match session
-        .expect(timeout, |frame| {
-            matches!(frame, ServerFrame::DescriptorRead { .. })
-        })
-        .await?
-    {
-        ServerFrame::DescriptorRead { value, .. } => decode_value(&value),
-        _ => unreachable!("expect() only returns a matching frame"),
-    }
+        .exchange(
+            ClientRequest::ReadDescriptor {
+                connection: connection.to_owned(),
+                session: gatt_session.to_owned(),
+                characteristic: characteristic.to_owned(),
+                descriptor: descriptor.to_owned(),
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::DescriptorRead { value, .. } => decode_value(&value).map(Some),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Write one descriptor from raw bytes.
@@ -809,20 +750,18 @@ pub async fn write_descriptor(
     timeout: Duration,
 ) -> Result<(), ClientError> {
     session
-        .send(ClientRequest::WriteDescriptor {
-            connection: connection.to_owned(),
-            session: gatt_session.to_owned(),
-            characteristic: characteristic.to_owned(),
-            descriptor: descriptor.to_owned(),
-            value: base64_encode(value),
-        })
-        .await?;
-    session
-        .expect(timeout, |frame| {
-            matches!(frame, ServerFrame::DescriptorWritten { .. })
-        })
-        .await?;
-    Ok(())
+        .exchange(
+            ClientRequest::WriteDescriptor {
+                connection: connection.to_owned(),
+                session: gatt_session.to_owned(),
+                characteristic: characteristic.to_owned(),
+                descriptor: descriptor.to_owned(),
+                value: base64_encode(value),
+            },
+            timeout,
+            |frame| Ok(matches!(frame, ServerFrame::DescriptorWritten { .. }).then_some(())),
+        )
+        .await
 }
 
 /// Read the connected RSSI of one link.
@@ -832,39 +771,17 @@ pub async fn read_rssi(
     timeout: Duration,
 ) -> Result<i16, ClientError> {
     session
-        .send(ClientRequest::ReadRssi {
-            connection: connection.to_owned(),
-        })
-        .await?;
-    match session
-        .expect(timeout, |frame| matches!(frame, ServerFrame::Rssi { .. }))
-        .await?
-    {
-        ServerFrame::Rssi { rssi, .. } => Ok(rssi),
-        _ => unreachable!("expect() only returns a matching frame"),
-    }
-}
-
-/// MTU facts as the platform reports them; `None` means "not reported", never 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MtuReport {
-    pub mtu: Option<u16>,
-    pub maximum_write_with_response: Option<u16>,
-    pub maximum_write_without_response: Option<u16>,
-}
-
-impl MtuReport {
-    fn from_frame(
-        mtu: Option<u16>,
-        maximum_write_with_response: Option<u16>,
-        maximum_write_without_response: Option<u16>,
-    ) -> Self {
-        Self {
-            mtu,
-            maximum_write_with_response,
-            maximum_write_without_response,
-        }
-    }
+        .exchange(
+            ClientRequest::ReadRssi {
+                connection: connection.to_owned(),
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::Rssi { rssi, .. } => Ok(Some(rssi)),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Ask the platform for the current link's MTU facts.
@@ -872,13 +789,19 @@ pub async fn query_mtu(
     session: &mut Session,
     connection: &str,
     timeout: Duration,
-) -> Result<MtuReport, ClientError> {
+) -> Result<MtuInfo, ClientError> {
     session
-        .send(ClientRequest::QueryMtu {
-            connection: connection.to_owned(),
-        })
-        .await?;
-    mtu_from_exchange(session, timeout).await
+        .exchange(
+            ClientRequest::QueryMtu {
+                connection: connection.to_owned(),
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::Mtu { info, .. } => Ok(Some(info)),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Request a larger MTU; the answer is the platform's resulting view, not a promise.
@@ -887,31 +810,20 @@ pub async fn request_mtu(
     connection: &str,
     mtu: u16,
     timeout: Duration,
-) -> Result<MtuReport, ClientError> {
+) -> Result<MtuInfo, ClientError> {
     session
-        .send(ClientRequest::RequestMtu {
-            connection: connection.to_owned(),
-            mtu,
-        })
-        .await?;
-    mtu_from_exchange(session, timeout).await
-}
-
-async fn mtu_from_exchange(
-    session: &mut Session,
-    timeout: Duration,
-) -> Result<MtuReport, ClientError> {
-    match session
-        .expect(timeout, |frame| matches!(frame, ServerFrame::Mtu { .. }))
-        .await?
-    {
-        ServerFrame::Mtu { info, .. } => Ok(MtuReport::from_frame(
-            info.mtu,
-            info.maximum_write_with_response,
-            info.maximum_write_without_response,
-        )),
-        _ => unreachable!("expect() only returns a matching frame"),
-    }
+        .exchange(
+            ClientRequest::RequestMtu {
+                connection: connection.to_owned(),
+                mtu,
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::Mtu { info, .. } => Ok(Some(info)),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Ask the platform for the active TX/RX PHY on this connection.
@@ -921,11 +833,17 @@ pub async fn query_phy(
     timeout: Duration,
 ) -> Result<PhyInfo, ClientError> {
     session
-        .send(ClientRequest::QueryPhy {
-            connection: connection.to_owned(),
-        })
-        .await?;
-    phy_from_exchange(session, timeout).await
+        .exchange(
+            ClientRequest::QueryPhy {
+                connection: connection.to_owned(),
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::Phy { info, .. } => Ok(Some(info)),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Request a preferred TX/RX PHY; the answer is the resulting active PHY, never an echo.
@@ -936,25 +854,18 @@ pub async fn request_phy(
     timeout: Duration,
 ) -> Result<PhyInfo, ClientError> {
     session
-        .send(ClientRequest::RequestPhy {
-            connection: connection.to_owned(),
-            preference,
-        })
-        .await?;
-    phy_from_exchange(session, timeout).await
-}
-
-async fn phy_from_exchange(
-    session: &mut Session,
-    timeout: Duration,
-) -> Result<PhyInfo, ClientError> {
-    match session
-        .expect(timeout, |frame| matches!(frame, ServerFrame::Phy { .. }))
-        .await?
-    {
-        ServerFrame::Phy { info, .. } => Ok(info),
-        _ => unreachable!("expect() only returns a matching frame"),
-    }
+        .exchange(
+            ClientRequest::RequestPhy {
+                connection: connection.to_owned(),
+                preference,
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::Phy { info, .. } => Ok(Some(info)),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Ask for a connection priority; returns the label the daemon accepted.
@@ -965,20 +876,18 @@ pub async fn set_connection_priority(
     timeout: Duration,
 ) -> Result<ConnectionPriority, ClientError> {
     session
-        .send(ClientRequest::SetConnectionPriority {
-            connection: connection.to_owned(),
-            priority,
-        })
-        .await?;
-    match session
-        .expect(timeout, |frame| {
-            matches!(frame, ServerFrame::PrioritySet { .. })
-        })
-        .await?
-    {
-        ServerFrame::PrioritySet { priority, .. } => Ok(priority),
-        _ => unreachable!("expect() only returns a matching frame"),
-    }
+        .exchange(
+            ClientRequest::SetConnectionPriority {
+                connection: connection.to_owned(),
+                priority,
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::PrioritySet { priority, .. } => Ok(Some(priority)),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Ask the platform to drop its cached GATT database for this link.
@@ -988,16 +897,14 @@ pub async fn refresh_gatt_cache(
     timeout: Duration,
 ) -> Result<(), ClientError> {
     session
-        .send(ClientRequest::RefreshGattCache {
-            connection: connection.to_owned(),
-        })
-        .await?;
-    session
-        .expect(timeout, |frame| {
-            matches!(frame, ServerFrame::GattCacheRefreshed { .. })
-        })
-        .await?;
-    Ok(())
+        .exchange(
+            ClientRequest::RefreshGattCache {
+                connection: connection.to_owned(),
+            },
+            timeout,
+            |frame| Ok(matches!(frame, ServerFrame::GattCacheRefreshed { .. }).then_some(())),
+        )
+        .await
 }
 
 /// Create a bond; the terminal `BondState` is the platform's report.
@@ -1008,13 +915,19 @@ pub async fn create_bond(
     timeout: Duration,
 ) -> Result<BondState, ClientError> {
     session
-        .send(ClientRequest::CreateBond {
-            connection: connection.to_owned(),
-            pin: pin.map(str::to_owned),
-            timeout_ms: None,
-        })
-        .await?;
-    bond_state_from_exchange(session, timeout).await
+        .exchange(
+            ClientRequest::CreateBond {
+                connection: connection.to_owned(),
+                pin: pin.map(str::to_owned),
+                timeout_ms: None,
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::BondState { state, .. } => Ok(Some(state)),
+                _ => Ok(None),
+            },
+        )
+        .await
 }
 
 /// Remove a bond; the terminal `BondState` is the platform's report.
@@ -1024,24 +937,15 @@ pub async fn remove_bond(
     timeout: Duration,
 ) -> Result<BondState, ClientError> {
     session
-        .send(ClientRequest::RemoveBond {
-            connection: connection.to_owned(),
-        })
-        .await?;
-    bond_state_from_exchange(session, timeout).await
-}
-
-async fn bond_state_from_exchange(
-    session: &mut Session,
-    timeout: Duration,
-) -> Result<BondState, ClientError> {
-    match session
-        .expect(timeout, |frame| {
-            matches!(frame, ServerFrame::BondState { .. })
-        })
-        .await?
-    {
-        ServerFrame::BondState { state, .. } => Ok(state),
-        _ => unreachable!("expect() only returns a matching frame"),
-    }
+        .exchange(
+            ClientRequest::RemoveBond {
+                connection: connection.to_owned(),
+            },
+            timeout,
+            |frame| match frame {
+                ServerFrame::BondState { state, .. } => Ok(Some(state)),
+                _ => Ok(None),
+            },
+        )
+        .await
 }

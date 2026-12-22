@@ -68,4 +68,4 @@ scapy = ">=2.5, <3"
 
 [target.osx-arm64.pypi-dependencies]
 # Test-only, content-addressed pure-Rust PyO3 abi3 wheel. Verify before installation with python -m tools.fixture_runtime.
-nrfix = { path = "tests/peripherals/wheels/3223d34ae08c0523da460090e6420eeccccf9e81a947224022fc215db6aaf12c/nrfix-0.3.0-cp312-abi3-macosx_11_0_arm64.whl" }
+nrfix = { path = "tests/peripherals/wheels/e77b066cf6e48706ee7d6b9a42b773711a0e2d38bdeb8b552955a7c1bb7350eb/nrfix-0.3.1-cp312-abi3-macosx_11_0_arm64.whl" }

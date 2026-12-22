@@ -12,6 +12,30 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-23
+
+### 修复
+
+- **核心引擎、FFI 与平台后端（`bleng`、`bleng-ffi`、`backends/android`、`examples/desktop/cli`）**：
+  - 修复 `crates/bleng` 在 Path-B 乱序断链失败（`CommandCompleted(Err)` 先于 `ConnectionStateChanged(Some(cmd), Err)` 到达）下的状态机漏洞：保留 `last_failed_disconnect` 溯源，覆盖预派发子命令缓冲（`gatt`/`io`/`subscriptions`/重试 `disconnect`）、同链 waiter 结算（`WaiterError::Disconnected`）、被拒子命令重放分类，以及 `ConnectionLane` 的 `Requested` vs 被动断链 `Unrequested` 归因；放宽 `has_earlier_subscription_terminal` 避免误报 `ValueOverflow`。
+  - 修复 `crates/bleng-ffi` `pull_observation` 在 `.await` 前持有强引用 `Arc<Bleng>` 导致释放 `Central` 时未决观测无法立即以 `OwnerClosed` 退出的问题。
+  - 在 Android `BlengSeam.java` 中用 `BOND_PIN_LOCK` 与进程单调 `latestBondTokens` 同步配对 PIN 生命周期，将 `createBond` 防护收紧为 `latest >= token`，移除 `clearAllPendingPins()`（`unwatchBonds`）对高水位 tombstone 的清空，并在 `AndroidBackend::dispose_inner()` 销毁期补发 `clear_pending_pin`。
+  - 修复 `examples/desktop/cli` 在发送帧前未校验 `Session::exchange` / `resolve_peer` 超时溢出的问题，并在订阅与期待循环中跳过非终结 `ConnectionEnded` / `StopRequested` 帧、提升 `ScanStop` 排空预算。
+- **前端与移动端测试宿主（`frontends/dashboard`、Tauri、React Native、Flutter）**：
+  - 修复 `tests/consumers/flutter-bleng` `WorkbenchController` 异步围栏与台账结算顺序：引入 `_disposed`、`_runEpoch`、`_ledgerGen` 与 `_ActionRef`，解决 `awaitEnd` 先于 `disconnect.wait()` 触发时 `disconnect-wait` 永久 `pending`、跨 `startScan` 重置的陈旧连接/查询覆盖当前状态以及 `dispose()` 后通知抛错等问题。
+  - 修复 `frontends/dashboard`（`tauri.ts`、`sceneHarness/controller.ts`）未分离旧扫描/订阅通道及 `useDaemon.ts` `platformAdopt` 错误误归因；将 `examples/tauri-quickstart` 切换为 `watchEnd`；修复 Tauri `scene.rs` IIFE 与 `background`+`activate` 返回对象格式；将 `tests/consumers/tauri-bleng/src/lib.rs` 观测代次改为单调 `AtomicU64`；加固 Android `MainActivity.onStop()` 保活启动条件并串行化 `NativeProcessIdentity.swift` 回调。
+- **RF 编排、夹具控制器与打包安全（`tools/rf`、`tools/packaging`、`tests/peripherals/nrf52840`）**：
+  - 将 `tools/rf/managed_native.py` 硬编码超时替换为平台会话上限，分离场景边界校验与 per-handoff 权限检查，统一使用 `.absolute()` 保留符号链接拦截能力；在 `tools/rf/evidence.py` 强制严格整型检查与故障场景必填 `host_actions`；在 `inproc_driver.py` 资源非零失败前先落盘失败 `result.json`；在 `probe.py` 通过 `BaseExceptionGroup` 保留清理期致命中断。
+  - 加固 `tests/peripherals/nrf52840/nrfix_controller.py`（修正 `_connected` 复位、排空未读响应队列、消费 `resolve_fault` ACK、覆盖 `stdin.write` 与 `wait` 全段 `BaseException` 子进程回收），并将 `inventory.py` 的 `pyserial` 延迟至 `enumerate_serial_ports()` 内部导入。
+  - 加固 `tools/packaging/{dist,android_audit,fingerprint}.py`：在 `_safe_child`、`check_tree`、`_copy_pub_entry`、`_deterministic_tarball`、`_deterministic_zip`、`verify_{npm,pub,maven,swiftpm}`、`_write_release` 与 `audit_maven` 全链路拒绝符号链接与路径逃逸（含 `"."`）；在 `stale_release` 捕获 `PackageError`；将 `tools/packaging/release_assets.py` 加入 `PROFILE_INPUTS["apple-bleng"]`。
+
+### 变更
+
+- **架构减法、单一事实来源（SSOT）与无环工具链 DAG**：
+  - 将锁定的纯 Rust PyO3 `abi3` 夹具 wheel 升级至 **`nrfix 0.3.1`**。
+  - 在 `bleng-core` 收口 L0 参数校验（`validate_timeout_ms`、`validate_mtu`、`validate_phy_preference`），在 `bleng-backend-kit` 共享 `att_error_category`，在 `frontends/scene-contract/scanFilter.ts` 共享 `formatAdvertisementSummary`，在 `tools/scenes/receipts.py` 统一 `SHUTDOWN_RESOURCE_KEYS` / `is_zero_shutdown_resources`，在 Flutter 中将 12 个两阶段异步处理收口至 `_runTwoPhase`，并移除未使用的 `async-trait` / `getset` 与 `backends/apple/src/lease.rs`。
+  - 清理 8 个废弃 Python 工具模块及 `tools/platform/android/state_control.py` 中已退役的 DUT 射频开关方法；通过抽离 `tools/rf/spec.py` 与 `tools/packaging/android_audit.py` 彻底消除全部 7 处 Python 隐藏循环/反向导入（由 `tools/tests/test_layout.py` 强制守护）。
+
 ## [0.5.0] - 2026-12-22
 
 ### 新增

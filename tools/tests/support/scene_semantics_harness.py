@@ -789,6 +789,11 @@ class _Peer:
         self.calls.append("settle")
         return {"event": "peer-disconnected", "conn_id": 1, "reason": 0x13}
 
+    def query_state(self, *, timeout: float | None = None) -> dict[str, Any]:
+        del timeout
+        self.calls.append("resume")
+        return {"event": "state", "mode": 1, "active_connections": 0}
+
     def update_advertising(
         self,
         local_name: str,

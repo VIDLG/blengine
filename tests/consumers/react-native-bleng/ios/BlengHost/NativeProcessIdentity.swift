@@ -90,6 +90,8 @@ final class NativeProcessIdentityResponder {
     /// its identity, stayed alive, received a notification the host posted successfully, and
     /// never ran the responder at all — so the responder also looks at its own request file for
     /// a short window. Both paths converge on `respond()`, which is idempotent.
+    /// Serializes Darwin notification callbacks, timer polls, and responder log writes.
+    private let queue = DispatchQueue(label: "dev.blengine.native-process-identity", qos: .utility)
     private var poller: DispatchSourceTimer?
 
     init(root: URL, runId: String, namespace: Namespace, context: NativeProcessIdentityContext) throws {
@@ -121,7 +123,10 @@ final class NativeProcessIdentityResponder {
             CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
             { _, observer, _, _, _ in
                 guard let observer else { return }
-                Unmanaged<NativeProcessIdentityResponder>.fromOpaque(observer).takeUnretainedValue().respond()
+                let responder = Unmanaged<NativeProcessIdentityResponder>.fromOpaque(observer).takeUnretainedValue()
+                responder.queue.async { [weak responder] in
+                    responder?.respondOnQueue()
+                }
             }, name as CFString, nil, .deliverImmediately
         )
         startPolling()
@@ -187,7 +192,8 @@ final class NativeProcessIdentityResponder {
         }
     }
 
-    private func respond() {
+    private func respondOnQueue() {
+        dispatchPrecondition(condition: .onQueue(queue))
         guard (try? NativeProcessIdentityFiles.validate(root)) != nil else { note("root-invalid"); return }
         guard let handle = try? FileHandle(forReadingFrom: root.appendingPathComponent("identity-request.json")) else {
             note("no-request"); return
@@ -234,11 +240,11 @@ final class NativeProcessIdentityResponder {
     /// enough (1 Hz) for a later inspection — cleanup re-proves identity — without polling a
     /// device command. Both intervals are one file read, so the cost is negligible.
     private func startPolling() {
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 0.1, repeating: .milliseconds(100))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            self.respond()
+            self.respondOnQueue()
             if self.answered && !self.slowed {
                 self.slowed = true
                 self.poller?.schedule(deadline: .now() + 1, repeating: 1)
@@ -276,6 +282,7 @@ final class NativeProcessIdentityResponder {
     }
 
     deinit {
+        poller?.cancel()
         CFNotificationCenterRemoveObserver(
             CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(), nil, nil
         )

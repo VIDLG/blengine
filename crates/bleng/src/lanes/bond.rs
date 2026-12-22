@@ -104,7 +104,7 @@ impl BondProgressDelivery {
     }
 
     fn lock(&self) -> MutexGuard<'_, ProgressState> {
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| {
+        self.state.lock().unwrap_or_else(|poisoned| {
             let mut state = poisoned.into_inner();
             state.states.clear();
             if state.retained.is_none() {
@@ -112,12 +112,7 @@ impl BondProgressDelivery {
             }
             self.changed.notify_one();
             state
-        });
-        if self.start_failed.load(Ordering::Acquire) && state.retained.is_none() {
-            state.states.clear();
-            state.retained = Some(Retained::End(BondProgressEnd::StartFailed));
-        }
-        state
+        })
     }
 
     /// Offers one canonical event. Only this lane's own command and connection are accepted.
@@ -149,7 +144,8 @@ impl BondProgressDelivery {
                 command_id,
                 error: Some(error),
             } if *command_id == self.command_id => {
-                state.states.clear();
+                // Preserve any already-queued progress states (e.g. `Bonding`) so callers observe
+                // progress in order before seeing the terminal command failure.
                 state.retained = Some(Retained::Failed(error.clone()));
             }
             BleEvent::ConnectionStateChanged {
@@ -166,7 +162,12 @@ impl BondProgressDelivery {
                         }
                 ) =>
             {
-                state.retained = Some(Retained::End(BondProgressEnd::ConnectionLost));
+                let end = if self.start_failed.load(Ordering::Acquire) {
+                    BondProgressEnd::StartFailed
+                } else {
+                    BondProgressEnd::ConnectionLost
+                };
+                state.retained = Some(Retained::End(end));
             }
             _ => return,
         }
@@ -178,7 +179,12 @@ impl BondProgressDelivery {
     pub(crate) fn close(&self) {
         let mut state = self.lock();
         if state.retained.is_none() {
-            state.retained = Some(Retained::End(BondProgressEnd::OwnerRetired));
+            let end = if self.start_failed.load(Ordering::Acquire) {
+                BondProgressEnd::StartFailed
+            } else {
+                BondProgressEnd::OwnerRetired
+            };
+            state.retained = Some(Retained::End(end));
         }
         drop(state);
         self.changed.notify_one();
@@ -212,6 +218,10 @@ impl BondProgressDelivery {
                         Retained::Failed(error) => Ok(BondProgressStep::Failed(error.clone())),
                         Retained::Unavailable => Err(RetainedLaneError::Unavailable),
                     };
+                }
+                if self.start_failed.load(Ordering::Acquire) {
+                    state.retained = Some(Retained::End(BondProgressEnd::StartFailed));
+                    return Ok(BondProgressStep::End(BondProgressEnd::StartFailed));
                 }
             }
             changed.await;

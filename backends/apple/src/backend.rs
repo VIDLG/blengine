@@ -1,5 +1,6 @@
 //! The canonical [`bleng_core::BleBackend`] implementation for Apple platforms.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -30,7 +31,6 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUUID};
 
 use crate::delegate::Delegate;
 use crate::gatt::{cancel_operation, drive_io};
-use crate::lease;
 use crate::mapper;
 use crate::model::{
     Connection, ConnectionPhase, DEFAULT_IO_TIMEOUT, IoOperation, PendingReconnect, Recovery,
@@ -38,6 +38,8 @@ use crate::model::{
 };
 use crate::native::{NativeQueue, NativeRetained, serial_queue};
 use crate::shared::{Shared, command_completed, identifier_of};
+
+static LEASE: AtomicBool = AtomicBool::new(false);
 
 /// The Rust CoreBluetooth backend.
 ///
@@ -65,7 +67,10 @@ impl AppleBackend {
     /// Builds the backend with an explicit GATT/discovery watchdog.
     pub fn with_io_timeout(io_timeout: Duration) -> Result<Self, BackendError> {
         bleng_backend_kit::timer::validate_io_timeout(io_timeout)?;
-        let lease = lease::acquire()?;
+        let lease = ProcessLease::acquire(
+            &LEASE,
+            "another Apple backend owns the process CoreBluetooth controller lease",
+        )?;
         let shared = Arc::new(crate::shared::shared(io_timeout));
         let timers = TimerService::start({
             let shared = shared.clone();
@@ -113,7 +118,9 @@ impl AppleBackend {
             let peripherals = state.take_peripherals();
             if let Some(manager) = &manager {
                 let manager = manager.as_ref();
-                unsafe { manager.stopScan() };
+                if unsafe { manager.state() } == objc2_core_bluetooth::CBManagerState::PoweredOn {
+                    unsafe { manager.stopScan() };
+                }
                 for connection in &connections {
                     if let Some(peripheral) = peripherals
                         .iter()
@@ -324,28 +331,55 @@ fn enqueue(
 }
 
 impl Controller {
-    /// Wait for the old manager callback to return before retiring its native objects.
-    /// A weak capture lets disposal win even if the serial queue has a backlog.
+    /// Wait for the old manager callback to return on `self.queue` before retiring its native
+    /// objects, then run replacement off `self.queue` so iOS state-restoration
+    /// `initWithDelegate:queue:options:` can never self-deadlock on `self.queue`.
     pub(crate) fn schedule_replacement(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         self.queue.0.exec_async(move || {
             let Some(controller) = weak.upgrade() else {
                 return;
             };
-            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                controller.replace_if_needed();
-            })) {
-                std::mem::forget(payload);
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    controller.shared.act(|state, events| {
-                        crate::shared::fail_closed_after_panic(
-                            state,
-                            "manager replacement",
-                            None,
-                            events,
-                        );
-                    });
-                }));
+            let weak_worker = Arc::downgrade(&controller);
+            let run = move || {
+                let Some(controller) = weak_worker.upgrade() else {
+                    return;
+                };
+                if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    controller.replace_if_needed();
+                })) {
+                    std::mem::forget(payload);
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        controller.shared.act(|state, events| {
+                            crate::shared::fail_closed_after_panic(
+                                state,
+                                "manager replacement",
+                                None,
+                                events,
+                            );
+                        });
+                    }));
+                }
+            };
+            if std::thread::Builder::new()
+                .name("bleng-apple-recovery".to_owned())
+                .spawn(run)
+                .is_err()
+            {
+                let invalidated = controller.shared.act(|state, events| {
+                    if !state.disposed && state.recovery == Recovery::Queued {
+                        if let Some(manager) = state.manager.as_ref() {
+                            let code = unsafe { manager.as_ref().state() };
+                            let auth = unsafe { CBManager::authorization_class() };
+                            return crate::connection::handle_adapter_state_change(
+                                state, code, auth, events,
+                            );
+                        }
+                        state.recovery = Recovery::Idle;
+                    }
+                    Vec::new()
+                });
+                drop(invalidated);
             }
         });
     }
@@ -363,7 +397,7 @@ impl Controller {
             let manager = state.manager.as_ref()?;
             let code = unsafe { manager.as_ref().state() };
             let auth = unsafe { CBManager::authorization_class() };
-            // A late terminal or a new loss may have arrived before this queue turn.
+            // A late terminal or a new loss may have arrived before this recovery turn.
             if !state.queue_recovery(code, auth) {
                 drop(lease.take());
                 released =
@@ -374,7 +408,6 @@ impl Controller {
             unsafe { manager.as_ref().setDelegate(None) };
             state.recovery = Recovery::AwaitingState;
             state.initializing = true;
-            released = state.clear_invalidated_peripherals();
             Some((manager, state.delegate.take()))
         });
         drop(released);
@@ -382,34 +415,44 @@ impl Controller {
             return;
         };
         // Never register an iOS restoration identifier twice. If CoreBluetooth
-        // still retains the old manager, keep the original quarantine intact.
+        // still retains the old manager, keep the original quarantine and peripheral cache intact.
         let previous = objc2::rc::Weak::from_retained(&old.0);
         drop(old);
         if let Some(manager) = previous.load() {
+            let mut manager = Some(manager);
+            let mut delegate = delegate;
             let invalidated = self.shared.act(|state, events| {
                 if state.disposed {
                     return Vec::new();
                 }
                 state.initializing = false;
-                state.delegate = delegate;
+                state.delegate = delegate.take();
+                let restored_manager = manager.take().expect("checked above");
                 unsafe {
-                    manager.setDelegate(
+                    restored_manager.setDelegate(
                         state
                             .delegate
                             .as_ref()
                             .map(|d| ProtocolObject::from_ref(d.as_ref())),
                     )
                 };
-                let code = unsafe { manager.state() };
+                let code = unsafe { restored_manager.state() };
                 let auth = unsafe { CBManager::authorization_class() };
-                state.manager = Some(NativeRetained(manager));
+                state.manager = Some(NativeRetained(restored_manager));
                 drop(lease.take());
                 crate::connection::handle_adapter_state_change(state, code, auth, events)
             });
+            // Drop any retained ObjC handles outside the state lock when disposal won the race.
+            drop(delegate);
+            drop(manager);
             drop(invalidated);
             return;
         }
         drop(delegate);
+        let invalidated = self
+            .shared
+            .act(|state, _| state.clear_invalidated_peripherals());
+        drop(invalidated);
         if let Some(lease) = lease
             && let Err(error) = self.install(lease)
         {
@@ -742,7 +785,11 @@ impl AppleBackend {
             }
             let manager = manager(state)?;
             state.scans.finish_stop(command.scan_session_id);
-            unsafe { manager.as_ref().stopScan() };
+            if unsafe { manager.as_ref().state() }
+                == objc2_core_bluetooth::CBManagerState::PoweredOn
+            {
+                unsafe { manager.as_ref().stopScan() };
+            }
             events.push(BleEvent::ScanStopped {
                 scan_id: command.scan_session_id,
                 result: bleng_core::ScanStopResult::Ok {
@@ -816,6 +863,7 @@ impl AppleBackend {
                 identifier,
                 command.command_id,
             ));
+            state.clear_restored(command.peripheral_id);
             // CoreBluetooth's `connectPeripheral:options:` never times out and stays pending until
             // the peer advertises or the request is cancelled, so `command.auto_connect` is
             // satisfied natively without a separate option key.

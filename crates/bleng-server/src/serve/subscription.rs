@@ -40,25 +40,29 @@ impl SessionContext<'_> {
             target,
             delivery: Arc::clone(&handoff.delivery),
         };
-        Ok(
-            match daemon.record_subscription_and_send(owner, lease_id, id, entry, frame) {
-                LeaseSend::Sent | LeaseSend::Unavailable => {
-                    daemon.spawn_notification_pump(
-                        owner.to_owned(),
-                        lease_id,
-                        target,
-                        id,
-                        handoff.delivery,
-                    );
-                    Control::Continue
-                }
-                LeaseSend::Overflowed => daemon.close_overflowed(owner, lease_id),
-                LeaseSend::Gone => {
-                    daemon.reap_subscription(target, id);
-                    Control::Close
-                }
-            },
-        )
+        match daemon.record_subscription_and_send(owner, lease_id, id, entry, frame) {
+            SubscriptionRecord::Recorded(LeaseSend::Sent | LeaseSend::Unavailable) => {
+                daemon.spawn_notification_pump(
+                    owner.to_owned(),
+                    lease_id,
+                    target,
+                    id,
+                    handoff.delivery,
+                );
+                Ok(Control::Continue)
+            }
+            SubscriptionRecord::ConnectionClosed => {
+                daemon.reap_subscription(target, id);
+                Err(format!("connection {} ended while subscribing", target.connection).into())
+            }
+            SubscriptionRecord::Recorded(LeaseSend::Overflowed) => {
+                Ok(daemon.close_overflowed(owner, lease_id))
+            }
+            SubscriptionRecord::Recorded(LeaseSend::Gone) => {
+                daemon.reap_subscription(target, id);
+                Ok(Control::Close)
+            }
+        }
     }
 
     pub(super) async fn unsubscribe(

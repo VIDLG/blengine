@@ -74,7 +74,7 @@ class FakeFormalPhone:
             output = (
                 "unknown format\n"
                 if self.malformed
-                else permission_dump(self.scan, self.connect)
+                else permission_dump(self.scan, self.connect, uid=self.uid)
             )
             return subprocess.CompletedProcess(command, 0, output)
         if len(args) == 6 and args[0:4] == ["pm", "grant", "--user", "0"]:
@@ -220,6 +220,21 @@ class AndroidBluetoothPermissionScopeTests(unittest.TestCase):
         flat = " ".join(" ".join(command) for command in phone.calls)
         for forbidden in ("svc", "bluetooth_manager", "am start", "force-stop", "kill"):
             self.assertNotIn(forbidden, flat)
+
+    def test_uid_is_pinned_on_prep_and_mid_scope_uid_change_is_quarantined(
+        self,
+    ) -> None:
+        phone = FakeFormalPhone(False, False)
+        scope = self.scope(phone)
+        with self.patch_sdk(phone):
+            scope.prep()
+            self.assertEqual(scope.uid, UID)
+            self.assertEqual(scope.document["uid"], UID)
+            phone.uid = UID + 1
+            errors = scope.finish()
+        self.assertTrue(errors)
+        self.assertTrue(any("UID changed" in error for error in errors))
+        self.assertEqual(scope.document["status"], "quarantined")
 
 
 if __name__ == "__main__":

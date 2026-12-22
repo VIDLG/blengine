@@ -1,6 +1,6 @@
 [[set]]
 identifier = "read-only"
-description = "Least-privilege preset: observe, connect, discover GATT, read values/RSSI/MTU, and subscribe to notifications without GATT writes, bonding mutations, or shutdown."
+description = "Least-privilege preset: observe, connect, discover GATT, read values/RSSI/MTU/PHY, and subscribe to notifications without GATT writes, bonding mutations, or shutdown."
 permissions = [
   "observe-only",
   "allow-adopt-peripheral",
@@ -16,6 +16,7 @@ permissions = [
   "allow-begin-read-descriptor",
   "allow-begin-read-rssi",
   "allow-begin-query-mtu",
+  "allow-begin-query-phy",
   "allow-begin-subscription",
   "allow-wait-subscription-enabled",
   "allow-subscription-next",

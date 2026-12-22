@@ -32,9 +32,14 @@ from tools.rf.evidence import (
     TAURI_ANDROID_DRIVER_KIND,
     TAURI_IOS_DRIVER_KIND,
     SceneEvidence,
+    device_digest,
 )
 from tools.rf.plans import build_harness_plan
-from tools.rf.receipt import decode_projection, require_receipt
+from tools.rf.receipt import (
+    decode_projection,
+    require_receipt,
+    require_shutdown_resources,
+)
 from tools.scenes import receipts
 
 Surface = Literal["rn", "tauri", "flutter"]
@@ -76,6 +81,52 @@ ANDROID_SURFACE_SPECS: dict[Surface, tuple[str, str, str]] = {
         receipts.FLUTTER.driver_for("android"),
     ),
 }
+
+
+def _finalize_scene_plan(
+    driver: InProcessIosSceneDriver | InProcessAndroidSceneDriver,
+    raw: Path,
+    plan_doc: dict[str, Any],
+    receipt_doc: dict[str, Any],
+    *,
+    step_count: int,
+    artifact_key: str,
+    artifact_sha256: str,
+) -> dict[str, Any]:
+    require_receipt(receipt_doc, driver=driver._receipt_driver, steps=step_count)
+    passed = receipts.verdict(receipt_doc) == "passed"
+    resource_error: ValueError | None = None
+    if passed:
+        try:
+            require_shutdown_resources(receipt_doc, driver._receipt_driver)
+        except ValueError as error:
+            resource_error = error
+            passed = False
+    name = driver._scene.name
+    result_doc: dict[str, Any] = {
+        "schema_version": 1,
+        "scope": driver.record_scope,
+        "run_id": str(driver._run_id),
+        "device_sha256": device_digest(driver._device),
+        "app_id": driver._app_id,
+        artifact_key: artifact_sha256,
+        "plan": name,
+        "status": "passed" if passed else "failed",
+        "receipt": receipt_doc,
+        "projection": decode_projection(plan_doc, receipt_doc, partial=not passed),
+        "resources": receipt_doc.get("resources"),
+        "failure": (
+            receipt_doc.get("failure")
+            if resource_error is None
+            else str(resource_error)
+        ),
+    }
+    run_dir = raw / name / str(driver._run_id)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    publish_new_json(run_dir / "result.json", result_doc)
+    if resource_error is not None:
+        raise resource_error
+    return result_doc
 
 
 class InProcessIosSceneDriver(NativeSceneDriver):
@@ -176,27 +227,15 @@ class InProcessIosSceneDriver(NativeSceneDriver):
             on_handoff=on_handoff,
             launch=False,
         )
-        require_receipt(receipt_doc, driver=self._receipt_driver, steps=len(steps))
-        verdict = receipts.verdict(receipt_doc)
-        passed = verdict == "passed"
-        result_doc: dict[str, Any] = {
-            "schema_version": 1,
-            "scope": self.record_scope,
-            "run_id": str(self._run_id),
-            "device": self._device,
-            "app_id": self._app_id,
-            "app_tree_sha256": self._app_tree_sha256,
-            "plan": name,
-            "status": "passed" if passed else "failed",
-            "receipt": receipt_doc,
-            "projection": decode_projection(plan_doc, receipt_doc, partial=not passed),
-            "resources": receipt_doc.get("resources"),
-            "failure": receipt_doc.get("failure"),
-        }
-        run_dir = raw / name / str(self._run_id)
-        run_dir.mkdir(parents=True, exist_ok=True)
-        publish_new_json(run_dir / "result.json", result_doc)
-        return result_doc
+        return _finalize_scene_plan(
+            self,
+            raw,
+            plan_doc,
+            receipt_doc,
+            step_count=len(steps),
+            artifact_key="app_tree_sha256",
+            artifact_sha256=self._app_tree_sha256,
+        )
 
 
 class InProcessAndroidSceneDriver(NativeSceneDriver):
@@ -322,27 +361,15 @@ class InProcessAndroidSceneDriver(NativeSceneDriver):
             backend=android_ipc.REAL_BACKEND,
             launch=False,
         )
-        require_receipt(receipt_doc, driver=self._receipt_driver, steps=len(steps))
-        verdict = receipts.verdict(receipt_doc)
-        passed = verdict == "passed"
-        result_doc: dict[str, Any] = {
-            "schema_version": 1,
-            "scope": self.record_scope,
-            "run_id": str(self._run_id),
-            "device": self._device,
-            "app_id": self._app_id,
-            "apk_sha256": self._apk_sha256,
-            "plan": name,
-            "status": "passed" if passed else "failed",
-            "receipt": receipt_doc,
-            "projection": decode_projection(plan_doc, receipt_doc, partial=not passed),
-            "resources": receipt_doc.get("resources"),
-            "failure": receipt_doc.get("failure"),
-        }
-        run_dir = raw / name / str(self._run_id)
-        run_dir.mkdir(parents=True, exist_ok=True)
-        publish_new_json(run_dir / "result.json", result_doc)
-        return result_doc
+        return _finalize_scene_plan(
+            self,
+            raw,
+            plan_doc,
+            receipt_doc,
+            step_count=len(steps),
+            artifact_key="apk_sha256",
+            artifact_sha256=self._apk_sha256,
+        )
 
 
 __all__ = [

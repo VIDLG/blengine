@@ -707,4 +707,16 @@ describe("cancellation state", () => {
     expect(state.platformAdopt).toEqual(platformAdopt);
     expect(state.pending).toEqual([first]);
   });
+
+  it("does not treat unrelated delivery or link-scope errors as a platform adoption refusal", () => {
+    const platformAdopt = { platformId: "dev", phase: "pending", key: null, detail: null } as const;
+    for (const unrelated of [
+      { type: "error", category: "adapter", domain: "delivery", code: "delivery.pull_busy", message: "busy" } as const,
+      { type: "error", category: "request", domain: "input", code: "no_scan", message: "no scan" } as const,
+      { type: "error", category: "request", domain: "input", code: "stale_session", message: "stale" } as const,
+    ]) {
+      const state = apply({ ...initialState(), platformAdopt }, unrelated);
+      expect(state.platformAdopt).toEqual(platformAdopt);
+    }
+  });
 });

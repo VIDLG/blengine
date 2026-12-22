@@ -131,13 +131,7 @@ def require_completion(
             matches = all(echo.get(k) == v for k, v in step.items())
         if not matches:
             raise RuntimeError(f"Dashboard step {i} differs from plan")
-    resources = receipt.get(receipts.KEYS.resources)
-    required = {"callbacks", "connections", "pending_io", "peripherals"}
-    if (
-        not isinstance(resources, dict)
-        or not required <= resources.keys()
-        or any(type(n) is not int or n != 0 for n in resources.values())
-    ):
+    if not receipts.is_zero_shutdown_resources(receipt.get(receipts.KEYS.resources)):
         raise RuntimeError("missing or nonzero Dashboard resources")
 
 

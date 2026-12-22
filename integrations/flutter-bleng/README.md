@@ -73,7 +73,7 @@ marshalling:
 
 | Platform | Native artifact consumed | Local staging command |
 |---|---|---|
-| **Android** (minSdk 31) | Local Maven `dev.blengine:bleng:0.5.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | Local Maven `dev.blengine:bleng:0.5.1` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
 | **iOS and macOS** | SwiftPM binary target `apple/BlengFfiNative.xcframework` relative to each `Package.swift` | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 
 > Apple delivery (iOS / macOS) uses **Swift Package Manager** (`ios/flutter_bleng/Package.swift`

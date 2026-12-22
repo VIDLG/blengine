@@ -6,9 +6,13 @@
 //! `"updates"`, `"indications"`, `"read-only"`, `"write-only"`, `"description"`) are resolved
 //! automatically by `nrfix` from the board's live `Hello.handles`.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -31,11 +35,8 @@ pub enum FixtureError {
     Io(#[source] std::io::Error),
     #[error("invalid fixture JSON event: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("unexpected fixture event: expected {expected}, got {actual}")]
-    UnexpectedEvent {
-        expected: &'static str,
-        actual: String,
-    },
+    #[error("fixture event timed out after {0:?}")]
+    Timeout(Duration),
     #[error("fixture process exited with non-zero status: {0}")]
     NonZeroExit(i32),
 }
@@ -72,6 +73,69 @@ pub struct NrfixTargetSpec {
     pub lease_seconds: u16,
 }
 
+fn strip_toml_comment(raw_line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in raw_line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else if ch == '"' {
+            in_double = true;
+        } else if ch == '\'' {
+            in_single = true;
+        } else if ch == '#' {
+            return &raw_line[..idx];
+        }
+    }
+    raw_line
+}
+
+fn parse_toml_string(raw_val: &str) -> Option<String> {
+    let v = raw_val.trim();
+    if v.len() < 2 {
+        return None;
+    }
+    if v.starts_with('\'') && v.ends_with('\'') {
+        let inner = &v[1..v.len() - 1];
+        return (!inner.trim().is_empty()).then(|| inner.trim().to_owned());
+    }
+    if v.starts_with('"') && v.ends_with('"') {
+        // Basic TOML double-quoted string unescaping for standard escapes.
+        let mut out = String::with_capacity(v.len() - 2);
+        let mut chars = v[1..v.len() - 1].chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next()? {
+                    '\\' => out.push('\\'),
+                    '"' => out.push('"'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return (!out.trim().is_empty()).then(|| out.trim().to_owned());
+    }
+    None
+}
+
 /// Parse `[peripheral_nrf52840.devices.<slot>]` (`port`, `probe_serial`, `profile`) from
 /// `blengine.local.toml` without adding external TOML parser dependencies.
 pub fn parse_local_toml_device(
@@ -84,7 +148,7 @@ pub fn parse_local_toml_device(
     let mut probe_serial = None;
     let mut profile = None;
     for raw_line in toml_text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
+        let line = strip_toml_comment(raw_line).trim();
         if line.is_empty() {
             continue;
         }
@@ -97,16 +161,12 @@ pub fn parse_local_toml_device(
         }
         if let Some((key, raw_val)) = line.split_once('=') {
             let k = key.trim();
-            let v = raw_val.trim();
-            if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
-                let unquoted = v[1..v.len() - 1].trim().to_owned();
-                if !unquoted.is_empty() {
-                    match k {
-                        "port" => port = Some(unquoted),
-                        "probe_serial" => probe_serial = Some(unquoted),
-                        "profile" => profile = Some(unquoted),
-                        _ => {}
-                    }
+            if let Some(unquoted) = parse_toml_string(raw_val) {
+                match k {
+                    "port" => port = Some(unquoted),
+                    "probe_serial" => probe_serial = Some(unquoted),
+                    "profile" => profile = Some(unquoted),
+                    _ => {}
                 }
             }
         }
@@ -457,15 +517,22 @@ pub enum FixtureEvent {
 }
 
 /// Live single-protocol `nrfix gatt` child owner.
+///
+/// A dedicated background reader continuously drains child stdout into an unbounded channel so
+/// callers get bounded event deadlines (`next_event_timeout` / `wait_for_timeout`) and `Drop`
+/// never deadlocks on a full OS pipe buffer during teardown.
 pub struct NrfixOwner {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
+    lines_rx: mpsc::Receiver<std::io::Result<String>>,
+    reader_thread: Option<JoinHandle<()>>,
+    pending_events: VecDeque<FixtureEvent>,
+    event_timeout: Duration,
 }
 
 impl NrfixOwner {
     pub fn spawn(spec: &NrfixTargetSpec) -> Result<Self> {
-        let mut child = Command::new(&spec.cli)
+        let child = Command::new(&spec.cli)
             .args([
                 "gatt",
                 "--port",
@@ -485,6 +552,10 @@ impl NrfixOwner {
             .spawn()
             .map_err(FixtureError::Spawn)?;
 
+        Self::from_child(child, Duration::from_secs(u64::from(spec.lease_seconds)))
+    }
+
+    pub(crate) fn from_child(mut child: Child, event_timeout: Duration) -> Result<Self> {
         let stdin = child.stdin.take().ok_or_else(|| {
             FixtureError::Io(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
@@ -497,11 +568,37 @@ impl NrfixOwner {
                 "missing child stdout",
             ))
         })?;
+        let (lines_tx, lines_rx) = mpsc::channel();
+        let reader_thread = thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let _ = lines_tx.send(Ok(line.clone()));
+                    }
+                    Err(err) => {
+                        let _ = lines_tx.send(Err(err));
+                        break;
+                    }
+                }
+            }
+        });
         Ok(Self {
             child,
             stdin: Some(stdin),
-            stdout: BufReader::new(stdout),
+            lines_rx,
+            reader_thread: Some(reader_thread),
+            pending_events: VecDeque::new(),
+            event_timeout,
         })
+    }
+
+    /// Override the default per-event timeout used by `next_event` and `wait_for`.
+    pub fn set_event_timeout(&mut self, timeout: Duration) {
+        self.event_timeout = timeout;
     }
 
     pub fn send(&mut self, cmd: &FixtureCommand) -> Result<()> {
@@ -517,28 +614,101 @@ impl NrfixOwner {
         stdin.flush().map_err(FixtureError::Io)
     }
 
-    pub fn next_event(&mut self) -> Result<FixtureEvent> {
-        let mut line = String::new();
-        let read = self.stdout.read_line(&mut line).map_err(FixtureError::Io)?;
-        if read == 0 {
+    fn read_line_timeout(&mut self, timeout: Duration) -> Result<Option<String>> {
+        match self.lines_rx.recv_timeout(timeout) {
+            Ok(Ok(line)) => Ok(Some(line)),
+            Ok(Err(err)) => Err(FixtureError::Io(err)),
+            Err(RecvTimeoutError::Disconnected) => Ok(None),
+            Err(RecvTimeoutError::Timeout) => Err(FixtureError::Timeout(timeout)),
+        }
+    }
+
+    fn read_wire_event_timeout(&mut self, timeout: Duration) -> Result<FixtureEvent> {
+        let Some(line) = self.read_line_timeout(timeout)? else {
             return Err(FixtureError::Io(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "nrfix gatt closed stdout",
             )));
-        }
+        };
         Ok(serde_json::from_str(line.trim())?)
+    }
+
+    pub fn next_event_timeout(&mut self, timeout: Duration) -> Result<FixtureEvent> {
+        if let Some(evt) = self.pending_events.pop_front() {
+            return Ok(evt);
+        }
+        self.read_wire_event_timeout(timeout)
+    }
+
+    pub fn next_event(&mut self) -> Result<FixtureEvent> {
+        self.next_event_timeout(self.event_timeout)
+    }
+
+    pub fn wait_for_timeout(
+        &mut self,
+        timeout: Duration,
+        mut predicate: impl FnMut(&FixtureEvent) -> bool,
+    ) -> Result<FixtureEvent> {
+        if let Some(pos) = self.pending_events.iter().position(&mut predicate) {
+            return Ok(self
+                .pending_events
+                .remove(pos)
+                .expect("index came from pending_events"));
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(FixtureError::Timeout(timeout));
+            }
+            let evt = self.read_wire_event_timeout(remaining)?;
+            if predicate(&evt) {
+                return Ok(evt);
+            }
+            self.pending_events.push_back(evt);
+        }
     }
 
     pub fn wait_for(
         &mut self,
-        mut predicate: impl FnMut(&FixtureEvent) -> bool,
+        predicate: impl FnMut(&FixtureEvent) -> bool,
     ) -> Result<FixtureEvent> {
-        loop {
-            let evt = self.next_event()?;
-            if predicate(&evt) {
-                return Ok(evt);
-            }
-        }
+        self.wait_for_timeout(self.event_timeout, predicate)
+    }
+
+    pub fn send_and_ack(&mut self, cmd: &FixtureCommand, expected_op: &str) -> Result<()> {
+        self.send(cmd)?;
+        self.wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == expected_op))?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn arm_fault_and_ack(
+        &mut self,
+        conn_id: u8,
+        seq: u32,
+        operation: &str,
+        role: &str,
+        decision: &str,
+        att_error_code: u8,
+        hold_ms: u16,
+        disconnect_on_capture: bool,
+    ) -> Result<()> {
+        self.send_and_ack(
+            &FixtureCommand::ArmFault {
+                conn_id,
+                seq,
+                operation: operation.to_owned(),
+                role: Some(role.to_owned()),
+                handle: None,
+                decision: decision.to_owned(),
+                att_error_code,
+                delay_ms: 0,
+                disconnect_on_capture,
+                hold_ms,
+            },
+            "arm-fault",
+        )
     }
 
     pub fn wait_advertising(&mut self) -> Result<()> {
@@ -583,13 +753,25 @@ impl NrfixOwner {
     pub fn finish(mut self) -> Result<serde_json::Value> {
         self.send(&FixtureCommand::Finish {})?;
         let _ = self.stdin.take();
+        let deadline = Instant::now() + self.event_timeout;
         let mut last = String::new();
-        let mut buf = String::new();
-        while self.stdout.read_line(&mut buf).map_err(FixtureError::Io)? > 0 {
-            if !buf.trim().is_empty() {
-                last = buf.trim().to_owned();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(FixtureError::Timeout(self.event_timeout));
             }
-            buf.clear();
+            match self.read_line_timeout(remaining)? {
+                Some(line) => {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        last = trimmed.to_owned();
+                    }
+                }
+                None => break,
+            }
+        }
+        if let Some(handle) = self.reader_thread.take() {
+            let _ = handle.join();
         }
         let status = self.child.wait().map_err(FixtureError::Io)?;
         if !status.success() {
@@ -605,15 +787,25 @@ impl Drop for NrfixOwner {
             let _ = stdin.write_all(b"{\"op\":\"finish\"}\n");
             let _ = stdin.flush();
             drop(stdin);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-            while std::time::Instant::now() < deadline {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
                 if let Ok(Some(_)) = self.child.try_wait() {
+                    if let Some(handle) = self.reader_thread.take() {
+                        let _ = handle.join();
+                    }
                     return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(25));
+                thread::sleep(Duration::from_millis(25));
             }
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(handle) = self.reader_thread.take() {
+            let _ = handle.join();
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "fixture_tests.rs"]
+mod tests;

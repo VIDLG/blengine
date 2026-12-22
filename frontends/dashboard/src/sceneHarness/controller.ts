@@ -8,7 +8,6 @@ import {
   type Failure,
   type NotificationMode,
   type NotificationModeRequest,
-  type ScanEvent,
   type ScanLane,
   type SubscriptionLane,
   type WriteType,
@@ -22,6 +21,7 @@ import {
   EXPECTED_MTU,
   encodeActionLedger,
   encodeRunStatus,
+  formatAdvertisementSummary,
   formatBinaryBytes,
   formatFailureText,
   formatPlainHex,
@@ -277,43 +277,6 @@ function errorMessage(cause: unknown): string {
 
 function extractFailure(cause: unknown): Failure | undefined {
   return isFailure(cause) ? cause : undefined;
-}
-
-function limited(values: string[], limit: number): string {
-  return `${values
-    .slice(0, limit)
-    .map((value) => value.slice(0, 160))
-    .join(", ") || "none"}${values.length > limit ? ` (+${values.length - limit} omitted)` : ""}`;
-}
-
-function formatAdvertisementSummary(
-  event: Extract<ScanEvent, { kind: "advertisement" }>,
-): string {
-  const mfg = (event.manufacturerData ?? []);
-  const svc = (event.serviceData ?? []);
-  const manufacturers = mfg
-    .slice(0, 4)
-    .map(
-      (item) =>
-        `company=${item.companyId}: ${formatBinaryBytes(item.payload)}`,
-    );
-  const serviceData = svc
-    .slice(0, 4)
-    .map(
-      (item) =>
-        `service=${item.serviceUuid.slice(0, 160)}: ${formatBinaryBytes(item.payload)}`,
-    );
-  const connectable =
-    event.connectable === null || event.connectable === undefined
-      ? "not reported"
-      : String(event.connectable);
-  return (
-    `name=${event.name === null ? "not reported" : JSON.stringify(event.name.slice(0, 160))}; ` +
-    `rssi=${event.rssi ?? "not reported"}; connectable=${connectable}\n` +
-    `services=${limited(event.services, 8)}\n` +
-    `manufacturer=${manufacturers.join(", ") || "none"}${mfg.length > 4 ? " (more omitted)" : ""}\n` +
-    `service data=${serviceData.join(", ") || "none"}${svc.length > 4 ? " (more omitted)" : ""}`
-  );
 }
 
 /**
@@ -821,7 +784,14 @@ export class SceneHarnessController {
         if (!this.current(run, observation)) return;
         if (!run.terminal) {
           run.peripheral = event.peripheral;
-          const sample = formatAdvertisementSummary(event);
+          const sample = formatAdvertisementSummary({
+            localName: event.name,
+            rssi: event.rssi,
+            connectable: event.connectable,
+            services: event.services,
+            manufacturerData: event.manufacturerData,
+            serviceData: event.serviceData,
+          });
           this.view = {
             ...this.view,
             total: this.view.total + 1,
@@ -947,6 +917,8 @@ export class SceneHarnessController {
       run === undefined ||
       peripheral === undefined ||
       run.connectPending ||
+      run.autoPending ||
+      this.view.link === "connected" ||
       !this.validTimeout()
     ) {
       return;
@@ -1021,6 +993,7 @@ export class SceneHarnessController {
       run === undefined ||
       peripheral === undefined ||
       run.autoPending ||
+      run.connectPending ||
       this.view.link === "connected" ||
       !this.validTimeout()
     ) {
@@ -2072,9 +2045,14 @@ export class SceneHarnessController {
           mode,
         );
         if (current()) {
+          void run.notifications?.detach().catch(() => {});
           run.notifications = lane;
           run.notifyTerminal = false;
           run.unverifiedNotification = false;
+        } else {
+          this.settle(submission, "succeeded");
+          void lane.cancelEnable().catch(() => {});
+          return;
         }
         this.settle(submission, "succeeded");
       } catch (cause) {
@@ -2088,7 +2066,10 @@ export class SceneHarnessController {
       try {
         const confirmed = await lane.waitUntilEnabled(timeout);
         this.settle(sequence, "succeeded");
-        if (!current()) return;
+        if (!current() || run.notifications !== lane) {
+          void lane.detach().catch(() => {});
+          return;
+        }
         this.publish(run, {
           notifyPhase: run.gatt ? "subscribed" : "unverified",
           notifyMode: confirmed.actualMode ?? undefined,
@@ -2299,6 +2280,7 @@ export class SceneHarnessController {
         validTimeout &&
         this.runRef?.peripheral !== undefined &&
         !(this.runRef?.connectPending ?? false) &&
+        !(this.runRef?.autoPending ?? false) &&
         this.view.link !== "connected",
       canCancelConnect:
         linkable &&
@@ -2364,6 +2346,7 @@ export class SceneHarnessController {
         !this.pendingFor(this.adoptRef),
       canAdoptPlatform:
         controlsEnabled &&
+        this.runRef !== undefined &&
         validTimeout &&
         Object.keys(this.view.devicePlatforms ?? {}).length > 0 &&
         !(this.runRef?.platformAdoptPending ?? false),
@@ -2371,6 +2354,7 @@ export class SceneHarnessController {
         linkable &&
         validTimeout &&
         this.view.link !== "connected" &&
+        !(this.runRef?.connectPending ?? false) &&
         !(this.runRef?.autoPending ?? false),
       canCreateBond:
         linked && validTimeout && !(this.runRef?.bondPending ?? false),

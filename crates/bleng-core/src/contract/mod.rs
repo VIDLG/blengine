@@ -46,5 +46,5 @@ pub use types::{
     MAX_PENDING_IO_PER_CONNECTION, MAX_PLATFORM_ID_BYTES, MAX_SCAN_REPORT_DELAY_MS,
     MAX_WRITE_VALUE_BYTES, MIN_MTU, ManufacturerDataFilter, MtuInfo, NotificationAction,
     NotificationMode, NotificationModeRequest, PhyInfo, PhyMask, PhyPreference, ScanOptions,
-    WriteType,
+    WriteType, validate_mtu, validate_phy_preference, validate_timeout_ms,
 };

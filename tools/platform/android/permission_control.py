@@ -27,6 +27,7 @@ from typing import Any, TypedDict
 
 from tools.io.document import write_document
 from tools.platform.android import adb
+from tools.platform.android.sdk import parse_proc_stat_start_ticks as _start_ticks
 
 PACKAGE = "dev.blengine.reactnative.host"
 _PACKAGE_PATTERN = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+"
@@ -269,18 +270,6 @@ def parse_exit_history(
         seen.add(value["fingerprint"])
         records.append(value)
     return records
-
-
-def _start_ticks(output: str, pid: int) -> int:
-    match = re.fullmatch(r"(\d+) \([^\n]*\) ([^\n]+)\s*", output.strip())
-    _require(match is not None and int(match[1]) == pid, "invalid /proc stat PID")
-    assert match is not None
-    fields = match[2].split()
-    _require(
-        len(fields) >= 20 and fields[19].isdecimal() and int(fields[19]) > 0,
-        "invalid /proc start_ticks",
-    )
-    return int(fields[19])
 
 
 def _deadline(timeout: float, maximum: float) -> float:
@@ -576,6 +565,8 @@ class AndroidPermissionController:
         """Read current user0 grants through the journaled ADB boundary."""
         with self._action(label) as (action, deadline):
             grants = self._permissions(action, deadline)
+            if self.uid is None:
+                self.uid = action["uid"]
             self.document["uid"] = self.uid
             return dict(grants)
 
@@ -591,6 +582,9 @@ class AndroidPermissionController:
         )
         with self._action(label) as (action, deadline):
             current = self._permissions(action, deadline)
+            if self.uid is None:
+                self.uid = action["uid"]
+            self.document["uid"] = self.uid
             for permission in PERMISSIONS:
                 if current[permission] != target[permission]:
                     self._change(

@@ -149,15 +149,10 @@ def require_plan_receipt(
 
 
 def require_shutdown_resources(receipt: dict, driver: str) -> None:
-    if driver == receipts.TAURI.driver:
-        resources = receipt.get("resources")
-        if (
-            not isinstance(resources, dict)
-            or not {"callbacks", "connections", "pending_io", "peripherals"}
-            <= resources.keys()
-            or any(type(v) is not int or v != 0 for v in resources.values())
-        ):
-            raise ValueError("missing or nonzero Tauri shutdown resources")
+    if driver == receipts.TAURI.driver and not receipts.is_zero_shutdown_resources(
+        receipt.get("resources")
+    ):
+        raise ValueError("missing or nonzero Tauri shutdown resources")
 
 
 def decode_projection(

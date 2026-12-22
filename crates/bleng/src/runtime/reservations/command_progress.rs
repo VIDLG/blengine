@@ -1,4 +1,7 @@
-use bleng_core::{BleEvent, BleEventError, CommandId};
+use bleng_core::{
+    BleEvent, BleEventError, CommandId, ConnectionId, GattCharacteristicId, GattSessionId,
+    SubscriptionId,
+};
 
 use crate::{runtime::shared::CompletionObserver, waiter::WaiterError};
 
@@ -7,10 +10,26 @@ use super::cancellation::{CancellationDecision, CancellationState};
 /// Maximum number of callbacks retained for one command before dispatch is
 /// acknowledged.
 const MAX_BUFFERED_DISPATCH_EVENTS_PER_COMMAND: usize = 64;
+/// Sub-budget for high-rate data callbacks (`AdvertisementObserved` / `NotificationReceived`) so
+/// bursts can never exhaust the reserved slots needed by control/terminal callbacks.
+const MAX_BUFFERED_DISPATCH_DATA_EVENTS_PER_COMMAND: usize = 48;
+
+fn is_high_rate_data_event(event: &BleEvent) -> bool {
+    matches!(
+        event,
+        BleEvent::AdvertisementObserved { .. } | BleEvent::NotificationReceived { .. }
+    )
+}
 
 #[derive(Debug)]
 pub(in crate::runtime) enum ReconciliationFault {
     BufferOverflow,
+    NotificationOverflow {
+        connection_id: ConnectionId,
+        gatt_session_id: GattSessionId,
+        subscription_id: SubscriptionId,
+        characteristic_id: GattCharacteristicId,
+    },
     UnexpectedNotificationMode,
     DispatchEvidenceConflict,
 }
@@ -130,7 +149,44 @@ impl CommandProgress {
         &mut self,
         event: BleEvent,
     ) -> Result<(), ReconciliationFault> {
-        if self.dispatch_pending_events.len() >= MAX_BUFFERED_DISPATCH_EVENTS_PER_COMMAND {
+        if is_high_rate_data_event(&event) {
+            let buffered_data = self
+                .dispatch_pending_events
+                .iter()
+                .filter(|existing| is_high_rate_data_event(existing))
+                .count();
+            if buffered_data >= MAX_BUFFERED_DISPATCH_DATA_EVENTS_PER_COMMAND
+                || self.dispatch_pending_events.len() >= MAX_BUFFERED_DISPATCH_EVENTS_PER_COMMAND
+            {
+                return match event {
+                    BleEvent::AdvertisementObserved { .. } => Ok(()),
+                    BleEvent::NotificationReceived {
+                        connection_id,
+                        gatt_session_id,
+                        subscription_id,
+                        characteristic_id,
+                        ..
+                    } => {
+                        if super::has_earlier_subscription_terminal(
+                            &self.dispatch_pending_events,
+                            connection_id,
+                            gatt_session_id,
+                            subscription_id,
+                        ) {
+                            Ok(())
+                        } else {
+                            Err(ReconciliationFault::NotificationOverflow {
+                                connection_id,
+                                gatt_session_id,
+                                subscription_id,
+                                characteristic_id,
+                            })
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+            }
+        } else if self.dispatch_pending_events.len() >= MAX_BUFFERED_DISPATCH_EVENTS_PER_COMMAND {
             return Err(ReconciliationFault::BufferOverflow);
         }
         self.dispatch_pending_events.push(event);

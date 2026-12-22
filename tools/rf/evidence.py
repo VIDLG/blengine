@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import os
 import re
 import stat
@@ -22,7 +21,6 @@ import sys
 import time
 import zipfile
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -35,23 +33,53 @@ from tools.io import evidence_files, evidence_io
 from tools.io.capture import publish_new_json
 from tools.io.digest import sha256_file
 from tools.rf.native_codec import checked_bytes, exact_match, hex_digest
+from tools.rf.spec import (  # noqa: F401 - canonical re-exports for RF callers
+    AUTO_CONNECT_SCENE,
+    BACKGROUND_SCENE,
+    CANCEL_CONNECT_SCENE,
+    CANCELLATION_SCENE,
+    CCC_DISABLE_REJECT_SCENE,
+    CCC_ENABLE_REJECT_SCENE,
+    CONNECT_FAILURE_SCENE,
+    DESCRIPTOR_IO_SCENE,
+    DISCONNECT_SCENE,
+    FAULT_KINDS,
+    FAULT_SPECS,
+    INDICATION_SCENE,
+    INVENTORY_ADOPT_SCENE,
+    IO_SCENE,
+    LINK_FACTS_SCENE,
+    MANAGED_PLATFORMS,
+    MANAGED_SURFACES,
+    NOTIFICATION_SCENE,
+    ORDER,
+    RECOVERY_SCENE,
+    RECOVERY_TEN_SCENE,
+    REJECT_ATT_RESULT,
+    SCAN_SCENE,
+    SCENES,
+    TRACE,
+    WRITE_REJECT_SCENE,
+    SceneEvidence,
+    SceneSequenceError,
+    phases_for,
+    recovery_trace,
+    require_order,
+    select_order,
+    select_tier,
+)
+from tools.scenes.receipts import is_zero_shutdown_resources
 
 SCOPE = "bleng-rf-mobile-scene-v2"
 SESSION_SCOPE = "bleng-rf-mobile-session-v2"
 IOS_SESSION_SCOPE = "ios-scene-session"
 ANDROID_SESSION_SCOPE = "android-scene-session"
 BUNDLE_SCHEMA_VERSION = 2
-MAX_SECONDS = 120
 MAX_JSON_BYTES = 2 * 1024 * 1024
 MAX_APK_BYTES = 512 * 1024 * 1024
 MAX_APK_EXPANDED_BYTES = 1024 * 1024 * 1024
 MAX_APK_ENTRIES = 50_000
 
-MANAGED_PLATFORMS = ("android", "ios")
-MANAGED_SURFACES = ("rn", "tauri", "flutter")
-
-IOS_NATIVE_DRIVER_KIND = "ios-xctest-in-process"
-ANDROID_NATIVE_DRIVER_KIND = "android-uiautomator-in-process"
 TAURI_IOS_DRIVER_KIND = "tauri-ios-webview-in-process"
 TAURI_ANDROID_DRIVER_KIND = "tauri-android-webview-in-process"
 RN_INPROC_IOS_DRIVER_KIND = "rn-js-in-process-ios"
@@ -60,8 +88,6 @@ FLUTTER_INPROC_IOS_DRIVER_KIND = "flutter-dart-in-process-ios"
 FLUTTER_INPROC_ANDROID_DRIVER_KIND = "flutter-dart-in-process-android"
 
 DRIVER_KINDS = (
-    IOS_NATIVE_DRIVER_KIND,
-    ANDROID_NATIVE_DRIVER_KIND,
     TAURI_IOS_DRIVER_KIND,
     TAURI_ANDROID_DRIVER_KIND,
     RN_INPROC_IOS_DRIVER_KIND,
@@ -69,6 +95,15 @@ DRIVER_KINDS = (
     FLUTTER_INPROC_IOS_DRIVER_KIND,
     FLUTTER_INPROC_ANDROID_DRIVER_KIND,
 )
+
+DRIVER_KINDS_BY_TARGET: dict[tuple[str, str], frozenset[str]] = {
+    ("rn", "ios"): frozenset({RN_INPROC_IOS_DRIVER_KIND}),
+    ("rn", "android"): frozenset({RN_INPROC_ANDROID_DRIVER_KIND}),
+    ("tauri", "ios"): frozenset({TAURI_IOS_DRIVER_KIND}),
+    ("tauri", "android"): frozenset({TAURI_ANDROID_DRIVER_KIND}),
+    ("flutter", "ios"): frozenset({FLUTTER_INPROC_IOS_DRIVER_KIND}),
+    ("flutter", "android"): frozenset({FLUTTER_INPROC_ANDROID_DRIVER_KIND}),
+}
 
 
 class ScanEvidenceError(RuntimeError):
@@ -79,71 +114,6 @@ def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ScanEvidenceError(message)
 
-
-@dataclass(frozen=True)
-class SceneEvidence:
-    """One managed mobile UI scene's evidence vocabulary."""
-
-    name: str
-    rf: str
-    trace: tuple[str, ...]
-    characteristic_role: str | None = None
-    kind: str = "scan"
-    cycles: int | None = None
-    min_seconds: int | None = None
-
-    def scope(self, platform: str) -> str:
-        """The outer producer scope for one platform's managed lane."""
-        if platform not in MANAGED_PLATFORMS:
-            raise ValueError(f"unknown managed platform {platform!r}")
-        return f"formal-{platform}-managed-{self.name}"
-
-    @property
-    def inner_scope(self) -> str:
-        """The prepared run's own scope; platform-agnostic because the run is shared."""
-        return f"formal-rn-prepared-{self.name}"
-
-
-SCAN_SCENE = SceneEvidence(
-    name="scan",
-    rf="scan-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "closed",
-    ),
-)
-_SUBSCRIPTION_TRACE = (
-    "idle",
-    "started",
-    "scan:running",
-    "scan:advertisement-matched",
-    "scan:stopped",
-    "link:connected",
-    "gatt:ready",
-    "notify:subscribed",
-    "notify:value-matched",
-    "notify:disabled",
-    "notify:ended",
-    "closed",
-)
-NOTIFICATION_SCENE = SceneEvidence(
-    name="notification",
-    rf="notification-ui-observation",
-    trace=_SUBSCRIPTION_TRACE,
-    characteristic_role="updates",
-    kind="subscription",
-)
-INDICATION_SCENE = SceneEvidence(
-    name="indication",
-    rf="indication-ui-observation",
-    trace=_SUBSCRIPTION_TRACE,
-    characteristic_role="indications",
-    kind="subscription",
-)
 
 GATT_VALUE_TEXT = re.compile(
     r"[0-9]{1,3} bytes \[(?:[0-9a-f]{2}(?: [0-9a-f]{2})*(?: …)?)?\]"
@@ -168,361 +138,6 @@ def att_status_token(text: str) -> str | None:
         return identity[1]
     marker = _ATT_MARKER.search(text)
     return marker[2] if marker is not None else None
-
-
-IO_SCENE = SceneEvidence(
-    name="io",
-    rf="io-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "link:connected",
-        "gatt:ready",
-        "io:read-initial",
-        "io:written",
-        "io:readback",
-        "io:written-no-response",
-        "io:readback-no-response",
-        "rssi:observed",
-        "closed",
-    ),
-    characteristic_role="read-write",
-    kind="io",
-)
-CANCELLATION_SCENE = SceneEvidence(
-    name="cancellation",
-    rf="cancellation-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "link:connected",
-        "gatt:ready",
-        "read:held",
-        "read:queued",
-        "cancel:queued-accepted",
-        "read:active-completed",
-        "read:recovered",
-        "closed",
-    ),
-    characteristic_role="read-write",
-    kind="cancellation",
-)
-WRITE_REJECT_SCENE = SceneEvidence(
-    name="write-reject",
-    rf="write-reject-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "link:connected",
-        "gatt:ready",
-        "read:initial",
-        "write:held",
-        "write:rejected",
-        "value:unchanged",
-        "write:recovered",
-        "value:stored",
-        "closed",
-    ),
-    characteristic_role="read-write",
-    kind="write-reject",
-)
-CCC_ENABLE_REJECT_SCENE = SceneEvidence(
-    name="ccc-enable-reject",
-    rf="ccc-enable-reject-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "link:connected",
-        "gatt:ready",
-        "notify:held",
-        "notify:rejected",
-        "notify:recovered",
-        "notify:value-matched",
-        "notify:disabled",
-        "notify:ended",
-        "closed",
-    ),
-    characteristic_role="updates",
-    kind="ccc-enable-reject",
-)
-CCC_DISABLE_REJECT_SCENE = SceneEvidence(
-    name="ccc-disable-reject",
-    rf="ccc-disable-reject-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "link:connected",
-        "gatt:ready",
-        "notify:subscribed",
-        "notify:value-matched",
-        "notify:held",
-        "notify:rejected",
-        "notify:probed",
-        "notify:recovered",
-        "notify:ended",
-        "closed",
-    ),
-    characteristic_role="updates",
-    kind="ccc-disable-reject",
-)
-FAULT_KINDS = frozenset(
-    scene.kind
-    for scene in (
-        CANCELLATION_SCENE,
-        WRITE_REJECT_SCENE,
-        CCC_ENABLE_REJECT_SCENE,
-        CCC_DISABLE_REJECT_SCENE,
-    )
-)
-DISCONNECT_SCENE = SceneEvidence(
-    name="disconnect",
-    rf="disconnect-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "link:connected",
-        "gatt:ready",
-        "read:initial",
-        "notify:subscribed",
-        "notify:value-matched",
-        "link:end-requested",
-        "notify:ended",
-        "link:silent",
-        "controls:withdrawn",
-        "closed",
-    ),
-    characteristic_role="updates",
-    kind="disconnect",
-)
-BACKGROUND_SCENE = SceneEvidence(
-    name="background",
-    rf="background-subscription-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "link:connected",
-        "gatt:ready",
-        "notify:subscribed",
-        "notify:value-matched",
-        "notify:backgrounded",
-        "notify:resumed",
-        "notify:value-after-resume",
-        "closed",
-    ),
-    characteristic_role="updates",
-    kind="background",
-    min_seconds=120,
-)
-CONNECT_FAILURE_SCENE = SceneEvidence(
-    name="connect-failure",
-    rf="connect-failure-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "peer:withdrawn",
-        "connect:refused",
-        "link:absent",
-        "link:silent",
-        "controls:withdrawn",
-        "closed",
-    ),
-    kind="connect-failure",
-)
-CANCEL_CONNECT_SCENE = SceneEvidence(
-    name="cancel-connect",
-    rf="cancel-connect-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "peer:withdrawn",
-        "connect:cancelled",
-        "link:absent",
-        "link:silent",
-        "controls:withdrawn",
-        "closed",
-    ),
-    kind="cancel-connect",
-)
-LINK_FACTS_SCENE = SceneEvidence(
-    name="link-facts",
-    rf="link-facts-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "link:connected",
-        "mtu:observed",
-        "mtu:request-answered",
-        "mtu:re-queried",
-        "phy:observed",
-        "phy:request-answered",
-        "phy:re-queried",
-        "priority:answered",
-        "cache:refresh-answered",
-        "gatt:recovered",
-        "gatt:large-mtu-io",
-        "closed",
-    ),
-    characteristic_role="read-write",
-    kind="link-facts",
-)
-DESCRIPTOR_IO_SCENE = SceneEvidence(
-    name="descriptor-io",
-    rf="descriptor-io-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "link:connected",
-        "gatt:ready",
-        "cccd:initial",
-        "notify:subscribed",
-        "cccd:enabled",
-        "notify:disabled",
-        "cccd:cleared",
-        "cccd:write-answered",
-        "cccd:unchanged",
-        "cud:initial",
-        "cud:written",
-        "cud:readback",
-        "closed",
-    ),
-    characteristic_role="updates",
-    kind="descriptor-io",
-)
-INVENTORY_ADOPT_SCENE = SceneEvidence(
-    name="inventory-adopt",
-    rf="inventory-adopt-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "link:connected",
-        "devices:listed",
-        "devices:peer-connected",
-        "adopt:answered",
-        "adopt:platform-answered",
-        "devices:bonded-answered",
-        "devices:companion-answered",
-        "link:disconnected",
-        "link:reconnected-no-scan",
-        "closed",
-    ),
-    kind="inventory-adopt",
-)
-AUTO_CONNECT_SCENE = SceneEvidence(
-    name="auto-connect",
-    rf="auto-connect-ui-observation",
-    trace=(
-        "idle",
-        "started",
-        "scan:running",
-        "scan:advertisement-matched",
-        "scan:stopped",
-        "peer:withdrawn",
-        "auto:connected",
-        "closed",
-    ),
-    kind="auto-connect",
-)
-
-
-def recovery_trace(cycles: int) -> tuple[str, ...]:
-    """The trace of an N-cycle same-owner recovery, derived from cycle count."""
-    if type(cycles) is not int or not 1 <= cycles <= 10:
-        raise ValueError("recovery cycles must be an integer in [1, 10]")
-    trace: list[str] = ["idle", "started"]
-    for n in range(cycles):
-        trace.extend(
-            (
-                f"cycle:{n}:scan",
-                f"cycle:{n}:link",
-                f"cycle:{n}:dropped",
-                f"cycle:{n}:announced",
-            )
-        )
-        if n == 0:
-            trace.extend(("cycle:0:silent", "cycle:0:controls-withdrawn"))
-    trace.append("closed")
-    return tuple(trace)
-
-
-RECOVERY_SCENE = SceneEvidence(
-    name="recovery",
-    rf="recovery-ui-observation",
-    trace=recovery_trace(3),
-    characteristic_role="read-write",
-    kind="recovery",
-    cycles=3,
-    min_seconds=300,
-)
-RECOVERY_TEN_SCENE = SceneEvidence(
-    name="recovery-ten",
-    rf="recovery-ten-ui-observation",
-    trace=recovery_trace(10),
-    characteristic_role="read-write",
-    kind="recovery",
-    cycles=10,
-    min_seconds=1500,
-)
-
-SCENES = {
-    scene.name: scene
-    for scene in (
-        SCAN_SCENE,
-        NOTIFICATION_SCENE,
-        INDICATION_SCENE,
-        IO_SCENE,
-        CANCELLATION_SCENE,
-        RECOVERY_SCENE,
-        RECOVERY_TEN_SCENE,
-        WRITE_REJECT_SCENE,
-        CCC_ENABLE_REJECT_SCENE,
-        CCC_DISABLE_REJECT_SCENE,
-        BACKGROUND_SCENE,
-        DISCONNECT_SCENE,
-        CONNECT_FAILURE_SCENE,
-        CANCEL_CONNECT_SCENE,
-        LINK_FACTS_SCENE,
-        DESCRIPTOR_IO_SCENE,
-        INVENTORY_ADOPT_SCENE,
-        AUTO_CONNECT_SCENE,
-    )
-}
-TRACE = list(SCAN_SCENE.trace)
 
 
 # -- APK structural & native-image verification -------------------------------
@@ -662,18 +277,22 @@ def device_digest(raw_selector: str) -> str:
     ).hexdigest()
 
 
+def _non_empty_str(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ScanEvidenceError(f"{label} must be a non-empty string")
+    return value
+
+
 def _read_regular_json(path: Path, label: str) -> dict[str, Any]:
     if not path.is_file() or path.is_symlink():
         raise ScanEvidenceError(
             f"{label} is missing or not a regular file: {path.name}"
         )
-    raw = path.read_bytes()
-    if len(raw) > MAX_JSON_BYTES:
-        raise ScanEvidenceError(f"{label} exceeds size bound")
     try:
-        doc = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as error:
-        raise ScanEvidenceError(f"{label} is not valid JSON: {error}") from error
+        raw = evidence_io.read_small(path, MAX_JSON_BYTES)
+        doc = evidence_io.strict_json(raw)
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        raise ScanEvidenceError(f"{label} is not valid strict JSON: {error}") from error
     if not isinstance(doc, dict):
         raise ScanEvidenceError(f"{label} root must be a JSON object")
     return doc
@@ -686,6 +305,8 @@ def _verify_idle_inspection(doc: Any, label: str) -> dict[str, Any]:
         require_clean_close(doc, label)
     except RuntimeError as error:
         raise ScanEvidenceError(str(error)) from error
+    hex_digest(doc.get("image_sha256"), f"{label} image_sha256")
+    hex_digest(doc.get("profile_sha256"), f"{label} profile_sha256")
     return doc
 
 
@@ -711,11 +332,24 @@ def publish_scene_bundle(
     _require(scene.name in SCENES, f"unknown scene {scene.name!r}")
     _require(surface in MANAGED_SURFACES, f"unsupported surface {surface!r}")
     _require(platform in MANAGED_PLATFORMS, f"unsupported platform {platform!r}")
-    _require(driver_kind in DRIVER_KINDS, f"unsupported driver_kind {driver_kind!r}")
+    _require(
+        driver_kind in DRIVER_KINDS_BY_TARGET[(surface, platform)],
+        f"driver_kind {driver_kind!r} does not match {(surface, platform)!r}",
+    )
+    _non_empty_str(run_id, "run_id")
+    _non_empty_str(app_id, "app_id")
+    if session_id is not None:
+        _non_empty_str(session_id, "session_id")
     hex_digest(app_sha256, "app_sha256")
     hex_digest(device_sha256, "device_sha256")
     hex_digest(profile_sha256, "profile_sha256")
-    _verify_idle_inspection(fixture_document.get("closing_inspection"), "fixture close")
+    closing = _verify_idle_inspection(
+        fixture_document.get("closing_inspection"), "fixture close"
+    )
+    _require(
+        closing["profile_sha256"] == profile_sha256,
+        "fixture closing profile_sha256 does not match bundle profile_sha256",
+    )
     _require(
         list(observations) == list(scene.trace),
         f"observation trace mismatch for {scene.name}",
@@ -756,13 +390,29 @@ def publish_scene_bundle(
     return bundle
 
 
-def verify_scene_bundle(scene_dir: Path) -> dict[str, Any]:
+def _verify_scene_bundle_detail(
+    scene_dir: Path,
+    *,
+    expected_bundle_sha256: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Fail-closed offline verification of one sealed single-protocol scene directory."""
     if not scene_dir.is_dir() or scene_dir.is_symlink():
         raise ScanEvidenceError(f"scene bundle directory invalid: {scene_dir}")
-    bundle = _read_regular_json(scene_dir / "bundle.json", "bundle.json")
+    bundle_path = scene_dir / "bundle.json"
+    if expected_bundle_sha256 is not None:
+        raw_bundle = checked_bytes(
+            bundle_path, expected_bundle_sha256, limit=MAX_JSON_BYTES
+        )
+        try:
+            bundle = evidence_io.strict_json(raw_bundle)
+        except (UnicodeDecodeError, ValueError) as error:
+            raise ScanEvidenceError(f"bundle.json JSON invalid: {error}") from error
+        _require(isinstance(bundle, dict), "bundle.json must be a JSON object")
+    else:
+        bundle = _read_regular_json(bundle_path, "bundle.json")
     _require(
-        bundle.get("schema_version") == BUNDLE_SCHEMA_VERSION,
+        type(bundle.get("schema_version")) is int
+        and bundle.get("schema_version") == BUNDLE_SCHEMA_VERSION,
         "unsupported bundle schema_version",
     )
     _require(bundle.get("scope") == SCOPE, "unexpected scene bundle scope")
@@ -774,12 +424,24 @@ def verify_scene_bundle(scene_dir: Path) -> dict[str, Any]:
     )
     scene = SCENES[scene_name]
     _require(bundle.get("rf") == scene.rf, "scene rf marker mismatch")
-    _require(bundle.get("surface") in MANAGED_SURFACES, "invalid surface")
-    _require(bundle.get("platform") in MANAGED_PLATFORMS, "invalid platform")
-    _require(bundle.get("driver_kind") in DRIVER_KINDS, "invalid driver_kind")
+    surface = bundle.get("surface")
+    platform = bundle.get("platform")
+    driver_kind = bundle.get("driver_kind")
+    _require(surface in MANAGED_SURFACES, "invalid surface")
+    _require(platform in MANAGED_PLATFORMS, "invalid platform")
+    _require(
+        isinstance(driver_kind, str)
+        and driver_kind in DRIVER_KINDS_BY_TARGET[(surface, platform)],
+        "driver_kind does not match surface/platform",
+    )
+    run_id = _non_empty_str(bundle.get("run_id"), "bundle run_id")
+    app_id = _non_empty_str(bundle.get("app_id"), "bundle app_id")
+    _non_empty_str(bundle.get("profile_id"), "bundle profile_id")
+    if bundle.get("session_id") is not None:
+        _non_empty_str(bundle.get("session_id"), "bundle session_id")
     hex_digest(bundle.get("app_sha256"), "app_sha256")
     hex_digest(bundle.get("device_sha256"), "device_sha256")
-    hex_digest(bundle.get("profile_sha256"), "profile_sha256")
+    profile_sha256 = hex_digest(bundle.get("profile_sha256"), "profile_sha256")
     _require(
         bundle.get("observations") == list(scene.trace),
         "bundle observations do not match canonical scene trace",
@@ -808,9 +470,9 @@ def verify_scene_bundle(scene_dir: Path) -> dict[str, Any]:
             and scene_dir.resolve() not in target.resolve().parents
         ):
             raise ScanEvidenceError(f"artifact escapes scene directory: {rel}")
-        raw = checked_bytes(target, entry["sha256"])
+        raw = checked_bytes(target, entry["sha256"], limit=MAX_JSON_BYTES)
         try:
-            doc = json.loads(raw.decode("utf-8"))
+            doc = evidence_io.strict_json(raw)
         except (UnicodeDecodeError, ValueError) as error:
             raise ScanEvidenceError(f"{key} JSON invalid: {error}") from error
         _require(isinstance(doc, dict), f"{key} must be a JSON object")
@@ -821,42 +483,115 @@ def verify_scene_bundle(scene_dir: Path) -> dict[str, Any]:
         driver_record.get("status") == "passed", "driver record status is not passed"
     )
     _require(driver_record.get("plan") == scene.name, "driver record scene mismatch")
+    _require(driver_record.get("run_id") == run_id, "driver run_id mismatch")
     _require(
-        driver_record.get("run_id") == bundle.get("run_id"), "driver run_id mismatch"
-    )
-    _require(
-        driver_record.get("kind") == bundle.get("driver_kind"),
+        driver_record.get("kind") == driver_kind,
         "driver record kind mismatch",
     )
+    _require(driver_record.get("app_id") == app_id, "driver app_id mismatch")
     _require(
-        driver_record.get("app_id") == bundle.get("app_id"), "driver app_id mismatch"
+        "device" not in driver_record,
+        "driver record must not leak raw device identifier",
     )
+    _require(
+        driver_record.get("device_sha256") == bundle["device_sha256"],
+        "driver record device_sha256 mismatch",
+    )
+    app_hash_key = "app_tree_sha256" if platform == "ios" else "apk_sha256"
+    _require(
+        driver_record.get(app_hash_key) == bundle["app_sha256"],
+        f"driver record {app_hash_key} mismatch",
+    )
+    expected_phases = [phase.name for phase in phases_for(scene)]
+    phases = driver_record.get("phases")
+    _require(
+        isinstance(phases, list)
+        and len(phases) == len(expected_phases)
+        and [phase.get("name") if isinstance(phase, dict) else None for phase in phases]
+        == expected_phases
+        and all(
+            isinstance(phase, dict) and phase.get("status") == "passed"
+            for phase in phases
+        ),
+        "driver record phases missing, mismatched, or not all passed",
+    )
+    if surface == "tauri":
+        _require(
+            is_zero_shutdown_resources(driver_record.get("resources")),
+            "Tauri driver record missing or nonzero shutdown resources",
+        )
 
     fixture_doc = loaded["fixture"]
     _require(
         fixture_doc.get("protocol") == "nrfix-gatt-v1",
         "fixture record must declare single-protocol nrfix-gatt-v1",
     )
-    _verify_idle_inspection(fixture_doc.get("closing_inspection"), "fixture close")
+    _require(fixture_doc.get("scene") == scene.name, "fixture record scene mismatch")
+    _require(fixture_doc.get("run_id") == run_id, "fixture record run_id mismatch")
+    closing = _verify_idle_inspection(
+        fixture_doc.get("closing_inspection"), "fixture close"
+    )
+    _require(
+        closing["profile_sha256"] == profile_sha256,
+        "fixture closing profile_sha256 does not match bundle profile_sha256",
+    )
     if scene.kind in FAULT_KINDS:
+        expected_op, expected_role, expected_decision = FAULT_SPECS[scene.kind]
         hold = driver_record.get("peer_hold")
         _require(isinstance(hold, dict), f"fault scene {scene.name} missing peer_hold")
+        _require(
+            hold.get("operation") == expected_op,
+            f"fault scene {scene.name} peer_hold operation mismatch",
+        )
+        _require(
+            hold.get("role") == expected_role,
+            f"fault scene {scene.name} peer_hold role mismatch",
+        )
+        _require(
+            hold.get("decision") == expected_decision,
+            f"fault scene {scene.name} peer_hold decision mismatch",
+        )
+        held = hold.get("held")
+        _require(
+            isinstance(held, dict) and held.get("event") == "fault-held",
+            f"fault scene {scene.name} missing fault-held evidence",
+        )
         terminal = hold.get("terminal")
         _require(
             isinstance(terminal, dict) and terminal.get("event") == "fault-completed",
             f"fault scene {scene.name} missing fault-completed terminal event",
         )
-        expected_decision = "commit" if scene.kind == "cancellation" else "reject"
         expected_code = FAULT_OUTCOME_CODE[expected_decision]
         _require(
-            terminal.get("outcome") == expected_code,
+            type(terminal.get("outcome")) is int
+            and terminal.get("outcome") == expected_code,
             f"fault scene {scene.name} terminal outcome mismatch",
         )
         if expected_decision == "reject":
             _require(
-                terminal.get("att_code") == 0x0E,
+                type(terminal.get("att_code")) is int
+                and terminal.get("att_code") == REJECT_ATT_RESULT,
                 f"fault scene {scene.name} terminal att_code mismatch",
             )
+        host_actions = fixture_doc.get("host_actions")
+        _require(
+            isinstance(host_actions, list),
+            f"fault scene {scene.name} missing or invalid host_actions list",
+        )
+        action_names = [a.get("action") for a in host_actions if isinstance(a, dict)]
+        expected_resolution = (
+            "hold-release" if expected_decision == "commit" else "hold-reject"
+        )
+        _require(
+            "hold-arm" in action_names and expected_resolution in action_names,
+            f"fault scene {scene.name} missing host fault actions",
+        )
+    return bundle, fixture_doc
+
+
+def verify_scene_bundle(scene_dir: Path) -> dict[str, Any]:
+    """Fail-closed offline verification of one sealed single-protocol scene directory."""
+    bundle, _ = _verify_scene_bundle_detail(scene_dir)
     return bundle
 
 
@@ -920,26 +655,36 @@ def verify_session_bundle(session_dir: Path) -> dict[str, Any]:
         raise ScanEvidenceError(f"session directory invalid: {session_dir}")
     doc = _read_regular_json(session_dir / "session.json", "session.json")
     _require(
-        doc.get("schema_version") == BUNDLE_SCHEMA_VERSION,
+        type(doc.get("schema_version")) is int
+        and doc.get("schema_version") == BUNDLE_SCHEMA_VERSION,
         "unsupported session schema_version",
     )
     _require(doc.get("scope") == SESSION_SCOPE, "unexpected session scope")
     _require(doc.get("verdict") == "passed", "session did not pass")
     _require(doc.get("surface") in MANAGED_SURFACES, "invalid surface")
-    _require(doc.get("platform") in MANAGED_PLATFORMS, "invalid platform")
+    platform = doc.get("platform")
+    _require(platform in MANAGED_PLATFORMS, "invalid platform")
+    session_id = _non_empty_str(doc.get("session_id"), "session_id")
+    _non_empty_str(doc.get("app_id"), "session app_id")
     hex_digest(doc.get("app_sha256"), "app_sha256")
     hex_digest(doc.get("device_sha256"), "device_sha256")
     pre = _verify_idle_inspection(doc.get("preflight_inspection"), "preflight inspect")
     post = _verify_idle_inspection(
         doc.get("postflight_inspection"), "postflight inspect"
     )
-    for field in ("image_sha256", "profile_sha256"):
-        if field in pre or field in post:
-            exact_match(pre.get(field), post.get(field))
+    exact_match(pre["image_sha256"], post["image_sha256"])
+    exact_match(pre["profile_sha256"], post["profile_sha256"])
+    expected_phone_scope = (
+        IOS_SESSION_SCOPE if platform == "ios" else ANDROID_SESSION_SCOPE
+    )
     phone = doc.get("phone_release")
     _require(
-        isinstance(phone, dict) and phone.get("status") == "released",
-        "session phone release proof is not released",
+        isinstance(phone, dict)
+        and phone.get("status") == "released"
+        and phone.get("session_id") == session_id
+        and phone.get("scope") == expected_phone_scope
+        and phone.get("cleanup_errors") == [],
+        "session phone release proof is not cleanly released for this session",
     )
     order = doc.get("order")
     children = doc.get("children")
@@ -950,7 +695,45 @@ def verify_session_bundle(session_dir: Path) -> dict[str, Any]:
         and len(order) == len(children),
         "session order/children mismatch",
     )
+    _require(
+        all(isinstance(name, str) and name in SCENES for name in order),
+        "session order contains unknown scene",
+    )
+    _require(len(set(order)) == len(order), "duplicate scene in session order")
+    try:
+        require_order(order)
+    except ValueError as error:
+        raise ScanEvidenceError(f"invalid session scene order: {error}") from error
+    selection = doc.get("selection")
+    _require(isinstance(selection, dict), "session selection must be an object")
+    sel_scene = selection.get("scene")
+    sel_tier = selection.get("tier")
+    sel_only = selection.get("only")
+    for sel_name, sel_value in (
+        ("scene", sel_scene),
+        ("tier", sel_tier),
+        ("only", sel_only),
+    ):
+        _require(
+            sel_value is None or isinstance(sel_value, str),
+            f"session selection {sel_name} must be a string or null",
+        )
+    if sel_scene is not None:
+        _require(
+            sel_tier is None and sel_only is None and order == [sel_scene],
+            "session order does not match single-scene selection",
+        )
+    else:
+        try:
+            expected_order = list(select_order(select_tier(ORDER, sel_tier), sel_only))
+        except (ValueError, SceneSequenceError) as error:
+            raise ScanEvidenceError(f"invalid session selection: {error}") from error
+        _require(
+            order == expected_order,
+            "session order does not match declared selection",
+        )
     seen_run_ids: set[str] = set()
+    seen_paths: set[str] = set()
     for expected_scene, child in zip(order, children, strict=True):
         _require(isinstance(child, dict), "child entry must be an object")
         _require(child.get("scene") == expected_scene, "child scene order mismatch")
@@ -958,12 +741,21 @@ def verify_session_bundle(session_dir: Path) -> dict[str, Any]:
         pin = child.get("bundle_sha256")
         _require(isinstance(rel, str) and isinstance(pin, str), "invalid child pointer")
         evidence_files.safe_name(rel, require=_require)
+        _require(rel not in seen_paths, f"duplicate child path in session: {rel}")
+        seen_paths.add(rel)
         child_dir = session_dir / rel
-        checked_bytes(child_dir / "bundle.json", pin)
-        verified = verify_scene_bundle(child_dir)
+        verified, child_fixture = _verify_scene_bundle_detail(
+            child_dir, expected_bundle_sha256=pin
+        )
+        child_closing = _verify_idle_inspection(
+            child_fixture.get("closing_inspection"), "child fixture close"
+        )
+        exact_match(child_closing["image_sha256"], pre["image_sha256"])
+        exact_match(child_closing["profile_sha256"], pre["profile_sha256"])
         _require(verified["scene"] == expected_scene, "child bundle scene mismatch")
         _require(verified["surface"] == doc["surface"], "child surface mismatch")
-        _require(verified["platform"] == doc["platform"], "child platform mismatch")
+        _require(verified["platform"] == platform, "child platform mismatch")
+        _require(verified["app_id"] == doc["app_id"], "child app_id mismatch")
         _require(
             verified["app_sha256"] == doc["app_sha256"], "child app_sha256 mismatch"
         )
@@ -971,10 +763,10 @@ def verify_session_bundle(session_dir: Path) -> dict[str, Any]:
             verified["device_sha256"] == doc["device_sha256"],
             "child device_sha256 mismatch",
         )
-        _require(
-            verified["session_id"] == doc["session_id"], "child session_id mismatch"
-        )
-        run_id = verified["run_id"]
+        _require(verified["session_id"] == session_id, "child session_id mismatch")
+        run_id = _non_empty_str(verified.get("run_id"), "child run_id")
+        _require(child.get("run_id") == run_id, "child entry run_id mismatch")
+        _require(child.get("verdict") == "passed", "child entry verdict is not passed")
         _require(run_id not in seen_run_ids, "duplicate child run_id in session")
         seen_run_ids.add(run_id)
     return doc
@@ -982,6 +774,8 @@ def verify_session_bundle(session_dir: Path) -> dict[str, Any]:
 
 def verify_path(target: Path) -> dict[str, Any]:
     """Verify either a batched `session.json` directory or a single `bundle.json` directory."""
+    if target.is_symlink():
+        raise ScanEvidenceError(f"evidence target must not be a symlink: {target}")
     if (target / "session.json").is_file():
         return verify_session_bundle(target)
     if (target / "bundle.json").is_file():
@@ -1000,6 +794,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         with rf_runtime():
             runtime_identity()
             started = time.monotonic()
+            if args.target.is_symlink():
+                raise ScanEvidenceError(
+                    f"evidence target must not be a symlink: {args.target}"
+                )
             result = verify_path(args.target.resolve())
             elapsed = time.monotonic() - started
     except (OSError, ValueError, ScanEvidenceError, RuntimeError) as error:

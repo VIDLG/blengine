@@ -210,6 +210,15 @@ impl ConnectionReservations {
         }
     }
 
+    pub(super) fn matches_disconnect_command(
+        &self,
+        connection_id: ConnectionId,
+        command_id: CommandId,
+    ) -> bool {
+        self.reserved_for_conn(connection_id)
+            .is_some_and(|connection| connection.matches_disconnect_command(command_id))
+    }
+
     pub(super) fn survives_disconnect(
         &self,
         connection_id: ConnectionId,
@@ -395,19 +404,19 @@ impl ConnectionReservations {
     /// command route that can now be removed from the coordinator.
     pub(in crate::runtime) fn retire_completed_with_failed_disconnects(
         &mut self,
-    ) -> (Vec<CommandId>, Vec<ConnectionId>) {
+    ) -> (Vec<CommandId>, Vec<(ConnectionId, CommandId)>) {
         let mut retired = Vec::new();
         let mut failed_disconnects = Vec::new();
         self.by_peripheral.retain(|_, connection| {
-            let (ops, disconnect_failed) = connection.retire_completed_operations();
+            let (ops, failed_disconnect) = connection.retire_completed_operations();
             retired.extend(ops);
             if connection.is_retirable() {
                 connection.confirm_retired();
                 retired.extend(connection.command_ids());
                 false
             } else {
-                if disconnect_failed {
-                    failed_disconnects.push(connection.connection_id());
+                if let Some(command_id) = failed_disconnect {
+                    failed_disconnects.push((connection.connection_id(), command_id));
                 }
                 true
             }

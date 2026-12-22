@@ -34,7 +34,6 @@ import re
 import tempfile
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
@@ -51,22 +50,30 @@ from tools.rf.evidence import (
     GATT_VALUE_TEXT,
     SceneEvidence,
     att_status_token,
+    device_digest,
     render_gatt_value,
 )
 from tools.rf.plans import (
     CCC_BITS,
     CONTROLS_REQUIRING_LINK,
-    DESCRIPTOR_TARGET_KEYS,
     PASSIVE_SILENCE_SECONDS,
     handoff_step,
     plans,
     require_descriptor_target,
 )
 from tools.rf.receipt import decode_projection, require_plan_receipt
+from tools.rf.spec import (
+    FAULT_SPECS,
+    GATT_TARGET_KEYS,
+    PHASES,
+    PLANNED_SCENES,
+    REJECT_ATT_RESULT,
+    REPEATING_SCENES,
+    SUBSCRIPTION_KINDS,
+    Phase,
+    phases_for,
+)
 from tools.scenes import receipts
-
-# Standard Bluetooth Core Spec ATT error code used for firmware-injected rejections (Unlikely Error).
-REJECT_ATT_RESULT = 0x0E
 
 
 def _remaining(deadline: float) -> float:
@@ -78,154 +85,6 @@ def _remaining(deadline: float) -> float:
     return remaining
 
 
-@dataclass(frozen=True)
-class Phase:
-    """One run of the App, and the host action that must precede it.
-
-    `name` is both the record key and the plan's identity (`<scene>.<phase>`, except the
-    single-phase scan scene). `host` names an action the host performs between phases; the
-    driver performs it under the envelope's own ownership guard, so the fixture is only
-    touched while this run still owns the App and the phone.
-    """
-
-    name: str
-    host: str | None = None
-
-
-PHASES: dict[str, tuple[Phase, ...]] = {
-    "scan": (Phase("scan"),),
-    "io": (Phase("io"),),
-    "notification": (Phase("subscribe"), Phase("collect", host="publish")),
-    "indication": (Phase("subscribe"), Phase("collect", host="publish")),
-    # A held read, a queued read cancelled behind it, and the read that completes after the
-    # peer releases the hold are separate runs of the App because the *host* has to act
-    # between them. The first phase only opens the link: the fixture refuses to hold a read
-    # before it has a connected peer, so arming cannot precede the connection.
-    "cancellation": (
-        Phase("open"),
-        Phase("hold", host="hold-arm"),
-        Phase("queue", host="hold-verify"),
-        Phase("settle", host="hold-release"),
-    ),
-    # The peer parks the exact write and then refuses it: two host actions (arm, refuse) and
-    # three runs of the App — state the value, dispatch the parked write, then observe the
-    # refusal and the recovery.
-    "write-reject": (
-        Phase("open"),
-        Phase("dispatch", host="hold-arm"),
-        Phase("settle", host="hold-reject"),
-    ),
-    # The peer parks the subscription's own CCC write and refuses it: one enable, one retry,
-    # then the value the host emits is the only proof the recovered lane works.
-    "ccc-enable-reject": (
-        Phase("open"),
-        Phase("enable", host="hold-arm"),
-        Phase("settle", host="hold-reject"),
-        Phase("collect", host="publish"),
-    ),
-    # The mirror: the peer refuses the *disable*, so the App must not claim the subscription
-    # ended; the host then emits a second value so one probe genuinely decides whether this
-    # platform kept delivering, then a real disable ends the lane.
-    "ccc-disable-reject": (
-        Phase("open"),
-        Phase("subscribe"),
-        # The host emits between the two: a value can only reach an established subscription.
-        Phase("value", host="publish"),
-        Phase("hold", host="hold-arm"),
-        Phase("reject", host="hold-reject"),
-        Phase("probe", host="publish"),
-    ),
-    # The App's own end of a link it proved it could carry: the host emits once so the
-    # subscription is a live lane rather than a stored phase, then the operator's command
-    # ends the link and everything the link owned with it.
-    "disconnect": (
-        Phase("open"),
-        Phase("value", host="publish"),
-        Phase("sever"),
-    ),
-    # A connect the peer cannot answer. The host's withdrawal is between the two runs of the
-    # App: the scan must have matched first (the App needs an advertisement to address), and
-    # the withdrawal must be proved before the attempt, or the attempt measures the peer's
-    # presence instead of its absence.
-    "connect-failure": (
-        Phase("open"),
-        Phase("attempt", host="withdraw"),
-    ),
-    # Cancelling an in-flight connect while the peer is withdrawn, then resuming advertising
-    # and proving no ghost initiator hijacks the peer.
-    "cancel-connect": (
-        Phase("open"),
-        Phase("cancel", host="withdraw"),
-        Phase("settle", host="resume"),
-    ),
-    # Facts about the link itself plus post-refresh GATT re-discovery & read-only verification.
-    "link-facts": (Phase("facts"),),
-    # The peer's descriptor state across a subscription's whole life. One process, no host
-    # action: every step is a command the App submits and a reading it publishes.
-    "descriptor-io": (Phase("descriptor"),),
-    # Unified inventory + adopt + no-scan reconnect: query connected/bonded/companion
-    # inventories, adopt key and platform identity, disconnect, let peer resume advertising,
-    # then reconnect without scanning.
-    "inventory-adopt": (
-        Phase("open"),
-        Phase("reconnect", host="resume"),
-    ),
-    # A standing "connect when the peer appears" request. The peer is withdrawn *before* the
-    # request, so a link cannot be the plain connect path: it can only appear because the
-    # platform was waiting while the peer was gone. The host restores the peer between phases.
-    "auto-connect": (
-        Phase("open"),
-        Phase("arm", host="withdraw"),
-        Phase("settle", host="resume"),
-    ),
-    # The link and its subscription must outlive a background/foreground cycle: the App is
-    # sent away, the host emits while it is away, and the value is only observable after it
-    # returns. That ordering is the whole claim, so each part is its own phase.
-    "background": (
-        Phase("open"),
-        Phase("subscribe"),
-        Phase("value", host="publish"),
-        Phase("away"),
-        Phase("back", host="publish"),
-    ),
-}
-# A repeating scene states its own phase list: one scan phase and one announce phase per
-# cycle, with the host's drop between them and its resume before the next cycle. Deriving it
-# from `scene.cycles` is what keeps the phase list and the trace from disagreeing.
-REPEATING_SCENES = frozenset({"recovery", "recovery-ten"})
-
-
-def phases_for(scene: SceneEvidence) -> tuple[Phase, ...]:
-    """The phase list one scene runs, static or derived from its declared cycle count."""
-    if scene.kind in REPEATING_SCENES:
-        cycles = scene.cycles
-        if type(cycles) is not int or not 1 <= cycles <= 10:
-            raise ValueError("a repeating scene must declare 1..10 cycles")
-        phases: list[Phase] = []
-        for index in range(cycles):
-            if index == 0:
-                phases.append(Phase(f"scan:{index}"))
-            else:
-                phases.append(Phase(f"scan:{index}", host="resume"))
-            phases.append(Phase(f"announce:{index}", host="drop"))
-        return tuple(phases)
-    if scene.name not in PHASES:
-        raise ValueError(
-            f"the {scene.name} scene has no native plan yet; "
-            f"planned: {sorted(PLANNED_SCENES)}"
-        )
-    return PHASES[scene.name]
-
-
-PLANNED_SCENES = frozenset(PHASES) | REPEATING_SCENES
-# What each scene kind must be handed about its GATT target. The lane never chooses a
-# characteristic or a payload: the producer derives both from the fixture profile, and a key
-# a scene does not use is refused rather than ignored.
-# What each fault scene parks inside the firmware. A scene states its own operation and
-# payload: a refused write parks a response write carrying the bytes it will ask for, and a
-# cancellation parks a read.
-
-
 def _ccc_request(mode: str, *, enabled: bool) -> bytes:
     if mode not in CCC_BITS:
         raise ValueError(f"unsupported notification mode {mode!r}")
@@ -233,9 +92,9 @@ def _ccc_request(mode: str, *, enabled: bool) -> bytes:
 
 
 def fault_decision(kind: str) -> str:
-    if kind not in FAULT_KINDS:
+    if kind not in FAULT_SPECS:
         raise ValueError(f"no fault decision for {kind!r}")
-    return "commit" if kind == "cancellation" else "reject"
+    return FAULT_SPECS[kind][2]
 
 
 def _peer_hold_spec(
@@ -371,32 +230,6 @@ class _NativePeerHold:
         }
 
 
-# Which scenes need a subscription target (`uuid`, `mode`, `value`). Stated rather than
-# inferred from a phase name: a CCC scene happens to have a `collect` phase and a read/write
-# scene does not, and a scene's target must never depend on that kind of coincidence.
-SUBSCRIPTION_KINDS = frozenset(
-    {
-        "subscription",
-        "ccc-enable-reject",
-        "ccc-disable-reject",
-        "background",
-        "disconnect",
-        # It subscribes to correlate the peer's CCCD with its own phase, and reads that CCCD
-        # as a descriptor, so it needs both the subscription target and the read target.
-        "descriptor-io",
-    }
-)
-GATT_TARGET_KEYS: dict[str, frozenset[str]] = {
-    "io": frozenset({"uuid", "write", "write_no_response"}),
-    "link-facts": frozenset({"uuid", "write"}),
-    "cancellation": frozenset({"uuid"}),
-    "write-reject": frozenset({"uuid", "write"}),
-    "recovery": frozenset({"uuid"}),
-    # A subscription scene that also reads: the read names the same characteristic the
-    # subscription was established on, so one profile-declared target serves both.
-    "disconnect": frozenset({"uuid"}),
-    "descriptor-io": DESCRIPTOR_TARGET_KEYS,
-}
 # A subscription scene's ledger is the App's own ordered record. Repeats (pulls) are
 # collapsed before comparison, because how many pulls a scan needs is a property of the RF
 # environment, not of the scene.
@@ -929,6 +762,7 @@ class NativeSceneDriver:
         self._subscription = subscription
         self._gatt = gatt
         self._hold: _NativePeerHold | None = None
+        self._advertising_withdrawn = False
         self._host_actions: list[dict[str, Any]] = []
         self._completed_handoffs: list[str] = []
         self._handoff_deadline: float | None = None
@@ -1132,6 +966,9 @@ class NativeSceneDriver:
         if self._handoff_deadline is not None:
             deadline = min(deadline, self._handoff_deadline)
         options = {**options, "deadline": deadline}
+        self._last_lease_renew = (
+            getattr(options.get("fixture"), "_started_at", None) or time.monotonic()
+        )
         expected = [phase.host for phase in self._phases if phase.host is not None]
         completed = self._completed_handoffs
         handoff_error: BaseException | None = None
@@ -1186,8 +1023,7 @@ class NativeSceneDriver:
                             else None
                         )
                         if (
-                            scene.kind in FAULT_KINDS
-                            and merged.get("status") == "passed"
+                            merged.get("status") == "passed"
                             and merged_verdict == "passed"
                         ):
                             require_plan_receipt(
@@ -1432,6 +1268,20 @@ class NativeSceneDriver:
             options["require_app_authority"]()
             _remaining(deadline)
 
+        def maybe_renew_lease() -> None:
+            # Keep long multi-cycle scenes (such as recovery-ten) alive past the DK's lease.
+            spec = getattr(controller, "spec", None)
+            if spec is not None and hasattr(controller, "renew_lease"):
+                renew_after = max(1.0, float(spec.seconds) / 2.0)
+                now = time.monotonic()
+                last_renew = getattr(self, "_last_lease_renew", now)
+                if now - last_renew >= renew_after:
+                    require_authority()
+                    controller.renew_lease(
+                        int(spec.seconds), timeout=min(_remaining(deadline), 15.0)
+                    )
+                    self._last_lease_renew = time.monotonic()
+
         if action == "publish":
             if self._subscription is None:
                 raise RuntimeError("this scene declares no fixture emission")
@@ -1458,6 +1308,7 @@ class NativeSceneDriver:
                     "event": ack,
                 }
             )
+            maybe_renew_lease()
             return
         if action == "drop":
             require_authority()
@@ -1466,6 +1317,7 @@ class NativeSceneDriver:
             )
             require_authority()
             self._host_actions.append({"action": "drop", "event": disconnected})
+            maybe_renew_lease()
             return
         if action == "withdraw":
             require_authority()
@@ -1474,21 +1326,42 @@ class NativeSceneDriver:
                 connectable=False,
                 timeout=_remaining(deadline),
             )
+            self._advertising_withdrawn = True
             require_authority()
             self._host_actions.append({"action": "withdraw", "event": updated})
+            maybe_renew_lease()
             return
         if action == "resume":
             require_authority()
             if self._scene.kind == "inventory-adopt":
                 controller.wait_disconnected(timeout=min(_remaining(deadline), 30.0))
                 require_authority()
-            updated = controller.update_advertising(
-                self._expected_local_name or "RF-Test-A",
-                connectable=True,
-                timeout=_remaining(deadline),
-            )
+            if self._advertising_withdrawn:
+                # Passing empty name/mfg with connectable=True instructs nrfix-dk to reset any
+                # AdvOverride and restore the frozen profile's ADV_IND (with 128-bit service UUID
+                # and manufacturer data) + SCAN_RSP intact.
+                event = controller.update_advertising(
+                    "",
+                    connectable=True,
+                    mfg_company_id=0,
+                    mfg_payload_hex="",
+                    timeout=_remaining(deadline),
+                )
+                self._advertising_withdrawn = False
+            else:
+                # Advertising was never withdrawn (e.g. persistent advertising resumed automatically
+                # after `drop` / `inventory-adopt` disconnect). Query board state to confirm
+                # Advertising mode without overwriting or restarting the frozen profile ADV_IND.
+                event = controller.query_state(timeout=_remaining(deadline))
+                if event.get("mode") != 1 or event.get("active_connections") != 0:
+                    raise RuntimeError(
+                        "fixture did not resume idle advertising after disconnect: "
+                        f"mode={event.get('mode')!r} "
+                        f"active_connections={event.get('active_connections')!r}"
+                    )
             require_authority()
-            self._host_actions.append({"action": "resume", "event": updated})
+            self._host_actions.append({"action": "resume", "event": event})
+            maybe_renew_lease()
             return
         if action in {"hold-arm", "hold-verify", "hold-release", "hold-reject"}:
             hold = self._peer_hold(options)
@@ -1502,6 +1375,7 @@ class NativeSceneDriver:
                 hold.require_held()
                 hold.resolve("reject")
             self._host_actions.append({"action": action, "seq": hold.seq})
+            maybe_renew_lease()
             return
         raise RuntimeError(f"unknown host action {action!r}")
 
@@ -3826,7 +3700,7 @@ class NativeSceneDriver:
             "run_id": self._run_id,
             "kind": self.kind,
             "session_id": self.session,
-            "device": self._device,
+            "device_sha256": device_digest(self._device),
             "app_id": self._app_id,
             **self._artifact(),
             "plan": scene.name,
@@ -3837,6 +3711,8 @@ class NativeSceneDriver:
             if failure is None
             else "".join(format_exception_only(failure)).strip(),
         }
+        if isinstance(self._run_document, dict) and "resources" in self._run_document:
+            record["resources"] = self._run_document["resources"]
         if scene.kind in FAULT_KINDS:
             record["completed_handoffs"] = self._completed_handoffs
             if self._hold is not None:

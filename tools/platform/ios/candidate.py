@@ -23,6 +23,7 @@ from typing import Any
 
 from tools.platform.ios import sdk as ios_sdk
 from tools.platform.ios.app_artifact import fingerprint
+from tools.platform.ios.device import canonical_physical_udid
 
 # The floor `devicectl` enforces on its own `--timeout`; a smaller value is a usage error, not
 # a short wait, so every budget handed to it is checked against this.
@@ -61,10 +62,14 @@ class IosCandidateOwner:
         release_running: bool = False,
         session_id: str | None = None,
     ) -> None:
+        try:
+            canonical_device = canonical_physical_udid(device)
+        except ValueError as exc:
+            raise ValueError(
+                "explicit physical device/run/candidate/App identity required"
+            ) from exc
         if (
-            type(device) is not str
-            or re.fullmatch(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}", device) is None
-            or not ios_sdk._identity_uuid(run_id)
+            not ios_sdk._identity_uuid(run_id)
             or (session_id is not None and not ios_sdk._identity_uuid(session_id))
             or type(expected_sha256) is not str
             or re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None
@@ -83,7 +88,7 @@ class IosCandidateOwner:
         self._bundle_id = bundle_id
         self._executable = executable
         self._phone = phone
-        self._device = device
+        self._device = canonical_device
         if type(release_running) is not bool:
             raise ValueError("release_running requires an explicit boolean")
         self._release_running = release_running
@@ -681,7 +686,7 @@ class IosCandidateOwner:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("iOS candidate cleanup deadline exceeded")
-            return min(5.0, remaining)
+            return min(30.0, remaining)
 
         def phone_guard() -> None:
             budget()
@@ -719,11 +724,12 @@ class IosCandidateOwner:
             if receipt.exists() or receipt.is_symlink():
                 raise RuntimeError("refusing an existing cleanup receipt")
             try:
+                remaining_now = max(0.1, deadline - time.monotonic())
                 ios_sdk.run_logged(
                     command,
                     cwd=self._cwd,
                     log=receipt.with_suffix(".log"),
-                    timeout=budget(),
+                    timeout=min(remaining_now, float(timeout) + 5.0),
                 )
             except Exception as error:
                 try:

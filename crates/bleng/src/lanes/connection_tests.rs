@@ -243,12 +243,50 @@ fn unrelated_disconnect_while_connecting_does_not_clobber_own_operator_disconnec
     let lane = lane();
     lane.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
     lane.expect_operator_disconnect((CONNECT + 1).into(), (CONNECTION + 1).into());
-    lane.clear_operator_disconnect((CONNECTION + 1).into());
+    lane.clear_operator_disconnect((CONNECTION + 1).into(), None);
 
     lane.offer(&connected(Some(CONNECT), CONNECTION));
     lane.offer(&disconnected(None, CONNECTION));
     assert_eq!(
         next_ready(&lane).expect("retained end").reason,
         ConnectionEndReason::Requested
+    );
+}
+
+#[test]
+fn failed_operator_disconnect_preserves_requested_for_correlated_err_only() {
+    let lane = lane();
+    lane.offer(&connected(Some(CONNECT), CONNECTION));
+    lane.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
+    lane.clear_operator_disconnect(CONNECTION.into(), Some(4.into()));
+    // Rejected retry disconnect must not clobber the earlier accepted disconnect's token.
+    lane.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
+    lane.clear_operator_disconnect(CONNECTION.into(), None);
+
+    lane.offer(&BleEvent::ConnectionStateChanged {
+        command_id: Some(4.into()),
+        connection_id: CONNECTION.into(),
+        result: ConnectionStateResult::Err {
+            error: BleEventError {
+                category: BleErrorCategory::Connection,
+                message: "disconnect failed".into(),
+                platform_details: None,
+            },
+        },
+    });
+    assert_eq!(
+        next_ready(&lane).expect("retained end").reason,
+        ConnectionEndReason::Requested
+    );
+
+    // Unsolicited passive loss after a failed disconnect stays Unrequested.
+    let passive = super::ConnectionLane::new(CONNECT.into());
+    passive.offer(&connected(Some(CONNECT), CONNECTION));
+    passive.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
+    passive.clear_operator_disconnect(CONNECTION.into(), Some(4.into()));
+    passive.offer(&disconnected(None, CONNECTION));
+    assert_eq!(
+        next_ready(&passive).expect("retained end").reason,
+        ConnectionEndReason::Unrequested
     );
 }

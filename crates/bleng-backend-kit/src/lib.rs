@@ -62,6 +62,17 @@ pub fn not_supported(detail: &str) -> CommandDispatchError {
     }
 }
 
+/// Classifies a Bluetooth Core Spec Vol 3 Part F ATT error code (`0x01..=0x7F`) into a canonical
+/// [`BleErrorCategory`], returning `fallback` for uncategorized or application-defined ATT codes.
+pub fn att_error_category(att_code: i32, fallback: BleErrorCategory) -> BleErrorCategory {
+    match att_code {
+        0x06 => BleErrorCategory::NotSupported,
+        0x05 | 0x08 | 0x0c | 0x0f => BleErrorCategory::Permission,
+        0x01 | 0x02 | 0x03 | 0x04 | 0x07 | 0x0a | 0x0b | 0x0d | 0x10 => BleErrorCategory::Protocol,
+        _ => fallback,
+    }
+}
+
 /// Canonical diagnostic resource counters reported by `BleBackend::active_resource_counts`.
 pub fn resource_counts(
     callbacks: u64,

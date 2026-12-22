@@ -33,13 +33,53 @@ pub enum ForeignAdapterObservation {
 /// Rust-created, owner-bound adapter observation capability.
 #[derive(uniffi::Object)]
 pub struct CentralAdapterObservation {
-    bleng: Arc<Bleng>,
+    // Weak reference so an idle observer never pins `Bleng` alive or defeats `Bleng::drop()`.
+    bleng: Weak<Bleng>,
     delivery: Arc<AdapterDelivery>,
 }
 
 impl Drop for CentralAdapterObservation {
     fn drop(&mut self) {
         self.delivery.detach();
+    }
+}
+
+/// Shared pull loop for weak-owner observation streams (`CentralAdapterObservation` and
+/// `CentralCompanionPresenceObservation`).
+pub(crate) async fn pull_observation<T, Out, Fut>(
+    bleng: &Weak<Bleng>,
+    timeout_ms: u64,
+    next: Fut,
+    on_item: impl FnOnce(T) -> Out,
+    on_ended: impl FnOnce(ForeignStreamEndReason) -> Out,
+    on_delivery_error: impl FnOnce(StreamDeliveryError) -> OperationFailure,
+) -> Result<Out, BlengFfiError>
+where
+    T: Send + 'static,
+    Fut: std::future::Future<Output = Result<T, StreamDeliveryError>> + Send + 'static,
+{
+    // Drop the upgraded `Arc<Bleng>` before `.await` so a pending observer never pins `Bleng`
+    // alive across a long timeout or prevents `Bleng::drop()` from retiring the owner.
+    type ObservationOutcome<T> = Result<Result<T, StreamDeliveryError>, bleng::BlengError>;
+    type ObservationFuture<T> =
+        std::pin::Pin<Box<dyn std::future::Future<Output = ObservationOutcome<T>> + Send>>;
+
+    let fut: ObservationFuture<T> = match bleng.upgrade() {
+        Some(owner) => Box::pin(owner.observe_with_timeout(timeout_ms, next)),
+        None => Box::pin(async move { Ok(next.await) }),
+    };
+    let outcome = fut.await;
+    match outcome {
+        Ok(Ok(item)) => Ok(on_item(item)),
+        Ok(Err(StreamDeliveryError::OwnerRetired)) => {
+            Ok(on_ended(ForeignStreamEndReason::OwnerClosed))
+        }
+        Ok(Err(StreamDeliveryError::Detached)) => Ok(on_ended(ForeignStreamEndReason::Detached)),
+        Ok(Err(other)) => Err(BlengFfiError::from(on_delivery_error(other))),
+        Err(error) => Err(BlengFfiError::from(bleng_failure(
+            FailureDomain::Observation,
+            error,
+        ))),
     }
 }
 
@@ -57,24 +97,15 @@ impl CentralAdapterObservation {
     ) -> Result<ForeignAdapterObservation, BlengFfiError> {
         let timeout_ms = validate_timeout(timeout_ms)?;
         let delivery = Arc::clone(&self.delivery);
-        match self
-            .bleng
-            .observe_with_timeout(timeout_ms, async move { delivery.next_event().await })
-            .await
-        {
-            Ok(Ok(snapshot)) => Ok(ForeignAdapterObservation::Snapshot { snapshot }),
-            Ok(Err(StreamDeliveryError::OwnerRetired)) => Ok(ForeignAdapterObservation::Ended {
-                reason: ForeignStreamEndReason::OwnerClosed,
-            }),
-            Ok(Err(StreamDeliveryError::Detached)) => Ok(ForeignAdapterObservation::Ended {
-                reason: ForeignStreamEndReason::Detached,
-            }),
-            Ok(Err(other)) => Err(BlengFfiError::from(adapter_delivery_failure(other))),
-            Err(error) => Err(BlengFfiError::from(bleng_failure(
-                FailureDomain::Observation,
-                error,
-            ))),
-        }
+        pull_observation(
+            &self.bleng,
+            timeout_ms,
+            async move { delivery.next_event().await },
+            |snapshot| ForeignAdapterObservation::Snapshot { snapshot },
+            |reason| ForeignAdapterObservation::Ended { reason },
+            adapter_delivery_failure,
+        )
+        .await
     }
 }
 
@@ -99,7 +130,7 @@ impl Central {
         let (bleng, delivery) = self.submit(|bleng| {
             bleng
                 .observe_adapter()
-                .map(|delivery| (Arc::clone(bleng), delivery))
+                .map(|delivery| (Arc::downgrade(bleng), delivery))
                 .map_err(|error| Box::new(adapter_submission_failure(error)))
         })?;
         Ok(Arc::new(CentralAdapterObservation { bleng, delivery }))

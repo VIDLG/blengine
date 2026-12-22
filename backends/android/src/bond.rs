@@ -11,6 +11,8 @@ pub(crate) struct PendingBond {
     pub(crate) command: CommandId,
     pub(crate) connection: u64,
     pub(crate) kind: BondRequestKind,
+    /// Process-unique monotonic token binding any staged Java PIN to this exact request.
+    pub(crate) pin_token: i64,
     pub(crate) watchdog: WatchdogSlot<()>,
 }
 
@@ -83,7 +85,14 @@ pub(crate) fn on_bond_state(
     if !finished {
         return actions;
     }
-    let _ = state.remove_pending_bond(&normalized);
+    if let Some(removed) = state.remove_pending_bond(&normalized)
+        && removed.kind == BondRequestKind::Create
+    {
+        actions.push(NativeAction::ClearPendingPin {
+            address: normalized,
+            token: removed.pin_token,
+        });
+    }
     events.push(bleng_backend_kit::command_completed(command, error));
     if state.pending_bonds.is_empty() {
         actions.push(NativeAction::UnwatchBonds);

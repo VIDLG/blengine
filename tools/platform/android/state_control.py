@@ -1,171 +1,29 @@
-"""Owned, bounded Android radio control with raw OS readback evidence.
+"""Owned, fail-closed Android phone observation lease.
 
-This is a host test tool, not an App/backend API. A successful svc command is
-never evidence that the radio reached a state. Ordinary callers must explicitly
-select a device and retain this controller until their App/fixture work ends.
+This is a host test tool, not an App/backend API. Ordinary callers must explicitly
+select a device and retain this lease until their App/fixture work ends. DUT radio
+toggling is retired; this module owns the per-device lease directory, owner verification,
+and quarantined journal publication only.
 """
 
 from __future__ import annotations
 
 import hashlib
-import math
+import json
 import os
 import re
 import stat
-import subprocess
-import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
-from tools.platform.android import adb
-
 ROOT = Path(__file__).resolve().parents[3]
-STATE = re.compile(
-    r"^\s*state:\s*(ON|OFF|TURNING_ON|TURNING_OFF|BLE_ON|BLE_TURNING_ON|BLE_TURNING_OFF)\s*$",
-    re.MULTILINE,
-)
-ACTION_SECONDS = 20.0
-COMMAND_SECONDS = 5.0
-POLL_SECONDS = 0.1
-MAX_OUTPUT_BYTES = 512 * 1024
-
-
-CONTROL_STATES = (
-    "ON",
-    "OFF",
-    "TURNING_ON",
-    "TURNING_OFF",
-    "BLE_ON",
-    "BLE_TURNING_ON",
-    "BLE_TURNING_OFF",
-)
-CONTROL_STATUSES = ("running", "passed", "failed", "quarantined")
-CONTROL_KEYS = {
-    "schema_version",
-    "platform",
-    "device",
-    "run_id",
-    "status",
-    "initial_state",
-    "final_state",
-    "actions",
-    "primary_error",
-    "cleanup_errors",
-}
-ACTION_KEYS = {
-    "label",
-    "requested_state",
-    "observed_state",
-    "started_monotonic",
-    "confirmed_monotonic",
-    "receipts",
-}
-
-
-def _require(condition: bool, message: str) -> None:
-    if not condition:
-        raise ValueError(message)
-
-
-def _finite(value: Any) -> bool:
-    return type(value) in (int, float) and math.isfinite(value)
-
-
-def verify_state_control(document: Any, run_id: str, device: str) -> None:
-    """Validate a published radio-control journal against its own contract.
-
-    This checks the envelope this module writes: identity binding, status/state
-    vocabulary, action order and receipt shape. It is an unsigned host record,
-    not device attestation, exclusive-radio proof or an RF verdict.
-    """
-    _require(type(document) is dict and set(document) == CONTROL_KEYS, "control schema")
-    _require(
-        document["schema_version"] == 1
-        and type(document["schema_version"]) is int
-        and document["platform"] == "android",
-        "control schema version or platform",
-    )
-    _require(
-        document["device"] == device and document["run_id"] == run_id,
-        "control identity mismatch",
-    )
-    _require(document["status"] in CONTROL_STATUSES, "control status")
-    _require(
-        document["initial_state"] is None or document["initial_state"] == "ON",
-        "control initial state must be ON or unset",
-    )
-    _require(
-        document["final_state"] is None or document["final_state"] in CONTROL_STATES,
-        "control final state",
-    )
-    _require(
-        document["primary_error"] is None or type(document["primary_error"]) is str,
-        "control primary error",
-    )
-    _require(
-        type(document["cleanup_errors"]) is list
-        and all(type(item) is str for item in document["cleanup_errors"]),
-        "control cleanup errors",
-    )
-    actions = document["actions"]
-    _require(type(actions) is list, "control actions")
-    previous = 0.0
-    for action in actions:
-        _require(
-            type(action) is dict and set(action) == ACTION_KEYS, "control action schema"
-        )
-        _require(
-            type(action["label"]) is str and action["label"] != "",
-            "control action label",
-        )
-        _require(action["requested_state"] in CONTROL_STATES, "control requested state")
-        _require(
-            action["observed_state"] is None
-            or action["observed_state"] in CONTROL_STATES,
-            "control observed state",
-        )
-        for key in ("started_monotonic", "confirmed_monotonic"):
-            value = action[key]
-            _require(
-                value is None or (_finite(value) and value >= previous),
-                f"control action {key}",
-            )
-            if value is not None:
-                previous = value
-        receipts = action["receipts"]
-        _require(type(receipts) is list, "control receipts")
-        for receipt in receipts:
-            _require(type(receipt) is dict, "control receipt")
-            _require(
-                type(receipt.get("command")) is list
-                and all(type(part) is str for part in receipt["command"])
-                and _finite(receipt.get("started_monotonic")),
-                "control receipt command/timing",
-            )
-            if "error" in receipt:
-                _require(type(receipt["error"]) is str, "control receipt error")
-                continue
-            _require(
-                type(receipt.get("returncode")) is int
-                and type(receipt.get("stdout")) is str
-                and _finite(receipt.get("finished_monotonic")),
-                "control receipt result",
-            )
-
-
-def radio_state(output: str) -> str:
-    """Require one unambiguous BluetoothManager state, not a historical log entry."""
-    values = STATE.findall(output)
-    if len(values) != 1:
-        raise RuntimeError("BluetoothManager must report exactly one radio state")
-    return values[0]
 
 
 class AndroidRadioController:
-    """Own one explicit phone's radio changes and restore its required initial ON.
+    """Own one explicit Android phone's observation lease without touching DUT radio state.
 
     The directory lock coordinates cooperating instances of this controller;
     it is not an OS-wide Bluetooth lock. Never adopt or remove a pre-existing
@@ -210,8 +68,6 @@ class AndroidRadioController:
         }
 
     def _publish(self) -> None:
-        import json
-
         temporary = self.path.with_name(f".{self.path.name}.{uuid.uuid4().hex}.tmp")
         try:
             with temporary.open("x", encoding="utf-8") as stream:
@@ -223,8 +79,6 @@ class AndroidRadioController:
 
     def acquire(self) -> None:
         """Create a phone-specific lock, refusing running and stale owners alike."""
-        import json
-
         if self.owner is not None or self.finished:
             raise RuntimeError("radio controller cannot be reacquired")
         if self.path.exists() or self.path.is_symlink():
@@ -255,8 +109,29 @@ class AndroidRadioController:
             )
             self._publish()
         except BaseException:
-            self._release()
+            if self._owner_signature is not None:
+                self._release()
+            else:
+                self._cleanup_partial_acquire()
             raise
+
+    def _cleanup_partial_acquire(self) -> None:
+        try:
+            info = self.lock.lstat()
+            if (
+                stat.S_ISDIR(info.st_mode)
+                and (info.st_dev, info.st_ino) == self.lock_identity
+            ):
+                owner_path = self.lock / "owner.json"
+                if owner_path.exists() and not owner_path.is_symlink():
+                    owner_path.unlink(missing_ok=True)
+                self.lock.rmdir()
+        except OSError:
+            pass
+        finally:
+            self.owner = None
+            self.lock_identity = None
+            self._owner_signature = None
 
     def _require_owner(self) -> None:
         if self.owner is None or self.finished:
@@ -295,134 +170,8 @@ class AndroidRadioController:
             self._owner_signature = signature
 
     def require_owner(self) -> None:
-        """Check the phone lease before App mutations as well as radio commands."""
+        """Check the phone lease before App mutations."""
         self._require_owner()
-
-    def _command(self, action: dict[str, Any], deadline: float, *args: str) -> str:
-        self._require_owner()
-        remaining = deadline - time.monotonic()
-        if not math.isfinite(remaining) or remaining <= 0:
-            raise TimeoutError("Android radio action deadline exceeded")
-        command = adb.adb_command(self.device, "shell", *args)
-        receipt: dict[str, Any] = {
-            "command": command,
-            "started_monotonic": time.monotonic(),
-        }
-        action["receipts"].append(receipt)
-        try:
-            # Tool-path lookup and receipt creation also consume the action budget.
-            remaining = deadline - time.monotonic()
-            if not math.isfinite(remaining) or remaining <= 0:
-                raise TimeoutError(
-                    "Android radio action deadline exceeded before command"
-                )
-            result = adb.run_command(
-                command,
-                cwd=ROOT,
-                timeout=min(COMMAND_SECONDS, remaining),
-                check=False,
-            )
-            receipt.update(returncode=result.returncode, stdout=result.stdout)
-            if len(result.stdout.encode()) > MAX_OUTPUT_BYTES:
-                # Preserve bounded evidence rather than an arbitrarily large dump.
-                receipt["stdout"] = result.stdout[:MAX_OUTPUT_BYTES]
-                raise RuntimeError("Android state command output exceeded limit")
-            if time.monotonic() >= deadline:
-                raise TimeoutError(
-                    "Android radio command returned after the action deadline"
-                )
-            if result.returncode != 0:
-                raise RuntimeError(
-                    f"Android state command failed: {command}: {result.stdout[-1000:]}"
-                )
-            return result.stdout
-        except (OSError, subprocess.SubprocessError) as error:
-            receipt.update(error=str(error))
-            raise
-        finally:
-            receipt["finished_monotonic"] = time.monotonic()
-            self._publish()
-
-    def _action(
-        self, label: str, target: str, *, change: bool, timeout: float = ACTION_SECONDS
-    ) -> None:
-        if (
-            type(timeout) not in (int, float)
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
-            raise ValueError("radio action timeout must be positive and finite")
-        started = time.monotonic()
-        self._require_owner()
-        action: dict[str, Any] = {
-            "label": label,
-            "requested_state": target,
-            "observed_state": None,
-            "started_monotonic": started,
-            "confirmed_monotonic": None,
-            "receipts": [],
-        }
-        self.document["actions"].append(action)
-        deadline = started + timeout
-        try:
-            if change:
-                self._command(
-                    action,
-                    deadline,
-                    "svc",
-                    "bluetooth",
-                    "enable" if target == "ON" else "disable",
-                )
-            while True:
-                self.last_state = radio_state(
-                    self._command(action, deadline, "dumpsys", "bluetooth_manager")
-                )
-                action["observed_state"] = self.last_state
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(
-                        "Android radio action deadline exceeded after readback"
-                    )
-                if self.last_state == target:
-                    action["confirmed_monotonic"] = time.monotonic()
-                    return
-                if not change:
-                    raise RuntimeError(
-                        f"Android radio precondition {target}, observed {self.last_state}"
-                    )
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(f"Android radio did not reach {target}")
-                time.sleep(min(POLL_SECONDS, remaining))
-        finally:
-            self._publish()
-
-    def initial(self) -> None:
-        """Require ON without changing a pre-existing OFF/transitioning phone."""
-        if self.document["actions"]:
-            raise RuntimeError("initial radio observation must be first")
-        self._action("initial", "ON", change=False)
-        self.initial_state = "ON"
-        self.document["initial_state"] = "ON"
-        self._publish()
-
-    def off(self, *, timeout: float = ACTION_SECONDS) -> None:
-        """Disable once within timeout seconds, including command and polling time.
-
-        Each subprocess gets at most the remaining action budget. This per-call
-        timeout never changes the independent default budgets used by finish().
-        """
-        if [a["label"] for a in self.document["actions"]] != ["initial"]:
-            raise RuntimeError("OFF must follow initial ON")
-        self._action("off", "OFF", change=True, timeout=timeout)
-
-    def on(self) -> None:
-        """Enable once after confirmed OFF; no retries of the mutation command."""
-        if [a["label"] for a in self.document["actions"]] != [
-            "initial",
-            "off",
-        ] or self.last_state != "OFF":
-            raise RuntimeError("ON must follow confirmed OFF")
-        self._action("on", "ON", change=True)
 
     def _release(self) -> None:
         self._require_owner()
@@ -430,6 +179,7 @@ class AndroidRadioController:
         self.lock.rmdir()
         self.owner = None
         self.lock_identity = None
+        self._owner_signature = None
 
     def finish_app_observation(
         self,
@@ -443,8 +193,6 @@ class AndroidRadioController:
         The journal and lock are not a crash-atomic transaction. If quarantine
         publication also fails, retract only our provisional terminal journal.
         """
-        import json
-
         if self.finished or self._app_observation_finishing:
             return ["radio controller was already finished or is finishing"]
         if self.owner is None:
@@ -510,7 +258,7 @@ class AndroidRadioController:
             raise RuntimeError("App observation requires no radio actions or state")
 
     def _release_app_observation(self) -> None:
-        """Compensate partial deletion only for the new App-only finish path."""
+        """Compensate partial deletion only for the App-only finish path."""
         try:
             self._release()
         except BaseException as error:
@@ -535,118 +283,3 @@ class AndroidRadioController:
                     + "".join(format_exception_only(restoration)).strip()
                 )
             raise
-
-    def finish_observation(
-        self,
-        primary_error: BaseException | None,
-        *,
-        on_failure: Callable[[], None] | None = None,
-    ) -> list[str]:
-        """Final-read ON and release without changing radio state, even on failure.
-
-        Permission gates restore their grants before calling this method. If the
-        final read fails, the caller can stop its owned App before lease release.
-        Unlike finish(), this path never requires OFF/ON or attempts svc recovery.
-        """
-        errors: list[str] = []
-        if self.finished:
-            return ["radio controller was already finished"]
-        self.document["primary_error"] = (
-            str(primary_error) if primary_error is not None else None
-        )
-        try:
-            self.require_owner()
-            self._action("final", "ON", change=False)
-            self.document["final_state"] = "ON"
-            if self.initial_state != "ON":
-                errors.append("initial radio ON precondition not established")
-        except Exception as error:  # noqa: BLE001 - finalize under every readback failure
-            errors.append(f"final radio ON readback: {error}")
-        finally:
-            if errors and on_failure is not None:
-                try:
-                    on_failure()
-                except Exception as error:  # noqa: BLE001 - preserve final ON failure
-                    errors.append(f"owned app cleanup after final ON failure: {error}")
-            try:
-                self._release()
-            except Exception as error:  # noqa: BLE001 - preserve the primary cause
-                errors.append(f"phone owner release: {error}")
-            self.finished = True
-            self.document.update(
-                status="failed" if primary_error is not None or errors else "passed",
-                cleanup_errors=errors,
-            )
-            try:
-                self._publish()
-            except Exception as error:  # noqa: BLE001 - preserve cleanup failures
-                errors.append(f"radio journal finalization: {error}")
-        return errors
-
-    def finish(self, primary_error: BaseException | None) -> list[str]:
-        """Restore ON on failure, preserve primary/cleanup errors and release only our lock.
-
-        Successful evidence has exactly initial/off/on/final. Recovery actions
-        remain failed-attempt evidence and cannot turn a partial run into passed.
-        """
-        errors: list[str] = []
-        if self.finished:
-            return ["radio controller was already finished"]
-        self.document["primary_error"] = (
-            str(primary_error) if primary_error is not None else None
-        )
-        try:
-            self._require_owner()
-            labels = [a["label"] for a in self.document["actions"]]
-            if self.initial_state == "ON":
-                if primary_error is not None or labels != ["initial", "off", "on"]:
-                    try:
-                        self._action("restore", "ON", change=True)
-                    except (
-                        OSError,
-                        ValueError,
-                        RuntimeError,
-                        subprocess.SubprocessError,
-                    ) as error:
-                        errors.append(f"restore radio: {error}")
-                try:
-                    self._action("final", "ON", change=False)
-                    self.document["final_state"] = "ON"
-                except (
-                    OSError,
-                    ValueError,
-                    RuntimeError,
-                    subprocess.SubprocessError,
-                ) as error:
-                    errors.append(f"final radio readback: {error}")
-                    # A newly observed final failure must also restore the phone.
-                    # Keep the error even if bounded recovery succeeds.
-                    try:
-                        self._action("restore", "ON", change=True)
-                        self._action("final", "ON", change=False)
-                        self.document["final_state"] = "ON"
-                    except (
-                        OSError,
-                        ValueError,
-                        RuntimeError,
-                        subprocess.SubprocessError,
-                    ) as recovery_error:
-                        errors.append(f"final radio recovery: {recovery_error}")
-                if primary_error is None and labels != ["initial", "off", "on"]:
-                    errors.append("radio transition did not complete initial/off/on")
-            elif primary_error is None:
-                errors.append("initial ON precondition was not established")
-        except (OSError, ValueError, RuntimeError) as error:
-            errors.append(f"radio ownership: {error}")
-        finally:
-            try:
-                self._release()
-            except (OSError, RuntimeError) as error:
-                errors.append(f"radio lock release: {error}")
-            self.finished = True
-            self.document["cleanup_errors"] = errors
-            self.document["status"] = (
-                "passed" if primary_error is None and not errors else "failed"
-            )
-            self._publish()
-        return errors

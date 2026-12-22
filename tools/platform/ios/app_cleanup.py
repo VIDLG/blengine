@@ -35,7 +35,7 @@ from uuid import uuid4
 from tools.platform.ios import sdk as ios_sdk
 from tools.platform.ios.radio_lease import SCAN_OBSERVATION_SCOPE, IosRadioLease
 
-DEFAULT_BUNDLE = "FWVYQ287W5.bleng-rn-host"
+DEFAULT_BUNDLE = "dev.blengine.rn-host"
 # The platform restores an App it terminated as the last foreground one, and it does so a
 # couple of seconds after the previous scene's teardown. A single inventory therefore
 # races with that restore: measured once, a release reported `absent` and the producer's
@@ -190,9 +190,11 @@ def release_app(
         directory = installation_directory(apps, bundle_id)
         receipt["installation"] = directory
         terminations = 0
+        primary_error: BaseException | None = None
         if directory is not None:
             clean_inventories = 0
-            for round_number in range(1, MAX_TERMINATIONS + 1):
+            max_rounds = (MAX_TERMINATIONS + 1) * SETTLE_INVENTORIES
+            for round_number in range(1, max_rounds + 1):
                 found = processes_inside(
                     inventory(f"02-processes-{round_number:02d}"), directory
                 )
@@ -206,6 +208,10 @@ def release_app(
                         break
                     time.sleep(min(SETTLE_SECONDS, remaining()))
                     continue
+                if terminations >= MAX_TERMINATIONS:
+                    raise FormalAppCleanupError(
+                        f"App still running after {terminations} terminations"
+                    )
                 pid = found[0]
                 receipt.update(pid=pid)
                 command(
@@ -229,10 +235,11 @@ def release_app(
         receipt["terminations"] = terminations
         receipt["status"] = "passed"
     except BaseException as error:
+        primary_error = error
         receipt["error"] = f"{type(error).__name__}: {error}"
         raise
     finally:
-        cleanup = lease.finish_observation(None, finalize_owned=lambda: None)
+        cleanup = lease.finish_observation(primary_error, finalize_owned=lambda: None)
         receipt["lease_cleanup_errors"] = cleanup
         (output / "cleanup.json").write_text(
             json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8"

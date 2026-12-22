@@ -15,13 +15,9 @@ pub async fn begin_scan(
     filters: Option<ScanFilters>,
 ) -> CommandResult<OperationView> {
     state.ask_permission();
-    if let Some(ms) = millis
-        && !(1..=MAX_OPERATION_TIMEOUT_MS).contains(&ms)
-    {
-        return Err(Failure::input(
-            "invalid_timeout",
-            "scan duration must be an integer between 1 ms and 24 hours",
-        ));
+    if let Some(ms) = millis {
+        bleng_core::validate_timeout_ms(ms, "scan duration")
+            .map_err(|failure| Failure::from(*failure))?;
     }
     let options: ScanOptions = filters
         .unwrap_or_default()

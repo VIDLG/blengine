@@ -10,11 +10,11 @@ use bleng_core::{
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_core_bluetooth::{
-    CBATTError, CBATTErrorDomain, CBAdvertisementDataIsConnectable,
-    CBAdvertisementDataLocalNameKey, CBAdvertisementDataManufacturerDataKey,
-    CBAdvertisementDataOverflowServiceUUIDsKey, CBAdvertisementDataServiceDataKey,
-    CBAdvertisementDataServiceUUIDsKey, CBCharacteristicProperties, CBError, CBErrorDomain,
-    CBManagerAuthorization, CBManagerState, CBUUID,
+    CBATTErrorDomain, CBAdvertisementDataIsConnectable, CBAdvertisementDataLocalNameKey,
+    CBAdvertisementDataManufacturerDataKey, CBAdvertisementDataOverflowServiceUUIDsKey,
+    CBAdvertisementDataServiceDataKey, CBAdvertisementDataServiceUUIDsKey,
+    CBCharacteristicProperties, CBError, CBErrorDomain, CBManagerAuthorization, CBManagerState,
+    CBUUID,
 };
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSError, NSNumber, NSString, NSUUID};
 
@@ -194,30 +194,9 @@ fn mapped_category(domain: &NSString, code: isize, fallback: BleErrorCategory) -
         return fallback;
     }
     if domain.isEqualToString(unsafe { CBATTErrorDomain }) {
-        let code = CBATTError(code);
-        if code == CBATTError::RequestNotSupported {
-            return BleErrorCategory::NotSupported;
-        }
-        if code == CBATTError::InsufficientAuthentication
-            || code == CBATTError::InsufficientAuthorization
-            || code == CBATTError::InsufficientEncryption
-            || code == CBATTError::InsufficientEncryptionKeySize
-        {
-            return BleErrorCategory::Permission;
-        }
-        if code == CBATTError::InvalidHandle
-            || code == CBATTError::ReadNotPermitted
-            || code == CBATTError::WriteNotPermitted
-            || code == CBATTError::InvalidPdu
-            || code == CBATTError::InvalidOffset
-            || code == CBATTError::AttributeNotFound
-            || code == CBATTError::AttributeNotLong
-            || code == CBATTError::InvalidAttributeValueLength
-            || code == CBATTError::UnsupportedGroupType
-        {
-            return BleErrorCategory::Protocol;
-        }
-        return fallback;
+        return i32::try_from(code)
+            .map(|att| bleng_backend_kit::att_error_category(att, fallback))
+            .unwrap_or(fallback);
     }
     fallback
 }

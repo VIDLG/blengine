@@ -46,7 +46,6 @@ mod connection;
 mod delegate;
 mod discovery;
 mod gatt;
-mod lease;
 mod mapper;
 mod model;
 mod native;

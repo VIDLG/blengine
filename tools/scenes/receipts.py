@@ -320,6 +320,21 @@ def observations(document: Any) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
+#: Required counters in a resource-zero shutdown receipt snapshot.
+SHUTDOWN_RESOURCE_KEYS = frozenset(
+    {"callbacks", "connections", "pending_io", "peripherals"}
+)
+
+
+def is_zero_shutdown_resources(resources: Any) -> bool:
+    """True when `resources` is a shutdown map with all four required zero counters."""
+    return (
+        isinstance(resources, dict)
+        and SHUTDOWN_RESOURCE_KEYS <= resources.keys()
+        and all(type(value) is int and value == 0 for value in resources.values())
+    )
+
+
 __all__ = [
     "FACTS",
     "FLUTTER",
@@ -328,6 +343,7 @@ __all__ = [
     "PREFIX",
     "REACT_NATIVE",
     "SCHEMA_VERSION",
+    "SHUTDOWN_RESOURCE_KEYS",
     "SPEC_PATH",
     "STEP_KEYS",
     "TAURI",
@@ -337,6 +353,7 @@ __all__ = [
     "StepKeys",
     "driver",
     "failure",
+    "is_zero_shutdown_resources",
     "lane",
     "observations",
     "scene",

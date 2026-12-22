@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 from tools.platform.ios import preflight as ios_preflight
-from tools.platform.ios.native_common import tree_sha256
+from tools.platform.ios.app_artifact import fingerprint as tree_sha256
 from tools.react_native.ios_consumer import (
     DEVICE_DERIVED_DATA,
     HOST_SCHEME,

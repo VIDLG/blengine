@@ -179,3 +179,42 @@ fn adapter_watch_and_lanes_observe_snapshot_updates_and_revoke_closes() {
         Err(LaneSubmissionError::OwnerRetired)
     ));
 }
+
+#[test]
+fn detached_scan_lane_still_observes_stopped_while_ads_go_only_to_current() {
+    let router = ObservationRouter::new();
+    let first = std::sync::Arc::new(super::ScanDelivery::new(10.into()));
+    let second = std::sync::Arc::new(super::ScanDelivery::new(11.into()));
+    {
+        let mut slot = router.scan.lock().unwrap();
+        slot.current = std::sync::Arc::downgrade(&first);
+        slot.live.push(std::sync::Arc::downgrade(&first));
+    }
+    router.publish_event(&BleEvent::ScanStarted {
+        command_id: 10.into(),
+        scan_id: 1.into(),
+    });
+    first.detach();
+    assert!(!first.is_native_ended());
+    {
+        let mut slot = router.scan.lock().unwrap();
+        slot.current = std::sync::Arc::downgrade(&second);
+        slot.live.push(std::sync::Arc::downgrade(&second));
+    }
+    router.publish_event(&BleEvent::ScanStarted {
+        command_id: 11.into(),
+        scan_id: 2.into(),
+    });
+
+    router.publish_event(&BleEvent::ScanStopped {
+        scan_id: 1.into(),
+        result: bleng_core::ScanStopResult::Ok {
+            reason: bleng_core::ScanStopReason::Requested {
+                command_id: 12.into(),
+            },
+        },
+    });
+
+    assert!(first.is_native_ended());
+    assert!(!second.is_native_ended());
+}

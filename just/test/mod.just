@@ -67,5 +67,5 @@ rf-rust:
 # Run the real-hardware macOS CoreBluetooth + nRF52840 DK direct Rust RF scenes
 # (auto-discovers DK-A/DK-B from blengine.local.toml; BLENG_RF_* env vars override).
 [macos]
-rf-rust-apple:
-    CARGO_TARGET_DIR=.work/cargo-target/rf-rust-apple cargo test -p bleng-rf-rust --features apple-backend -- --ignored --nocapture
+rf-rust-apple *args:
+    CARGO_TARGET_DIR=.work/cargo-target/rf-rust-apple cargo test -p bleng-rf-rust --features apple-backend -- --ignored --test-threads=1 --nocapture {{ args }}

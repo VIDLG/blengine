@@ -10,8 +10,8 @@ use bleng::{
     SetConnectionPriorityOperation,
 };
 use bleng_core::{
-    BondState, CancelOutcome, ConnectionPriority, FailureDomain, MAX_MTU, MIN_MTU, MtuInfo,
-    OperationFailure, PhyInfo, PhyPreference,
+    BondState, CancelOutcome, ConnectionPriority, FailureDomain, MtuInfo, PhyInfo, PhyPreference,
+    validate_mtu, validate_phy_preference,
 };
 
 use crate::failure::{
@@ -68,12 +68,7 @@ impl CentralConnection {
     }
 
     pub fn begin_request_mtu(&self, mtu: u16) -> Result<Arc<CentralMtu>, BlengFfiError> {
-        if !(MIN_MTU..=MAX_MTU).contains(&mtu) {
-            return Err(BlengFfiError::from(OperationFailure::input(
-                "invalid_mtu",
-                "mtu must be an integer between 23 and 517",
-            )));
-        }
+        let mtu = validate_mtu(mtu).map_err(|failure| BlengFfiError::from(*failure))?;
         let operation = self
             .connection_binding()
             .submit(|bleng, conn| bleng.begin_request_mtu(conn, mtu))?;
@@ -98,18 +93,7 @@ impl CentralConnection {
         &self,
         preference: PhyPreference,
     ) -> Result<Arc<CentralPhy>, BlengFfiError> {
-        if preference.tx.is_empty() {
-            return Err(BlengFfiError::from(OperationFailure::input(
-                "invalid_phy",
-                "tx phy mask must enable at least one PHY",
-            )));
-        }
-        if preference.rx.is_empty() {
-            return Err(BlengFfiError::from(OperationFailure::input(
-                "invalid_phy",
-                "rx phy mask must enable at least one PHY",
-            )));
-        }
+        validate_phy_preference(&preference).map_err(|failure| BlengFfiError::from(*failure))?;
         let operation = self
             .connection_binding()
             .submit(|bleng, conn| bleng.begin_request_phy(conn, preference))?;

@@ -2,6 +2,7 @@ use bleng_core::{PeripheralId, ScanSessionId};
 use objc2_foundation::NSObject;
 
 use super::*;
+use objc2_core_bluetooth::CBATTError;
 
 #[test]
 fn descriptor_bits_map_to_canonical_properties() {

@@ -1,4 +1,4 @@
-use super::{BluetoothUuid, CommandDispatchError};
+use super::{BluetoothUuid, CommandDispatchError, OperationFailure};
 
 /// Bluetooth local names are limited to 248 UTF-8 bytes, so a longer name filter (or the association
 /// label shown in a platform chooser) cannot match anything.
@@ -31,6 +31,45 @@ pub const MAX_PLATFORM_ID_BYTES: usize = 128;
 /// Minimum and maximum MTU values accepted by the canonical contract.
 pub const MIN_MTU: u16 = 23;
 pub const MAX_MTU: u16 = 517;
+
+/// Validates an operation or observation timeout in milliseconds against the canonical contract.
+pub fn validate_timeout_ms(timeout_ms: u64, subject: &str) -> Result<u64, Box<OperationFailure>> {
+    if !(1..=MAX_OPERATION_TIMEOUT_MS).contains(&timeout_ms) {
+        return Err(Box::new(OperationFailure::input(
+            "invalid_timeout",
+            format!("{subject} must be an integer between 1 ms and 24 hours"),
+        )));
+    }
+    Ok(timeout_ms)
+}
+
+/// Validates a requested ATT MTU against [`MIN_MTU`]`..=`[`MAX_MTU`].
+pub fn validate_mtu(mtu: u16) -> Result<u16, Box<OperationFailure>> {
+    if !(MIN_MTU..=MAX_MTU).contains(&mtu) {
+        return Err(Box::new(OperationFailure::input(
+            "invalid_mtu",
+            format!("mtu must be an integer between {MIN_MTU} and {MAX_MTU}"),
+        )));
+    }
+    Ok(mtu)
+}
+
+/// Validates that a requested PHY preference enables at least one TX PHY and at least one RX PHY.
+pub fn validate_phy_preference(preference: &PhyPreference) -> Result<(), Box<OperationFailure>> {
+    if preference.tx.is_empty() {
+        return Err(Box::new(OperationFailure::input(
+            "invalid_phy",
+            "tx phy mask must enable at least one PHY",
+        )));
+    }
+    if preference.rx.is_empty() {
+        return Err(Box::new(OperationFailure::input(
+            "invalid_phy",
+            "rx phy mask must enable at least one PHY",
+        )));
+    }
+    Ok(())
+}
 
 /// A caller-supplied advertisement filter is bounded so no filter can be unbounded. The number
 /// mirrors the wire guard on a write value; it is an input bound, not a claim about what an

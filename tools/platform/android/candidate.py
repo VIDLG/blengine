@@ -28,7 +28,7 @@ from tools.io.evidence_files import signature
 from tools.io.evidence_io import read_small
 from tools.platform.android import adb
 from tools.platform.android import sdk as android_sdk
-from tools.platform.android.permission_control import _start_ticks
+from tools.platform.android.sdk import parse_proc_stat_start_ticks as _start_ticks
 from tools.platform.android.state_control import AndroidRadioController
 from tools.platform.android.toolchain import PACKAGES, sdk_root
 

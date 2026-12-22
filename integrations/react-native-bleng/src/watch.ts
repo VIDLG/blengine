@@ -79,45 +79,112 @@ export function watchAdapter(
   }
 }
 
+interface EndSubscriber {
+  active: boolean
+  listener: (ended: BlengEnd) => void
+  onError?: (error: unknown) => void
+}
+
+interface EndCoordinator {
+  subscribers: Set<EndSubscriber>
+  settled?: BlengEnd
+  running: boolean
+}
+
+const endCoordinators = new WeakMap<BlengConnection, EndCoordinator>()
+
+function startEndPump(connection: BlengConnection, coordinator: EndCoordinator): void {
+  if (coordinator.running || coordinator.settled !== undefined) {
+    return
+  }
+  coordinator.running = true
+  void (async () => {
+    try {
+      while (coordinator.subscribers.size > 0 && coordinator.settled === undefined) {
+        let ended: BlengEnd
+        try {
+          ended = await connection.awaitEnd(IDLE_TIMEOUT_MS)
+        } catch (error) {
+          if (isBlengTimeout(error)) {
+            continue
+          }
+          // Transient errors (such as `delivery.pull_busy` from an external pull) must not
+          // permanently poison future `watchEnd` subscribers on the same connection.
+          const targets = Array.from(coordinator.subscribers)
+          coordinator.subscribers.clear()
+          for (const sub of targets) {
+            if (!sub.active) continue
+            sub.active = false
+            try {
+              sub.onError?.(error)
+            } catch {
+              // Isolate error-handler exceptions.
+            }
+          }
+          return
+        }
+        coordinator.settled = ended
+        const targets = Array.from(coordinator.subscribers)
+        coordinator.subscribers.clear()
+        for (const sub of targets) {
+          if (!sub.active) continue
+          sub.active = false
+          try {
+            sub.listener(ended)
+          } catch {
+            // Isolate subscriber exceptions so the watcher never leaks an unhandled rejection.
+          }
+        }
+        return
+      }
+    } finally {
+      coordinator.running = false
+      // If a subscriber re-attached while the previous pull was unwinding, resume cleanly.
+      if (coordinator.subscribers.size > 0 && coordinator.settled === undefined) {
+        startEndPump(connection, coordinator)
+      }
+    }
+  })()
+}
+
 /**
  * Delivers one link's retained end as a callback.
  *
- * The end is retained, so a link that already ended answers on the first pull. A timeout is idle
- * and retried; any non-timeout error stops the loop and is forwarded to `onError`. The unsubscribe
- * only ends this loop.
+ * Shares at most one underlying `connection.awaitEnd()` pull per connection so rapid unmount +
+ * remount (e.g., React StrictMode) or multiple observers never collide with `delivery.pull_busy`.
+ * The end is retained, so a link that already ended answers immediately.
  */
 export function watchEnd(
   connection: BlengConnection,
   listener: (ended: BlengEnd) => void,
   onError?: (error: unknown) => void,
 ): StopWatching {
-  let stopped = false
-  void (async () => {
-    while (!stopped) {
-      let ended: BlengEnd
+  let coordinator = endCoordinators.get(connection)
+  if (coordinator === undefined) {
+    coordinator = { subscribers: new Set(), running: false }
+    endCoordinators.set(connection, coordinator)
+  }
+  const settled = coordinator.settled
+  if (settled !== undefined) {
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
       try {
-        ended = await connection.awaitEnd(IDLE_TIMEOUT_MS)
-      } catch (error) {
-        if (stopped) return
-        if (isBlengTimeout(error)) continue
-        stopped = true
-        try {
-          onError?.(error)
-        } catch {
-          // Isolate error-handler exceptions.
-        }
-        return
-      }
-      if (stopped) return
-      stopped = true
-      try {
-        listener(ended)
+        listener(settled)
       } catch {
-        // Isolate subscriber exceptions so the watcher never leaks an unhandled rejection.
+        // Isolate subscriber exceptions.
       }
+    })
+    return () => {
+      cancelled = true
     }
-  })()
+  }
+  const subscriber: EndSubscriber =
+    onError === undefined ? { active: true, listener } : { active: true, listener, onError }
+  coordinator.subscribers.add(subscriber)
+  startEndPump(connection, coordinator)
   return () => {
-    stopped = true
+    subscriber.active = false
+    coordinator.subscribers.delete(subscriber)
   }
 }

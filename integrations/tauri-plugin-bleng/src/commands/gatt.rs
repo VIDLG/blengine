@@ -1,7 +1,5 @@
 use super::*;
 
-use bleng_core::{MAX_MTU, MIN_MTU};
-
 fn bytes_arg(value: &str) -> CommandResult<Vec<u8>> {
     base64_decode(value)
         .ok_or_else(|| Failure::input("invalid_value", "value is not canonical base64"))
@@ -186,12 +184,7 @@ pub async fn begin_request_mtu(
     mtu: u16,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    if !(MIN_MTU..=MAX_MTU).contains(&mtu) {
-        return Err(Failure::input(
-            "invalid_mtu",
-            "mtu must be an integer between 23 and 517",
-        ));
-    }
+    let mtu = bleng_core::validate_mtu(mtu).map_err(|failure| Failure::from(*failure))?;
     submit(&state, |bleng| {
         bleng.begin_request_mtu(ConnectionId { value: connection }, mtu)
     })
@@ -219,18 +212,7 @@ pub async fn begin_request_phy(
     preference: PhyPreference,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    if preference.tx.is_empty() {
-        return Err(Failure::input(
-            "invalid_phy",
-            "tx phy mask must enable at least one PHY",
-        ));
-    }
-    if preference.rx.is_empty() {
-        return Err(Failure::input(
-            "invalid_phy",
-            "rx phy mask must enable at least one PHY",
-        ));
-    }
+    bleng_core::validate_phy_preference(&preference).map_err(|failure| Failure::from(*failure))?;
     submit(&state, |bleng| {
         bleng.begin_request_phy(ConnectionId { value: connection }, preference)
     })

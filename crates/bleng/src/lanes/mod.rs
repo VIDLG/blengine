@@ -428,9 +428,13 @@ impl ObservationRouter {
             .for_each_live(|lane| lane.expect_operator_disconnect(connect, connection));
     }
 
-    pub(crate) fn clear_operator_disconnect(&self, connection: ConnectionId) {
+    pub(crate) fn clear_operator_disconnect(
+        &self,
+        connection: ConnectionId,
+        failed_command: Option<CommandId>,
+    ) {
         Self::lock_unpoisoned(&self.connections)
-            .for_each_live(|lane| lane.clear_operator_disconnect(connection));
+            .for_each_live(|lane| lane.clear_operator_disconnect(connection, failed_command));
     }
 
     pub(crate) fn submit_bond(
@@ -449,14 +453,32 @@ impl ObservationRouter {
     }
 
     fn publish_scan(&self, event: ScanEvent) {
-        let slot = Self::lock_unpoisoned(&self.scan);
-        if let Some(delivery) = slot.current.upgrade() {
-            if self.scan.is_poisoned() {
+        let mut slot = Self::lock_unpoisoned(&self.scan);
+        let poisoned = self.scan.is_poisoned();
+        if matches!(event, ScanEvent::Advertisement { .. }) {
+            if let Some(delivery) = slot.current.upgrade() {
+                if poisoned {
+                    delivery.fail_unavailable();
+                } else {
+                    delivery.offer(event);
+                }
+            }
+            return;
+        }
+        // Control events (`Started` / `Stopped`) must reach every live `ScanDelivery`, including
+        // detached handles whose `slot.current` was superseded, so `is_native_ended()` and
+        // `observed_scan_id()` remain truthful.
+        slot.live.retain(|weak| {
+            let Some(delivery) = weak.upgrade() else {
+                return false;
+            };
+            if poisoned {
                 delivery.fail_unavailable();
             } else {
-                delivery.offer(event);
+                delivery.offer(event.clone());
             }
-        }
+            true
+        });
     }
 
     /// Move single-destination payloads into their lane. Only control events carry

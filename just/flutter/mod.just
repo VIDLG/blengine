@@ -92,6 +92,7 @@ consumer-ios-device-build:
 # Run one managed Android RF scene on the formal Flutter consumer.
 [positional-arguments]
 consumer-android-managed-scene scene +args:
+    shift
     python -m tools.rf scene --surface flutter --platform android --scene {{ quote(scene) }} "$@"
 
 # Run managed Android RF scenes in dependency order on the formal Flutter consumer.
@@ -102,6 +103,7 @@ consumer-android-managed-sequence *args:
 # Run one managed iOS RF scene on the formal Flutter consumer.
 [positional-arguments]
 consumer-ios-managed-scene scene +args:
+    shift
     python -m tools.rf scene --surface flutter --platform ios --scene {{ quote(scene) }} "$@"
 
 # Run managed iOS RF scenes in dependency order on the formal Flutter consumer.

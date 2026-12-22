@@ -76,7 +76,7 @@ fn discovery_commits_session_only_on_success_and_preserves_previous_on_failure()
     state.links.get_mut(&9).unwrap().pending_discovery =
         Some((CommandId { value: 7 }, new_session));
     let mut events = Vec::new();
-    let _ = on_services_discovered(&mut state, 9, 133, &[], &mut events);
+    let _ = on_services_discovered(&mut state, 9, 133, &[], false, &mut events);
     assert!(matches!(
         events.as_slice(),
         [BleEvent::CommandCompleted { command_id, error: Some(err) }]
@@ -90,7 +90,7 @@ fn discovery_commits_session_only_on_success_and_preserves_previous_on_failure()
     events.clear();
     state.links.get_mut(&9).unwrap().pending_discovery =
         Some((CommandId { value: 8 }, new_session));
-    let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[], &mut events);
+    let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[], false, &mut events);
     assert!(matches!(
         events.as_slice(),
         [BleEvent::CommandCompleted { command_id, error: Some(err) }]
@@ -98,11 +98,23 @@ fn discovery_commits_session_only_on_success_and_preserves_previous_on_failure()
     ));
     assert_eq!(state.links[&9].gatt_session, Some(old_session));
 
+    // Invalidated discovery racing Service Changed / refreshGatt reports Gatt error, not Internal.
+    events.clear();
+    state.links.get_mut(&9).unwrap().pending_discovery =
+        Some((CommandId { value: 88 }, new_session));
+    let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[], true, &mut events);
+    assert!(matches!(
+        events.as_slice(),
+        [BleEvent::CommandCompleted { command_id, error: Some(err) }]
+            if command_id.value == 88 && err.category == BleErrorCategory::Gatt
+    ));
+    assert_eq!(state.links[&9].gatt_session, Some(old_session));
+
     // Valid empty table commits new_session and clears stale subscriptions.
     events.clear();
     state.links.get_mut(&9).unwrap().pending_discovery =
         Some((CommandId { value: 9 }, new_session));
-    let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], &mut events);
+    let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], false, &mut events);
     assert!(matches!(
         events.as_slice(),
         [
@@ -116,7 +128,7 @@ fn discovery_commits_session_only_on_success_and_preserves_previous_on_failure()
 
     // Duplicate callback after completion is ignored.
     events.clear();
-    let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], &mut events);
+    let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], false, &mut events);
     assert!(events.is_empty());
 }
 
@@ -138,7 +150,7 @@ fn rediscovery_rejects_ambiguous_native_instances_but_allows_repeated_uuids() {
             blob.extend(instance.to_be_bytes());
             blob.extend([0, 0]);
         }
-        on_services_discovered(state, 9, GATT_SUCCESS, &blob, events);
+        on_services_discovered(state, 9, GATT_SUCCESS, &blob, false, events);
     };
     discover(&mut state, 4, 11, &mut events);
     let old = &state.links[&9].topology.as_ref().unwrap().services[0].characteristics;
@@ -802,10 +814,20 @@ fn bond_lifecycle_and_cancellation_return_unwatch_action_outside_lock() {
     assert!(actions.is_empty());
     assert!(state.pending_bonds.contains_key("AA:BB:CC:DD:EE:FF"));
 
-    // Terminal Bonded settles and emits UnwatchBonds.
+    // Terminal Bonded settles, clears the staged PIN token, and emits UnwatchBonds.
+    let pin_token_1 = state.pending_bonds["AA:BB:CC:DD:EE:FF"].pin_token;
     events.clear();
     let actions = on_bond_state(&mut state, "aa:bb:cc:dd:ee:ff", BOND_BONDED, &mut events);
-    assert_eq!(actions, vec![NativeAction::UnwatchBonds]);
+    assert_eq!(
+        actions,
+        vec![
+            NativeAction::ClearPendingPin {
+                address: "AA:BB:CC:DD:EE:FF".to_owned(),
+                token: pin_token_1,
+            },
+            NativeAction::UnwatchBonds,
+        ]
+    );
     assert!(state.pending_bonds.is_empty());
     assert!(events.iter().any(|e| matches!(
         e,
@@ -827,9 +849,19 @@ fn bond_lifecycle_and_cancellation_return_unwatch_action_outside_lock() {
         9,
         BondRequestKind::Create,
     );
+    let pin_token_2 = state.pending_bonds["AA:BB:CC:DD:EE:FF"].pin_token;
     events.clear();
     let actions = on_bond_state(&mut state, "AA:BB:CC:DD:EE:FF", BOND_NONE, &mut events);
-    assert_eq!(actions, vec![NativeAction::UnwatchBonds]);
+    assert_eq!(
+        actions,
+        vec![
+            NativeAction::ClearPendingPin {
+                address: "AA:BB:CC:DD:EE:FF".to_owned(),
+                token: pin_token_2,
+            },
+            NativeAction::UnwatchBonds,
+        ]
+    );
     assert!(events.iter().any(|e| matches!(
         e,
         BleEvent::CommandCompleted { command_id, error: Some(err) }
@@ -844,12 +876,16 @@ fn bond_lifecycle_and_cancellation_return_unwatch_action_outside_lock() {
         9,
         BondRequestKind::Create,
     );
+    let pin_token = state.pending_bonds["AA:BB:CC:DD:EE:FF"].pin_token;
     events.clear();
     let actions = expire_in_state(&mut state, 9, token, &mut events);
     assert_eq!(
         actions,
         vec![
-            NativeAction::ClearPendingPin("AA:BB:CC:DD:EE:FF".to_owned()),
+            NativeAction::ClearPendingPin {
+                address: "AA:BB:CC:DD:EE:FF".to_owned(),
+                token: pin_token,
+            },
             NativeAction::UnwatchBonds,
         ]
     );
@@ -1252,7 +1288,8 @@ fn service_changed_retires_a_discovery_but_announces_no_uncommitted_session() {
 
     // The discovery's own late callback cannot commit the session afterwards, and releases DriveIo.
     events.clear();
-    let late_actions = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], &mut events);
+    let late_actions =
+        on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], false, &mut events);
     assert_eq!(late_actions, vec![NativeAction::DriveIo(9)]);
     assert!(events.is_empty());
     assert_eq!(state.links[&9].gatt_session, None);
@@ -1340,7 +1377,7 @@ fn a_failed_connect_call_also_settles_a_disconnect_that_raced_in() {
     let error = bleng_backend_kit::event_error(BleErrorCategory::Backend, "connectGatt refused");
 
     let mut events = Vec::new();
-    on_connect_dispatch_failed(&mut state, 4, connect, &error, &mut events);
+    on_connect_dispatch_failed(&mut state, 4, ClientId(30), connect, &error, &mut events);
     assert!(!state.links.contains_key(&4));
     assert!(events.iter().any(|event| matches!(
         event,
@@ -1371,7 +1408,14 @@ fn a_failed_connect_call_also_settles_a_disconnect_that_raced_in() {
         ),
     );
     events.clear();
-    on_connect_dispatch_failed(&mut state, 5, CommandId { value: 112 }, &error, &mut events);
+    on_connect_dispatch_failed(
+        &mut state,
+        5,
+        ClientId(31),
+        CommandId { value: 112 },
+        &error,
+        &mut events,
+    );
     let terminals = events
         .iter()
         .filter(|event| matches!(event, BleEvent::CommandCompleted { .. }))
@@ -1633,21 +1677,24 @@ fn pending_pin_is_cleared_on_disconnect_and_single_bond_expiry_even_with_other_b
         9,
         BondRequestKind::Create,
     );
+    let pin_token1 = state.pending_bonds["AA:BB:CC:DD:EE:FF"].pin_token;
     let _token2 = state.insert_pending_bond(
         "11:22:33:44:55:66".to_owned(),
         CommandId { value: 71 },
         10,
         BondRequestKind::Create,
     );
+    let pin_token2 = state.pending_bonds["11:22:33:44:55:66"].pin_token;
 
     // Bond 1 expires while bond 2 is still pending: clear PIN 1 without unwatching bonds.
     let mut events = Vec::new();
     let actions = expire_in_state(&mut state, 9, token1, &mut events);
     assert_eq!(
         actions,
-        vec![NativeAction::ClearPendingPin(
-            "AA:BB:CC:DD:EE:FF".to_owned()
-        )]
+        vec![NativeAction::ClearPendingPin {
+            address: "AA:BB:CC:DD:EE:FF".to_owned(),
+            token: pin_token1,
+        }]
     );
 
     // Link 2 disconnects while bond 2 is pending: clears PIN 2, unwatches bonds, releases client.
@@ -1659,9 +1706,10 @@ fn pending_pin_is_cleared_on_disconnect_and_single_bond_expiry_even_with_other_b
         STATE_DISCONNECTED,
         &mut events,
     );
-    assert!(actions.contains(&NativeAction::ClearPendingPin(
-        "11:22:33:44:55:66".to_owned()
-    )));
+    assert!(actions.contains(&NativeAction::ClearPendingPin {
+        address: "11:22:33:44:55:66".to_owned(),
+        token: pin_token2,
+    }));
     assert!(actions.contains(&NativeAction::UnwatchBonds));
     assert!(actions.contains(&NativeAction::ReleaseClient(ClientId(18))));
 }
@@ -1787,7 +1835,7 @@ fn discovery_disconnect_or_timeout_retires_link_queue_once() {
             && (active.category == BleErrorCategory::Timeout) == timeout
             && a.category == BleErrorCategory::OperationAborted && b.category == BleErrorCategory::OperationAborted));
         events.clear();
-        assert!(on_services_discovered(&mut state, 9, 0, &[0, 0], &mut events).is_empty());
+        assert!(on_services_discovered(&mut state, 9, 0, &[0, 0], false, &mut events).is_empty());
         assert!(expire_in_state(&mut state, 9, token, &mut events).is_empty());
         assert!(events.is_empty() && state.links.is_empty());
     }
@@ -1817,7 +1865,7 @@ fn orphan_discovery_fences_io_lane_until_callback_arrives() {
 
     // Absorbing the stale `onServicesDiscovered` lifts the fence and triggers `DriveIo(9)`.
     events.clear();
-    let actions = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], &mut events);
+    let actions = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], false, &mut events);
     assert_eq!(actions, vec![NativeAction::DriveIo(9)]);
     assert!(state.links[&9].orphan_discovery.is_none());
     assert!(state.links[&9].is_free());
@@ -1948,6 +1996,7 @@ fn adapter_link_loss_retires_multiple_clients_bonds_and_orphans_exactly_once() {
             9,
             BondRequestKind::Create,
         );
+        let bond_pin_token = state.pending_bonds[&address].pin_token;
         let mut loss = live_adapter();
         if radio_off {
             loss.state = bleng_core::AdapterState::PoweredOff;
@@ -1963,7 +2012,10 @@ fn adapter_link_loss_retires_multiple_clients_bonds_and_orphans_exactly_once() {
             actions.contains(&NativeAction::StopScan(scanner)),
             radio_off
         );
-        assert!(actions.contains(&NativeAction::ClearPendingPin(address)));
+        assert!(actions.contains(&NativeAction::ClearPendingPin {
+            address,
+            token: bond_pin_token,
+        }));
         assert!(actions.contains(&NativeAction::UnwatchBonds));
         for client in [ClientId(17), ClientId(18)] {
             assert!(actions.contains(&NativeAction::ReleaseClient(client)));
@@ -2012,7 +2064,8 @@ fn adapter_link_loss_retires_multiple_clients_bonds_and_orphans_exactly_once() {
         }
         on_characteristic_changed(&mut state, 9, 10, vec![1], &mut events);
         assert!(
-            on_services_discovered(&mut state, 10, GATT_SUCCESS, &[0, 0], &mut events).is_empty()
+            on_services_discovered(&mut state, 10, GATT_SUCCESS, &[0, 0], false, &mut events)
+                .is_empty()
         );
         assert!(events.is_empty());
     }

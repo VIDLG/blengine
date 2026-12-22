@@ -198,3 +198,82 @@ fn successful_command_completed_before_bond_state_does_not_drop_bond_states() {
         BondProgressStep::End(BondProgressEnd::Terminal)
     );
 }
+
+#[test]
+fn post_start_cancellation_preserves_queued_bonding_state() {
+    let delivery = lane();
+    delivery.offer(&BleEvent::CommandCompleted {
+        command_id: COMMAND.into(),
+        error: None,
+    });
+    delivery.offer(&bond(Some(COMMAND), CONNECTION, BondState::Bonding));
+    delivery.offer(&BleEvent::CommandCompleted {
+        command_id: COMMAND.into(),
+        error: Some(BleEventError {
+            category: BleErrorCategory::Cancelled,
+            message: "bond cancelled".to_owned(),
+            platform_details: None,
+        }),
+    });
+
+    assert_eq!(
+        next(&delivery),
+        BondProgressStep::State {
+            state: BondState::Bonding,
+            ended: false,
+        }
+    );
+    assert!(matches!(
+        next(&delivery),
+        BondProgressStep::Failed(err) if err.category == BleErrorCategory::Cancelled
+    ));
+
+    // `mark_start_failed` before deferred `CommandCompleted` must neither drop queued states
+    // nor block the real command failure from being recorded, and without `CommandCompleted`
+    // must report an error-bearing `StartFailed` end (never `Terminal`).
+    use crate::runtime::StartFailureTarget;
+    let deferred_lane = lane();
+    deferred_lane.offer(&bond(Some(COMMAND), CONNECTION, BondState::Bonding));
+    deferred_lane.mark_start_failed();
+    deferred_lane.offer(&BleEvent::CommandCompleted {
+        command_id: COMMAND.into(),
+        error: Some(BleEventError {
+            category: BleErrorCategory::Cancelled,
+            message: "deferred cancel".to_owned(),
+            platform_details: None,
+        }),
+    });
+    assert_eq!(
+        next(&deferred_lane),
+        BondProgressStep::State {
+            state: BondState::Bonding,
+            ended: false,
+        }
+    );
+    assert!(matches!(
+        next(&deferred_lane),
+        BondProgressStep::Failed(err) if err.category == BleErrorCategory::Cancelled
+    ));
+
+    let fallback_lane = lane();
+    fallback_lane.offer(&bond(Some(COMMAND), CONNECTION, BondState::Bonding));
+    fallback_lane.mark_start_failed();
+    assert_eq!(
+        next(&fallback_lane),
+        BondProgressStep::State {
+            state: BondState::Bonding,
+            ended: false,
+        }
+    );
+    assert_eq!(
+        next(&fallback_lane),
+        BondProgressStep::End(BondProgressEnd::StartFailed)
+    );
+    // Once StartFailed is observed, it is latched and cannot be overwritten by later events/close.
+    fallback_lane.offer(&bond(Some(COMMAND), CONNECTION, BondState::Bonded));
+    fallback_lane.close();
+    assert_eq!(
+        next(&fallback_lane),
+        BondProgressStep::End(BondProgressEnd::StartFailed)
+    );
+}

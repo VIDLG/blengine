@@ -349,6 +349,134 @@ fn connection_errors_allow_passive_loss_and_both_pending_lifecycle_commands() {
     assert!(connections.is_foreign_disconnect(&error(Some(99.into()))));
     accept(&mut connections, 2.into());
     assert!(!connections.is_foreign_disconnect(&error(Some(2.into()))));
+
+    // Recording `(Some(disconnect_cmd), Err)` must mark the link disconnected and complete the
+    // disconnect reservation's domain evidence so it stays consistent with observation lanes.
+    let mut active = ready_connections();
+    active.reserve_disconnect(PERIPHERAL, 4.into());
+    accept(&mut active, 4.into());
+    active.record_event(&error(Some(4.into()))).unwrap();
+    active
+        .progress_for_conn_mut(CONNECTION, 4.into())
+        .unwrap()
+        .record_terminal(&Ok(()));
+    assert_eq!(
+        active.waiter_result_for_conn(CONNECTION, 4.into()),
+        Some(Ok(WaiterSuccess::Disconnected(CONNECTION)))
+    );
+    assert_eq!(
+        active.validate_rssi(CONNECTION),
+        Err(WaiterError::ConnectionNotActive)
+    );
+
+    // Path A: When a disconnect fails AFTER the link has already ended (e.g., watchdog timeout
+    // while publication is deferred by sibling cancellation), retire must NOT report
+    // `failed_disconnects` so `operator_disconnect` remains intact for `ConnectionEndReason::Requested`.
+    let mut deferred = ready_connections();
+    deferred.reserve_rssi(PERIPHERAL, 5.into());
+    accept(&mut deferred, 5.into());
+    let _ = deferred
+        .progress_for_conn_mut(CONNECTION, 5.into())
+        .unwrap()
+        .request_cancellation();
+    deferred.reserve_disconnect(PERIPHERAL, 4.into());
+    accept(&mut deferred, 4.into());
+    deferred.record_event(&error(None)).unwrap();
+    deferred
+        .progress_for_conn_mut(CONNECTION, 4.into())
+        .unwrap()
+        .record_terminal(&Err(BleEventError {
+            category: BleErrorCategory::Timeout,
+            message: "disconnect watchdog fired".into(),
+            platform_details: None,
+        }));
+    let (retired, failed_disconnects) = deferred.retire_completed_with_failed_disconnects();
+    assert_eq!(retired, vec![4.into()]);
+    assert!(
+        failed_disconnects.is_empty(),
+        "ended link must preserve operator_disconnect"
+    );
+
+    // Path B: If `CommandCompleted(disconnect, Err)` arrives before `ConnectionStateChanged(Some(disconnect), Err)`,
+    // the late link-end event must still be recognized (not dropped as foreign) and end the link.
+    let mut reordered = ready_connections();
+    reordered.reserve_disconnect(PERIPHERAL, 4.into());
+    accept(&mut reordered, 4.into());
+    reordered
+        .progress_for_conn_mut(CONNECTION, 4.into())
+        .unwrap()
+        .record_terminal(&Err(BleEventError {
+            category: BleErrorCategory::Connection,
+            message: "disconnect error".into(),
+            platform_details: None,
+        }));
+    let (_retired, failed) = reordered.retire_completed_with_failed_disconnects();
+    assert_eq!(failed, vec![(CONNECTION, 4.into())]);
+    assert!(!reordered.is_foreign_disconnect(&error(Some(4.into()))));
+    reordered.record_event(&error(Some(4.into()))).unwrap();
+    assert_eq!(
+        reordered.validate_rssi(CONNECTION),
+        Err(WaiterError::ConnectionNotActive)
+    );
+
+    // Path B with a pre-dispatch child (read or retry disconnect): the delayed
+    // `ConnectionStateChanged(Some(4), Err)` must buffer behind the pre-dispatch child,
+    // replay cleanly on acceptance/rejection, and provide disconnect evidence to retry D2.
+    let mut with_child = ready_connections();
+    with_child.reserve_disconnect(PERIPHERAL, 4.into());
+    accept(&mut with_child, 4.into());
+    with_child
+        .progress_for_conn_mut(CONNECTION, 4.into())
+        .unwrap()
+        .record_terminal(&Err(BleEventError {
+            category: BleErrorCategory::Connection,
+            message: "disconnect error".into(),
+            platform_details: None,
+        }));
+    let (_retired, failed) = with_child.retire_completed_with_failed_disconnects();
+    assert_eq!(failed, vec![(CONNECTION, 4.into())]);
+
+    with_child.reserve_rssi(PERIPHERAL, 6.into());
+    assert_eq!(
+        with_child
+            .gate_event_for_conn(CONNECTION, error(Some(4.into())))
+            .unwrap(),
+        None,
+        "delayed Path-B disconnect error must buffer behind pre-dispatch child I/O"
+    );
+    let rejection = with_child
+        .resolve_dispatch_for_conn(
+            CONNECTION,
+            6.into(),
+            &Err(CommandDispatchError::InvalidState {
+                detail: "disconnected".into(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(rejection.events_to_replay, vec![error(Some(4.into()))]);
+
+    // Retry disconnect D2 reserved pre-dispatch buffers D1's delayed error and records evidence.
+    with_child.reserve_disconnect(PERIPHERAL, 7.into());
+    assert_eq!(
+        with_child
+            .gate_event_for_conn(CONNECTION, error(Some(4.into())))
+            .unwrap(),
+        None,
+        "delayed Path-B disconnect error must buffer behind pre-dispatch retry disconnect"
+    );
+    let accepted = with_child
+        .resolve_dispatch_for_conn(CONNECTION, 7.into(), &Ok(()))
+        .unwrap();
+    assert_eq!(accepted.events_to_replay, vec![error(Some(4.into()))]);
+    with_child.record_event(&error(Some(4.into()))).unwrap();
+    with_child
+        .progress_for_conn_mut(CONNECTION, 7.into())
+        .unwrap()
+        .record_terminal(&Ok(()));
+    assert_eq!(
+        with_child.waiter_result_for_conn(CONNECTION, 7.into()),
+        Some(Ok(WaiterSuccess::Disconnected(CONNECTION)))
+    );
 }
 
 #[test]

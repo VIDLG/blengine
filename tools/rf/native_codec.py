@@ -49,7 +49,7 @@ def exact_match(actual: Any, expected: Any, path: str = "$") -> None:
         require(actual == expected, mismatch)
 
 
-def checked_bytes(path: Path, pin: str) -> bytes:
-    raw = read_small(path)
+def checked_bytes(path: Path, pin: str, *, limit: int | None = None) -> bytes:
+    raw = read_small(path) if limit is None else read_small(path, limit)
     require(hashlib.sha256(raw).hexdigest() == pin, f"changed {path.name}")
     return raw

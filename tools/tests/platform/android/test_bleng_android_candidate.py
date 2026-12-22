@@ -469,7 +469,7 @@ class AndroidCandidateTests(unittest.TestCase):
         self.assertEqual(len(installs), 1)
         self.assertRegex(
             installs[0][-1],
-            r"^pm install -r -t /data/local/tmp/bleng-instrumentation-[0-9a-f]{32}\.apk$",
+            r"^'pm install -r -t /data/local/tmp/bleng-instrumentation-[0-9a-f]{32}\.apk'$",
         )
         self.assertEqual(sum(c[3:4] == ["push"] for c in self.calls), 1)
         self.assertFalse(any(c[3:4] == ["install"] for c in self.calls))
@@ -481,7 +481,7 @@ class AndroidCandidateTests(unittest.TestCase):
         self.assertEqual(receipt["apk_sha256"], self.digest)
         self.assertEqual(receipt["status"], "passed")
         log = next((self.root / "attempt").glob("*-install.log"))
-        self.assertIn("su -c pm install", log.read_text())
+        self.assertIn("su -c 'pm install", log.read_text())
         self.assertIn("shell rm -f", log.read_text())
         log.write_bytes(log.read_bytes() + b"forged")
         before = len(self.calls)

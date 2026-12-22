@@ -352,23 +352,24 @@ class BlengSubscription {
         ),
       );
     }
-    if (!_isOwnerAvailable()) {
-      _buffered.clear();
-      return const BlengSubscriptionEnded(
-        BlengEnd(reason: BlengEndReason.ownerClosed),
-      );
-    }
-    if (_buffered.isNotEmpty) {
-      return _buffered.removeFirst();
-    }
-    // Native may have drained the batch before Dart receives its completion.
+    // Acquire the single-pull guard first so a concurrent caller cannot mutate `_buffered`.
     _guard.acquire();
     try {
+      if (!_isOwnerAvailable()) {
+        _buffered.clear();
+        return const BlengSubscriptionEnded(
+          BlengEnd(reason: BlengEndReason.ownerClosed),
+        );
+      }
+      if (_buffered.isNotEmpty) {
+        return _buffered.removeFirst();
+      }
       final batch = await _notifications.nextObservations(
         maxValues: _notificationBatchSize,
         timeoutMs: timeoutMs,
       );
       if (_detached) {
+        _buffered.clear();
         throw const BlengOperationException(
           BlengFailureInfo(
             domain: core.FailureDomain.delivery,

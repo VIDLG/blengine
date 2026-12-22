@@ -36,12 +36,13 @@ async fn gatt_invalidation_does_not_consume_a_reply_or_a_subscription_terminal()
     let (client, server) = UnixStream::pair().unwrap();
     let mut writer = Framed::new(server, bleng_server::frame::ServerCodec::new());
     let mut session = Session {
-        wire: Wire::Socket(Framed::new(client, ClientCodec::new())),
+        framed: Framed::new(client, ClientCodec::new()),
         hello: HelloReport {
             client_id: "owner".into(),
+            contract_version: bleng_core::BLENG_CONTRACT_VERSION,
             platform: Platform::Apple,
             adapter: AdapterSnapshot {
-                state: AdapterState::Unknown,
+                state: bleng_wire::AdapterState::Unknown,
                 scan_authorization: bleng_wire::AuthorizationState::NotRequired,
                 connection_authorization: bleng_wire::AuthorizationState::NotRequired,
                 name: None,
@@ -109,7 +110,7 @@ async fn status_reports_a_running_daemon() {
 
     let report = status(&socket).await.expect("status");
     assert_eq!(report.platform.to_string(), "test");
-    assert_eq!(report.adapter.to_string(), "poweredOn");
+    assert_eq!(report.adapter.state.to_string(), "poweredOn");
     assert_eq!(report.contract_version, bleng_core::BLENG_CONTRACT_VERSION);
     assert_eq!(report.scan_session, None);
     assert!(!report.client_id.is_empty());

@@ -357,3 +357,33 @@ fn shortened_and_complete_local_name_alternation_coalesces_without_oscillation()
     assert!(!active.should_deliver_advertisement("PEER-C", &name_a));
     assert!(!active.should_deliver_advertisement("PEER-C", &name_b));
 }
+
+#[test]
+fn advertised_services_history_is_bounded_per_peer() {
+    let mut tracker = ScanTracker::new();
+    let session = bleng_core::ScanSessionId { value: 11 };
+    tracker.start(session, ScanOptions::default());
+    let active = tracker.active_mut().unwrap();
+
+    for idx in 0u32..64 {
+        let uuid = bleng_core::BluetoothUuid {
+            value: format!("0000{idx:04x}-0000-1000-8000-00805f9b34fb"),
+        };
+        let obs = AdvertisementObservation {
+            scan_session_id: session,
+            peripheral_id: bleng_core::PeripheralId { value: 3 },
+            local_name: None,
+            advertised_services: vec![uuid],
+            manufacturer_data: Vec::new(),
+            service_data: Vec::new(),
+            rssi: Some(-60),
+            connectable: Some(true),
+        };
+        assert!(active.should_deliver_advertisement("PEER-CAP", &obs));
+    }
+    let seen = active.seen.get("PEER-CAP").expect("peer entry");
+    assert_eq!(
+        seen.advertised_services.len(),
+        MAX_SEEN_DATA_ENTRIES_PER_PEER
+    );
+}

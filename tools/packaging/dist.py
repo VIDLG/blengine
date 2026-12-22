@@ -49,12 +49,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
-from tools.packaging import release_assets
+from tools.io.digest import sha256_file as sha256
+from tools.packaging import android_audit, release_assets
 from tools.packaging.changelog import (
     find_release_notes,
     render_release_notes_markdown,
 )
-from tools.packaging.release_assets import APPLE_TARGET
+from tools.packaging.release_assets import APPLE_TARGET, SLICES
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DIST = PROJECT_ROOT / "dist"
@@ -159,14 +160,6 @@ def copy_file_cow(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> s
     return shutil.copy2(src, dst)
 
 
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def git_revision(root: Path = PROJECT_ROOT) -> tuple[str | None, bool]:
     """`(HEAD, dirty)`; both absent outside a git checkout rather than raising."""
     try:
@@ -189,11 +182,37 @@ def git_revision(root: Path = PROJECT_ROOT) -> tuple[str | None, bool]:
         return None, False
 
 
+def _safe_child(root: Path, rel: object, label: str) -> Path:
+    """Resolve one manifest-named relative path strictly within `root`, refusing symlinks."""
+    if not isinstance(rel, str) or not rel:
+        raise PackageError(f"invalid {label} path: {rel!r}")
+    candidate_rel = Path(rel)
+    if (
+        candidate_rel.is_absolute()
+        or not candidate_rel.parts
+        or ".." in candidate_rel.parts
+    ):
+        raise PackageError(f"{label} escapes package directory: {rel!r}")
+    cur = root
+    for part in candidate_rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise PackageError(f"{label} must not be a symlink: {rel!r}")
+    root_resolved = root.resolve()
+    target = root / candidate_rel
+    if not target.resolve().is_relative_to(root_resolved):
+        raise PackageError(f"{label} escapes package directory: {rel!r}")
+    return target
+
+
 def check_tree(root: Path) -> list[str]:
     """The delivery rules that can be judged from an unpacked payload alone."""
     violations: list[str] = []
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            violations.append(f"symlink shipped: {relative}")
+            continue
         if path.is_dir():
             if path.name in FORBIDDEN_DIRECTORIES:
                 violations.append(f"tool output shipped: {relative}/")
@@ -350,7 +369,7 @@ def package_npm(
 
 def verify_npm(directory: Path, manifest: dict) -> dict:
     """Re-check one npm payload against its manifest."""
-    tarball = directory / manifest["tarball"]
+    tarball = _safe_child(directory, manifest.get("tarball"), "tarball")
     if not tarball.is_file():
         raise PackageError(f"manifest names a missing tarball: {tarball}")
     if sha256(tarball) != manifest["sha256"]:
@@ -434,6 +453,8 @@ def _parse_pubspec_header(pubspec_path: Path) -> tuple[str, str]:
 def _copy_pub_entry(src: Path, dst: Path) -> None:
     if src.name in OS_METADATA_NAMES or src.name in PUB_EXCLUDED_FILES:
         return
+    if src.is_symlink():
+        raise PackageError(f"refusing to package symlink: {src}")
     if src.is_dir():
         if src.name in FORBIDDEN_DIRECTORIES or src.name in PUB_EXCLUDED_DIRS:
             return
@@ -456,7 +477,7 @@ def package_pub(source: Path, dist: Path = DEFAULT_DIST) -> Packed:
         staged_root.mkdir(parents=True, exist_ok=True)
         for item in PUB_ALLOWLIST:
             candidate = source / item
-            if candidate.exists():
+            if candidate.exists() or candidate.is_symlink():
                 _copy_pub_entry(candidate, staged_root / item)
         if (
             not (staged_root / "LICENSE").is_file()
@@ -510,7 +531,7 @@ def package_pub(source: Path, dist: Path = DEFAULT_DIST) -> Packed:
 
 def verify_pub(directory: Path, manifest: dict) -> dict:
     """Re-check one Flutter/Dart pub archive against its manifest."""
-    tarball = directory / manifest["tarball"]
+    tarball = _safe_child(directory, manifest.get("tarball"), "tarball")
     if not tarball.is_file():
         raise PackageError(f"manifest names a missing tarball: {tarball}")
     if sha256(tarball) != manifest["sha256"]:
@@ -522,7 +543,7 @@ def verify_pub(directory: Path, manifest: dict) -> dict:
         unpacked = Path(scratch)
         with tarfile.open(tarball) as archive:
             archive.extractall(unpacked, filter="data")
-        package_root = unpacked / manifest["name"]
+        package_root = _safe_child(unpacked, manifest.get("name"), "package name")
         declared_name, declared_version = _parse_pubspec_header(
             package_root / "pubspec.yaml"
         )
@@ -588,15 +609,13 @@ def discover_coordinates(repo: Path) -> list[Coordinate]:
     return coordinates
 
 
-def _audit_android_payload(repo: Path) -> None:
+def _audit_android_payload(repo: Path, *, version: str | None = None) -> None:
     # The build job already audited JNI exports. Recheck the artifact and its Gradle
     # metadata after transfer, without requiring an NDK on the release assembly host.
-    from tools.packaging import android_aar
-
     try:
-        android_aar.audit_maven(repo)
-        with zipfile.ZipFile(repo / android_aar.ARTIFACT_PATH) as archive:
-            android_aar.validate_aar_payload(archive)
+        android_audit.audit_maven(repo, version=version)
+        with zipfile.ZipFile(repo / android_audit.artifact_path(version)) as archive:
+            android_audit.validate_aar_payload(archive)
     except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
         raise PackageError(f"invalid Android release payload: {error}") from error
 
@@ -737,26 +756,58 @@ def package_maven(
 
 def verify_maven(directory: Path, manifest: dict) -> dict:
     """Re-check a local Maven repository package against its manifest."""
-    payload = directory / manifest["payload"]
+    payload = _safe_child(directory, manifest.get("payload"), "payload")
     if not payload.is_dir():
         raise PackageError(f"manifest names a missing payload: {payload}")
 
     violations: list[str] = []
     group = manifest.get("group")
+    listed_paths: set[str] = set()
+    allowed_metadata_bases: set[str] = set()
     for coordinate in manifest["coordinates"]:
         if group is not None and coordinate["group"] != group:
             violations.append(
                 f"{coordinate['artifact']}: group {coordinate['group']!r} != manifest {group!r}"
             )
-        expected_dir = payload.joinpath(
+        coord_segments = [
             *coordinate["group"].split("."),
             coordinate["artifact"],
             coordinate["version"],
+        ]
+        if any(
+            not isinstance(seg, str)
+            or not seg
+            or seg in {".", ".."}
+            or "/" in seg
+            or "\\" in seg
+            for seg in coord_segments
+        ):
+            raise PackageError(
+                f"invalid Maven coordinate path segments: {coord_segments!r}"
+            )
+        expected_dir = _safe_child(
+            payload, "/".join(coord_segments), "coordinate directory"
         )
+        allowed_metadata_bases.add(
+            (expected_dir.parent / "maven-metadata.xml").relative_to(payload).as_posix()
+        )
+        expected_resolved = expected_dir.resolve()
         for entry in coordinate["files"]:
-            path = payload / entry["path"]
-            if not path.is_file():
+            rel_entry = Path(entry["path"])
+            listed_paths.add(entry["path"])
+            if rel_entry.is_absolute() or ".." in rel_entry.parts:
+                violations.append(
+                    f"{coordinate['artifact']}: {entry['path']} is not under the coordinate path"
+                )
+                continue
+            path = payload / rel_entry
+            if path.is_symlink() or not path.is_file():
                 violations.append(f"{coordinate['artifact']}: missing {entry['path']}")
+                continue
+            if not path.resolve().is_relative_to(expected_resolved):
+                violations.append(
+                    f"{coordinate['artifact']}: {entry['path']} is not under the coordinate path"
+                )
                 continue
             if sha256(path) != entry["sha256"]:
                 violations.append(
@@ -766,15 +817,25 @@ def verify_maven(directory: Path, manifest: dict) -> dict:
                 violations.append(
                     f"{coordinate['artifact']}: size mismatch {entry['path']}"
                 )
-            if not path.is_relative_to(expected_dir):
-                violations.append(
-                    f"{coordinate['artifact']}: {entry['path']} is not under the coordinate path"
-                )
         expected_pom = (
             expected_dir / f"{coordinate['artifact']}-{coordinate['version']}.pom"
         )
-        if not expected_pom.is_file():
+        if expected_pom.is_symlink() or not expected_pom.is_file():
             violations.append(f"{coordinate['artifact']}: missing {expected_pom.name}")
+
+    for path in sorted(payload.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        rel = path.relative_to(payload).as_posix()
+        if rel in listed_paths:
+            continue
+        base_rel = (
+            path.with_suffix("").relative_to(payload).as_posix()
+            if path.suffix in {".md5", ".sha1", ".sha256", ".sha512"}
+            else rel
+        )
+        if base_rel not in allowed_metadata_bases:
+            violations.append(f"unlisted Maven payload file: {rel}")
 
     violations += check_tree(payload)
     if violations:
@@ -908,9 +969,8 @@ def package_swiftpm(
         shutil.rmtree(destination)
         raise PackageError("; ".join(violations))
 
-    payload_bytes = sum(
-        path.stat().st_size for path in payload.rglob("*") if path.is_file()
-    )
+    payload_files = sorted(path for path in payload.rglob("*") if path.is_file())
+    payload_bytes = sum(path.stat().st_size for path in payload_files)
     manifest_file = target / "Package.swift"
     manifest = {
         "kind": "swiftpm",
@@ -922,6 +982,10 @@ def package_swiftpm(
             "manifest": manifest_file.relative_to(payload).as_posix(),
             "manifest_sha256": sha256(manifest_file),
             "binary_targets": frameworks,
+            "files": {
+                path.relative_to(payload).as_posix(): sha256(path)
+                for path in payload_files
+            },
         },
         "bytes": payload_bytes,
         "packer": "tools.packaging.dist swiftpm",
@@ -945,20 +1009,20 @@ def package_swiftpm(
 
 def verify_swiftpm(directory: Path, manifest: dict) -> dict:
     """Re-check a local SwiftPM package against its manifest."""
-    payload = directory / manifest["payload"]
+    payload = _safe_child(directory, manifest.get("payload"), "payload")
     if not payload.is_dir():
         raise PackageError(f"manifest names a missing payload: {payload}")
 
     violations: list[str] = []
     entry = manifest["package"]
-    pkg_manifest = payload / entry["manifest"]
+    pkg_manifest = _safe_child(payload, entry.get("manifest"), "Package.swift")
     if not pkg_manifest.is_file():
         violations.append(f"{entry['name']}: missing {entry['manifest']}")
     elif sha256(pkg_manifest) != entry["manifest_sha256"]:
         violations.append(f"{entry['name']}: Package.swift changed since it was packed")
 
     for framework in entry["binary_targets"]:
-        path = payload / framework["path"]
+        path = _safe_child(payload, framework.get("path"), "binary target")
         if not path.is_dir():
             violations.append(f"{entry['name']}: missing {framework['path']}")
             continue
@@ -970,11 +1034,29 @@ def verify_swiftpm(directory: Path, manifest: dict) -> dict:
                 f"{sorted(declared_slices)}"
             )
         for one in framework["slices"]:
-            library = payload / one["library"]
+            library = _safe_child(payload, one.get("library"), "slice library")
             if not library.is_file() or sha256(library) != one["sha256"]:
                 violations.append(
                     f"{entry['name']}: {one['library']} missing or changed"
                 )
+
+    declared_files = entry.get("files")
+    if not isinstance(declared_files, dict):
+        violations.append(f"{entry['name']}: manifest missing files map")
+    else:
+        actual_files: dict[str, Path] = {}
+        for path in sorted(payload.rglob("*")):
+            if path.is_symlink() or not path.is_file():
+                continue
+            actual_files[path.relative_to(payload).as_posix()] = path
+        for rel in sorted(set(declared_files) - set(actual_files)):
+            violations.append(f"{entry['name']}: missing {rel}")
+        for rel in sorted(set(actual_files) - set(declared_files)):
+            violations.append(f"{entry['name']}: unlisted file {rel}")
+        for rel, expected_sha in sorted(declared_files.items()):
+            path = actual_files.get(rel)
+            if path is not None and sha256(path) != expected_sha:
+                violations.append(f"{entry['name']}: sha256 mismatch {rel}")
 
     violations += check_tree(payload)
     if violations:
@@ -1006,6 +1088,10 @@ def _deterministic_tarball(source: Path, destination: Path) -> None:
         tarfile.open(fileobj=compressed, mode="w") as archive,
     ):
         for path in sorted(source.rglob("*")):
+            if path.is_symlink():
+                raise PackageError(
+                    f"refusing to archive symlink: {path.relative_to(source).as_posix()}"
+                )
             info = archive.gettarinfo(
                 str(path),
                 arcname=f"{source.name}/{path.relative_to(source).as_posix()}",
@@ -1028,6 +1114,10 @@ def _deterministic_zip(source: Path, destination: Path) -> None:
         destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
     ) as archive:
         for path in sorted(source.rglob("*")):
+            if path.is_symlink():
+                raise PackageError(
+                    f"refusing to archive symlink: {path.relative_to(source).as_posix()}"
+                )
             if not path.is_file():
                 continue
             arcname = f"{source.name}/{path.relative_to(source).as_posix()}"
@@ -1115,8 +1205,6 @@ def _release_url(version: str, asset: str) -> str:
 
 def _verify_apple_zip(path: Path) -> None:
     """Check SwiftPM's slice inventory against the static libraries in the final ZIP."""
-    from tools.packaging.apple_uniffi import SLICES
-
     root = f"{APPLE_TARGET}.xcframework"
     expected = {
         (spec.platform, spec.variant): sorted(spec.targets) for spec in SLICES.values()
@@ -1293,21 +1381,24 @@ def _write_release(
         if any(filename == asset.name for filename, _, _ in assets):
             raise PackageError(f"duplicate release archive: {asset.name}")
         if kind in ("npm", "pub"):
-            source = directory / manifest["tarball"]
+            source = _safe_child(directory, manifest.get("tarball"), "tarball")
             if name in MOBILE_SWIFT_MANIFESTS:
                 mobile.append((source, asset, MOBILE_SWIFT_MANIFESTS[name]))
             else:
                 shutil.copy2(source, asset)
         elif kind == "maven":
-            payload = directory / manifest["payload"]
+            payload = _safe_child(directory, manifest.get("payload"), "payload")
             if complete:
-                _audit_android_payload(payload)
+                _audit_android_payload(payload, version=version)
             _deterministic_tarball(payload, asset)
         elif kind == "swiftpm":
             targets = manifest["package"]["binary_targets"]
             if len(targets) != 1 or targets[0]["name"] != APPLE_TARGET:
                 raise PackageError(f"expected one {APPLE_TARGET} SwiftPM binary target")
-            framework = directory / manifest["payload"] / targets[0]["path"]
+            payload_dir = _safe_child(directory, manifest.get("payload"), "payload")
+            framework = _safe_child(
+                payload_dir, targets[0].get("path"), "binary target"
+            )
             _deterministic_zip(framework, asset)
             manifest = {
                 "kind": public_kind,
@@ -1599,7 +1690,10 @@ def stale_release(dist: Path = DEFAULT_DIST) -> tuple[str, list[str]]:
         return "absent", []
 
     with tempfile.TemporaryDirectory() as scratch:
-        rebuilt = _write_release(directories, Path(scratch), version)
+        try:
+            rebuilt = _write_release(directories, Path(scratch), version)
+        except PackageError as error:
+            return "stale", [f"cannot-export:{error}"]
         changes = _fingerprint_changes(
             _payload_fingerprint(release), _payload_fingerprint(rebuilt)
         )
@@ -2067,7 +2161,15 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if arguments.name == release_assets.ANDROID.package:
                 for repo in arguments.repo:
-                    _audit_android_payload(repo)
+                    audit_version = arguments.version
+                    if audit_version is None and repo.is_dir():
+                        versions = {
+                            coordinate.version
+                            for coordinate in discover_coordinates(repo)
+                        }
+                        if len(versions) == 1:
+                            audit_version = next(iter(versions))
+                    _audit_android_payload(repo, version=audit_version)
             packed = package_maven(
                 arguments.repo,
                 arguments.dist,

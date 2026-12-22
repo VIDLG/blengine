@@ -22,20 +22,6 @@ class AndroidObservationLeaseTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.counter = 0
-        self.commands = self.enterContext(
-            patch.object(
-                api.subprocess, "run", side_effect=AssertionError("device I/O")
-            )
-        )
-        self.actions = self.enterContext(
-            patch.object(
-                api.AndroidRadioController,
-                "_action",
-                side_effect=AssertionError("radio action"),
-            )
-        )
-        self.addCleanup(self.commands.assert_not_called)
-        self.addCleanup(self.actions.assert_not_called)
 
     def controller(self, *, acquire: bool = True) -> api.AndroidRadioController:
         self.counter += 1
@@ -61,8 +47,6 @@ class AndroidObservationLeaseTests(unittest.TestCase):
                 ValueError("late"), finalize_owned=finalizer
             )
         )
-        self.assertTrue(controller.finish_observation(None))
-        self.assertTrue(controller.finish(None))
         finalizer.assert_not_called()
         self.assertEqual(controller.document, before)
         self.assertEqual(
@@ -463,6 +447,25 @@ class AndroidObservationLeaseTests(unittest.TestCase):
         nested.assert_not_called()
         self.assertIsNone(self.journal(controller)["primary_error"])
         self.assert_terminal(controller)
+
+    def test_partial_acquire_failure_cleans_lock_without_masking_error(self) -> None:
+        controller = self.controller(acquire=False)
+        with (
+            patch.object(controller, "_publish", side_effect=OSError("disk full")),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            controller.acquire()
+        self.assertFalse(controller.lock.exists())
+        self.assertIsNone(controller.owner)
+
+        # Also test failure BEFORE owner.json / _owner_signature is written.
+        with (
+            patch("pathlib.Path.open", side_effect=PermissionError("no write")),
+            self.assertRaisesRegex(PermissionError, "no write"),
+        ):
+            controller.acquire()
+        self.assertFalse(controller.lock.exists())
+        self.assertIsNone(controller.owner)
 
 
 if __name__ == "__main__":

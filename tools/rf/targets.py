@@ -11,6 +11,7 @@ derivations; the profile stays the only source.
 from __future__ import annotations
 
 from tests.peripherals.nrf52840.fixture_profile import PROPERTY_BITS, ProfileView
+from tools.rf.spec import GATT_TARGET_KEYS, SUBSCRIPTION_KINDS
 
 # Deterministic 64-byte ASCII payload (> 20-byte default ATT MTU-3 limit, fits cleanly within
 # a single post-negotiation ATT PDU on both Android 248/248 and iOS 512/248).
@@ -182,8 +183,6 @@ SceneTargets = tuple[
 
 def derive_profile_targets(profile: ProfileView, scene: object) -> SceneTargets:
     """Derive the scene targets from a frozen profile."""
-    from tools.rf.driver import GATT_TARGET_KEYS, SUBSCRIPTION_KINDS
-
     kind = scene.kind
     role = scene.characteristic_role
     sub: dict[str, str] | None = None

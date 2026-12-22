@@ -113,6 +113,17 @@ probe_serial = "auto"
         with self.assertRaisesRegex(ValueError, "probe_serial"):
             inventory.load_configured_devices(invalid)
 
+    def test_enumerate_serial_ports_wraps_missing_pyserial_as_probe_detection_error(
+        self,
+    ) -> None:
+        import sys
+
+        with (
+            patch.dict(sys.modules, {"serial": None, "serial.tools": None}),
+            self.assertRaisesRegex(inventory.ProbeDetectionError, "pyserial"),
+        ):
+            inventory.enumerate_serial_ports()
+
 
 if __name__ == "__main__":
     unittest.main()

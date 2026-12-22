@@ -16,9 +16,9 @@ use bleng::{Bleng, Operation};
 use bleng_core::{
     AuthorizationState, BluetoothUuid, CompanionPresence, ConnectionId, ConnectionPriority,
     DEFAULT_BATCH_LIMIT, DeviceQueryKind, GattCharacteristicId, GattDescriptorId, GattSessionId,
-    MAX_BATCH_LIMIT, MAX_OPERATION_TIMEOUT_MS, NotificationModeRequest, OperationFailure,
-    PeripheralId, PhyPreference, ScanFilters, ScanOptions, ScanSessionId, ScanState,
-    SubscriptionId, WriteType, base64_decode, base64_encode, canonical_uuids, parse_id,
+    MAX_BATCH_LIMIT, NotificationModeRequest, OperationFailure, PeripheralId, PhyPreference,
+    ScanFilters, ScanOptions, ScanSessionId, ScanState, SubscriptionId, WriteType, base64_decode,
+    base64_encode, canonical_uuids, parse_id,
 };
 use tauri::State;
 
@@ -63,14 +63,8 @@ pub fn commands() -> impl Iterator<Item = &'static str> {
 pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 
 fn timeout_of(timeout_ms: Option<u64>) -> CommandResult<u64> {
-    let budget = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
-    if !(1..=MAX_OPERATION_TIMEOUT_MS).contains(&budget) {
-        return Err(Failure::input(
-            "invalid_timeout",
-            "timeout must be an integer between 1 ms and 24 hours",
-        ));
-    }
-    Ok(budget)
+    bleng_core::validate_timeout_ms(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS), "timeout")
+        .map_err(|failure| Failure::from(*failure))
 }
 
 fn batch_limit_of(max_items: Option<u32>, field: &'static str) -> CommandResult<usize> {

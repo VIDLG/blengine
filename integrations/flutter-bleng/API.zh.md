@@ -358,7 +358,7 @@ Future<void> maintainLink(
 
 | `domain` | `code` 模式 | 语义与推荐处理方式 |
 |---|---|---|
-| `input` | `invalid_timeout`、`invalid_mtu`、`invalid_scan_options` | 在进入 FFI 前由 Dart 拒绝。`Duration` 必须是 `1ms..24h` 范围内的整数毫秒（小数毫秒会被拒绝，不会截断），`mtu` 范围为 `23..517`。 |
+| `input` | `invalid_timeout`、`invalid_mtu`、`invalid_phy`、`invalid_scan_options` | 在进入 FFI 前由 Dart 拒绝。`Duration` 必须是 `1ms..24h` 范围内的整数毫秒（小数毫秒会被拒绝，不会截断），`mtu` 范围为 `23..517`，`PhyPreference` 的 TX/RX 掩码均不可为空。 |
 | `observation` / `operation` | `bleng.timeout` | 本次等待超时。可在同一句柄上重试 `awaitInvalidated`、`awaitEnd`、`wait` 或 `nextEvent`。`.events()` 会自动重试空闲拉取。 |
 | `operation` | `bleng.cancelled` | 操作在收到显式 `.cancel()` 请求后以已取消状态终结。 |
 | `operation` | `bleng.operation_result_consumed` | 原生结果已被领取。不要为了再次读取结果而重复提交命令。 |

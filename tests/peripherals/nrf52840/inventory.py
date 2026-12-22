@@ -140,6 +140,28 @@ def _probe_document(probe: EnumeratedProbe) -> dict[str, Any]:
     }
 
 
+def enumerate_serial_ports() -> tuple[dict[str, Any], ...]:
+    """Return current serial ports without opening any device."""
+    try:
+        from serial.tools import list_ports as serial_list_ports
+    except ImportError as error:
+        raise ProbeDetectionError(
+            "pyserial is required to inspect sniffer serial ports"
+        ) from error
+    return tuple(
+        {
+            "device": port.device,
+            "description": port.description,
+            "serial": port.serial_number,
+            "vid": port.vid,
+            "pid": port.pid,
+            "location": port.location,
+            "manufacturer": port.manufacturer,
+        }
+        for port in sorted(serial_list_ports.comports(), key=lambda item: item.device)
+    )
+
+
 def inspect(path: Path = LOCAL_CONFIG_PATH) -> dict[str, Any]:
     """Return the configured-to-observed J-Link relationship."""
     configured = load_configured_devices(path)
@@ -176,10 +198,13 @@ def inspect(path: Path = LOCAL_CONFIG_PATH) -> dict[str, Any]:
     sniffer_observed = None
     sniffer_status = "not-configured"
     if sniffer_port is not None:
-        from tools.rf.sniffer import enumerate_ports
-
         sniffer_observed = next(
-            (port for port in enumerate_ports() if port["device"] == sniffer_port), None
+            (
+                port
+                for port in enumerate_serial_ports()
+                if port["device"] == sniffer_port
+            ),
+            None,
         )
         if sniffer_observed is None:
             sniffer_status = "missing"

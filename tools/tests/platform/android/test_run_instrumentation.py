@@ -195,7 +195,7 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(events, ["guard", "command", "guard"] * 5)
             self.assertEqual(commands[2][3], "push")
             self.assertEqual(commands[3][3:6], ["shell", "su", "-c"])
-            self.assertEqual(commands[3][-1], "pm install -r -t " + commands[2][-1])
+            self.assertEqual(commands[3][-1], f"'pm install -r -t {commands[2][-1]}'")
             self.assertEqual(commands[4][3:], ["shell", "rm", "-f", commands[2][-1]])
 
     def test_no_cleanup_for_upload_never_attempted(self) -> None:

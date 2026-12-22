@@ -322,7 +322,10 @@ export async function executeHarnessPlan(
           const action = step.action ?? ''
           if (!action) throw new Error('handoff step missing action')
           handoffSeq += 1
-          const payload: Record<string, unknown> = {}
+          const payload: Record<string, unknown> =
+            step.payload && typeof step.payload === 'object' && !Array.isArray(step.payload)
+              ? { ...step.payload }
+              : {}
           if (plan.run_id) payload.run_id = plan.run_id
           await performHandoff(bridge, handoffSeq, action, payload, timeoutMs, sequenced)
           records.push({

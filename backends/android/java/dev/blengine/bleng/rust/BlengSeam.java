@@ -36,6 +36,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.ParcelUuid;
 import android.util.Log;
 
@@ -71,8 +73,20 @@ public final class BlengSeam {
 
     private static final Object BOND_LOCK = new Object();
     private static BroadcastReceiver bondReceiver;
-    /** Pending programmatic pairing PINs keyed by normalized peer MAC address. */
-    private static final Map<String, byte[]> pendingPins = new ConcurrentHashMap<>();
+    private static final class PendingPin {
+        final long token;
+        final byte[] pin;
+
+        PendingPin(long token, byte[] pin) {
+            this.token = token;
+            this.pin = pin;
+        }
+    }
+
+    /** Pending programmatic pairing PINs and monotonic high-water bond tokens per peer MAC. */
+    private static final Object BOND_PIN_LOCK = new Object();
+    private static final Map<String, PendingPin> pendingPins = new HashMap<>();
+    private static final Map<String, Long> latestBondTokens = new HashMap<>();
 
     private static final Object ADAPTER_LOCK = new Object();
     private static BroadcastReceiver adapterReceiver;
@@ -125,7 +139,8 @@ public final class BlengSeam {
 
     private static native void nativeConnectionState(long connection, int status, int newState);
 
-    private static native void nativeServicesDiscovered(long client, int status, byte[] topology);
+    private static native void nativeServicesDiscovered(
+            long client, int status, byte[] topology, boolean invalidated);
 
     private static native void nativeServiceChanged(long client);
 
@@ -174,14 +189,22 @@ public final class BlengSeam {
     }
 
     public static byte[] adapterSnapshot(Context context) {
+        return adapterSnapshot(context, BluetoothAdapter.ERROR);
+    }
+
+    private static byte[] adapterSnapshot(Context context, int stateOverride) {
         BluetoothAdapter adapter = adapter(context);
         int state = NO_ADAPTER;
         byte[] name = null;
         if (adapter != null) {
-            try {
-                state = adapter.getState();
-            } catch (SecurityException denied) {
-                state = STATE_UNKNOWN;
+            if (stateOverride != BluetoothAdapter.ERROR) {
+                state = stateOverride;
+            } else {
+                try {
+                    state = adapter.getState();
+                } catch (SecurityException denied) {
+                    state = STATE_UNKNOWN;
+                }
             }
             try {
                 String text = adapter.getName();
@@ -444,7 +467,25 @@ public final class BlengSeam {
 
     // ---- connections --------------------------------------------------------------------------
 
-    @SuppressWarnings("deprecation") // the transport overload is the only one below API 33
+    private static final Object GATT_HANDLER_LOCK = new Object();
+    private static volatile Handler gattCallbackHandler;
+
+    private static Handler gattCallbackHandler() {
+        Handler existing = gattCallbackHandler;
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (GATT_HANDLER_LOCK) {
+            if (gattCallbackHandler == null) {
+                HandlerThread thread = new HandlerThread("bleng-android-gatt-cb");
+                thread.setDaemon(true);
+                thread.start();
+                gattCallbackHandler = new Handler(thread.getLooper());
+            }
+            return gattCallbackHandler;
+        }
+    }
+
     public static boolean connectGatt(
             Context context, String address, long connection, boolean autoConnect) {
         BluetoothAdapter adapter = adapter(context);
@@ -456,12 +497,16 @@ public final class BlengSeam {
         bridges.put(connection, bridge);
         BluetoothGatt gatt;
         try {
+            // Serialize all `BluetoothGattCallback` methods onto one dedicated FIFO handler so
+            // `onServiceChanged` and `onServicesDiscovered` can never interleave on Binder threads.
             gatt =
                     device.connectGatt(
                             context,
                             autoConnect,
                             bridge,
-                            BluetoothDevice.TRANSPORT_LE);
+                            BluetoothDevice.TRANSPORT_LE,
+                            BluetoothDevice.PHY_LE_1M_MASK,
+                            gattCallbackHandler());
         } catch (RuntimeException error) {
             bridges.remove(connection, bridge);
             throw error;
@@ -882,39 +927,64 @@ public final class BlengSeam {
     }
 
     private static void clearAllPendingPins() {
-        for (String key : new ArrayList<>(pendingPins.keySet())) {
-            zeroPin(pendingPins.remove(key));
+        synchronized (BOND_PIN_LOCK) {
+            for (PendingPin removed : pendingPins.values()) {
+                zeroPin(removed.pin);
+            }
+            pendingPins.clear();
         }
     }
 
-    public static void clearPendingPin(String address) {
+    public static void clearPendingPin(String address, long token) {
         String normalized = normalizeAddress(address);
-        if (normalized != null) {
-            zeroPin(pendingPins.remove(normalized));
+        if (normalized == null) {
+            return;
+        }
+        synchronized (BOND_PIN_LOCK) {
+            Long prev = latestBondTokens.get(normalized);
+            if (prev == null || token > prev) {
+                latestBondTokens.put(normalized, token);
+            }
+            PendingPin existing = pendingPins.get(normalized);
+            if (existing != null && existing.token == token) {
+                pendingPins.remove(normalized);
+                zeroPin(existing.pin);
+            }
         }
     }
 
-    public static boolean createBond(Context context, String address, byte[] pin) {
+    public static boolean createBond(Context context, String address, long token, byte[] pin) {
         try {
             BluetoothAdapter value = adapter(context);
             if (value == null) {
                 return false;
             }
             String normalized = normalizeAddress(address);
-            if (pin != null && normalized != null) {
-                zeroPin(pendingPins.put(normalized, pin.clone()));
-            } else if (normalized != null) {
-                zeroPin(pendingPins.remove(normalized));
+            if (normalized != null) {
+                synchronized (BOND_PIN_LOCK) {
+                    Long latest = latestBondTokens.get(normalized);
+                    if (latest != null && latest >= token) {
+                        return false;
+                    }
+                    latestBondTokens.put(normalized, token);
+                    PendingPin existing = pendingPins.remove(normalized);
+                    if (existing != null) {
+                        zeroPin(existing.pin);
+                    }
+                    if (pin != null) {
+                        pendingPins.put(normalized, new PendingPin(token, pin.clone()));
+                    }
+                }
             }
             try {
                 boolean started = value.getRemoteDevice(address).createBond();
                 if (!started && normalized != null) {
-                    zeroPin(pendingPins.remove(normalized));
+                    clearPendingPin(normalized, token);
                 }
                 return started;
             } catch (IllegalArgumentException | SecurityException refused) {
                 if (normalized != null) {
-                    zeroPin(pendingPins.remove(normalized));
+                    clearPendingPin(normalized, token);
                 }
                 Log.w(TAG, "createBond: " + refused);
                 return false;
@@ -959,7 +1029,11 @@ public final class BlengSeam {
                             return;
                         }
                         String normalized = normalizeAddress(device.getAddress());
-                        byte[] pin = normalized == null ? null : pendingPins.remove(normalized);
+                        PendingPin staged;
+                        synchronized (BOND_PIN_LOCK) {
+                            staged = normalized == null ? null : pendingPins.remove(normalized);
+                        }
+                        byte[] pin = staged == null ? null : staged.pin;
                         if (pin == null) {
                             return;
                         }
@@ -987,10 +1061,6 @@ public final class BlengSeam {
                     int state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1);
                     if (device == null || state < 0) {
                         return;
-                    }
-                    if (state == BluetoothDevice.BOND_BONDED
-                            || state == BluetoothDevice.BOND_NONE) {
-                        clearPendingPin(device.getAddress());
                     }
                     nativeBondState(device.getAddress(), state);
                 }
@@ -1048,7 +1118,10 @@ public final class BlengSeam {
                     if (!BluetoothAdapter.ACTION_STATE_CHANGED.equals(intent.getAction())) {
                         return;
                     }
-                    nativeAdapterStateChanged(adapterSnapshot(app));
+                    int extraState =
+                            intent.getIntExtra(
+                                    BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
+                    nativeAdapterStateChanged(adapterSnapshot(app, extraState));
                 }
             };
             IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
@@ -1230,17 +1303,19 @@ public final class BlengSeam {
                     Log.w(TAG, "cannot snapshot discovered services", error);
                 }
             }
+            boolean invalidated;
             synchronized (TOPOLOGY_CACHE_LOCK) {
                 if (!discoveries.remove(connection, attempt) || gatts.get(connection) != gatt) {
                     return;
                 }
-                if (attempt.invalidated) {
+                invalidated = attempt.invalidated;
+                if (invalidated) {
                     services = null;
                 } else if (services != null && !cache.containsValue(null)) {
                     characteristicCache.put(connection, cache);
                 }
             }
-            nativeServicesDiscovered(connection, status, services);
+            nativeServicesDiscovered(connection, status, services, invalidated);
         }
 
         /**

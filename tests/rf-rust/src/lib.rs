@@ -142,30 +142,35 @@ impl CentralHarness {
         let scan_id = handoff.operation.wait(self.op_timeout_ms).await?;
         let delivery = handoff.delivery;
 
-        let found = tokio::time::timeout(timeout, async {
+        let found = match tokio::time::timeout(timeout, async {
             loop {
                 let Ok(event) = delivery.next_event().await else {
                     return Err(HarnessError::PeerNotFound);
                 };
-                if let ScanEvent::Advertisement { advertisement: obs } = event {
-                    let name_ok = match local_name {
-                        Some(expected) => obs.local_name.as_deref() == Some(expected),
-                        None => true,
-                    };
-                    if name_ok {
-                        return Ok(obs);
+                match event {
+                    ScanEvent::Advertisement { advertisement: obs } => {
+                        let name_ok = match local_name {
+                            Some(expected) => obs.local_name.as_deref() == Some(expected),
+                            None => true,
+                        };
+                        if name_ok {
+                            return Ok(obs);
+                        }
                     }
+                    ScanEvent::Started { .. } => {}
+                    ScanEvent::Stopped { .. } => return Err(HarnessError::PeerNotFound),
                 }
             }
         })
         .await
-        .map_err(|_| HarnessError::Timeout)?;
+        {
+            Ok(result) => result,
+            Err(_) => Err(HarnessError::Timeout),
+        };
 
-        let _ = self
-            .engine
-            .begin_stop_scan(scan_id)?
-            .wait(self.op_timeout_ms)
-            .await;
+        if let Ok(stop) = self.engine.begin_stop_scan(scan_id) {
+            let _ = stop.wait(self.op_timeout_ms).await;
+        }
         found
     }
 
@@ -367,12 +372,14 @@ impl CentralHarness {
         timeout: Duration,
     ) -> Result<Vec<u8>> {
         tokio::time::timeout(timeout, async {
-            loop {
-                match delivery.next_event().await {
-                    Ok(NotificationEvent::Value { value }) => return Ok(value),
-                    Ok(_) => continue,
-                    Err(_) => return Err(HarnessError::Timeout),
-                }
+            match delivery.next_event().await {
+                Ok(NotificationEvent::Value { value }) => Ok(value),
+                Ok(NotificationEvent::Ended(end)) => Err(HarnessError::Lane(format!(
+                    "notification lane ended: {end:?}"
+                ))),
+                Err(err) => Err(HarnessError::Lane(format!(
+                    "notification lane error: {err:?}"
+                ))),
             }
         })
         .await

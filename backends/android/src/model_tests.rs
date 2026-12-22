@@ -111,6 +111,7 @@ fn disposal_detaches_only_this_owners_clients_once_in_every_link_phase() {
 
     let cleanup = owner.take_disposal().unwrap();
     assert_eq!(cleanup.clients.len(), owned.len());
+    assert!(cleanup.bond_pins.is_empty());
     for client in owned {
         assert!(cleanup.clients.contains(&client));
         assert_eq!(owner.connection_for(client), None);
@@ -118,6 +119,40 @@ fn disposal_detaches_only_this_owners_clients_once_in_every_link_phase() {
     }
     assert_eq!(replacement.connection_for(other), Some(1));
     assert!(owner.take_disposal().is_none());
+}
+
+#[test]
+fn disposal_collects_pending_create_bond_pin_tokens() {
+    use crate::bond::{BondRequestKind, PendingBond};
+    use bleng_backend_kit::timer::WatchdogSlot;
+
+    let mut state = State::default();
+    state.pending_bonds.insert(
+        "AA:BB:CC:DD:EE:01".to_owned(),
+        PendingBond {
+            command: CommandId { value: 1 },
+            connection: 10,
+            kind: BondRequestKind::Create,
+            pin_token: 42,
+            watchdog: WatchdogSlot::default(),
+        },
+    );
+    state.pending_bonds.insert(
+        "AA:BB:CC:DD:EE:02".to_owned(),
+        PendingBond {
+            command: CommandId { value: 2 },
+            connection: 11,
+            kind: BondRequestKind::Remove,
+            pin_token: 43,
+            watchdog: WatchdogSlot::default(),
+        },
+    );
+    let cleanup = state.take_disposal().unwrap();
+    assert_eq!(
+        cleanup.bond_pins,
+        vec![("AA:BB:CC:DD:EE:01".to_owned(), 42)]
+    );
+    assert!(state.pending_bonds.is_empty());
 }
 
 #[test]

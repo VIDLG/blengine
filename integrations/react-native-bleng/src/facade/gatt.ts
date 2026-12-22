@@ -415,6 +415,14 @@ class CentralSubscriptionFacade implements BlengSubscription {
         message: 'notification observation was detached',
       })
     }
+    // Check `pulling` first so a concurrent caller cannot mutate `buffered` while a pull is active.
+    if (this.pulling) {
+      throw new BlengOperationError({
+        domain: 'delivery',
+        code: 'delivery.pull_busy',
+        message: 'another notification pull is pending',
+      })
+    }
     if (!this.isOwnerAvailable()) {
       this.buffered = []
       return { kind: 'ended', ended: { reason: 'ownerClosed' } }
@@ -423,18 +431,11 @@ class CentralSubscriptionFacade implements BlengSubscription {
     if (ready !== undefined) {
       return ready
     }
-    // The native pull guard can be released before its batch reaches JS.
-    if (this.pulling) {
-      throw new BlengOperationError({
-        domain: 'delivery',
-        code: 'delivery.pull_busy',
-        message: 'another notification pull is pending',
-      })
-    }
     this.pulling = true
     try {
       const batch = await this.notifications.nextObservations(NOTIFICATION_BATCH, budget)
       if (this.detached) {
+        this.buffered = []
         throw new BlengOperationError({
           domain: 'delivery',
           code: 'delivery.detached',

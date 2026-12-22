@@ -83,13 +83,8 @@ pub(crate) fn ble_failure(
 
 /// Validates a foreign timeout before any operation takes its result slot or installs a pull.
 pub(crate) fn validate_timeout(timeout_ms: u32) -> Result<u64, BlengFfiError> {
-    if !(1..=bleng_core::MAX_OPERATION_TIMEOUT_MS).contains(&u64::from(timeout_ms)) {
-        return Err(BlengFfiError::from(OperationFailure::input(
-            "invalid_timeout",
-            "timeout must be an integer between 1 ms and 24 hours",
-        )));
-    }
-    Ok(u64::from(timeout_ms))
+    bleng_core::validate_timeout_ms(u64::from(timeout_ms), "timeout")
+        .map_err(|failure| BlengFfiError::from(*failure))
 }
 
 pub(crate) async fn wait_value<T: Send + 'static>(

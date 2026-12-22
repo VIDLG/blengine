@@ -12,6 +12,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-23
+
+### Fixed
+
+- **Core engine, FFI & platform backends (`bleng`, `bleng-ffi`, `backends/android`, `examples/desktop/cli`)**:
+  - Fixed Path-B reordered disconnect errors (`CommandCompleted(Err)` arriving before `ConnectionStateChanged(Some(cmd), Err)`) in `crates/bleng`: preserved `last_failed_disconnect` provenance across pre-dispatch child buffering (`gatt` / `io` / `subscriptions` / retry `disconnect`), sibling waiter settlement (`WaiterError::Disconnected`), rejected-child replay classification, and `ConnectionLane` `ConnectionEndReason::Requested` attribution while keeping unsolicited drops `Unrequested`; broadened `has_earlier_subscription_terminal` to avoid spurious `ValueOverflow`.
+  - Dropped the upgraded `Arc<Bleng>` before `.await` inside `crates/bleng-ffi` `pull_observation` so dropping `Central` immediately settles pending adapter observations with `OwnerClosed`.
+  - Synchronized Android pairing PIN staging under `BOND_PIN_LOCK` with process-monotonic `latestBondTokens` in `BlengSeam.java`, tightened `latest >= token` in `createBond`, stopped `clearAllPendingPins()` (`unwatchBonds`) from erasing high-water tombstones, and emitted `clear_pending_pin` for drained `Create` bonds during `AndroidBackend::dispose_inner()`.
+  - Fixed `examples/desktop/cli` `Session::exchange` and `resolve_peer` timeout overflow validation prior to frame dispatch, ignored non-terminal `ConnectionEnded` / `StopRequested` frames in subscription/expect loops, and raised `resolve_peer` `ScanStop` drain budget.
+- **Frontends & mobile consumer hosts (`frontends/dashboard`, Tauri, React Native, Flutter)**:
+  - Fixed `tests/consumers/flutter-bleng` `WorkbenchController` async fencing and settlement order: added `_disposed`, `_runEpoch`, `_ledgerGen`, and `_ActionRef` so `disconnect-wait` settles even when `awaitEnd` wins the race, stale `connectSelected` / `queryDevices` / `adoptPlatformId` completions across `startScan` resets cannot clobber active runs, and `dispose()` while pending never throws.
+  - Detached prior/abandoned scan and subscription lanes in `frontends/dashboard` (`tauri.ts`, `sceneHarness/controller.ts`), narrowed `platformAdopt` error attribution in `useDaemon.ts`, switched `examples/tauri-quickstart` to `watchEnd`, fixed Tauri `scene.rs` IIFE & compound `background`+`activate` JS eval return shape, replaced `AtomicBool` with monotonic `AtomicU64` in `tests/consumers/tauri-bleng/src/lib.rs`, guarded Android `MainActivity.onStop()` keep-alive start, and serialized Darwin notification callbacks in `NativeProcessIdentity.swift`.
+- **RF harness, peripheral controller & packaging security (`tools/rf`, `tools/packaging`, `tests/peripherals/nrf52840`)**:
+  - Replaced hardcoded `MAX_SCENE_SECONDS` with platform session caps in `tools/rf/managed_native.py`, split scene-boundary checkpoints from per-handoff authority checks, preserved `.absolute()` paths so symlink rejection guards remain effective, enforced strict integer checks and mandatory `host_actions` in `tools/rf/evidence.py`, published failed `result.json` before raising on nonzero Tauri shutdown resources in `inproc_driver.py`, and propagated fatal `BaseException` cleanup errors via `BaseExceptionGroup` in `probe.py`.
+  - Hardened `tests/peripherals/nrf52840/nrfix_controller.py` (`_connected` reset, response queue draining, `resolve_fault` ACK consumption, `BaseException` child-process cleanup across `stdin.write` and `wait`) and deferred `pyserial` import inside `inventory.py::enumerate_serial_ports()`.
+  - Hardened `tools/packaging/{dist,android_audit,fingerprint}.py`: rejected symlinks and traversal (including `"."`) across `_safe_child`, `check_tree`, `_copy_pub_entry`, `_deterministic_tarball`, `_deterministic_zip`, `verify_{npm,pub,maven,swiftpm}`, `_write_release`, and `audit_maven`; caught `PackageError` inside `stale_release`; and added `tools/packaging/release_assets.py` to `PROFILE_INPUTS["apple-bleng"]`.
+
+### Changed
+
+- **Structural simplification, SSOT consolidation & acyclic tooling DAG**:
+  - Updated the pinned pure-Rust PyO3 `abi3` fixture wheel to **`nrfix 0.3.1`**.
+  - Centralized L0 input validators (`validate_timeout_ms`, `validate_mtu`, `validate_phy_preference`) in `bleng-core`, shared `att_error_category` in `bleng-backend-kit`, shared `formatAdvertisementSummary` in `frontends/scene-contract/scanFilter.ts`, unified `SHUTDOWN_RESOURCE_KEYS` / `is_zero_shutdown_resources` in `tools/scenes/receipts.py`, collapsed 12 Flutter async handlers onto `_runTwoPhase`, and dropped unused `async-trait`/`getset` dependencies and `backends/apple/src/lease.rs`.
+  - Removed 8 dead Python tooling modules and retired DUT radio-toggle methods from `tools/platform/android/state_control.py`, and eliminated all 7 hidden circular/upward lazy imports by extracting `tools/rf/spec.py` and `tools/packaging/android_audit.py` (enforced by `tools/tests/test_layout.py`).
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

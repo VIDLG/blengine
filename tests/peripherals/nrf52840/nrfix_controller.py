@@ -13,6 +13,8 @@ import queue
 import subprocess
 import threading
 import time
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
@@ -109,10 +111,15 @@ def require_clean_close(close: object, label: str = "fixture") -> dict[str, Any]
     """Verify the final WireInspection emitted by ``nrfix gatt`` is clean and idle."""
     if not isinstance(close, dict):
         raise NativeFixtureError(f"{label} produced no closing inspection")
+
+    def _is_zero_int(value: object) -> bool:
+        return type(value) is int and value == 0
+
     if (
-        close.get("mode") != 0
-        or close.get("active_connections") != 0
-        or close.get("active_fault_rules") != 0
+        not _is_zero_int(close.get("mode"))
+        or not _is_zero_int(close.get("active_connections"))
+        or not _is_zero_int(close.get("active_fault_rules"))
+        or not _is_zero_int(close.get("active_burst_id", 0))
     ):
         raise NativeFixtureError(f"{label} did not return to clean idle state")
     return close
@@ -125,15 +132,20 @@ class NrfixGattController:
         spec.validate()
         self.spec = spec
         self.process: subprocess.Popen[str] | None = None
-        self._events: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._events: queue.Queue[tuple[str, str | None]] = queue.Queue()
+        self._pending_events: deque[dict[str, Any]] = deque(maxlen=256)
         self._stdout_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
         self._fault_thread: threading.Thread | None = None
         self._fault_error: BaseException | None = None
         self._terminal: dict[str, Any] | None = None
         self._connected: dict[str, Any] | None = None
+        self._started_at: float | None = None
         self._next_seq = 1
         self._closed = False
+        self._closed_event = threading.Event()
+        self._lines_lock = threading.Lock()
+        self._stdin_lock = threading.Lock()
         self._stderr: list[str] = []
 
     @property
@@ -148,26 +160,34 @@ class NrfixGattController:
 
     @property
     def raw_lines(self) -> tuple[tuple[str, str], ...]:
-        return tuple(self._drained_lines)
+        with self._lines_lock:
+            return tuple(self._drained_lines)
 
     @property
     def events(self) -> tuple[dict[str, Any], ...]:
-        return tuple(
-            json.loads(line)
-            for kind, line in list(self._drained_lines)
-            if kind == "stdout"
-        )
+        parsed: list[dict[str, Any]] = []
+        for kind, line in self.raw_lines:
+            if kind != "stdout" or not line:
+                continue
+            try:
+                doc = json.loads(line)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(doc, dict):
+                parsed.append(doc)
+        return tuple(parsed)
 
     @property
     def _drained_lines(self) -> list[tuple[str, str]]:
         return getattr(self, "__lines", [])
 
     def _remember(self, kind: str, line: str) -> None:
-        lines = getattr(self, "__lines", None)
-        if lines is None:
-            lines = []
-            setattr(self, "__lines", lines)
-        lines.append((kind, line))
+        with self._lines_lock:
+            lines = getattr(self, "__lines", None)
+            if lines is None:
+                lines = []
+                setattr(self, "__lines", lines)
+            lines.append((kind, line))
 
     def _argv(self) -> list[str]:
         return [
@@ -204,6 +224,7 @@ class NrfixGattController:
         except OSError as error:
             raise NativeFixtureError("native GATT owner could not start") from error
         self.process = process
+        self._started_at = time.monotonic()
         self._stdout_thread = threading.Thread(
             target=self._pump, args=(process.stdout, "stdout"), daemon=True
         )
@@ -219,18 +240,23 @@ class NrfixGattController:
                 line = line.rstrip("\r\n")
                 self._remember(kind, line)
                 self._events.put((kind, line))
+        except (OSError, ValueError):
+            pass
         finally:
-            self._events.put((kind, ""))
+            self._events.put((kind, None))
 
     def _send(self, document: dict[str, Any]) -> None:
-        process = self.process
-        if process is None or process.stdin is None or process.poll() is not None:
-            raise NativeFixtureError("native GATT owner is not writable")
-        try:
-            process.stdin.write(json.dumps(document, separators=(",", ":")) + "\n")
-            process.stdin.flush()
-        except (OSError, ValueError) as error:
-            raise NativeFixtureError("native GATT command could not be sent") from error
+        with self._stdin_lock:
+            process = self.process
+            if process is None or process.stdin is None or process.poll() is not None:
+                raise NativeFixtureError("native GATT owner is not writable")
+            try:
+                process.stdin.write(json.dumps(document, separators=(",", ":")) + "\n")
+                process.stdin.flush()
+            except (OSError, ValueError) as error:
+                raise NativeFixtureError(
+                    "native GATT command could not be sent"
+                ) from error
 
     def _next_document(self, deadline: float) -> dict[str, Any]:
         while True:
@@ -245,12 +271,14 @@ class NrfixGattController:
                 if line:
                     self._stderr.append(line)
                 continue
-            if not line:
+            if line is None:
                 detail = "; ".join(self._stderr[-5:])
                 suffix = f" (stderr: {detail})" if detail else ""
                 raise NativeFixtureError(
                     f"native GATT owner exited before its event{suffix}"
                 )
+            if not line:
+                continue
             try:
                 document = json.loads(line)
             except (TypeError, ValueError) as error:
@@ -267,7 +295,76 @@ class NrfixGattController:
             raise NativeFixtureError("native GATT emitted an invalid event")
         return document
 
+    def _pop_pending(
+        self, predicate: Callable[[dict[str, Any]], bool]
+    ) -> dict[str, Any] | None:
+        for index, queued in enumerate(self._pending_events):
+            if predicate(queued):
+                del self._pending_events[index]
+                return queued
+        return None
+
+    def _buffer_unmatched(self, event: dict[str, Any]) -> None:
+        if event.get("event") == "fault-completed":
+            self._terminal = event
+        self._pending_events.append(event)
+
+    def _drain_unread_into_pending(self) -> None:
+        """Move any already-queued wire events into `_pending_events` before sending a command.
+
+        Prevents stale unread events from a prior operation from being mistaken for the fresh
+        reply to the command about to be sent.
+        """
+        while True:
+            try:
+                kind, line = self._events.get_nowait()
+            except queue.Empty:
+                return
+            if kind == "stderr":
+                if line:
+                    self._stderr.append(line)
+                continue
+            if line is None:
+                self._events.put((kind, None))
+                return
+            if not line:
+                continue
+            try:
+                document = json.loads(line)
+            except (TypeError, ValueError) as error:
+                raise NativeFixtureError(
+                    "native GATT emitted a non-JSON document"
+                ) from error
+            if not isinstance(document, dict) or not isinstance(
+                document.get("event"), str
+            ):
+                raise NativeFixtureError("native GATT emitted an invalid event")
+            self._buffer_unmatched(document)
+
+    def _wait_fresh_event(
+        self,
+        predicate: Callable[[dict[str, Any]], bool],
+        *,
+        label: str,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + (
+            timeout if timeout is not None else self.spec.seconds
+        )
+        while True:
+            event = self._next(deadline)
+            if predicate(event):
+                return event
+            if event.get("event") == "finished":
+                raise NativeFixtureError(
+                    f"native GATT finished before {label} completed"
+                )
+            self._buffer_unmatched(event)
+
     def wait_event(self, name: str, *, timeout: float | None = None) -> dict[str, Any]:
+        buffered = self._pop_pending(lambda e: e.get("event") == name)
+        if buffered is not None:
+            return buffered
         deadline = time.monotonic() + (
             timeout if timeout is not None else self.spec.seconds
         )
@@ -275,8 +372,7 @@ class NrfixGattController:
             event = self._next(deadline)
             if event["event"] == name:
                 return event
-            if event["event"] == "fault-completed":
-                self._terminal = event
+            self._buffer_unmatched(event)
 
     def wait_advertising(self, *, timeout: float | None = None) -> dict[str, Any]:
         return self.wait_event("advertising", timeout=timeout)
@@ -288,11 +384,58 @@ class NrfixGattController:
     def wait_disconnected(self, *, timeout: float | None = None) -> dict[str, Any]:
         return self.wait_event("peer-disconnected", timeout=timeout)
 
+    def query_state(self, *, timeout: float | None = None) -> dict[str, Any]:
+        self._drain_unread_into_pending()
+        self._send({"op": "query-state"})
+        return self._wait_fresh_event(
+            lambda e: e.get("event") == "state", label="query-state", timeout=timeout
+        )
+
     def renew_lease(
         self, lease_seconds: int = 120, *, timeout: float | None = None
     ) -> dict[str, Any]:
+        self._drain_unread_into_pending()
         self._send({"op": "renew-lease", "lease_seconds": lease_seconds})
-        return self._wait_ack("renew-lease", timeout=timeout)
+        return self._wait_fresh_event(
+            lambda e: e.get("event") == "ack" and e.get("op") == "renew-lease",
+            label="renew-lease",
+            timeout=timeout,
+        )
+
+    def _send_and_wait_ack_and_event(
+        self,
+        command: dict[str, Any],
+        *,
+        ack_predicate: Callable[[dict[str, Any]], bool],
+        event_predicate: Callable[[dict[str, Any]], bool],
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Send one command and wait for its fresh ack + pushed radio event in either order.
+
+        Unlike ``wait_event()``, never consumes stale events buffered before ``command`` was sent,
+        and preserves unrelated concurrent events in ``_pending_events``.
+        """
+        self._drain_unread_into_pending()
+        self._send(command)
+        deadline = time.monotonic() + (
+            timeout if timeout is not None else self.spec.seconds
+        )
+        got_ack = False
+        matched_event: dict[str, Any] | None = None
+        while not (got_ack and matched_event is not None):
+            event = self._next(deadline)
+            if not got_ack and ack_predicate(event):
+                got_ack = True
+                continue
+            if matched_event is None and event_predicate(event):
+                matched_event = event
+                continue
+            if event.get("event") == "finished":
+                raise NativeFixtureError(
+                    f"native GATT finished before command {command.get('op')!r} completed"
+                )
+            self._buffer_unmatched(event)
+        return matched_event
 
     def update_advertising(
         self,
@@ -304,7 +447,7 @@ class NrfixGattController:
         tx_power_dbm: int = 0,
         timeout: float | None = None,
     ) -> dict[str, Any]:
-        self._send(
+        return self._send_and_wait_ack_and_event(
             {
                 "op": "update-advertising",
                 "local_name": local_name,
@@ -312,9 +455,13 @@ class NrfixGattController:
                 "mfg_payload_hex": mfg_payload_hex,
                 "connectable": connectable,
                 "tx_power_dbm": tx_power_dbm,
-            }
+            },
+            ack_predicate=lambda e: (
+                e.get("event") == "ack" and e.get("op") == "update-advertising"
+            ),
+            event_predicate=lambda e: e.get("event") == "advertising-updated",
+            timeout=timeout,
         )
-        return self.wait_event("advertising-updated", timeout=timeout)
 
     def mutate_gatt(
         self,
@@ -324,26 +471,17 @@ class NrfixGattController:
         service_changed_handle: int = 0,
         timeout: float | None = None,
     ) -> dict[str, Any]:
-        self._send(
+        return self._send_and_wait_ack_and_event(
             {
                 "op": "mutate-gatt",
                 "mutation": mutation,
                 "service_uuid_hex": service_uuid_hex,
                 "service_changed_handle": service_changed_handle,
-            }
+            },
+            ack_predicate=lambda e: e.get("event") == "gatt-mutated",
+            event_predicate=lambda e: e.get("event") == "gatt-changed",
+            timeout=timeout,
         )
-        return self.wait_event("gatt-changed", timeout=timeout)
-
-    def _wait_ack(self, op: str, *, timeout: float | None = None) -> dict[str, Any]:
-        deadline = time.monotonic() + (
-            timeout if timeout is not None else self.spec.seconds
-        )
-        while True:
-            event = self._next(deadline)
-            if event["event"] == "ack" and event.get("op") == op:
-                return event
-            if event["event"] == "fault-completed":
-                self._terminal = event
 
     def publish(
         self,
@@ -354,6 +492,7 @@ class NrfixGattController:
         conn_id: int | None = None,
         timeout: float | None = None,
     ) -> dict[str, Any]:
+        self._drain_unread_into_pending()
         self._send(
             {
                 "op": "publish",
@@ -363,7 +502,11 @@ class NrfixGattController:
                 "value_hex": value.hex(),
             }
         )
-        return self._wait_ack("publish", timeout=timeout)
+        return self._wait_fresh_event(
+            lambda e: e.get("event") == "ack" and e.get("op") == "publish",
+            label="publish",
+            timeout=timeout,
+        )
 
     def end_link(
         self,
@@ -372,15 +515,22 @@ class NrfixGattController:
         reason: int = 0x13,
         timeout: float | None = None,
     ) -> dict[str, Any]:
-        """Request a board-initiated GAP disconnect and wait for ``peer-disconnected``."""
-        self._send(
+        """Request a board-initiated GAP disconnect and wait for fresh ``peer-disconnected``."""
+        target_conn = self.conn_id if conn_id is None else conn_id
+        event = self._send_and_wait_ack_and_event(
             {
                 "op": "end-link",
-                "conn_id": self.conn_id if conn_id is None else conn_id,
+                "conn_id": target_conn,
                 "reason": reason,
-            }
+            },
+            ack_predicate=lambda e: (
+                e.get("event") == "ack" and e.get("op") == "end-link"
+            ),
+            event_predicate=lambda e: e.get("event") == "peer-disconnected",
+            timeout=timeout,
         )
-        return self.wait_disconnected(timeout=timeout)
+        self._connected = None
+        return event
 
     def arm_fault(
         self,
@@ -389,18 +539,36 @@ class NrfixGattController:
         conn_id: int | None = None,
         timeout: float | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        """Send ``arm-fault`` and wait for ``ack``; return ``(seq, ack_event)``."""
+        """Send ``arm-fault`` and wait for fresh ``ack``; return ``(seq, ack_event)``."""
         target_conn = self.conn_id if conn_id is None else conn_id
         seq = self._next_seq
         self._next_seq += 1
+        self._drain_unread_into_pending()
         self._send(request.document(conn_id=target_conn, seq=seq))
-        ack = self._wait_ack("arm-fault", timeout=timeout)
+        ack = self._wait_fresh_event(
+            lambda e: e.get("event") == "ack" and e.get("op") == "arm-fault",
+            label="arm-fault",
+            timeout=timeout,
+        )
         return seq, ack
 
     def wait_fault_held(
         self, seq: int, *, timeout: float | None = None
     ) -> dict[str, Any]:
         """Wait for the board's ``fault-held`` confirmation for ``seq``."""
+        buffered_held = self._pop_pending(
+            lambda e: e.get("event") == "fault-held" and e.get("seq") == seq
+        )
+        if buffered_held is not None:
+            return buffered_held
+        buffered_done = self._pop_pending(
+            lambda e: e.get("event") == "fault-completed" and e.get("seq") == seq
+        )
+        if buffered_done is not None:
+            self._terminal = buffered_done
+            raise NativeFixtureError(
+                "native GATT fault completed before fault-held confirmation"
+            )
         deadline = time.monotonic() + (
             timeout if timeout is not None else self.spec.seconds
         )
@@ -415,8 +583,11 @@ class NrfixGattController:
                     raise NativeFixtureError(
                         "native GATT fault completed before fault-held confirmation"
                     )
+                self._pending_events.append(event)
+                continue
             if name == "finished":
                 raise NativeFixtureError("native GATT finished before fault-held")
+            self._pending_events.append(event)
 
     def resolve_fault(
         self,
@@ -427,32 +598,44 @@ class NrfixGattController:
         conn_id: int | None = None,
         timeout: float | None = None,
     ) -> dict[str, Any]:
-        """Send ``resolve-fault`` for a held request and wait for ``fault-completed``."""
+        """Send ``resolve-fault`` for a held request and consume both its ``ack`` and ``fault-completed``."""
         if decision not in {"commit", "reject"}:
             raise NativeFixtureError(f"unsupported resolve decision: {decision!r}")
         if decision == "reject" and att_error_code not in VALID_ATT_ERRORS:
             raise NativeFixtureError("native GATT ATT error code is not supported")
         target_conn = self.conn_id if conn_id is None else conn_id
-        self._send(
-            {
-                "op": "resolve-fault",
-                "conn_id": target_conn,
-                "seq": seq,
-                "decision": decision,
-                "att_error_code": att_error_code if decision == "reject" else 0,
-            }
+        self._drain_unread_into_pending()
+        buffered_done = self._pop_pending(
+            lambda e: e.get("event") == "fault-completed" and e.get("seq") == seq
         )
-        deadline = time.monotonic() + (
-            timeout if timeout is not None else self.spec.seconds
+        command = {
+            "op": "resolve-fault",
+            "conn_id": target_conn,
+            "seq": seq,
+            "decision": decision,
+            "att_error_code": att_error_code if decision == "reject" else 0,
+        }
+        if buffered_done is not None:
+            self._send(command)
+            self._wait_fresh_event(
+                lambda e: e.get("event") == "ack" and e.get("op") == "resolve-fault",
+                label="resolve-fault",
+                timeout=timeout,
+            )
+            self._terminal = buffered_done
+            return buffered_done
+        completed = self._send_and_wait_ack_and_event(
+            command,
+            ack_predicate=lambda e: (
+                e.get("event") == "ack" and e.get("op") == "resolve-fault"
+            ),
+            event_predicate=lambda e: (
+                e.get("event") == "fault-completed" and e.get("seq") == seq
+            ),
+            timeout=timeout,
         )
-        while True:
-            event = self._next(deadline)
-            name = event["event"]
-            if name == "fault-completed" and event.get("seq") == seq:
-                self._terminal = event
-                return event
-            if name == "finished":
-                raise NativeFixtureError("native GATT finished before fault-completed")
+        self._terminal = completed
+        return completed
 
     def fault(
         self,
@@ -466,6 +649,7 @@ class NrfixGattController:
         target_conn = self.conn_id if conn_id is None else conn_id
         seq = self._next_seq
         self._next_seq += 1
+        self._drain_unread_into_pending()
         self._send(request.document(conn_id=target_conn, seq=seq))
         deadline = time.monotonic() + (
             timeout if timeout is not None else self.spec.seconds
@@ -478,6 +662,8 @@ class NrfixGattController:
                     temporary = ack_marker.with_name(ack_marker.name + ".tmp")
                     temporary.write_text("ready\n", encoding="ascii")
                     temporary.replace(ack_marker)
+            elif name == "ack" and event.get("op") == "resolve-fault":
+                continue
             elif name == "fault-held" and request.defer and event.get("seq") == seq:
                 self._send(
                     {
@@ -503,6 +689,8 @@ class NrfixGattController:
                 return event
             elif name == "finished":
                 raise NativeFixtureError("native GATT finished before fault-completed")
+            else:
+                self._buffer_unmatched(event)
 
     def arm_after_connected(
         self,
@@ -526,11 +714,15 @@ class NrfixGattController:
                         timeout if timeout is not None else self.spec.seconds
                     )
                     while not wait_for.is_file():
+                        if self._closed_event.is_set():
+                            return
                         if time.monotonic() >= deadline:
                             raise NativeFixtureError(
                                 "native GATT handoff marker deadline"
                             )
-                        time.sleep(0.05)
+                        self._closed_event.wait(0.05)
+                if self._closed_event.is_set():
+                    return
                 self.fault(
                     request,
                     timeout=timeout,
@@ -583,28 +775,46 @@ class NrfixGattController:
         return final
 
     def close(self) -> None:
+        self._closed_event.set()
         process, self.process = self.process, None
         if process is None:
             return
         try:
             if process.poll() is None:
-                if process.stdin is not None:
-                    try:
-                        process.stdin.write('{"op":"finish"}\n')
-                        process.stdin.flush()
-                        process.stdin.close()
-                    except OSError:
-                        pass
                 try:
+                    with self._stdin_lock:
+                        if process.stdin is not None:
+                            try:
+                                process.stdin.write('{"op":"finish"}\n')
+                                process.stdin.flush()
+                                process.stdin.close()
+                            except (OSError, ValueError):
+                                pass
                     process.wait(timeout=3.0)
                 except subprocess.TimeoutExpired:
                     stop(process, grace=3)
+                except BaseException:
+                    stop(process, grace=3)
+                    raise
         finally:
-            for stream in (process.stdin, process.stdout, process.stderr):
+            with self._stdin_lock:
+                if process.stdin is not None:
+                    try:
+                        process.stdin.close()
+                    except (OSError, ValueError):
+                        pass
+            for thread in (
+                self._stdout_thread,
+                self._stderr_thread,
+                self._fault_thread,
+            ):
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=1.0)
+            for stream in (process.stdout, process.stderr):
                 if stream is not None:
                     try:
                         stream.close()
-                    except OSError:
+                    except (OSError, ValueError, RuntimeError):
                         pass
             self._closed = True
 

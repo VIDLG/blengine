@@ -386,6 +386,15 @@ class PackageMavenTests(unittest.TestCase):
             package_dist.verify_package(manifest_path.parent)
         self.assertIn("not under the coordinate path", str(raised.exception))
 
+        # Dot-dot traversal inside the coordinate prefix must also be refused.
+        manifest["coordinates"][0]["files"][0]["path"] = (
+            "dev/blengine/bleng-extra/0.0.0/../../../../stray/bleng-extra-0.0.0.aar"
+        )
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_package(manifest_path.parent)
+        self.assertIn("not under the coordinate path", str(raised.exception))
+
     def test_an_unknown_kind_is_refused(self) -> None:
         directory = self.dist / "weird/0.0.0"
         directory.mkdir(parents=True)
@@ -500,6 +509,16 @@ class SwiftPmTests(unittest.TestCase):
         with self.assertRaises(package_dist.PackageError) as raised:
             package_dist.verify_package(packed.manifest.parent)
         self.assertIn("slices", str(raised.exception))
+
+    def test_missing_files_map_fails_swiftpm_verification(self) -> None:
+        self.staged()
+        packed = package_dist.package_swiftpm(self.source, self.dist, version="0.0.0")
+        manifest = json.loads(packed.manifest.read_text(encoding="utf-8"))
+        del manifest["package"]["files"]
+        packed.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaises(package_dist.PackageError) as raised:
+            package_dist.verify_package(packed.manifest.parent)
+        self.assertIn("missing files map", str(raised.exception))
 
 
 class DistPackagesTests(unittest.TestCase):
@@ -1113,6 +1132,108 @@ class PubPackageTests(unittest.TestCase):
                 )
             with self.assertRaises(package_dist.PackageError):
                 package_dist.build_release(dist)
+
+    def test_dist_and_maven_reject_symlinks_traversal_and_stale_release_errors(
+        self,
+    ) -> None:
+        from tools.packaging import android_audit, fingerprint
+
+        self.assertIn(
+            "tools/packaging/release_assets.py",
+            fingerprint.PROFILE_INPUTS["apple-bleng"],
+        )
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            dist = root / "dist"
+            # 1. check_tree, _deterministic_tarball, _deterministic_zip, and _copy_pub_entry refuse symlinks.
+            tree = root / "payload"
+            tree.mkdir()
+            (tree / "good.txt").write_text("ok\n", encoding="utf-8")
+            (tree / "broken").symlink_to(root / "nonexistent")
+            self.assertTrue(
+                any("symlink shipped" in v for v in package_dist.check_tree(tree))
+            )
+            with self.assertRaisesRegex(package_dist.PackageError, "symlink"):
+                package_dist._deterministic_tarball(tree, root / "out.tar.gz")
+            file_link_tree = root / "zip-payload"
+            file_link_tree.mkdir()
+            secret = root / "secret.txt"
+            secret.write_text("secret\n", encoding="utf-8")
+            (file_link_tree / "leak.txt").symlink_to(secret)
+            with self.assertRaisesRegex(package_dist.PackageError, "symlink"):
+                package_dist._deterministic_zip(file_link_tree, root / "out.zip")
+            with self.assertRaisesRegex(package_dist.PackageError, "symlink"):
+                package_dist._copy_pub_entry(
+                    file_link_tree / "leak.txt", root / "dst" / "leak.txt"
+                )
+            with self.assertRaisesRegex(package_dist.PackageError, "escapes"):
+                package_dist._safe_child(root, ".", "manifest")
+
+            # 2. verify_npm / verify_pub refuse traversal & symlinks (including manifest["name"]).
+            pkg_dir = root / "npm-pkg"
+            pkg_dir.mkdir()
+            outside = root / "outside.tgz"
+            outside.write_bytes(b"outside")
+            (pkg_dir / "link.tgz").symlink_to(outside)
+            for bad_tarball in ("../outside.tgz", str(outside), "link.tgz", "."):
+                with self.assertRaises(package_dist.PackageError):
+                    package_dist.verify_npm(pkg_dir, {"tarball": bad_tarball})
+                with self.assertRaises(package_dist.PackageError):
+                    package_dist.verify_pub(pkg_dir, {"tarball": bad_tarball})
+            valid_pub_tgz = pkg_dir / "valid.tar.gz"
+            write_tarball(
+                valid_pub_tgz,
+                {"flutter_bleng/pubspec.yaml": "name: flutter_bleng\nversion: 1.0.0\n"},
+            )
+            with self.assertRaisesRegex(package_dist.PackageError, "escapes"):
+                package_dist.verify_pub(
+                    pkg_dir,
+                    {
+                        "name": "../outside",
+                        "version": "1.0.0",
+                        "tarball": valid_pub_tgz.name,
+                        "sha256": package_dist.sha256(valid_pub_tgz),
+                        "bytes": valid_pub_tgz.stat().st_size,
+                    },
+                )
+
+            # 3. verify_maven rejects traversal in coordinate segments and android_audit rejects symlinks.
+            maven_dir = root / "maven-pkg"
+            repo = maven_dir / "repo"
+            repo.mkdir(parents=True)
+            with self.assertRaises(package_dist.PackageError):
+                package_dist.verify_maven(
+                    maven_dir,
+                    {
+                        "payload": "repo",
+                        "group": "dev.blengine",
+                        "coordinates": [
+                            {
+                                "group": "dev.blengine",
+                                "artifact": "../..",
+                                "version": "1.0.0",
+                                "files": [],
+                            }
+                        ],
+                    },
+                )
+            (repo / "sneaky-link").symlink_to(root / "nonexistent")
+            with self.assertRaisesRegex(RuntimeError, "symlink"):
+                android_audit.audit_maven(repo, version="1.0.0")
+
+            # 4. stale_release reports cannot-export instead of crashing with uncaught PackageError.
+            source = package_dist.PROJECT_ROOT / "integrations" / "flutter-bleng"
+            packed = package_dist.package_pub(source, dist)
+            apple = write_release_apple(root / "apple")
+            package_dist.package_swiftpm(apple, dist, version=packed.version)
+            package_dist.build_release(dist)
+            shutil.rmtree(dist / "bleng-apple")
+            status, details = package_dist.stale_release(dist)
+            self.assertEqual(status, "stale")
+            self.assertTrue(
+                any(item.startswith("cannot-export:") for item in details), details
+            )
 
 
 if __name__ == "__main__":

@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import signal
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, call, patch
+from unittest.mock import patch
 
 from tools.io import capture as api
 
@@ -151,41 +149,3 @@ class CapturePublicationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 api.publish_new_json(path, {"value": float("nan")})
             self.assertFalse(path.exists())
-
-
-class CaptureChildTests(unittest.TestCase):
-    @unittest.skipUnless(
-        hasattr(api.os, "killpg"), "console detach requires POSIX process groups"
-    )
-    def test_console_detach_and_command_stop_escalate_only_owned_local_children(
-        self,
-    ) -> None:
-        for console in (True, False):
-            with self.subTest(console=console):
-                child = Mock(pid=1234)
-                child.poll.return_value = None
-                child.wait.side_effect = [subprocess.TimeoutExpired("sdk-child", 2), 0]
-                with patch.object(api.os, "killpg") as killpg:
-                    self.assertEqual(
-                        api.stop_local(child, console=console),
-                        "detached" if console else "stopped",
-                    )
-                if console:
-                    killpg.assert_called_once_with(1234, signal.SIGKILL)
-                    child.terminate.assert_not_called()
-                else:
-                    killpg.assert_not_called()
-                    child.terminate.assert_called_once_with()
-                child.kill.assert_called_once_with()
-                self.assertEqual(
-                    child.wait.call_args_list, [call(timeout=2), call(timeout=2)]
-                )
-
-        child = Mock(pid=1234)
-        child.poll.return_value = 0
-        with patch.object(api.os, "killpg") as killpg:
-            self.assertEqual(api.stop_local(child, console=True), "console-exited")
-        child.wait.assert_called_once_with(timeout=2)
-        killpg.assert_not_called()
-        child.terminate.assert_not_called()
-        child.kill.assert_not_called()

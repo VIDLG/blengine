@@ -525,6 +525,13 @@ impl IoReservations {
         slot.map(|slot| &mut slot.progress)
     }
 
+    pub(super) fn pending_dispatch_progress_mut(&mut self) -> Option<&mut CommandProgress> {
+        self.slots
+            .values_mut()
+            .find(|slot| slot.progress.is_awaiting_dispatch_result())
+            .map(|slot| &mut slot.progress)
+    }
+
     pub(super) fn record_event(&mut self, event: &BleEvent, connection_id: ConnectionId) {
         if let Some(command_id) = event.command_id()
             && let Some(slot) = self.slots.get_mut(&command_id)

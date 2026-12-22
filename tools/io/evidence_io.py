@@ -69,16 +69,6 @@ def open_regular(path: Path) -> BinaryIO:
     return stream
 
 
-def hash_stream(stream: BinaryIO, limit: int = MAX_FILE_BYTES) -> tuple[str, int]:
-    digest = hashlib.sha256()
-    size = 0
-    while block := stream.read(CHUNK_BYTES):
-        size += len(block)
-        require(size <= limit, "stream exceeds byte limit")
-        digest.update(block)
-    return digest.hexdigest(), size
-
-
 def read_small(path: Path, limit: int = MAX_DOCUMENT_BYTES) -> bytes:
     with open_regular(path) as stream:
         before = os.fstat(stream.fileno())
@@ -114,53 +104,6 @@ def recovery_json(content: str) -> dict[str, Any]:
     )
     require(isinstance(document, dict), "recovery marker JSON must be an object")
     return document
-
-
-def walk(
-    root: Path, *, exclude: frozenset[str] = frozenset()
-) -> list[tuple[str, Path, os.stat_result]]:
-    """Sorted bounded inventory; each entry's stat is taken without following links."""
-    no_links(root)
-    require(stat.S_ISDIR(root.lstat().st_mode), f"not a directory: {root}")
-    result: list[tuple[str, Path, os.stat_result]] = []
-    aliases: set[str] = set()
-    total = 0
-    entry_count = 0
-
-    def visit(directory: Path) -> None:
-        nonlocal total, entry_count
-        with os.scandir(directory) as entries:
-            bounded_entries = []
-            for entry in entries:
-                entry_count += 1
-                require(entry_count <= MAX_ENTRIES, "too many entries")
-                bounded_entries.append(entry)
-            for entry in sorted(bounded_entries, key=lambda item: item.name):
-                path = Path(entry.path)
-                relative = path.relative_to(root).as_posix()
-                if relative in exclude:
-                    continue
-                safe_name(relative)
-                require(relative.casefold() not in aliases, f"aliased path: {relative}")
-                aliases.add(relative.casefold())
-                info = entry.stat(follow_symlinks=False)
-                require(
-                    stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode),
-                    f"symlink/special entry: {relative}",
-                )
-                result.append((relative, path, info))
-                require(len(result) <= MAX_ENTRIES, "too many entries")
-                if stat.S_ISDIR(info.st_mode):
-                    visit(path)
-                else:
-                    require(
-                        info.st_size <= MAX_FILE_BYTES, f"oversized file: {relative}"
-                    )
-                    total += info.st_size
-                    require(total <= MAX_TOTAL_BYTES, "total bytes exceed limit")
-
-    visit(root)
-    return sorted(result, key=lambda item: item[0])
 
 
 # -- deadlines, identity and stable reads ------------------------------------------------
@@ -265,124 +208,6 @@ def strict_json(raw: bytes) -> dict:
         raise EvidenceError("invalid/deep JSON") from error
     require(type(value) is dict, "JSON object required")
     return value
-
-
-def read_document(
-    path: Path, deadline: float, *, limit: int = MAX_DOCUMENT_BYTES
-) -> dict:
-    return strict_json(read_bytes(path, limit=limit, deadline=deadline)[2])
-
-
-# -- bounded tree inventory -------------------------------------------------------------
-
-
-def snapshot(
-    root: Path,
-    deadline: float,
-    *,
-    allowed_directories: set[str],
-    allowed_root_files: set[str],
-    max_entries: int = MAX_ENTRIES,
-    max_total_bytes: int = MAX_TOTAL_BYTES,
-    max_file_bytes: int = MAX_FILE_BYTES,
-    max_document_bytes: int = MAX_DOCUMENT_BYTES,
-    skip_files: frozenset[str] = frozenset({"manifest.json"}),
-    opaque_directories: frozenset[str] = frozenset(),
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, tuple[int, ...]]]:
-    """Inventory a bounded evidence tree, including empty directories and modes.
-
-    The layout is the caller's policy; this function owns only bounded traversal,
-    per-file stability and the JSON strictness of every document it walks.
-    """
-    no_links(root)
-    before = root.lstat()
-    require(stat.S_ISDIR(before.st_mode), "attempt directory required")
-    files: list[dict[str, Any]] = []
-    directories: list[dict[str, Any]] = []
-    signatures: dict[str, tuple[int, ...]] = {
-        "": (before.st_dev, before.st_ino, before.st_mode)
-    }
-    aliases: set[str] = set()
-    count = total = 0
-
-    def visit(directory: Path) -> None:
-        nonlocal count, total
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                check_deadline(deadline)
-                count += 1
-                require(count <= max_entries, "too many evidence entries")
-                path = Path(entry.path)
-                name = safe_name(path.relative_to(root).as_posix())
-                require(name.casefold() not in aliases, "aliased evidence path")
-                aliases.add(name.casefold())
-                info = entry.stat(follow_symlinks=False)
-                top = name.split("/")[0]
-                require(
-                    top in allowed_directories
-                    or ("/" not in name and name in allowed_root_files),
-                    "unexpected evidence layout",
-                )
-                if stat.S_ISDIR(info.st_mode):
-                    require(top in allowed_directories, "unexpected evidence directory")
-                    directories.append(
-                        {"path": name, "mode": stat.S_IMODE(info.st_mode)}
-                    )
-                    signatures[name] = identity(info)
-                    visit(path)
-                    require(
-                        identity(info) == identity(path.lstat()),
-                        "directory drift during inventory",
-                    )
-                else:
-                    require_regular(info, max_file_bytes)
-                    require(
-                        top not in allowed_directories or "/" in name,
-                        "owner evidence must be a directory",
-                    )
-                    total += info.st_size
-                    require(
-                        total <= max_total_bytes, "evidence total bytes exceed limit"
-                    )
-                    if name in skip_files:
-                        continue
-                    is_evidence_json = (
-                        path.suffix == ".json" and top not in opaque_directories
-                    )
-                    limit = (
-                        min(max_file_bytes, max_document_bytes)
-                        if is_evidence_json
-                        else max_file_bytes
-                    )
-                    digest, size, raw = read_bytes(path, limit=limit, deadline=deadline)
-                    require(
-                        identity(info) == identity(path.lstat()),
-                        "file drift during inventory",
-                    )
-                    if is_evidence_json:
-                        strict_json(raw)
-                    files.append(
-                        {
-                            "path": name,
-                            "size": size,
-                            "sha256": digest,
-                            "mode": stat.S_IMODE(info.st_mode),
-                        }
-                    )
-                    signatures[name] = identity(info)
-
-    visit(root)
-    after = root.lstat()
-    require(
-        (before.st_dev, before.st_ino, before.st_mode)
-        == (after.st_dev, after.st_ino, after.st_mode),
-        "attempt directory replaced",
-    )
-    return (
-        sorted(files, key=lambda row: row["path"]),
-        sorted(directories, key=lambda row: row["path"]),
-        signatures,
-    )
 
 
 def freeze_file(

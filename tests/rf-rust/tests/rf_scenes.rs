@@ -18,10 +18,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bleng::CancelOutcome;
+use bleng::lanes::{ConnectionHandoff, GattSessionValidity};
 use bleng_backend_in_memory::FakeBackend;
 use bleng_core::{
-    BluetoothUuid, BondState, ConnectionEndReason, ConnectionPriority, DeviceQueryKind,
-    NotificationModeRequest, ValueCallbackMode, WriteType,
+    AdvertisementObservation, BluetoothUuid, BondState, ConnectionEndReason, ConnectionId,
+    ConnectionPriority, DeviceQueryKind, GattDatabase, NotificationModeRequest, ValueCallbackMode,
+    WriteType,
 };
 use bleng_rf_rust::CentralHarness;
 use bleng_rf_rust::fixture::{
@@ -100,8 +102,7 @@ async fn scene_scan_filter_excludes_unmatched_and_times_out_absent_service() {
         .await;
     assert!(absent.is_err(), "absent service UUID must time out cleanly");
 
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -180,8 +181,7 @@ async fn scene_scan_connect_gatt_io_and_descriptor_readback() {
     );
 
     central.disconnect(conn_id).await.unwrap();
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -226,8 +226,7 @@ async fn scene_subscribe_unsubscribe_and_resource_zero() {
     );
 
     central.disconnect(conn_id).await.unwrap();
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -264,8 +263,7 @@ async fn scene_indication_mode_updates_cccd_and_cleans_up() {
         .await
         .unwrap();
     central.disconnect(conn_id).await.unwrap();
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -301,7 +299,7 @@ async fn scene_characteristic_conflict_matrix_on_active_subscription() {
         .await
         .unwrap();
     independent.disconnect(conn_id).await.unwrap();
-    bleng::verify_resource_zero(&independent.shutdown_zero().await.unwrap()).unwrap();
+    independent.shutdown_zero().await.unwrap();
 
     let exclusive = CentralHarness::open_with_backend(Arc::new(FakeBackend::with_value_callbacks(
         ValueCallbackMode::Exclusive,
@@ -336,7 +334,7 @@ async fn scene_characteristic_conflict_matrix_on_active_subscription() {
         .await
         .unwrap();
     exclusive.disconnect(conn2).await.unwrap();
-    bleng::verify_resource_zero(&exclusive.shutdown_zero().await.unwrap()).unwrap();
+    exclusive.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -364,8 +362,7 @@ async fn scene_gatt_session_invalidates_after_disconnect() {
             .is_err()
     );
 
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -390,8 +387,7 @@ async fn scene_cancel_pending_connect_leaves_zero_ghost_links() {
         "cancelled connect must leave zero ghost links"
     );
 
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -424,8 +420,7 @@ async fn scene_cancel_held_gatt_read_recovers_lane() {
     assert!(!recovered.is_empty());
 
     central.disconnect(conn_id).await.unwrap();
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -437,8 +432,7 @@ async fn scene_connect_refusal_surfaces_typed_failure() {
         .unwrap();
 
     assert!(central.connect(adv.peripheral_id).await.is_err());
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -455,8 +449,7 @@ async fn scene_auto_connect_reports_unsupported_cleanly_on_in_memory() {
         "in-memory backend explicitly rejects auto_connect as NotSupported"
     );
 
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -473,8 +466,7 @@ async fn scene_passive_disconnect_surfaces_unrequested_end() {
         .unwrap();
     assert_eq!(end.reason, ConnectionEndReason::Unrequested);
 
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -516,8 +508,7 @@ async fn scene_multi_link_and_independent_peer_loss() {
     assert!(!value_b.is_empty());
 
     central.disconnect(conn_b).await.unwrap();
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -554,8 +545,7 @@ async fn scene_adopt_platform_reconnects_without_scanning() {
 
     central.remove_bond(conn2).await.unwrap();
     central.disconnect(conn2).await.unwrap();
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -579,8 +569,7 @@ async fn scene_set_connection_priority_cycles_all_levels() {
     }
 
     central.disconnect(conn_id).await.unwrap();
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[tokio::test]
@@ -643,8 +632,7 @@ async fn scene_link_facts_mtu_rssi_cache_refresh_and_bonds() {
     assert!(bonded_after.is_empty());
 
     central.disconnect(conn_id).await.unwrap();
-    let snapshot = central.shutdown_zero().await.unwrap();
-    bleng::verify_resource_zero(&snapshot).unwrap();
+    central.shutdown_zero().await.unwrap();
 }
 
 #[test]
@@ -731,238 +719,295 @@ profile = "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-b.js
     assert_eq!(parse_local_toml_device(sample, "dk_c"), (None, None, None));
 }
 
+struct LiveSession {
+    spec: NrfixTargetSpec,
+    owner: NrfixOwner,
+    central: CentralHarness,
+    adv: AdvertisementObservation,
+}
+
+impl LiveSession {
+    async fn open_with_io_timeout(io_timeout: Option<Duration>) -> Self {
+        let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
+        let service_uuid = spec.profile.primary_service_uuid().unwrap();
+        let local_name = spec.profile.local_name();
+        let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
+        owner.wait_advertising().expect("wait for advertising");
+        let central = match io_timeout {
+            Some(timeout) => CentralHarness::open_apple_with_io_timeout(timeout)
+                .await
+                .expect("open AppleBackend with custom watchdog"),
+            None => CentralHarness::open_apple()
+                .await
+                .expect("open AppleBackend"),
+        };
+        let adv = central
+            .scan_for(
+                Some(service_uuid),
+                Some(local_name),
+                Duration::from_secs(15),
+            )
+            .await
+            .expect("scan fixture from profile");
+        Self {
+            spec,
+            owner,
+            central,
+            adv,
+        }
+    }
+
+    async fn open() -> Self {
+        Self::open_with_io_timeout(None).await
+    }
+
+    async fn into_connected(mut self) -> LiveConnected {
+        let (conn_id, handoff) = self
+            .central
+            .connect(self.adv.peripheral_id)
+            .await
+            .expect("connect");
+        let board_conn = self.owner.wait_connected().expect("peer-connected");
+        let (db, validity) = self
+            .central
+            .discover_gatt_with_validity(conn_id)
+            .await
+            .expect("discover GATT");
+        LiveConnected {
+            spec: self.spec,
+            owner: self.owner,
+            central: self.central,
+            adv: self.adv,
+            conn_id,
+            handoff,
+            board_conn,
+            db,
+            validity,
+        }
+    }
+
+    async fn finish_disconnected(self) {
+        self.central.shutdown_zero().await.unwrap();
+        let _summary = self.owner.finish().expect("fixture finish");
+    }
+
+    async fn disconnect_and_finish(mut self, conn_id: ConnectionId) {
+        self.central.disconnect(conn_id).await.expect("disconnect");
+        self.owner.wait_disconnected().expect("peer-disconnected");
+        self.finish_disconnected().await;
+    }
+}
+
+struct LiveConnected {
+    spec: NrfixTargetSpec,
+    owner: NrfixOwner,
+    central: CentralHarness,
+    adv: AdvertisementObservation,
+    conn_id: ConnectionId,
+    handoff: ConnectionHandoff,
+    board_conn: u8,
+    db: GattDatabase,
+    validity: GattSessionValidity,
+}
+
+impl LiveConnected {
+    async fn open() -> Self {
+        LiveSession::open().await.into_connected().await
+    }
+
+    async fn open_with_io_timeout(io_timeout: Duration) -> Self {
+        LiveSession::open_with_io_timeout(Some(io_timeout))
+            .await
+            .into_connected()
+            .await
+    }
+
+    async fn disconnect_and_finish(mut self) {
+        self.central
+            .disconnect(self.conn_id)
+            .await
+            .expect("disconnect");
+        self.owner.wait_disconnected().expect("peer-disconnected");
+        self.finish_disconnected().await;
+    }
+
+    async fn finish_disconnected(self) {
+        self.central.shutdown_zero().await.unwrap();
+        let _summary = self.owner.finish().expect("fixture finish");
+    }
+}
+
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_basic_gatt_io_and_write_reject() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let rw_meta = spec.profile.characteristic("read-write").unwrap();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
+    let mut live = LiveConnected::open().await;
+    let rw_meta = live
+        .spec
+        .profile
+        .characteristic("read-write")
+        .unwrap()
+        .clone();
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
     let target_att_code = configured_att_error_code(0x03);
-
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("wait for advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture from profile");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("peer-connected");
-
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
-    let rw = CentralHarness::find_characteristic(&db, &rw_meta.uuid).unwrap();
-    let ro = CentralHarness::find_characteristic(&db, &ro_meta.uuid).unwrap();
+    let rw = CentralHarness::find_characteristic(&live.db, &rw_meta.uuid).unwrap();
+    let ro = CentralHarness::find_characteristic(&live.db, &ro_meta.uuid).unwrap();
 
     assert_eq!(
-        central
-            .read(conn_id, db.gatt_session_id, ro.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, ro.id)
             .await
             .unwrap(),
         ro_meta.initial_value().unwrap()
     );
 
     let rejected_payload = rw_meta.distinct_write_payload().unwrap();
-    owner
-        .send(&FixtureCommand::ArmFault {
-            conn_id: board_conn,
-            seq: 1,
-            operation: "write".into(),
-            role: Some(rw_meta.role.clone()),
-            handle: None,
-            decision: "reject".into(),
-            att_error_code: target_att_code,
-            delay_ms: 0,
-            disconnect_on_capture: false,
-            hold_ms: 15_000,
-        })
+    live.owner
+        .arm_fault_and_ack(
+            live.board_conn,
+            1,
+            "write",
+            &rw_meta.role,
+            "reject",
+            target_att_code,
+            15_000,
+            false,
+        )
         .expect("arm write reject");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "arm-fault"))
-        .expect("arm-fault ack");
 
-    let write_err = central
+    let write_err = live
+        .central
         .write(
-            conn_id,
-            db.gatt_session_id,
+            live.conn_id,
+            live.db.gatt_session_id,
             rw.id,
             rejected_payload,
             WriteType::WithResponse,
         )
         .await
         .expect_err("write must be rejected with configured ATT error code");
-    let (_outcome, att_code) = owner.wait_fault_completed(1).expect("fault-completed");
+    let (_outcome, att_code) = live.owner.wait_fault_completed(1).expect("fault-completed");
     assert_eq!(att_code, target_att_code);
-    let err_text = format!("{write_err:?}");
-    assert!(
-        err_text.contains(&target_att_code.to_string())
-            || err_text.contains(&format!("0x{target_att_code:02x}")),
-        "expected ATT 0x{target_att_code:02x} error, got: {err_text}"
-    );
+    match &write_err {
+        bleng_rf_rust::HarnessError::Bleng(bleng::BlengError::Operation { error: err }) => {
+            assert_eq!(
+                err.platform_details.as_ref().and_then(|d| d.att_code),
+                Some(i32::from(target_att_code)),
+                "expected ATT 0x{target_att_code:02x} error in platform_details, got: {err:?}"
+            );
+        }
+        other => panic!("expected Operation ATT 0x{target_att_code:02x} error, got: {other:?}"),
+    }
 
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
+
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_write_commit_and_read_reject() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let rw_meta = spec.profile.characteristic("read-write").unwrap();
+    let mut live = LiveConnected::open().await;
+    let rw_meta = live
+        .spec
+        .profile
+        .characteristic("read-write")
+        .unwrap()
+        .clone();
     let target_att_code = configured_att_error_code(0x02);
-
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("wait for advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("peer-connected");
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
-    let rw = CentralHarness::find_characteristic(&db, &rw_meta.uuid).unwrap();
+    let rw = CentralHarness::find_characteristic(&live.db, &rw_meta.uuid).unwrap();
 
     let committed = rw_meta.distinct_write_payload().unwrap();
-    owner
-        .send(&FixtureCommand::ArmFault {
-            conn_id: board_conn,
-            seq: 1,
-            operation: "write".into(),
-            role: Some(rw_meta.role.clone()),
-            handle: None,
-            decision: "commit".into(),
-            att_error_code: 0,
-            delay_ms: 0,
-            disconnect_on_capture: false,
-            hold_ms: 15_000,
-        })
+    live.owner
+        .arm_fault_and_ack(
+            live.board_conn,
+            1,
+            "write",
+            &rw_meta.role,
+            "commit",
+            0,
+            15_000,
+            false,
+        )
         .expect("arm write commit");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "arm-fault"))
-        .expect("arm-fault ack");
-    central
+    live.central
         .write(
-            conn_id,
-            db.gatt_session_id,
+            live.conn_id,
+            live.db.gatt_session_id,
             rw.id,
             committed.clone(),
             WriteType::WithResponse,
         )
         .await
         .expect("armed write commit must succeed");
-    let _ = owner.wait_fault_completed(1).expect("commit completed");
+    let _ = live
+        .owner
+        .wait_fault_completed(1)
+        .expect("commit completed");
     assert_eq!(
-        central
-            .read(conn_id, db.gatt_session_id, rw.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, rw.id)
             .await
             .unwrap(),
         committed
     );
 
-    owner
-        .send(&FixtureCommand::ArmFault {
-            conn_id: board_conn,
-            seq: 2,
-            operation: "read".into(),
-            role: Some(rw_meta.role.clone()),
-            handle: None,
-            decision: "reject".into(),
-            att_error_code: target_att_code,
-            delay_ms: 0,
-            disconnect_on_capture: false,
-            hold_ms: 15_000,
-        })
+    live.owner
+        .arm_fault_and_ack(
+            live.board_conn,
+            2,
+            "read",
+            &rw_meta.role,
+            "reject",
+            target_att_code,
+            15_000,
+            false,
+        )
         .expect("arm read reject");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "arm-fault"))
-        .expect("arm-fault ack");
     assert!(
-        central
-            .read(conn_id, db.gatt_session_id, rw.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, rw.id)
             .await
             .is_err(),
         "armed read reject must fail"
     );
-    let (_outcome, code) = owner
+    let (_outcome, code) = live
+        .owner
         .wait_fault_completed(2)
         .expect("read reject completed");
     assert_eq!(code, target_att_code);
 
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
+
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_ccc_enable_and_disable_reject() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let updates_meta = spec.profile.characteristic("updates").unwrap();
+    let mut live = LiveConnected::open().await;
+    let updates_meta = live.spec.profile.characteristic("updates").unwrap().clone();
     let target_att_code = configured_att_error_code(0x0E);
-
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("connected");
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
-    let updates = CentralHarness::find_characteristic(&db, &updates_meta.uuid).unwrap();
+    let updates = CentralHarness::find_characteristic(&live.db, &updates_meta.uuid).unwrap();
 
     // 1. Refuse CCCD enable on `updates` (resolved automatically to updates_ccc by nrfix!).
-    owner
-        .send(&FixtureCommand::ArmFault {
-            conn_id: board_conn,
-            seq: 1,
-            operation: "ccc".into(),
-            role: Some(updates_meta.role.clone()),
-            handle: None,
-            decision: "reject".into(),
-            att_error_code: target_att_code,
-            delay_ms: 0,
-            disconnect_on_capture: false,
-            hold_ms: 15_000,
-        })
+    live.owner
+        .arm_fault_and_ack(
+            live.board_conn,
+            1,
+            "ccc",
+            &updates_meta.role,
+            "reject",
+            target_att_code,
+            15_000,
+            false,
+        )
         .expect("arm ccc enable reject");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "arm-fault"))
-        .expect("arm ack");
     assert!(
-        central
+        live.central
             .subscribe(
-                conn_id,
-                db.gatt_session_id,
+                live.conn_id,
+                live.db.gatt_session_id,
                 updates.id,
                 NotificationModeRequest::RequireNotification,
             )
@@ -970,99 +1015,85 @@ async fn hardware_apple_ccc_enable_and_disable_reject() {
             .is_err(),
         "CCC enable must fail when armed with reject"
     );
-    let _ = owner.wait_fault_completed(1).expect("ccc enable reject");
+    let _ = live
+        .owner
+        .wait_fault_completed(1)
+        .expect("ccc enable reject");
 
     // 2. Clean subscribe succeeds, then refuse CCCD disable.
-    let (sub, _delivery) = central
+    let (sub, _delivery) = live
+        .central
         .subscribe(
-            conn_id,
-            db.gatt_session_id,
+            live.conn_id,
+            live.db.gatt_session_id,
             updates.id,
             NotificationModeRequest::RequireNotification,
         )
         .await
         .expect("subsequent subscribe must succeed");
-    owner
+    live.owner
         .wait_for(|e| matches!(e, FixtureEvent::CccdChanged { value: 1, .. }))
         .expect("cccd enabled");
 
-    owner
-        .send(&FixtureCommand::ArmFault {
-            conn_id: board_conn,
-            seq: 2,
-            operation: "ccc".into(),
-            role: Some(updates_meta.role.clone()),
-            handle: None,
-            decision: "reject".into(),
-            att_error_code: target_att_code,
-            delay_ms: 0,
-            disconnect_on_capture: false,
-            hold_ms: 15_000,
-        })
+    live.owner
+        .arm_fault_and_ack(
+            live.board_conn,
+            2,
+            "ccc",
+            &updates_meta.role,
+            "reject",
+            target_att_code,
+            15_000,
+            false,
+        )
         .expect("arm ccc disable reject");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "arm-fault"))
-        .expect("arm ack");
     assert!(
-        central
-            .unsubscribe(conn_id, db.gatt_session_id, sub.subscription)
+        live.central
+            .unsubscribe(live.conn_id, live.db.gatt_session_id, sub.subscription)
             .await
             .is_err(),
         "CCC disable must fail when armed with reject"
     );
-    let _ = owner.wait_fault_completed(2).expect("ccc disable reject");
+    let _ = live
+        .owner
+        .wait_fault_completed(2)
+        .expect("ccc disable reject");
 
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
+
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_notification_and_indication_stream() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let updates_meta = spec.profile.characteristic("updates").unwrap();
-    let indications_meta = spec.profile.characteristic("indications").unwrap();
-    let notify_payload = spec.profile.notification_value().unwrap();
+    let mut live = LiveConnected::open().await;
+    let updates_meta = live.spec.profile.characteristic("updates").unwrap().clone();
+    let indications_meta = live
+        .spec
+        .profile
+        .characteristic("indications")
+        .unwrap()
+        .clone();
+    let notify_payload = live.spec.profile.notification_value().unwrap();
 
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("wait for advertising");
+    let updates_ch = CentralHarness::find_characteristic(&live.db, &updates_meta.uuid).unwrap();
+    let ind_ch = CentralHarness::find_characteristic(&live.db, &indications_meta.uuid).unwrap();
 
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("connected");
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
-
-    let updates_ch = CentralHarness::find_characteristic(&db, &updates_meta.uuid).unwrap();
-    let ind_ch = CentralHarness::find_characteristic(&db, &indications_meta.uuid).unwrap();
-
-    let (sub_n, delivery_n) = central
+    let (sub_n, delivery_n) = live
+        .central
         .subscribe(
-            conn_id,
-            db.gatt_session_id,
+            live.conn_id,
+            live.db.gatt_session_id,
             updates_ch.id,
             NotificationModeRequest::RequireNotification,
         )
         .await
         .expect("subscribe notification");
-    owner
+    live.owner
         .wait_for(|e| matches!(e, FixtureEvent::CccdChanged { value: 1, .. }))
         .expect("notify cccd");
-    owner
+    live.owner
         .send(&FixtureCommand::Publish {
-            conn_id: board_conn,
+            conn_id: live.board_conn,
             role: Some(updates_meta.role.clone()),
             handle: None,
             mode: "notify".into(),
@@ -1076,21 +1107,22 @@ async fn hardware_apple_notification_and_indication_stream() {
         notify_payload
     );
 
-    let (sub_i, delivery_i) = central
+    let (sub_i, delivery_i) = live
+        .central
         .subscribe(
-            conn_id,
-            db.gatt_session_id,
+            live.conn_id,
+            live.db.gatt_session_id,
             ind_ch.id,
             NotificationModeRequest::RequireIndication,
         )
         .await
         .expect("subscribe indication");
-    owner
+    live.owner
         .wait_for(|e| matches!(e, FixtureEvent::CccdChanged { value: 2, .. }))
         .expect("indicate cccd");
-    owner
+    live.owner
         .send(&FixtureCommand::Publish {
-            conn_id: board_conn,
+            conn_id: live.board_conn,
             role: Some(indications_meta.role.clone()),
             handle: None,
             mode: "indicate".into(),
@@ -1104,170 +1136,145 @@ async fn hardware_apple_notification_and_indication_stream() {
         notify_payload
     );
 
-    central
-        .unsubscribe(conn_id, db.gatt_session_id, sub_n.subscription)
+    live.central
+        .unsubscribe(live.conn_id, live.db.gatt_session_id, sub_n.subscription)
         .await
         .expect("unsubscribe notify");
-    central
-        .unsubscribe(conn_id, db.gatt_session_id, sub_i.subscription)
+    live.central
+        .unsubscribe(live.conn_id, live.db.gatt_session_id, sub_i.subscription)
         .await
         .expect("unsubscribe indicate");
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
+
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_descriptor_io_and_link_facts() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let updates_meta = spec.profile.characteristic("updates").unwrap();
+    let live = LiveConnected::open().await;
+    let updates_meta = live.spec.profile.characteristic("updates").unwrap();
     let desc_meta = updates_meta
         .descriptors
         .first()
         .expect("profile updates characteristic must declare a descriptor");
 
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let _board_conn = owner.wait_connected().expect("connected");
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
-
-    let updates_ch = CentralHarness::find_characteristic(&db, &updates_meta.uuid).unwrap();
+    let updates_ch = CentralHarness::find_characteristic(&live.db, &updates_meta.uuid).unwrap();
     let desc = CentralHarness::find_descriptor(updates_ch, &desc_meta.uuid).unwrap();
     assert_eq!(
-        central
-            .read_descriptor(conn_id, db.gatt_session_id, updates_ch.id, desc.id)
+        live.central
+            .read_descriptor(
+                live.conn_id,
+                live.db.gatt_session_id,
+                updates_ch.id,
+                desc.id
+            )
             .await
             .expect("read profile descriptor"),
         desc_meta.initial_value().unwrap()
     );
 
-    let mtu = central.query_mtu(conn_id).await.expect("query MTU");
+    let mtu = live
+        .central
+        .query_mtu(live.conn_id)
+        .await
+        .expect("query MTU");
     assert!(
         mtu.mtu.is_some_and(|v| v >= 23)
             || mtu.maximum_write_without_response.is_some_and(|v| v >= 20)
             || mtu.maximum_write_with_response.is_some_and(|v| v >= 20),
         "expected valid MTU or CoreBluetooth max write length, got {mtu:?}"
     );
-    let rssi = central.read_rssi(conn_id).await.expect("read RSSI");
+    let rssi = live
+        .central
+        .read_rssi(live.conn_id)
+        .await
+        .expect("read RSSI");
     assert!(rssi < 0);
 
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
+
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_passive_disconnect_and_recovery() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
+    let mut live = LiveConnected::open().await;
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
 
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("wait for advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn1, handoff1) = central
-        .connect(adv.peripheral_id)
-        .await
-        .expect("connect #1");
-    let board_conn1 = owner.wait_connected().expect("connected #1");
-    let (_db1, validity1) = central.discover_gatt_with_validity(conn1).await.unwrap();
-
-    owner
+    live.owner
         .send(&FixtureCommand::EndLink {
-            conn_id: board_conn1,
+            conn_id: live.board_conn,
             reason: 0x13,
         })
         .expect("end-link");
-    owner.wait_disconnected().expect("board disconnected #1");
-    let end = CentralHarness::wait_connection_ended(&handoff1.lane, Duration::from_secs(10))
+    live.owner
+        .wait_disconnected()
+        .expect("board disconnected #1");
+    let end = CentralHarness::wait_connection_ended(&live.handoff.lane, Duration::from_secs(10))
         .await
         .expect("observe passive disconnect");
     assert_eq!(end.reason, ConnectionEndReason::Unrequested);
-    CentralHarness::wait_gatt_invalidated(&validity1, Duration::from_secs(5))
+    CentralHarness::wait_gatt_invalidated(&live.validity, Duration::from_secs(5))
         .await
         .expect("GATT session #1 invalidated");
 
-    let (conn2, _handoff2) = central
-        .connect(adv.peripheral_id)
+    let (conn2, _handoff2) = live
+        .central
+        .connect(live.adv.peripheral_id)
         .await
         .expect("reconnect #2");
-    let _board_conn2 = owner.wait_connected().expect("connected #2");
-    let db2 = central.discover_gatt(conn2).await.expect("discover #2");
+    let _board_conn2 = live.owner.wait_connected().expect("connected #2");
+    let db2 = live
+        .central
+        .discover_gatt(conn2)
+        .await
+        .expect("discover #2");
     let ro = CentralHarness::find_characteristic(&db2, &ro_meta.uuid).unwrap();
     assert_eq!(
-        central
+        live.central
             .read(conn2, db2.gatt_session_id, ro.id)
             .await
             .unwrap(),
         ro_meta.initial_value().unwrap()
     );
 
-    central.disconnect(conn2).await.expect("disconnect #2");
-    owner.wait_disconnected().expect("board disconnected #2");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.central.disconnect(conn2).await.expect("disconnect #2");
+    live.owner
+        .wait_disconnected()
+        .expect("board disconnected #2");
+    live.finish_disconnected().await;
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_repeated_recovery() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
     let cycles = configured_recovery_cycles(3);
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
-
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
+    let mut live = LiveSession::open().await;
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
 
     for cycle in 1..=cycles {
-        let (conn_id, handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-        let board_conn = owner.wait_connected().expect("connected");
-        let (db, validity) = central.discover_gatt_with_validity(conn_id).await.unwrap();
+        let (conn_id, handoff) = live
+            .central
+            .connect(live.adv.peripheral_id)
+            .await
+            .expect("connect");
+        let board_conn = live.owner.wait_connected().expect("connected");
+        let (db, validity) = live
+            .central
+            .discover_gatt_with_validity(conn_id)
+            .await
+            .unwrap();
         let ro = CentralHarness::find_characteristic(&db, &ro_meta.uuid).unwrap();
         assert_eq!(
-            central
+            live.central
                 .read(conn_id, db.gatt_session_id, ro.id)
                 .await
                 .unwrap(),
@@ -1275,13 +1282,13 @@ async fn hardware_apple_repeated_recovery() {
             "cycle {cycle} readback mismatch"
         );
         if cycle < cycles {
-            owner
+            live.owner
                 .send(&FixtureCommand::EndLink {
                     conn_id: board_conn,
                     reason: 0x13,
                 })
                 .expect("end-link");
-            owner.wait_disconnected().expect("board disconnected");
+            live.owner.wait_disconnected().expect("board disconnected");
             let end = CentralHarness::wait_connection_ended(&handoff.lane, Duration::from_secs(10))
                 .await
                 .expect("passive disconnect");
@@ -1290,13 +1297,17 @@ async fn hardware_apple_repeated_recovery() {
                 .await
                 .expect("GATT session invalidated");
         } else {
-            central.disconnect(conn_id).await.expect("final disconnect");
-            owner.wait_disconnected().expect("final board disconnect");
+            live.central
+                .disconnect(conn_id)
+                .await
+                .expect("final disconnect");
+            live.owner
+                .wait_disconnected()
+                .expect("final board disconnect");
         }
     }
 
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.finish_disconnected().await;
 }
 
 #[tokio::test]
@@ -1368,7 +1379,7 @@ async fn hardware_apple_two_peers_and_peer_loss() {
 
     central.disconnect(conn_b).await.expect("disconnect DK-B");
     owner_b.wait_disconnected().expect("DK-B disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
+    central.shutdown_zero().await.unwrap();
     let _ = owner_a.finish().expect("finish DK-A");
     let _ = owner_b.finish().expect("finish DK-B");
 }
@@ -1376,49 +1387,30 @@ async fn hardware_apple_two_peers_and_peer_loss() {
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_burst_throughput_and_integrity() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let updates_meta = spec.profile.characteristic("updates").unwrap();
+    let mut live = LiveConnected::open().await;
+    let updates_meta = live.spec.profile.characteristic("updates").unwrap().clone();
     let burst_count: u16 = 32;
     let payload_len: u8 = 20;
     let seed: u32 = 0x5EED_CAFE;
 
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("peer-connected");
-
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
-    let updates_ch = CentralHarness::find_characteristic(&db, &updates_meta.uuid).unwrap();
-    let (sub, delivery) = central
+    let updates_ch = CentralHarness::find_characteristic(&live.db, &updates_meta.uuid).unwrap();
+    let (sub, delivery) = live
+        .central
         .subscribe(
-            conn_id,
-            db.gatt_session_id,
+            live.conn_id,
+            live.db.gatt_session_id,
             updates_ch.id,
             NotificationModeRequest::RequireNotification,
         )
         .await
         .expect("subscribe updates");
-    owner
+    live.owner
         .wait_for(|e| matches!(e, FixtureEvent::CccdChanged { value: 1, .. }))
         .expect("cccd-changed");
 
-    owner
+    live.owner
         .send(&FixtureCommand::StartBurst {
-            conn_id: board_conn,
+            conn_id: live.board_conn,
             burst_id: 1,
             role: Some(updates_meta.role.clone()),
             handle: None,
@@ -1442,19 +1434,17 @@ async fn hardware_apple_burst_throughput_and_integrity() {
         );
     }
 
-    owner
+    live.owner
         .wait_for(|e| matches!(e, FixtureEvent::BurstProgress { finished: true, .. }))
         .expect("burst finished event");
 
-    central
-        .unsubscribe(conn_id, db.gatt_session_id, sub.subscription)
+    live.central
+        .unsubscribe(live.conn_id, live.db.gatt_session_id, sub.subscription)
         .await
         .expect("unsubscribe");
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
+
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_dynamic_advertising_and_gatt_mutation() {
@@ -1487,88 +1477,65 @@ async fn hardware_apple_dynamic_advertising_and_gatt_mutation() {
     let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
     let _board_conn = owner.wait_connected().expect("peer-connected");
 
-    owner
-        .send(&FixtureCommand::MutateGatt {
-            mutation: "add-service".into(),
-            service_uuid_hex: "9499b6a9cd1c4295b2072f7fecc0c75b".into(),
-            service_changed_handle: 0,
-        })
-        .expect("mutate-gatt add");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::GattChanged { .. }))
-        .expect("gatt-changed add");
-
-    owner
-        .send(&FixtureCommand::MutateGatt {
-            mutation: "remove-service".into(),
-            service_uuid_hex: "9499b6a9cd1c4295b2072f7fecc0c75b".into(),
-            service_changed_handle: 0,
-        })
-        .expect("mutate-gatt remove");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::GattChanged { .. }))
-        .expect("gatt-changed remove");
+    for mutation in ["add-service", "remove-service"] {
+        owner
+            .send(&FixtureCommand::MutateGatt {
+                mutation: mutation.into(),
+                service_uuid_hex: "9499b6a9cd1c4295b2072f7fecc0c75b".into(),
+                service_changed_handle: 0,
+            })
+            .expect("mutate-gatt");
+        owner
+            .wait_for(|e| matches!(e, FixtureEvent::GattChanged { .. }))
+            .expect("gatt-changed");
+    }
 
     central.disconnect(conn_id).await.expect("disconnect");
     owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
+    central.shutdown_zero().await.unwrap();
     let _summary = owner.finish().expect("fixture finish");
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_held_read_cancel_and_lane_recovery() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let rw_meta = spec.profile.characteristic("read-write").unwrap();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
-
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("peer-connected");
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
-    let rw = CentralHarness::find_characteristic(&db, &rw_meta.uuid).unwrap();
-    let ro = CentralHarness::find_characteristic(&db, &ro_meta.uuid).unwrap();
+    let mut live = LiveConnected::open().await;
+    let rw_meta = live
+        .spec
+        .profile
+        .characteristic("read-write")
+        .unwrap()
+        .clone();
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
+    let rw = CentralHarness::find_characteristic(&live.db, &rw_meta.uuid).unwrap();
+    let ro = CentralHarness::find_characteristic(&live.db, &ro_meta.uuid).unwrap();
 
     // 1. Arm a HELD read fault on `read-write` so the DK captures and parks the ATT Read Request.
-    owner
-        .send(&FixtureCommand::ArmFault {
-            conn_id: board_conn,
-            seq: 1,
-            operation: "read".into(),
-            role: Some(rw_meta.role.clone()),
-            handle: None,
-            decision: "hold".into(),
-            att_error_code: 0,
-            delay_ms: 0,
-            disconnect_on_capture: false,
-            hold_ms: 15_000,
-        })
+    live.owner
+        .arm_fault_and_ack(
+            live.board_conn,
+            1,
+            "read",
+            &rw_meta.role,
+            "hold",
+            0,
+            15_000,
+            false,
+        )
         .expect("arm held read");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "arm-fault"))
-        .expect("arm-fault ack");
 
     // 2. Submit in-flight read from Central and confirm the DK actually captured it (`FaultHeld`).
-    let read_op = central
+    let read_op = live
+        .central
         .engine()
-        .begin_read_characteristic(conn_id, db.gatt_session_id, rw.id)
+        .begin_read_characteristic(live.conn_id, live.db.gatt_session_id, rw.id)
         .expect("begin held read");
-    let held_handle = owner.wait_fault_held(1).expect("fault-held");
+    let held_handle = live.owner.wait_fault_held(1).expect("fault-held");
     assert!(held_handle > 0);
 
     // 3. On CoreBluetooth, an in-flight ATT read cannot be cancelled at the OS layer, so
@@ -1577,9 +1544,9 @@ async fn hardware_apple_held_read_cancel_and_lane_recovery() {
     let cancel_outcome = read_op.cancel().await.expect("cancel held read");
     assert_eq!(cancel_outcome, CancelOutcome::NotCancellable);
 
-    owner
+    live.owner
         .send(&FixtureCommand::ResolveFault {
-            conn_id: board_conn,
+            conn_id: live.board_conn,
             seq: 1,
             decision: "reject".into(),
             att_error_code: 0x0E,
@@ -1589,54 +1556,45 @@ async fn hardware_apple_held_read_cancel_and_lane_recovery() {
         .wait(5_000)
         .await
         .expect_err("resolved held read must surface ATT 0x0E rejection");
-    let err_text = format!("{read_err:?}");
-    assert!(
-        err_text.contains("14") || err_text.contains("0x0e"),
-        "expected ATT 0x0E rejection from ResolveFault, got: {err_text}"
-    );
-    let (_outcome, code) = owner.wait_fault_completed(1).expect("fault-completed");
+    match &read_err {
+        bleng::BlengError::Operation { error: err } => {
+            assert_eq!(
+                err.platform_details.as_ref().and_then(|d| d.att_code),
+                Some(0x0E),
+                "expected ATT 0x0E rejection in platform_details, got: {err:?}"
+            );
+        }
+        other => panic!("expected Operation ATT 0x0E rejection from ResolveFault, got: {other:?}"),
+    }
+    let (_outcome, code) = live.owner.wait_fault_completed(1).expect("fault-completed");
     assert_eq!(code, 0x0E);
 
     // 4. Prove the GATT lane recovered cleanly with a normal read on `read-only`.
     assert_eq!(
-        central
-            .read(conn_id, db.gatt_session_id, ro.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, ro.id)
             .await
             .expect("post-cancel read must recover"),
         ro_meta.initial_value().unwrap()
     );
 
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_nonconnectable_adv_and_cancel_connect() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
-
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("initial discovery scan");
+    let mut live = LiveSession::open().await;
+    let local_name = live.spec.profile.local_name().to_owned();
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
 
     // 1. Switch DK to non-connectable advertising so a connect attempt remains pending.
-    owner
+    live.owner
         .send(&FixtureCommand::UpdateAdvertising {
             local_name: format!("{local_name}-NC"),
             mfg_company_id: 0x0059,
@@ -1645,7 +1603,7 @@ async fn hardware_apple_nonconnectable_adv_and_cancel_connect() {
             tx_power_dbm: 0,
         })
         .expect("set non-connectable");
-    owner
+    live.owner
         .wait_for(|e| {
             matches!(
                 e,
@@ -1658,8 +1616,9 @@ async fn hardware_apple_nonconnectable_adv_and_cancel_connect() {
         .expect("non-connectable updated");
 
     // 2. Submit connect and cancel while pending; verify zero ghost links.
-    let handoff = central
-        .begin_connect(adv.peripheral_id)
+    let handoff = live
+        .central
+        .begin_connect(live.adv.peripheral_id)
         .expect("begin pending connect");
     tokio::time::sleep(Duration::from_millis(350)).await;
     let cancel_outcome = handoff
@@ -1674,16 +1633,16 @@ async fn hardware_apple_nonconnectable_adv_and_cancel_connect() {
     );
 
     // 3. Restore connectable advertising and verify a fresh connect + readback succeeds cleanly.
-    owner
+    live.owner
         .send(&FixtureCommand::UpdateAdvertising {
-            local_name: local_name.to_owned(),
+            local_name,
             mfg_company_id: 0x0059,
             mfg_payload_hex: "0002".into(),
             connectable: true,
             tx_power_dbm: 0,
         })
         .expect("restore connectable");
-    owner
+    live.owner
         .wait_for(|e| {
             matches!(
                 e,
@@ -1695,92 +1654,85 @@ async fn hardware_apple_nonconnectable_adv_and_cancel_connect() {
         })
         .expect("connectable restored");
 
-    let (conn_id, _handoff2) = central
-        .connect(adv.peripheral_id)
+    let (conn_id, _handoff2) = live
+        .central
+        .connect(live.adv.peripheral_id)
         .await
         .expect("reconnect after restoring connectable adv");
-    let _board_conn = owner.wait_connected().expect("peer-connected");
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
+    let _board_conn = live.owner.wait_connected().expect("peer-connected");
+    let db = live
+        .central
+        .discover_gatt(conn_id)
+        .await
+        .expect("discover GATT");
     let ro = CentralHarness::find_characteristic(&db, &ro_meta.uuid).unwrap();
     assert_eq!(
-        central
+        live.central
             .read(conn_id, db.gatt_session_id, ro.id)
             .await
             .expect("read-only readback"),
         ro_meta.initial_value().unwrap()
     );
 
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish(conn_id).await;
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_subscription_concurrent_read() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let updates_meta = spec.profile.characteristic("updates").unwrap();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
-    let rw_meta = spec.profile.characteristic("read-write").unwrap();
-    let notify_payload = spec.profile.notification_value().unwrap();
+    let mut live = LiveConnected::open().await;
+    let updates_meta = live.spec.profile.characteristic("updates").unwrap().clone();
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
+    let rw_meta = live
+        .spec
+        .profile
+        .characteristic("read-write")
+        .unwrap()
+        .clone();
+    let notify_payload = live.spec.profile.notification_value().unwrap();
 
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
+    let updates = CentralHarness::find_characteristic(&live.db, &updates_meta.uuid).unwrap();
+    let ro = CentralHarness::find_characteristic(&live.db, &ro_meta.uuid).unwrap();
+    let rw = CentralHarness::find_characteristic(&live.db, &rw_meta.uuid).unwrap();
 
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("peer-connected");
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
-
-    let updates = CentralHarness::find_characteristic(&db, &updates_meta.uuid).unwrap();
-    let ro = CentralHarness::find_characteristic(&db, &ro_meta.uuid).unwrap();
-    let rw = CentralHarness::find_characteristic(&db, &rw_meta.uuid).unwrap();
-
-    let (sub, delivery) = central
+    let (sub, delivery) = live
+        .central
         .subscribe(
-            conn_id,
-            db.gatt_session_id,
+            live.conn_id,
+            live.db.gatt_session_id,
             updates.id,
             NotificationModeRequest::RequireNotification,
         )
         .await
         .expect("subscribe updates");
-    owner
+    live.owner
         .wait_for(|e| matches!(e, FixtureEvent::CccdChanged { value: 1, .. }))
         .expect("cccd enabled");
 
     // Reads on sibling characteristics must succeed cleanly while a notification subscription is live.
     assert_eq!(
-        central
-            .read(conn_id, db.gatt_session_id, ro.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, ro.id)
             .await
             .expect("concurrent read-only"),
         ro_meta.initial_value().unwrap()
     );
     assert_eq!(
-        central
-            .read(conn_id, db.gatt_session_id, rw.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, rw.id)
             .await
             .expect("concurrent read-write"),
         rw_meta.initial_value().unwrap()
     );
 
-    owner
+    live.owner
         .send(&FixtureCommand::Publish {
-            conn_id: board_conn,
+            conn_id: live.board_conn,
             role: Some(updates_meta.role.clone()),
             handle: None,
             mode: "notify".into(),
@@ -1794,50 +1746,29 @@ async fn hardware_apple_subscription_concurrent_read() {
         notify_payload
     );
 
-    central
-        .unsubscribe(conn_id, db.gatt_session_id, sub.subscription)
+    live.central
+        .unsubscribe(live.conn_id, live.db.gatt_session_id, sub.subscription)
         .await
         .expect("unsubscribe");
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_adopt_platform_reconnect_without_scan() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
-    let canonical_svc = BluetoothUuid::canonicalize(service_uuid).unwrap();
+    let mut live = LiveConnected::open().await;
+    let service_uuid = live.spec.profile.primary_service_uuid().unwrap().to_owned();
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
+    let canonical_svc = BluetoothUuid::canonicalize(&service_uuid).unwrap();
 
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    // 1. Discover once, capture CoreBluetooth platform_id from connected device inventory, disconnect.
-    let central1 = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend #1");
-    let adv = central1
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn1, _handoff1) = central1
-        .connect(adv.peripheral_id)
-        .await
-        .expect("connect #1");
-    let _board1 = owner.wait_connected().expect("peer-connected #1");
-    let _db1 = central1
-        .discover_gatt(conn1)
-        .await
-        .expect("discover GATT #1");
-    let connected = central1
+    // 1. Capture CoreBluetooth platform_id from connected device inventory, then disconnect and close #1.
+    let connected = live
+        .central
         .query_devices(DeviceQueryKind::Connected, vec![canonical_svc])
         .await
         .expect("query connected peripherals");
@@ -1845,9 +1776,14 @@ async fn hardware_apple_adopt_platform_reconnect_without_scan() {
         .iter()
         .find_map(|d| d.platform_id.clone())
         .expect("connected CoreBluetooth peer must expose platform_id");
-    central1.disconnect(conn1).await.expect("disconnect #1");
-    owner.wait_disconnected().expect("peer-disconnected #1");
-    bleng::verify_resource_zero(&central1.shutdown_zero().await.unwrap()).unwrap();
+    live.central
+        .disconnect(live.conn_id)
+        .await
+        .expect("disconnect #1");
+    live.owner
+        .wait_disconnected()
+        .expect("peer-disconnected #1");
+    live.central.shutdown_zero().await.unwrap();
 
     // 2. Open a fresh Central and reconnect via adopt_platform WITHOUT scanning.
     let central2 = CentralHarness::open_apple()
@@ -1861,7 +1797,7 @@ async fn hardware_apple_adopt_platform_reconnect_without_scan() {
         .connect(adopted)
         .await
         .expect("connect adopted without scan");
-    let _board2 = owner.wait_connected().expect("peer-connected #2");
+    let _board2 = live.owner.wait_connected().expect("peer-connected #2");
     let db2 = central2
         .discover_gatt(conn2)
         .await
@@ -1876,67 +1812,56 @@ async fn hardware_apple_adopt_platform_reconnect_without_scan() {
     );
 
     central2.disconnect(conn2).await.expect("disconnect #2");
-    owner.wait_disconnected().expect("peer-disconnected #2");
-    bleng::verify_resource_zero(&central2.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.owner
+        .wait_disconnected()
+        .expect("peer-disconnected #2");
+    central2.shutdown_zero().await.unwrap();
+    let _summary = live.owner.finish().expect("fixture finish");
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_renew_lease_and_stop_burst() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let updates_meta = spec.profile.characteristic("updates").unwrap();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
+    let mut live = LiveConnected::open().await;
+    let updates_meta = live.spec.profile.characteristic("updates").unwrap().clone();
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
     let payload_len: u8 = 20;
     let seed: u32 = 0x1234_ABCD;
 
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
     // 1. Renew board session lease mid-run and confirm Ack.
-    owner
-        .send(&FixtureCommand::RenewLease { lease_seconds: 180 })
-        .expect("renew-lease");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "renew-lease"))
-        .expect("renew-lease ack");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
+    live.owner
+        .send_and_ack(
+            &FixtureCommand::RenewLease { lease_seconds: 180 },
+            "renew-lease",
         )
-        .await
-        .expect("scan fixture");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("peer-connected");
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
-    let updates = CentralHarness::find_characteristic(&db, &updates_meta.uuid).unwrap();
-    let ro = CentralHarness::find_characteristic(&db, &ro_meta.uuid).unwrap();
+        .expect("renew-lease");
 
-    let (sub, delivery) = central
+    let updates = CentralHarness::find_characteristic(&live.db, &updates_meta.uuid).unwrap();
+    let ro = CentralHarness::find_characteristic(&live.db, &ro_meta.uuid).unwrap();
+
+    let (sub, delivery) = live
+        .central
         .subscribe(
-            conn_id,
-            db.gatt_session_id,
+            live.conn_id,
+            live.db.gatt_session_id,
             updates.id,
             NotificationModeRequest::RequireNotification,
         )
         .await
         .expect("subscribe updates");
-    owner
+    live.owner
         .wait_for(|e| matches!(e, FixtureEvent::CccdChanged { value: 1, .. }))
         .expect("cccd enabled");
 
     // 2. Start a 64-packet burst, verify first 4 packets, then abort mid-stream via StopBurst.
-    owner
+    live.owner
         .send(&FixtureCommand::StartBurst {
-            conn_id: board_conn,
+            conn_id: live.board_conn,
             burst_id: 2,
             role: Some(updates_meta.role.clone()),
             handle: None,
@@ -1956,91 +1881,66 @@ async fn hardware_apple_renew_lease_and_stop_burst() {
         assert_eq!(received, expected_burst_payload(index, payload_len, seed));
     }
 
-    owner
-        .send(&FixtureCommand::StopBurst {
-            conn_id: board_conn,
-            burst_id: 2,
-        })
+    live.owner
+        .send_and_ack(
+            &FixtureCommand::StopBurst {
+                conn_id: live.board_conn,
+                burst_id: 2,
+            },
+            "stop-burst",
+        )
         .expect("stop-burst");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "stop-burst"))
-        .expect("stop-burst ack");
 
     // 3. Prove the link remains healthy for GATT reads after cancelling the burst.
     assert_eq!(
-        central
-            .read(conn_id, db.gatt_session_id, ro.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, ro.id)
             .await
             .expect("read-only after stop-burst"),
         ro_meta.initial_value().unwrap()
     );
 
-    central
-        .unsubscribe(conn_id, db.gatt_session_id, sub.subscription)
+    live.central
+        .unsubscribe(live.conn_id, live.db.gatt_session_id, sub.subscription)
         .await
         .expect("unsubscribe");
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_watchdog_expiry_retires_held_read() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
-
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
     // Configure a 5s Apple I/O watchdog so backend retirement fires cleanly ahead of
     // CoreBluetooth's ~30s ATT timeout.
-    let central = CentralHarness::open_apple_with_io_timeout(Duration::from_secs(5))
-        .await
-        .expect("open AppleBackend with 5s watchdog");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("peer-connected");
-    let (db, validity) = central
-        .discover_gatt_with_validity(conn_id)
-        .await
-        .expect("discover GATT");
-    let ro = CentralHarness::find_characteristic(&db, &ro_meta.uuid).unwrap();
+    let mut live = LiveConnected::open_with_io_timeout(Duration::from_secs(5)).await;
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
+    let ro = CentralHarness::find_characteristic(&live.db, &ro_meta.uuid).unwrap();
 
     // Arm a 25s deferred hold on `read-only` so the 5s Apple watchdog expires while held.
-    owner
-        .send(&FixtureCommand::ArmFault {
-            conn_id: board_conn,
-            seq: 1,
-            operation: "read".into(),
-            role: Some(ro_meta.role.clone()),
-            handle: None,
-            decision: "hold".into(),
-            att_error_code: 0,
-            delay_ms: 0,
-            disconnect_on_capture: false,
-            hold_ms: 25_000,
-        })
+    live.owner
+        .arm_fault_and_ack(
+            live.board_conn,
+            1,
+            "read",
+            &ro_meta.role,
+            "hold",
+            0,
+            25_000,
+            false,
+        )
         .expect("arm held read");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "arm-fault"))
-        .expect("arm-fault ack");
 
-    let read_op = central
+    let read_op = live
+        .central
         .engine()
-        .begin_read_characteristic(conn_id, db.gatt_session_id, ro.id)
+        .begin_read_characteristic(live.conn_id, live.db.gatt_session_id, ro.id)
         .expect("begin held read");
-    let held_handle = owner.wait_fault_held(1).expect("fault-held");
+    let held_handle = live.owner.wait_fault_held(1).expect("fault-held");
     assert!(held_handle > 0);
 
     // Let the 5s AppleBackend I/O watchdog expire without resolving the fault.
@@ -2055,89 +1955,71 @@ async fn hardware_apple_watchdog_expiry_retires_held_read() {
     );
 
     // Watchdog expiry must retire the link fail-closed and invalidate the GATT session.
-    let end = CentralHarness::wait_connection_ended(&handoff.lane, Duration::from_secs(10))
+    let end = CentralHarness::wait_connection_ended(&live.handoff.lane, Duration::from_secs(10))
         .await
         .expect("watchdog must retire the link");
     assert_eq!(end.reason, ConnectionEndReason::Unrequested);
-    CentralHarness::wait_gatt_invalidated(&validity, Duration::from_secs(5))
+    CentralHarness::wait_gatt_invalidated(&live.validity, Duration::from_secs(5))
         .await
         .expect("watchdog must invalidate GATT session");
-    owner
+    live.owner
         .wait_disconnected()
         .expect("board must observe native link cancellation");
 
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.finish_disconnected().await;
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_service_changed_rediscovery() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
+    let mut live = LiveConnected::open().await;
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
     // ATT little-endian bytes for dynamic primary service `5bc7c0ec-7f2f-07b2-9542-1ccda9b69994`.
     let dynamic_uuid_att_hex = "9499b6a9cd1c4295b2072f7fecc0c75b";
     let dynamic_uuid = BluetoothUuid::canonicalize("5bc7c0ec-7f2f-07b2-9542-1ccda9b69994").unwrap();
 
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let _board_conn = owner.wait_connected().expect("peer-connected");
-
     // 1. Initial discovery must not include the dynamic service.
-    let (db1, validity1) = central
-        .discover_gatt_with_validity(conn_id)
-        .await
-        .expect("initial discover GATT");
     assert!(
-        !db1.services.iter().any(|s| s.uuid == dynamic_uuid),
+        !live.db.services.iter().any(|s| s.uuid == dynamic_uuid),
         "dynamic service must be absent before MutateGatt::AddService"
     );
-    let ro1 = CentralHarness::find_characteristic(&db1, &ro_meta.uuid).unwrap();
+    let ro1 = CentralHarness::find_characteristic(&live.db, &ro_meta.uuid).unwrap();
 
     // 2. Add dynamic service while connected -> DK sends Service Changed indication ->
     //    CoreBluetooth fires `didModifyServices:` -> AppleBackend invalidates db1.
-    owner
+    live.owner
         .send(&FixtureCommand::MutateGatt {
             mutation: "add-service".into(),
             service_uuid_hex: dynamic_uuid_att_hex.into(),
             service_changed_handle: 0,
         })
         .expect("mutate-gatt add");
-    owner
+    live.owner
         .wait_for(|e| {
             matches!(e, FixtureEvent::GattChanged { mutation, .. } if mutation == "add-service")
         })
         .expect("gatt-changed add");
 
-    CentralHarness::wait_gatt_invalidated(&validity1, Duration::from_secs(10))
+    CentralHarness::wait_gatt_invalidated(&live.validity, Duration::from_secs(10))
         .await
         .expect("Service Changed must invalidate GATT session #1");
     assert!(
-        central
-            .read(conn_id, db1.gatt_session_id, ro1.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, ro1.id)
             .await
             .is_err(),
         "stale GATT session read must fail closed after Service Changed"
     );
 
     // 3. Rediscover on the same link and verify the dynamic service is now present.
-    let (db2, validity2) = central
-        .discover_gatt_with_validity(conn_id)
+    let (db2, validity2) = live
+        .central
+        .discover_gatt_with_validity(live.conn_id)
         .await
         .expect("rediscover GATT after add");
     assert!(
@@ -2146,14 +2028,14 @@ async fn hardware_apple_service_changed_rediscovery() {
     );
 
     // 4. Remove dynamic service -> invalidate db2 -> rediscover and verify removal + clean readback.
-    owner
+    live.owner
         .send(&FixtureCommand::MutateGatt {
             mutation: "remove-service".into(),
             service_uuid_hex: dynamic_uuid_att_hex.into(),
             service_changed_handle: 0,
         })
         .expect("mutate-gatt remove");
-    owner
+    live.owner
         .wait_for(|e| {
             matches!(e, FixtureEvent::GattChanged { mutation, .. } if mutation == "remove-service")
         })
@@ -2162,8 +2044,9 @@ async fn hardware_apple_service_changed_rediscovery() {
     CentralHarness::wait_gatt_invalidated(&validity2, Duration::from_secs(10))
         .await
         .expect("Service Changed remove must invalidate GATT session #2");
-    let db3 = central
-        .discover_gatt(conn_id)
+    let db3 = live
+        .central
+        .discover_gatt(live.conn_id)
         .await
         .expect("rediscover GATT after remove");
     assert!(
@@ -2172,79 +2055,63 @@ async fn hardware_apple_service_changed_rediscovery() {
     );
     let ro3 = CentralHarness::find_characteristic(&db3, &ro_meta.uuid).unwrap();
     assert_eq!(
-        central
-            .read(conn_id, db3.gatt_session_id, ro3.id)
+        live.central
+            .read(live.conn_id, db3.gatt_session_id, ro3.id)
             .await
             .expect("read-only after rediscovery"),
         ro_meta.initial_value().unwrap()
     );
 
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_queued_read_cancel_behind_held_read() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let rw_meta = spec.profile.characteristic("read-write").unwrap();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
-
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("peer-connected");
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
-    let rw = CentralHarness::find_characteristic(&db, &rw_meta.uuid).unwrap();
-    let ro = CentralHarness::find_characteristic(&db, &ro_meta.uuid).unwrap();
+    let mut live = LiveConnected::open().await;
+    let rw_meta = live
+        .spec
+        .profile
+        .characteristic("read-write")
+        .unwrap()
+        .clone();
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
+    let rw = CentralHarness::find_characteristic(&live.db, &rw_meta.uuid).unwrap();
+    let ro = CentralHarness::find_characteristic(&live.db, &ro_meta.uuid).unwrap();
 
     // 1. Arm a HELD read fault on `read-write` and wait until the DK captures op1.
-    owner
-        .send(&FixtureCommand::ArmFault {
-            conn_id: board_conn,
-            seq: 1,
-            operation: "read".into(),
-            role: Some(rw_meta.role.clone()),
-            handle: None,
-            decision: "hold".into(),
-            att_error_code: 0,
-            delay_ms: 0,
-            disconnect_on_capture: false,
-            hold_ms: 15_000,
-        })
+    live.owner
+        .arm_fault_and_ack(
+            live.board_conn,
+            1,
+            "read",
+            &rw_meta.role,
+            "hold",
+            0,
+            15_000,
+            false,
+        )
         .expect("arm held read");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "arm-fault"))
-        .expect("arm-fault ack");
 
-    let op1 = central
+    let op1 = live
+        .central
         .engine()
-        .begin_read_characteristic(conn_id, db.gatt_session_id, rw.id)
+        .begin_read_characteristic(live.conn_id, live.db.gatt_session_id, rw.id)
         .expect("begin op1");
-    let held_handle = owner.wait_fault_held(1).expect("fault-held");
+    let held_handle = live.owner.wait_fault_held(1).expect("fault-held");
     assert!(held_handle > 0);
 
     // 2. Submit op2 on `read-only` while op1 occupies the GATT serialization lane;
     //    op2 stays queued in AppleBackend and MUST cancel cleanly with `CancelOutcome::Requested`.
-    let op2 = central
+    let op2 = live
+        .central
         .engine()
-        .begin_read_characteristic(conn_id, db.gatt_session_id, ro.id)
+        .begin_read_characteristic(live.conn_id, live.db.gatt_session_id, ro.id)
         .expect("begin queued op2");
     let cancel_outcome = op2.cancel().await.expect("cancel queued op2");
     assert_eq!(cancel_outcome, CancelOutcome::Requested);
@@ -2254,9 +2121,9 @@ async fn hardware_apple_queued_read_cancel_behind_held_read() {
     );
 
     // 3. Resolve op1 with Commit and verify both op1 and a subsequent fresh read succeed.
-    owner
+    live.owner
         .send(&FixtureCommand::ResolveFault {
-            conn_id: board_conn,
+            conn_id: live.board_conn,
             seq: 1,
             decision: "commit".into(),
             att_error_code: 0,
@@ -2266,84 +2133,63 @@ async fn hardware_apple_queued_read_cancel_behind_held_read() {
         op1.wait(5_000).await.expect("committed op1 read"),
         rw_meta.initial_value().unwrap()
     );
-    let _ = owner.wait_fault_completed(1).expect("fault-completed");
+    let _ = live.owner.wait_fault_completed(1).expect("fault-completed");
 
     assert_eq!(
-        central
-            .read(conn_id, db.gatt_session_id, ro.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, ro.id)
             .await
             .expect("fresh read after queued cancel"),
         ro_meta.initial_value().unwrap()
     );
 
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_disconnect_during_inflight_gatt_and_abort_fault() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
-    let rw_meta = spec.profile.characteristic("read-write").unwrap();
-
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("peer-connected");
-    let (db, validity) = central
-        .discover_gatt_with_validity(conn_id)
-        .await
-        .expect("discover GATT");
-    let ro = CentralHarness::find_characteristic(&db, &ro_meta.uuid).unwrap();
-    let rw = CentralHarness::find_characteristic(&db, &rw_meta.uuid).unwrap();
+    let mut live = LiveConnected::open().await;
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
+    let rw_meta = live
+        .spec
+        .profile
+        .characteristic("read-write")
+        .unwrap()
+        .clone();
+    let ro = CentralHarness::find_characteristic(&live.db, &ro_meta.uuid).unwrap();
+    let rw = CentralHarness::find_characteristic(&live.db, &rw_meta.uuid).unwrap();
 
     // 1. Arm a reject fault, then cancel it with `AbortFault` and verify the read succeeds cleanly.
-    owner
-        .send(&FixtureCommand::ArmFault {
-            conn_id: board_conn,
-            seq: 1,
-            operation: "read".into(),
-            role: Some(ro_meta.role.clone()),
-            handle: None,
-            decision: "reject".into(),
-            att_error_code: 0x0E,
-            delay_ms: 0,
-            disconnect_on_capture: false,
-            hold_ms: 15_000,
-        })
+    live.owner
+        .arm_fault_and_ack(
+            live.board_conn,
+            1,
+            "read",
+            &ro_meta.role,
+            "reject",
+            0x0E,
+            15_000,
+            false,
+        )
         .expect("arm reject");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "arm-fault"))
-        .expect("arm-fault ack");
-    owner
-        .send(&FixtureCommand::AbortFault {
-            conn_id: board_conn,
-            seq: 1,
-        })
+    live.owner
+        .send_and_ack(
+            &FixtureCommand::AbortFault {
+                conn_id: live.board_conn,
+                seq: 1,
+            },
+            "abort-fault",
+        )
         .expect("abort-fault");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "abort-fault"))
-        .expect("abort-fault ack");
     assert_eq!(
-        central
-            .read(conn_id, db.gatt_session_id, ro.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, ro.id)
             .await
             .expect("read must succeed after AbortFault"),
         ro_meta.initial_value().unwrap()
@@ -2351,91 +2197,82 @@ async fn hardware_apple_disconnect_during_inflight_gatt_and_abort_fault() {
 
     // 2. Arm `disconnect_on_capture: true` on `read-write`: board tears down the BLE link
     //    the instant our ATT Read Request arrives, retiring the in-flight read fail-closed.
-    owner
-        .send(&FixtureCommand::ArmFault {
-            conn_id: board_conn,
-            seq: 2,
-            operation: "read".into(),
-            role: Some(rw_meta.role.clone()),
-            handle: None,
-            decision: "drop-silent".into(),
-            att_error_code: 0,
-            delay_ms: 0,
-            disconnect_on_capture: true,
-            hold_ms: 15_000,
-        })
+    live.owner
+        .arm_fault_and_ack(
+            live.board_conn,
+            2,
+            "read",
+            &rw_meta.role,
+            "drop-silent",
+            0,
+            15_000,
+            true,
+        )
         .expect("arm disconnect-on-capture");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "arm-fault"))
-        .expect("arm-fault ack");
 
     assert!(
-        central
-            .read(conn_id, db.gatt_session_id, rw.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, rw.id)
             .await
             .is_err(),
         "in-flight read interrupted by peripheral disconnect must fail closed"
     );
-    let end = CentralHarness::wait_connection_ended(&handoff.lane, Duration::from_secs(10))
+    let end = CentralHarness::wait_connection_ended(&live.handoff.lane, Duration::from_secs(10))
         .await
         .expect("observe Unrequested disconnect");
     assert_eq!(end.reason, ConnectionEndReason::Unrequested);
-    CentralHarness::wait_gatt_invalidated(&validity, Duration::from_secs(5))
+    CentralHarness::wait_gatt_invalidated(&live.validity, Duration::from_secs(5))
         .await
         .expect("GATT session invalidated on mid-IO disconnect");
-    owner.wait_disconnected().expect("board peer-disconnected");
+    live.owner
+        .wait_disconnected()
+        .expect("board peer-disconnected");
 
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.finish_disconnected().await;
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_large_mtu_phy_2m_and_write_without_response_flow() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let rw_meta = spec.profile.characteristic("read-write").unwrap();
-    let wo_meta = spec.profile.characteristic("write-only").unwrap();
-    let updates_meta = spec.profile.characteristic("updates").unwrap();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
+    let mut live = LiveConnected::open().await;
+    let rw_meta = live
+        .spec
+        .profile
+        .characteristic("read-write")
+        .unwrap()
+        .clone();
+    let wo_meta = live
+        .spec
+        .profile
+        .characteristic("write-only")
+        .unwrap()
+        .clone();
+    let updates_meta = live.spec.profile.characteristic("updates").unwrap().clone();
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
 
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("scan fixture");
-    let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
-    let board_conn = owner.wait_connected().expect("peer-connected");
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
-
-    let rw = CentralHarness::find_characteristic(&db, &rw_meta.uuid).unwrap();
-    let wo = CentralHarness::find_characteristic(&db, &wo_meta.uuid).unwrap();
-    let updates = CentralHarness::find_characteristic(&db, &updates_meta.uuid).unwrap();
-    let ro = CentralHarness::find_characteristic(&db, &ro_meta.uuid).unwrap();
+    let rw = CentralHarness::find_characteristic(&live.db, &rw_meta.uuid).unwrap();
+    let wo = CentralHarness::find_characteristic(&live.db, &wo_meta.uuid).unwrap();
+    let updates = CentralHarness::find_characteristic(&live.db, &updates_meta.uuid).unwrap();
+    let ro = CentralHarness::find_characteristic(&live.db, &ro_meta.uuid).unwrap();
 
     // 1. Upgrade the active radio link to LE 2M PHY and verify real PHY negotiation from board.
-    owner
-        .send(&FixtureCommand::ConfigureLink {
-            preferred_rx_mtu: 247,
-            preferred_phy: "2m".into(),
-            conn_interval_min_1250us: 0,
-            conn_interval_max_1250us: 0,
-        })
+    live.owner
+        .send_and_ack(
+            &FixtureCommand::ConfigureLink {
+                preferred_rx_mtu: 0,
+                preferred_phy: "2m".into(),
+                conn_interval_min_1250us: 0,
+                conn_interval_max_1250us: 0,
+            },
+            "configure-link",
+        )
         .expect("configure-link LE 2M");
-    owner
-        .wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == "configure-link"))
-        .expect("configure-link ack");
-    owner
+    live.owner
         .wait_for(|e| {
             matches!(
                 e,
@@ -2448,7 +2285,7 @@ async fn hardware_apple_large_mtu_phy_2m_and_write_without_response_flow() {
     // 1b. Verify Apple CoreBluetooth refuses client-initiated PHY read/request honestly with NotSupported
     // while keeping the live LE 2M link intact.
     assert!(matches!(
-        central.query_phy(conn_id).await,
+        live.central.query_phy(live.conn_id).await,
         Err(bleng_rf_rust::HarnessError::Bleng(
             bleng::BlengError::DispatchRejected {
                 error: bleng_core::CommandDispatchError::NotSupported { .. }
@@ -2456,8 +2293,8 @@ async fn hardware_apple_large_mtu_phy_2m_and_write_without_response_flow() {
         ))
     ));
     assert!(matches!(
-        central
-            .request_phy(conn_id, bleng_core::PhyPreference::le_2m())
+        live.central
+            .request_phy(live.conn_id, bleng_core::PhyPreference::le_2m())
             .await,
         Err(bleng_rf_rust::HarnessError::Bleng(
             bleng::BlengError::DispatchRejected {
@@ -2466,26 +2303,32 @@ async fn hardware_apple_large_mtu_phy_2m_and_write_without_response_flow() {
         ))
     ));
 
-    // 2. Verify negotiated MTU supports payloads well above the 20-byte legacy BLE 4.0 ceiling.
-    let mtu = central.query_mtu(conn_id).await.expect("query MTU");
-    let max_with_resp = mtu
-        .maximum_write_with_response
+    // 2. Verify negotiated ATT MTU supports payloads well above the 20-byte legacy BLE 4.0 ceiling.
+    //    CoreBluetooth reports `maximum_write_with_response = 512` (Long Write constant) regardless
+    //    of ATT MTU, while `maximum_write_without_response` directly reflects `ATT_MTU - 3`.
+    let mtu = live
+        .central
+        .query_mtu(live.conn_id)
+        .await
+        .expect("query MTU");
+    let max_wnr = mtu
+        .maximum_write_without_response
         .or_else(|| mtu.mtu.map(|m| m.saturating_sub(3)))
-        .unwrap_or(180);
-    let large_len = usize::from(max_with_resp).min(180);
+        .expect("negotiated ATT write-without-response ceiling");
     assert!(
-        large_len > 20,
-        "expected negotiated large MTU > 20 bytes, got {mtu:?}"
+        max_wnr >= 24,
+        "expected negotiated large ATT MTU (ATT_MTU - 3 >= 24), got {mtu:?}"
     );
+    let large_len = usize::from(max_wnr).min(180);
     let large_payload: Vec<u8> = (0..large_len)
         .map(|i| ((i * 37 + 11) & 0xFF) as u8)
         .collect();
 
     // 3. Large-payload WriteWithResponse + Readback over LE 2M PHY.
-    central
+    live.central
         .write(
-            conn_id,
-            db.gatt_session_id,
+            live.conn_id,
+            live.db.gatt_session_id,
             rw.id,
             large_payload.clone(),
             WriteType::WithResponse,
@@ -2493,29 +2336,30 @@ async fn hardware_apple_large_mtu_phy_2m_and_write_without_response_flow() {
         .await
         .expect("large write-with-response");
     assert_eq!(
-        central
-            .read(conn_id, db.gatt_session_id, rw.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, rw.id)
             .await
             .expect("large readback"),
         large_payload
     );
 
     // 4. Large-payload Notification over LE 2M PHY.
-    let (sub, delivery) = central
+    let (sub, delivery) = live
+        .central
         .subscribe(
-            conn_id,
-            db.gatt_session_id,
+            live.conn_id,
+            live.db.gatt_session_id,
             updates.id,
             NotificationModeRequest::RequireNotification,
         )
         .await
         .expect("subscribe updates");
-    owner
+    live.owner
         .wait_for(|e| matches!(e, FixtureEvent::CccdChanged { value: 1, .. }))
         .expect("cccd enabled");
-    owner
+    live.owner
         .send(&FixtureCommand::Publish {
-            conn_id: board_conn,
+            conn_id: live.board_conn,
             role: Some(updates_meta.role.clone()),
             handle: None,
             mode: "notify".into(),
@@ -2530,15 +2374,15 @@ async fn hardware_apple_large_mtu_phy_2m_and_write_without_response_flow() {
     );
 
     // 5. 16-packet WriteWithoutResponse burst exercising CoreBluetooth write capacity pacing.
-    let wnr_len = usize::from(mtu.maximum_write_without_response.unwrap_or(64)).clamp(24, 64);
+    let wnr_len = usize::from(max_wnr).min(64);
     for seq in 0u8..16 {
         let mut pkt = vec![seq; wnr_len];
         pkt[0] = 0xA5;
         pkt[1] = seq;
-        central
+        live.central
             .write(
-                conn_id,
-                db.gatt_session_id,
+                live.conn_id,
+                live.db.gatt_session_id,
                 wo.id,
                 pkt,
                 WriteType::WithoutResponse,
@@ -2549,48 +2393,34 @@ async fn hardware_apple_large_mtu_phy_2m_and_write_without_response_flow() {
 
     // Confirm link remains completely healthy after high-speed burst.
     assert_eq!(
-        central
-            .read(conn_id, db.gatt_session_id, ro.id)
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, ro.id)
             .await
             .expect("post-burst read-only"),
         ro_meta.initial_value().unwrap()
     );
 
-    central
-        .unsubscribe(conn_id, db.gatt_session_id, sub.subscription)
+    live.central
+        .unsubscribe(live.conn_id, live.db.gatt_session_id, sub.subscription)
         .await
         .expect("unsubscribe");
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish().await;
 }
 
 #[tokio::test]
 #[ignore = "real hardware RF test: requires macOS CoreBluetooth + nRF52840 DK + BLENG_RF_* env"]
 async fn hardware_apple_auto_connect_on_advertising_resume() {
-    let spec = NrfixTargetSpec::from_env().expect("configure BLENG_RF_* env vars");
-    let service_uuid = spec.profile.primary_service_uuid().unwrap();
-    let local_name = spec.profile.local_name();
-    let ro_meta = spec.profile.characteristic("read-only").unwrap();
-
-    let mut owner = NrfixOwner::spawn(&spec).expect("spawn nrfix gatt");
-    owner.wait_advertising().expect("advertising");
-
-    let central = CentralHarness::open_apple()
-        .await
-        .expect("open AppleBackend");
-    let adv = central
-        .scan_for(
-            Some(service_uuid),
-            Some(local_name),
-            Duration::from_secs(15),
-        )
-        .await
-        .expect("initial discovery scan");
+    let mut live = LiveSession::open().await;
+    let local_name = live.spec.profile.local_name().to_owned();
+    let ro_meta = live
+        .spec
+        .profile
+        .characteristic("read-only")
+        .unwrap()
+        .clone();
 
     // 1. Switch DK to non-connectable advertising so standing auto_connect remains pending.
-    owner
+    live.owner
         .send(&FixtureCommand::UpdateAdvertising {
             local_name: format!("{local_name}-Wait"),
             mfg_company_id: 0x0059,
@@ -2599,7 +2429,7 @@ async fn hardware_apple_auto_connect_on_advertising_resume() {
             tx_power_dbm: 0,
         })
         .expect("set non-connectable");
-    owner
+    live.owner
         .wait_for(|e| {
             matches!(
                 e,
@@ -2612,22 +2442,23 @@ async fn hardware_apple_auto_connect_on_advertising_resume() {
         .expect("non-connectable updated");
 
     // 2. Submit standing auto_connect while peer is non-connectable.
-    let handoff = central
-        .begin_connect_auto(adv.peripheral_id)
+    let handoff = live
+        .central
+        .begin_connect_auto(live.adv.peripheral_id)
         .expect("begin_connect_auto");
     tokio::time::sleep(Duration::from_millis(600)).await;
 
     // 3. Restore connectable advertising; the standing auto_connect must complete automatically.
-    owner
+    live.owner
         .send(&FixtureCommand::UpdateAdvertising {
-            local_name: local_name.to_owned(),
+            local_name,
             mfg_company_id: 0x0059,
             mfg_payload_hex: "0011".into(),
             connectable: true,
             tx_power_dbm: 0,
         })
         .expect("restore connectable");
-    owner
+    live.owner
         .wait_for(|e| {
             matches!(
                 e,
@@ -2643,19 +2474,20 @@ async fn hardware_apple_auto_connect_on_advertising_resume() {
         handoff.operation.wait(15_000).await.expect(
             "standing auto_connect must complete once peer resumes connectable advertising",
         );
-    let _board_conn = owner.wait_connected().expect("peer-connected");
-    let db = central.discover_gatt(conn_id).await.expect("discover GATT");
+    let _board_conn = live.owner.wait_connected().expect("peer-connected");
+    let db = live
+        .central
+        .discover_gatt(conn_id)
+        .await
+        .expect("discover GATT");
     let ro = CentralHarness::find_characteristic(&db, &ro_meta.uuid).unwrap();
     assert_eq!(
-        central
+        live.central
             .read(conn_id, db.gatt_session_id, ro.id)
             .await
             .expect("read-only after auto_connect"),
         ro_meta.initial_value().unwrap()
     );
 
-    central.disconnect(conn_id).await.expect("disconnect");
-    owner.wait_disconnected().expect("peer-disconnected");
-    bleng::verify_resource_zero(&central.shutdown_zero().await.unwrap()).unwrap();
-    let _summary = owner.finish().expect("fixture finish");
+    live.disconnect_and_finish(conn_id).await;
 }

@@ -10,6 +10,7 @@ permissions, releases the phone lease once, and records phone release status for
 from __future__ import annotations
 
 import math
+import re
 import time
 import uuid
 from collections import deque
@@ -25,7 +26,6 @@ from tools.platform.android.bluetooth_permissions import (
     AndroidBluetoothPermissionScope,
 )
 from tools.platform.android.candidate import AndroidCandidateOwner, PinnedCleanup
-from tools.platform.android.native_host import validate_android_inputs
 from tools.platform.android.state_control import AndroidRadioController
 from tools.rf.evidence import (
     ANDROID_SESSION_SCOPE,
@@ -39,6 +39,42 @@ MAX_CLEANUP_SECONDS = 120
 MINIMUM_SCENARIO_SECONDS = 30.0
 DEFAULT_TAURI_APP_ID = android_ipc.APP
 DEFAULT_TAURI_ACTIVITY = f"{android_ipc.APP}.MainActivity"
+
+_SERIAL = re.compile(r"[A-Za-z0-9_.:-]+")
+_PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
+_ACTIVITY = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_$]*)+")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def validate_android_inputs(
+    *,
+    device: str,
+    app_id: str,
+    activity: str,
+    apk: Path,
+    apk_sha256: str,
+    output_root: Path,
+    cwd: Path,
+) -> None:
+    """Refuse a run whose identities are not explicit, canonical and local."""
+    if type(device) is not str or _SERIAL.fullmatch(device) is None:
+        raise ValueError("an explicit canonical Android serial is required")
+    if type(app_id) is not str or _PACKAGE.fullmatch(app_id) is None:
+        raise ValueError("an explicit canonical Android package is required")
+    if type(activity) is not str or _ACTIVITY.fullmatch(activity) is None:
+        raise ValueError("an explicit fully qualified Android activity is required")
+    if not isinstance(apk, Path) or not apk.is_absolute():
+        raise ValueError("an absolute APK path is required")
+    if apk.is_symlink() or not apk.is_file():
+        raise ValueError(f"missing APK: {apk}")
+    if apk.suffix != ".apk":
+        raise ValueError("the candidate artifact must be an .apk")
+    if type(apk_sha256) is not str or _SHA256.fullmatch(apk_sha256) is None:
+        raise ValueError("reviewed lowercase APK SHA256 required")
+    for name, path in (("output_root", output_root), ("cwd", cwd)):
+        if not isinstance(path, Path) or not path.is_absolute() or path.is_symlink():
+            raise ValueError(f"{name} must be an absolute non-symlink path")
+
 
 # Android `AppScanStats` limits each UID to 5 `startScan` calls per 30 s window before
 # silently downgrading the 6th start to opportunistic (zero callbacks). Fast in-process
@@ -272,6 +308,7 @@ def close_android_session(
     session: AndroidSceneSession,
     *,
     cleanup_seconds: float = MAX_CLEANUP_SECONDS,
+    primary_error: BaseException | None = None,
     pinned_cleanup: PinnedCleanup | None = None,
 ) -> dict[str, Any]:
     """Finalize the App, restore permissions, and release the session lease once."""
@@ -279,11 +316,12 @@ def close_android_session(
         session.phone,
         session.candidate,
         session.permission_scope,
-        None,
+        primary_error,
         deadline=time.monotonic() + cleanup_seconds,
         pinned_cleanup=pinned_cleanup,
     )
     journal = session.phone.document
+    expected_journal_status = "passed" if primary_error is None else "failed"
     document = {
         "schema_version": 1,
         "scope": ANDROID_SESSION_SCOPE,
@@ -292,7 +330,7 @@ def close_android_session(
         "app_id": session.app_id,
         "apk_sha256": session.apk_sha256,
         "status": "released"
-        if not errors and journal.get("status") == "passed"
+        if not errors and journal.get("status") == expected_journal_status
         else "failed",
         "cleanup_errors": errors,
         "phone": {

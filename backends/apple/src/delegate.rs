@@ -248,7 +248,9 @@ define_class!(
                 Some(peripheral),
                 || {
                     self.act(|state, events| {
-                        if let Some(id) = state.route_link_terminal(&identifier_of(peripheral)) {
+                        let identifier = identifier_of(peripheral);
+                        state.clear_restored_identifier(&identifier);
+                        if let Some(id) = state.route_link_terminal(&identifier) {
                             connection::handle_connect_failed(state, id, error, events);
                         }
                     });
@@ -270,6 +272,7 @@ define_class!(
                     self.act(|state, events| {
                         unsafe { peripheral.setDelegate(None) };
                         let identifier = identifier_of(peripheral);
+                        state.clear_restored_identifier(&identifier);
                         let Some(connection_id) = state.route_link_terminal(&identifier) else {
                             return;
                         };
@@ -580,6 +583,12 @@ impl Delegate {
                 else {
                     return;
                 };
+                let current = state
+                    .connection(connection_id)
+                    .and_then(|link| state.peripheral(link.peripheral_id));
+                if !current.is_some_and(|native| std::ptr::eq(native.as_ref(), peripheral)) {
+                    return;
+                }
                 action(state, connection_id, events);
             });
         });

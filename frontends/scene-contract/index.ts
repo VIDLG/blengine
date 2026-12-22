@@ -14,11 +14,12 @@ export {
   isNotSupportedCode,
   formatFailureText,
   parseScanFilter,
+  formatAdvertisementSummary,
   formatBinaryBytes,
   formatPlainHex,
   parseHexPayload,
 } from './scanFilter'
-export type { FailureDetailsLike } from './scanFilter'
+export type { AdvertisementSummaryInput, FailureDetailsLike } from './scanFilter'
 
 export {
   RUN_STATUS_KEYS,

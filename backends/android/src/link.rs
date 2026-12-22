@@ -408,7 +408,10 @@ pub(crate) fn on_connection_state(
             pending.command,
             Some(link_error),
         ));
-        actions.push(NativeAction::ClearPendingPin(link.address.clone()));
+        actions.push(NativeAction::ClearPendingPin {
+            address: link.address.clone(),
+            token: pending.pin_token,
+        });
         if state.pending_bonds.is_empty() {
             actions.push(NativeAction::UnwatchBonds);
         }
@@ -457,17 +460,18 @@ pub(crate) fn on_disconnect_dispatch_failed(
         Some(error.clone()),
     ));
     let mut actions = Vec::new();
-    if state
-        .pending_bonds
-        .get(&link.address)
-        .is_some_and(|bond| bond.connection == connection)
-        && let Some(pending) = state.remove_pending_bond(&link.address)
+    if state.pending_bonds.get(&link.address).is_some_and(|bond| {
+        bond.kind == crate::bond::BondRequestKind::Create && bond.connection == connection
+    }) && let Some(pending) = state.remove_pending_bond(&link.address)
     {
         events.push(bleng_backend_kit::command_completed(
             pending.command,
             Some(error),
         ));
-        actions.push(NativeAction::ClearPendingPin(link.address));
+        actions.push(NativeAction::ClearPendingPin {
+            address: link.address,
+            token: pending.pin_token,
+        });
         if state.pending_bonds.is_empty() {
             actions.push(NativeAction::UnwatchBonds);
         }
@@ -562,10 +566,18 @@ pub(crate) fn on_gatt_cache_refreshed(
 pub(crate) fn on_connect_dispatch_failed(
     state: &mut crate::model::State,
     connection: u64,
+    client: ClientId,
     connect_command: CommandId,
     error: &BleEventError,
     events: &mut Vec<BleEvent>,
 ) {
+    if state
+        .links
+        .get(&connection)
+        .is_none_or(|link| link.client != client)
+    {
+        return;
+    }
     let connection_id = ConnectionId { value: connection };
     let timers = state.timers.clone();
     let Some(mut link) = state.remove_link(connection) else {
@@ -636,6 +648,7 @@ pub(crate) fn on_services_discovered(
     connection: u64,
     status: i32,
     blob: &[u8],
+    invalidated: bool,
     events: &mut Vec<BleEvent>,
 ) -> Vec<NativeAction> {
     let timers = state.timers.clone();
@@ -651,6 +664,17 @@ pub(crate) fn on_services_discovered(
     };
     let drive_io = link.io.has_pending();
     state.cancel_watchdog(connection);
+    if invalidated {
+        events.push(bleng_backend_kit::command_completed(
+            command,
+            Some(service_changed_error()),
+        ));
+        return if drive_io {
+            vec![NativeAction::DriveIo(connection)]
+        } else {
+            Vec::new()
+        };
+    }
     if status != GATT_SUCCESS {
         events.push(bleng_backend_kit::command_completed(
             command,

@@ -33,7 +33,7 @@ const MAX_SEEN_DATA_ENTRIES_PER_PEER: usize = 32;
 #[derive(Debug, Default)]
 struct SeenAdvertisement {
     local_names: VecDeque<String>,
-    advertised_services: Vec<BluetoothUuid>,
+    advertised_services: VecDeque<BluetoothUuid>,
     manufacturer_data: VecDeque<ManufacturerData>,
     service_data: VecDeque<ServiceData>,
     connectable: Option<bool>,
@@ -61,7 +61,10 @@ impl SeenAdvertisement {
         }
         for uuid in &observation.advertised_services {
             if !self.advertised_services.contains(uuid) {
-                self.advertised_services.push(uuid.clone());
+                if self.advertised_services.len() >= MAX_SEEN_DATA_ENTRIES_PER_PEER {
+                    self.advertised_services.pop_front();
+                }
+                self.advertised_services.push_back(uuid.clone());
                 enriched = true;
             }
         }

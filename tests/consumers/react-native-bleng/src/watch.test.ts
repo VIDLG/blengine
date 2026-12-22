@@ -143,6 +143,72 @@ describe('watchEnd', () => {
     expect(seen).toEqual([{ reason: 'unrequested' }])
     stop()
   })
+
+  it('shares one awaitEnd pull across rapid unsubscribe and resubscribe without pull_busy', async () => {
+    let resolveEnd: ((end: BlengEnd) => void) | undefined
+    let activePulls = 0
+    const lane = {
+      awaitEnd: jest.fn(
+        () =>
+          new Promise<BlengEnd>((resolve, reject) => {
+            if (activePulls > 0) {
+              reject(
+                new BlengOperationError({
+                  domain: 'delivery',
+                  code: 'delivery.pull_busy',
+                  message: 'pull busy',
+                }),
+              )
+              return
+            }
+            activePulls += 1
+            resolveEnd = (ended) => {
+              activePulls -= 1
+              resolve(ended)
+            }
+          }),
+      ),
+    } as unknown as Parameters<typeof watchEnd>[0]
+    const firstSeen: BlengEnd[] = []
+    const secondSeen: BlengEnd[] = []
+    const errors: unknown[] = []
+    const stopFirst = watchEnd(lane, (e) => firstSeen.push(e), (err) => errors.push(err))
+    stopFirst()
+    const stopSecond = watchEnd(lane, (e) => secondSeen.push(e), (err) => errors.push(err))
+    resolveEnd?.({ reason: 'unrequested' })
+    await flush()
+    expect(errors).toEqual([])
+    expect(firstSeen).toEqual([])
+    expect(secondSeen).toEqual([{ reason: 'unrequested' }])
+    stopSecond()
+  })
+
+  it('does not poison future watchEnd calls after a transient error and honors re-entrant stop', async () => {
+    const busy = new BlengOperationError({
+      domain: 'delivery',
+      code: 'delivery.pull_busy',
+      message: 'busy',
+    })
+    const lane = endLane([{ err: busy }, { ok: { reason: 'requested' } }]) as unknown as Parameters<
+      typeof watchEnd
+    >[0]
+    const errors: unknown[] = []
+    watchEnd(lane, () => {}, (err) => errors.push(err))
+    await flush()
+    expect(errors).toEqual([busy])
+
+    const seenFirst: BlengEnd[] = []
+    const seenSecond: BlengEnd[] = []
+    let stopSecond: (() => void) | undefined
+    watchEnd(lane, (ended) => {
+      seenFirst.push(ended)
+      stopSecond?.()
+    })
+    stopSecond = watchEnd(lane, (ended) => seenSecond.push(ended))
+    await flush()
+    expect(seenFirst).toEqual([{ reason: 'requested' }])
+    expect(seenSecond).toEqual([])
+  })
 })
 
 export {}

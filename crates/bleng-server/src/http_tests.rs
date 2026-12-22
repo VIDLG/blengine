@@ -1051,3 +1051,34 @@ fn write_token_creates_missing_parent_directory() {
     assert_eq!(mode, 0o600);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn http_100_continue_before_101_disarms_header_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let client_task = tokio::spawn(async move {
+        let mut client = TcpStream::connect(addr).await.expect("connect");
+        let mut sink = [0u8; 256];
+        let _ = client.read(&mut sink).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        client.write_all(b"ping").await.expect("write ping");
+    });
+    let (server_tcp, _) = listener.accept().await.expect("accept");
+    let permit = Arc::new(Semaphore::new(1))
+        .acquire_owned()
+        .await
+        .expect("permit");
+    let mut bounded = BoundedHttpStream::new(server_tcp, permit, Duration::from_millis(100));
+    bounded
+        .write_all(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 101 Switching Protocols\r\n\r\n")
+        .await
+        .expect("write 100+101");
+    assert!(matches!(bounded.state, HttpReadState::Upgraded));
+    let mut buf = [0u8; 4];
+    bounded
+        .read_exact(&mut buf)
+        .await
+        .expect("upgraded read must survive past header timeout");
+    assert_eq!(&buf, b"ping");
+    client_task.await.expect("client task");
+}

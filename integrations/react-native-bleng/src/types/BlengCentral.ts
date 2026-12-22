@@ -114,7 +114,7 @@ export interface BlengCentral {
    *
    * Rejects with `BlengOperationError` if retirement fails or native resources remain after
    * closure (`isClosed` reports whether logical closure completed). Calling `close()` again after
-   * a completed close is a no-op.
+   * a clean close is a no-op; a terminal cleanup failure is retained.
    */
   close(): Promise<void>
 }

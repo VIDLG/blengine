@@ -413,20 +413,36 @@ fn notification_order_rejected_dispatch_with_same_route_callbacks_is_fail_closed
                 actor.handle_ingress_event(notification_state(id, disabling));
                 actor.handle_ingress_event(terminal(id));
             }
-            actor.handle_ingress_event(notification(10.into()));
+            let value = notification(10.into());
+            actor.handle_ingress_event(value.clone());
             let error = bleng_core::CommandDispatchError::InvalidState {
                 detail: "notification dispatch rejected after callback".into(),
             };
             resolve_notification_dispatch(&mut actor, id, Err(error.clone()));
-            assert_eq!(
-                lifecycle.phase(),
-                RuntimePhase::Faulted,
-                "disabling={disabling}, value_only={value_only}: matching data cannot escape rejection reconciliation"
-            );
-            assert!(
-                drain(&mut rx).is_empty(),
-                "no callback from rejected transition may have escaped before the fault"
-            );
+            if disabling && value_only {
+                // Disabling an already-active subscription does not contradict an in-flight
+                // notification arriving before rejection; replay it and keep the runtime open.
+                assert_eq!(
+                    lifecycle.phase(),
+                    RuntimePhase::Open,
+                    "disabling=true, value_only=true: in-flight value on active subscription must not fault runtime"
+                );
+                assert_eq!(
+                    drain(&mut rx),
+                    vec![value],
+                    "replayed in-flight value must be delivered in order"
+                );
+            } else {
+                assert_eq!(
+                    lifecycle.phase(),
+                    RuntimePhase::Faulted,
+                    "disabling={disabling}, value_only={value_only}: matching data cannot escape rejection reconciliation"
+                );
+                assert!(
+                    drain(&mut rx).is_empty(),
+                    "no callback from rejected transition may have escaped before the fault"
+                );
+            }
             assert_eq!(
                 result.try_recv(),
                 Ok(Err(WaiterError::DispatchRejected(error)))
@@ -488,7 +504,7 @@ fn notification_order_exact_route_gating_does_not_block_another_connection_or_su
 }
 
 #[test]
-fn notification_order_state_terminal_and_values_share_the_existing_64_event_buffer() {
+fn notification_order_value_burst_isolates_overflow_without_faulting_runtime() {
     for disabling in [false, true] {
         let (mut actor, mut rx, lifecycle) = fixture();
         ready_connection(&mut actor);
@@ -496,22 +512,18 @@ fn notification_order_state_terminal_and_values_share_the_existing_64_event_buff
         drain(&mut rx);
         actor.handle_ingress_event(notification_state(id, disabling));
         actor.handle_ingress_event(terminal(id));
-        for _ in 0..62 {
+        for _ in 0..64 {
             actor.handle_ingress_event(notification(10.into()));
         }
-        assert!(
-            lifecycle.is_open(),
-            "state + terminal + 62 values fit the single transition buffer"
-        );
-        actor.handle_ingress_event(notification(10.into()));
         assert_eq!(
             lifecycle.phase(),
-            RuntimePhase::Faulted,
-            "the 65th related callback must fail closed, not spill into another queue"
+            RuntimePhase::Open,
+            "a notification data burst during dispatch must stay isolated and never fault the runtime"
         );
         assert!(drain(&mut rx).is_empty());
-        drop(actor);
-        assert_eq!(result.try_recv(), Ok(Err(WaiterError::TransportFault)));
+        resolve_notification_dispatch(&mut actor, id, Ok(()));
+        assert_eq!(result.try_recv(), Ok(Ok(notification_success(disabling))));
+        assert!(lifecycle.is_open());
     }
 }
 
@@ -1558,7 +1570,8 @@ fn cancel_loss_completed_disconnect_is_completed_while_sibling_control_retains_r
 
 #[test]
 fn publication_order_connection_has_one_aggregate_64_event_bound() {
-    for uncorrelated in [false, true] {
+    // 65 control events across sibling commands on one connection still fail closed.
+    {
         let (mut actor, mut rx, lifecycle) = fixture();
         ready_connection(&mut actor);
         drain(&mut rx);
@@ -1567,29 +1580,41 @@ fn publication_order_connection_has_one_aggregate_64_event_bound() {
         let _receipt_a = cancel(&mut actor, a);
         let _receipt_b = cancel(&mut actor, b);
         for index in 0..64 {
-            actor.handle_ingress_event(if uncorrelated {
-                notification(10.into())
-            } else if index % 2 == 0 {
+            actor.handle_ingress_event(if index % 2 == 0 {
                 read(a, 40)
             } else {
                 read(b, 41)
             });
         }
         assert!(lifecycle.is_open());
-        actor.handle_ingress_event(if uncorrelated {
-            notification(10.into())
-        } else {
-            read(a, 40)
-        });
+        actor.handle_ingress_event(read(a, 40));
         assert_eq!(
             lifecycle.phase(),
             RuntimePhase::Faulted,
-            "the cap is per connection, not 64 per pending command"
+            "the control cap is per connection, not 64 per pending command"
         );
         assert!(drain(&mut rx).is_empty());
         drop(actor);
         assert_eq!(result_a.try_recv(), Ok(Err(WaiterError::TransportFault)));
         assert_eq!(result_b.try_recv(), Ok(Err(WaiterError::TransportFault)));
+    }
+    // A high-rate notification burst during pending cancellation stays isolated to its own lane
+    // and leaves reserved control slots intact so the runtime never faults.
+    {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        ready_connection(&mut actor);
+        drain(&mut rx);
+        let (a, _result_a) = reserve_read(&mut actor, 40);
+        let _receipt_a = cancel(&mut actor, a);
+        for _ in 0..100 {
+            actor.handle_ingress_event(notification(10.into()));
+        }
+        assert_eq!(
+            lifecycle.phase(),
+            RuntimePhase::Open,
+            "notification burst during cancellation must never fault the Bleng runtime"
+        );
+        assert!(drain(&mut rx).is_empty());
     }
 }
 

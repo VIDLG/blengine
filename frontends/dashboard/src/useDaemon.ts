@@ -579,6 +579,15 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
       const fatal = frame.category === "protocol" || frame.category === "identity";
       const idRejected = frame.category === "request" &&
         (frame.code === "invalid_request_id" || frame.code === "duplicate_request_id");
+      const unrelatedToPlatformAdopt =
+        idRejected ||
+        frame.requestId != null ||
+        frame.cancelRequestId != null ||
+        frame.domain === "delivery" ||
+        frame.code === "no_scan" ||
+        frame.code === "no_connection" ||
+        frame.code === "no_subscription" ||
+        frame.code === "stale_session";
       const what = [frame.category, frame.domain, frame.code]
         .filter((part): part is string => part !== null)
         .join("/");
@@ -588,7 +597,7 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
         ...state,
         pending: fatal ? [] : state.pending.filter((item) => item.requestId !== frame.requestId),
         platformAdopt:
-          !idRejected && frame.requestId == null && frame.cancelRequestId == null &&
+          !unrelatedToPlatformAdopt &&
           state.platformAdopt?.phase === "pending"
             ? { ...state.platformAdopt, phase: "failed", detail: message }
             : state.platformAdopt,

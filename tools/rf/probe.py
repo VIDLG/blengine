@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import time
 import uuid
+from builtins import BaseExceptionGroup
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -23,10 +24,13 @@ from tests.peripherals.nrf52840.nrfix_controller import (
     require_clean_close,
 )
 from tools.io.capture import publish_new_json
+from tools.io.evidence_io import check_deadline
 from tools.local_config import LOCAL_CONFIG_PATH, PROJECT_ROOT
 from tools.platform.android import app_ipc as android_ipc
+from tools.platform.android.candidate import PinnedCleanup
 from tools.platform.android.permission_control import AndroidPermissionController
 from tools.platform.ios import app_ipc as ios_ipc
+from tools.platform.ios.device import canonical_physical_udid
 from tools.rf import (
     android_session,
     ios_runner,
@@ -129,12 +133,12 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
     if args.probe == "permission" and platform != "android":
         parser.error("--probe permission is Android-only")
 
-    cli_path = Path(args.native_cli[0]).resolve()
+    cli_path = Path(args.native_cli[0]).absolute()
     cli_pin = hex_digest(args.native_cli[1], "native-cli sha256")
     spec_a = _owner_spec(
         cli=cli_path,
         cli_pin=cli_pin,
-        manifest=Path(args.manifest_a[0]).resolve(),
+        manifest=Path(args.manifest_a[0]).absolute(),
         manifest_pin=hex_digest(args.manifest_a[1], "manifest-a sha256"),
         config=args.config,
         slot="a",
@@ -143,7 +147,7 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
         _owner_spec(
             cli=cli_path,
             cli_pin=cli_pin,
-            manifest=Path(args.manifest_b[0]).resolve(),
+            manifest=Path(args.manifest_b[0]).absolute(),
             manifest_pin=hex_digest(args.manifest_b[1], "manifest-b sha256"),
             config=args.config,
             slot="b",
@@ -158,12 +162,20 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
     plan = build_probe_plan(surface, args.probe, run_id)
     publish_new_json(output / "plan.json", plan)
 
+    device = canonical_physical_udid(args.device) if platform == "ios" else args.device
+    owners: list[NrfixGattController] = []
+    hold_seq: int | None = None
+    perm: AndroidPermissionController | None = None
+    pinned_cleanup: PinnedCleanup | None = None
+    primary_error: BaseException | None = None
     if platform == "ios":
-        app_path = args.app.resolve()
-        app_id, executable = ios_runner._app_identity(app_path)
+        app_path = args.app.absolute()
+        if app_path.is_symlink():
+            raise ValueError(f"iOS .app bundle must not be a symlink: {app_path}")
+        app_id, executable = ios_runner.app_identity(app_path)
         session: ios_runner.IosSceneSession | android_session.AndroidSceneSession = (
             ios_runner.open_ios_session(
-                device=args.device,
+                device=device,
                 app=app_path,
                 app_tree_sha256=hex_digest(args.app_tree_sha256, "app_tree_sha256"),
                 app_id=app_id,
@@ -179,10 +191,10 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
         )
     else:
         session = android_session.open_android_session(
-            device=args.device,
+            device=device,
             app_id=args.app_id,
             activity=args.activity,
-            apk=args.apk.resolve(),
+            apk=args.apk.absolute(),
             apk_sha256=hex_digest(args.apk_sha256, "apk_sha256"),
             output_root=output,
             timeout=args.timeout,
@@ -195,75 +207,112 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
             flutter_apk=surface == "flutter",
         )
 
-    owners = [NrfixGattController(spec_a)]
-    if spec_b is not None:
-        owners.append(NrfixGattController(spec_b))
-    hold_seq: int | None = None
-    hold_owner = owners[-1]
-
-    def on_handoff(action: str) -> None:
-        nonlocal hold_seq
-        remaining = max(1.0, session.deadline - time.monotonic())
-        if action == "hold-arm":
-            hold_seq, _ = hold_owner.arm_fault(
-                FaultRequest(
-                    operation="read",
-                    role="read-only",
-                    decision="commit",
-                    hold_ms=30_000,
-                    defer=True,
-                ),
-                timeout=remaining,
-            )
-        elif action == "hold-verify":
-            assert hold_seq is not None
-            hold_owner.wait_fault_held(hold_seq, timeout=remaining)
-            if args.probe == "permission":
-                assert isinstance(session, android_session.AndroidSceneSession)
-                identity = probe_permission.process_start(session, args.device, output)
-                perm = AndroidPermissionController(args.device, session.app_id)
-                probe_permission.revoke(perm, identity, session.deadline)
-        elif action == "hold-release":
-            assert hold_seq is not None
-            hold_owner.resolve_fault(hold_seq, decision="commit", timeout=remaining)
-        else:
-            raise RuntimeError(f"unsupported probe handoff: {action!r}")
-
     try:
+        owners.append(NrfixGattController(spec_a))
+        if spec_b is not None:
+            owners.append(NrfixGattController(spec_b))
+        hold_owner = owners[-1]
+
+        if args.probe == "permission":
+            assert isinstance(session, android_session.AndroidSceneSession)
+            perm = AndroidPermissionController(
+                device,
+                run_id,
+                output / "permission.json",
+                phone_guard=session.phone.require_owner,
+                use_root=args.use_root,
+                package=session.app_id,
+            )
+            perm.initial()
+
+        def require_authority() -> float:
+            check_deadline(session.deadline)
+            session.phone.require_owner()
+            return max(0.1, session.deadline - time.monotonic())
+
+        def on_handoff(action: str) -> None:
+            nonlocal hold_seq
+            remaining = require_authority()
+            if action == "hold-arm":
+                hold_seq, _ = hold_owner.arm_fault(
+                    FaultRequest(
+                        operation="read",
+                        role="read-only",
+                        decision="commit",
+                        hold_ms=30_000,
+                        defer=True,
+                    ),
+                    timeout=remaining,
+                )
+            elif action == "hold-verify":
+                assert hold_seq is not None
+                hold_owner.wait_fault_held(hold_seq, timeout=remaining)
+                if args.probe == "permission":
+                    assert isinstance(session, android_session.AndroidSceneSession)
+                    assert perm is not None
+                    require_authority()
+                    identity = probe_permission.process_start(session, device, output)
+                    probe_permission.revoke(perm, identity, session.deadline)
+            elif action == "hold-release":
+                assert hold_seq is not None
+                hold_owner.resolve_fault(hold_seq, decision="commit", timeout=remaining)
+            else:
+                raise RuntimeError(f"unsupported probe handoff: {action!r}")
+            require_authority()
+
         for owner in owners:
+            remaining = require_authority()
             owner.start()
-            owner.wait_advertising(timeout=30.0)
+            owner.wait_advertising(timeout=min(30.0, remaining))
         try:
+            plan_remaining = require_authority()
             if platform == "ios":
                 assert isinstance(session, ios_runner.IosSceneSession)
-                receipt = ios_ipc.run_scene(
-                    args.device,
-                    session.app_id,
-                    plan,
-                    output / "receipt.json",
-                    timeout=max(10.0, session.deadline - time.monotonic()),
+                receipt = ios_ipc.run_harness_plan(
+                    device=device,
+                    bundle_id=session.app_id,
+                    plan=plan,
+                    timeout=plan_remaining,
+                    deadline=session.deadline,
                     on_handoff=on_handoff,
                     launch=False,
                 )
             else:
                 assert isinstance(session, android_session.AndroidSceneSession)
-                receipt = android_ipc.run_scene(
-                    args.device,
-                    session.app_id,
-                    session.activity,
-                    plan,
-                    output / "receipt.json",
-                    timeout=max(10.0, session.deadline - time.monotonic()),
+                receipt = android_ipc.run_harness_plan(
+                    serial=device,
+                    plan=plan,
+                    timeout=plan_remaining,
+                    deadline=session.deadline,
                     on_handoff=on_handoff,
+                    app_id=session.app_id,
+                    activity=f"{session.app_id}/{session.activity}",
+                    backend=android_ipc.REAL_BACKEND,
                     launch=False,
                 )
+            publish_new_json(output / "receipt.json", receipt)
+            if args.probe == "permission":
+                raise RuntimeError(
+                    "permission probe exited without observed permission death "
+                    f"(verdict={receipt.get('verdict')!r})"
+                )
         except probe_permission.PermissionExit:
-            receipt = {"probe": "permission", "verdict": "passed"}
+            pinned_cleanup = PinnedCleanup.REQUIRE_ABSENT
+            disconnect_timeout = min(45.0, require_authority())
+            disconnect_event = hold_owner.wait_disconnected(timeout=disconnect_timeout)
+            receipt = {
+                "probe": "permission",
+                "verdict": "passed",
+                "peer_disconnected": disconnect_event,
+            }
             publish_new_json(output / "receipt.json", receipt)
         if args.probe in ("pair", "overlap"):
             verify_probe_receipt(surface, platform, plan, receipt)
         closes = [
-            require_clean_close(owner.finish(timeout=75.0), f"probe {args.probe}")
+            require_clean_close(
+                owner.finish(timeout=min(75.0, require_authority())),
+                f"probe {args.probe}",
+            )
             for owner in owners
         ]
         publish_new_json(
@@ -285,15 +334,66 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
                 "verdict": "passed",
             },
         )
+    except BaseException as exc:
+        primary_error = exc
+        raise
     finally:
+        cleanup_errors: list[str] = []
+        cleanup_exceptions: list[BaseException] = []
         for owner in owners:
-            owner.close()
-        if platform == "ios":
-            assert isinstance(session, ios_runner.IosSceneSession)
-            ios_runner.close_ios_session(session)
-        else:
-            assert isinstance(session, android_session.AndroidSceneSession)
-            android_session.close_android_session(session)
+            try:
+                owner.close()
+            except BaseException as owner_err:  # noqa: BLE001 -- finish all cleanups
+                cleanup_exceptions.append(owner_err)
+        if perm is not None:
+            try:
+                perm_errors = perm.finish(primary_error)
+                if perm_errors:
+                    cleanup_errors.extend(
+                        f"permission.finish: {err}" for err in perm_errors
+                    )
+            except BaseException as perm_err:  # noqa: BLE001 -- still close session lease
+                cleanup_exceptions.append(perm_err)
+        try:
+            if platform == "ios":
+                assert isinstance(session, ios_runner.IosSceneSession)
+                phone_release = ios_runner.close_ios_session(
+                    session, primary_error=primary_error
+                )
+            else:
+                assert isinstance(session, android_session.AndroidSceneSession)
+                phone_release = android_session.close_android_session(
+                    session,
+                    primary_error=primary_error,
+                    pinned_cleanup=pinned_cleanup,
+                )
+            if phone_release.get("status") != "released":
+                cleanup_errors.append(
+                    f"phone_release status={phone_release.get('status')!r} "
+                    f"errors={phone_release.get('cleanup_errors')!r}"
+                )
+        except BaseException as close_err:  # noqa: BLE001 -- preserve primary error
+            cleanup_exceptions.append(close_err)
+        if cleanup_errors:
+            cleanup_exceptions.append(
+                RuntimeError("probe cleanup failed: " + "; ".join(cleanup_errors))
+            )
+        if cleanup_exceptions:
+            if primary_error is not None:
+                fatal = [
+                    err for err in cleanup_exceptions if not isinstance(err, Exception)
+                ]
+                if fatal:
+                    raise BaseExceptionGroup(
+                        "probe failed with fatal cleanup interruption",
+                        [primary_error, *cleanup_exceptions],
+                    )
+                for err in cleanup_exceptions:
+                    primary_error.add_note(f"cleanup: {type(err).__name__}: {err}")
+            elif len(cleanup_exceptions) == 1:
+                raise cleanup_exceptions[0]
+            else:
+                raise BaseExceptionGroup("probe cleanup failed", cleanup_exceptions)
 
     print(
         f"probe=passed name={args.probe} surface={surface} platform={platform} output={output}",

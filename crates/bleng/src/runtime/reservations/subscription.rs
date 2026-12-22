@@ -113,7 +113,9 @@ impl SubscriptionReservation {
         result: &Result<(), CommandDispatchError>,
         connection_id: ConnectionId,
         subscription_id: SubscriptionId,
+        last_failed_disconnect: Option<CommandId>,
     ) -> Option<(DispatchResolution, SubscriptionDisposition)> {
+        let is_disabling = matches!(self.phase, SubscriptionPhase::Disabling(_));
         let progress = self
             .progress_mut()
             .filter(|progress| progress.owns_command(command_id))?;
@@ -128,15 +130,25 @@ impl SubscriptionReservation {
             // Unlike ordinary I/O, subscription rejection also permits commanded loss and
             // session invalidation (Service Changed racing the dispatch).
             if is_connection_lost(event, connection_id)
+                || matches!(
+                    event,
+                    BleEvent::ConnectionStateChanged {
+                        command_id: Some(id),
+                        connection_id: link,
+                        result: bleng_core::ConnectionStateResult::Err { .. },
+                    } if *link == connection_id && last_failed_disconnect == Some(*id)
+                )
                 // A sibling value following invalidation says nothing about this dispatch.
-                // A value on the transition itself still contradicts rejection.
+                // When disabling an already-active subscription, an in-flight value for this
+                // subscription also predates the rejected disable and does not contradict it;
+                // only an enable rejection is contradicted by a value on this subscription.
                 || matches!(
                     event,
                     BleEvent::NotificationReceived {
                         connection_id: link,
                         subscription_id: sub,
                         ..
-                    } if *link == connection_id && *sub != subscription_id
+                    } if *link == connection_id && (is_disabling || *sub != subscription_id)
                 )
                 || matches!(
                     event,

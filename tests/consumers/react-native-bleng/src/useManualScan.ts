@@ -17,7 +17,6 @@ import type {
   BlengPeripheral,
   BlengPhyInfo,
   BlengScan,
-  BlengScanAdvertisement,
   BlengSubscription,
   BlengWriteType,
 } from '@blengine/react-native-bleng'
@@ -25,7 +24,17 @@ import {
   projectGatt, gattCharacteristicText, gattPropertyFlags, resolveGattTarget,
 } from './gattProjection'
 import type { GattProjection } from './gattProjection'
-import { CCCD_UUID, parseScanFilter } from '@blengine/scene-contract'
+import {
+  CANCELLED_CODE,
+  CCCD_UUID,
+  DEFAULT_OBSERVATION_TIMEOUT_TEXT,
+  EXPECTED_MTU,
+  formatAdvertisementSummary,
+  formatBinaryBytes,
+  formatFailureText,
+  isNotSupportedCode,
+  parseScanFilter,
+} from '@blengine/scene-contract'
 import type { ScanAction } from '@blengine/scene-contract'
 export { parseScanFilter }
 export type { ScanAction }
@@ -304,74 +313,12 @@ const message = (cause: unknown): string => cause instanceof Error ? cause.messa
  */
 const operationFailureText = (cause: unknown): string =>
   cause instanceof BlengOperationError ? scanFailureText(cause.failure) : message(cause)
-/**
- * Bleng's own cancellation code, as the FFI layer projects it.
- *
- * `crates/bleng/src/failure.rs` composes `bleng.<code>`, so the code for
- * `BlengError::Cancelled` is `bleng.cancelled` — not `cancelled`. Comparing the bare word
- * meant a cancellation this run had requested was reported as a peer fault.
- */
-const CANCELLED_CODE = 'bleng.cancelled'
-/**
- * The projection's identity for "your own deadline expired".
- *
- * A deadline is the caller's bound, not a fact about the link, so an end observer re-arms after
- * one instead of treating it as a result.
- */
-/**
- * The one code a platform uses for "this capability does not exist on this OS".
- *
- * `crates/bleng/src/failure.rs` composes the code as `<path>.not_supported`:
- * `bleng.dispatch_rejected.not_supported` when the engine refuses a submission, and
- * `bleng.operation.not_supported` when the backend reports the refusal as the operation's own
- * terminal (Android's adapter power request takes that path). One answer, two shapes — so the
- * check is on the terminal segment. Matching one full string reported a correct platform
- * refusal as a failure (measured on `adapter-control`, 2026-11-26).
- */
-const NOT_SUPPORTED_SUFFIX = '.not_supported'
-/**
- * Whether a failure is the platform saying "this capability does not exist here".
- *
- * `unsupported` is an answer and `failed` is a fault; they must never be conflated, and neither
- * may depend on which boundary the refusal came from.
- */
-const isNotSupported = (failure: BlengFailureInfo | undefined): boolean =>
-  failure !== undefined
-  && (failure.code === 'not_supported' || failure.code.endsWith(NOT_SUPPORTED_SUFFIX))
-/**
- * The MTU this App asks for when the operator requests one.
- *
- * 247 leaves 244 bytes of ATT payload, the largest single write that fits the default
- * 4-byte L2CAP header without fragmentation on the platforms we test. It is a *request*:
- * the peer may negotiate less, and CoreBluetooth refuses the request entirely.
- */
-const EXPECTED_MTU = 247
-/**
- * The observation budget the App declares when a run starts without one.
- *
- * Scenes read this value back from the run-status projection, so it is stated once here
- * and restored by `reset()` rather than left to whatever a prior run typed in.
- */
-const DEFAULT_OBSERVATION_TIMEOUT_TEXT = '5000'
 export function scanFailureText(failure: BlengFailureInfo): string {
-  const platform = failure.platform
-  return `${failure.domain}/${failure.code}: ${failure.message}${platform
-    ? ` [${platform.platform}${platform.code === undefined ? '' : `/${platform.code}`}${platform.name === undefined ? '' : ` ${platform.name}`}${platform.message === undefined ? '' : `: ${platform.message}`}]` : ''}`
+  return formatFailureText(failure)
 }
-function binary(payload: Uint8Array): string {
-  const prefix = Array.from(payload.subarray(0, Math.min(16, payload.byteLength)),
-    byte => byte.toString(16).padStart(2, '0')).join(' ')
-  return `${payload.byteLength} bytes [${prefix}${payload.byteLength > 16 ? ' …' : ''}]`
-}
-function limited(values: string[], limit: number): string {
-  return `${values.slice(0, limit).map(value => value.slice(0, 160)).join(', ') || 'none'}${values.length > limit ? ` (+${values.length - limit} omitted)` : ''}`
-}
-function summary(value: BlengScanAdvertisement): string {
-  // Do not retain the opaque peripheral, payload buffers, or unbounded native arrays in UI state.
-  const manufacturers = value.manufacturerData.slice(0, 4).map(item => `company=${item.companyId}: ${binary(item.payload)}`)
-  const services = value.serviceData.slice(0, 4).map(item => `service=${item.serviceUuid.slice(0, 160)}: ${binary(item.payload)}`)
-  return `name=${value.localName === undefined ? 'not reported' : JSON.stringify(value.localName.slice(0, 160))}; rssi=${value.rssi ?? 'not reported'}; connectable=${value.connectable ?? 'not reported'}\nservices=${limited(value.advertisedServices, 8)}\nmanufacturer=${manufacturers.join(', ') || 'none'}${value.manufacturerData.length > 4 ? ' (more omitted)' : ''}\nservice data=${services.join(', ') || 'none'}${value.serviceData.length > 4 ? ' (more omitted)' : ''}`
-}
+
+const isNotSupported = (failure: BlengFailureInfo | undefined): boolean =>
+  isNotSupportedCode(failure?.code)
 
 export function useManualScan({ centralRef, centralReady, controlsEnabled, record, settle }: Inputs) {
   const runRef = useRef<ScanRun | undefined>(undefined)
@@ -576,8 +523,16 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
         if (!current(run, observation)) return
         if (!run.terminal) {
           // Keep only the newest capability; earlier observations are never re-addressed.
-          run.peripheral = result.advertisement.peripheral
-          const sample = summary(result.advertisement)
+          const ad = result.advertisement
+          run.peripheral = ad.peripheral
+          const sample = formatAdvertisementSummary({
+            localName: ad.localName,
+            rssi: ad.rssi,
+            connectable: ad.connectable,
+            services: ad.advertisedServices,
+            manufacturerData: ad.manufacturerData,
+            serviceData: ad.serviceData,
+          })
           setView(previous => ({ ...previous, total: previous.total + 1, samples: [...previous.samples, sample].slice(-8) }))
         }
       }
@@ -712,7 +667,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
   const connect = async (): Promise<void> => {
     const run = linkable()
     const peripheral = run?.peripheral
-    if (!run || !peripheral || run.connectPending || !validTimeout) return
+    if (!run || !peripheral || run.connectPending || run.autoPending || view.link === 'connected' || !validTimeout) return
     run.connectPending = true
     run.linkEnded = false
     const observation = run.observation
@@ -794,7 +749,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
   const autoConnect = async (): Promise<void> => {
     const run = linkable()
     const peripheral = run?.peripheral
-    if (!run || !peripheral || run.autoPending || view.link === 'connected' || !validTimeout) return
+    if (!run || !peripheral || run.autoPending || run.connectPending || view.link === 'connected' || !validTimeout) return
     run.autoPending = true
     run.linkEnded = false
     const observation = run.observation
@@ -976,7 +931,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
         publish(run, { gattError: 'native bridge returned no value', gattRead: 'failed' })
         return
       }
-      publish(run, { gattResult: `${entry.uuid}: ${binary(value)}`, gattRead: 'done' })
+      publish(run, { gattResult: `${entry.uuid}: ${formatBinaryBytes(value)}`, gattRead: 'done' })
     } catch (cause) {
       const failure = cause instanceof BlengOperationError ? cause.failure : undefined
       const detail = failure ? scanFailureText(failure) : message(cause)
@@ -1804,7 +1759,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       } else {
         settle(sequence, 'succeeded')
         if (!current(run, observation)) return
-        const sample = binary(result.value)
+        const sample = formatBinaryBytes(result.value)
         setView(previous => ({
           ...previous,
           notifyTotal: previous.notifyTotal + 1,
@@ -1892,7 +1847,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     canCancelStart: active && !runRef.current?.cancelStartPending,
     canCancelStop: active && !!runRef.current?.stop && !runRef.current.cancelStopPending,
     canConnect: !!linkable() && validTimeout && !!runRef.current?.peripheral
-      && !runRef.current.connectPending && view.link !== 'connected',
+      && !runRef.current.connectPending && !runRef.current.autoPending && view.link !== 'connected',
     canCancelConnect: !!linkable() && view.link === 'connecting'
       && !!runRef.current?.connectHandle && !runRef.current.cancelConnectPending,
     canDisconnect: !!linkable() && validTimeout && !!runRef.current?.connection
@@ -1934,7 +1889,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       && !adoptPendingFor(centralRef.current),
     // The platform-identity path needs a completed inventory that carried a platform id, and a
     // live run to publish into; it does not need a link (resolving an identity connects nothing).
-    canAdoptPlatform: controlsEnabled && validTimeout
+    canAdoptPlatform: controlsEnabled && !!runRef.current && validTimeout
       && Object.keys(view.devicePlatforms ?? {}).length > 0
       && !runRef.current?.platformAdoptPending,
     // Inventory probes other than `connected` are adapter facts: they need the owner, not a link.
@@ -1943,7 +1898,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     // The standing request is offered only while there is no link: asking for "connect when
     // it appears" on a live link would make the scene unable to tell the two paths apart.
     canAutoConnect: !!linkable() && validTimeout && view.link !== 'connected'
-      && !runRef.current?.autoPending,
+      && !runRef.current?.connectPending && !runRef.current?.autoPending,
     canCreateBond: linked() && validTimeout && !runRef.current?.bondPending,
     canRemoveBond: linked() && validTimeout && !runRef.current?.bondPending,
     canEnableNotifications: linked() && validTimeout

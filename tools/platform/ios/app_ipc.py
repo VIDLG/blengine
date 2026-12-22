@@ -21,7 +21,6 @@ import json
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -317,40 +316,6 @@ def _poll_ios_handoffs_once(
             handled.add(name)
             remaining(deadline)
             _ack_handoff(device, bundle_id, ack_name, scratch, deadline=deadline)
-
-
-def _serve_ios_handoffs(
-    device: str,
-    bundle_id: str,
-    *,
-    on_handoff: Callable[[str], None],
-    on_background: Callable[[float], None] | None,
-    on_activate: Callable[[], None] | None,
-    stop: threading.Event,
-    errors: list[BaseException],
-    scratch: Path,
-    run_id: str | None = None,
-) -> None:
-    """Poll `Documents/handoff/` on the iPhone, run each host action once, and push its ack."""
-    local_handoff = scratch / "pulled-handoff"
-    handled: set[str] = set()
-    while not stop.is_set():
-        try:
-            _poll_ios_handoffs_once(
-                device,
-                bundle_id,
-                on_handoff=on_handoff,
-                on_background=on_background,
-                on_activate=on_activate,
-                local_handoff=local_handoff,
-                handled=handled,
-                scratch=scratch,
-                run_id=run_id,
-            )
-        except BaseException as exc:  # noqa: BLE001
-            errors.append(exc)
-            return
-        time.sleep(POLL)
 
 
 def receipt_container_path(run_id: str | None) -> str:

@@ -41,8 +41,10 @@ _FAKE_CLI_SCRIPT = textwrap.dedent(
         if op == "renew-lease":
             emit({"event": "ack", "op": "renew-lease", "lease_seconds": cmd["lease_seconds"]})
         elif op == "update-advertising":
+            emit({"event": "ack", "op": "update-advertising"})
             emit({"event": "advertising-updated", "local_name": cmd["local_name"], "connectable": cmd["connectable"]})
         elif op == "mutate-gatt":
+            emit({"event": "gatt-mutated", "database_epoch": 2, "service_count": 1})
             emit({"event": "gatt-changed", "mutation": cmd["mutation"]})
         elif op == "publish":
             emit({"event": "ack", "op": "publish", "role": cmd["role"], "mode": cmd["mode"]})
@@ -53,6 +55,7 @@ _FAKE_CLI_SCRIPT = textwrap.dedent(
             else:
                 emit({"event": "fault-completed", "conn_id": cmd["conn_id"], "seq": cmd["seq"], "outcome": cmd["decision"]})
         elif op == "resolve-fault":
+            emit({"event": "ack", "op": "resolve-fault"})
             emit({
                 "event": "fault-completed",
                 "conn_id": cmd["conn_id"],
@@ -61,6 +64,7 @@ _FAKE_CLI_SCRIPT = textwrap.dedent(
                 "att_code": cmd["att_error_code"],
             })
         elif op == "end-link":
+            emit({"event": "ack", "op": "end-link"})
             emit({"event": "peer-disconnected", "conn_id": cmd["conn_id"], "reason": cmd["reason"]})
         elif op == "finish":
             emit({"event": "finished"})
@@ -198,6 +202,8 @@ class NrfixControllerTests(unittest.TestCase):
                 disc = owner.end_link(reason=0x13, timeout=5)
                 self.assertEqual(disc["conn_id"], 7)
                 self.assertEqual(disc["reason"], 0x13)
+                self.assertIsNone(owner._connected)
+                self.assertEqual(owner.conn_id, 1)
 
                 final = owner.finish(timeout=5)
                 require_clean_close(final, "test-dk")
@@ -219,6 +225,197 @@ class NrfixControllerTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(NativeFixtureError, "CLI digest mismatch"):
                 spec.validate()
+
+    def test_close_wakes_waiting_fault_thread_and_events_skips_malformed_lines(
+        self,
+    ) -> None:
+        script = (
+            "import json, sys\n"
+            "print(json.dumps({'event': 'advertising', 'generation': 1, 'database_epoch': 1}), flush=True)\n"
+            "print('', flush=True)\n"
+            "print(json.dumps({'event': 'peer-connected', 'conn_id': 3, 'generation': 1}), flush=True)\n"
+            "print('not-json-noise', flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    if json.loads(line).get('op') == 'finish':\n"
+            "        print(json.dumps({'event': 'finished'}), flush=True)\n"
+            "        break\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "stub.py"
+            cli.write_text(script, encoding="utf-8")
+            manifest = root / "manifest.json"
+            manifest.write_text("{}", encoding="utf-8")
+            missing_marker = root / "never-created.marker"
+
+            spec = GattOwnerSpec(
+                cli=cli,
+                cli_sha256=_sha256(cli),
+                manifest=manifest,
+                manifest_sha256=_sha256(manifest),
+                port="/dev/cu.test",
+                probe_serial="001050000001",
+                seconds=60,
+            )
+
+            class _PythonScriptController(NrfixGattController):
+                def _argv(self) -> list[str]:
+                    return [sys.executable, "-u", str(self.spec.cli)]
+
+            owner = _PythonScriptController(spec)
+            owner.start()
+            try:
+                owner.wait_advertising(timeout=5)
+                owner.arm_after_connected(
+                    FaultRequest(operation="read", role="read-only"),
+                    marker=missing_marker,
+                    timeout=60,
+                )
+                import time
+
+                deadline = time.monotonic() + 2.0
+                while owner._connected is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertIsNotNone(owner._connected)
+                assert owner._fault_thread is not None
+                self.assertTrue(owner._fault_thread.is_alive())
+            finally:
+                started = time.monotonic()
+                owner.close()
+                elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 2.0)
+            assert owner._fault_thread is not None
+            self.assertFalse(owner._fault_thread.is_alive())
+            self.assertIsNone(owner._fault_error)
+            # Malformed / blank stdout lines must not crash `.events`.
+            event_names = [e["event"] for e in owner.events if "event" in e]
+            self.assertIn("advertising", event_names)
+            self.assertIn("peer-connected", event_names)
+
+    def test_renew_lease_preserves_buffered_async_events_and_strict_clean_close(
+        self,
+    ) -> None:
+        script = (
+            "import json, sys\n"
+            "print(json.dumps({'event': 'advertising', 'generation': 1, 'database_epoch': 1}), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    if req.get('op') == 'renew-lease':\n"
+            "        print(json.dumps({'event': 'peer-disconnected', 'conn_id': 1, 'reason': 19}), flush=True)\n"
+            "        print(json.dumps({'event': 'ack', 'op': 'renew-lease'}), flush=True)\n"
+            "    elif req.get('op') == 'finish':\n"
+            "        print(json.dumps({'event': 'finished'}), flush=True)\n"
+            "        break\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "stub_renew.py"
+            cli.write_text(script, encoding="utf-8")
+            manifest = root / "manifest.json"
+            manifest.write_text("{}", encoding="utf-8")
+            spec = GattOwnerSpec(
+                cli=cli,
+                cli_sha256=_sha256(cli),
+                manifest=manifest,
+                manifest_sha256=_sha256(manifest),
+                port="/dev/cu.test",
+                probe_serial="001050000001",
+                seconds=60,
+            )
+
+            class _PythonScriptController(NrfixGattController):
+                def _argv(self) -> list[str]:
+                    return [sys.executable, "-u", str(self.spec.cli)]
+
+            with _PythonScriptController(spec) as owner:
+                owner.wait_advertising(timeout=5)
+                owner.renew_lease(60, timeout=5)
+                disconnected = owner.wait_disconnected(timeout=5)
+                self.assertEqual(disconnected["event"], "peer-disconnected")
+
+        with self.assertRaises(NativeFixtureError):
+            require_clean_close(
+                {"mode": False, "active_connections": 0, "active_fault_rules": 0}
+            )
+        with self.assertRaises(NativeFixtureError):
+            require_clean_close(
+                {"mode": -0.0, "active_connections": 0, "active_fault_rules": 0}
+            )
+
+    def test_stale_unread_events_are_drained_and_resolve_fault_consumes_ack(
+        self,
+    ) -> None:
+        script = (
+            "import json, sys\n"
+            "def emit(o): print(json.dumps(o), flush=True)\n"
+            "emit({'event': 'advertising', 'mode': 1})\n"
+            "emit({'event': 'peer-connected', 'conn_id': 9})\n"
+            "emit({'event': 'peer-disconnected', 'conn_id': 9, 'reason': 8})\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    op = req.get('op')\n"
+            "    if op == 'arm-fault':\n"
+            "        emit({'event': 'ack', 'op': 'arm-fault', 'seq': req['seq']})\n"
+            "        emit({'event': 'fault-held', 'conn_id': req['conn_id'], 'seq': req['seq']})\n"
+            "    elif op == 'resolve-fault':\n"
+            "        emit({'event': 'fault-completed', 'conn_id': req['conn_id'], 'seq': req['seq'], 'outcome': 1, 'att_code': 0})\n"
+            "        emit({'event': 'ack', 'op': 'resolve-fault'})\n"
+            "    elif op == 'end-link':\n"
+            "        emit({'event': 'ack', 'op': 'end-link'})\n"
+            "        emit({'event': 'peer-disconnected', 'conn_id': req['conn_id'], 'reason': req['reason']})\n"
+            "    elif op == 'finish':\n"
+            "        emit({'event': 'finished'})\n"
+            "        emit({'mode': 0, 'active_connections': 0, 'active_fault_rules': 0})\n"
+            "        break\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "stub_stale.py"
+            cli.write_text(script, encoding="utf-8")
+            manifest = root / "manifest.json"
+            manifest.write_text("{}", encoding="utf-8")
+            spec = GattOwnerSpec(
+                cli=cli,
+                cli_sha256=_sha256(cli),
+                manifest=manifest,
+                manifest_sha256=_sha256(manifest),
+                port="/dev/cu.test",
+                probe_serial="001050000001",
+                seconds=30,
+            )
+
+            class _PythonScriptController(NrfixGattController):
+                def _argv(self) -> list[str]:
+                    return [sys.executable, "-u", str(self.spec.cli)]
+
+            with _PythonScriptController(spec) as owner:
+                owner.wait_advertising(timeout=5)
+                owner.wait_connected(timeout=5)
+                import time
+
+                deadline = time.monotonic() + 2.0
+                while len(owner.raw_lines) < 3 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                seq, _ = owner.arm_fault(
+                    FaultRequest("read", "read-only", decision="commit", defer=True),
+                    timeout=5,
+                )
+                owner.wait_fault_held(seq, timeout=5)
+                done = owner.resolve_fault(seq, decision="commit", timeout=5)
+                self.assertEqual(done["outcome"], 1)
+                self.assertFalse(
+                    any(
+                        e.get("event") == "ack" and e.get("op") == "resolve-fault"
+                        for e in owner._pending_events
+                    )
+                )
+                # Stale reason=8 peer-disconnected must NOT satisfy fresh end_link(reason=19).
+                disc = owner.end_link(reason=19, timeout=5)
+                self.assertEqual(disc["reason"], 19)
+                self.assertIsNone(owner._connected)
+                stale_disc = owner.wait_disconnected(timeout=1)
+                self.assertEqual(stale_disc["reason"], 8)
+                require_clean_close(owner.finish(timeout=5), "stale-test")
 
 
 class FixtureProfileTests(unittest.TestCase):
@@ -287,6 +484,94 @@ class FixtureProfileTests(unittest.TestCase):
         with patch.dict(sys.modules, {"nrfix": _FakeNrfix}):
             via_pyo3 = fixture_profile.load_profile_view(path)
         self.assertEqual(via_pyo3, baseline)
+
+    def test_close_stops_child_process_when_interrupted_during_wait(self) -> None:
+        controller = nrfix_controller.NrfixGattController.__new__(
+            nrfix_controller.NrfixGattController
+        )
+        controller._closed_event = nrfix_controller.threading.Event()
+        controller._stdin_lock = nrfix_controller.threading.Lock()
+        controller._stdout_thread = None
+        controller._stderr_thread = None
+        controller._fault_thread = None
+        controller._closed = False
+
+        class _FakeProc:
+            def __init__(self) -> None:
+                self.stdin = None
+                self.stdout = None
+                self.stderr = None
+
+            def poll(self) -> None:
+                return None
+
+            def wait(self, *, timeout: float) -> int:
+                raise KeyboardInterrupt("interrupted during close wait")
+
+        proc = _FakeProc()
+        controller.process = proc  # type: ignore[assignment]
+        stopped: list[object] = []
+        with (
+            patch.object(
+                nrfix_controller,
+                "stop",
+                side_effect=lambda p, *, grace: stopped.append((p, grace)),
+            ),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            controller.close()
+        self.assertEqual(stopped, [(proc, 3)])
+        self.assertTrue(controller._closed)
+
+    def test_close_stops_child_process_when_interrupted_during_stdin_write(
+        self,
+    ) -> None:
+        controller = nrfix_controller.NrfixGattController.__new__(
+            nrfix_controller.NrfixGattController
+        )
+        controller._closed_event = nrfix_controller.threading.Event()
+        controller._stdin_lock = nrfix_controller.threading.Lock()
+        controller._stdout_thread = None
+        controller._stderr_thread = None
+        controller._fault_thread = None
+        controller._closed = False
+
+        class _InterruptingStdin:
+            def write(self, _data: str) -> int:
+                raise KeyboardInterrupt("interrupted during finish write")
+
+            def flush(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        class _FakeProc:
+            def __init__(self) -> None:
+                self.stdin = _InterruptingStdin()
+                self.stdout = None
+                self.stderr = None
+
+            def poll(self) -> None:
+                return None
+
+            def wait(self, *, timeout: float) -> int:
+                return 0
+
+        proc = _FakeProc()
+        controller.process = proc  # type: ignore[assignment]
+        stopped: list[object] = []
+        with (
+            patch.object(
+                nrfix_controller,
+                "stop",
+                side_effect=lambda p, *, grace: stopped.append((p, grace)),
+            ),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            controller.close()
+        self.assertEqual(stopped, [(proc, 3)])
+        self.assertTrue(controller._closed)
 
 
 if __name__ == "__main__":

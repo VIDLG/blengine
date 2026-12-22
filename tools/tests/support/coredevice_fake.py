@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from tools.platform.ios import app_cleanup as cleanup
 
-BUNDLE = "FWVYQ287W5.bleng-rn-host"
+BUNDLE = "dev.blengine.rn-host"
 DEVICE = "00008110-000C61160C39401E"
 DIRECTORY = "file:///private/var/containers/Bundle/Application/1111-2222/candidate.app"
 # Each CoreDevice question and the result key its answer arrives under.

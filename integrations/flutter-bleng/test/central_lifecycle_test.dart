@@ -215,6 +215,84 @@ void main() {
 
       await caught.close();
       expect(lifecycle.calls, <String>['ensureReady', 'hold:19', 'retire:19']);
+      // Repeat close() on the same cleanup handle is idempotent and does not re-retire.
+      await caught.close();
+      expect(fake.shutdownCalls, 2);
+      expect(lifecycle.calls, <String>['ensureReady', 'hold:19', 'retire:19']);
+    });
+
+    test('failing startup cleanup retry clears inFlight cleanly without unhandled async error', () async {
+      final lifecycle = _RecordingLifecycle();
+      final busyReceipt = ffi.ForeignOwnerClose(
+        ownerClosed: false,
+        failure: OperationFailure(
+          domain: FailureDomain.lifecycle,
+          code: 'central.busy',
+          message: 'still busy',
+        ),
+      );
+      final fake = _FakeCentral(
+        id: 25,
+        startError: ffi.PlatformCentralFfiException('start failed'),
+        closeReceipts: <ffi.ForeignOwnerClose>[
+          busyReceipt,
+          busyReceipt,
+          ffi.ForeignOwnerClose(ownerClosed: true),
+        ],
+      );
+
+      BlengStartupCleanupException? caught;
+      try {
+        await createBlengCentralForTesting(
+          lifecycle: lifecycle,
+          centralFactory: () => fake,
+        );
+      } on BlengStartupCleanupException catch (error) {
+        caught = error;
+      }
+      expect(caught, isNotNull);
+
+      await expectLater(
+        caught!.close(),
+        throwsA(
+          isA<BlengOperationException>()
+              .having((e) => e.failure.code, 'code', 'central.busy'),
+        ),
+      );
+      await caught.close();
+      expect(fake.shutdownCalls, 3);
+      expect(lifecycle.calls, <String>['ensureReady', 'hold:25', 'retire:25']);
+    });
+
+    test('retains terminal cleanup failure across repeated close() calls', () async {
+      final lifecycle = _RecordingLifecycle();
+      final fake = _FakeCentral(
+        id: 29,
+        closeReceipts: <ffi.ForeignOwnerClose>[
+          ffi.ForeignOwnerClose(
+            ownerClosed: true,
+            failure: OperationFailure(
+              domain: FailureDomain.lifecycle,
+              code: 'central.retirement_cleanup_failed',
+              message: 'dispose failed',
+            ),
+          ),
+        ],
+      );
+
+      final central = await createBlengCentralForTesting(
+        lifecycle: lifecycle,
+        centralFactory: () => fake,
+      );
+      final cleanupErr = isA<BlengOperationException>().having(
+        (e) => e.failure.code,
+        'code',
+        'central.retirement_cleanup_failed',
+      );
+      await expectLater(central.close(), throwsA(cleanupErr));
+      expect(central.isClosed, isTrue);
+      await expectLater(central.close(), throwsA(cleanupErr));
+      expect(fake.shutdownCalls, 1);
     });
   });
 }

@@ -7,6 +7,7 @@ import codecs
 import math
 import queue
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -250,7 +251,7 @@ def install_apk(
                 "shell",
                 "su",
                 "-c",
-                f"pm install {install_flags} {remote}",
+                shlex.quote(f"pm install {install_flags} {remote}"),
             ]
         else:
             install_arguments = ["shell", "pm", "install", "-r"]

@@ -1,10 +1,22 @@
-use bleng_core::{BleEvent, CommandId};
+use bleng_core::{
+    BleEvent, CommandId, ConnectionId, GattCharacteristicId, GattSessionId, SubscriptionId,
+};
 
 use super::command_progress::ReconciliationFault;
 
 /// Maximum number of public events retained by one connection or scan scope
 /// while cancellation ordering is unresolved.
 const MAX_DEFERRED_PUBLIC_EVENTS_PER_SCOPE: usize = 64;
+/// Sub-budget for high-rate data events (`AdvertisementObserved` / `NotificationReceived`) so a
+/// noisy peripheral burst never starves control/terminal events or faults the entire runtime.
+const MAX_DEFERRED_DATA_EVENTS_PER_SCOPE: usize = 48;
+
+fn is_high_rate_data_event(event: &BleEvent) -> bool {
+    matches!(
+        event,
+        BleEvent::AdvertisementObserved { .. } | BleEvent::NotificationReceived { .. }
+    )
+}
 
 /// Publication ordering owned by one connection or scan session. Pending
 /// control delays the whole scope so passive teardown cannot overtake earlier
@@ -43,8 +55,16 @@ pub(in crate::runtime) enum PublicationDecision {
     /// Retain the event and publish it after the pending control is resolved.
     Defer,
     /// Deliberately suppress a non-terminal event belonging to an accepted
-    /// cancellation request.
+    /// cancellation request (or an overflowing lossy advertisement).
     Suppress,
+    /// High-rate notification burst exceeded the deferred data sub-budget; fail only this
+    /// subscription with `ValueOverflow` without disrupting sibling links or the runtime.
+    OverflowNotification {
+        connection_id: ConnectionId,
+        gatt_session_id: GattSessionId,
+        subscription_id: SubscriptionId,
+        characteristic_id: GattCharacteristicId,
+    },
 }
 
 impl ScopedPublication {
@@ -73,7 +93,44 @@ impl ScopedPublication {
         // keep deferring even if this particular event is not command-correlated;
         // otherwise a later event could overtake an earlier buffered event.
         if gate.cancellation_pending || !self.events.is_empty() {
-            if self.events.len() >= MAX_DEFERRED_PUBLIC_EVENTS_PER_SCOPE {
+            if is_high_rate_data_event(event) {
+                let buffered_data = self
+                    .events
+                    .iter()
+                    .filter(|existing| is_high_rate_data_event(existing))
+                    .count();
+                if buffered_data >= MAX_DEFERRED_DATA_EVENTS_PER_SCOPE
+                    || self.events.len() >= MAX_DEFERRED_PUBLIC_EVENTS_PER_SCOPE
+                {
+                    return Ok(match event {
+                        BleEvent::AdvertisementObserved { .. } => PublicationDecision::Suppress,
+                        BleEvent::NotificationReceived {
+                            connection_id,
+                            gatt_session_id,
+                            subscription_id,
+                            characteristic_id,
+                            ..
+                        } => {
+                            if super::has_earlier_subscription_terminal(
+                                &self.events,
+                                *connection_id,
+                                *gatt_session_id,
+                                *subscription_id,
+                            ) {
+                                PublicationDecision::Suppress
+                            } else {
+                                PublicationDecision::OverflowNotification {
+                                    connection_id: *connection_id,
+                                    gatt_session_id: *gatt_session_id,
+                                    subscription_id: *subscription_id,
+                                    characteristic_id: *characteristic_id,
+                                }
+                            }
+                        }
+                        _ => unreachable!(),
+                    });
+                }
+            } else if self.events.len() >= MAX_DEFERRED_PUBLIC_EVENTS_PER_SCOPE {
                 return Err(ReconciliationFault::BufferOverflow);
             }
             self.events.push(event.clone());

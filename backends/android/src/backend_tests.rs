@@ -321,7 +321,7 @@ fn discovery_queues_link_io_and_hands_off_one_watchdog_in_fifo_order() {
             Some((token, WatchdogKind::Discovery))
         );
         assert_eq!(
-            on_services_discovered(&mut state, 9, status, blob, &mut events),
+            on_services_discovered(&mut state, 9, status, blob, false, &mut events),
             vec![NativeAction::DriveIo(9)]
         );
         assert!(
@@ -344,7 +344,7 @@ fn discovery_queues_link_io_and_hands_off_one_watchdog_in_fifo_order() {
         assert_ne!(rssi_deadline.0, token);
         assert!(take_next_to_dispatch(&mut state, 9).is_none());
         events.clear();
-        assert!(on_services_discovered(&mut state, 9, 0, blob, &mut events).is_empty());
+        assert!(on_services_discovered(&mut state, 9, 0, blob, false, &mut events).is_empty());
         assert!(crate::model::expire_in_state(&mut state, 9, token, &mut events).is_empty());
         assert!(events.is_empty());
         assert_eq!(state.links[&9].watchdog.active(), Some(rssi_deadline));
@@ -443,7 +443,7 @@ fn discovery_only_releases_queued_mtu_for_its_own_refusal_or_orphan_callback() {
         );
         events.clear();
         let actions = if callback {
-            on_services_discovered(&mut state, 9, 0, &[0, 0], &mut events)
+            on_services_discovered(&mut state, 9, 0, &[0, 0], false, &mut events)
         } else {
             refuse(&mut state, client, 2.into(), &mut events)
         };

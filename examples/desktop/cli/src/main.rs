@@ -766,14 +766,22 @@ async fn cmd_scan(args: ScanArgs) -> Result<(), CliError> {
     }
 }
 
+fn checked_deadline(secs: u64, flag: &str) -> Result<tokio::time::Instant, CliError> {
+    tokio::time::Instant::now()
+        .checked_add(Duration::from_secs(secs))
+        .ok_or_else(|| CliError::Usage(format!("{flag} duration {secs}s is out of range")))
+}
+
 async fn scan_once(bleng: &Bleng, args: &ScanArgs, options: ScanOptions) -> Result<(), CliError> {
+    let deadline = checked_deadline(args.timeout, "--timeout")?;
     let scan = bleng.begin_scan_lane(options)?;
     let session = scan.operation.wait(OPERATION_TIMEOUT_MS).await?;
     if !args.json {
         println!("scan started (session {})", session.value);
     }
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(args.timeout);
+    let mut stopped = false;
+    let mut passive_stop_error: Option<String> = None;
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -785,7 +793,13 @@ async fn scan_once(bleng: &Bleng, args: &ScanArgs, options: ScanOptions) -> Resu
                 print_advertisement(&advertisement, args.json);
             }
             Ok(Ok(ScanEvent::Started { .. })) => {}
-            Ok(Ok(ScanEvent::Stopped { .. })) => break,
+            Ok(Ok(ScanEvent::Stopped { result, .. })) => {
+                stopped = true;
+                if let bleng_core::ScanStopResult::Err { error } = result {
+                    passive_stop_error = Some(error.to_string());
+                }
+                break;
+            }
             Ok(Err(error)) => {
                 eprintln!("bleng-desktop: scan delivery: {error}");
                 break;
@@ -794,10 +808,15 @@ async fn scan_once(bleng: &Bleng, args: &ScanArgs, options: ScanOptions) -> Resu
         }
     }
 
-    bleng
-        .begin_stop_scan(session)?
-        .wait(OPERATION_TIMEOUT_MS)
-        .await?;
+    if let Some(error) = passive_stop_error {
+        return Err(CliError::Engine(error));
+    }
+    if !stopped {
+        bleng
+            .begin_stop_scan(session)?
+            .wait(OPERATION_TIMEOUT_MS)
+            .await?;
+    }
     Ok(())
 }
 
@@ -832,7 +851,7 @@ async fn cmd_status(args: StatusArgs) -> Result<(), CliError> {
         })?;
         println!("client id: {}", report.client_id);
         println!("platform: {}", report.platform);
-        println!("adapter: {}", report.adapter);
+        println!("adapter: {}", report.adapter.state);
         println!("contract version: {}", report.contract_version);
         match report.scan_session {
             Some(session) => println!("scan: active (session {session})"),
@@ -863,19 +882,39 @@ async fn cmd_discover(args: DiscoverArgs) -> Result<(), CliError> {
     filters
         .scan_options()
         .map_err(|error| CliError::Usage(error.to_string()))?;
+    if args.timeout == 0 {
+        return Err(CliError::Usage(
+            "--timeout must be at least 1 second".to_owned(),
+        ));
+    }
     let window = Duration::from_secs(args.timeout);
+    let budget = window.checked_add(Duration::from_secs(5)).ok_or_else(|| {
+        CliError::Usage(format!(
+            "--timeout duration {}s is out of range",
+            args.timeout
+        ))
+    })?;
+    let deadline = tokio::time::Instant::now()
+        .checked_add(budget)
+        .ok_or_else(|| {
+            CliError::Usage(format!(
+                "--timeout duration {}s is out of range",
+                args.timeout
+            ))
+        })?;
     let mut session = Session::open(&socket)
         .await
         .map_err(|error| CliError::Serve(format!("{error} (is `bleng-desktop serve` running?)")))?;
-    session
+    if let Err(error) = session
         .send(ClientRequest::ScanStart {
             millis: Some(args.timeout.saturating_mul(1000)),
             filters,
         })
-        .await?;
-
-    let budget = window + Duration::from_secs(5);
-    let deadline = tokio::time::Instant::now() + budget;
+        .await
+    {
+        session.close().await;
+        return Err(error.into());
+    }
     let mut seen = 0usize;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -969,9 +1008,13 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), CliError> {
             return Ok(());
         }
         if args.once {
-            serve::serve_once(OwnerSource::Production(args.backend), &socket_path)
-                .await
-                .map_err(|error| CliError::Serve(error.to_string()))?;
+            serve::serve_once_with_options(
+                OwnerSource::Production(args.backend),
+                &socket_path,
+                options,
+            )
+            .await
+            .map_err(|error| CliError::Serve(error.to_string()))?;
             return Ok(());
         }
 
@@ -1494,12 +1537,26 @@ async fn connect_for(args: &ClientArgs, peer: &PeerArgs) -> Result<(Session, Str
     let mut session = Session::open(&socket)
         .await
         .map_err(|error| CliError::Serve(format!("{error} (is `bleng-desktop serve` running?)")))?;
-    let peripheral = client::resolve_peer(&mut session, &peer.selector()).await?;
+    let peripheral = match client::resolve_peer(&mut session, &peer.selector()).await {
+        Ok(peripheral) => peripheral,
+        Err(error) => {
+            session.close().await;
+            return Err(error.into());
+        }
+    };
     if !args.json {
         println!("peer: {peripheral}");
     }
     let connection =
-        client::connect_peer(&mut session, &peripheral, peer.auto_connect, CLIENT_TIMEOUT).await?;
+        match client::connect_peer(&mut session, &peripheral, peer.auto_connect, CLIENT_TIMEOUT)
+            .await
+        {
+            Ok(connection) => connection,
+            Err(error) => {
+                session.close().await;
+                return Err(error.into());
+            }
+        };
     if !args.json {
         println!("connection: {connection}");
     }
@@ -1755,7 +1812,7 @@ async fn cmd_subscribe(args: SubscribeArgs) -> Result<(), CliError> {
         if !args.client.json {
             println!("subscribed: {subscription}");
         }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(args.timeout);
+        let deadline = checked_deadline(args.timeout, "--timeout")?;
         let mut seen = 0_u32;
         loop {
             if args.count.is_some_and(|count| seen >= count) {
@@ -1818,7 +1875,6 @@ async fn cmd_subscribe(args: SubscribeArgs) -> Result<(), CliError> {
 }
 
 #[cfg(unix)]
-#[cfg(unix)]
 async fn cmd_devices(args: DevicesArgs) -> Result<(), CliError> {
     let socket = args
         .client
@@ -1828,13 +1884,15 @@ async fn cmd_devices(args: DevicesArgs) -> Result<(), CliError> {
     let mut session = Session::open(&socket)
         .await
         .map_err(|error| CliError::Serve(format!("{error} (is `bleng-desktop serve` running?)")))?;
-    let (kind, devices) = client::query_devices(
+    let result = client::query_devices(
         &mut session,
         args.kind.into(),
         args.services.clone(),
         operation_timeout(),
     )
-    .await?;
+    .await;
+    session.close().await;
+    let (kind, devices) = result?;
     if args.client.json {
         println!("{}", serde_json::json!({"kind": kind, "devices": devices}));
     } else if devices.is_empty() {
@@ -1856,7 +1914,6 @@ async fn cmd_devices(args: DevicesArgs) -> Result<(), CliError> {
             );
         }
     }
-    session.close().await;
     Ok(())
 }
 

@@ -120,7 +120,11 @@ impl SessionContext<'_> {
                     )
                     .await);
             }
-            ScanWatch => return Ok(daemon.scan_watch(owner, lease, tx).await),
+            ScanWatch => {
+                return Ok(daemon
+                    .scan_watch(owner, lease, self.session_token, tx)
+                    .await);
+            }
             ScanStop => return Ok(daemon.scan_stop(self.slot, owner, lease, tx).await),
             Connect {
                 peripheral,

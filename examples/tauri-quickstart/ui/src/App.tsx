@@ -11,21 +11,22 @@ import {
   VStack,
 } from "@astryxdesign/core";
 import * as stylex from "@stylexjs/stylex";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   beginConnect,
   beginDisconnect,
   beginScan,
   checkPermissions,
-  connectionEnd,
   initialize,
   isFailure,
   isIdle,
   requestPermissions,
+  watchEnd,
   type PermissionsView,
   type ScanEvent,
   type StartView,
+  type StopListening,
 } from "@blengine/tauri-bleng";
 
 /**
@@ -97,6 +98,14 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("starting…");
   const [error, setError] = useState<string | null>(null);
+  const stopEndWatchRef = useRef<StopListening | null>(null);
+
+  useEffect(() => {
+    return () => {
+      stopEndWatchRef.current?.();
+      stopEndWatchRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -186,17 +195,18 @@ export default function App() {
     try {
       const link = await beginConnect(peer.peripheral);
       const view = await link.wait();
+      stopEndWatchRef.current?.();
+      stopEndWatchRef.current = null;
       setConnection(view.connection);
       setMessage(`connected ${view.connection}`);
-      // The link's end is a retained fact, so this resolves even if the peer drops before we ask.
-      void connectionEnd(view.connection)
-        .then((end) => {
-          setConnection(null);
-          setMessage(
-            `link ended by ${end.reason}` + (end.message === null ? "" : `: ${end.message}`),
-          );
-        })
-        .catch(() => {});
+      // The link's end is a retained fact, so watching resolves even if the peer drops before we ask.
+      const stop = await watchEnd(view.connection, (end) => {
+        setConnection((current) => (current === view.connection ? null : current));
+        setMessage(
+          `link ended by ${end.reason}` + (end.message === null ? "" : `: ${end.message}`),
+        );
+      });
+      stopEndWatchRef.current = stop;
     } catch (rejection) {
       setError(failureText(rejection));
     } finally {
@@ -210,7 +220,9 @@ export default function App() {
     try {
       const capability = await beginDisconnect(id);
       await capability.wait();
-      setConnection(null);
+      stopEndWatchRef.current?.();
+      stopEndWatchRef.current = null;
+      setConnection((current) => (current === id ? null : current));
       setMessage(`disconnected ${id}`);
     } catch (rejection) {
       setError(failureText(rejection));
@@ -313,7 +325,7 @@ export default function App() {
                   size="sm"
                   variant="secondary"
                   label={describePeer(peer)}
-                  isDisabled={busy}
+                  isDisabled={busy || connection !== null}
                   onClick={() => void connect(peer)}
                 />
               ))}

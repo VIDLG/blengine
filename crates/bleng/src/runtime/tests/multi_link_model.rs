@@ -125,7 +125,7 @@ fn notification_publication_respects_invalidation_behind_sibling_read() {
 
 #[test]
 fn invalidation_fifo_keeps_subscription_rejection_and_capacity_scoped() {
-    for (own_value, count) in [(false, 63), (true, 1), (false, 64)] {
+    for (own_value, count) in [(false, 48), (true, 1), (false, 64)] {
         let (mut actor, mut events, lifecycle) = fixture();
         let (_, lane) = active_subscription(&mut actor);
         let connection_id = 10.into();
@@ -167,14 +167,10 @@ fn invalidation_fifo_keeps_subscription_rejection_and_capacity_scoped() {
             actor.handle_ingress_event(value.clone());
         }
         assert!(drain(&mut events).is_empty());
-        if count == 64 {
-            assert!(
-                !lifecycle.is_open(),
-                "invalidation plus 64 values must overflow"
-            );
-            continue;
-        }
-        assert!(lifecycle.is_open());
+        assert!(
+            lifecycle.is_open(),
+            "invalidation plus notification burst must isolate overflow without faulting the runtime"
+        );
         let error = bleng_core::CommandDispatchError::Closed;
         actor.handle_dispatch_result(id, Err(error.clone()));
         assert_eq!(
@@ -186,7 +182,7 @@ fn invalidation_fifo_keeps_subscription_rejection_and_capacity_scoped() {
         } else {
             assert!(lifecycle.is_open());
             let mut expected = vec![invalidated(30)];
-            expected.extend(vec![value; count]);
+            expected.extend(vec![value; count.min(48)]);
             assert_eq!(drain(&mut events), expected);
             assert_eq!(
                 lane.native_end_reason(),

@@ -89,6 +89,7 @@ formal-host-ios-ui-test simulator: formal-host-ios-build
 # No build, firmware provisioning or reset is a prerequisite.
 [positional-arguments]
 formal-host-android-managed-scene scene +args:
+    shift
     python -m tools.rf scene --surface rn --platform android --scene {{ quote(scene) }} "$@"
 
 # Run managed Android RF scenes in dependency order (`--tier gate|full`, `--only a,b`).
@@ -100,6 +101,7 @@ formal-host-android-managed-sequence *args:
 # No build, firmware provisioning or reset is a prerequisite.
 [positional-arguments]
 formal-host-ios-managed-scene scene +args:
+    shift
     python -m tools.rf scene --surface rn --platform ios --scene {{ quote(scene) }} "$@"
 
 # Produce the signed Debug device App from the formal host project using local signing material.

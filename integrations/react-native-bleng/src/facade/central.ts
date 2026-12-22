@@ -69,6 +69,7 @@ class CentralOwner implements BlengCentral {
   private starting: Promise<BlengAdapterSnapshot> | undefined
   private closeRequested = false
   private closed = false
+  private closeFailure: BlengFailureInfo | undefined
   private closing: Promise<void> | undefined
   private startupCleanup: (() => Promise<ShutdownOutcome>) | undefined
   private startupFailure: BlengFailureInfo | undefined
@@ -185,6 +186,9 @@ class CentralOwner implements BlengCentral {
 
   close(): Promise<void> {
     this.closeRequested = true
+    if (this.closeFailure !== undefined) {
+      return Promise.reject(new BlengOperationError(this.closeFailure))
+    }
     if (this.closed) {
       return Promise.resolve()
     }
@@ -210,6 +214,9 @@ class CentralOwner implements BlengCentral {
         this.native = undefined
         this.adapter = undefined
         this.closed = true
+        if (receipt.failure !== undefined) {
+          this.closeFailure = receipt.failure
+        }
       }
       if (!receipt.closed || receipt.failure !== undefined) {
         throw new BlengOperationError(
@@ -223,6 +230,9 @@ class CentralOwner implements BlengCentral {
       if (receipt.closed) {
         this.startupCleanup = undefined
         this.closed = true
+        if (receipt.failure !== undefined) {
+          this.closeFailure = receipt.failure
+        }
       }
       if (!receipt.closed || receipt.failure !== undefined) {
         throw new BlengOperationError(

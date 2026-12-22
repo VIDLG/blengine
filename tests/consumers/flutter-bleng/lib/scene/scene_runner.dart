@@ -269,7 +269,11 @@ Future<Map<String, Object?>> executeHarnessPlan(
             throw StateError('handoff step missing action');
           }
           handoffSeq += 1;
-          final payload = <String, Object?>{'run_id': ?runId};
+          final rawPayload = step['payload'];
+          final payload = <String, Object?>{
+            if (rawPayload is Map) ...Map<String, Object?>.from(rawPayload),
+            'run_id': ?runId,
+          };
           await _performHandoff(
             bridge,
             seq: handoffSeq,

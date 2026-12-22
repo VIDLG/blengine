@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import re
+import shlex
 import subprocess
 import time
 from collections.abc import Callable
@@ -137,6 +138,20 @@ class AndroidAppIdentity:
     apk_sha256: str
 
 
+def parse_proc_stat_start_ticks(output: str, pid: int) -> int:
+    """Parse field 22 (`starttime` ticks) from `/proc/<pid>/stat`."""
+    match = re.fullmatch(r"(\d+) \([^\n]*\) ([^\n]+)\s*", output.strip())
+    if match is None or int(match[1]) != pid:
+        raise RuntimeError("invalid /proc stat PID")
+    fields = match[2].split()
+    if len(fields) < 20 or not fields[19].isdecimal() or int(fields[19]) <= 0:
+        raise RuntimeError("invalid /proc start_ticks")
+    return int(fields[19])
+
+
+_start_ticks = parse_proc_stat_start_ticks
+
+
 def read_app_identity(
     *,
     serial: str,
@@ -159,10 +174,6 @@ def read_app_identity(
     Publication failure aborts the proof; an SDK failure remains primary if both fail.
     This is a bracketed observation, not an atomic OS snapshot or device attestation.
     """
-    # permission_control already depends on this SDK boundary. Delay this import
-    # to reuse its proc-stat parser without a module-initialization cycle.
-    from tools.platform.android.permission_control import _start_ticks
-
     if not isinstance(serial, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]+", serial):
         raise ValueError("an explicit canonical Android serial is required")
     if not isinstance(package, str) or not re.fullmatch(
@@ -426,7 +437,12 @@ def grant_bluetooth_permissions(serial: str, *, cwd: Path = PROJECT_ROOT) -> Non
         if _permission_is_granted(serial, permission, cwd=cwd):
             continue
         arguments = (
-            ("shell", "su", "-c", f"pm grant {ANDROID_PACKAGE} {permission}")
+            (
+                "shell",
+                "su",
+                "-c",
+                shlex.quote(f"pm grant {ANDROID_PACKAGE} {permission}"),
+            )
             if use_root
             else ("shell", "pm", "grant", ANDROID_PACKAGE, permission)
         )

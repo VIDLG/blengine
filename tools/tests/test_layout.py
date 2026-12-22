@@ -17,7 +17,6 @@ CLI = {
     "tools.react_native.ios_device_build",
 }
 SHARED_IMPLEMENTATIONS = {
-    "fixture",
     "host_paths",
     "capture",
     "evidence_io",
@@ -83,6 +82,14 @@ FORBIDDEN_IMPORTS: dict[str, tuple[str, ...]] = {
         "tools.tauri_mobile",
         "tools.abi",
         "tools.desktop",
+    ),
+    "tests/peripherals/nrf52840": (
+        "tools.rf",
+        "tools.desktop",
+        "tools.packaging",
+        "tools.react_native",
+        "tools.tauri_mobile",
+        "tools.abi",
     ),
 }
 

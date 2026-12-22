@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use bleng::lanes::{GattHandoff, GattSessionValidity};
-use bleng::{ReadDescriptorOperation, ReadOperation, WriteDescriptorOperation, WriteOperation};
+use bleng::{
+    DiscoverGattOperation, ReadDescriptorOperation, ReadOperation, WriteDescriptorOperation,
+    WriteOperation,
+};
 use bleng_core::{
     BluetoothUuid, CancelOutcome, CharacteristicProperties, GattCharacteristicId, GattDatabase,
     GattDescriptorId, WriteType,
@@ -48,6 +51,7 @@ pub struct CentralGattDiscovery {
 #[derive(uniffi::Object)]
 pub struct CentralGattSession {
     binding: GattBinding,
+    operation: Arc<DiscoverGattOperation>,
     validity: GattSessionValidity,
     services: Vec<ForeignGattService>,
 }
@@ -59,6 +63,7 @@ impl CentralGattSession {
 
     fn from_database(
         binding: ConnectionBinding,
+        operation: Arc<DiscoverGattOperation>,
         database: GattDatabase,
         validity: GattSessionValidity,
     ) -> Arc<Self> {
@@ -94,6 +99,7 @@ impl CentralGattSession {
             .collect();
         Arc::new(Self {
             binding: gatt,
+            operation,
             validity,
             services,
         })
@@ -135,6 +141,7 @@ impl CentralGattDiscovery {
         let database = wait_value(&self.handoff.operation, timeout_ms).await?;
         Ok(CentralGattSession::from_database(
             self.binding.clone(),
+            Arc::clone(&self.handoff.operation),
             database,
             self.handoff.validity.clone(),
         ))
@@ -154,12 +161,9 @@ impl CentralGattSession {
         if validity.is_invalidated() {
             return Ok(());
         }
-        // Borrow the live executor for this wait only. Retained service trees must not pin it.
-        let owner = self
-            .binding
-            .connection
-            .submit(|bleng, _| Ok::<_, bleng::BlengError>(Arc::clone(bleng)))?;
-        owner
+        // Observe through the operation's `RuntimeOwner` timer so invalidation settles cleanly
+        // even across `Central::shutdown()` without pinning `Arc<Bleng>`.
+        self.operation
             .observe_with_timeout(timeout_ms, async move {
                 validity.invalidated().await;
             })

@@ -314,3 +314,19 @@ fn adapter_startup_unknown_and_powered_off_preserve_restored_identity() {
         assert_eq!(state.identities.id_for("restored"), Some(id));
     }
 }
+
+#[test]
+fn clear_restored_allows_manager_replacement_after_adoption() {
+    let mut state = loss_with_missing_terminal();
+    let id = state.identities.allocate("restored-peer").unwrap();
+    state.pin_restored(PeripheralId { value: id });
+    assert!(!state.can_replace_manager());
+    state.clear_restored(PeripheralId { value: id });
+    assert!(state.can_replace_manager());
+
+    let second = state.identities.allocate("restored-peer-2").unwrap();
+    state.pin_restored(PeripheralId { value: second });
+    assert!(!state.can_replace_manager());
+    state.clear_restored_identifier("restored-peer-2");
+    assert!(state.can_replace_manager());
+}

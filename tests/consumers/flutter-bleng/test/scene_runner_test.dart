@@ -288,6 +288,37 @@ void main() {
     expect(bridge.files, isEmpty);
   });
 
+  test('handoff step merges step payload with run_id', () async {
+    final bridge = _MemorySceneBridge();
+    bridge.onWrite = (path) {
+      if (path == 'handoff/001-publish.req') {
+        bridge.files['handoff/001-publish.ack'] = 'ready\n';
+      }
+    };
+    final receipt = await executeHarnessPlan(
+      {
+        'scene': 'handoff-payload',
+        'run_id': 'run-42',
+        'sequenced_handoffs': true,
+        'steps': [
+          {
+            'op': 'handoff',
+            'action': 'publish',
+            'payload': {'extra': 'value'},
+          },
+        ],
+      },
+      bridge,
+      SceneHarnessRegistry(),
+      resetBeforeRun: false,
+    );
+    expect(receipt['verdict'], 'passed');
+    expect(jsonDecode(bridge.writes['handoff/001-publish.req']!), {
+      'extra': 'value',
+      'run_id': 'run-42',
+    });
+  });
+
   testWidgets('restart skips abandoned runs and preserves the next plan', (
     tester,
   ) async {

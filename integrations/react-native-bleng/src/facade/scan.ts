@@ -114,6 +114,14 @@ class CentralScanFacade implements BlengScan {
         message: 'scan observation was detached',
       })
     }
+    // Check `pulling` first so a concurrent caller cannot mutate `buffered` while a pull is active.
+    if (this.pulling) {
+      throw new BlengOperationError({
+        domain: 'delivery',
+        code: 'delivery.pull_busy',
+        message: 'another scan pull is pending',
+      })
+    }
     if (!this.isOwnerAvailable()) {
       this.buffered = []
       return { kind: 'ended', ended: { reason: 'ownerClosed', failure: undefined } }
@@ -122,18 +130,11 @@ class CentralScanFacade implements BlengScan {
     if (ready !== undefined) {
       return ready
     }
-    // The native guard may be released while its batch is still crossing the bridge.
-    if (this.pulling) {
-      throw new BlengOperationError({
-        domain: 'delivery',
-        code: 'delivery.pull_busy',
-        message: 'another scan pull is pending',
-      })
-    }
     this.pulling = true
     try {
       const batch = await this.scan.nextObservations(SCAN_BATCH, budget)
       if (this.detached) {
+        this.buffered = []
         throw new BlengOperationError({
           domain: 'delivery',
           code: 'delivery.detached',

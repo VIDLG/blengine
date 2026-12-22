@@ -28,6 +28,7 @@ PROFILE_INPUTS: dict[str, tuple[str, ...]] = {
         "just/ffi/mod.just",
         "tools/packaging/fingerprint.py",
         "tools/packaging/apple_uniffi.py",
+        "tools/packaging/release_assets.py",
     ),
 }
 

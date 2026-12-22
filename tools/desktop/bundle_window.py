@@ -28,6 +28,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tools.scenes.receipts import is_zero_shutdown_resources
+
 DEFAULT_TIMEOUT_SECONDS = 150.0
 
 
@@ -35,14 +37,36 @@ class BundleSceneError(RuntimeError):
     """The bundled app did not produce a passing receipt."""
 
 
-def validate(receipt: object) -> list[str]:
-    """Every step must exist and be `ok`; anything else is a failure this scene did not earn."""
+def validate(
+    receipt: object,
+    *,
+    expected_scene: str | None = None,
+    expected_steps: int | None = None,
+) -> list[str]:
+    """Every step must pass, verdict must be passed, failure absent, and resources zero."""
     if not isinstance(receipt, dict):
         return ["the receipt is not a JSON object"]
+    failures: list[str] = []
+    if expected_scene is not None and receipt.get("scene") != expected_scene:
+        failures.append(
+            f"the receipt scene {receipt.get('scene')!r} does not match {expected_scene!r}"
+        )
+    if receipt.get("verdict") != "passed":
+        failures.append(
+            f"the receipt verdict is {receipt.get('verdict')!r}, not 'passed'"
+        )
+    if receipt.get("failure") is not None:
+        failures.append(f"the receipt carries a failure: {receipt.get('failure')}")
+    if not is_zero_shutdown_resources(receipt.get("resources")):
+        failures.append("the receipt has missing or nonzero shutdown resources")
     steps = receipt.get("steps")
     if not isinstance(steps, list) or not steps:
-        return ["the receipt carries no steps"]
-    failures: list[str] = []
+        failures.append("the receipt carries no steps")
+        return failures
+    if expected_steps is not None and len(steps) != expected_steps:
+        failures.append(
+            f"the receipt recorded {len(steps)} step(s), expected {expected_steps}"
+        )
     for position, step in enumerate(steps):
         if not isinstance(step, dict):
             failures.append(f"step {position} is not an object")
@@ -68,6 +92,18 @@ def run(
         raise BundleSceneError(f"the app bundle does not exist: {app}")
     if not scene.is_file():
         raise BundleSceneError(f"the scene plan does not exist: {scene}")
+    try:
+        plan = json.loads(scene.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise BundleSceneError(f"the scene plan is not valid JSON: {error}") from error
+    if (
+        not isinstance(plan, dict)
+        or not isinstance(plan.get("steps"), list)
+        or not plan["steps"]
+    ):
+        raise BundleSceneError(f"the scene plan has no steps: {scene}")
+    expected_scene = plan.get("scene") if isinstance(plan.get("scene"), str) else None
+    expected_steps = len(plan["steps"])
     receipt.parent.mkdir(parents=True, exist_ok=True)
     receipt.unlink(missing_ok=True)
 
@@ -100,7 +136,9 @@ def run(
             f"the bundled app exited without writing a receipt: {receipt}"
         )
     document = json.loads(receipt.read_text(encoding="utf-8"))
-    failures = validate(document)
+    failures = validate(
+        document, expected_scene=expected_scene, expected_steps=expected_steps
+    )
     if failures:
         raise BundleSceneError("; ".join(failures))
     return document

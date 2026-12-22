@@ -736,3 +736,53 @@ fn adopt_peripheral_rejects_starting_and_shutting_down_as_busy() {
         assert_eq!(failure.code, "central.busy");
     }
 }
+
+#[tokio::test]
+async fn idle_adapter_observation_does_not_pin_bleng_on_central_drop() {
+    let backend = Arc::new(FakeBackend::new());
+    let central = Central::from_backend(backend);
+    central.start().await.expect("start");
+    let obs = central.begin_observe_adapter().expect("observe adapter");
+    drop(central);
+    let event = obs
+        .next_observation(1_000)
+        .await
+        .expect("owner closed observation");
+    assert_eq!(
+        event,
+        crate::ForeignAdapterObservation::Ended {
+            reason: crate::ForeignStreamEndReason::OwnerClosed,
+        }
+    );
+}
+
+#[tokio::test]
+async fn gatt_session_await_invalidated_completes_across_central_shutdown() {
+    let central = Central::from_backend(Arc::new(FakeBackend::new()));
+    central.start().await.expect("start");
+    let peripheral = Arc::clone(&central)
+        .adopt_peripheral("1".to_owned())
+        .expect("adopt");
+    let connection = peripheral
+        .begin_connect(false)
+        .expect("begin connect")
+        .wait(5_000)
+        .await
+        .expect("connected");
+    let session = connection
+        .begin_discover_gatt()
+        .expect("begin discover")
+        .wait(5_000)
+        .await
+        .expect("discovered");
+    let waiter = tokio::spawn({
+        let session = Arc::clone(&session);
+        async move { session.await_invalidated(5_000).await }
+    });
+    tokio::task::yield_now().await;
+    central.shutdown().await.expect("clean shutdown");
+    waiter
+        .await
+        .expect("join")
+        .expect("invalidation must resolve cleanly across owner shutdown");
+}

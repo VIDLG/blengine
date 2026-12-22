@@ -11,9 +11,26 @@ from pathlib import Path
 from tools.desktop import bundle_window as runner
 
 
-def receipt(*oks: bool) -> dict:
+def receipt(
+    *oks: bool,
+    verdict: str = "passed",
+    failure: str | None = None,
+    resources: dict | None = None,
+) -> dict:
     return {
         "scene": "radio-ready",
+        "verdict": verdict,
+        "failure": failure,
+        "resources": (
+            {
+                "callbacks": 0,
+                "connections": 0,
+                "pending_io": 0,
+                "peripherals": 0,
+            }
+            if resources is None
+            else resources
+        ),
         "steps": [
             {"index": index, "op": "wait", "ok": ok, "observed": {}}
             for index, ok in enumerate(oks)
@@ -31,10 +48,27 @@ class ValidateTests(unittest.TestCase):
         self.assertIn("step 1 (wait)", failures[0])
 
     def test_a_receipt_without_steps_is_not_a_pass(self) -> None:
-        self.assertEqual(runner.validate({}), ["the receipt carries no steps"])
-        self.assertEqual(
-            runner.validate({"steps": []}), ["the receipt carries no steps"]
+        self.assertIn("the receipt carries no steps", runner.validate({}))
+        self.assertIn("the receipt carries no steps", runner.validate({"steps": []}))
+
+    def test_failed_verdict_nonzero_resources_and_truncated_steps_fail(self) -> None:
+        self.assertTrue(runner.validate(receipt(True, verdict="failed")))
+        self.assertTrue(runner.validate(receipt(True, failure="shutdown failed")))
+        self.assertTrue(
+            runner.validate(
+                receipt(
+                    True,
+                    resources={
+                        "callbacks": 0,
+                        "connections": 1,
+                        "pending_io": 0,
+                        "peripherals": 0,
+                    },
+                )
+            )
         )
+        self.assertTrue(runner.validate(receipt(True), expected_steps=2))
+        self.assertTrue(runner.validate(receipt(True), expected_scene="other-scene"))
 
     def test_a_non_object_receipt_is_not_a_pass(self) -> None:
         self.assertEqual(
@@ -48,7 +82,10 @@ class RunTests(unittest.TestCase):
         self.app = self.root / "App.app"
         self.app.mkdir()
         self.scene = self.root / "radio-ready.json"
-        self.scene.write_text("{}", encoding="utf-8")
+        self.scene.write_text(
+            json.dumps({"scene": "radio-ready", "steps": [{"op": "wait"}]}),
+            encoding="utf-8",
+        )
         self.receipt = self.root / "receipt.json"
 
     def test_a_missing_app_bundle_is_named(self) -> None:
@@ -102,6 +139,13 @@ class RunTests(unittest.TestCase):
         self.assertIn("without writing a receipt", str(raised.exception))
 
     def test_a_failing_step_in_the_written_receipt_is_reported(self) -> None:
+        self.scene.write_text(
+            json.dumps(
+                {"scene": "radio-ready", "steps": [{"op": "wait"}, {"op": "wait"}]}
+            ),
+            encoding="utf-8",
+        )
+
         def open_app(command: list[str], **_kwargs: object) -> None:
             self.receipt.write_text(json.dumps(receipt(True, False)), encoding="utf-8")
 

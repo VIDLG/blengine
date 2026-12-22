@@ -106,14 +106,6 @@ Observed fixtures live under `support/` (`coredevice_fake.py`) because synthetic
 use the same phone stand-ins. A fake still answers through the lane's own validator, so a shape
 change breaks both populations instead of drifting quietly in one.
 
-## Progress journals
-
-Every producer accepts `--progress-journal <path>` (default `<output>/progress.jsonl`) and
-reports through `tools.rf.progress.ProgressReporter`. A sequence passes the same journal
-to each scene, so one file shows `scene` / `finished` lines in order, including scenes a crash
-interrupted. This is an observation for a human watching a long run: it is not admitted to the
-evidence bundle and never participates in a verdict.
-
 ## Support ownership
 
 - `tools/tests/support/`: shared tooling test fakes, permission samples, recipe dry-run helper,

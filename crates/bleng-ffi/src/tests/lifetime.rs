@@ -75,3 +75,48 @@ fn hold_uses_owner_id_supports_concurrent_centrals_and_rejects_unknown_ids() {
     drop(transient);
     assert_eq!(hold(stale_id), INVALID_HANDLE);
 }
+
+#[test]
+fn pending_adapter_observation_does_not_pin_central_across_drop() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use bleng_backend_in_memory::FakeBackend;
+
+    use crate::Central;
+    use crate::views::adapter::{ForeignAdapterObservation, ForeignStreamEndReason};
+
+    let central = Central::from_backend(Arc::new(FakeBackend::new()));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        central.start().await.unwrap();
+        let obs = central.begin_observe_adapter().unwrap();
+
+        let started = Instant::now();
+        let pull = tokio::spawn({
+            let obs = Arc::clone(&obs);
+            async move { obs.next_observation(60_000).await }
+        });
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Dropping `central` without explicit shutdown must retire `Bleng` immediately,
+        // proving `pull_observation` did not hold a strong `Arc<Bleng>` across `.await`.
+        drop(central);
+
+        let result = tokio::time::timeout(Duration::from_secs(2), pull)
+            .await
+            .expect("drop must settle pending next_observation without waiting 60s")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            result,
+            ForeignAdapterObservation::Ended {
+                reason: ForeignStreamEndReason::OwnerClosed
+            }
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    });
+}

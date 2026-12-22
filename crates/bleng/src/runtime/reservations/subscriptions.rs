@@ -173,6 +173,14 @@ impl SubscriptionReservations {
         }
     }
 
+    pub(super) fn pending_dispatch_progress_mut(&mut self) -> Option<&mut CommandProgress> {
+        self.subscriptions.values_mut().find_map(|route| {
+            route
+                .progress_mut()
+                .filter(|progress| progress.is_awaiting_dispatch_result())
+        })
+    }
+
     pub(super) fn record_event(
         &mut self,
         event: &BleEvent,
@@ -193,11 +201,16 @@ impl SubscriptionReservations {
         command_id: CommandId,
         result: &Result<(), CommandDispatchError>,
         connection_id: ConnectionId,
+        last_failed_disconnect: Option<CommandId>,
     ) -> Option<DispatchResolution> {
         for (subscription_id, route) in &mut self.subscriptions {
-            if let Some((resolution, disposition)) =
-                route.resolve_dispatch(command_id, result, connection_id, *subscription_id)
-            {
+            if let Some((resolution, disposition)) = route.resolve_dispatch(
+                command_id,
+                result,
+                connection_id,
+                *subscription_id,
+                last_failed_disconnect,
+            ) {
                 let subscription_id = *subscription_id;
                 if matches!(disposition, SubscriptionDisposition::Remove)
                     || (result.is_err() && route.is_invalidated())

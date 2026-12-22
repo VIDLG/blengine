@@ -1,21 +1,13 @@
-"""Bounded capture bytes and owned local-child teardown, with no RF protocol state."""
+"""Atomic exclusive JSON publication with rollback on commit-hook failure."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-import re
-import signal
-import subprocess
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-
-MAX_BYTES = 8 * 1024 * 1024
-THREADTIME = re.compile(
-    r"^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+(\d+)\s+\d+\s+[VDIWEF]\s+[^:]+:\s*"
-)
 
 
 def publish_new_json(
@@ -62,66 +54,3 @@ def publish_new_json(
                 raise
             primary.add_note(f"JSON temporary cleanup: {cleanup}")
     return hashlib.sha256(raw).hexdigest()
-
-
-class PrefixStream:
-    """Read an append-only bounded file, retaining duplicates and partial UTF-8.
-
-    The caller supplies its protocol prefix and, for Android, the already pinned
-    PID. This reader performs framing/lineage checks, not scenario validation.
-    """
-
-    def __init__(
-        self, path: Path, pid: int | None, *, prefix: str, raw: bool = False
-    ) -> None:
-        self.path, self.pid = path, pid
-        self.prefix, self.raw = prefix, raw
-        self.previous = b""
-        self.complete = 0
-
-    def poll(self) -> list[str]:
-        with self.path.open("rb") as stream:
-            content = stream.read(MAX_BYTES + 1)
-        if len(content) > MAX_BYTES:
-            raise RuntimeError("capture raw log exceeds 8 MiB")
-        if not content.startswith(self.previous):
-            raise RuntimeError("capture raw log rewound or changed observed prefix")
-        end = content.rfind(b"\n") + 1
-        text = content[self.complete : end].decode("utf-8", errors="strict")
-        self.previous, self.complete = content, end
-        lines = []
-        for line in text.splitlines():
-            if self.prefix not in line:
-                continue
-            if self.pid is not None:
-                header = THREADTIME.match(line)
-                if header is None or int(header[1]) != self.pid:
-                    raise RuntimeError("foreign Android PID/header runtime marker")
-            if line.count(self.prefix) != 1:
-                raise RuntimeError("ambiguous recovery runtime line")
-            lines.append(line if self.raw else line[line.index(self.prefix) :])
-        return lines
-
-
-def stop_local(process: subprocess.Popen[bytes], *, console: bool) -> str:
-    """Reap an owned SDK child without forwarding catchable signals to the App.
-
-    A devicectl console runs in its own host process group. Killing that local
-    group detaches the bridge; it must not be replaced with a forwarded SIGTERM.
-    """
-    if process.poll() is not None:
-        process.wait(timeout=2)
-        return "console-exited" if console else "exited"
-    if console:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    else:
-        process.terminate()
-    try:
-        process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=2)
-    return "detached" if console else "stopped"

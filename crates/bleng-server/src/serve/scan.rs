@@ -153,37 +153,33 @@ impl Daemon {
         self: &Arc<Self>,
         current: &str,
         lease_id: u64,
+        session_token: u64,
         tx: &mpsc::Sender<ServerFrame>,
     ) -> Control {
-        let session = {
-            let mut state = self.lock_state();
-            match &state.scan {
-                Some(active) => {
-                    let session = active.session;
-                    if let Some(lease) = state
-                        .leases
-                        .get_mut(current)
-                        .filter(|lease| lease.lease_id == lease_id)
-                    {
-                        lease.observing = true;
-                    }
-                    Some(session)
-                }
-                None => None,
-            }
+        // Reserve a channel permit before acquiring the state lock so `Watching` is enqueued
+        // atomically with `lease.observing = true`; no `Event` or `ScanDone` can overtake it.
+        let Ok(permit) = tx.reserve().await else {
+            return Control::Close;
         };
-        match session {
+        let mut state = self.lock_state();
+        let active_session = state
+            .scan
+            .as_ref()
+            .map(|active| active.session.value.to_string());
+        let Some(lease) = state
+            .leases
+            .get_mut(current)
+            .filter(|lease| lease.lease_id == lease_id && lease.session_token == session_token)
+        else {
+            return Control::Close;
+        };
+        match active_session {
             Some(session) => {
-                send_frame(
-                    tx,
-                    &ServerFrame::Watching {
-                        session: session.value.to_string(),
-                    },
-                )
-                .await
+                lease.observing = true;
+                permit.send(ServerFrame::Watching { session });
             }
             None => {
-                send_request_error(tx, "no active scan").await;
+                permit.send(ServerFrame::request_error("no active scan"));
             }
         }
         Control::Continue

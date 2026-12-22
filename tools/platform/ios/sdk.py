@@ -712,7 +712,7 @@ def read_app_identity(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("iOS App identity total deadline exceeded")
-        return min(5.0, remaining)
+        return min(30.0, remaining)
 
     receipt_digests: tuple[str, str] | None = None
 
@@ -734,8 +734,10 @@ def read_app_identity(
 
     def sdk_timeout() -> int:
         value = int(budget())
-        if value < 1:
-            raise TimeoutError("insufficient iOS identity SDK deadline budget")
+        if value < 5:
+            raise TimeoutError(
+                "insufficient iOS identity SDK deadline budget: devicectl needs at least 5s"
+            )
         return value
 
     guard()
@@ -809,9 +811,16 @@ def read_app_identity(
         receipt = Path(command[command.index("--json-output") + 1])
         log = receipt.with_suffix(".log")
         guard()
-        command[command.index("--timeout") + 1] = str(sdk_timeout())
+        call_timeout = sdk_timeout()
+        command[command.index("--timeout") + 1] = str(call_timeout)
         try:
-            result = run_command(command, cwd=cwd, timeout=budget(), check=False)
+            remaining_now = max(0.1, deadline - time.monotonic())
+            result = run_command(
+                command,
+                cwd=cwd,
+                timeout=min(remaining_now, float(call_timeout) + 5.0),
+                check=False,
+            )
         except Exception as error:
             try:
                 guard()

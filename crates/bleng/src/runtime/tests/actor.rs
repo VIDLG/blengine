@@ -383,3 +383,188 @@ fn event_publication_rejects_a_closed_or_faulted_gate_before_enqueueing() {
         );
     }
 }
+
+#[test]
+fn reordered_failed_disconnect_settles_in_flight_sibling_waiters() {
+    use bleng_core::{BleErrorCategory, BleEventError, ConnectionState, ConnectionStateResult};
+    use tokio::sync::mpsc::channel;
+
+    let lifecycle = Arc::new(RuntimeLifecycle::new());
+    let (event_tx, _event_rx) = channel(16);
+    let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut actor = BlengActor::new(
+        Arc::new(crate::lanes::ObservationRouter::new()),
+        Some(event_tx),
+        internal_tx,
+        Arc::clone(&lifecycle),
+        Arc::default(),
+        Arc::new(IdGenerator::default()),
+    );
+    let connection_id = 10.into();
+    let peripheral_id = PeripheralId { value: 20 };
+    let session_id = GattSessionId { value: 30 };
+    let characteristic_id = GattCharacteristicId { value: 40 };
+
+    // Bring connection up.
+    actor.reservations.test_connections().reserve_connection(
+        peripheral_id,
+        0.into(),
+        connection_id,
+    );
+    actor
+        .reservations
+        .test_connections()
+        .resolve_dispatch_for_conn(connection_id, 0.into(), &Ok(()));
+    actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+        command_id: Some(0.into()),
+        connection_id,
+        result: ConnectionStateResult::Ok {
+            state: ConnectionState::Connected,
+        },
+    });
+    actor.handle_ingress_event(BleEvent::CommandCompleted {
+        command_id: 0.into(),
+        error: None,
+    });
+
+    // Reserve an accepted sibling read command on the live connection.
+    let (read_cmd, mut read_rx) = actor
+        .register_waiter(CommandRoute::Connection { connection_id })
+        .unwrap();
+    actor.reservations.test_connections().reserve_read(
+        peripheral_id,
+        read_cmd,
+        session_id,
+        characteristic_id,
+    );
+    actor.reservations.resolve_dispatch(read_cmd, &Ok(()));
+
+    // Reserve an explicit disconnect command.
+    let (disconnect_cmd, _disconnect_rx) = actor
+        .register_waiter(CommandRoute::Connection { connection_id })
+        .unwrap();
+    actor
+        .reservations
+        .test_connections()
+        .reserve_disconnect(peripheral_id, disconnect_cmd);
+    actor.reservations.resolve_dispatch(disconnect_cmd, &Ok(()));
+
+    // Path B reordering: `CommandCompleted(disconnect_cmd, Err)` arrives BEFORE
+    // `ConnectionStateChanged(Some(disconnect_cmd), Err)`.
+    let err = BleEventError {
+        category: BleErrorCategory::Internal,
+        message: "disconnect failed".to_owned(),
+        platform_details: None,
+    };
+    actor.handle_ingress_event(BleEvent::CommandCompleted {
+        command_id: disconnect_cmd,
+        error: Some(err.clone()),
+    });
+    actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+        command_id: Some(disconnect_cmd),
+        connection_id,
+        result: ConnectionStateResult::Err { error: err },
+    });
+
+    // Sibling read waiter must settle immediately with Disconnected rather than hanging.
+    assert_eq!(read_rx.try_recv(), Ok(Err(WaiterError::Disconnected)));
+}
+
+#[test]
+fn path_b_failed_disconnect_buffers_behind_pre_dispatch_child_and_reports_requested() {
+    use bleng_core::{
+        BleErrorCategory, BleEventError, CommandId, ConnectionState, ConnectionStateResult,
+    };
+    use tokio::sync::oneshot::error::TryRecvError;
+
+    let lifecycle = Arc::new(RuntimeLifecycle::new());
+    let observations = Arc::new(crate::lanes::ObservationRouter::new());
+    let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut actor = BlengActor::new(
+        Arc::clone(&observations),
+        None,
+        internal_tx,
+        Arc::clone(&lifecycle),
+        Arc::default(),
+        Arc::new(IdGenerator::default()),
+    );
+    let connection_id = 10.into();
+    let peripheral_id = PeripheralId { value: 20 };
+    let connect_cmd: CommandId = 0.into();
+    let lane = Arc::new(crate::lanes::ConnectionLane::new(connect_cmd));
+    observations.publish(BleEvent::ConnectionStateChanged {
+        command_id: Some(connect_cmd),
+        connection_id,
+        result: ConnectionStateResult::Ok {
+            state: ConnectionState::Connected,
+        },
+    });
+    // Register connection reservation & mark connected.
+    actor.reservations.test_connections().reserve_connection(
+        peripheral_id,
+        connect_cmd,
+        connection_id,
+    );
+    actor
+        .reservations
+        .test_connections()
+        .resolve_dispatch_for_conn(connection_id, connect_cmd, &Ok(()));
+    actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+        command_id: Some(connect_cmd),
+        connection_id,
+        result: ConnectionStateResult::Ok {
+            state: ConnectionState::Connected,
+        },
+    });
+    actor.handle_ingress_event(BleEvent::CommandCompleted {
+        command_id: connect_cmd,
+        error: None,
+    });
+    // Also mirror the live connect event on a standalone lane directly driven via observations.
+    lane.offer(&BleEvent::ConnectionStateChanged {
+        command_id: Some(connect_cmd),
+        connection_id,
+        result: ConnectionStateResult::Ok {
+            state: ConnectionState::Connected,
+        },
+    });
+
+    // Disconnect D1 fails with CommandCompleted(Err) before ConnectionStateChanged(Some(D1), Err).
+    let (d1, _d1_rx) = actor
+        .register_waiter(CommandRoute::Connection { connection_id })
+        .unwrap();
+    actor
+        .reservations
+        .test_connections()
+        .reserve_disconnect(peripheral_id, d1);
+    observations.expect_operator_disconnect(connect_cmd, connection_id);
+    actor.reservations.resolve_dispatch(d1, &Ok(()));
+    let err = BleEventError {
+        category: BleErrorCategory::Internal,
+        message: "disconnect failed".to_owned(),
+        platform_details: None,
+    };
+    actor.handle_ingress_event(BleEvent::CommandCompleted {
+        command_id: d1,
+        error: Some(err.clone()),
+    });
+
+    // Follow-up child RSSI read R2 is reserved pre-dispatch when D1's ConnectionStateChanged arrives.
+    let (r2, mut r2_rx) = actor
+        .register_waiter(CommandRoute::Connection { connection_id })
+        .unwrap();
+    actor
+        .reservations
+        .test_connections()
+        .reserve_rssi(peripheral_id, r2);
+    actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+        command_id: Some(d1),
+        connection_id,
+        result: ConnectionStateResult::Err { error: err },
+    });
+    // Event was buffered behind R2's pending dispatch, so R2 has not settled yet.
+    assert_eq!(r2_rx.try_recv(), Err(TryRecvError::Empty));
+    // Once R2 dispatch resolves as accepted, buffered D1 loss replays and settles R2 cleanly!
+    actor.handle_dispatch_result(r2, Ok(()));
+    assert_eq!(r2_rx.try_recv(), Ok(Err(WaiterError::Disconnected)));
+}

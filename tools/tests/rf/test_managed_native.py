@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import tempfile
 import time
 import unittest
@@ -11,18 +12,24 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests.peripherals.nrf52840 import fixture_profile
 from tools.io.capture import publish_new_json
-from tools.rf import android_session, cli, evidence, ios_runner, managed_native
+from tools.rf import android_session, cli, driver, evidence, ios_runner, managed_native
 
 APP_PIN = "d" * 64
 SESSION_ID = "12345678-1234-4234-8234-123456789abc"
+DEFAULT_PROFILE_SHA = hashlib.sha256(
+    (fixture_profile.PROFILES_DIR / "multifunction-rf-v2-a.json").read_bytes()
+).hexdigest()
 
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _idle_inspection(*, image: str = "a" * 64, profile: str = "b" * 64) -> dict:
+def _idle_inspection(
+    *, image: str = "a" * 64, profile: str = DEFAULT_PROFILE_SHA
+) -> dict:
     return {
         "mode": 0,
         "active_connections": 0,
@@ -61,7 +68,7 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             "--fixture-backend",
             "native",
             "--device",
-            "TESTDEVICE01",
+            "00008110-0011223344556677" if platform == "ios" else "TESTDEVICE01",
             "--output",
             str(self.root),
             "--authorize-install",
@@ -184,10 +191,11 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
                 return _idle_inspection()
 
         class _FakeDriver:
-            def __init__(self, *, scene, output, app_id, **_kwargs):
+            def __init__(self, *, scene, output, app_id, device, **_kwargs):
                 self._scene = scene
                 self._output = output
                 self._app_id = app_id
+                self._device = device
                 self._host_actions = []
 
             def require_handoff(self, **_kwargs):
@@ -196,6 +204,11 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             def bind(self, candidate, *, require_owner, deadline):
                 del candidate, deadline
                 require_owner()
+                return lambda: events.append(f"authority:{self._scene.name}")
+
+            def arm(self, deadline):
+                del deadline
+                events.append(f"arm:{self._scene.name}")
 
             def drive(self, scene, options):
                 events.append(f"drive:{scene.name}")
@@ -206,8 +219,14 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
                         "schema_version": 1,
                         "run_id": options["run_id"],
                         "kind": evidence.RN_INPROC_IOS_DRIVER_KIND,
+                        "device_sha256": evidence.device_digest(self._device),
                         "app_id": self._app_id,
+                        "app_tree_sha256": APP_PIN,
                         "plan": scene.name,
+                        "phases": [
+                            {"name": phase.name, "status": "passed"}
+                            for phase in driver.phases_for(scene)
+                        ],
                         "status": "passed",
                     },
                 )
@@ -221,14 +240,19 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             ) as inspect_mock,
             patch.object(
                 ios_runner,
-                "_app_identity",
+                "app_identity",
                 return_value=("dev.blengine.test", "TestHost"),
             ),
             patch.object(ios_runner, "open_ios_session", return_value=fake_session),
             patch.object(
                 ios_runner,
                 "close_ios_session",
-                return_value={"status": "released", "cleanup_errors": []},
+                return_value={
+                    "scope": evidence.IOS_SESSION_SCOPE,
+                    "session_id": SESSION_ID,
+                    "status": "released",
+                    "cleanup_errors": [],
+                },
             ) as close_mock,
             patch.object(managed_native, "NrfixGattController", _FakeController),
             patch.object(managed_native, "InProcessIosSceneDriver", _FakeDriver),
@@ -242,10 +266,16 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             events,
             [
                 "controller:enter",
+                "arm:scan",
+                "authority:scan",
                 "drive:scan",
+                "authority:scan",
                 "controller:exit",
                 "controller:enter",
+                "arm:io",
+                "authority:io",
                 "drive:io",
+                "authority:io",
                 "controller:exit",
             ],
         )
@@ -278,7 +308,12 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             patch.object(
                 android_session,
                 "close_android_session",
-                return_value={"status": "released"},
+                return_value={
+                    "scope": evidence.ANDROID_SESSION_SCOPE,
+                    "session_id": SESSION_ID,
+                    "status": "released",
+                    "cleanup_errors": [],
+                },
             ) as close_mock,
             patch.object(
                 managed_native,
@@ -292,6 +327,423 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
         close_mock.assert_called_once()
         self.assertFalse((self.root / "session.json").exists())
         self.assertIn("radio timeout", self.stderr.getvalue())
+
+    def test_preflight_profile_mismatch_fails_before_opening_phone_session(
+        self,
+    ) -> None:
+        with (
+            patch.object(
+                managed_native,
+                "inspect_dk",
+                return_value=_idle_inspection(profile="f" * 64),
+            ),
+            patch.object(android_session, "open_android_session") as open_mock,
+        ):
+            code = cli.main(self._argv("scene", "android"))
+
+        self.assertEqual(code, 2)
+        open_mock.assert_not_called()
+        self.assertIn("profile_sha256", self.stderr.getvalue())
+
+    def test_unreleased_phone_session_fails_closed_even_when_scenes_pass(self) -> None:
+        fake_session = android_session.AndroidSceneSession(
+            session_id=SESSION_ID,
+            app_id="dev.blengine.test",
+            activity="dev.blengine.test.MainActivity",
+            apk_sha256=APP_PIN,
+            frozen=self.apk,
+            phone=Mock(),
+            permission_scope=Mock(),
+            candidate=Mock(),
+            attempt=self.root / "session" / SESSION_ID,
+            deadline=time.monotonic() + 600.0,
+        )
+
+        def fake_run_one(**kwargs):
+            scene = kwargs["scene"]
+            scene_dir = kwargs["scene_dir"]
+            session_obj = kwargs["session"]
+            profile_path = kwargs["profile_path"]
+            profile = fixture_profile.load_profile_view(profile_path)
+            run_id = f"run-{scene.name}"
+            driver_dir = scene_dir / "driver"
+            driver_dir.mkdir(parents=True)
+            driver_path = driver_dir / "record.json"
+            publish_new_json(
+                driver_path,
+                {
+                    "schema_version": 1,
+                    "run_id": run_id,
+                    "kind": evidence.RN_INPROC_ANDROID_DRIVER_KIND,
+                    "device_sha256": evidence.device_digest("TESTDEVICE01"),
+                    "app_id": session_obj.app_id,
+                    "apk_sha256": APP_PIN,
+                    "plan": scene.name,
+                    "phases": [{"name": "open", "status": "passed"}],
+                    "status": "passed",
+                },
+            )
+            bundle = evidence.publish_scene_bundle(
+                scene_dir,
+                scene=scene,
+                run_id=run_id,
+                surface="rn",
+                platform="android",
+                driver_kind=evidence.RN_INPROC_ANDROID_DRIVER_KIND,
+                app_id=session_obj.app_id,
+                app_sha256=APP_PIN,
+                device_sha256=evidence.device_digest("TESTDEVICE01"),
+                profile_id=profile.profile_id,
+                profile_sha256=_sha256(profile_path),
+                observations=scene.trace,
+                fixture_document={
+                    "protocol": "nrfix-gatt-v1",
+                    "scene": scene.name,
+                    "run_id": run_id,
+                    "closing_inspection": _idle_inspection(),
+                },
+                driver_record_path=driver_path,
+                session_id=SESSION_ID,
+            )
+            return {
+                "scene": scene.name,
+                "run_id": bundle["run_id"],
+                "path": scene_dir.name,
+                "bundle_sha256": _sha256(scene_dir / "bundle.json"),
+                "verdict": "passed",
+            }
+
+        with (
+            patch.object(managed_native, "inspect_dk", return_value=_idle_inspection()),
+            patch.object(
+                android_session, "open_android_session", return_value=fake_session
+            ),
+            patch.object(
+                android_session,
+                "close_android_session",
+                return_value={
+                    "scope": evidence.ANDROID_SESSION_SCOPE,
+                    "session_id": SESSION_ID,
+                    "status": "quarantined",
+                    "cleanup_errors": ["app process lingered"],
+                },
+            ),
+            patch.object(managed_native, "_run_one_scene", side_effect=fake_run_one),
+        ):
+            code = cli.main(self._argv("scene", "android"))
+
+        self.assertEqual(code, 2)
+        self.assertTrue((self.root / "scan" / "bundle.json").is_file())
+        self.assertFalse((self.root / "session.json").exists())
+        self.assertNotIn("KeyError", self.stderr.getvalue())
+        self.assertIn("did not release cleanly", self.stderr.getvalue())
+        self.assertIn("app process lingered", self.stderr.getvalue())
+
+    def test_close_android_session_treats_clean_failure_cleanup_as_released(
+        self,
+    ) -> None:
+        attempt = self.root / "android-attempt"
+        attempt.mkdir(parents=True)
+        phone = Mock()
+        phone.path = attempt / "phone.json"
+        phone.document = {"device": "ANDROID-1", "status": "failed"}
+        fake_session = android_session.AndroidSceneSession(
+            session_id=SESSION_ID,
+            app_id="dev.blengine.test",
+            activity="dev.blengine.test.MainActivity",
+            apk_sha256=APP_PIN,
+            frozen=self.apk,
+            phone=phone,
+            permission_scope=Mock(),
+            candidate=Mock(),
+            attempt=attempt,
+            deadline=time.monotonic() + 600.0,
+        )
+        with patch.object(android_session, "_finish_phone", return_value=[]):
+            doc = android_session.close_android_session(
+                fake_session, primary_error=RuntimeError("scene failed")
+            )
+        self.assertEqual(doc["status"], "released")
+        self.assertEqual(doc["cleanup_errors"], [])
+
+    def test_full_tier_default_timeout_respects_platform_session_caps(self) -> None:
+        for platform, cap in (
+            ("ios", ios_runner.MAX_TOTAL_SECONDS),
+            ("android", android_session.MAX_TOTAL_SECONDS),
+        ):
+            argv = [
+                arg
+                for arg in self._argv("sequence", platform)
+                if arg not in ("--only", "scan,io")
+            ][1:]
+            argv = [
+                x
+                for x in argv
+                if x
+                not in (
+                    "--surface",
+                    "rn",
+                    "--platform",
+                    platform,
+                    "--fixture-backend",
+                    "native",
+                )
+            ]
+            parsed = managed_native._parse_args(
+                "rn", platform, "sequence", [*argv, "--tier", "full"]
+            )
+            self.assertLessEqual(parsed.timeout, cap)
+            self.assertEqual(parsed.timeout, float(cap))
+            with (
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                managed_native._parse_args(
+                    "rn",
+                    platform,
+                    "sequence",
+                    [*argv, "--tier", "quick", "--timeout", str(cap + 1)],
+                )
+            self.assertEqual(raised.exception.code, 2)
+
+    def test_handoff_authority_uses_lightweight_scan_authority_not_heavy_checkpoint(
+        self,
+    ) -> None:
+        calls: list[str] = []
+        candidate = Mock()
+        candidate.require_scan_authority.side_effect = lambda: calls.append(
+            "scan-authority"
+        )
+        fake_session = ios_runner.IosSceneSession(
+            session_id=SESSION_ID,
+            app_id="dev.blengine.test",
+            app_tree_sha256=APP_PIN,
+            frozen=self.app,
+            display={"awake": True},
+            phone=Mock(),
+            candidate=candidate,
+            attempt=self.root / "session" / SESSION_ID,
+            deadline=time.monotonic() + 600.0,
+        )
+
+        class _FakeController:
+            def __init__(self, spec):
+                self.spec = spec
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def wait_advertising(self, *, timeout=None):
+                return {"event": "advertising", "mode": 1}
+
+            def finish(self, *, timeout=None):
+                return _idle_inspection()
+
+        class _FakeDriver:
+            def __init__(self, *, scene, output, app_id, device, **_kwargs):
+                self._scene = scene
+                self._output = output
+                self._app_id = app_id
+                self._device = device
+                self._host_actions = []
+
+            def require_handoff(self, **_kwargs):
+                return {}
+
+            def bind(self, _candidate, *, require_owner, deadline):
+                del require_owner, deadline
+                return lambda: calls.append("heavy-checkpoint")
+
+            def arm(self, deadline):
+                del deadline
+
+            def drive(self, scene, options):
+                options["require_app_authority"]()
+                self._output.mkdir(mode=0o700, parents=True, exist_ok=False)
+                publish_new_json(
+                    self._output / "record.json",
+                    {
+                        "schema_version": 1,
+                        "run_id": options["run_id"],
+                        "kind": evidence.RN_INPROC_IOS_DRIVER_KIND,
+                        "device_sha256": evidence.device_digest(self._device),
+                        "app_id": self._app_id,
+                        "app_tree_sha256": APP_PIN,
+                        "plan": scene.name,
+                        "phases": [
+                            {"name": phase.name, "status": "passed"}
+                            for phase in driver.phases_for(scene)
+                        ],
+                        "status": "passed",
+                    },
+                )
+                options["observations"].extend(scene.trace)
+
+        with (
+            patch.object(
+                managed_native,
+                "inspect_dk",
+                side_effect=[_idle_inspection(), _idle_inspection()],
+            ),
+            patch.object(
+                ios_runner,
+                "app_identity",
+                return_value=("dev.blengine.test", "TestHost"),
+            ),
+            patch.object(ios_runner, "open_ios_session", return_value=fake_session),
+            patch.object(
+                ios_runner,
+                "close_ios_session",
+                return_value={
+                    "scope": evidence.IOS_SESSION_SCOPE,
+                    "session_id": SESSION_ID,
+                    "status": "released",
+                    "cleanup_errors": [],
+                },
+            ),
+            patch.object(managed_native, "NrfixGattController", _FakeController),
+            patch.object(managed_native, "InProcessIosSceneDriver", _FakeDriver),
+        ):
+            code = cli.main(self._argv("scene", "ios"))
+
+        self.assertEqual(code, 0, self.stderr.getvalue())
+        self.assertEqual(
+            calls, ["heavy-checkpoint", "scan-authority", "heavy-checkpoint"]
+        )
+
+    def test_evidence_rejects_boolean_and_float_integer_fields(self) -> None:
+        run_id = "22222222-2222-4222-8222-222222222222"
+        device_ios = "00008110-0011223344556677"
+        scene = evidence.SCENES["cancellation"]
+        scene_dir = self.base / "bad-bool"
+        scene_dir.mkdir()
+        driver_dir = scene_dir / "driver"
+        driver_dir.mkdir()
+        driver_path = driver_dir / "record.json"
+        driver_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "kind": evidence.RN_INPROC_IOS_DRIVER_KIND,
+                    "run_id": run_id,
+                    "scene": scene.name,
+                    "device_sha256": evidence.device_digest(device_ios),
+                    "app_id": "dev.blengine.test",
+                    "app_tree_sha256": "a" * 64,
+                    "plan": scene.name,
+                    "phases": [
+                        {"name": p.name, "status": "passed"}
+                        for p in driver.phases_for(scene)
+                    ],
+                    "peer_hold": {
+                        "operation": "read",
+                        "role": "read-write",
+                        "decision": "commit",
+                        "held": {"event": "fault-held"},
+                        # JSON true == 1 in Python; must be rejected by strict int check!
+                        "terminal": {"event": "fault-completed", "outcome": True},
+                    },
+                    "status": "passed",
+                }
+            ),
+            encoding="utf-8",
+        )
+        fixture_doc = {
+            "schema_version": 1,
+            "protocol": "nrfix-gatt-v1",
+            "scene": scene.name,
+            "run_id": run_id,
+            "closing_inspection": _idle_inspection(),
+            "host_actions": [
+                {"action": "hold-arm"},
+                {"action": "hold-release"},
+            ],
+        }
+        bundle = evidence.publish_scene_bundle(
+            scene_dir,
+            scene=scene,
+            surface="rn",
+            platform="ios",
+            driver_kind=evidence.RN_INPROC_IOS_DRIVER_KIND,
+            run_id=run_id,
+            session_id=SESSION_ID,
+            device_sha256=evidence.device_digest(device_ios),
+            app_id="dev.blengine.test",
+            app_sha256="a" * 64,
+            profile_id="nrf52840-multifunction-v2-a",
+            profile_sha256=DEFAULT_PROFILE_SHA,
+            observations=list(scene.trace),
+            driver_record_path=driver_path,
+            fixture_document=fixture_doc,
+        )
+        self.assertEqual(bundle["verdict"], "passed")
+        with self.assertRaisesRegex(
+            evidence.ScanEvidenceError, "terminal outcome mismatch"
+        ):
+            evidence.verify_scene_bundle(scene_dir)
+
+    def test_inproc_finalize_writes_result_json_before_raising_on_nonzero_tauri_resources(
+        self,
+    ) -> None:
+        from tools.rf import inproc_driver
+        from tools.scenes import receipts
+
+        run_id = "22222222-2222-4222-8222-222222222222"
+
+        class _StubDriver:
+            _receipt_driver = receipts.TAURI.driver
+            _scene = evidence.SCENES["scan"]
+            record_scope = "formal-tauri-android-webview-scene-driver"
+            _run_id = run_id
+            _device = "TESTDEVICE01"
+            _app_id = "dev.blengine.tauri"
+
+        plan_doc = {"scene": "scan", "steps": []}
+        receipt_doc = {
+            "schema_version": 1,
+            "driver": receipts.TAURI.driver,
+            "scene": "scan",
+            "verdict": "passed",
+            "steps": [],
+            "observations": {},
+            "resources": {
+                "callbacks": 1,
+                "connections": 0,
+                "pending_io": 0,
+                "peripherals": 0,
+            },
+        }
+        raw_root = self.base / "raw-leak"
+        with self.assertRaisesRegex(ValueError, "nonzero Tauri shutdown resources"):
+            inproc_driver._finalize_scene_plan(
+                _StubDriver(),  # type: ignore[arg-type]
+                raw_root,
+                plan_doc,
+                receipt_doc,
+                step_count=0,
+                artifact_key="apk_sha256",
+                artifact_sha256="b" * 64,
+            )
+        saved = raw_root / "scan" / run_id / "result.json"
+        self.assertTrue(saved.is_file())
+        loaded = json.loads(saved.read_text(encoding="utf-8"))
+        self.assertEqual(loaded["status"], "failed")
+        self.assertEqual(loaded["resources"]["callbacks"], 1)
+
+    def test_managed_native_preserves_symlinks_so_downstream_refuses_them(self) -> None:
+        link_app = self.base / "symlink.app"
+        link_app.symlink_to(self.app)
+        argv = self._argv("scene", "ios")
+        argv[argv.index("--app") + 1] = str(link_app)
+        with patch.object(
+            managed_native, "inspect_dk", return_value=_idle_inspection()
+        ):
+            code = cli.main(argv)
+        self.assertNotEqual(code, 0)
+        self.assertIn("symlink", self.stderr.getvalue().lower())
 
 
 if __name__ == "__main__":

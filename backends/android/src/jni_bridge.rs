@@ -234,11 +234,6 @@ fn with_context<T>(
     result
 }
 
-/// Whether `candidate` is still the process's currently registered live backend.
-pub(crate) fn is_current_backend(candidate: &Shared) -> bool {
-    shared().is_some_and(|live| std::ptr::eq(live.as_ref(), candidate))
-}
-
 /// Executes queued native actions *after* releasing the state lock.
 pub(crate) fn execute_actions(shared: &Shared, actions: &[NativeAction]) {
     for action in actions {
@@ -261,10 +256,8 @@ pub(crate) fn execute_actions(shared: &Shared, actions: &[NativeAction]) {
                     );
                 }
             }
-            NativeAction::ClearPendingPin(address) => {
-                if is_current_backend(shared) {
-                    clear_pending_pin(address);
-                }
+            NativeAction::ClearPendingPin { address, token } => {
+                clear_pending_pin(address, *token);
             }
             NativeAction::StopScan(client) => {
                 let _ = stop_scan(*client);
@@ -791,7 +784,7 @@ pub(crate) fn bond_state(address: &str) -> Result<Option<BondState>, BridgeError
     })
 }
 
-pub(crate) fn create_bond(address: &str, pin: Option<&str>) -> Result<(), BridgeError> {
+pub(crate) fn create_bond(address: &str, token: i64, pin: Option<&str>) -> Result<(), BridgeError> {
     with_context("create bond", |env, class, context| {
         let addr = env
             .new_string(address)
@@ -808,10 +801,11 @@ pub(crate) fn create_bond(address: &str, pin: Option<&str>) -> Result<(), Bridge
         let called = env.call_static_method(
             class,
             "createBond",
-            "(Landroid/content/Context;Ljava/lang/String;[B)Z",
+            "(Landroid/content/Context;Ljava/lang/String;J[B)Z",
             &[
                 JValue::Object(context),
                 JValue::Object(&addr),
+                JValue::Long(token),
                 JValue::Object(&pin_obj),
             ],
         );
@@ -823,7 +817,7 @@ pub(crate) fn remove_bond(address: &str) -> Result<(), BridgeError> {
     address_bool("removeBond", "remove bond", address)
 }
 
-pub(crate) fn clear_pending_pin(address: &str) {
+pub(crate) fn clear_pending_pin(address: &str, token: i64) {
     let _ = with_context("clear pending pin", |env, class, _context| {
         let value = env
             .new_string(address)
@@ -831,8 +825,8 @@ pub(crate) fn clear_pending_pin(address: &str) {
         env.call_static_method(
             class,
             "clearPendingPin",
-            "(Ljava/lang/String;)V",
-            &[JValue::Object(&value)],
+            "(Ljava/lang/String;J)V",
+            &[JValue::Object(&value), JValue::Long(token)],
         )
         .map_err(|error| failure(env, "clearPendingPin", error))?;
         Ok(())
@@ -1116,11 +1110,19 @@ pub extern "system" fn Java_dev_blengine_bleng_rust_BlengSeam_nativeServicesDisc
     client: jlong,
     status: jint,
     topology: JByteArray<'_>,
+    invalidated: jni::sys::jboolean,
 ) {
     entry("nativeServicesDiscovered", &mut env, |env| {
         let blob = callback_bytes(env, &topology);
         forward_gatt_actions(ClientId(client), |state, connection, events| {
-            crate::link::on_services_discovered(state, connection, status, &blob, events)
+            crate::link::on_services_discovered(
+                state,
+                connection,
+                status,
+                &blob,
+                invalidated != 0,
+                events,
+            )
         });
     });
 }

@@ -9,7 +9,7 @@ from typing import Any
 
 from tests.peripherals.nrf52840.fixture_profile import ProfileView, load_slot_profile
 from tools.rf import android_session, targets
-from tools.rf.receipt import require_receipt
+from tools.rf.receipt import require_receipt, require_shutdown_resources
 from tools.scenes import dashboard, receipts
 
 TESTS = Path(__file__).resolve().parents[2] / "tests"
@@ -111,6 +111,7 @@ def require_completion(
     plan: dict[str, Any], receipt: dict[str, Any], driver: str, *, mode: str
 ) -> None:
     require_receipt(receipt, driver=driver, steps=len(plan["steps"]))
+    require_shutdown_resources(receipt, driver)
     dashboard.require_completion(plan, receipt, driver, mode=mode)
 
 
@@ -128,6 +129,7 @@ def verify_pair(
     if plan.get("sequenced_handoffs") is not True or plan != expected_plan:
         raise RuntimeError("invalid Dashboard pair plan")
     require_receipt(receipt, driver=driver, steps=len(plan["steps"]))
+    require_shutdown_resources(receipt, driver)
     dashboard.verify_pair(
         plan, receipt, driver, target["readUuid"], bytes.fromhex(target["expectedHex"])
     )

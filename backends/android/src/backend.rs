@@ -130,6 +130,9 @@ impl AndroidBackend {
                 "cannot release the adapter-state receiver"
             );
         }
+        for (address, token) in cleanup.bond_pins {
+            jni_bridge::clear_pending_pin(&address, token);
+        }
         if let Err(error) = jni_bridge::sync_bond_watch(&self.shared) {
             tracing::warn!(
                 target: "bleng_backend_android::bond",
@@ -198,6 +201,7 @@ impl AndroidBackend {
                 if self.active {
                     self.shared.act(|state, _events| {
                         state.initializing = false;
+                        state.init_command = None;
                         state.adapter_changed_during_init = false;
                     });
                     let _ = jni_bridge::sync_adapter_watch(self.shared);
@@ -217,6 +221,7 @@ impl AndroidBackend {
                 return Err(invalid_state("the Android backend is already initialized"));
             }
             state.initializing = true;
+            state.init_command = Some(command.command_id);
             state.adapter_changed_during_init = false;
             Ok(())
         })?;
@@ -245,6 +250,7 @@ impl AndroidBackend {
         };
         let result = self.shared.act(|state, events| {
             state.initializing = false;
+            state.init_command = None;
             init_guard.active = false;
             if state.disposed {
                 state.adapter_changed_during_init = false;
@@ -460,17 +466,32 @@ impl AndroidBackend {
             .and_then(|options| options.scan_mode)
             .map(mapper::scan_mode)
             .unwrap_or(i32::MIN);
-        let phy = android
-            .and_then(|options| options.phy)
-            .map(mapper::scan_phy)
-            .unwrap_or(-1);
+        let requested_phy = android.and_then(|options| options.phy);
+        let phy = match requested_phy {
+            None => -1,
+            Some(requested) => mapper::scan_phy(requested).ok_or_else(|| {
+                CommandDispatchError::NotSupported {
+                    detail: "Android ScanSettings.Builder.setPhy() only supports primary advertising PHYs (LE 1M and LE Coded), not LE 2M".to_owned(),
+                }
+            })?,
+        };
         let report_delay_ms = android
             .and_then(|options| options.report_delay_ms)
             .unwrap_or(0);
-        let legacy = android
-            .and_then(|options| options.legacy)
-            .map(|legacy| if legacy { 1 } else { 0 })
-            .unwrap_or(-1);
+        if requested_phy == Some(bleng_core::AndroidScanPhy::LeCoded)
+            && android.and_then(|options| options.legacy) == Some(true)
+        {
+            return Err(CommandDispatchError::InvalidRequest {
+                detail: "Android LE Coded scanning requires legacy=false (extended advertising)"
+                    .to_owned(),
+            });
+        }
+        let legacy = match android.and_then(|options| options.legacy) {
+            Some(true) => 1,
+            Some(false) => 0,
+            None if requested_phy == Some(bleng_core::AndroidScanPhy::LeCoded) => 0,
+            None => -1,
+        };
 
         // Register the scan before JNI so fast scan callbacks cannot be dropped.
         let client = self.shared.act(|state, _events| {
@@ -679,6 +700,7 @@ impl AndroidBackend {
                     crate::link::on_connect_dispatch_failed(
                         state,
                         command.connection_id.value,
+                        client,
                         command.command_id,
                         &error,
                         events,
@@ -742,13 +764,23 @@ impl AndroidBackend {
                         },
                     });
                     events.push(command_completed(command.command_id, None));
-                    let (clear_pin, unwatch) = state
-                        .remove_pending_bond(&link.address)
-                        .map(|pending| {
-                            events.push(command_completed(pending.command, Some(retirement)));
-                            (Some(link.address.clone()), state.pending_bonds.is_empty())
+                    let (clear_pin, unwatch) = if state
+                        .pending_bonds
+                        .get(&link.address)
+                        .is_some_and(|pending| {
+                            pending.kind == BondRequestKind::Create
+                                && pending.connection == command.connection_id.value
                         })
-                        .unwrap_or((None, false));
+                        && let Some(pending) = state.remove_pending_bond(&link.address)
+                    {
+                        events.push(command_completed(pending.command, Some(retirement)));
+                        (
+                            Some((link.address.clone(), pending.pin_token)),
+                            state.pending_bonds.is_empty(),
+                        )
+                    } else {
+                        (None, false)
+                    };
                     return Ok((link.client, true, clear_pin, unwatch));
                 }
                 LinkPhase::Connected => {}
@@ -773,10 +805,8 @@ impl AndroidBackend {
         })?;
         let (client, closed_immediately, clear_pin, unwatch_bonds) = client;
         if closed_immediately {
-            if let Some(address) = clear_pin
-                && jni_bridge::is_current_backend(&self.shared)
-            {
-                jni_bridge::clear_pending_pin(&address);
+            if let Some((address, token)) = clear_pin {
+                jni_bridge::clear_pending_pin(&address, token);
             }
             if unwatch_bonds {
                 let _ = jni_bridge::sync_bond_watch(&self.shared);
@@ -1247,7 +1277,12 @@ impl BleBackend for AndroidBackend {
         request: CancelOperationRequest,
     ) -> Result<CancelOutcome, CommandDispatchError> {
         let (outcome, actions) = self.shared.act(|state, events| {
-            require_ready(state)?;
+            if state.disposed {
+                return Err(CommandDispatchError::Closed);
+            }
+            if !state.initialized && !state.initializing {
+                return Err(invalid_state("the Android backend is not initialized"));
+            }
             Ok(crate::io::cancel_queued(
                 state,
                 request.target_command_id,
@@ -1312,7 +1347,7 @@ impl AndroidBackend {
         // Record the request first, then reconcile the receiver against it: watching follows the
         // pending set (level-triggered, under one gate), so a concurrent completion that empties the
         // set cannot unregister the receiver after this request registered it.
-        self.shared.act(|state, _events| {
+        let started_token = self.shared.act(|state, _events| {
             require_ready(state)?;
             let Some(link) = state.links.get(&connection.value) else {
                 return Err(invalid_state(
@@ -1328,8 +1363,14 @@ impl AndroidBackend {
                 ));
             }
             let _ = state.insert_pending_bond(address.clone(), command, connection.value, kind);
-            Ok(())
+            let pin_token = state
+                .pending_bonds
+                .get(&address)
+                .map(|pending| pending.pin_token)
+                .expect("inserted pending bond");
+            Ok(pin_token)
         })?;
+        let pin_token = started_token;
         let started = jni_bridge::sync_bond_watch(&self.shared).and_then(|()| {
             let still_active = self.shared.act(|state, _events| {
                 !state.disposed
@@ -1342,16 +1383,15 @@ impl AndroidBackend {
                 return Ok(());
             }
             match kind {
-                BondRequestKind::Create => jni_bridge::create_bond(&address, pin.as_deref()),
+                BondRequestKind::Create => {
+                    jni_bridge::create_bond(&address, pin_token, pin.as_deref())
+                }
                 BondRequestKind::Remove => jni_bridge::remove_bond(&address),
             }
         });
         if let Err(error) = started {
-            if kind == BondRequestKind::Create
-                && pin.is_some()
-                && jni_bridge::is_current_backend(&self.shared)
-            {
-                jni_bridge::clear_pending_pin(&address);
+            if kind == BondRequestKind::Create && pin.is_some() {
+                jni_bridge::clear_pending_pin(&address, pin_token);
             }
             self.shared.act(|state, events| {
                 if state
@@ -1380,8 +1420,8 @@ impl AndroidBackend {
                         .get(&address)
                         .is_some_and(|pending| pending.command == command)
             });
-            if !still_active && jni_bridge::is_current_backend(&self.shared) {
-                jni_bridge::clear_pending_pin(&address);
+            if !still_active {
+                jni_bridge::clear_pending_pin(&address, pin_token);
             }
         }
         Ok(())
@@ -1717,7 +1757,10 @@ pub(crate) fn adopt_adapter_with_actions(
             for (address, mut pending) in state.pending_bonds.drain() {
                 pending.watchdog.disarm(timers.as_ref(), pending.connection);
                 events.push(command_completed(pending.command, Some(link_error.clone())));
-                actions.push(crate::io::NativeAction::ClearPendingPin(address));
+                actions.push(crate::io::NativeAction::ClearPendingPin {
+                    address,
+                    token: pending.pin_token,
+                });
             }
             actions.push(crate::io::NativeAction::UnwatchBonds);
         }

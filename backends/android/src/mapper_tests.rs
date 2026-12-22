@@ -72,9 +72,9 @@ fn scanner_tuning_keeps_the_callers_choice() {
     assert_eq!(scan_mode(AndroidScanMode::Balanced), 1);
     assert_eq!(scan_mode(AndroidScanMode::LowLatency), 2);
     assert_eq!(scan_mode(AndroidScanMode::Opportunistic), -1);
-    assert_eq!(scan_phy(AndroidScanPhy::Le1m), 1);
-    assert_eq!(scan_phy(AndroidScanPhy::Le2m), 2);
-    assert_eq!(scan_phy(AndroidScanPhy::LeCoded), 3);
+    assert_eq!(scan_phy(AndroidScanPhy::Le1m), Some(1));
+    assert_eq!(scan_phy(AndroidScanPhy::Le2m), None);
+    assert_eq!(scan_phy(AndroidScanPhy::LeCoded), Some(3));
 }
 
 #[test]

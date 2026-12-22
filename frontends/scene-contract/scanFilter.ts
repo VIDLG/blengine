@@ -112,3 +112,53 @@ export function parseHexPayload(text: string): Uint8Array | undefined {
   }
   return out
 }
+
+export interface AdvertisementSummaryInput {
+  readonly localName?: string | null | undefined
+  readonly rssi?: number | null | undefined
+  readonly connectable?: boolean | null | undefined
+  readonly services: readonly string[]
+  readonly manufacturerData?: readonly {
+    readonly companyId: number
+    readonly payload: Uint8Array
+  }[] | null | undefined
+  readonly serviceData?: readonly {
+    readonly serviceUuid: string
+    readonly payload: Uint8Array
+  }[] | null | undefined
+}
+
+function formatLimitedList(values: readonly string[], limit: number): string {
+  const head = values.slice(0, limit).map(value => value.slice(0, 160)).join(', ') || 'none'
+  return `${head}${values.length > limit ? ` (+${values.length - limit} omitted)` : ''}`
+}
+
+/**
+ * Format one advertisement observation into the bounded multi-line summary shared by
+ * React Native and Tauri scene harnesses.
+ */
+export function formatAdvertisementSummary(input: AdvertisementSummaryInput): string {
+  const mfg = input.manufacturerData ?? []
+  const svc = input.serviceData ?? []
+  const manufacturers = mfg
+    .slice(0, 4)
+    .map(item => `company=${item.companyId}: ${formatBinaryBytes(item.payload)}`)
+  const serviceData = svc
+    .slice(0, 4)
+    .map(item => `service=${item.serviceUuid.slice(0, 160)}: ${formatBinaryBytes(item.payload)}`)
+  const name =
+    input.localName === null || input.localName === undefined
+      ? 'not reported'
+      : JSON.stringify(input.localName.slice(0, 160))
+  const rssi = input.rssi ?? 'not reported'
+  const connectable =
+    input.connectable === null || input.connectable === undefined
+      ? 'not reported'
+      : String(input.connectable)
+  return (
+    `name=${name}; rssi=${rssi}; connectable=${connectable}\n` +
+    `services=${formatLimitedList(input.services, 8)}\n` +
+    `manufacturer=${manufacturers.join(', ') || 'none'}${mfg.length > 4 ? ' (more omitted)' : ''}\n` +
+    `service data=${serviceData.join(', ') || 'none'}${svc.length > 4 ? ' (more omitted)' : ''}`
+  )
+}

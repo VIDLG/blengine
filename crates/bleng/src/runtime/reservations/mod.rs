@@ -106,6 +106,11 @@ impl ReservationCoordinator {
             pub(super) fn is_foreign_disconnect(&self, event: &BleEvent) -> bool;
             pub(super) fn accepted_command_ids(&self, connection_id: ConnectionId) -> Vec<CommandId>;
             pub(super) fn disconnect_command(&self, connection_id: ConnectionId) -> Option<CommandId>;
+            pub(super) fn matches_disconnect_command(
+                &self,
+                connection_id: ConnectionId,
+                command_id: CommandId,
+            ) -> bool;
             pub(super) fn survives_disconnect(
                 &self,
                 connection_id: ConnectionId,
@@ -465,7 +470,9 @@ impl ReservationCoordinator {
         }
     }
 
-    pub(super) fn advance_and_retire(&mut self) -> Result<Vec<ConnectionId>, WaiterError> {
+    pub(super) fn advance_and_retire(
+        &mut self,
+    ) -> Result<Vec<(ConnectionId, CommandId)>, WaiterError> {
         let initialization = self.initialization.advance_after_settlement();
         let mut retired = Vec::new();
         if let Ok(Some(command_id)) = &initialization {
@@ -497,4 +504,43 @@ pub(super) fn is_connection_lost(event: &BleEvent, expected: ConnectionId) -> bo
             result: ConnectionStateResult::Err { .. },
         } if *connection_id == expected
     )
+}
+
+pub(super) fn has_earlier_subscription_terminal(
+    events: &[BleEvent],
+    connection: ConnectionId,
+    session: GattSessionId,
+    subscription: SubscriptionId,
+) -> bool {
+    events.iter().any(|event| {
+        is_connection_lost(event, connection)
+            || matches!(
+                event,
+                BleEvent::ConnectionStateChanged {
+                    connection_id,
+                    result: ConnectionStateResult::Err { .. },
+                    ..
+                } if *connection_id == connection
+            )
+            || matches!(
+                event,
+                BleEvent::GattInvalidated {
+                    connection_id,
+                    gatt_session_id,
+                    ..
+                } if *connection_id == connection && *gatt_session_id == session
+            )
+            || matches!(
+                event,
+                BleEvent::NotificationStateChanged {
+                    connection_id,
+                    gatt_session_id,
+                    subscription_id: sub_id,
+                    state: bleng_core::NotificationState::Disabled,
+                    ..
+                } if *connection_id == connection
+                    && *gatt_session_id == session
+                    && *sub_id == subscription
+            )
+    })
 }

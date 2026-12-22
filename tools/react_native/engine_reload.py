@@ -64,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     status = 1
+    primary_error: BaseException | None = None
+    cleanup_errors: list[str] = []
     try:
         scope.prep()
         command = [
@@ -88,9 +90,22 @@ def main(argv: list[str] | None = None) -> int:
             str(args.timeout),
         ]
         status = subprocess.run(command, cwd=PROJECT_ROOT, check=False).returncode
+        if status != 0:
+            primary_error = RuntimeError(
+                f"Android instrumentation exited with code {status}"
+            )
+    except BaseException as error:
+        primary_error = error
+        raise
     finally:
-        scope.finish()
+        cleanup_errors = scope.finish(primary_error)
 
+    if cleanup_errors:
+        print(
+            "engine_reload_gate=cleanup_failed " + "; ".join(cleanup_errors),
+            file=sys.stderr,
+        )
+        status = status or 2
     print(f"engine_reload_gate={'passed' if status == 0 else 'failed'} run_id={run_id}")
     return status
 

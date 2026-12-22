@@ -23,7 +23,7 @@ use super::{
     messages::{BeginItem, CancellationResolved, DispatchResolved, InboxItem, InternalCompletion},
     reservations::{
         CancellationDecision, CancellationStart, DispatchAction, GattAccess, PublicationDecision,
-        ReservationCoordinator, is_connection_lost,
+        ReconciliationFault, ReservationCoordinator, is_connection_lost,
     },
     shared::{IdGenerator, OperationSubmission},
 };
@@ -593,6 +593,19 @@ impl BlengActor {
         match self.reservations.gate_event(event) {
             Ok(Some(event)) => self.process_event(event),
             Ok(None) => {}
+            Err(ReconciliationFault::NotificationOverflow {
+                connection_id,
+                gatt_session_id,
+                subscription_id,
+                characteristic_id,
+            }) => {
+                self.observations.fail_notification_overflow(
+                    connection_id,
+                    gatt_session_id,
+                    subscription_id,
+                    characteristic_id,
+                );
+            }
             Err(fault) => {
                 tracing::error!(
                     ?fault,
@@ -619,7 +632,8 @@ impl BlengActor {
         if result.is_err()
             && let Some(connection_id) = self.reservations.disconnect_connection(command_id)
         {
-            self.observations.clear_operator_disconnect(connection_id);
+            self.observations
+                .clear_operator_disconnect(connection_id, None);
         }
         let resolution = self.reservations.resolve_dispatch(command_id, &result);
         if result.is_ok()
@@ -670,6 +684,20 @@ impl BlengActor {
                 Ok(None) | Err(_) => return,
             },
             Ok(PublicationDecision::Defer | PublicationDecision::Suppress) => event,
+            Ok(PublicationDecision::OverflowNotification {
+                connection_id,
+                gatt_session_id,
+                subscription_id,
+                characteristic_id,
+            }) => {
+                self.observations.fail_notification_overflow(
+                    connection_id,
+                    gatt_session_id,
+                    subscription_id,
+                    characteristic_id,
+                );
+                return;
+            }
             Err(fault) => {
                 tracing::error!(
                     ?fault,
@@ -698,8 +726,18 @@ impl BlengActor {
     }
 
     fn settle_event_waiters(&mut self, event: &BleEvent) {
-        if let BleEvent::ConnectionStateChanged { connection_id, .. } = event {
-            if is_connection_lost(event, *connection_id) {
+        if let BleEvent::ConnectionStateChanged {
+            command_id,
+            connection_id,
+            result,
+        } = event
+        {
+            let disconnect_failed = matches!(result, bleng_core::ConnectionStateResult::Err { .. })
+                && command_id.is_some_and(|cmd| {
+                    self.reservations
+                        .matches_disconnect_command(*connection_id, cmd)
+                });
+            if is_connection_lost(event, *connection_id) || disconnect_failed {
                 let command_ids = self.reservations.accepted_command_ids(*connection_id);
                 for command_id in &command_ids {
                     if self
@@ -711,8 +749,11 @@ impl BlengActor {
                     if let Some(completion) = self.reservations.command_completion(*command_id)
                         && !completion.is_completed()
                     {
+                        // Confirm completion for cancel() accounting without stamping StartFailed:
+                        // the `ConnectionStateChanged` link-loss event itself delivers
+                        // `ConnectionClosed` / `ConnectionLost` to coupled observation lanes once
+                        // published, even if temporarily deferred behind a sibling cancellation.
                         completion.confirm_completed();
-                        completion.record_outcome(false, false);
                     }
                 }
                 self.waiters.disconnect_commands(command_ids);
@@ -734,8 +775,9 @@ impl BlengActor {
     fn advance_and_retire_reservations(&mut self) {
         match self.reservations.advance_and_retire() {
             Ok(failed_disconnects) => {
-                for connection_id in failed_disconnects {
-                    self.observations.clear_operator_disconnect(connection_id);
+                for (connection_id, command_id) in failed_disconnects {
+                    self.observations
+                        .clear_operator_disconnect(connection_id, Some(command_id));
                 }
             }
             Err(_) => self.lifecycle.fault(),

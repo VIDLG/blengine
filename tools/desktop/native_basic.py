@@ -17,7 +17,7 @@ from tests.peripherals.nrf52840.nrfix_controller import (
 from tools.desktop import scene_host
 from tools.io.document import write_document
 from tools.local_config import LOCAL_CONFIG_PATH, PROJECT_ROOT
-from tools.scenes import dashboard, plan_schema, receipts
+from tools.scenes import plan_schema
 
 SCENES = ("radio-connect", "radio-gatt", "radio-io", "radio-write-commit")
 
@@ -65,7 +65,8 @@ def run_case(
     root.mkdir(parents=True, exist_ok=False)
     inputs = slot_config.resolve_inputs(config, "a")
     plan["run_id"] = str(uuid.uuid4())
-    plan["sequenced_handoffs"] = False
+    if not browser:
+        plan["sequenced_handoffs"] = False
     write_document(root / "plan.json", plan)
 
     owner = _owner(
@@ -79,9 +80,23 @@ def run_case(
         owner.start()
         owner.wait_advertising(timeout=30)
         result = scene_host.run_host(root, binary, plan, browser=browser)
-        dashboard.require_completion(
-            plan, result, receipts.TAURI.driver_name, mode="dashboard"
-        )
+        if browser:
+            receipt = result.get("receipt")
+            observations = (
+                receipt.get("observations") if isinstance(receipt, dict) else None
+            )
+            if not isinstance(observations, dict):
+                raise RuntimeError("browser receipt missing observations map")
+            for step in plan["steps"]:
+                if step.get("op") != "read":
+                    continue
+                label = step["as"]
+                if label not in observations or (
+                    not step.get("optional") and observations[label] is None
+                ):
+                    raise RuntimeError(
+                        f"browser receipt missing read observation {label!r}"
+                    )
         close = require_clean_close(owner.finish(timeout=75), f"native {scene}")
         write_document(root / "native-basic.json", {"scene": scene, "close": close})
         return close

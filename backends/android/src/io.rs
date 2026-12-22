@@ -24,8 +24,11 @@ pub(crate) enum NativeAction {
     ClearNotification(NotificationTicket),
     /// The pending bond set emptied: reconcile the bond-state receiver against it.
     UnwatchBonds,
-    /// Clear and zero any pending pairing PIN staged in `BlengSeam.pendingPins` for this address.
-    ClearPendingPin(String),
+    /// Clear and zero any pending pairing PIN staged in `BlengSeam.pendingPins` for this request.
+    ClearPendingPin {
+        address: String,
+        token: i64,
+    },
     /// Stop the active framework LE scan (for example when the radio powers off).
     StopScan(ClientId),
     DriveIo(u64),
@@ -444,6 +447,9 @@ pub(crate) fn cancel_queued(
     target: CommandId,
     events: &mut Vec<BleEvent>,
 ) -> (CancelOutcome, Vec<NativeAction>) {
+    if state.init_command == Some(target) {
+        return (CancelOutcome::NotCancellable, Vec::new());
+    }
     if state
         .pending_bonds
         .values()

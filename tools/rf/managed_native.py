@@ -16,12 +16,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 import time
 import traceback
 import uuid
 from builtins import BaseExceptionGroup
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ from tools.io import host_command
 from tools.io.digest import sha256_file
 from tools.io.evidence_io import check_deadline, require
 from tools.local_config import LOCAL_CONFIG_PATH, PROJECT_ROOT
+from tools.platform.ios.device import canonical_physical_udid
 from tools.rf import android_session, evidence, ios_runner, targets
 from tools.rf import sequence as seq
 from tools.rf.inproc_driver import (
@@ -47,8 +49,17 @@ from tools.rf.inproc_driver import (
 )
 from tools.rf.native_codec import PROFILES_DIR, hex_digest
 
-MAX_SCENE_SECONDS = 2400
+DEFAULT_SCENE_TIMEOUT_SECONDS = 600.0
+DEFAULT_PREPARATION_SECONDS = 60.0
 DEFAULT_LEASE_SECONDS = 300
+
+
+def _max_session_seconds(platform: str) -> int:
+    return (
+        ios_runner.MAX_TOTAL_SECONDS
+        if platform == "ios"
+        else android_session.MAX_TOTAL_SECONDS
+    )
 
 
 def inspect_dk(spec: GattOwnerSpec, *, timeout: float = 30.0) -> dict[str, Any]:
@@ -79,14 +90,14 @@ def inspect_dk(spec: GattOwnerSpec, *, timeout: float = 30.0) -> dict[str, Any]:
 
 
 def _resolve_dk_spec(args: argparse.Namespace) -> tuple[GattOwnerSpec, Path]:
-    cli_path = Path(args.native_cli[0]).resolve()
+    cli_path = Path(args.native_cli[0]).absolute()
     cli_pin = hex_digest(args.native_cli[1], "native-cli sha256")
-    manifest_path = Path(args.manifest[0]).resolve()
+    manifest_path = Path(args.manifest[0]).absolute()
     manifest_pin = hex_digest(args.manifest[1], "manifest sha256")
     if args.port and args.probe_serial:
         port, probe_serial = args.port, args.probe_serial
         profile_path = (
-            Path(args.profile).resolve()
+            Path(args.profile).absolute()
             if args.profile
             else PROFILES_DIR / "multifunction-rf-v2-a.json"
         )
@@ -94,7 +105,7 @@ def _resolve_dk_spec(args: argparse.Namespace) -> tuple[GattOwnerSpec, Path]:
         inputs = slot_config.resolve_inputs(args.config, "a")
         port = args.port or inputs.port
         probe_serial = args.probe_serial or inputs.probe_serial
-        profile_path = Path(args.profile).resolve() if args.profile else inputs.profile
+        profile_path = Path(args.profile).absolute() if args.profile else inputs.profile
     spec = GattOwnerSpec(
         cli=cli_path,
         cli_sha256=cli_pin,
@@ -117,7 +128,7 @@ def _parse_args(
     )
     parser.add_argument("--device", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--timeout", type=float, default=600.0)
+    parser.add_argument("--timeout", type=float, default=None)
     parser.add_argument("--cleanup-seconds", type=float, default=90.0)
     parser.add_argument("--lease-seconds", type=int, default=DEFAULT_LEASE_SECONDS)
     parser.add_argument("--authorize-install", action="store_true", required=True)
@@ -172,8 +183,8 @@ def _parse_args(
     if len(names) != len(set(names)):
         parser.error("repeated native argument")
     args = parser.parse_args(argv)
-    if not 0 < args.timeout <= MAX_SCENE_SECONDS:
-        parser.error("invalid native scene timeout")
+    if not (math.isfinite(args.cleanup_seconds) and args.cleanup_seconds > 0):
+        parser.error("invalid --cleanup-seconds value")
     args.output = args.output.absolute()
     args.surface = surface
     args.platform = platform
@@ -188,6 +199,27 @@ def _parse_args(
     )
     if not args.order:
         parser.error("no scenes selected")
+    max_seconds = _max_session_seconds(platform)
+    if args.timeout is None:
+        if mode == "sequence":
+            args.timeout = seq.session_budget(
+                args.order,
+                DEFAULT_SCENE_TIMEOUT_SECONDS,
+                preparation_seconds=DEFAULT_PREPARATION_SECONDS,
+                max_total=float(max_seconds),
+            )
+        else:
+            scene_floor = seq.scene_budget(
+                evidence.SCENES[args.scene],
+                DEFAULT_SCENE_TIMEOUT_SECONDS,
+                preparation_seconds=DEFAULT_PREPARATION_SECONDS,
+            )
+            args.timeout = min(
+                float(max_seconds),
+                DEFAULT_SCENE_TIMEOUT_SECONDS if scene_floor is None else scene_floor,
+            )
+    elif not (math.isfinite(args.timeout) and 0 < args.timeout <= max_seconds):
+        parser.error("invalid native scene timeout")
     return args
 
 
@@ -255,14 +287,27 @@ def _run_one_scene(
         )
 
     observations: list[str] = []
+    candidate_checkpoint: Callable[[], None] | None = None
 
-    def require_app_authority() -> None:
+    def require_phone_owner() -> None:
         check_deadline(deadline)
         session.phone.require_owner()
 
+    def require_scene_checkpoint() -> None:
+        require_phone_owner()
+        if candidate_checkpoint is not None:
+            candidate_checkpoint()
+
+    def require_handoff_authority() -> None:
+        require_phone_owner()
+        scan_authority = getattr(session.candidate, "require_scan_authority", None)
+        if callable(scan_authority):
+            scan_authority()
+
     with NrfixGattController(spec) as controller:
+        check_deadline(deadline)
         adv_event = controller.wait_advertising(
-            timeout=min(30.0, deadline - time.monotonic())
+            timeout=min(30.0, max(1.0, deadline - time.monotonic()))
         )
         driver.require_handoff(
             platform=args.platform,
@@ -272,9 +317,13 @@ def _run_one_scene(
             app_id=session.app_id,
             deadline=deadline,
         )
-        driver.bind(
-            session.candidate, require_owner=require_app_authority, deadline=deadline
+        bound = driver.bind(
+            session.candidate, require_owner=require_phone_owner, deadline=deadline
         )
+        if callable(bound):
+            candidate_checkpoint = bound
+        driver.arm(deadline)
+        require_scene_checkpoint()
         driver.drive(
             scene,
             {
@@ -283,9 +332,10 @@ def _run_one_scene(
                 "timeout": max(1.0, deadline - time.monotonic()),
                 "deadline": deadline,
                 "observations": observations,
-                "require_app_authority": require_app_authority,
+                "require_app_authority": require_handoff_authority,
             },
         )
+        require_scene_checkpoint()
         closing = require_clean_close(
             controller.finish(
                 timeout=min(75.0, max(10.0, deadline - time.monotonic()))
@@ -334,13 +384,22 @@ def run_managed(args: argparse.Namespace) -> dict[str, Any]:
         not args.output.exists(), f"refusing to reuse output directory: {args.output}"
     )
     spec, profile_path = _resolve_dk_spec(args)
+    local_profile_sha256 = sha256_file(profile_path)
     preflight = inspect_dk(spec)
+    require(
+        preflight.get("profile_sha256") == local_profile_sha256,
+        "local --profile SHA-256 does not match DK preflight attestation",
+    )
     args.output.mkdir(parents=True, mode=0o700, exist_ok=False)
+    if args.platform == "ios":
+        args.device = canonical_physical_udid(args.device)
     device_sha256 = evidence.device_digest(args.device)
 
     if args.platform == "ios":
-        app_path = args.app.resolve()
-        app_id, executable = ios_runner._app_identity(app_path)
+        app_path = args.app.absolute()
+        if app_path.is_symlink():
+            raise ValueError(f"iOS .app bundle must not be a symlink: {app_path}")
+        app_id, executable = ios_runner.app_identity(app_path)
         if args.app_id:
             app_id = args.app_id
         if args.executable:
@@ -369,7 +428,7 @@ def run_managed(args: argparse.Namespace) -> dict[str, Any]:
             device=args.device,
             app_id=args.app_id,
             activity=args.activity,
-            apk=args.apk.resolve(),
+            apk=args.apk.absolute(),
             apk_sha256=app_sha256,
             output_root=args.output,
             timeout=args.timeout,
@@ -408,15 +467,24 @@ def run_managed(args: argparse.Namespace) -> dict[str, Any]:
             if args.platform == "ios":
                 assert isinstance(session, ios_runner.IosSceneSession)
                 phone_release = ios_runner.close_ios_session(
-                    session, cleanup_seconds=args.cleanup_seconds
+                    session,
+                    cleanup_seconds=args.cleanup_seconds,
+                    primary_error=primary_error,
                 )
             else:
                 assert isinstance(session, android_session.AndroidSceneSession)
                 phone_release = android_session.close_android_session(
-                    session, cleanup_seconds=args.cleanup_seconds
+                    session,
+                    cleanup_seconds=args.cleanup_seconds,
+                    primary_error=primary_error,
                 )
         except BaseException as err:  # noqa: BLE001 -- preserve both primary and cleanup
             cleanup_error = err
+        if cleanup_error is None and phone_release.get("status") != "released":
+            cleanup_error = RuntimeError(
+                "phone session cleanup did not release cleanly: "
+                + repr(phone_release.get("cleanup_errors", []))
+            )
         if primary_error is not None and cleanup_error is not None:
             raise BaseExceptionGroup(
                 "managed native RF and session cleanup failed",
@@ -452,7 +520,10 @@ def run_cli(surface: Surface, platform: str, mode: str, argv: Sequence[str]) -> 
     try:
         doc = run_managed(args)
     except BaseException as error:
-        if isinstance(error, (KeyboardInterrupt, SystemExit)):
+        if isinstance(error, (KeyboardInterrupt, SystemExit)) or (
+            isinstance(error, BaseExceptionGroup)
+            and error.subgroup((KeyboardInterrupt, SystemExit)) is not None
+        ):
             raise
         traceback.print_exc(file=sys.stderr)
         print(f"managed_native=failed error={error}", file=sys.stderr)

@@ -84,12 +84,16 @@ pub(crate) fn scan_mode(mode: AndroidScanMode) -> i32 {
     }
 }
 
-/// `android.bluetooth.le.ScanSettings.PHY_LE_*`.
-pub(crate) fn scan_phy(phy: AndroidScanPhy) -> i32 {
+/// `android.bluetooth.le.ScanSettings.Builder.setPhy(int)`.
+///
+/// Bluetooth 5 primary advertising channels only support LE 1M (`1`) and LE Coded (`3`).
+/// `LE 2M` is valid only for secondary extended packets / connections and is rejected by Android's
+/// `ScanSettings.Builder.setPhy()`, so `AndroidScanPhy::Le2m` returns `None`.
+pub(crate) fn scan_phy(phy: AndroidScanPhy) -> Option<i32> {
     match phy {
-        AndroidScanPhy::Le1m => 1,
-        AndroidScanPhy::Le2m => 2,
-        AndroidScanPhy::LeCoded => 3,
+        AndroidScanPhy::Le1m => Some(1),
+        AndroidScanPhy::Le2m => None,
+        AndroidScanPhy::LeCoded => Some(3),
     }
 }
 
@@ -180,14 +184,7 @@ pub(crate) fn scan_failed_error(error_code: i32) -> BleEventError {
 pub(crate) fn gatt_status_error(status: i32, is_att_operation: bool) -> BleEventError {
     let (category, att_code) = if is_att_operation {
         let is_att = (0x01..=0x7f).contains(&status);
-        let category = match status {
-            0x06 => BleErrorCategory::NotSupported,
-            0x05 | 0x08 | 0x0c | 0x0f => BleErrorCategory::Permission,
-            0x01 | 0x02 | 0x03 | 0x04 | 0x07 | 0x0a | 0x0b | 0x0d | 0x10 => {
-                BleErrorCategory::Protocol
-            }
-            _ => BleErrorCategory::Gatt,
-        };
+        let category = bleng_backend_kit::att_error_category(status, BleErrorCategory::Gatt);
         (category, is_att.then_some(status))
     } else {
         let category = match status {

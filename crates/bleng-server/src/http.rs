@@ -266,6 +266,8 @@ enum HttpReadState {
         deadline: Pin<Box<tokio::time::Sleep>>,
         response_head: [u8; 12],
         response_head_len: usize,
+        /// Tracks trailing `\r\n\r\n` bytes while skipping an interim `HTTP/1.1 100` response.
+        interim_crlf_state: u8,
     },
     /// WebSocket `101 Switching Protocols` written: HTTP timeout is permanently disarmed.
     Upgraded,
@@ -286,6 +288,7 @@ impl BoundedHttpStream {
                 deadline: Box::pin(tokio::time::sleep(header_read_timeout)),
                 response_head: [0u8; 12],
                 response_head_len: 0,
+                interim_crlf_state: 0,
             },
         }
     }
@@ -322,18 +325,41 @@ impl AsyncWrite for BoundedHttpStream {
             && let HttpReadState::Http {
                 response_head,
                 response_head_len,
+                interim_crlf_state,
                 ..
             } = &mut this.state
         {
             const UPGRADE_PREFIX: &[u8; 12] = b"HTTP/1.1 101";
-            let remaining = UPGRADE_PREFIX.len().saturating_sub(*response_head_len);
-            let take = written.min(remaining);
-            if take > 0 {
-                response_head[*response_head_len..*response_head_len + take]
-                    .copy_from_slice(&buf[..take]);
-                *response_head_len += take;
-                if *response_head_len == UPGRADE_PREFIX.len() && response_head == UPGRADE_PREFIX {
-                    this.state = HttpReadState::Upgraded;
+            const CONTINUE_PREFIX: &[u8; 12] = b"HTTP/1.1 100";
+            for &byte in &buf[..written] {
+                if *response_head_len < UPGRADE_PREFIX.len() {
+                    response_head[*response_head_len] = byte;
+                    *response_head_len += 1;
+                    if *response_head_len == UPGRADE_PREFIX.len() {
+                        if response_head == UPGRADE_PREFIX {
+                            this.state = HttpReadState::Upgraded;
+                            break;
+                        }
+                        if response_head == CONTINUE_PREFIX {
+                            *interim_crlf_state = 1;
+                        }
+                    }
+                } else if *interim_crlf_state > 0 {
+                    // Advance until the `\r\n\r\n` end of the interim 100 Continue response,
+                    // then inspect the real final status line (`HTTP/1.1 101` etc.).
+                    *interim_crlf_state = match (*interim_crlf_state, byte) {
+                        (1, b'\r') => 2,
+                        (2, b'\n') => 3,
+                        (3, b'\r') => 4,
+                        (4, b'\n') => {
+                            *response_head_len = 0;
+                            0
+                        }
+                        (_, b'\r') => 2,
+                        _ => 1,
+                    };
+                } else {
+                    break;
                 }
             }
         }

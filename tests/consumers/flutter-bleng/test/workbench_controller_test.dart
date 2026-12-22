@@ -134,8 +134,16 @@ class _FakeGattDiscovery implements ffi.CentralGattDiscovery {
 }
 
 class _FakeDisconnect implements ffi.CentralDisconnect {
+  _FakeDisconnect([this.gate]);
+  final Completer<void>? gate;
+
   @override
-  Future<void> wait({required int timeoutMs}) async {}
+  Future<void> wait({required int timeoutMs}) async {
+    if (gate != null) {
+      await gate!.future;
+    }
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -145,6 +153,7 @@ class _FakeConnection implements ffi.CentralConnection {
   final _FakeGattSession gattSession;
   final Completer<ffi.ForeignConnectionEnd> endCompleter =
       Completer<ffi.ForeignConnectionEnd>();
+  Completer<void>? disconnectGate;
 
   @override
   Future<ffi.ForeignConnectionEnd> awaitEnd({required int timeoutMs}) =>
@@ -155,19 +164,25 @@ class _FakeConnection implements ffi.CentralConnection {
       _FakeGattDiscovery(gattSession);
 
   @override
-  ffi.CentralDisconnect beginDisconnect() => _FakeDisconnect();
+  ffi.CentralDisconnect beginDisconnect() => _FakeDisconnect(disconnectGate);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _FakeConnect implements ffi.CentralConnect {
-  _FakeConnect(this.connection);
+  _FakeConnect(this.connection, {this.gate});
   final _FakeConnection connection;
+  final Completer<void>? gate;
 
   @override
-  Future<ffi.CentralConnection> wait({required int timeoutMs}) async =>
-      connection;
+  Future<ffi.CentralConnection> wait({required int timeoutMs}) async {
+    if (gate != null) {
+      await gate!.future;
+    }
+    return connection;
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -175,14 +190,19 @@ class _FakeConnect implements ffi.CentralConnect {
 class _FakePeripheral implements ffi.CentralPeripheral {
   _FakePeripheral(this.connection);
   final _FakeConnection connection;
+  Completer<void>? nextConnectGate;
 
   @override
   String key() => 'peer-1';
   @override
   String? localName() => _peerName;
   @override
-  ffi.CentralConnect beginConnect({required bool autoConnect}) =>
-      _FakeConnect(connection);
+  ffi.CentralConnect beginConnect({required bool autoConnect}) {
+    final gate = nextConnectGate;
+    nextConnectGate = null;
+    return _FakeConnect(connection, gate: gate);
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -336,6 +356,102 @@ void main() {
     expect(registry.getNode(WorkbenchIds.devicesQuery)!.disabled!(), isTrue);
     expect(registry.getNode(WorkbenchIds.gattRead)!.disabled!(), isTrue);
     expect(registry.getNode(WorkbenchIds.pullNotification)!.disabled!(), isTrue);
+
+    await controller.closeSession();
+    controller.dispose();
+  });
+
+  test('disconnect settles disconnect-wait even when awaitEnd fires first, and dispose while pending never throws', () async {
+    final gatt = _FakeGattSession();
+    final conn = _FakeConnection(gatt);
+    final peripheral = _FakePeripheral(conn);
+    final central = _FakeCentral(peripheral);
+    final registry = SceneHarnessRegistry();
+    final controller = WorkbenchController(
+      registry: registry,
+      createCentral: () => createBlengCentralForTesting(
+        lifecycle: _NoopLifecycle(),
+        centralFactory: () => central,
+      ),
+    );
+
+    await controller.startSession();
+    await controller.startScan();
+    await controller.pullNextScanEvent();
+    await controller.stopScan();
+    await controller.connectSelected();
+
+    // Simulate real Apple/Android ordering: `ConnectionStateChanged(Disconnected)` wakes
+    // `_watchConnectionEnd` (bumping `_linkEpoch`) BEFORE `disconnect.wait()` completes.
+    final disconnectGate = Completer<void>();
+    conn.disconnectGate = disconnectGate;
+    final disconnectFuture = controller.disconnect();
+    conn.endCompleter.complete(
+      ffi.ForeignConnectionEnd(reason: ConnectionEndReason.requested),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.linkState, 'disconnected');
+    disconnectGate.complete();
+    await disconnectFuture;
+
+    final ledger = controller.buildActionLedger();
+    expect(ledger, contains('disconnect-wait|succeeded'));
+    expect(ledger, isNot(contains('disconnect-wait|pending')));
+
+    // Start a pending scan pull and dispose the controller before it completes.
+    final pullGate = Completer<void>();
+    central.nextPullGate = pullGate;
+    await controller.startScan();
+    final pendingPull = controller.pullNextScanEvent();
+    controller.dispose();
+    pullGate.complete();
+    await pendingPull;
+  });
+
+  test('stale connectSelected across startScan reset cannot clobber active connect', () async {
+    final gatt = _FakeGattSession();
+    final conn = _FakeConnection(gatt);
+    final peripheral = _FakePeripheral(conn);
+    final central = _FakeCentral(peripheral);
+    final registry = SceneHarnessRegistry();
+    final controller = WorkbenchController(
+      registry: registry,
+      createCentral: () => createBlengCentralForTesting(
+        lifecycle: _NoopLifecycle(),
+        centralFactory: () => central,
+      ),
+    );
+
+    await controller.startSession();
+    await controller.startScan();
+    await controller.pullNextScanEvent();
+    await controller.stopScan();
+
+    // Start connectOp1 and suspend it while a new startScan() resets run fields.
+    final gate1 = Completer<void>();
+    peripheral.nextConnectGate = gate1;
+    final connect1 = controller.connectSelected();
+    expect(controller.linkState, 'connecting');
+
+    await controller.startScan();
+    await controller.pullNextScanEvent();
+    await controller.stopScan();
+
+    // Start connectOp2 and keep it pending while stale connectOp1 completes.
+    final gate2 = Completer<void>();
+    peripheral.nextConnectGate = gate2;
+    final connect2 = controller.connectSelected();
+    expect(controller.linkState, 'connecting');
+
+    gate1.complete();
+    await connect1;
+    // Stale connectOp1 must NOT flip linkState to 'connected' or clear connect2 pending state!
+    expect(controller.linkState, 'connecting');
+    expect(registry.getNode(WorkbenchIds.connectPeripheral)!.disabled!(), isTrue);
+
+    gate2.complete();
+    await connect2;
+    expect(controller.linkState, 'connected');
 
     await controller.closeSession();
     controller.dispose();

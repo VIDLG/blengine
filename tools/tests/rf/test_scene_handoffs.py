@@ -82,22 +82,39 @@ class InProcessHandoffTests(SceneSemanticsMixin, unittest.TestCase):
                             raise
             for index, step in enumerate(plan["steps"]):
                 op = step["op"]
-                observed = {"scan-latest": ADVERTISED} if op == "tapUntil" else {}
-                rows.append(
-                    {"index": index, "op": op, "ok": True, "observed": observed}
-                )
-                if op == "handoff" and actions is None:
-                    on_handoff(step["action"])
-                if op == "read":
+                observed: dict = {"scan-latest": ADVERTISED} if op == "tapUntil" else {}
+                if op == "handoff":
+                    observed = {"handoff": step["action"]}
+                    if actions is None:
+                        on_handoff(step["action"])
+                elif op == "setText":
+                    observed = {"typed": step["id"], "value": step["text"]}
+                elif op == "read":
                     key = step["as"]
                     phase, name = key.split("::")
                     if step["id"] == STATUS_ID:
-                        values[key] = ";".join(
+                        text = ";".join(
                             f"{k}={v}" for k, v in frames[phase][name].items()
                         )
                     elif name == "ledger":
-                        values[key] = _ledger(*AUTO_CONNECT_LEDGER)
+                        text = _ledger(*AUTO_CONNECT_LEDGER)
+                    else:
+                        text = ""
+                    values[key] = text
+                    observed = {"text": text}
+                rows.append(
+                    {
+                        "index": index,
+                        "op": op,
+                        "step": step,
+                        "ok": True,
+                        "observed": observed,
+                    }
+                )
             return {
+                "schema_version": 1,
+                "run_id": plan["run_id"],
+                "scene": plan["scene"],
                 "driver": driver._receipt_driver,
                 "verdict": "passed",
                 "steps": rows,

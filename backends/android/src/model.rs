@@ -2,7 +2,14 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
+
+static NEXT_PIN_TOKEN: AtomicI64 = AtomicI64::new(1);
+
+fn allocate_pin_token() -> i64 {
+    NEXT_PIN_TOKEN.fetch_add(1, Ordering::Relaxed)
+}
 
 use bleng_backend_kit::scan::ScanTracker;
 use bleng_backend_kit::timer::{TimerHandle, WatchdogSlot};
@@ -60,7 +67,10 @@ pub(crate) fn expire_in_state(
                     "the Android bond request watchdog expired",
                 )),
             ));
-            actions.push(NativeAction::ClearPendingPin(address));
+            actions.push(NativeAction::ClearPendingPin {
+                address,
+                token: pending.pin_token,
+            });
             if state.pending_bonds.is_empty() {
                 actions.push(NativeAction::UnwatchBonds);
             }
@@ -157,7 +167,10 @@ pub(crate) fn expire_in_state(
             pending.command,
             Some(timeout),
         ));
-        actions.push(NativeAction::ClearPendingPin(link.address.clone()));
+        actions.push(NativeAction::ClearPendingPin {
+            address: link.address.clone(),
+            token: pending.pin_token,
+        });
         if state.pending_bonds.is_empty() {
             actions.push(NativeAction::UnwatchBonds);
         }
@@ -179,6 +192,7 @@ pub(crate) struct State {
     pub(crate) value_callbacks: bleng_core::ValueCallbackMode,
     pub(crate) disposed: bool,
     pub(crate) initializing: bool,
+    pub(crate) init_command: Option<CommandId>,
     pub(crate) adapter_changed_during_init: bool,
     pub(crate) initialized: bool,
     /// The links this backend owns, keyed by connection id.
@@ -217,6 +231,7 @@ impl Default for State {
             value_callbacks: bleng_core::ValueCallbackMode::Exclusive,
             disposed: false,
             initializing: false,
+            init_command: None,
             adapter_changed_during_init: false,
             initialized: false,
             links: HashMap::new(),
@@ -244,6 +259,7 @@ impl Default for State {
 pub(crate) struct Disposal {
     pub(crate) clients: Vec<ClientId>,
     pub(crate) scan_client: Option<ClientId>,
+    pub(crate) bond_pins: Vec<(String, i64)>,
 }
 
 impl State {
@@ -257,8 +273,12 @@ impl State {
         self.initialized = false;
         self.ingress = None;
         let timers = self.timers.take();
-        for (_, mut pending) in self.pending_bonds.drain() {
+        let mut bond_pins = Vec::new();
+        for (address, mut pending) in self.pending_bonds.drain() {
             pending.watchdog.disarm(timers.as_ref(), pending.connection);
+            if matches!(pending.kind, BondRequestKind::Create) {
+                bond_pins.push((address, pending.pin_token));
+            }
         }
         self.scan_start = None;
         let _ = self.scans.reset();
@@ -278,6 +298,7 @@ impl State {
         Some(Disposal {
             clients,
             scan_client,
+            bond_pins,
         })
     }
 
@@ -350,12 +371,14 @@ impl State {
             timeout,
             &mut self.next_watchdog,
         );
+        let pin_token = allocate_pin_token();
         self.pending_bonds.insert(
             address,
             PendingBond {
                 command,
                 connection,
                 kind,
+                pin_token,
                 watchdog,
             },
         );

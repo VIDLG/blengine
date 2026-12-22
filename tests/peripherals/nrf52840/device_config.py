@@ -8,11 +8,7 @@ from pathlib import Path
 
 import tomllib
 
-from tools.local_config import LOCAL_CONFIG_PATH, PROJECT_ROOT
-
-
-class DeviceMappingError(RuntimeError):
-    """Raised when configured physical DK endpoints are missing or inconsistent."""
+from tools.local_config import LOCAL_CONFIG_PATH
 
 
 @dataclass(frozen=True)
@@ -101,48 +97,3 @@ def select_devices(
             raise ValueError(f"{key} profile does not exist: {profile}")
         result.append(LiveDevice(name, device.probe_serial, device.port, profile))
     return tuple(result)
-
-
-def load_live_pair(
-    *,
-    names: tuple[str, ...] = ("dk_a", "dk_b"),
-    config_path: Path = LOCAL_CONFIG_PATH,
-    project_root: Path = PROJECT_ROOT,
-) -> tuple[LiveDevice, ...]:
-    """Load and check distinct physical DK endpoints from machine-local config."""
-    try:
-        configured = read_device_settings(config_path)
-        result = select_devices(configured, names=names, project_root=project_root)
-    except (OSError, TypeError, ValueError) as error:
-        raise DeviceMappingError(f"cannot read {config_path}: {error}") from error
-    if len(set(names)) != len(names):
-        raise DeviceMappingError("multi-DK device names must be distinct")
-    if len({d.port for d in result}) != len(result):
-        raise DeviceMappingError("multi-DK CDC ports must be distinct")
-    if len({d.profile for d in result}) != len(result):
-        raise DeviceMappingError("multi-DK profiles must be distinct files")
-    return result
-
-
-def validate_device_mappings(devices: tuple[LiveDevice, ...]) -> None:
-    """Fail closed unless each configured CDC port reports its configured USB serial."""
-    try:
-        from serial.tools import list_ports
-    except ImportError as error:
-        raise DeviceMappingError(
-            "pyserial is required to validate nRF52840 USB mappings"
-        ) from error
-    discovered = {
-        str(port.device): str(port.serial_number or "")
-        for port in list_ports.comports()
-    }
-    for device in devices:
-        actual = discovered.get(device.port)
-        if actual is None:
-            raise DeviceMappingError(
-                f"{device.name} CDC port is not enumerated: {device.port} (probe_serial={device.probe_serial})"
-            )
-        if actual != device.probe_serial:
-            raise DeviceMappingError(
-                f"{device.name} CDC/probe mapping mismatch: port={device.port} reports serial={actual!r}, configured={device.probe_serial!r}"
-            )

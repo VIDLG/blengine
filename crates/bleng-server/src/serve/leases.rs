@@ -238,17 +238,20 @@ impl Daemon {
         subscription: u64,
         entry: LeaseSubscription,
         frame: ServerFrame,
-    ) -> LeaseSend {
+    ) -> SubscriptionRecord {
         let mut state = self.lock_state();
         let Some(lease) = state
             .leases
             .get_mut(owner)
             .filter(|lease| lease.lease_id == lease_id)
         else {
-            return LeaseSend::Gone;
+            return SubscriptionRecord::Recorded(LeaseSend::Gone);
         };
+        if !lease.connections.contains_key(&entry.target.connection) {
+            return SubscriptionRecord::ConnectionClosed;
+        }
         lease.subscriptions.insert(subscription, entry);
-        lease.try_send(frame)
+        SubscriptionRecord::Recorded(lease.try_send(frame))
     }
 
     pub(super) fn drop_subscription(

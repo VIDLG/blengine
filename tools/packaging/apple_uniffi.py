@@ -13,6 +13,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from tools.packaging.release_assets import (  # noqa: F401 - canonical re-exports
+    IOS_DEPLOYMENT,
+    SLICES,
+    AppleSlice,
+)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 TARGET_BASE = Path(
@@ -84,34 +90,6 @@ def _package_lock(layout: PackageLayout) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
-
-
-@dataclass(frozen=True)
-class AppleSlice:
-    platform: str
-    variant: str | None
-    targets: dict[str, str]  # Mach-O architecture -> Rust triple
-    deployment: tuple[str, str]
-
-
-IOS_DEPLOYMENT = ("16.0", "IPHONEOS_DEPLOYMENT_TARGET")
-SLICES = {
-    "ios-device": AppleSlice(
-        "ios", None, {"arm64": "aarch64-apple-ios"}, IOS_DEPLOYMENT
-    ),
-    "ios-simulator": AppleSlice(
-        "ios",
-        "simulator",
-        {"arm64": "aarch64-apple-ios-sim", "x86_64": "x86_64-apple-ios"},
-        IOS_DEPLOYMENT,
-    ),
-    "macos": AppleSlice(
-        "macos",
-        None,
-        {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"},
-        ("12.0", "MACOSX_DEPLOYMENT_TARGET"),
-    ),
-}
 
 
 PACKAGE_MANIFEST_PATH = (

@@ -134,7 +134,16 @@ def _identities(team: str) -> dict[str, Any]:
 def rn_device_bundle_id(signing: dict[str, Any]) -> str:
     """Use the same provisioned RN device identity for build and admission."""
     pattern = signing["application_identifier"]
-    return pattern[:-1] + "bleng-rn-host" if pattern.endswith("*") else pattern
+    team = signing.get("team")
+    if isinstance(team, str) and pattern.startswith(team + "."):
+        bundle = pattern[len(team) + 1 :]
+    elif "." in pattern and re.fullmatch(r"[A-Z0-9]{10}", pattern.split(".", 1)[0]):
+        bundle = pattern.split(".", 1)[1]
+    else:
+        bundle = pattern
+    if bundle == "*":
+        return "dev.blengine.rn-host"
+    return bundle[:-1] + "bleng-rn-host" if bundle.endswith("*") else bundle
 
 
 def development_signing(device: str | None = None) -> dict[str, Any]:
@@ -241,6 +250,10 @@ def _development_profiles(team: str) -> list[dict[str, Any]]:
             application_identifier = entitlements.get("application-identifier")
             if not isinstance(application_identifier, str):
                 continue
+            try:
+                identity_name = _identity_name_for(profile)
+            except (RuntimeError, ValueError):
+                continue
             found.append(
                 {
                     "name": profile.get("Name"),
@@ -254,7 +267,7 @@ def _development_profiles(team: str) -> list[dict[str, Any]]:
                         for value in devices
                         if isinstance(value, str)
                     },
-                    "identity_name": _identity_name_for(profile),
+                    "identity_name": identity_name,
                 }
             )
     return found
@@ -521,7 +534,6 @@ def _ui_test_runner_inventory(
             "xctestrun runner TeamIdentifier does not match the App",
         )
     runner_profile = _profile(runner_app, runner_info, runner_signature, device)
-    apps = _json_command(ios_sdk.devicectl_device_apps(device)).get("apps")
     apps = _json_command(ios_sdk.devicectl_device_apps(device)).get("apps")
     _require(isinstance(apps, list), "CoreDevice app inventory is not a list")
     families = set(expected["family"].split("|"))

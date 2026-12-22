@@ -1,5 +1,8 @@
 package dev.blengine.reactnative.host
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultReactActivityDelegate
@@ -10,6 +13,16 @@ class MainActivity : ReactActivity() {
     override fun createReactActivityDelegate(): ReactActivityDelegate =
         DefaultReactActivityDelegate(this, mainComponentName)
 
+    private fun hasBluetoothKeepAlivePermissions(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return true
+        }
+        return checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
     /**
      * The App is leaving the screen: hold the process so an active BLE session is not killed.
      *
@@ -18,7 +31,9 @@ class MainActivity : ReactActivity() {
      * service owns no BLE state; it only denies the OS the chance to reclaim the process.
      */
     override fun onStop() {
-        BlengKeepAliveService.start(this)
+        if (!isFinishing && !isChangingConfigurations && hasBluetoothKeepAlivePermissions()) {
+            BlengKeepAliveService.start(this)
+        }
         super.onStop()
     }
 

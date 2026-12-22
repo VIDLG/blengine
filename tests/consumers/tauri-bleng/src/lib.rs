@@ -360,22 +360,23 @@ fn receipt_from_environment() -> Option<std::path::PathBuf> {
 /// authorization answer.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn observe_adapter<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    // Guard against concurrent duplicate observer tasks while allowing a fresh observer to be
-    // spawned whenever `reopen(&app)` opens a new BLE owner between batched scenes.
-    static ACTIVE: AtomicBool = AtomicBool::new(false);
-    if ACTIVE.swap(true, Ordering::SeqCst) {
-        return;
-    }
+    // Monotonic generation supersedes any prior observer cleanly whenever `reopen(&app)` opens
+    // a new BLE owner between batched scenes, avoiding an active-flag drop race during shutdown.
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut version = 0;
         let mut last = String::new();
-        loop {
+        while GENERATION.load(Ordering::SeqCst) == generation {
             match tauri_plugin_bleng::adapter_next(&app, version, Some(30_000)).await {
                 Ok(next) => {
+                    if GENERATION.load(Ordering::SeqCst) != generation {
+                        break;
+                    }
                     version = next.version;
                     let state = serde_json::to_value(&next.adapter)
                         .ok()
@@ -391,7 +392,6 @@ fn observe_adapter<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
                 Err(_) => break,
             }
         }
-        ACTIVE.store(false, Ordering::SeqCst);
     });
 }
 
@@ -578,13 +578,13 @@ fn run_scene_in<R: tauri::Runtime>(app: &tauri::AppHandle<R>, directory: &std::p
 /// under a formal managed identity (`--bleng-test-run-id <uuid>`).
 #[cfg(target_os = "ios")]
 fn run_requested_scene<R: tauri::Runtime>(app: &tauri::AppHandle<R>, formal_session: bool) {
-    if let Some(plan_path) = scene_plan_from_environment() {
+    if let Some(plan_path) = path_from_environment("BLENG_SCENE_PLAN") {
         let scene_name = plan_path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or("plan")
             .to_owned();
-        let out = scene_receipt_from_environment()
+        let out = path_from_environment("BLENG_SCENE_RECEIPT")
             .unwrap_or_else(|| plan_path.with_file_name(&contract::names().scene_receipt));
         match scene::read_plan(&plan_path) {
             Ok(plan) => {
@@ -769,19 +769,8 @@ fn write_json_atomic(path: &std::path::Path, value: &serde_json::Value) -> std::
 }
 
 #[cfg(target_os = "ios")]
-fn scene_receipt_from_environment() -> Option<std::path::PathBuf> {
-    let value = std::env::var_os("BLENG_SCENE_RECEIPT")?;
-    let path = std::path::PathBuf::from(value);
-    if path.is_absolute() {
-        return Some(path);
-    }
-    let home = std::env::var_os("HOME")?;
-    Some(std::path::Path::new(&home).join(path))
-}
-
-#[cfg(target_os = "ios")]
-fn scene_plan_from_environment() -> Option<std::path::PathBuf> {
-    let value = std::env::var_os("BLENG_SCENE_PLAN")?;
+fn path_from_environment(var: &str) -> Option<std::path::PathBuf> {
+    let value = std::env::var_os(var)?;
     let path = std::path::PathBuf::from(value);
     if path.is_absolute() {
         return Some(path);
