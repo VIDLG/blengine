@@ -5,7 +5,12 @@ from pathlib import Path
 from typing import Any
 
 from tests.peripherals.nrf52840.fixture_profile import load_profile_view
-from tools.fixture_runtime import rf_runtime, runtime_identity
+from tools.fixture_runtime import (
+    has_host_wheel,
+    rf_runtime,
+    runtime_identity,
+    verify_all_target_wheels,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCENARIO_ROOT = PROJECT_ROOT / "tests" / "conformance"
@@ -64,8 +69,12 @@ def require_distinct(values: list[str], label: str) -> None:
 
 
 def main() -> int:
-    runtime = runtime_identity()
-    print(f"nrfix={runtime['version']} sha256={runtime['sha256']}")
+    if has_host_wheel():
+        runtime = runtime_identity()
+        print(f"nrfix={runtime['version']} sha256={runtime['sha256']}")
+    else:
+        for _target, version, digest in verify_all_target_wheels():
+            print(f"nrfix={version} sha256={digest}")
     inputs = {"a": NRF_MULTIFUNCTION_A_PATH, "b": NRF_MULTIFUNCTION_PATH}
     profiles = [load_profile(path) for path in inputs.values()]
     require_distinct([item["profile_id"] for item in profiles], "profile_id")
@@ -118,6 +127,7 @@ def main() -> int:
             )
             profile_id = meta["profile_id"]
         else:
+            raw_doc = load_profile(path)
             view = load_profile_view(path)
             actual_identity = (
                 view.profile_id,
@@ -128,6 +138,19 @@ def main() -> int:
                 raise ValueError(
                     f"multifunction profile {slot}: slot identity drift {actual_identity!r}"
                 )
+            allowed_char_keys = {
+                "role",
+                "uuid",
+                "properties",
+                "initial_value_hex",
+                "descriptors",
+            }
+            for char in raw_doc["services"][0]["characteristics"]:
+                unknown = sorted(set(char) - allowed_char_keys)
+                if unknown:
+                    raise ValueError(
+                        f"multifunction profile {slot}: unknown characteristic field(s) {unknown!r}"
+                    )
             signature = (view.characteristics, view.notification_value.hex())
             profile_id = view.profile_id
         if reference is not None and reference != signature:
@@ -139,5 +162,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    with rf_runtime():
-        raise SystemExit(main())
+    if has_host_wheel():
+        with rf_runtime():
+            raise SystemExit(main())
+    raise SystemExit(main())

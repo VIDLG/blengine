@@ -145,6 +145,12 @@ def verify_wheel_file(path: Path, expected_sha256: str) -> tuple[str, str, str]:
     return version, actual, "native"
 
 
+def has_host_wheel(root: Path = ROOT) -> bool:
+    """Return True when ``pixi.toml`` pins a ``nrfix`` wheel for the current host."""
+    project = tomllib.loads((root / "pixi.toml").read_text("utf-8"))
+    return _resolve_wheel_entry(project) is not None
+
+
 def pinned_wheel(root: Path = ROOT) -> tuple[Path, str, str]:
     """The path itself pins content, including rebuilds with the same package version."""
     project = tomllib.loads((root / "pixi.toml").read_text("utf-8"))

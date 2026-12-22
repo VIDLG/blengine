@@ -8,6 +8,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from tools.fixture_runtime import has_host_wheel
 from tools.rf import check_profiles as checker
 
 
@@ -100,6 +101,7 @@ class MultifunctionProfileIsolationTests(unittest.TestCase):
                 ):
                     checker.main()
 
+    @unittest.skipUnless(has_host_wheel(), "requires host-native nrfix PyO3 wheel")
     def test_identical_semantics_with_different_frozen_bytes_change_source_digest(
         self,
     ) -> None:

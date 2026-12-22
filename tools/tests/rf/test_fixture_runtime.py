@@ -15,6 +15,113 @@ from unittest.mock import patch
 from tools import fixture_runtime as runtime
 
 
+def _build_synthetic_native_wheel(
+    directory: Path,
+    *,
+    tag: str,
+    ext_name: str,
+    ext_bytes: bytes,
+) -> tuple[Path, str]:
+    name = f"nrfix-0.3.0-{tag}.whl"
+    staged = directory / name
+    with zipfile.ZipFile(staged, "w") as archive:
+        archive.writestr("nrfix/__init__.py", "from . import _native\n")
+        archive.writestr(f"nrfix/{ext_name}", ext_bytes)
+    digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+    dest = directory / "tests/peripherals/wheels" / digest / name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(staged, dest)
+    return dest, digest
+
+
+class CrossPlatformFixtureWheelTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.repo = self.root / "checkout"
+        self.repo.mkdir()
+
+    def test_verify_all_target_wheels_passes_for_checked_in_repo(self):
+        verified = runtime.verify_all_target_wheels()
+        self.assertTrue(verified)
+        for target_name, version, digest in verified:
+            self.assertTrue(target_name)
+            self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    def test_admission_rejects_preloaded_submodules_of_either_sdk(self):
+        for name in ("nrfix.fixture", "nrftest.fixture"):
+            with (
+                self.subTest(name=name),
+                patch.object(runtime, "sys", SimpleNamespace(modules={name: object()})),
+                self.assertRaisesRegex(ValueError, "imported before RF runtime"),
+                runtime.rf_runtime(),
+            ):
+                self.fail("preloaded fixture module admitted")
+
+    def test_native_abi3_target_wheel_pin_is_verified_and_rejects_wrong_arch(self):
+        target = runtime._host_pixi_target()
+        self.assertIsNotNone(target)
+        if sys.platform == "darwin":
+            machine = runtime.platform.machine().lower()
+            good_tag = f"cp312-abi3-macosx_11_0_{machine}"
+            bad_tag = "cp312-abi3-macosx_11_0_" + (
+                "x86_64" if machine == "arm64" else "arm64"
+            )
+            good_cpu = runtime._MACHO_CPU_BY_MACHINE[machine]
+            bad_cpu = runtime._MACHO_CPU_BY_MACHINE[
+                "x86_64" if machine == "arm64" else "arm64"
+            ]
+            ext_name = "_native.abi3.so"
+            good_bytes = (
+                b"\xcf\xfa\xed\xfe" + good_cpu.to_bytes(4, "little") + b"\x00" * 16
+            )
+            bad_bytes = (
+                b"\xcf\xfa\xed\xfe" + bad_cpu.to_bytes(4, "little") + b"\x00" * 16
+            )
+        elif sys.platform.startswith("linux"):
+            good_tag = "cp312-abi3-manylinux_2_17_x86_64"
+            bad_tag = "cp312-abi3-macosx_11_0_arm64"
+            ext_name = "_native.abi3.so"
+            good_bytes = b"\x7fELF" + b"\x00" * 16
+            bad_bytes = good_bytes
+        else:
+            good_tag = "cp312-abi3-win_amd64"
+            bad_tag = "cp312-abi3-macosx_11_0_arm64"
+            ext_name = "_native.pyd"
+            good_bytes = b"MZ" + b"\x00" * 16
+            bad_bytes = good_bytes
+
+        good_wheel, good_digest = _build_synthetic_native_wheel(
+            self.repo, tag=good_tag, ext_name=ext_name, ext_bytes=good_bytes
+        )
+        relative = good_wheel.relative_to(self.repo).as_posix()
+        (self.repo / "pixi.toml").write_text(
+            f'[target.{target}.pypi-dependencies]\nnrfix = {{ path = "{relative}" }}\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            runtime.pinned_wheel(self.repo), (good_wheel, "0.3.0", good_digest)
+        )
+
+        # Wrong platform/architecture wheel tag must be rejected.
+        bad_tag_wheel, bad_tag_digest = _build_synthetic_native_wheel(
+            self.repo, tag=bad_tag, ext_name=ext_name, ext_bytes=good_bytes
+        )
+        with self.assertRaisesRegex(ValueError, "does not match this host platform"):
+            runtime.verify_wheel_file(bad_tag_wheel, bad_tag_digest)
+
+        # On macOS, a wheel with a matching filename tag but wrong Mach-O CPU must fail.
+        if sys.platform == "darwin":
+            bad_cpu_wheel, bad_cpu_digest = _build_synthetic_native_wheel(
+                self.repo, tag=good_tag, ext_name=ext_name, ext_bytes=bad_bytes
+            )
+            with self.assertRaisesRegex(ValueError, "architecture mismatch"):
+                runtime.verify_wheel_file(bad_cpu_wheel, bad_cpu_digest)
+
+
+@unittest.skipUnless(
+    runtime.has_host_wheel(), "host platform has no pinned native nrfix wheel"
+)
 class FixtureRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -105,16 +212,6 @@ class FixtureRuntimeTests(unittest.TestCase):
             result.stderr.count("imported before RF runtime verification"), 2
         )
 
-    def test_admission_rejects_preloaded_submodules_of_either_sdk(self):
-        for name in ("nrfix.fixture", "nrftest.fixture"):
-            with (
-                self.subTest(name=name),
-                patch.object(runtime, "sys", SimpleNamespace(modules={name: object()})),
-                self.assertRaisesRegex(ValueError, "imported before RF runtime"),
-                runtime.rf_runtime(),
-            ):
-                self.fail("preloaded fixture module admitted")
-
     def test_admission_rejects_a_changed_pin_and_restores_cache(self):
         self._python("""
             import sys
@@ -155,82 +252,3 @@ class FixtureRuntimeTests(unittest.TestCase):
             (site / "nrfix/__init__.py").write_text("# stale runtime\n", "utf-8")
             with self.assertRaisesRegex(ValueError, "__init__.py differs"):
                 runtime.runtime_identity(self.repo)
-
-    def _build_synthetic_native_wheel(
-        self,
-        directory: Path,
-        *,
-        tag: str,
-        ext_name: str,
-        ext_bytes: bytes,
-    ) -> tuple[Path, str]:
-        name = f"nrfix-0.2.0-{tag}.whl"
-        staged = directory / name
-        with zipfile.ZipFile(staged, "w") as archive:
-            archive.writestr("nrfix/__init__.py", "from . import _native\n")
-            archive.writestr(f"nrfix/{ext_name}", ext_bytes)
-        digest = hashlib.sha256(staged.read_bytes()).hexdigest()
-        dest = directory / "tests/peripherals/wheels" / digest / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(staged, dest)
-        return dest, digest
-
-    def test_native_abi3_target_wheel_pin_is_verified_and_rejects_wrong_arch(self):
-        target = runtime._host_pixi_target()
-        self.assertIsNotNone(target)
-        if sys.platform == "darwin":
-            machine = runtime.platform.machine().lower()
-            good_tag = f"cp312-abi3-macosx_11_0_{machine}"
-            bad_tag = "cp312-abi3-macosx_11_0_" + (
-                "x86_64" if machine == "arm64" else "arm64"
-            )
-            good_cpu = runtime._MACHO_CPU_BY_MACHINE[machine]
-            bad_cpu = runtime._MACHO_CPU_BY_MACHINE[
-                "x86_64" if machine == "arm64" else "arm64"
-            ]
-            ext_name = "_native.abi3.so"
-            good_bytes = (
-                b"\xcf\xfa\xed\xfe" + good_cpu.to_bytes(4, "little") + b"\x00" * 16
-            )
-            bad_bytes = (
-                b"\xcf\xfa\xed\xfe" + bad_cpu.to_bytes(4, "little") + b"\x00" * 16
-            )
-        elif sys.platform.startswith("linux"):
-            good_tag = "cp312-abi3-manylinux_2_17_x86_64"
-            bad_tag = "cp312-abi3-macosx_11_0_arm64"
-            ext_name = "_native.abi3.so"
-            good_bytes = b"\x7fELF" + b"\x00" * 16
-            bad_bytes = good_bytes
-        else:
-            good_tag = "cp312-abi3-win_amd64"
-            bad_tag = "cp312-abi3-macosx_11_0_arm64"
-            ext_name = "_native.pyd"
-            good_bytes = b"MZ" + b"\x00" * 16
-            bad_bytes = good_bytes
-
-        good_wheel, good_digest = self._build_synthetic_native_wheel(
-            self.repo, tag=good_tag, ext_name=ext_name, ext_bytes=good_bytes
-        )
-        relative = good_wheel.relative_to(self.repo).as_posix()
-        (self.repo / "pixi.toml").write_text(
-            f'[target.{target}.pypi-dependencies]\nnrfix = {{ path = "{relative}" }}\n',
-            encoding="utf-8",
-        )
-        self.assertEqual(
-            runtime.pinned_wheel(self.repo), (good_wheel, "0.2.0", good_digest)
-        )
-
-        # Wrong platform/architecture wheel tag must be rejected.
-        bad_tag_wheel, bad_tag_digest = self._build_synthetic_native_wheel(
-            self.repo, tag=bad_tag, ext_name=ext_name, ext_bytes=good_bytes
-        )
-        with self.assertRaisesRegex(ValueError, "does not match this host platform"):
-            runtime.verify_wheel_file(bad_tag_wheel, bad_tag_digest)
-
-        # On macOS, a wheel with a matching filename tag but wrong Mach-O CPU must fail.
-        if sys.platform == "darwin":
-            bad_cpu_wheel, bad_cpu_digest = self._build_synthetic_native_wheel(
-                self.repo, tag=good_tag, ext_name=ext_name, ext_bytes=bad_bytes
-            )
-            with self.assertRaisesRegex(ValueError, "architecture mismatch"):
-                runtime.verify_wheel_file(bad_cpu_wheel, bad_cpu_digest)
