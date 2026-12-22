@@ -265,6 +265,22 @@ export function SceneHarnessView(props: {
                 }}
               />
               <CommandButton
+                id={Ids.controls.phyQuery}
+                title="PHY"
+                disabled={!snap.canLinkFact}
+                onClick={() => {
+                  void controller.queryPhy();
+                }}
+              />
+              <CommandButton
+                id={Ids.controls.phyRequest}
+                title="PHY 2M"
+                disabled={!snap.canLinkFact}
+                onClick={() => {
+                  void controller.requestPhy();
+                }}
+              />
+              <CommandButton
                 id={Ids.controls.priorityHigh}
                 title="Priority"
                 disabled={!snap.canLinkFact}

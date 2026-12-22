@@ -31,6 +31,8 @@ begin_write_descriptor
 begin_read_rssi
 begin_query_mtu
 begin_request_mtu
+begin_query_phy
+begin_request_phy
 begin_set_connection_priority
 begin_gatt_cache_refresh
 begin_bond

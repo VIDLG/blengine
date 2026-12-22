@@ -19,7 +19,7 @@ use bleng_core::{
     CommandDispatchError, CommandId, ConnectCommand, ConnectionId, ConnectionState,
     ConnectionStateResult, CreateBondCommand, DeviceQueryKind, DeviceRecord, DisconnectCommand,
     DiscoverGattCommand, InitializeCommand, MtuCommand, NotificationAction, NotificationMode,
-    Platform, QueryDevicesCommand, ReadCharacteristicCommand, ReadDescriptorCommand,
+    PhyCommand, Platform, QueryDevicesCommand, ReadCharacteristicCommand, ReadDescriptorCommand,
     ReadRssiCommand, RefreshGattCacheCommand, RemoveBondCommand, ScanStopResult,
     SetConnectionPriorityCommand, SetNotificationsCommand, StartScanCommand, StopScanCommand,
     WriteCharacteristicCommand, WriteDescriptorCommand, WriteType,
@@ -1097,6 +1097,27 @@ impl AndroidBackend {
         Ok(())
     }
 
+    fn phy(&self, command: PhyCommand) -> Result<(), CommandDispatchError> {
+        self.shared.act(|state, _events| {
+            require_ready(state)?;
+            let _ = require_connected(state, command.connection_id.value, "phy")?;
+            let op = match command.request {
+                None => Io::ReadPhy {
+                    command: command.command_id,
+                },
+                Some(pref) => Io::SetPreferredPhy {
+                    command: command.command_id,
+                    tx_mask: mapper::phy_mask(pref.tx),
+                    rx_mask: mapper::phy_mask(pref.rx),
+                    phy_options: mapper::coded_phy_option(pref.coded_option),
+                },
+            };
+            enqueue_io(state, command.connection_id.value, op)
+        })?;
+        jni_bridge::drive_io_loop(&self.shared, command.connection_id.value);
+        Ok(())
+    }
+
     fn set_connection_priority(
         &self,
         command: SetConnectionPriorityCommand,
@@ -1213,6 +1234,7 @@ impl BleBackend for AndroidBackend {
             BleCommand::SetNotifications(command) => self.set_notifications(command),
             BleCommand::ReadRssi(command) => self.read_rssi(command),
             BleCommand::Mtu(command) => self.mtu(command),
+            BleCommand::Phy(command) => self.phy(command),
             BleCommand::SetConnectionPriority(command) => self.set_connection_priority(command),
             BleCommand::CreateBond(command) => self.create_bond(command),
             BleCommand::RemoveBond(command) => self.remove_bond(command),

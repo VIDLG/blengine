@@ -34,6 +34,8 @@ ALIGNED = {
     "BlengConnection.beginReadRssi": "begin_read_rssi",
     "BlengConnection.beginRequestMtu": "begin_request_mtu",
     "BlengConnection.beginQueryMtu": "begin_query_mtu",
+    "BlengConnection.beginQueryPhy": "begin_query_phy",
+    "BlengConnection.beginRequestPhy": "begin_request_phy",
     "BlengConnection.beginSetConnectionPriority": "begin_set_connection_priority",
     "BlengConnection.beginBond": "begin_bond",
     "BlengConnection.beginRemoveBond": "begin_remove_bond",

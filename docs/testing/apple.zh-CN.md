@@ -38,8 +38,9 @@ BLEngine 在整个 Apple 生态只有**唯一一套**低功耗蓝牙实现：[`b
 | `pixi run just apple::ios-device-doctor` | 只读体检：检查 Xcode 工具链、配置的 Team ID、Apple Development 证书或现成签名 `.app` 描述文件匹配度 |
 | `pixi run just react-native::formal-host-ios-device-build <udid>` | 使用本机现有签名材料构建 RN 真机候选包 `BlengHost.app` |
 | `pixi run just flutter::consumer-ios-device-build` | 读取本地 `blengine.local.toml` 中的 `[apple].development_team` 自动签名构建 Release Flutter `Runner.app` |
-| `pixi run just desktop::apple-scan` / `apple-scenes` / `apple-faults` / `apple-two-peers` | Mac 内置蓝牙控制器 + 浏览器消费者对接 1–2 块物理 nRF52840 v2 BTP 开发板 |
-| `pixi run just tauri::scenes-radio` / `apple-radio-scenes` / `apple-radio-faults` / `apple-two-peers` | Mac 内置蓝牙控制器 + Tauri 窗口射频场景（另有 LaunchServices 打包权限门禁 `bundle-radio-*`） |
+| `pixi run just test::rf-rust-apple` | Layer 1 纯 Rust 直连射频（21 个真机场景）：直接驱动 Mac CoreBluetooth 对接 1–2 块 Rust/Embassy `nrfix` nRF52840 开发板 |
+| `pixi run just desktop::apple-scan` / `apple-scenes` / `apple-native-basic-scenes` | Mac 内置蓝牙控制器 + 轻量浏览器消费者 UI/WebSocket 射频冒烟（对接单轨 Rust `nrfix gatt` DK-A） |
+| `pixi run just tauri::scenes-radio` / `apple-native-basic-scenes` | Mac 内置蓝牙控制器 + 轻量 Tauri 窗口射频冒烟（另有 LaunchServices 打包权限门禁 `bundle-radio-*`） |
 | `pixi run just react-native::formal-host-ios-managed-sequence …` | React Native 在签名 iPhone 上的单会话批处理 18 场景真机 RF 序列 |
 | `pixi run just flutter::consumer-ios-managed-sequence …` | Flutter 在签名 iPhone 上的单会话批处理 18 场景真机 RF 序列 |
 | `pixi run just tauri::ios-managed-sequence …` | Tauri 在签名 iPhone 上的单会话批处理 18 场景真机 RF 序列 |
@@ -49,11 +50,11 @@ BLEngine 在整个 Apple 生态只有**唯一一套**低功耗蓝牙实现：[`b
 ```mermaid
 flowchart LR
     S1["1. 冻结 .app 与租约"] --> S2["2. 单次安装与身份握手"]
-    S2 --> S3["3. 连续跑 N 个 BTP 场景"]
-    S3 --> S4["4. verify_ios_session"]
+    S2 --> S3["3. 连续跑 N 个 nrfix gatt 场景"]
+    S3 --> S4["4. tools.rf.evidence"]
 ```
 
-托管 iOS 序列通过 `open_ios_session` 开启**单一应用会话**：全序列仅执行一次签名 `.app` 哈希冻结、`devicectl` 安装启动、`IosRadioLease`（`SCAN_OBSERVATION_SCOPE`）加锁、屏幕亮屏检查与原生挑战随机数绑定。每条场景依然各自启动独立的 `DirectFixture` BTP 会话并生成独立封存包（`phone_status=borrowed`）；序列收尾时写出 `session.json`，并由 `verify_ios_session` 联合核验会话与所有子场景证据包。详细设计见 [`ios-scene-batching.md`](../research/react-native/ios-scene-batching.md)。
+托管 iOS 序列通过 `open_ios_session` 开启**单一应用会话**：全序列仅执行一次签名 `.app` 哈希冻结、`devicectl` 安装启动、`IosRadioLease`（`SCAN_OBSERVATION_SCOPE`）加锁、屏幕亮屏检查与原生挑战随机数绑定。每条场景各自启动独立的单轨 `nrfix gatt` 会话（`NrfixGattController`）并写出独立的 v2 封存包（`bundle.json`）；序列收尾时记录前后置 `nrfix inspect` 空闲证明与单次手机释放到 `session.json`，并由 `python -m tools.rf.evidence` 联合核验会话与所有子场景证据包。详细设计见 [`ios-scene-batching.md`](../research/react-native/ios-scene-batching.md)。
 
 ## 开发者签名预检与钥匙串纪律
 
@@ -75,36 +76,8 @@ pixi run just apple::unlock-login-keychain   # 仅在构建新签名包时由人
 
 根据 [Apple TN3115](https://developer.apple.com/documentation/technotes/tn3115-bluetooth-state-restoration-app-relaunch-rules)，应用崩溃或被系统从内存中移除后，均有资格由系统在后台重新拉起。应用必须有待处理的 Core Bluetooth 请求，且对应的蓝牙事件必须实际发生。仅凭崩溃无法保证恢复。用户强制退出应用和在“设置”中切换蓝牙电源另有规则，详见 TN3115，尤其是注 5 对 iOS/iPadOS 26 上 AccessorySetupKit 的说明。用 `devicectl` 终止进程或手动启动应用均无法证明 iOS 已调用 `centralManager(_:willRestoreState:)`。
 
-## 需单独授权的 iPhone 真机探针
+## 历史 iPhone 破坏性探针说明
 
-这两项独立实验不属于托管序列或发布门禁。仅限专用测试 iPhone 和 DK-A，运行前须分别取得新的独占租约。**严禁使用用户设备。** 须明确授权射频操作、安装、夹具启动以及下文所选的具体操作。常规射频授权不涵盖切换手机蓝牙电源、更改权限或使应用崩溃。系统授权弹窗只能由人工处理，遇阻即停，严禁自动确认或绕过。
+早期独立的破坏性实验脚本（用于测试 `SIGABRT` 后系统后台拉起的 `probe_ios_restore`，以及用于切换系统“设置”蓝牙开关/权限的 `probe_ios_loss`）已随旧版非单轨 `tools/rf/` 运行器一并退役，历史候选实测证据只读保留在 [`docs/testing/reports/`](reports/README.zh-CN.md)。
 
-使用对应平台的已签名测试宿主及已核验的目录树哈希，每次尝试使用新的输出目录。`--timeout` 以秒计。Tauri 恢复探针默认 360 秒，要求大于 0 且不超过 2400 秒。RN 设置探针为开关还原、应用激活、回执确认和清理预留时间，默认 830 秒，要求大于 730 且不超过 2400 秒，开始场景 IPC 时仍须剩余至少 730 秒。保留完整尝试目录，包括 `plan.json`、`result.json`、`manifest.json`、会话证据和 `a-close.json`。原始失败以及设置还原、应用清理、夹具关闭或租约释放中的任何失败均须如实记录。判定成功前须检查 `cleanup_errors` 并核实清理完成。不得操作归属不明的进程。
-
-### Tauri • 待处理连接与系统重新拉起
-
-```sh
-pixi run python -m tools.rf.probe_ios_restore --surface tauri --platform ios --probe restore \
-  --device "$IOS_UDID" --app "$SIGNED_IOS_APP" --app-tree-sha256 "$APP_TREE_SHA256" \
-  --dk-a-identity "$DK_A_IDENTITY" --output "$NEW_OUTPUT" \
-  --authorize-install --authorize-fixture-start --authorize-owned-crash
-```
-
-崩溃授权仅限向当前租约下刚核实身份的 Tauri 测试进程尝试发送**一次** `SIGABRT`。探针暂停 DK-A 广播，确认连接请求仍在等待，将宿主切至后台，再次核实进程归属后才发送信号。须证明原进程已消失，之后才恢复广播。等待 iOS 自动拉起宿主，禁止手动启动。
-
-本次运行的 `boot` 与 `callback` 回执必须来自同一个仍存活的新进程，PID 与启动标识均须区别于原进程。启动记录中的保留外设数须为零，后端 `willRestoreState` 回调须报告恰好一个保留外设。仅有启动记录既无法证明恢复，也不能授权终止新进程。须核实 DK-A 唯一对端断开、夹具被动关闭、所属应用清理和租约释放。仅凭回调无法证明应用层已接管外设。
-
-### React Native • 原 owner 上的中断与恢复（same-owner）
-
-```sh
-pixi run python -m tools.rf.probe_ios_loss --surface rn --platform ios --probe "$LOSS_PROBE" \
-  --device "$IOS_UDID" --app "$SIGNED_IOS_APP" --app-tree-sha256 "$APP_TREE_SHA256" \
-  --dk-a-identity "$DK_A_IDENTITY" --output "$NEW_OUTPUT" --xctestrun "$XCTESTRUN" \
-  --authorize-install --authorize-fixture-start --authorize-settings-cycle
-```
-
-每次仅选择一项已明确授权的“设置”开关操作。`radio` 切换**整机**蓝牙电源，`permission` 仅切换 RN 测试宿主已有的蓝牙权限。须提供已签名“设置”界面测试运行器对应的现有 `.xctestrun` 文件。仅在明确核实目标开关初始为**开启**时执行，初始关闭或状态不明时立即停止。操作前须由 `hold-verify.json` 证明 DK-A 已连接，`settings.json` 须记录运行器成功退出且依次出现 `initial-on` → `observed-off` → `restored-on`。无法核实开关已恢复时，须记录失败并交由人工复核。
-
-按[恢复证据](../architecture/README.zh-CN.md)区分 owner、管理器和连接。保留同一 `Central`，显式重连须有新 `ConnectionId`。原生管理器是否换代需要独立证据。进程退出后的新启动单列为 fresh-process。
-
-重新激活前须确认原进程仍在，并核验本次运行的四步 `receipt.json`（`open` → `hold-verify` → `recover` → `close`）。须验证前后在同一 DK-A 上读到相同的只读值，旧连接以 `unrequested` 结束，适配器先进入 `poweredOff` 或 `unavailable`，再回到 `poweredOn` 且扫描与连接均已授权，随后建立新连接并在关闭后实现资源归零。确认进程死亡须保留 `absence.json` 和进程清单。即使开关已恢复开启，该次尝试仍须记为失败。
+当前活跃的物理 iPhone 验证统一走单轨 `nrfix gatt` 托管序列（`tools.rf sequence`）与双板探针（`python -m tools.rf probe --probe pair|overlap`）。常规射频测试绝不切换手机蓝牙电源、更改权限或触发进程崩溃；任何破坏性实验均须另行获得明确人工范围授权、使用专用测试机并获取全新独占租约。

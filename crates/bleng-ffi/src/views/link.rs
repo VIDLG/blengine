@@ -1,4 +1,4 @@
-//! Connection-level non-GATT operations on [`CentralConnection`]: RSSI, MTU, link priority,
+//! Connection-level non-GATT operations on [`CentralConnection`]: RSSI, MTU, PHY, link priority,
 //! bonding, and GATT cache refresh.
 
 use std::sync::Arc;
@@ -6,12 +6,12 @@ use std::sync::Arc;
 use bleng::failure::{bond_progress_end_failure, bond_progress_failure};
 use bleng::lanes::{BondProgressDelivery, BondProgressStep};
 use bleng::{
-    BondOperation, MtuOperation, ReadRssiOperation, RefreshGattCacheOperation,
+    BondOperation, MtuOperation, PhyOperation, ReadRssiOperation, RefreshGattCacheOperation,
     SetConnectionPriorityOperation,
 };
 use bleng_core::{
     BondState, CancelOutcome, ConnectionPriority, FailureDomain, MAX_MTU, MIN_MTU, MtuInfo,
-    OperationFailure,
+    OperationFailure, PhyInfo, PhyPreference,
 };
 
 use crate::failure::{
@@ -34,6 +34,11 @@ pub struct CentralRssi {
 #[derive(uniffi::Object)]
 pub struct CentralMtu {
     operation: Arc<MtuOperation>,
+}
+
+#[derive(uniffi::Object)]
+pub struct CentralPhy {
+    operation: Arc<PhyOperation>,
 }
 
 #[derive(uniffi::Object)]
@@ -80,6 +85,35 @@ impl CentralConnection {
             .connection_binding()
             .submit(|bleng, conn| bleng.begin_query_mtu(conn))?;
         Ok(Arc::new(CentralMtu { operation }))
+    }
+
+    pub fn begin_query_phy(&self) -> Result<Arc<CentralPhy>, BlengFfiError> {
+        let operation = self
+            .connection_binding()
+            .submit(|bleng, conn| bleng.begin_query_phy(conn))?;
+        Ok(Arc::new(CentralPhy { operation }))
+    }
+
+    pub fn begin_request_phy(
+        &self,
+        preference: PhyPreference,
+    ) -> Result<Arc<CentralPhy>, BlengFfiError> {
+        if preference.tx.is_empty() {
+            return Err(BlengFfiError::from(OperationFailure::input(
+                "invalid_phy",
+                "tx phy mask must enable at least one PHY",
+            )));
+        }
+        if preference.rx.is_empty() {
+            return Err(BlengFfiError::from(OperationFailure::input(
+                "invalid_phy",
+                "rx phy mask must enable at least one PHY",
+            )));
+        }
+        let operation = self
+            .connection_binding()
+            .submit(|bleng, conn| bleng.begin_request_phy(conn, preference))?;
+        Ok(Arc::new(CentralPhy { operation }))
     }
 
     pub fn begin_set_connection_priority(
@@ -137,6 +171,17 @@ impl CentralRssi {
 #[uniffi::export]
 impl CentralMtu {
     pub async fn wait(&self, timeout_ms: u32) -> Result<MtuInfo, BlengFfiError> {
+        wait_value(&self.operation, timeout_ms).await
+    }
+
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError> {
+        cancel_op(&self.operation).await
+    }
+}
+
+#[uniffi::export]
+impl CentralPhy {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<PhyInfo, BlengFfiError> {
         wait_value(&self.operation, timeout_ms).await
     }
 

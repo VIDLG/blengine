@@ -59,3 +59,13 @@ tools-fixture:
 # Run the hardware-free nRF52840 peripheral fixture software tests.
 nrf52840:
     just peripheral::nrf52840-test
+
+# Run the direct Rust RF integration harness offline contract tests (`FakeBackend` + typed `nrfix` schemas).
+rf-rust:
+    @python -m tools.io.run_quiet --test .work/logs/rf-rust.log -- cargo test -p bleng-rf-rust
+
+# Run the real-hardware macOS CoreBluetooth + nRF52840 DK direct Rust RF scenes
+# (auto-discovers DK-A/DK-B from blengine.local.toml; BLENG_RF_* env vars override).
+[macos]
+rf-rust-apple:
+    CARGO_TARGET_DIR=.work/cargo-target/rf-rust-apple cargo test -p bleng-rf-rust --features apple-backend -- --ignored --nocapture

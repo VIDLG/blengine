@@ -29,6 +29,8 @@ permissions = [
   "allow-begin-read-rssi",
   "allow-begin-query-mtu",
   "allow-begin-request-mtu",
+  "allow-begin-query-phy",
+  "allow-begin-request-phy",
   "allow-begin-set-connection-priority",
   "allow-begin-gatt-cache-refresh",
   "allow-begin-bond",

@@ -1,9 +1,4 @@
-"""Native Rust-fixture owner for the basic single-peer desktop radio scenes.
-
-Each scene gets one pinned Rust owner and one fresh session. A successful closing snapshot is
-passed to the next scene, so a batch never silently reuses an earlier opening state. Reconnect is
-intentionally excluded: it has a separate multi-generation contract and remains reference-only.
-"""
+"""Single-protocol Rust ``nrfix gatt`` owner for basic desktop/Tauri radio scenes."""
 
 from __future__ import annotations
 
@@ -13,13 +8,13 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from tests.peripherals.nrf52840 import desktop_session
-from tools.desktop import faults
-from tools.desktop.native_fixture import (
+from tests.peripherals.nrf52840 import slot_config
+from tests.peripherals.nrf52840.nrfix_controller import (
     GattOwnerSpec,
-    NativeFixtureError,
     NativeGattOwner,
+    require_clean_close,
 )
+from tools.desktop import scene_host
 from tools.io.document import write_document
 from tools.local_config import LOCAL_CONFIG_PATH, PROJECT_ROOT
 from tools.scenes import dashboard, plan_schema, receipts
@@ -34,9 +29,6 @@ def _owner(
     cli_pin: str,
     manifest: Path,
     manifest_pin: str,
-    profile: Path,
-    snapshot: str,
-    command: str,
 ) -> NativeGattOwner:
     return NativeGattOwner(
         GattOwnerSpec(
@@ -44,25 +36,11 @@ def _owner(
             cli_sha256=cli_pin,
             manifest=manifest,
             manifest_sha256=manifest_pin,
-            profile=profile,
             port=inputs.port,
             probe_serial=inputs.probe_serial,
-            opening_snapshot=snapshot,
-            seconds=60,
-            command=command,
+            seconds=120,
         )
     )
-
-
-def _next_snapshot(close: object) -> str:
-    if not isinstance(close, dict):
-        raise NativeFixtureError("native basic scene has no closing inspection")
-    snapshot = close.get("snapshot_sha256")
-    if not isinstance(snapshot, str) or len(snapshot) != 64:
-        raise NativeFixtureError("native basic scene close has no next idle snapshot")
-    if close.get("idle") is not True or close.get("observation_enabled") is not False:
-        raise NativeFixtureError("native basic scene did not close idle")
-    return snapshot
 
 
 def run_case(
@@ -75,10 +53,8 @@ def run_case(
     cli_pin: str,
     manifest: Path,
     manifest_pin: str,
-    profile: Path,
-    snapshot: str,
     config: Path,
-) -> str:
+) -> dict[str, Any]:
     if scene not in SCENES:
         raise ValueError(f"unsupported native basic scene: {scene}")
     plan = json.loads((PROJECT_ROOT / "tests/scenes" / f"{scene}.json").read_bytes())
@@ -87,36 +63,28 @@ def run_case(
         raise ValueError(f"invalid native basic scene {scene}: {problems}")
 
     root.mkdir(parents=True, exist_ok=False)
-    inputs = desktop_session.resolve_inputs(config, "a")
-    session = desktop_session.mint(inputs, root=root, advertising_policy="persistent")
-    plan["run_id"] = session.session_id
+    inputs = slot_config.resolve_inputs(config, "a")
+    plan["run_id"] = str(uuid.uuid4())
     plan["sequenced_handoffs"] = False
     write_document(root / "plan.json", plan)
 
-    command = "serve-once" if scene == "radio-connect" else "gatt"
     owner = _owner(
         inputs=inputs,
         cli=cli,
         cli_pin=cli_pin,
         manifest=manifest,
         manifest_pin=manifest_pin,
-        profile=profile,
-        snapshot=snapshot,
-        command=command,
     )
     try:
         owner.start()
-        result = faults._run_host(root, binary, plan, browser=browser)
+        owner.wait_advertising(timeout=30)
+        result = scene_host.run_host(root, binary, plan, browser=browser)
         dashboard.require_completion(
             plan, result, receipts.TAURI.driver_name, mode="dashboard"
         )
-        close = (
-            owner.observe_once(timeout=75)
-            if command == "serve-once"
-            else owner.finish(timeout=75)
-        )
+        close = require_clean_close(owner.finish(timeout=75), f"native {scene}")
         write_document(root / "native-basic.json", {"scene": scene, "close": close})
-        return _next_snapshot(close)
+        return close
     except BaseException:
         write_document(
             root / "native-basic-debug.json",
@@ -140,14 +108,11 @@ def run_batch(
     cli_pin: str,
     manifest: Path,
     manifest_pin: str,
-    profile: Path,
-    snapshot: str,
     config: Path,
 ) -> None:
-    snapshots: list[dict[str, str]] = []
-    current = snapshot
+    results: list[dict[str, Any]] = []
     for scene in scenes:
-        current = run_case(
+        close = run_case(
             root / scene,
             scene,
             binary,
@@ -156,12 +121,10 @@ def run_batch(
             cli_pin=cli_pin,
             manifest=manifest,
             manifest_pin=manifest_pin,
-            profile=profile,
-            snapshot=current,
             config=config,
         )
-        snapshots.append({"scene": scene, "closing_snapshot_sha256": current})
-    write_document(root / "native-basic-batch.json", {"scenes": snapshots})
+        results.append({"scene": scene, "close": close})
+    write_document(root / "native-basic-batch.json", {"scenes": results})
     print(f"native basic scenes passed: {','.join(scenes)}", flush=True)
 
 
@@ -175,14 +138,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--native-cli-sha256", required=True)
     parser.add_argument("--native-manifest", type=Path, required=True)
     parser.add_argument("--native-manifest-sha256", required=True)
-    parser.add_argument("--native-profile", type=Path, required=True)
-    parser.add_argument("--native-snapshot", required=True)
     parser.add_argument("--config", type=Path, default=LOCAL_CONFIG_PATH)
     args = parser.parse_args(argv)
     scenes = tuple(args.scene or SCENES)
     if len(set(scenes)) != len(scenes):
         parser.error("duplicate --scene")
-    for name in ("native_cli", "native_manifest", "native_profile"):
+    for name in ("native_cli", "native_manifest"):
         path = getattr(args, name)
         if not path.is_absolute():
             setattr(args, name, (PROJECT_ROOT / path).resolve())
@@ -196,8 +157,6 @@ def main(argv: list[str] | None = None) -> int:
         cli_pin=args.native_cli_sha256,
         manifest=args.native_manifest,
         manifest_pin=args.native_manifest_sha256,
-        profile=args.native_profile,
-        snapshot=args.native_snapshot,
         config=args.config,
     )
     return 0

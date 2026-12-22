@@ -10,6 +10,124 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 > [`CHANGELOG.zh-CN.md`](CHANGELOG.zh-CN.md) are automatically assembled into GitHub Release notes
 > (`dist/release/<version>/RELEASE.md`).
 
+## [Unreleased]
+
+## [0.5.0] - 2026-12-22
+
+### Added
+
+- **Full-stack BLE connection PHY query & negotiation API (L0–L3, `BLENG_CONTRACT_VERSION` `8 → 9`,
+  `PROTOCOL_VERSION` `11 → 12`)**:
+  - **L0 (`bleng-core`) & L2 (`bleng`)**: Added `BlePhy` (`Le1m`, `Le2m`, `LeCoded`),
+    `CodedPhyOption` (`NoPreferred`, `S2`, `S8`), `PhyMask`, `PhyPreference`, `PhyInfo`, dual-mode
+    `PhyCommand` / `BleCommand::Phy`, `BleEvent::PhyRead`, `OperationKind::Phy`, `PhyOperation`,
+    `Bleng::begin_query_phy`, and `Bleng::begin_request_phy` on the serialized link I/O lane
+    (`IoKind::Phy`).
+  - **L1 backends**: Added Android `BluetoothGatt.readPhy()` / `setPreferredPhy()` support behind
+    `BlengSeam.java` (`30/30` R8-guarded JNI methods) with isolated `IoKey::{PhyRead, PhyUpdate}`
+    and unsolicited `onPhyUpdate` filtering; Apple CoreBluetooth honestly rejects both with typed
+    `CommandDispatchError::NotSupported`; `bleng-backend-in-memory` tracks per-link TX/RX PHY.
+  - **L3 integrations, CLI, Dashboard & mobile RF**: Added `CentralPhy` (`bleng-ffi`),
+    `ClientRequest::{QueryPhy, RequestPhy}` / `ServerFrame::Phy` (`bleng-wire` / `bleng-server`),
+    `bleng-desktop phy [--request 1m|2m|coded-s2|coded-s8]`, Tauri `begin_query_phy` /
+    `begin_request_phy` (47 commands), React Native & Flutter `beginQueryPhy` / `beginRequestPhy`
+    with synchronized `validatePhyPreference` input guards, regenerated `ubrn` / `uniffi-dart` /
+    Apple C anchors (`348` symbols) / 6 reviewed `api-snapshots/` / `abi-freeze-inventory.md`, and
+    wired LE 2M PHY query/request verification into the shared mobile `link-facts` scene (42-field
+    `run-status`) across React Native, Flutter, and Tauri as well as the desktop `tests/scenes/link-facts.json`
+    Tauri/Playwright scene.
+- **Two-layer RF testing architecture — Layer 1 direct Rust RF harness (`tests/rf-rust`, `bleng-rf-rust`)**:
+  Added a Tokio-native, profile-driven Rust RF test crate speaking solely the canonical full-duplex
+  `nrfix gatt` COBS + CRC-32 protocol with role-based handle resolution from live board
+  `Hello.handles`, zero-dependency `blengine.local.toml` DK-A/DK-B auto-discovery, and clean `Drop`
+  `finish` handshake:
+  - `just test::rf-rust` runs **18 offline `FakeBackend` contract scenes** aligned with
+    `tools/scenes/catalog.py` covering profile loading, `blengine.local.toml` discovery, scan &
+    negative service filtering, GATT & descriptor I/O, notifications/indications,
+    `IndependentSnapshots` vs `Exclusive` conflict matrix, stale GATT session invalidation,
+    pending-connect & held-read cancellation + lane recovery, connect refusal, `auto_connect`,
+    passive disconnect, multi-link peer loss, `adopt_platform` reconnect without scan,
+    MTU/RSSI/priority/cache-refresh/bonds, canonical `nrfix gatt` schema & burst PRNG verification,
+    and `shutdown_checked()` resource-zero cleanup.
+  - `just test::rf-rust-apple` (`--features apple-backend`) runs **21 live macOS CoreBluetooth +
+    nRF52840 DK-A/DK-B RF scenes** covering basic I/O + write reject, write commit + read reject,
+    CCC enable/disable reject, notify/indicate streams, concurrent read during active subscription,
+    descriptor I/O + link facts, held-read cancel (`NotCancellable` + `ResolveFault`) & lane
+    recovery, queued-read cancel behind held read (`CancelOutcome::Requested`), 5 s Apple I/O
+    watchdog retirement on held reads, mid-IO peripheral disconnect (`disconnect_on_capture`) &
+    `AbortFault`, Service Changed GATT invalidation & rediscovery (add/remove dynamic service),
+    LE 2M PHY negotiation + large-MTU read/write/notify + 16-packet `WriteWithoutResponse` flow,
+    standing `auto_connect` on advertising resume, non-connectable advertising + cancel connect,
+    `adopt_platform` reconnect without scan, lease renewal + burst cancellation, passive disconnect
+    recovery, repeated recovery cycles, dual-DK peer loss, 32-packet hardware burst throughput/
+    integrity, and dynamic advertising + GATT mutation.
+- **Layer 2 shared single-protocol controller & profile loader
+  (`tests/peripherals/nrf52840/nrfix_controller.py`,
+  `tests/peripherals/nrf52840/fixture_profile.py`)**: Extracted the canonical full-duplex `nrfix gatt` NDJSON
+  controller (`NrfixGattController` / `NativeGattOwner`, covering `arm-fault`, `resolve-fault`,
+  `publish`, `end-link`, `renew-lease`, `update-advertising`, `mutate-gatt`, and clean `finish`)
+  and a pure-Rust PyO3-ready profile loader (`load_slot_profile` / `load_profile_view`) shared
+  across desktop and RF orchestrators, backed by dedicated unit tests in
+  `tools/tests/rf/test_nrfix_controller.py`.
+
+### Changed
+
+- **Pure-Rust PyO3 `nrfix` wheel cutover & unified single-protocol mobile RF evidence chain**:
+  - Replaced the legacy pure-Python `nrfix-0.2.0-py3-none-any.whl` and `nrftest-0.2.0-py3-none-any.whl`
+    wheels with the pure-Rust PyO3 `abi3` wheel (`nrfix-0.3.0-cp312-abi3-macosx_11_0_arm64.whl`
+    pinned under `[target.osx-arm64.pypi-dependencies]` in `pixi.toml`). Zero production Python
+    modules in `blengine` now import legacy `nrfix.btp`, `nrfix.fixture`, `nrfix.profile`, or
+    `nrfix.resource_lease`.
+  - Unified `tools/rf/driver.py`, `tools/rf/targets.py`, `tools/rf/managed_native.py`,
+    `tools/rf/probe.py`, `tools/rf/ios_runner.py`, `tools/rf/android_runner.py`, and
+    `tools/rf/evidence.py` onto the single-protocol `nrfix gatt` + `nrfix inspect` controller and
+    schema-v2 sealed evidence chain (`bundle.json` per scene + `session.json` per batched sequence
+    with preflight/postflight idle checks, SHA-256 artifact pins, fault terminal verification, and
+    hashed device identifiers).
+  - Deleted 25 retired BTP / DirectFixture / P0–P5 migration modules (`tools/rf/{runner,fixture,
+    fault_evidence,peer_hold,probe_fixture,probe_service_changed,probe_subscribed,manual_bonding,
+    apple_watchdog,candidate_replay,candidate_apple,candidate_compare,native_apple,native_compare,
+    native_boundary,native_binding,native_advertising,native_reconnect,native_recovery,native_dual,
+    native_mobile,verify_native_mobile,managed_evidence}.py`, `tests/peripherals/nrf52840/support/
+    {hold_fixture,session_receipts}.py`) and their obsolete test suites, plus retired
+    `manual-bonding` and `apple-watchdog` recipes.
+- **Single-protocol desktop slim-down, `bleak` removal & readiness alignment**: Narrowed desktop
+  Python RF to the thin UI/WebView/WebSocket smoke (`tools/desktop/native_basic.py` + trimmed
+  `tools/desktop/scene_host.py`), retiring the 5 duplicate desktop Python BLE fault/subscription/
+  recovery/dual-peer runners (`tools/desktop/{native_faults,native_subscription,native_recovery,
+  native_two_peers,native_peer_loss}.py`), 9 orphaned `tests/scenes/radio-*.json` plans, thin
+  re-export shims (`tools/desktop/native_fixture.py`, `tools/rf/android_runner.py`), and redundant
+  Just recipes in favor of the 16-scene Layer 1 Rust RF suite (`tests/rf-rust`); removed the
+  legacy third-party `bleak` dependency from `pixi.toml` along with `tools/rf/{scan_ble,
+  verify_fixture}.py`; and deleted the 1,848 lines of orphaned legacy file-marker Apple RF tests
+  (`backends/apple/tests/{rf_gatt,rf_scan,rf_timeout}.rs` + `common/`). Upgraded
+  `tests/peripherals/nrf52840/native_readiness.py` to speak canonical single-protocol
+  `nrfix gatt` / `nrfix inspect`, retired the broken `nrf52840-attestation` (`nrfix.fixture.capture`)
+  recipe, and prepared `tools/rf/check_profiles.py` for pure-Rust PyO3 `nrfix.load_profile` with
+  BLEngine-owned slot identity drift checks.
+- **Cleaner BLEngine / `nrfix` fixture boundary**: Extracted Central-only desktop scene host helpers
+  into `tools/desktop/scene_host.py`, shared native digest/document helpers into
+  `tools/rf/native_codec.py`, and multi-DK local endpoint validation into
+  `tests/peripherals/nrf52840/device_config.py`, removing legacy DirectFixture desktop runners
+  (`tools/desktop/faults.py`, `tools/desktop/peer_loss.py`) and decoupling active native RF runners
+  from retired migration scaffolding.
+
+### Removed
+
+- **Retired DirectFixture / legacy BTP wrappers, migration experiments & dead handoff markers**:
+  Deleted `tests/peripherals/nrf52840/{direct_fixture,provider,multi_fixture,multi_fixture_peer_loss,desktop_fault,desktop_ccc_fault,candidate_peer}.py`,
+  retired P0–P5 migration/comparison runners (`tools/rf/{candidate_stream,mobile_compare,native_ack,native_change,native_retirement,native_stream,probe_ios_loss,probe_ios_restore,pyo3_apple,pyo3_held,pyo3_worker}.py`),
+  their 23 obsolete test suites, the duplicate `tests/rf-rust/src/wire_fixture.rs` adapter, and
+  unreferenced `peer-withdraw` / `peer-return` handoff markers from `tests/scenes/spec/handoffs.json`.
+  Aligned `tests/peripherals/nrf52840/inventory.py` with the pure-Rust `nrfix._native.dk_inventory()` schema.
+- **P7 Zephyr fixture backend retirement**: Retired `--fixture-backend zephyr-v2` and
+  `--reference-only` from `python -m tools.rf`, and removed the legacy manual Zephyr/DirectFixture
+  Just recipes (`desktop::apple-fixture`, `tauri::radio-fixture*`, `tauri::apple-radio-scenes`,
+  `tauri::apple-scene-coordinated`, `tauri::apple-peer-loss`, `peripheral::nrf52840-zephyr-readiness`,
+  `peripheral::nrf52840-direct-*`, `peripheral::nrf52840-{doctor,ready,status,stop,desktop-session}`).
+  All active mobile and macOS desktop/Tauri RF commands route exclusively to the pinned Rust/Embassy
+  `nrfix` native fixture (`--fixture-backend native`).
+
 ## [0.4.0] - 2026-12-21
 
 ### Changed

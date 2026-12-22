@@ -44,7 +44,10 @@ mod pending;
 mod views;
 
 pub use bleng::provider::BackendChoice;
-pub use bleng_core::{AdapterSnapshot, CompanionPresence, FailureDomain, MtuInfo};
+pub use bleng_core::{
+    AdapterSnapshot, BlePhy, CodedPhyOption, CompanionPresence, FailureDomain, MtuInfo, PhyInfo,
+    PhyMask, PhyPreference,
+};
 pub use commands::{COMMAND_LIST, commands};
 pub use error::Failure;
 pub use views::{
@@ -177,6 +180,8 @@ pub fn init<R: Runtime>(choice: BackendChoice) -> TauriPlugin<R> {
             commands::begin_read_rssi,
             commands::begin_query_mtu,
             commands::begin_request_mtu,
+            commands::begin_query_phy,
+            commands::begin_request_phy,
             commands::begin_set_connection_priority,
             commands::begin_gatt_cache_refresh,
             commands::begin_bond,

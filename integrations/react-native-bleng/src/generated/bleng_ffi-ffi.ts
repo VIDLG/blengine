@@ -48,10 +48,12 @@ interface NativeModuleInterface {
     ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_disconnect(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_discover_gatt(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_mtu(): number;
+    ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_phy(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_refresh_gatt_cache(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_remove_bond(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_mtu(): number;
+    ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_phy(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_set_connection_priority(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_is_connected(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_local_name(): number;
@@ -91,6 +93,8 @@ interface NativeModuleInterface {
     ubrn_uniffi_bleng_ffi_checksum_method_centralperipheral_key(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralperipheral_local_name(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralperipheral_same_peripheral(): number;
+    ubrn_uniffi_bleng_ffi_checksum_method_centralphy_cancel(): number;
+    ubrn_uniffi_bleng_ffi_checksum_method_centralphy_wait(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralplatformadoption_cancel(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralplatformadoption_wait(): number;
     ubrn_uniffi_bleng_ffi_checksum_method_centralread_cancel(): number;
@@ -140,10 +144,12 @@ interface NativeModuleInterface {
     ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_disconnect(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_discover_gatt(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_query_mtu(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
+    ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_query_phy(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_refresh_gatt_cache(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_remove_bond(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu(uniffiSelf: bigint, mtu: number, uniffi_out_err: UniffiRustCallStatus): bigint;
+    ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_request_phy(uniffiSelf: bigint, preference: Uint8Array, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_set_connection_priority(uniffiSelf: bigint, priority: Uint8Array, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralconnection_is_connected(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): number;
     ubrn_uniffi_bleng_ffi_fn_method_centralconnection_local_name(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
@@ -183,6 +189,8 @@ interface NativeModuleInterface {
     ubrn_uniffi_bleng_ffi_fn_method_centralperipheral_key(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_bleng_ffi_fn_method_centralperipheral_local_name(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_bleng_ffi_fn_method_centralperipheral_same_peripheral(uniffiSelf: bigint, other: bigint, uniffi_out_err: UniffiRustCallStatus): number;
+    ubrn_uniffi_bleng_ffi_fn_method_centralphy_cancel(uniffiSelf: bigint): bigint;
+    ubrn_uniffi_bleng_ffi_fn_method_centralphy_wait(uniffiSelf: bigint, timeoutMs: number): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralplatformadoption_cancel(uniffiSelf: bigint): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralplatformadoption_wait(uniffiSelf: bigint, timeoutMs: number): bigint;
     ubrn_uniffi_bleng_ffi_fn_method_centralread_cancel(uniffiSelf: bigint): bigint;
@@ -237,6 +245,8 @@ interface NativeModuleInterface {
     ubrn_uniffi_bleng_ffi_fn_free_centralnotifications(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_bleng_ffi_fn_clone_centralperipheral(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_free_centralperipheral(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): void;
+    ubrn_uniffi_bleng_ffi_fn_clone_centralphy(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
+    ubrn_uniffi_bleng_ffi_fn_free_centralphy(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_bleng_ffi_fn_clone_centralplatformadoption(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
     ubrn_uniffi_bleng_ffi_fn_free_centralplatformadoption(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_bleng_ffi_fn_clone_centralread(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): bigint;
@@ -310,6 +320,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_internal_fn_method_centralgattsession_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
     ubrn_uniffi_internal_fn_method_centralgattdiscovery_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
     ubrn_uniffi_internal_fn_method_centralmtu_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
+    ubrn_uniffi_internal_fn_method_centralphy_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
     ubrn_uniffi_internal_fn_method_centralrssi_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
     ubrn_uniffi_internal_fn_method_centralrefreshgattcache_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;
     ubrn_uniffi_internal_fn_method_centralconnectionpriority_ffi__bless_pointer(pointer: bigint, uniffi_out_err: UniffiRustCallStatus): UniffiGcObject;

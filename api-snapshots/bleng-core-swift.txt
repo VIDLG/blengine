@@ -43,6 +43,12 @@ enum AuthorizationState {
     case authorized
 }
 
+enum BlePhy {
+    case le1m
+    case le2m
+    case leCoded
+}
+
 struct BluetoothUuid {
     public var value: String
 }
@@ -67,6 +73,12 @@ struct CharacteristicProperties {
     public var writableWithoutResponse: Bool
     public var notifiable: Bool
     public var indicatable: Bool
+}
+
+enum CodedPhyOption {
+    case noPreferred
+    case s2
+    case s8
 }
 
 struct CompanionPresence {
@@ -150,6 +162,23 @@ struct OperationFailure {
     public var code: String
     public var message: String
     public var platformDetails: PlatformErrorDetails?
+}
+
+struct PhyInfo {
+    public var txPhy: BlePhy
+    public var rxPhy: BlePhy
+}
+
+struct PhyMask {
+    public var le1m: Bool
+    public var le2m: Bool
+    public var leCoded: Bool
+}
+
+struct PhyPreference {
+    public var tx: PhyMask
+    public var rx: PhyMask
+    public var codedOption: CodedPhyOption
 }
 
 enum Platform {

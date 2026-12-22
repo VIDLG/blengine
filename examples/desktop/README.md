@@ -404,7 +404,7 @@ runs separately for one client.
 | Loopback HTTP + WebSocket | `--http <addr>` (e.g. `127.0.0.1:7654`, `127.0.0.1:0` for any port) | one JSON object per WebSocket message |
 
 The protocol lives in `crates/bleng-wire/src/lib.rs` (`ClientRequest`,
-`ServerFrame`, `PROTOCOL_VERSION = 11`) and is not the public BLE ABI. Upgrade the CLI,
+`ServerFrame`, `PROTOCOL_VERSION = 12`) and is not the public BLE ABI. Upgrade the CLI,
 daemon and Dashboard together. Never downgrade: v10 can ignore a targeted cancellation ID.
 
 The Unix socket file is forced to `0600`: connecting to a Unix socket needs write
@@ -419,6 +419,7 @@ it carries the token/Origin checks instead.
   `writeCharacteristic{..., value(base64), writeType}`,
   `readDescriptor{..., descriptor}`, `writeDescriptor{..., value(base64)}`,
   `readRssi{connection}`, `queryMtu{connection}`, `requestMtu{connection, mtu}`,
+  `queryPhy{connection}`, `requestPhy{connection, preference}`,
   `setConnectionPriority{connection, priority}`, `refreshGattCache{connection}`,
   `createBond{connection, pin?, timeoutMs?}`, `removeBond{connection}`,
   `queryDevices{kind, services?}`, `adoptPeripheral{key}`, `adoptPlatform{platformId}`,
@@ -431,6 +432,7 @@ it carries the token/Origin checks instead.
   `gatt{connection, session, services}`, `read{..., value(base64)}`, `written{...}`,
   `descriptorRead{..., value(base64)}`, `descriptorWritten{...}`,
   `rssi{connection, rssi}`, `mtu{connection, mtu, maximumWrite*}`,
+  `phy{connection, txPhy, rxPhy}`,
   `prioritySet{connection, priority}`, `gattCacheRefreshed{connection}`,
   `bondState{connection, state}`, `devices{kind, devices}`,
   `peripheralAdopted{peripheral, source}`,

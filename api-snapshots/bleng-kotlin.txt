@@ -46,10 +46,12 @@ interface CentralConnectionInterface {
     fun beginDiscoverGatt(): CentralGattDiscovery
     fun beginCreateBond(pin: String?): CentralBond
     fun beginQueryMtu(): CentralMtu
+    fun beginQueryPhy(): CentralPhy
     fun beginReadRssi(): CentralRssi
     fun beginRefreshGattCache(): CentralRefreshGattCache
     fun beginRemoveBond(): CentralBond
     fun beginRequestMtu(mtu: UShort): CentralMtu
+    fun beginRequestPhy(preference: PhyPreference): CentralPhy
     fun beginSetConnectionPriority(priority: ConnectionPriority): CentralConnectionPriority
 }
 
@@ -168,6 +170,13 @@ interface CentralPeripheralInterface {
     fun key(): String
     fun localName(): String?
     fun samePeripheral(other: CentralPeripheral): Boolean
+}
+
+class CentralPhy : CentralPhyInterface
+
+interface CentralPhyInterface {
+    suspend fun cancel(): CancelOutcome
+    suspend fun wait(timeoutMs: UInt): PhyInfo
 }
 
 class CentralPlatformAdoption : CentralPlatformAdoptionInterface

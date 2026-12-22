@@ -8,12 +8,12 @@ files, so a plan change is judged by all of them:
 
 | Driver | Where | Runs |
 |---|---|---|
-| `tauri::scenes`, `tauri::scene`, `tauri::apple-radio-scenes` | `tests/consumers/tauri-bleng/src/scene.rs` (in-process webview) | the fake lane, and the macOS desktop hardware lanes named `radio-*` |
+| `tauri::scenes`, `tauri::scene`, `tauri::scenes-radio`, `tauri::apple-native-basic-scenes` | `tests/consumers/tauri-bleng/src/scene.rs` (in-process webview) | the fake lane, and the macOS desktop hardware smoke lanes named `radio-*` |
 | `desktop::desktop-e2e` | `tests/consumers/desktop/e2e/plans.e2e.ts` (Playwright, real Chrome) | the fake lane |
 | scene guards | `tools/tests/tauri/test_scene_plans.py` | structure, ids and the fake-lane rule |
 
 (Mobile 18-scene RF plans for React Native, Flutter, and Tauri mobile are parameterized in Python
-under `tools/rf/plans.py` and executed via `tools/rf/inproc_driver.py` over
+under `tools/rf/plans.py` and executed via `tools/rf/driver.py` over
 `frontends/scene-contract/`.)
 
 ## The naming rules
@@ -52,7 +52,7 @@ two consumers that cannot share code:
 | `tools/scenes/plan_schema.py` (validator) | `handoffs.NAMES` from `tools/scenes/handoffs.py` |
 | `tests/consumers/tauri-bleng/src/scene.rs` (executor) | `include_str!` of the same file, at compile time |
 
-Python producers (`direct_fixture.py`, `desktop_ccc_fault.py`, `handoff_bridge.py`) write
+Python producers (`tools/platform/handoff_bridge.py`) write
 `handoffs.Marker.<NAME>` and never a literal. `tools/tests/scenes/test_handoff_vocabulary.py` enforces it —
 it parses the Python AST of every module that imports the door, checks that every declared marker has
 a handler and pins the Rust `include_str!` path. (The generated Swift renderer went with the Apple
@@ -68,24 +68,23 @@ mechanically:
   nothing happened yet on the peer's side. `connected` is not `link-up` for a reason: the fixture's
   `passive-disconnect` coordination uses the same vocabulary across lanes even where a plan's
   own `phase` surface uses the same word.
-- **an acked action is an imperative to the peer**: `peer-withdraw`, `peer-return`. Its ack is
-  `<action>-applied` and reads as "the withdrawal was applied"; that is why these are imperatives
-  and not `peer-withdrawn`, and why the plan may only continue once the ack exists.
+- **an acked action is an imperative to the peer or host**: `publish`, `hold-arm`, `hold-verify`, `hold-release`, `hold-reject`, `drop`, `withdraw`, `resume`, `background`, `activate`.
+  Its ack is `<action>-applied` so the plan only continues once the host confirms the fixture step.
 
 ```mermaid
 sequenceDiagram
     participant Plan as Central Scene Plan
     participant IPC as Coordination Directory
-    participant Peer as Host DirectFixture (nRF52840)
+    participant Peer as Host NrfixGattController (nRF52840)
 
     Note over Plan,Peer: 1. Gate marker (acked = false)
     Plan->>IPC: write subscription-enabled
     IPC-->>Peer: peer observes gate & emits notification
 
     Note over Plan,Peer: 2. Imperative marker (acked = true)
-    Plan->>IPC: write peer-withdraw
-    IPC-->>Peer: stop advertising
-    Peer->>IPC: write peer-withdraw-applied
+    Plan->>IPC: write resume
+    IPC-->>Peer: resume advertising on DK
+    Peer->>IPC: write resume-applied
     IPC-->>Plan: ack observed -> plan continues
 ```
 

@@ -63,8 +63,9 @@ CARGO_HOME = "$HOME/.cache/mobile-ffi-toolchain/cargo-home"
 CARGO_TARGET_DIR = "$PIXI_PROJECT_ROOT/.work/cargo-target"
 
 [pypi-dependencies]
-bleak = ">=1, <2"
-# Test-only, content-addressed wheel. Verify before installation with python -m tools.fixture_runtime.
-nrfix = { path = "tests/peripherals/wheels/5d25696b2c14b28db830c372b0156ca20b103e4593d873a13acbfa6d0e4a05b5/nrfix-0.2.0-py3-none-any.whl" }
 pyserial = ">=3.5, <4"
 scapy = ">=2.5, <3"
+
+[target.osx-arm64.pypi-dependencies]
+# Test-only, content-addressed pure-Rust PyO3 abi3 wheel. Verify before installation with python -m tools.fixture_runtime.
+nrfix = { path = "tests/peripherals/wheels/3223d34ae08c0523da460090e6420eeccccf9e81a947224022fc215db6aaf12c/nrfix-0.3.0-cp312-abi3-macosx_11_0_arm64.whl" }

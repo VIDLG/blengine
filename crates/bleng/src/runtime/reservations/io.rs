@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use bleng_core::{
     BleEvent, BondState, CommandDispatchError, CommandId, ConnectionId, GattCharacteristicId,
-    GattDescriptorId, GattSessionId, MtuInfo,
+    GattDescriptorId, GattSessionId, MtuInfo, PhyInfo,
 };
 
 use crate::waiter::{WaiterOutcome, WaiterSuccess};
@@ -25,6 +25,7 @@ pub(in crate::runtime) enum IoKind {
     Rssi,
     Mtu,
     MtuSnapshot,
+    Phy,
     Priority,
     Refresh,
     Bond(BondState),
@@ -64,6 +65,9 @@ enum IoSpec {
     Mtu {
         snapshot: bool,
         value: Option<MtuInfo>,
+    },
+    Phy {
+        value: Option<PhyInfo>,
     },
     Priority,
     Refresh,
@@ -122,6 +126,7 @@ impl IoSlot {
         match &self.spec {
             IoSpec::Rssi { value } => value.is_some(),
             IoSpec::Mtu { value, .. } => value.is_some(),
+            IoSpec::Phy { value } => value.is_some(),
             IoSpec::Priority | IoSpec::Refresh => true,
             IoSpec::Bond { value, .. } => value.is_some(),
             IoSpec::Read { value, .. } | IoSpec::DescriptorRead { value, .. } => value.is_some(),
@@ -142,6 +147,14 @@ impl IoSlot {
             | (
                 IoSpec::Mtu { .. },
                 BleEvent::MtuRead {
+                    command_id,
+                    connection_id,
+                    ..
+                },
+            )
+            | (
+                IoSpec::Phy { .. },
+                BleEvent::PhyRead {
                     command_id,
                     connection_id,
                     ..
@@ -251,6 +264,7 @@ impl IoSlot {
                         IoSpec::Refresh => true,
                         IoSpec::Rssi { .. }
                         | IoSpec::Mtu { .. }
+                        | IoSpec::Phy { .. }
                         | IoSpec::Priority
                         | IoSpec::Bond { .. } => false,
                     }
@@ -273,6 +287,9 @@ impl IoSlot {
                 *value = Some(*rssi);
             }
             (IoSpec::Mtu { value, .. }, BleEvent::MtuRead { info, .. }) if value.is_none() => {
+                *value = Some(*info);
+            }
+            (IoSpec::Phy { value }, BleEvent::PhyRead { info, .. }) if value.is_none() => {
                 *value = Some(*info);
             }
             (
@@ -312,6 +329,7 @@ impl IoSlot {
         let success = match &self.spec {
             IoSpec::Rssi { value } => WaiterSuccess::RssiRead(connection_id, (*value)?),
             IoSpec::Mtu { value, .. } => WaiterSuccess::MtuRead(connection_id, (*value)?),
+            IoSpec::Phy { value } => WaiterSuccess::PhyRead(connection_id, (*value)?),
             IoSpec::Priority => WaiterSuccess::ConnectionPriorityAccepted(connection_id),
             IoSpec::Refresh => WaiterSuccess::GattCacheRefreshed(connection_id),
             IoSpec::Bond { value, .. } => WaiterSuccess::BondState(connection_id, (*value)?),
@@ -392,6 +410,7 @@ impl IoReservations {
                 snapshot: matches!(kind, IoKind::MtuSnapshot),
                 value: None,
             },
+            IoKind::Phy => IoSpec::Phy { value: None },
             IoKind::Priority => IoSpec::Priority,
             IoKind::Refresh => IoSpec::Refresh,
             IoKind::Bond(success_state) => IoSpec::Bond {

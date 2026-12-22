@@ -31,7 +31,7 @@
 # Per-slot BLENG_NRF52840_DK_A_{PROBE_SERIAL,PORT,PROFILE} overrides (also DK_B)
 # apply to inventory and live sessions. Empty overrides are rejected.
 # Multi-DK RF uses the explicit mappings below. probe_serial is the full
-# USB/CDC serial identity, including leading zeroes; port is the matching BTP CDC.
+# USB/CDC serial identity, including leading zeroes; port is the matching nrfix CDC.
 # [peripheral_nrf52840.devices.dk_a]
 # probe_serial = "001000000101"
 # port = "/dev/cu.usbmodem0010000001011"

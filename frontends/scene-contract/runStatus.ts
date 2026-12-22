@@ -12,7 +12,9 @@ export const RUN_STATUS_KEYS = [
   'state', 'page', 'scan', 'link', 'linkEnd', 'gatt', 'notify',
   'scanTotal', 'notifyTotal', 'notifyMode', 'gattRead', 'gattReads',
   'scanTimeout', 'scanFilter', 'gattTarget', 'gattMatch', 'gattProps', 'gattReadTotal',
-  'mtu', 'mtuWrites', 'mtuQueryTotal', 'mtuRequest', 'priority', 'refresh',
+  'mtu', 'mtuWrites', 'mtuQueryTotal', 'mtuRequest',
+  'phy', 'phyValue', 'phyQueryTotal', 'phyRequest',
+  'priority', 'refresh',
   'descriptor', 'descriptorValue', 'descriptorWrite', 'descriptorReadTotal',
   'devices', 'devicesCount', 'devicesPeer', 'devicesKind',
   'platformAdopt', 'platformAdoptMatches',
@@ -73,6 +75,9 @@ export interface RunStatusInput {
     mtuPhase: string
     mtuValue?: string | undefined
     mtuRequestPhase: string
+    phyPhase?: string | undefined
+    phyValue?: string | undefined
+    phyRequestPhase?: string | undefined
     priorityPhase: string
     refreshPhase: string
     descriptorPhase: string
@@ -96,6 +101,7 @@ export interface RunStatusInput {
   gattReads: number
   gattReadTotal: number
   mtuQueryTotal: number
+  phyQueryTotal?: number | undefined
   descriptorReadTotal: number
   failureText?: string | undefined
 }
@@ -126,6 +132,10 @@ export function runStatusFacts(input: RunStatusInput): RunStatusFacts {
     mtuWrites: view.mtuValue ?? RUN_STATUS_NONE,
     mtuQueryTotal: input.mtuQueryTotal,
     mtuRequest: view.mtuRequestPhase,
+    phy: view.phyPhase ?? RUN_STATUS_NONE,
+    phyValue: view.phyValue ?? RUN_STATUS_NONE,
+    phyQueryTotal: input.phyQueryTotal ?? 0,
+    phyRequest: view.phyRequestPhase ?? RUN_STATUS_NONE,
     priority: view.priorityPhase,
     refresh: view.refreshPhase,
     descriptor: view.descriptorPhase,

@@ -148,6 +148,42 @@ class BlengConnection {
     }
   }
 
+  /// Submits a live connection TX/RX PHY query.
+  BlengOperation<core.PhyInfo> beginQueryPhy() {
+    try {
+      final op = _connection.beginQueryPhy();
+      return BlengOperation<core.PhyInfo>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _connectionBridgeMessage,
+      );
+    } catch (error) {
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
+      );
+    }
+  }
+
+  /// Submits a preferred TX/RX PHY negotiation request.
+  BlengOperation<core.PhyInfo> beginRequestPhy(core.PhyPreference preference) {
+    final invalidPhy = validatePhyPreference(preference);
+    if (invalidPhy != null) {
+      throw BlengOperationException(invalidPhy);
+    }
+    try {
+      final op = _connection.beginRequestPhy(preference: preference);
+      return BlengOperation<core.PhyInfo>(
+        wait: (timeoutMs) => op.wait(timeoutMs: timeoutMs),
+        cancel: op.cancel,
+        bridgeMessage: _connectionBridgeMessage,
+      );
+    } catch (error) {
+      throw BlengOperationException(
+        toFfiFailure(error, _connectionBridgeMessage),
+      );
+    }
+  }
+
   /// Submits a connection priority hint.
   BlengOperation<void> beginSetConnectionPriority(
     core.ConnectionPriority priority,

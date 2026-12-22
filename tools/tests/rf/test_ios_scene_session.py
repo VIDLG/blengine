@@ -1,266 +1,205 @@
-"""Hardware-free tests for the batched iOS session's evidence gates.
-
-A scene bundle inside a sequence proves that it *borrowed* one App install/launch/boot and
-one phone lease; the session's own receipt is the only document that can prove the release
-happened exactly once. These tests pin both sides without a phone.
-"""
+"""Tests for the unified single-protocol mobile RF sealed evidence chain (schema v2)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.platform.ios.radio_lease import SCAN_OBSERVATION_SCOPE
+from tools.io.capture import publish_new_json
+from tools.io.digest import sha256_file
 from tools.rf import evidence
-from tools.tests.support.ios_session_evidence import (
-    SESSION_ID,
-    write_ios_release,
-    write_json,
-)
 
-RUN_ID = "12345678-1234-4234-8234-123456789abc"
-DEVICE = "00008110-001234567890ABCD"
-APP_ID = "FWVYQ287W5.bleng-rn-host"
+APP_SHA = "a" * 64
+PROFILE_SHA = "b" * 64
+IMAGE_SHA = "c" * 64
+SESSION_ID = "12345678-1234-4234-8234-123456789abc"
 
 
-class IosSessionEvidenceTests(unittest.TestCase):
+def _idle(*, image: str = IMAGE_SHA, profile: str = PROFILE_SHA) -> dict:
+    return {
+        "mode": 0,
+        "active_connections": 0,
+        "active_fault_rules": 0,
+        "resyncs": 0,
+        "image_sha256": image,
+        "profile_sha256": profile,
+    }
+
+
+def _seal_scene(
+    root: Path,
+    *,
+    scene_name: str = "scan",
+    run_id: str = "run-1",
+    surface: str = "rn",
+    platform: str = "ios",
+    session_id: str | None = SESSION_ID,
+    closing: dict | None = None,
+    peer_hold: dict | None = None,
+) -> tuple[Path, dict]:
+    scene = evidence.SCENES[scene_name]
+    scene_dir = root / scene_name
+    driver_dir = scene_dir / "driver"
+    driver_dir.mkdir(parents=True)
+    driver_record = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "kind": evidence.RN_INPROC_IOS_DRIVER_KIND,
+        "app_id": "dev.blengine.test",
+        "plan": scene.name,
+        "status": "passed",
+    }
+    if peer_hold is not None:
+        driver_record["peer_hold"] = peer_hold
+    driver_path = driver_dir / "record.json"
+    publish_new_json(driver_path, driver_record)
+    bundle = evidence.publish_scene_bundle(
+        scene_dir,
+        scene=scene,
+        run_id=run_id,
+        surface=surface,
+        platform=platform,
+        driver_kind=evidence.RN_INPROC_IOS_DRIVER_KIND,
+        app_id="dev.blengine.test",
+        app_sha256=APP_SHA,
+        device_sha256=evidence.device_digest("TEST-PHONE-1"),
+        profile_id="nrf52840-multifunction-v2-a",
+        profile_sha256=PROFILE_SHA,
+        observations=scene.trace,
+        fixture_document={
+            "protocol": "nrfix-gatt-v1",
+            "scene": scene.name,
+            "run_id": run_id,
+            "closing_inspection": _idle() if closing is None else closing,
+        },
+        driver_record_path=driver_path,
+        session_id=session_id,
+    )
+    return scene_dir, bundle
+
+
+class MobileEvidenceChainTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.session = self.root / "session" / SESSION_ID
-        app = self.session / "candidate.app"
-        app.mkdir(parents=True)
-        (app / "Info.plist").write_bytes(b"<plist/>")
-        (app / "BlengHost").write_bytes(b"executable")
-        self.sha = write_ios_release(self.session, DEVICE, APP_ID)["app_tree_sha256"]
-        self.scene = self.root / "scan" / RUN_ID
-        write_json(self.scene / "result.json", self.scene_result())
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
-    def scene_result(self, **changes: object) -> dict:
-        value = {
-            "platform": "ios",
-            "run_id": RUN_ID,
-            "session_id": SESSION_ID,
-            "device": DEVICE,
-            "app_id": APP_ID,
-            "app_tree_sha256": self.sha,
-            "status": "passed",
-            "phone_status": "borrowed",
-        }
-        value.update(changes)
-        return value
-
-    # ----------------------------------------------------------- result shape
-
-    def result(self, **changes: object) -> dict:
-        value = {
-            "schema_version": 1,
-            "scope": evidence.SCAN_SCENE.scope("ios"),
-            "run_id": RUN_ID,
-            "session_id": None,
-            "platform": "ios",
-            "device": DEVICE,
-            "app_id": APP_ID,
-            "app_tree_sha256": self.sha,
-            "status": "passed",
-            "host_gate_status": "pending",
-            "rf": evidence.SCAN_SCENE.rf,
-            "scenario_status": "passed",
-            "session_status": "passed",
-            "phone_status": "passed",
-            "fixture_status": "passed",
-            "fixture_close": None,
-            "primary_error": None,
-            "cleanup_errors": [],
-            "phone_cleanup_errors": [],
-            "cleanup_order": [],
-        }
-        value.update(changes)
-        return value
-
-    def test_a_scene_may_name_its_session_and_borrow_the_lease(self) -> None:
-        evidence._result(self.result(session_id=SESSION_ID, phone_status="borrowed"))
-
-    def test_a_borrowed_lease_without_a_session_is_rejected(self) -> None:
-        with self.assertRaisesRegex(evidence.ScanEvidenceError, "requires its session"):
-            evidence._result(self.result(phone_status="borrowed"))
-
-    def test_a_session_id_must_be_canonical(self) -> None:
-        with self.assertRaisesRegex(evidence.ScanEvidenceError, "session UUID"):
-            evidence._result(self.result(session_id="session-1"))
-
-    def test_android_may_also_name_a_batched_session(self) -> None:
-        android = self.result(session_id=SESSION_ID)
-        del android["app_tree_sha256"]
-        android.update(
-            platform="android",
-            scope="formal-android-managed-scan",
-            app_id="dev.blengine.workbench",
-            apk_sha256="a" * 64,
-        )
-        evidence._result(android)
-
-    # -------------------------------------------------- borrowed session proof
-
-    def test_a_session_scene_needs_the_sessions_evidence(self) -> None:
-        with self.assertRaisesRegex(evidence.ScanEvidenceError, "session evidence"):
-            evidence._ios_session_evidence(
-                self.result(session_id=SESSION_ID), None, evidence._deadline()
-            )
-
-    def test_the_session_directory_must_be_this_scenes_session(self) -> None:
-        with self.assertRaisesRegex(evidence.ScanEvidenceError, "not this scene"):
-            evidence._ios_session_evidence(
-                self.result(session_id=RUN_ID), self.session, evidence._deadline()
-            )
-
-    def test_a_session_scene_resolves_its_session_documents(self) -> None:
-        root, files, docs = evidence._ios_session_evidence(
-            self.result(session_id=SESSION_ID), self.session, evidence._deadline()
-        )
-        self.assertEqual(root, self.session.absolute())
-        self.assertIn("session.json", {row["path"] for row in files})
-        self.assertEqual(docs["phone.json"]["run_id"], SESSION_ID)
-
-    # ------------------------------------------------------- borrowed lease
-
-    def session_evidence(self) -> tuple:
-        return evidence._ios_session_evidence(
-            self.result(session_id=SESSION_ID), self.session, evidence._deadline()
-        )
-
-    def borrowed_result(self) -> dict:
-        return self.result(
-            session_id=SESSION_ID,
-            phone_status="borrowed",
-            cleanup_order=["scan.run-prepared"],
-        )
-
-    def test_a_borrowed_scene_must_have_recorded_the_held_lease(self) -> None:
-        docs = {
-            "scan/result.json": {
-                "phone_journal": {
-                    "path": str(self.session / "phone.json"),
-                    "status": "held",
-                },
-                "cleanup_order": ["phone.borrowed"],
-            }
-        }
-        evidence._phone_facts(
-            self.scene, docs, [], self.borrowed_result(), self.session_evidence()
-        )
-
-    def test_a_borrowed_scene_must_not_claim_it_released_the_lease(self) -> None:
-        docs = {
-            "scan/result.json": {
-                "phone_journal": {
-                    "path": str(self.session / "phone.json"),
-                    "status": "released",
-                },
-                "cleanup_order": ["phone.finish"],
-            }
-        }
-        with self.assertRaisesRegex(evidence.ScanEvidenceError, "did not borrow"):
-            evidence._phone_facts(
-                self.scene, docs, [], self.borrowed_result(), self.session_evidence()
-            )
-
-    def test_a_session_scene_cannot_carry_its_own_candidate(self) -> None:
-        (self.scene / "candidate.app").mkdir()
-        write_json(self.scene / "result.json", self.scene_result())
-        with self.assertRaisesRegex(evidence.ScanEvidenceError, "own candidate"):
-            evidence._ios_candidate_facts(
-                self.scene,
-                {},
-                self.scene_result(),
-                evidence._deadline(),
-                self.session_evidence(),
-            )
-
-    # ------------------------------------------------------- session release
-
-    def test_result_alone_cannot_prove_a_released_sessions_scene(self) -> None:
-        with self.assertRaisesRegex(evidence.ScanEvidenceError, "manifest.json"):
-            evidence.verify_ios_session(self.session, [self.scene])
-
-    def test_session_replays_every_child_with_the_same_absolute_deadline(self) -> None:
-        second = self.root / "second"
-        second.mkdir()
-        deadline = evidence.time.monotonic() + 10
-        with (
-            patch.object(
-                evidence,
-                "_verify",
-                side_effect=[self.scene_result(), TimeoutError("expired")],
-            ) as replay,
-            self.assertRaisesRegex(TimeoutError, "expired"),
-        ):
-            evidence.verify_ios_session(
-                self.session, [self.scene, second], deadline=deadline
-            )
+    def test_scene_bundle_seals_verifies_and_detects_tampering(self) -> None:
+        scene_dir, bundle = _seal_scene(self.root, scene_name="scan")
+        verified = evidence.verify_scene_bundle(scene_dir)
+        self.assertEqual(verified["scene"], "scan")
+        self.assertEqual(verified["verdict"], "passed")
         self.assertEqual(
-            [(call.args, call.kwargs) for call in replay.call_args_list],
-            [
-                ((path, deadline), {"session_root": self.session})
-                for path in (self.scene, second)
-            ],
+            bundle["device_sha256"], evidence.device_digest("TEST-PHONE-1")
         )
+        self.assertNotIn("TEST-PHONE-1", json.dumps(bundle))
 
-    def test_a_session_without_passes_can_still_prove_release(self) -> None:
-        document = evidence.verify_ios_session(self.session, [], require_bound=False)
-        self.assertEqual(document["session_id"], SESSION_ID)
+        # Tampering with driver record must fail digest check.
+        rec = scene_dir / "driver" / "record.json"
+        rec.write_text(rec.read_text(encoding="utf-8") + " ", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            evidence.verify_scene_bundle(scene_dir)
 
-    def test_a_released_session_must_name_its_covering_scene(self) -> None:
-        with self.assertRaisesRegex(evidence.ScanEvidenceError, "name them"):
-            evidence.verify_ios_session(self.session, [], deadline=evidence._deadline())
+    def test_dirty_fixture_close_is_rejected(self) -> None:
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "clean idle state"):
+            _seal_scene(
+                self.root,
+                scene_name="scan",
+                closing={"mode": 1, "active_connections": 0, "active_fault_rules": 0},
+            )
 
-    def test_a_session_without_bound_identity_cannot_claim_a_pass(self) -> None:
-        final = self.session / "candidate/finalization/result.json"
-        value = json.loads(final.read_text())
-        value["identity"] = None
-        write_json(final, value)
-        for require_bound in (True, False):
-            with (
-                self.subTest(require_bound=require_bound),
-                self.assertRaisesRegex(
-                    evidence.ScanEvidenceError, "bound App identity"
-                ),
-            ):
-                evidence.verify_ios_session(
-                    self.session, [self.scene], require_bound=require_bound
-                )
-
-    def test_a_held_lease_is_not_a_release(self) -> None:
-        write_json(
-            self.session / "phone.json",
-            {
-                "platform": "ios",
-                "run_id": SESSION_ID,
-                "device": DEVICE,
-                "scope": SCAN_OBSERVATION_SCOPE,
-                "status": "held",
-                "primary_error": None,
-                "cleanup_errors": [],
+    def test_fault_scene_requires_matching_fault_completed_terminal(self) -> None:
+        scene_dir, _ = _seal_scene(
+            self.root,
+            scene_name="write-reject",
+            peer_hold={
+                "operation": "write",
+                "decision": "reject",
+                "terminal": {
+                    "event": "fault-completed",
+                    "outcome": 2,
+                    "att_code": 14,
+                },
             },
         )
-        document = json.loads((self.session / "session.json").read_text())
-        document["phone"]["status"] = "held"
-        write_json(self.session / "session.json", document)
-        with self.assertRaisesRegex(evidence.ScanEvidenceError, "not released"):
-            evidence.verify_ios_session(
-                self.session, [self.scene], deadline=evidence._deadline()
-            )
+        self.assertEqual(
+            evidence.verify_scene_bundle(scene_dir)["scene"], "write-reject"
+        )
 
-    def test_a_scene_from_another_session_is_rejected(self) -> None:
+        bad_root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        bad_dir, _ = _seal_scene(
+            bad_root,
+            scene_name="write-reject",
+            peer_hold={
+                "operation": "write",
+                "decision": "reject",
+                "terminal": {"event": "fault-completed", "outcome": 1, "att_code": 0},
+            },
+        )
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "outcome mismatch"):
+            evidence.verify_scene_bundle(bad_dir)
+
+    def test_batched_session_verifies_children_and_rejects_drift_or_duplicates(
+        self,
+    ) -> None:
+        children = []
+        for idx, name in enumerate(("scan", "io")):
+            scene_dir, bundle = _seal_scene(
+                self.root, scene_name=name, run_id=f"run-{idx}"
+            )
+            children.append(
+                {
+                    "scene": name,
+                    "run_id": bundle["run_id"],
+                    "path": scene_dir.name,
+                    "bundle_sha256": sha256_file(scene_dir / "bundle.json"),
+                    "verdict": "passed",
+                }
+            )
+        evidence.publish_session_bundle(
+            self.root,
+            session_id=SESSION_ID,
+            surface="rn",
+            platform="ios",
+            app_id="dev.blengine.test",
+            app_sha256=APP_SHA,
+            device_sha256=evidence.device_digest("TEST-PHONE-1"),
+            order=["scan", "io"],
+            selection={"tier": "quick"},
+            preflight_inspection=_idle(),
+            postflight_inspection=_idle(),
+            children=children,
+            phone_release={"status": "released", "cleanup_errors": []},
+        )
+        verified = evidence.verify_path(self.root)
+        self.assertEqual(verified["scope"], evidence.SESSION_SCOPE)
+        self.assertEqual(len(verified["children"]), 2)
+
+        # Mutating postflight image_sha256 must fail closed.
+        session_path = self.root / "session.json"
+        mutated = json.loads(session_path.read_text(encoding="utf-8"))
+        mutated["postflight_inspection"]["image_sha256"] = "f" * 64
+        session_path.write_text(json.dumps(mutated), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            evidence.verify_session_bundle(self.root)
+
+        # CLI main verifies cleanly when runtime identity passes.
+        mutated["postflight_inspection"]["image_sha256"] = IMAGE_SHA
+        session_path.write_text(json.dumps(mutated), encoding="utf-8")
         with (
+            patch.object(evidence, "rf_runtime"),
             patch.object(
-                evidence, "_verify", return_value=self.scene_result(session_id=RUN_ID)
+                evidence,
+                "runtime_identity",
+                return_value={
+                    "version": "0.2.0",
+                    "sha256": hashlib.sha256(b"w").hexdigest(),
+                },
             ),
-            self.assertRaisesRegex(evidence.ScanEvidenceError, "did not run"),
         ):
-            evidence.verify_ios_session(self.session, [self.scene])
+            self.assertEqual(evidence.main([str(self.root)]), 0)
 
 
 if __name__ == "__main__":

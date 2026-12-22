@@ -97,7 +97,7 @@ flowchart LR
 
 | 返回形状 | 典型接口 | 如何等待与消费 |
 |---|---|---|
-| **单次操作（`BlengOperation<T>`）** | `beginConnect`、`beginDiscoverGatt`、`beginRead`、`beginWrite`、`beginReadRssi`、`beginQueryMtu`、`beginRequestMtu`、`beginBond`、`beginDeviceQuery`、`beginStop`、`beginDisable` | `.wait([Duration])` 只能消费一次终态结果，遇到 `bleng.timeout` 可对同一操作再次等待。可独立调用 `.cancel()` 获取 `Future<CancelOutcome>` |
+| **单次操作（`BlengOperation<T>`）** | `beginConnect`、`beginDiscoverGatt`、`beginRead`、`beginWrite`、`beginReadRssi`、`beginQueryMtu`、`beginRequestMtu`、`beginQueryPhy`、`beginRequestPhy`、`beginBond`、`beginDeviceQuery`、`beginStop`、`beginDisable` | `.wait([Duration])` 只能消费一次终态结果，遇到 `bleng.timeout` 可对同一操作再次等待。可独立调用 `.cancel()` 获取 `Future<CancelOutcome>` |
 | **有界观察游标 + `Stream<T>`** | `BlengScan`、`BlengSubscription`、`BlengAdapterObservation`、`BlengCompanionPresence` | 用 `.nextEvent([Duration])` 单步拉取或用 `.events()` 订阅 Dart `Stream`；取消订阅仅调用 `.detach()`，**绝不**停止底层扫描或远端通知 |
 | **保留型终态（Retained End）** | `connection.awaitEnd([Duration])`、`session.awaitInvalidated([Duration])`、`bond.nextState([Duration])` | 延后或重复调用仍可获知断链原因、GATT 会话失效或配对进度结束。 |
 
@@ -180,6 +180,7 @@ class BlengEnd {
 | `connection.beginDiscoverGatt()` | `BlengOperation<BlengGattSession>` | 执行服务/特征/描述符拓扑发现，返回全新代次的 `BlengGattSession`。 |
 | `connection.beginReadRssi()` | `BlengOperation<int>` | 读取当前链路实时 RSSI（dBm，`0` 与负值均为合法读数）。 |
 | `connection.beginQueryMtu()` / `beginRequestMtu(int mtu)` | `BlengOperation<MtuInfo>` | 查询当前 ATT MTU 或请求协商新 MTU（`23..517`；Apple 平台抛出 `*.not_supported`）。 |
+| `connection.beginQueryPhy()` / `beginRequestPhy(PhyPreference preference)` | `BlengOperation<PhyInfo>` | 在 Android 上查询当前活跃 TX/RX PHY 或请求协商首选 PHY（Apple 平台抛出 `*.not_supported`；空掩码同步抛出 `input` / `invalid_phy`）。 |
 | `connection.beginSetConnectionPriority(priority)` | `BlengOperation<void>` | 请求调整连接间隔优先级（`balanced`、`high`、`lowPower`）。 |
 | `connection.beginGattCacheRefresh()` | `BlengOperation<void>` | 请求刷新 Android 底层 GATT 缓存（Apple 平台抛出 `*.not_supported`）。 |
 | `connection.beginBond({pin})` / `beginRemoveBond()` | `BlengBond`（继承 `BlengOperation<BondState>`） | 触发或移除系统配对绑定；通过 `.wait([Duration])` 等待结果并用 `.nextState([Duration])` 观察 sealed `BlengBondProgress`（`BlengBondStateProgress` / `BlengBondEndedProgress`）。 |

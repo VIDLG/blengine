@@ -19,8 +19,8 @@ pub use facade::{
     AdoptPlatformOperation, Bleng, BondOperation, CancelHandle, CancelOutcome, ConnectOperation,
     DisableNotificationsOperation, DisconnectOperation, DiscoverGattOperation,
     EnableNotificationsOperation, InitializeOperation, MtuOperation, NotificationSubscription,
-    Operation, QueryDevicesOperation, ReadDescriptorOperation, ReadOperation, ReadRssiOperation,
-    RefreshGattCacheOperation, ResourceScope, SetConnectionPriorityOperation, StartScanOperation,
-    StopScanOperation, WriteDescriptorOperation, WriteOperation,
+    Operation, PhyOperation, QueryDevicesOperation, ReadDescriptorOperation, ReadOperation,
+    ReadRssiOperation, RefreshGattCacheOperation, ResourceScope, SetConnectionPriorityOperation,
+    StartScanOperation, StopScanOperation, WriteDescriptorOperation, WriteOperation,
 };
 pub use provider::{BackendChoice, ProviderError};

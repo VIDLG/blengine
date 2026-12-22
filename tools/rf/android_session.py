@@ -4,7 +4,7 @@ Mirrors `IosSceneSession` in `tools.react_native.bleng_ios_scan`: freezes the ca
 acquires the phone lease, prepares the Android Bluetooth permission scope, and installs/launches
 the candidate APK *once* for an entire scene sequence. Each scene still owns its own fixture
 session, evidence root, and sealed bundle; `close_android_session` stops the app, restores
-permissions, releases the phone lease once, and writes `session.json` for `verify_android_session`.
+permissions, releases the phone lease once, and records phone release status for `tools.rf.evidence`.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from typing import Any
 
 from tools.io.capture import publish_new_json
 from tools.io.evidence_io import freeze_file
+from tools.platform.android import app_ipc as android_ipc
 from tools.platform.android.bluetooth_permissions import (
     AndroidBluetoothPermissionScope,
 )
@@ -35,6 +36,9 @@ from tools.rf.evidence import (
 
 MAX_TOTAL_SECONDS = 2400
 MAX_CLEANUP_SECONDS = 120
+MINIMUM_SCENARIO_SECONDS = 30.0
+DEFAULT_TAURI_APP_ID = android_ipc.APP
+DEFAULT_TAURI_ACTIVITY = f"{android_ipc.APP}.MainActivity"
 
 # Android `AppScanStats` limits each UID to 5 `startScan` calls per 30 s window before
 # silently downgrading the 6th start to opportunistic (zero callbacks). Fast in-process

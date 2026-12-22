@@ -594,6 +594,33 @@ async fn websocket_reports_link_facts() {
     }
 
     client
+        .send(&ClientRequest::QueryPhy {
+            connection: connection.clone(),
+        })
+        .await;
+    match client.recv().await {
+        ServerFrame::Phy { info, .. } => {
+            assert_eq!(info.tx_phy, bleng_wire::BlePhy::Le1m);
+            assert_eq!(info.rx_phy, bleng_wire::BlePhy::Le1m);
+        }
+        other => panic!("expected phy, got {other:?}"),
+    }
+
+    client
+        .send(&ClientRequest::RequestPhy {
+            connection: connection.clone(),
+            preference: bleng_wire::PhyPreference::le_2m(),
+        })
+        .await;
+    match client.recv().await {
+        ServerFrame::Phy { info, .. } => {
+            assert_eq!(info.tx_phy, bleng_wire::BlePhy::Le2m);
+            assert_eq!(info.rx_phy, bleng_wire::BlePhy::Le2m);
+        }
+        other => panic!("expected phy, got {other:?}"),
+    }
+
+    client
         .send(&ClientRequest::SetConnectionPriority {
             connection: connection.clone(),
             priority: ConnectionPriority::High,

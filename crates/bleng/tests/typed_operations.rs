@@ -4,7 +4,7 @@ use bleng::{
     Bleng, BlengBusyReason, BlengContractFailure, BlengError, BlengNotReadyReason, BlengResource,
     BondOperation, CancelOutcome, ConnectOperation, DisableNotificationsOperation,
     DisconnectOperation, DiscoverGattOperation, EnableNotificationsOperation, InitializeOperation,
-    MtuOperation, NotificationSubscription, ReadOperation, ReadRssiOperation,
+    MtuOperation, NotificationSubscription, PhyOperation, ReadOperation, ReadRssiOperation,
     SetConnectionPriorityOperation, StartScanOperation, StopScanOperation, WriteOperation,
 };
 use bleng_core::*;
@@ -1543,6 +1543,114 @@ fn an_unsupported_mtu_request_is_a_typed_dispatch_rejection_not_a_timeout() {
         ));
         // The rejection is terminal for that submission only; the runtime stays usable.
         assert_eq!(handle.commands().len(), 3);
+        bleng.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn phy_query_and_request_are_bounded_link_io_and_report_platform_phy() {
+    caller().block_on(async {
+        let preference = PhyPreference::le_2m();
+        let commands = vec![
+            initialize_command(),
+            RecordedCommand::Connect(ConnectCommand {
+                auto_connect: false,
+                command_id: 2.into(),
+                connection_id: 1.into(),
+                peripheral_id: 10.into(),
+            }),
+            RecordedCommand::Phy(PhyCommand {
+                command_id: 3.into(),
+                connection_id: 1.into(),
+                request: None,
+            }),
+            RecordedCommand::Phy(PhyCommand {
+                command_id: 5.into(),
+                connection_id: 1.into(),
+                request: Some(preference),
+            }),
+        ];
+        let (backend, handle) =
+            ScenarioBackend::scripted(commands.clone().into_iter().map(EventScenario::accept));
+        let bleng = Bleng::new().unwrap();
+        bleng.assemble_backend(Arc::new(backend)).await.unwrap();
+        let init: Arc<InitializeOperation> = bleng.begin_initialize().unwrap();
+        complete(
+            &handle,
+            1,
+            init.command_id(),
+            init.wait(2000),
+            initialized(),
+            terminal(1),
+        )
+        .await;
+
+        let connect: Arc<ConnectOperation> = bleng.begin_connect(10.into()).unwrap();
+        let connection: ConnectionId = complete(
+            &handle,
+            2,
+            connect.command_id(),
+            connect.wait(2000),
+            BleEvent::ConnectionStateChanged {
+                command_id: Some(2.into()),
+                connection_id: 1.into(),
+                result: ConnectionStateResult::Ok {
+                    state: ConnectionState::Connected,
+                },
+            },
+            terminal(2),
+        )
+        .await;
+
+        let query: Arc<PhyOperation> = bleng.begin_query_phy(connection).unwrap();
+        assert_eq!(query.command_id(), 3.into());
+        // PHY operations enter the serialized link I/O lane and therefore block discovery.
+        let blocked = bleng.begin_discover_gatt(connection).unwrap();
+        assert!(matches!(
+            blocked.wait(2000).await,
+            Err(BlengError::Busy {
+                reason: BlengBusyReason::Gatt
+            })
+        ));
+        let queried = PhyInfo {
+            tx_phy: BlePhy::Le1m,
+            rx_phy: BlePhy::Le1m,
+        };
+        let info: PhyInfo = complete(
+            &handle,
+            3,
+            query.command_id(),
+            query.wait(2000),
+            BleEvent::PhyRead {
+                command_id: 3.into(),
+                connection_id: connection,
+                info: queried,
+            },
+            terminal(3),
+        )
+        .await;
+        assert_eq!(info, queried);
+
+        let request: Arc<PhyOperation> = bleng.begin_request_phy(connection, preference).unwrap();
+        let reported = PhyInfo {
+            tx_phy: BlePhy::Le2m,
+            rx_phy: BlePhy::Le2m,
+        };
+        let info: PhyInfo = complete(
+            &handle,
+            4,
+            request.command_id(),
+            request.wait(2000),
+            BleEvent::PhyRead {
+                command_id: 5.into(),
+                connection_id: connection,
+                info: reported,
+            },
+            terminal(5),
+        )
+        .await;
+        assert_eq!(info, reported);
+        assert_eq!(handle.commands(), commands);
         bleng.shutdown().await.unwrap();
     });
 }

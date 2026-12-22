@@ -198,6 +198,45 @@ pub async fn begin_request_mtu(
     .await
 }
 
+/// Queries the link's active TX/RX PHY without asking the platform to negotiate.
+#[tauri::command]
+pub async fn begin_query_phy(
+    state: State<'_, Arc<HostState>>,
+    connection: String,
+) -> CommandResult<OperationView> {
+    let connection = id_arg(&connection, "connection")?;
+    submit(&state, |bleng| {
+        bleng.begin_query_phy(ConnectionId { value: connection })
+    })
+    .await
+}
+
+/// Requests a preferred TX/RX PHY; the result is the active PHY reported by the platform.
+#[tauri::command]
+pub async fn begin_request_phy(
+    state: State<'_, Arc<HostState>>,
+    connection: String,
+    preference: PhyPreference,
+) -> CommandResult<OperationView> {
+    let connection = id_arg(&connection, "connection")?;
+    if preference.tx.is_empty() {
+        return Err(Failure::input(
+            "invalid_phy",
+            "tx phy mask must enable at least one PHY",
+        ));
+    }
+    if preference.rx.is_empty() {
+        return Err(Failure::input(
+            "invalid_phy",
+            "rx phy mask must enable at least one PHY",
+        ));
+    }
+    submit(&state, |bleng| {
+        bleng.begin_request_phy(ConnectionId { value: connection }, preference)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn begin_set_connection_priority(
     state: State<'_, Arc<HostState>>,

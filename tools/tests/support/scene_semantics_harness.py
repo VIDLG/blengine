@@ -31,11 +31,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
 
-from nrfix.btp.fault import REJECT_ATT_RESULT, Operation
-from nrfix.fixture.session import FixtureSession
-from nrfix.testing.fault_emulator import PEER
-
-from tests.peripherals.nrf52840.support.hold_fixture import bind
+from tests.peripherals.nrf52840.fixture_profile import load_slot_profile
 from tools.rf import inproc_driver, run_status
 from tools.rf.driver import (
     _RECOVERY_CYCLE_LEDGER,
@@ -50,6 +46,7 @@ from tools.rf.driver import (
     INVENTORY_ADOPT_LEDGER,
     IO_LEDGER,
     LINK_FACTS_LEDGER,
+    REJECT_ATT_RESULT,
     SCAN_LEDGER,
     SUBSCRIPTION_KINDS,
     SUBSCRIPTION_LEDGER,
@@ -376,6 +373,23 @@ def _link_facts_projection(*, unsupported: bool = False) -> dict[str, dict[str, 
                 mtuWrites=after,
                 mtuQueryTotal="2",
             ),
+            "phy": _frame(
+                state="started",
+                link="connected",
+                phy="unsupported" if unsupported else "done",
+                phyValue="none" if unsupported else "le1m/le1m",
+                phyQueryTotal="1",
+                failure=refusal if unsupported else "none",
+            ),
+            "phyRequest": answered("phyRequest"),
+            "phyAfter": _frame(
+                state="started",
+                link="connected",
+                phy="unsupported" if unsupported else "done",
+                phyValue="none" if unsupported else "le2m/le2m",
+                phyQueryTotal="2",
+                failure=refusal if unsupported else "none",
+            ),
             "priority": answered("priority"),
             "refresh": answered("refresh"),
             "recovered": _frame(
@@ -398,7 +412,15 @@ def _link_facts_ledger(*, unsupported: bool = False, detail: str | None = None) 
         else f"submission/{UNSUPPORTED_CODE}: no capability"
     )
     refused = (
-        {"mtu-request-wait", "priority-wait", "refresh-wait"} if unsupported else set()
+        {
+            "mtu-request-wait",
+            "phy-query-wait",
+            "phy-request-wait",
+            "priority-wait",
+            "refresh-wait",
+        }
+        if unsupported
+        else set()
     )
     return _ledger_from(
         [
@@ -697,97 +719,153 @@ def _auto_connect_projection(
 
 
 class _Emitter:
-    """The peer's own emission, with the role it was asked to emit on."""
+    """The peer's own emission over single-protocol `publish`."""
 
     def __init__(self, value: bytes) -> None:
         self.value = value
         self.roles: list[str] = []
 
-    def publish_notification(self, role: str) -> bytes:
+    def publish(
+        self,
+        role: str,
+        value: bytes,
+        *,
+        mode: str = "notify",
+        conn_id: int | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        del conn_id, timeout
+        if value != self.value:
+            raise RuntimeError(
+                "the fixture emitted a value the profile does not declare: "
+                f"{value.hex()} != {self.value.hex()}"
+            )
         self.roles.append(role)
-        return self.value
+        return {"event": "ack", "op": "publish", "role": role, "mode": mode}
 
 
 class _Peer:
-    """The peer: emit a value, arm/confirm/resolve one fault, drop the link, offer itself again.
-
-    `PeerHold` re-runs the caller's ownership guard around every one of these, so a scene
-    that lost fixture ownership stops before the next wire command. A test that only wants to
-    know *which* commands a scene issued records them here instead of touching a device —
-    and a scene that emitted a value it never asked for fails instead of passing.
-    """
+    """Fake single-protocol `NrfixGattController` recording every host action."""
 
     def __init__(self, value: bytes | None = None) -> None:
         self.value = value
         self.calls: list[str] = []
         self.roles: list[str] = []
 
-    def publish_notification(self, role: str) -> bytes:
+    def publish(
+        self,
+        role: str,
+        value: bytes,
+        *,
+        mode: str = "notify",
+        conn_id: int | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        del conn_id, timeout
         if self.value is None:
             raise RuntimeError(f"this scene must not emit, but it emitted on {role!r}")
+        if value != self.value:
+            raise RuntimeError(
+                "the fixture emitted a value the profile does not declare: "
+                f"{value.hex()} != {self.value.hex()}"
+            )
         self.roles.append(role)
         self.calls.append(f"publish:{role}")
-        return self.value
+        return {"event": "ack", "op": "publish", "role": role, "mode": mode}
 
-    def drop_peer(self, *, deadline: float) -> bytes:
+    def end_link(
+        self,
+        *,
+        conn_id: int | None = None,
+        reason: int = 0x13,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        del conn_id, timeout
         self.calls.append("drop")
-        return PEER
+        return {"event": "peer-disconnected", "conn_id": 1, "reason": reason}
 
-    def settle_no_peer(self, *, deadline: float) -> None:
+    def wait_disconnected(self, *, timeout: float | None = None) -> dict[str, Any]:
+        del timeout
         self.calls.append("settle")
+        return {"event": "peer-disconnected", "conn_id": 1, "reason": 0x13}
 
-    def resume_advertising(
-        self, *, expect_adoption: bool = False, deadline: float
-    ) -> None:
-        # The fake records the declaration too, so a scene that asks for the strict answer and
-        # one that states adoption are distinguishable without a device.
-        self.calls.append(
-            "resume" if not expect_adoption else "resume:adoption-expected"
-        )
-
-    def withdraw_advertising(self, *, deadline: float) -> None:
-        self.calls.append("withdraw")
+    def update_advertising(
+        self,
+        local_name: str,
+        *,
+        connectable: bool = True,
+        mfg_company_id: int = 0x0059,
+        mfg_payload_hex: str = "",
+        tx_power_dbm: int = 0,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        del mfg_company_id, mfg_payload_hex, tx_power_dbm, timeout
+        self.calls.append("resume" if connectable else "withdraw")
+        return {
+            "event": "advertising-updated",
+            "local_name": local_name,
+            "connectable": connectable,
+        }
 
 
 class _FaultPeer(_Peer):
+    """Fake single-protocol `NrfixGattController` supporting deferred fault holds."""
+
     def __init__(
         self,
         root: Path,
         scene,
         mode: str = "notification",
         *,
-        plan: FixtureSession | None = None,
+        profile=None,
     ) -> None:
-        if plan is None:
-            root.mkdir(parents=True)
-        self.board = bind(root, role=scene.characteristic_role, plan=plan)
-        fixture = self.board.fixture
-        super().__init__(fixture.profile.notification_value)
-        self.fixture_session = fixture.fixture_session
-        if scene is CCC_DISABLE_REJECT_SCENE:
-            self.board.wire.ccc_value = (
-                b"\x02\x00" if mode == "indication" else b"\x01\x00"
-            )
+        del root, mode
+        prof = load_slot_profile("a") if profile is None else profile
+        super().__init__(prof.notification_value)
+        self.profile = prof
+        self.remote_value = prof.characteristic_for_role("read-write").initial_value
+        self._seq = 0
+        self._armed: dict[int, Any] = {}
 
-    def arm_hold(self, operation, role, requested, *, before=None, deadline: float):
-        self.calls.append(f"arm:{operation.name}:{role}:{requested.hex()}")
-        if before is not None:
-            self.calls.append(f"before:{before.hex()}")
-        return self.board.fixture.arm_hold(
-            operation, role, requested, before=before, deadline=deadline
-        )
+    def arm_fault(
+        self, request, *, conn_id: int | None = None, timeout: float | None = None
+    ):
+        del conn_id, timeout
+        self._seq += 1
+        seq = self._seq
+        self._armed[seq] = request
+        self.calls.append(f"arm:{request.operation}:{request.role}")
+        return seq, {"event": "ack", "op": "arm-fault", "seq": seq}
 
-    def require_hold_held(self, armed, *, deadline: float) -> None:
-        if armed.operation is Operation.READ:
-            self.board.wire.capture_read()
-        else:
-            self.board.wire.capture_write(armed.requested)
-        self.board.fixture.require_hold_held(armed, deadline=deadline)
+    def wait_fault_held(
+        self, seq: int, *, timeout: float | None = None
+    ) -> dict[str, Any]:
+        del timeout
+        if seq not in self._armed:
+            raise RuntimeError(f"unknown fault seq {seq}")
         self.calls.append("held:armed")
+        return {"event": "fault-held", "conn_id": 1, "seq": seq}
 
-    def release_hold(self, armed, decision, *, deadline: float):
-        self.calls.append(f"release:{decision.name}")
-        return self.board.fixture.release_hold(armed, decision, deadline=deadline)
+    def resolve_fault(
+        self,
+        seq: int,
+        *,
+        decision: str,
+        att_error_code: int = 0,
+        conn_id: int | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        del conn_id, timeout
+        if seq not in self._armed:
+            raise RuntimeError(f"unknown fault seq {seq}")
+        self.calls.append(f"release:{decision}")
+        return {
+            "event": "fault-completed",
+            "conn_id": 1,
+            "seq": seq,
+            "outcome": 1 if decision == "commit" else 2,
+            "att_code": att_error_code if decision == "reject" else 0,
+        }
 
 
 def _write_reject_projection() -> dict[str, dict[str, dict[str, str]]]:
@@ -1197,16 +1275,16 @@ def _recovery_ledger(
 
 
 def drive_fault(
-    driver: NativeSceneDriver, plan: FixtureSession, root: Path
+    driver: NativeSceneDriver, profile, root: Path
 ) -> tuple[dict, list[str], str]:
-    """Exercise a real in-process driver and the wheel's emulated peer, replacing only IPC."""
+    """Exercise a real in-process driver and the fake single-protocol peer, replacing only IPC."""
     scene = driver._scene
-    peer = _FaultPeer(root, scene, plan=plan)
-    driver._run_id = plan.session_id
+    peer = _FaultPeer(root, scene, profile=profile)
+    driver._run_id = str(uuid.uuid4())
     tauri = driver._receipt_driver == receipts.TAURI.driver
     target = driver._subscription or driver._gatt
     characteristic = target["uuid"]
-    value = f"{characteristic}: {render_gatt_value(peer.board.wire.remote_value)}"
+    value = f"{characteristic}: {render_gatt_value(peer.remote_value)}"
     notification = render_gatt_value(peer.value)
     if scene == CANCELLATION_SCENE:
         frames = _cancellation_projection()
@@ -1341,7 +1419,7 @@ def drive_fault(
                 "deadline": time.monotonic() + 30,
                 "timeout": 30,
                 "fixture": peer,
-                "plan": plan,
+                "plan": profile,
                 "require_app_authority": lambda: None,
                 "observations": observations,
             },

@@ -44,6 +44,10 @@ KEYS: tuple[str, ...] = (
     "mtuWrites",
     "mtuQueryTotal",
     "mtuRequest",
+    "phy",
+    "phyValue",
+    "phyQueryTotal",
+    "phyRequest",
     "priority",
     "refresh",
     # The CCCD as the peer stores it: a second witness for a subscription claim.

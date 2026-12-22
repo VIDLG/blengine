@@ -326,6 +326,7 @@ impl ReservationCoordinator {
                 | BleEvent::RssiRead { connection_id, .. }
                 | BleEvent::BondStateChanged { connection_id, .. }
                 | BleEvent::MtuRead { connection_id, .. }
+                | BleEvent::PhyRead { connection_id, .. }
                 | BleEvent::GattInvalidated { connection_id, .. } => {
                     PublicationTarget::Connection(*connection_id)
                 }

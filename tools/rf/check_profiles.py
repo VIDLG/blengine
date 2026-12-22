@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from tests.peripherals.nrf52840.fixture_profile import load_profile_view
 from tools.fixture_runtime import rf_runtime, runtime_identity
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +17,18 @@ NRF_MULTIFUNCTION_A_PATH = (
     PROJECT_ROOT
     / "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-a.json"
 )
+_EXPECTED_SLOT_IDENTITIES: dict[str, tuple[str, str, str]] = {
+    "a": (
+        "nrf52840-multifunction-v2-a",
+        "RF-Test-A",
+        "fd600000-0000-4000-8000-000000000000",
+    ),
+    "b": (
+        "nrf52840-multifunction-v2-b",
+        "RF-Test-B",
+        "fd700000-0000-4000-8000-000000000000",
+    ),
+}
 
 
 def load_profile(path: Path, *, evidence_only: bool = False) -> dict[str, Any]:
@@ -52,11 +65,6 @@ def require_distinct(values: list[str], label: str) -> None:
 
 def main() -> int:
     runtime = runtime_identity()
-    from nrfix.fixture.contract import load_contract
-    from nrfix.fixture.session import load_session_profile
-    from nrfix.resources import contract_path as bundled_contract_path
-    from nrfix.resources import profile_path as bundled_profile_path
-
     print(f"nrfix={runtime['version']} sha256={runtime['sha256']}")
     inputs = {"a": NRF_MULTIFUNCTION_A_PATH, "b": NRF_MULTIFUNCTION_PATH}
     profiles = [load_profile(path) for path in inputs.values()]
@@ -68,34 +76,64 @@ def main() -> int:
         [item["services"][0]["uuid"].casefold() for item in profiles],
         "advertised/root service UUID",
     )
+
+    try:
+        import nrfix
+
+        rust_load_profile = getattr(nrfix, "load_profile", None)
+    except ImportError:
+        rust_load_profile = None
+
     reference = None
     for slot, path in inputs.items():
-        name = f"multifunction-rf-v2-{slot}.json"
-        contract_path = (
-            PROJECT_ROOT / "tests/peripherals/nrf52840/firmware/contracts" / name
-        )
-        contract = load_contract(contract_path)
-        try:
-            plan = load_session_profile(contract, path)
-        except ValueError as error:
-            raise ValueError(f"multifunction profile {slot}: {error}") from error
-        for group, local, bundled in (
-            ("profiles", path, bundled_profile_path(name)),
-            ("contracts", contract_path, bundled_contract_path(name)),
-        ):
-            if local.read_bytes() != bundled.read_bytes():
+        if callable(rust_load_profile):
+            try:
+                meta = rust_load_profile(path)
+            except Exception as error:
+                raise ValueError(f"multifunction profile {slot}: {error}") from error
+            actual_identity = (
+                meta["profile_id"],
+                meta["local_name"],
+                meta["primary_service_uuid"].casefold(),
+            )
+            if actual_identity != _EXPECTED_SLOT_IDENTITIES[slot]:
                 raise ValueError(
-                    f"multifunction profile {slot}: {group} differ from pinned nrfix inputs"
+                    f"multifunction profile {slot}: slot identity drift {actual_identity!r}"
                 )
-        signature = (
-            plan.characteristics,
-            plan.notification_value,
-            plan.require_local_name,
-        )
+            signature = (
+                tuple(
+                    (
+                        c["role"],
+                        c["uuid"],
+                        c["properties"],
+                        c["initial_value_hex"],
+                        tuple(
+                            (d["uuid"], d["properties"], d["initial_value_hex"])
+                            for d in c["descriptors"]
+                        ),
+                    )
+                    for c in meta["characteristics"]
+                ),
+                meta["notification_value_hex"],
+            )
+            profile_id = meta["profile_id"]
+        else:
+            view = load_profile_view(path)
+            actual_identity = (
+                view.profile_id,
+                view.local_name,
+                view.primary_service_uuid.casefold(),
+            )
+            if actual_identity != _EXPECTED_SLOT_IDENTITIES[slot]:
+                raise ValueError(
+                    f"multifunction profile {slot}: slot identity drift {actual_identity!r}"
+                )
+            signature = (view.characteristics, view.notification_value.hex())
+            profile_id = view.profile_id
         if reference is not None and reference != signature:
             raise ValueError("multifunction profile GATT semantics differ across slots")
         reference = signature
-        print(f"profile={plan.profile_id} file={path.name} status=valid")
+        print(f"profile={profile_id} file={path.name} status=valid")
     print("provider_profile_isolation=passed")
     return 0
 

@@ -27,7 +27,7 @@ pixi run just binding::closed-loop-init .work/freeze-closed-loop.json
 #      "android-bleng-aar": [],
 #      "apple-bleng-xcframework": [],
 #      "rn-minified-release": [],
-#      "android-sequence": ["--device", "3ac5cc09", "--output", ".work/android-native-sequence/<ts>"],
+#      "android-sequence": ["--device", "<android-serial>", "--output", ".work/android-native-sequence/<ts>"],
 #      "ios-sequence": ["--device", "00008110-...", "--output", ".work/ios-native-sequence/<ts>"]
 #    Top-level "artifacts" (label -> value) is recorded verbatim (device serials, Peripheral
 #    identity). "artifacts_from_files" (label -> repo-relative path) is sha256-hashed after the

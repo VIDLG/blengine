@@ -189,7 +189,7 @@ const value = await pending;
 - `gatt_invalidated` —— 等待某次发现得到的数据库失效
 - `begin_read_characteristic`、`begin_write_characteristic`
 - `begin_read_descriptor`、`begin_write_descriptor`
-- `begin_read_rssi`、`begin_query_mtu`、`begin_request_mtu`
+- `begin_read_rssi`、`begin_query_mtu`、`begin_request_mtu`、`begin_query_phy`、`begin_request_phy`
 - `begin_set_connection_priority`、`begin_gatt_cache_refresh`
 
 **配对**
@@ -432,12 +432,22 @@ await (await bleng.beginWriteCharacteristic(where, bytes, "withResponse")).wait(
 const mtu = await (await bleng.beginQueryMtu(connection)).wait(5_000);
 await (await bleng.beginRequestMtu(connection, 247)).wait(5_000);
 
+const phy = await (await bleng.beginQueryPhy(connection)).wait(5_000);
+await (
+  await bleng.beginRequestPhy(connection, {
+    tx: { le1m: false, le2m: true, leCoded: false },
+    rx: { le1m: false, le2m: true, leCoded: false },
+    codedOption: "noPreferred",
+  })
+).wait(5_000);
+
 const rssi = await (await bleng.beginReadRssi(connection)).wait(5_000);   // 0 与负值都是真实读数
 ```
 
 - 写回执**不是**回读，两种写类型也都不保证对端已应用。
 - 本 API 不做分块：超过协商上限的负载必须由 App 自行拆分。
 - Apple 上 `beginRequestMtu` 会被拒绝（`not_supported`）；`beginQueryMtu` 在那里只报告最大写入长度。
+- Apple 上 `beginQueryPhy` 与 `beginRequestPhy` 均会返回类型化拒绝（`not_supported`），因为 CoreBluetooth 不暴露连接 PHY 查询或协商；Android 上它们经链路串行 I/O 队列执行并返回平台真实生效的 `PhyInfo`。
 - 每次成功发现都会返回新的会话 ID。请配对使用该次发现的 `connection` 和 `gatt.session`。
   会话失效后，丢弃该会话的属性 ID，并在可用的链路上重新发现服务。
 
@@ -590,7 +600,7 @@ export const isIdle = isBlengTimeout;
 | 对象 | 精确结构与字段说明 |
 |---|---|
 | `Capability<T>` | `{ operation: number, wait(timeoutMs?): Promise<T>, cancel(): Promise<CancelOutcome> }`（默认 `timeoutMs = 10_000`） |
-| `wait()` / `run()` 返回的 `T` | `beginConnect` / `beginAutoConnect` → `{ connection: string }`；`beginDiscoverGatt` → `{ session: string, services: GattService[] }`；`beginReadCharacteristic` / `beginReadDescriptor` → `Uint8Array`；`beginReadRssi` → `number`；`beginQueryMtu` / `beginRequestMtu` → `MtuInfo`；`beginBond` / `beginRemoveBond` → `{ state: BondState }`（`nextState()` 返回 `BondProgress`：`{ kind: "state", state, ended } \| { kind: "ended" }`）；`beginDeviceQuery` → `DeviceRecord[]`；`beginAdoptPlatform` → `{ peripheral: string }`；写/停扫描/断开/优先级/刷新缓存/退订 → `void` |
+| `wait()` / `run()` 返回的 `T` | `beginConnect` / `beginAutoConnect` → `{ connection: string }`；`beginDiscoverGatt` → `{ session: string, services: GattService[] }`；`beginReadCharacteristic` / `beginReadDescriptor` → `Uint8Array`；`beginReadRssi` → `number`；`beginQueryMtu` / `beginRequestMtu` → `MtuInfo`；`beginQueryPhy` / `beginRequestPhy` → `PhyInfo`；`beginBond` / `beginRemoveBond` → `{ state: BondState }`（`nextState()` 返回 `BondProgress`：`{ kind: "state", state, ended } \| { kind: "ended" }`）；`beginDeviceQuery` → `DeviceRecord[]`；`beginAdoptPlatform` → `{ peripheral: string }`；写/停扫描/断开/优先级/刷新缓存/退订 → `void` |
 | `CancelOutcome` | `"requested" \| "alreadyTerminal" \| "notInFlight" \| "notCancellable" \| "ownerUnavailable"` |
 | `BlengError`（失败时抛出） | `extends Error implements Failure`，携带 `.domain`、`.code`（控制流分支用）、`.message`（仅展示）、`.isTimeout`、`.platform?` |
 

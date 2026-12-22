@@ -96,12 +96,6 @@ formal-host-android-managed-scene scene +args:
 formal-host-android-managed-sequence *args:
     python -m tools.rf sequence --surface rn --platform android "$@"
 
-# Interactive OS-popup bonding check (`CreateBond` / `RemoveBond`) on physical Android.
-# Excluded from unattended tiers; requires a human to approve the system pairing dialog.
-[positional-arguments]
-formal-host-android-manual-bonding *args:
-    python -m tools.rf manual-bonding --surface rn --platform android "$@"
-
 # Run one managed iOS RF scene (`scan`, `notification`, `io`, etc.) on a physical iPhone.
 # No build, firmware provisioning or reset is a prerequisite.
 [positional-arguments]
@@ -124,12 +118,6 @@ formal-host-ios-release-app *args:
 [positional-arguments]
 formal-host-ios-managed-sequence *args:
     python -m tools.rf sequence --surface rn --platform ios "$@"
-
-# Interactive bonding check on physical iPhone (verifies Apple `not_supported` refusal).
-[macos]
-[positional-arguments]
-formal-host-ios-manual-bonding *args:
-    python -m tools.rf manual-bonding --surface rn --platform ios "$@"
 
 # Offline scan replay cannot authorize hardware or upgrade the RF verdict.
 formal-host-scan-verify attempt:

@@ -31,7 +31,8 @@ check-apple:
 # `pixi run` exports CARGO_TARGET_DIR=.work/cargo-target, so the recipes resolve binaries
 # through it: a gate must inspect the binary the build just wrote, not one left in a
 # workspace-local `target/` by an out-of-pixi build.
-target_dir := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/.work/cargo-target")
+export CARGO_TARGET_DIR := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/.work/cargo-target")
+target_dir := CARGO_TARGET_DIR
 
 
 # Unit tests for the desktop tooling (window asset gate, bundle invariants)
@@ -113,39 +114,10 @@ apple-build:
 apple-scan seconds="5":
     CARGO_TARGET_DIR={{quote(apple_target_dir)}} cargo run -q -p bleng-desktop-cli --bin bleng-desktop --features apple-backend -- scan --backend apple --timeout {{ seconds }}
 
-# Arm one DK slot for the Rust Apple backend's radio scenes: persistent advertising plus the
-# fixture's notification handshake. Physical control, so it is its own explicit command;
-# `peripheral::nrf52840-stop` releases it. Not part of any gate.
-[macos]
-apple-fixture slot="a" mode="notification":
-    #!/usr/bin/env sh
-    set -eu
-    request=$(python -m tests.peripherals.nrf52840.desktop_session --slot {{ slot }} | tail -1)
-    coordination="$PWD/.work/apple-coordination-{{ slot }}"
-    rm -rf "$coordination"
-    mkdir -p "$coordination"
-    case "{{ mode }}" in
-        desktop-write-reject)
-            python -m tests.peripherals.nrf52840.desktop_fault control \
-                --directory "$coordination" --payload x --decision reject
-            ;;
-        desktop-ccc-enable-reject|desktop-ccc-disable-reject)
-            python -m tests.peripherals.nrf52840.desktop_ccc_fault control \
-                --directory "$coordination" --mode {{ quote(mode) }}
-            ;;
-    esac
-    python -m tests.peripherals.nrf52840.provider stop >/dev/null 2>&1 || true
-    python -m tests.peripherals.nrf52840.provider direct-start \
-        --fixture-request "$request" \
-        --coordination-path "$coordination" \
-        --coordination-mode {{ quote(mode) }}
-    echo "apple_fixture_coordination=$coordination"
-
-# The shared `radio-*` scene plans in a real browser against the Rust Apple backend.
-# Real radio: needs the Mac's Bluetooth permission, and the plans that touch a peer need the DK
-# armed (`apple-fixture`). Plans that need a different fixture mode (recovery, indication,
-# the fault plans, two peers) only pass with that mode. Optional `filter` is a Playwright `-g`
-# regex, e.g. `"scene radio-(ready|scan)"`. Never part of a gate.
+# Run passive radio plans (`radio-ready`, `radio-scan`) in a real browser against the Rust Apple
+# backend. Use `apple-native-basic-scenes` for the thin UI/WebSocket smoke against a Rust DK peer,
+# and `just test::rf-rust-apple` for the full 16-scene macOS CoreBluetooth BLE RF suite.
+# Optional `filter` is a Playwright `-g` regex.
 [macos]
 apple-scenes filter="":
     #!/usr/bin/env sh
@@ -163,41 +135,9 @@ apple-scenes filter="":
     BLENG_RADIO_COORDINATION="$root/.work/apple-coordination-a" \
     pnpm run test {{ if filter != "" { "-g " + quote(filter) } else { "" } }}
 
-# The desktop rejection plans now use the pinned Rust nrfix owner. Native inputs are explicit;
-# missing pins fail before opening a transport. Physical control and real radio; never a gate.
-[macos]
-apple-faults *args: web apple-build
-    python -m tools.desktop.native_faults --daemon {{ quote(apple_target_dir + "/debug/bleng-desktop") }} {{ args }}
-
-# Native basic single-peer scenes through the desktop daemon/browser carrier.
+# Thin UI/WebSocket RF smoke (`radio-connect`, `radio-gatt`, `radio-io`, `radio-write-commit`)
+# through the desktop daemon/browser carrier against a pinned Rust `nrfix gatt` DK-A owner.
+# Full BLE fault/subscription/recovery/dual-peer/watchdog RF runs in Rust (`just test::rf-rust-apple`).
 [macos]
 apple-native-basic-scenes *args: web apple-build
     python -m tools.desktop.native_basic --daemon {{ quote(apple_target_dir + "/debug/bleng-desktop") }} {{ args }}
-
-# Explicit alias retained for scripts that already name the native lane.
-[macos]
-apple-native-faults *args:
-    just desktop::apple-faults {{ args }}
-
-# Native Rust fixture passive-disconnect using the Tauri Apple workbench window.
-# Requires explicit Rust CLI/manifest/profile/snapshot pins; never falls back to DirectFixture.
-[macos]
-workbench_apple_target_dir := target_dir + "/tauri-apple"
-
-apple-native-recovery *args:
-    just tauri::apple-window-build
-    python -m tools.desktop.native_recovery --window {{ quote(workbench_apple_target_dir + "/debug/bleng-desktop-window") }} {{ args }}
-
-# Native Rust-fixture two-peer scenes. Each DK gets its own manifest, profile, port, probe and
-# opening snapshot. Both workbench-window and daemon browser carriers are supported.
-[macos]
-apple-native-two-peers *args:
-    just tauri::apple-window-build
-    python -m tools.desktop.native_two_peers --window {{ quote(workbench_apple_target_dir + "/debug/bleng-desktop-window") }} {{ args }}
-
-# Public two-peer entry now uses the Rust fixture owner; invoke once per reviewed scene.
-[macos]
-apple-two-peers *args:
-    just tauri::apple-window-build
-    python -m tools.desktop.native_two_peers --window {{ quote(workbench_apple_target_dir + "/debug/bleng-desktop-window") }} --scene radio-two-links {{ args }}
-    python -m tools.desktop.native_two_peers --window {{ quote(workbench_apple_target_dir + "/debug/bleng-desktop-window") }} --scene radio-two-peers {{ args }}

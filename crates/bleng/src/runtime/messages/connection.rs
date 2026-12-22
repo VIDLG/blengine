@@ -1,8 +1,8 @@
 use bleng_core::{
     BleCommand, BondState, ConnectCommand, ConnectionId, ConnectionPriority, CreateBondCommand,
     DisconnectCommand, DiscoverGattCommand, GattDatabase, GattSessionId, MtuCommand, MtuInfo,
-    PeripheralId, ReadRssiCommand, RefreshGattCacheCommand, RemoveBondCommand,
-    SetConnectionPriorityCommand,
+    PeripheralId, PhyCommand, PhyInfo, PhyPreference, ReadRssiCommand, RefreshGattCacheCommand,
+    RemoveBondCommand, SetConnectionPriorityCommand,
 };
 
 use super::{BlengActor, CommandRoute, OperationSpec};
@@ -37,6 +37,12 @@ pub(crate) struct BeginMtu {
     pub(crate) submission: OperationSubmission,
     pub(crate) connection: ConnectionId,
     pub(crate) request: Option<u16>,
+}
+
+pub(crate) struct BeginPhy {
+    pub(crate) submission: OperationSubmission,
+    pub(crate) connection: ConnectionId,
+    pub(crate) request: Option<PhyPreference>,
 }
 
 pub(crate) struct BeginSetConnectionPriority {
@@ -306,6 +312,46 @@ impl OperationSpec for BeginMtu {
                 IoKind::Mtu
             },
             |command_id| MtuCommand {
+                command_id,
+                connection_id: self.connection,
+                request: self.request,
+            },
+        );
+    }
+}
+
+impl OperationSpec for BeginPhy {
+    type Resource = ();
+    type Output = PhyInfo;
+    type Correlation = ConnectionId;
+
+    fn admission_scope(&self) -> Option<ConnectionId> {
+        Some(self.connection)
+    }
+
+    fn correlation(&self) -> Self::Correlation {
+        self.connection
+    }
+
+    fn decode_success(
+        connection: Self::Correlation,
+        (): Self::Resource,
+        success: WaiterSuccess,
+    ) -> Option<Self::Output> {
+        match success {
+            WaiterSuccess::PhyRead(found_connection, info) if found_connection == connection => {
+                Some(info)
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_begin(self, actor: &mut BlengActor) {
+        actor.admit_connection_io(
+            self.submission,
+            self.connection,
+            IoKind::Phy,
+            |command_id| PhyCommand {
                 command_id,
                 connection_id: self.connection,
                 request: self.request,

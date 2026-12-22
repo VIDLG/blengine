@@ -42,6 +42,16 @@ jest.mock('../src/generated/bleng_core', () => ({
     High: 1,
     LowPower: 2,
   },
+  BlePhy: {
+    Le1m: 0,
+    Le2m: 1,
+    LeCoded: 2,
+  },
+  CodedPhyOption: {
+    NoPreferred: 0,
+    S2: 1,
+    S8: 2,
+  },
   BondState: {
     None: 0,
     Bonding: 1,
@@ -208,6 +218,8 @@ function makeConnection(overrides = {}) {
     beginRequestMtu: jest.fn(() =>
       makeOperation({ mtu: 247, maximumWriteWithResponse: 244, maximumWriteWithoutResponse: 244 }),
     ),
+    beginQueryPhy: jest.fn(() => makeOperation({ txPhy: 0, rxPhy: 0 })),
+    beginRequestPhy: jest.fn(() => makeOperation({ txPhy: 1, rxPhy: 1 })),
     beginSetConnectionPriority: jest.fn(() => makeOperation()),
     beginCreateBond: jest.fn(() => makeBond(2)),
     beginRemoveBond: jest.fn(() => makeBond(0)),
@@ -929,5 +941,43 @@ describe('cancel receipts', () => {
     const characteristic = discovered.services[0].characteristics[0]
 
     await expect(characteristic.beginRead().cancel()).resolves.toBe('requested')
+  })
+})
+
+describe('connection PHY', () => {
+  it('queries and requests PHY and validates empty masks before native crossing', async () => {
+    const generated = makeConnection()
+    const connection = wrapConnection(generated)
+
+    await expect(connection.beginQueryPhy().wait(1_000)).resolves.toEqual({
+      txPhy: 'le1m',
+      rxPhy: 'le1m',
+    })
+
+    const pref = {
+      tx: { le1m: false, le2m: true, leCoded: false },
+      rx: { le1m: false, le2m: true, leCoded: false },
+      codedOption: 'noPreferred',
+    }
+    await expect(connection.beginRequestPhy(pref).wait(1_000)).resolves.toEqual({
+      txPhy: 'le2m',
+      rxPhy: 'le2m',
+    })
+    expect(generated.beginRequestPhy).toHaveBeenCalledWith({
+      tx: { le1m: false, le2m: true, leCoded: false },
+      rx: { le1m: false, le2m: true, leCoded: false },
+      codedOption: 0,
+    })
+
+    expectBlengThrow(
+      () =>
+        connection.beginRequestPhy({
+          tx: { le1m: false, le2m: false, leCoded: false },
+          rx: { le1m: false, le2m: true, leCoded: false },
+          codedOption: 'noPreferred',
+        }),
+      expect.objectContaining({ domain: 'input', code: 'invalid_phy' }),
+    )
+    expect(generated.beginRequestPhy).toHaveBeenCalledTimes(1)
   })
 })

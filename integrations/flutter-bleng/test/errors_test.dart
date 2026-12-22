@@ -37,6 +37,40 @@ void main() {
     });
   });
 
+  group('validatePhyPreference', () {
+    test('accepts non-empty TX/RX masks and rejects empty masks', () {
+      final le2m = PhyMask(le1m: false, le2m: true, leCoded: false);
+      final empty = PhyMask(le1m: false, le2m: false, leCoded: false);
+      expect(
+        validatePhyPreference(
+          PhyPreference(
+            tx: le2m,
+            rx: le2m,
+            codedOption: CodedPhyOption.noPreferred,
+          ),
+        ),
+        isNull,
+      );
+      for (final invalid in <PhyPreference>[
+        PhyPreference(
+          tx: empty,
+          rx: le2m,
+          codedOption: CodedPhyOption.noPreferred,
+        ),
+        PhyPreference(
+          tx: le2m,
+          rx: empty,
+          codedOption: CodedPhyOption.noPreferred,
+        ),
+      ]) {
+        final failure = validatePhyPreference(invalid);
+        expect(failure, isNotNull);
+        expect(failure!.domain, FailureDomain.input);
+        expect(failure.code, 'invalid_phy');
+      }
+    });
+  });
+
   group('pullLaneStream', () {
     late List<Completer<int>> pulls;
     late List<int> received;

@@ -46,7 +46,7 @@ sequenceDiagram
     participant Host as Host Runner (tools.rf)
     participant App as Mobile Host (RN / Flutter / Tauri)
     participant UI as Pinned Surface (run-status & ledger)
-    participant DK as nRF52840 v2 Peer (Serial BTP)
+    participant DK as nRF52840 Peer (nrfix COBS)
 
     Host->>DK: Acquire lease + attest v2 contract + start advertising
     Host->>App: Verify candidate identity + push bleng-scene.json
@@ -57,7 +57,7 @@ sequenceDiagram
             Host->>DK: Emit packet / arm write or CCC fault / drop link
             Host-->>App: Atomic handoff-ack
         end
-        UI-->>App: Read 38-field run-status & action-ledger
+        UI-->>App: Read 42-field run-status & action-ledger
     end
     App-->>Host: Atomic bleng-scene-receipt.json
     Host->>Host: Release leases + seal result.json & manifest.json
@@ -74,7 +74,7 @@ flowchart TD
         Nav["Navigation & Start / Close"]
         Cmd["Scene Controls & Inputs"]
         Out["Latest Single Observation"]
-        Proj["38-Field Status & Ledger"]
+        Proj["42-Field Status & Ledger"]
     end
 
     subgraph Scroll["Scrollable Human Region (workbench-content)"]
@@ -84,7 +84,7 @@ flowchart TD
     Pinned --- Scroll
 ```
 
-- **38-field `run-status` projection**: derived synchronously in the same render pass as visible UI
+- **42-field `run-status` projection**: derived synchronously in the same render pass as visible UI
   controls (`none` = absent, `unknown` = unhonored), exposing scalar facts (`phase`, `adapter`,
   `scan`, `link`, `linkEnd`, `gattMatch`, `notify`, `bond`, `failure`, monotonic counters) without
   unbounded prose strings.
@@ -108,13 +108,13 @@ Executed identically across `--surface {rn,flutter,tauri}` and `--platform {andr
 | | `background` | Link and active subscription survive an OS background/foreground cycle |
 | **GATT & Link Facts** | `io` | Characteristic read → write with response → read-back → write without response → read-back → RSSI |
 | | `descriptor-io` | Multi-step CCCD/CUD descriptor reads and writes across subscription lifecycle (`descriptorReadTotal`) |
-| | `link-facts` | MTU query/request, connection priority, and GATT cache refresh (executed or honest `not_supported`) |
+| | `link-facts` | MTU & connection PHY (LE 2M) query/request, connection priority, and GATT cache refresh (executed or honest `not_supported`) |
 | | `disconnect` | Operator disconnect attribution (`linkEnd=operator`), subscription retirement, and control withdrawal |
 | **Inventory & Standing Links** | `inventory-adopt` | `connected`/`bonded`/`companion` queries, key + platform-ID adoption, and scan-free reconnect |
 | | `auto-connect` | Standing connect links automatically once a withdrawn peer resumes advertising |
 | | `connect-failure` | Unanswerable connect settles as a structured failure rather than hanging indefinitely |
 | | `cancel-connect` | Cancelled in-flight connect leaves zero ghost link during a quiet window after advertising resumes |
-| **Firmware Fault Injection** | `cancellation` | Queued second read cancelled cleanly while firmware holds the first read via BTP fault hook |
+| **Firmware Fault Injection** | `cancellation` | Queued second read cancelled cleanly while firmware holds the first read via `nrfix` fault hook |
 | | `write-reject` | Firmware rejects an exact write (`ATT 0x0E`), peer value stays unchanged, retry succeeds |
 | | `ccc-enable-reject` | Firmware rejects CCCD enable cleanly with zero leaked subscription; retry subscribes and delivers |
 | | `ccc-disable-reject` | Firmware rejects CCCD disable while keeping active delivery honest; retry disables cleanly |

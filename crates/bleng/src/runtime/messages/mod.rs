@@ -17,8 +17,8 @@ mod subscription;
 
 pub(crate) use adapter::{BeginAdoptPlatform, BeginInitialize, BeginQueryDevices};
 pub(crate) use connection::{
-    BeginBond, BeginConnect, BeginDisconnect, BeginDiscoverGatt, BeginMtu, BeginRefreshGattCache,
-    BeginRssi, BeginSetConnectionPriority, BondAction,
+    BeginBond, BeginConnect, BeginDisconnect, BeginDiscoverGatt, BeginMtu, BeginPhy,
+    BeginRefreshGattCache, BeginRssi, BeginSetConnectionPriority, BondAction,
 };
 pub(crate) use io::{BeginRead, BeginReadDescriptor, BeginWrite, BeginWriteDescriptor};
 pub(crate) use scan::{BeginScan, BeginStop};

@@ -639,6 +639,20 @@ export function tauriTransport(events: TransportEvents): Transport {
         });
         return;
       }
+      case "queryPhy":
+      case "requestPhy": {
+        const phy =
+          request.type === "queryPhy"
+            ? await run(bleng.beginQueryPhy(request.connection))
+            : await run(bleng.beginRequestPhy(request.connection, request.preference));
+        publish({
+          type: "phy",
+          connection: request.connection,
+          txPhy: phy.txPhy,
+          rxPhy: phy.rxPhy,
+        });
+        return;
+      }
       case "setConnectionPriority": {
         await run(bleng.beginSetConnectionPriority(request.connection, request.priority));
         publish({

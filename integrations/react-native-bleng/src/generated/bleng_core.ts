@@ -959,6 +959,248 @@ const FfiConverterTypeOperationFailure = (() => {
     return new FFIConverter();
 })();
 
+/**
+ * Active or preferred Bluetooth LE physical layer (PHY) modulation for a connection.
+ */
+export enum BlePhy {
+    /**
+     * 1 Msym/s uncoded PHY (baseline BLE 4.x/5.x).
+     */
+    Le1m = 0,
+    /**
+     * 2 Msym/s uncoded PHY (BLE 5.0 high-throughput mode).
+     */
+    Le2m = 1,
+    /**
+     * Long-range forward-error-corrected PHY (BLE 5.0 Coded PHY).
+     */
+    LeCoded = 2
+}
+
+const FfiConverterTypeBlePhy = (() => {
+    type TypeName = BlePhy;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: UniffiCursor): TypeName {
+            switch (c.readI32()) {
+                case 1: return BlePhy.Le1m;
+                case 2: return BlePhy.Le2m;
+                case 3: return BlePhy.LeCoded;
+                default: throw new UniffiInternalError.UnexpectedEnumCase();
+            }
+        }
+        writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+            switch (value) {
+                case BlePhy.Le1m: return c.writeI32(1);
+                case BlePhy.Le2m: return c.writeI32(2);
+                case BlePhy.LeCoded: return c.writeI32(3);
+            }
+        }
+        allocationSize(value: TypeName): number {
+            return 4;
+        }
+    }
+    return new FFIConverter();
+})();
+
+/**
+ * Active TX and RX PHY reported by the platform for a connection.
+ *
+ * This is the platform's snapshot from a query or negotiation callback, never an echo of the
+ * caller's requested preference.
+ */
+export type PhyInfo = {
+    txPhy: BlePhy,
+    rxPhy: BlePhy
+}
+
+/**
+ * Generated factory for {@link PhyInfo} record objects.
+ */
+export const PhyInfo = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<PhyInfo, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<PhyInfo>,
+    });
+})();
+
+const FfiConverterTypePhyInfo = (() => {
+    type TypeName = PhyInfo;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: UniffiCursor): TypeName {
+            return {
+                txPhy: FfiConverterTypeBlePhy.readFromCursor(c),
+                rxPhy: FfiConverterTypeBlePhy.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+            FfiConverterTypeBlePhy.writeIntoCursor(value.txPhy, c);
+            FfiConverterTypeBlePhy.writeIntoCursor(value.rxPhy, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterTypeBlePhy.allocationSize(value.txPhy) +
+             FfiConverterTypeBlePhy.allocationSize(value.rxPhy);
+
+        }
+    };
+    return new FFIConverter();
+})();
+
+/**
+ * Bit-free set of preferred PHYs for one link direction (TX or RX).
+ *
+ * At least one PHY must be enabled when submitting a [`PhyPreference`]; an all-false mask is
+ * refused by contract validation before reaching any backend.
+ */
+export type PhyMask = {
+    le1m: boolean,
+    le2m: boolean,
+    leCoded: boolean
+}
+
+/**
+ * Generated factory for {@link PhyMask} record objects.
+ */
+export const PhyMask = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<PhyMask, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<PhyMask>,
+    });
+})();
+
+const FfiConverterTypePhyMask = (() => {
+    type TypeName = PhyMask;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: UniffiCursor): TypeName {
+            return {
+                le1m: FfiConverterBool.readFromCursor(c),
+                le2m: FfiConverterBool.readFromCursor(c),
+                leCoded: FfiConverterBool.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+            FfiConverterBool.writeIntoCursor(value.le1m, c);
+            FfiConverterBool.writeIntoCursor(value.le2m, c);
+            FfiConverterBool.writeIntoCursor(value.leCoded, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterBool.allocationSize(value.le1m) +
+             FfiConverterBool.allocationSize(value.le2m) +
+             FfiConverterBool.allocationSize(value.leCoded);
+
+        }
+    };
+    return new FFIConverter();
+})();
+
+/**
+ * Coding scheme preference when LE Coded PHY is enabled in a [`PhyPreference`].
+ */
+export enum CodedPhyOption {
+    /**
+     * No coding preference between S=2 and S=8.
+     */
+    NoPreferred = 0,
+    /**
+     * Prefer S=2 coding (500 kbps).
+     */
+    S2 = 1,
+    /**
+     * Prefer S=8 coding (125 kbps, longest range).
+     */
+    S8 = 2
+}
+
+const FfiConverterTypeCodedPhyOption = (() => {
+    type TypeName = CodedPhyOption;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: UniffiCursor): TypeName {
+            switch (c.readI32()) {
+                case 1: return CodedPhyOption.NoPreferred;
+                case 2: return CodedPhyOption.S2;
+                case 3: return CodedPhyOption.S8;
+                default: throw new UniffiInternalError.UnexpectedEnumCase();
+            }
+        }
+        writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+            switch (value) {
+                case CodedPhyOption.NoPreferred: return c.writeI32(1);
+                case CodedPhyOption.S2: return c.writeI32(2);
+                case CodedPhyOption.S8: return c.writeI32(3);
+            }
+        }
+        allocationSize(value: TypeName): number {
+            return 4;
+        }
+    }
+    return new FFIConverter();
+})();
+
+/**
+ * Caller's preferred TX/RX PHY set and LE Coded option for an active connection.
+ *
+ * Platforms that do not expose connection PHY negotiation (CoreBluetooth manages LE 2M
+ * automatically with no public API) reject the command with `CommandDispatchError::NotSupported`
+ * rather than silently pretending the preference was applied.
+ */
+export type PhyPreference = {
+    tx: PhyMask,
+    rx: PhyMask,
+    codedOption: CodedPhyOption
+}
+
+/**
+ * Generated factory for {@link PhyPreference} record objects.
+ */
+export const PhyPreference = (() => {
+    const defaults = () => ({
+    });
+    const create = (() => {
+        return uniffiCreateRecord<PhyPreference, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<PhyPreference>,
+    });
+})();
+
+const FfiConverterTypePhyPreference = (() => {
+    type TypeName = PhyPreference;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: UniffiCursor): TypeName {
+            return {
+                tx: FfiConverterTypePhyMask.readFromCursor(c),
+                rx: FfiConverterTypePhyMask.readFromCursor(c),
+                codedOption: FfiConverterTypeCodedPhyOption.readFromCursor(c)
+            };
+        }
+        writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+            FfiConverterTypePhyMask.writeIntoCursor(value.tx, c);
+            FfiConverterTypePhyMask.writeIntoCursor(value.rx, c);
+            FfiConverterTypeCodedPhyOption.writeIntoCursor(value.codedOption, c);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterTypePhyMask.allocationSize(value.tx) +
+             FfiConverterTypePhyMask.allocationSize(value.rx) +
+             FfiConverterTypeCodedPhyOption.allocationSize(value.codedOption);
+
+        }
+    };
+    return new FFIConverter();
+})();
+
 export type ScanOptions = {
     serviceUuids: Array<BluetoothUuid>,
     namePrefix?: string,
@@ -1537,10 +1779,12 @@ export default Object.freeze({
     FfiConverterTypeAndroidScanOptions,
     FfiConverterTypeAndroidScanPhy,
     FfiConverterTypeAuthorizationState,
+    FfiConverterTypeBlePhy,
     FfiConverterTypeBluetoothUuid,
     FfiConverterTypeBondState,
     FfiConverterTypeCancelOutcome,
     FfiConverterTypeCharacteristicProperties,
+    FfiConverterTypeCodedPhyOption,
     FfiConverterTypeCompanionPresence,
     FfiConverterTypeConnectionEndReason,
     FfiConverterTypeConnectionPriority,
@@ -1554,6 +1798,9 @@ export default Object.freeze({
     FfiConverterTypeNotificationMode,
     FfiConverterTypeNotificationModeRequest,
     FfiConverterTypeOperationFailure,
+    FfiConverterTypePhyInfo,
+    FfiConverterTypePhyMask,
+    FfiConverterTypePhyPreference,
     FfiConverterTypePlatform,
     FfiConverterTypePlatformErrorDetails,
     FfiConverterTypeScanOptions,

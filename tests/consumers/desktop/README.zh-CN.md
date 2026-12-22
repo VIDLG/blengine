@@ -15,25 +15,12 @@ pixi run just desktop::consumer-deps   # 首次安装本目录 Playwright 依赖
 pixi run just desktop::desktop-e2e     # 编译 bleng-desktop 并在真实 Chrome 中跑完所有 fake 场景与安全拒绝用例
 ```
 
-该门禁同时验证了 WebSocket 子协议令牌握手、无令牌/跨源连接拒绝、严格 CSP 无内联违规以及完整的前后端协议帧交互。默认使用 `fake` 模拟后端（不构成射频证据）；真实蓝牙外设场景通过 `desktop::apple-scenes` / `apple-faults` / `apple-two-peers` 显式授权运行。
-
-桌面 native fixture 使用已核验的 `nrfix gatt` owner，显式传入 Rust CLI、镜像清单、Profile 和 Idle 快照。桌面/Tauri 的 rejection、被动恢复和 two-peer 入口已经切到 native owner：
+该门禁同时验证了 WebSocket 子协议令牌握手、无令牌/跨源连接拒绝、严格 CSP 无内联违规以及完整的前后端协议帧交互。默认使用 `fake` 模拟后端（不构成射频证据）；完整的 macOS CoreBluetooth 故障、订阅、看门狗、断链恢复与双板射频场景统一在 Layer 1 纯 Rust 套件执行（`pixi run just test::rf-rust-apple`，16 个真机场景），本浏览器消费者仅保留轻量级 UI/WebSocket 射频冒烟（`desktop::apple-native-basic-scenes`）与被动扫描（`desktop::apple-scenes`）：
 
 ```sh
-pixi run just desktop::apple-faults \
+pixi run just desktop::apple-native-basic-scenes \
   --native-cli PATH --native-cli-sha256 SHA \
-  --native-manifest PATH --native-manifest-sha256 SHA \
-  --native-profile PROFILE_BIN --native-snapshot IDLE_SHA
-pixi run just desktop::apple-native-recovery \
-  --native-cli PATH --native-cli-sha256 SHA \
-  --native-manifest PATH --native-manifest-sha256 SHA \
-  --native-profile PROFILE_BIN --native-snapshot IDLE_SHA
-pixi run just desktop::apple-two-peers \
-  --native-cli PATH --native-cli-sha256 SHA \
-  --manifest-a PATH --manifest-a-sha256 SHA \
-  --manifest-b PATH --manifest-b-sha256 SHA \
-  --profile-a PROFILE_A --profile-b PROFILE_B \
-  --snapshot-a IDLE_A --snapshot-b IDLE_B
+  --native-manifest PATH --native-manifest-sha256 SHA
 ```
 
-当前 native 桌面路径已经覆盖写入拒绝、CCC enable/disable 拒绝、被动断链/END_LINK 和双板 two-peer 场景；`tauri::apple-native-basic-scenes` 还提供基础单 peer 场景的 native 候选。native 参数缺失或不匹配会在打开通道前失败，不会静默回退 Python。indication 和 generic notification 已有 native subscription owner；旧 `radio-fixture` notification 模式仍明确保留为 reference。`tauri::apple-native-peer-loss` 已提供 native `GAP_DISCONNECT` 候选，但仍需新的实机 RF 证据；caller-selected ATT error-code 仍显式保留 legacy，直到其语义被接受。
+桌面轻量冒烟使用固定摘要的单轨 Rust `nrfix gatt` owner，参数缺失或不匹配会在打开通道前直接失败。

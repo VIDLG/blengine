@@ -162,6 +162,23 @@ fn typed_frames_serialize_with_canonical_wire_shapes() {
         r#"{"type":"mtu","connection":"1","mtu":247,"maximumWriteWithResponse":244,"maximumWriteWithoutResponse":244}"#
     );
 
+    let phy = ServerFrame::Phy {
+        connection: "1".to_owned(),
+        info: PhyInfo {
+            tx_phy: BlePhy::Le2m,
+            rx_phy: BlePhy::Le2m,
+        },
+    };
+    assert_eq!(
+        to_json(&phy),
+        r#"{"type":"phy","connection":"1","txPhy":"le2m","rxPhy":"le2m"}"#
+    );
+    let phy_req = ClientRequest::RequestPhy {
+        connection: "1".to_owned(),
+        preference: PhyPreference::le_2m(),
+    };
+    assert_eq!(parse_request(&to_json(&phy_req)).unwrap(), phy_req);
+
     let error = ServerFrame::Error {
         request_id: None,
         cancel_request_id: None,

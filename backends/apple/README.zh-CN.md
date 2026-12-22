@@ -67,12 +67,10 @@ pixi run cargo test -p bleng-backend-apple --lib recovery_rf_tests -- --ignored 
 
 ## 本机蓝牙控制器与硬件外设集成测试
 
-以下 `#[ignore]` 测试直接驱动 Mac 真实蓝牙控制器（以及 nRF52840 测试外设），需人工显式运行，不包含在离线 `just verify` 中：
+全部真实 macOS CoreBluetooth + nRF52840 DK 射频集成场景（涵盖广播扫描过滤、GATT 与描述符读写、通知/指示、ATT 故障注入、挂起读取消、5 秒 I/O 看门狗超时退役、外设被动断连恢复、双外设并发与单端失联、`adopt_platform` 免扫描重连、动态广播与突发吞吐）统一归口至 Layer 1 纯 Rust RF 测试层（`tests/rf-rust`）：
 
 ```sh
-pixi run cargo test -p bleng-backend-apple --test rf_scan -- --ignored --nocapture
-pixi run cargo test -p bleng-backend-apple --test rf_gatt -- --ignored --nocapture
-pixi run just peripheral::apple-watchdog
+pixi run just test::rf-rust-apple
 ```
 
-GATT 测试需要已广播的夹具。`peripheral::apple-watchdog` 自行取得 DK-A 的新租约和现场证明。运行前请确保 DK-A 空闲，测试程序已获蓝牙权限。场景在发现 GATT 后才挂起读取，核实固件 `HELD`、生产默认 30 秒看门狗、连接退役和资源清理。证据保存在 `.work/desktop-radio/watchdog-<uuid>/`。CoreBluetooth 可能在接近 30 秒时先结束连接，收到 `Connection` 终态的测试按失败记录。`pixi run just peripheral::apple-watchdog control` 单独使用 5 秒看门狗验证后端主动退役路径。两条测试都要求在销毁后端前确认原生连接结束、同一张故障票据退役。
+上述 `#[ignore]` 硬件测试通过单一规范 `nrfix gatt` 协议直接驱动 Mac 蓝牙控制器与 nRF52840 DK-A/DK-B，需人工显式运行，不包含在离线 `just verify` 中。

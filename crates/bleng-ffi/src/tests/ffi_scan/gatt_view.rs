@@ -6,9 +6,9 @@
 
 use super::*;
 use bleng_core::{
-    BondState, CharacteristicProperties, CreateBondCommand, GattCharacteristic,
-    GattCharacteristicId, GattDatabase, GattDescriptor, GattDescriptorId, GattService,
-    GattServiceId, GattSessionId,
+    BlePhy, BondState, CharacteristicProperties, CodedPhyOption, CreateBondCommand,
+    GattCharacteristic, GattCharacteristicId, GattDatabase, GattDescriptor, GattDescriptorId,
+    GattService, GattServiceId, GattSessionId, PhyCommand, PhyInfo, PhyMask, PhyPreference,
 };
 
 const GATT_SESSION: u64 = 3;
@@ -158,6 +158,29 @@ fn mtu(command: u64, connection: u64, request: Option<u16>, info: MtuInfo) -> Ev
         }),
         vec![
             BleEvent::MtuRead {
+                command_id: command.into(),
+                connection_id: connection.into(),
+                info,
+            },
+            completed(command),
+        ],
+    )
+}
+
+fn phy(
+    command: u64,
+    connection: u64,
+    request: Option<PhyPreference>,
+    info: PhyInfo,
+) -> EventScenario {
+    EventScenario::emit_before_return(
+        RecordedCommand::Phy(PhyCommand {
+            command_id: command.into(),
+            connection_id: connection.into(),
+            request,
+        }),
+        vec![
+            BleEvent::PhyRead {
                 command_id: command.into(),
                 connection_id: connection.into(),
                 info,
@@ -573,6 +596,93 @@ fn mtu_query_and_request_report_platform_limits_without_echoing_the_input() {
         let snapshot = request.wait(WAIT_MS).await.unwrap();
         assert_eq!(snapshot.mtu, Some(185));
         // Cancelling an already-completed operation is a typed receipt, not a rollback claim.
+        assert_eq!(
+            request.cancel().await,
+            Ok(CancelOutcome::AlreadyTerminal),
+            "a completed operation must answer with a typed outcome, not a failure"
+        );
+        fixture.shutdown().await;
+    });
+}
+
+#[test]
+fn phy_query_and_request_report_platform_phy_and_reject_empty_masks() {
+    run(|| async {
+        let preference = PhyPreference::le_2m();
+        let mut fixture = Fixture::new(advertised().into_iter().chain([
+            discover(4, 2, GATT_SESSION),
+            phy(
+                5,
+                2,
+                None,
+                PhyInfo {
+                    tx_phy: BlePhy::Le1m,
+                    rx_phy: BlePhy::Le1m,
+                },
+            ),
+            phy(
+                6,
+                2,
+                Some(preference),
+                PhyInfo {
+                    tx_phy: BlePhy::Le2m,
+                    rx_phy: BlePhy::Le2m,
+                },
+            ),
+        ]));
+        fixture.central().start().await.unwrap();
+        let (connection, _) = begin_session(&mut fixture).await;
+
+        let query = connection.begin_query_phy().expect("phy query submission");
+        let snapshot = query.wait(WAIT_MS).await.unwrap();
+        assert_eq!(
+            snapshot,
+            PhyInfo {
+                tx_phy: BlePhy::Le1m,
+                rx_phy: BlePhy::Le1m,
+            }
+        );
+
+        let empty_tx = PhyPreference {
+            tx: PhyMask {
+                le1m: false,
+                le2m: false,
+                le_coded: false,
+            },
+            rx: PhyMask::le_2m(),
+            coded_option: CodedPhyOption::NoPreferred,
+        };
+        assert_ffi_failure(
+            connection.begin_request_phy(empty_tx),
+            bleng_core::FailureDomain::Input,
+            "invalid_phy",
+        );
+        let empty_rx = PhyPreference {
+            tx: PhyMask::le_2m(),
+            rx: PhyMask {
+                le1m: false,
+                le2m: false,
+                le_coded: false,
+            },
+            coded_option: CodedPhyOption::NoPreferred,
+        };
+        assert_ffi_failure(
+            connection.begin_request_phy(empty_rx),
+            bleng_core::FailureDomain::Input,
+            "invalid_phy",
+        );
+
+        let request = connection
+            .begin_request_phy(preference)
+            .expect("phy request submission");
+        let snapshot = request.wait(WAIT_MS).await.unwrap();
+        assert_eq!(
+            snapshot,
+            PhyInfo {
+                tx_phy: BlePhy::Le2m,
+                rx_phy: BlePhy::Le2m,
+            }
+        );
         assert_eq!(
             request.cancel().await,
             Ok(CancelOutcome::AlreadyTerminal),

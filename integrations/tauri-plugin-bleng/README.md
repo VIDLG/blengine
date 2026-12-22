@@ -110,7 +110,7 @@ or `lifecycle`. Use `run(capability, { timeoutMs, signal })` to forward an `Abor
 | `begin_discover_gatt` | `{ session, services }` — a new session per discovery |
 | `gatt_invalidated` | `awaitGattInvalidated(connection, session, timeoutMs?)` resolves when that database expires, even without a subscription |
 | `begin_read_/begin_write_characteristic`, `begin_read_/begin_write_descriptor` | `Uint8Array` (decoded/encoded across IPC base64 automatically) |
-| `begin_read_rssi`, `begin_query_mtu`, `begin_request_mtu` | the platform's own values, never an echo |
+| `begin_read_rssi`, `begin_query_mtu`, `begin_request_mtu`, `begin_query_phy`, `begin_request_phy` | the platform's own values, never an echo |
 | `begin_set_connection_priority`, `begin_gatt_cache_refresh` | acceptance only |
 | `begin_bond`, `begin_remove_bond` (+ `bond_next`) | the platform's bond receipt, plus progress |
 | `begin_device_query`, `adopt_peripheral`, `begin_adopt_platform` | inventory records / adopted peripheral |

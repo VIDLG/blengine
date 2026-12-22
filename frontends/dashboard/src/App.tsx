@@ -452,7 +452,8 @@ function ConnectionSection(props: {
         connection {connection}{" "}
         {view.values.bond && <Value>bond {view.values.bond}</Value>}{" "}
         {view.values.rssi && <Value>rssi {view.values.rssi}</Value>}{" "}
-        {view.values.mtu && <Value>{view.values.mtu}</Value>}
+        {view.values.mtu && <Value>{view.values.mtu}</Value>}{" "}
+        {view.values.phy && <Value>{view.values.phy}</Value>}
       </Text>
       <HStack gap={2} wrap="wrap">
         <Button
@@ -484,6 +485,28 @@ function ConnectionSection(props: {
           variant="secondary"
           label="Request MTU 185"
           onClick={() => send({ type: "requestMtu", connection, mtu: 185 })}
+        />
+        <Button
+          size="sm"
+          variant="secondary"
+          label="Query PHY"
+          onClick={() => send({ type: "queryPhy", connection })}
+        />
+        <Button
+          size="sm"
+          variant="secondary"
+          label="Request PHY 2M"
+          onClick={() =>
+            send({
+              type: "requestPhy",
+              connection,
+              preference: {
+                tx: { le1m: false, le2m: true, leCoded: false },
+                rx: { le1m: false, le2m: true, leCoded: false },
+                codedOption: "noPreferred",
+              },
+            })
+          }
         />
         <Button
           size="sm"

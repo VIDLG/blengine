@@ -52,7 +52,7 @@ flowchart TD
 
 | 平台 | 消费的预编译原生产物 | 本地构建与准备命令 |
 |---|---|---|
-| **Android** (minSdk 31) | 本地 Maven `dev.blengine:bleng:0.4.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | 本地 Maven `dev.blengine:bleng:0.5.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
 | **iOS**（SwiftPM） | `BlengFfiNative.xcframework` 二进制目标（`.work/staged/apple-bleng`） | `pixi run just react-native::stage-apple-bleng` |
 
 Apple 端将纯 Rust CoreBluetooth 后端 `backends/apple`（`objc2`）直接静态编译进 `libbleng_ffi.a`，由 `Central.nativeApple` 进程内装配；Android 端将 `backends/android` 与 `BlengSeam.java` 统一打包在单一 `dev.blengine:bleng` AAR 中，由 `Central.nativeAndroid` 装配。
@@ -108,7 +108,7 @@ pixi run just react-native::formal-host-test           # Jest 组件与状态机
 pixi run just react-native::quickstart-typecheck       # 针对包源码对 quickstart 示例执行类型检查
 pixi run just react-native::quickstart-compile         # 校验 quickstart 的 Babel + React Compiler 编译变换
 pixi run just react-native::api-site-check             # 零警告校验 TypeDoc 公开 API 文档图
-pixi run just react-native::formal-host-android-minify # 构建 R8 混淆 Release APK 并审计 28/28 个 BlengSeam JNI 方法
+pixi run just react-native::formal-host-android-minify # 构建 R8 混淆 Release APK 并审计 30/30 个 BlengSeam JNI 方法
 pixi run just react-native::formal-host-ios-build      # 准备 BlengFfi + 校验 Package.swift + iOS 模拟器构建
 ```
 

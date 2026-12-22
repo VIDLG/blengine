@@ -1,12 +1,4 @@
-# Host-side BLE air-capture, sniffer, and live fixture verification helpers.
-
-# Passive BLE scan from this host using Bleak.
-ble-scan *args:
-    python -m tools.rf.scan_ble {{ args }}
-
-# Validate a running BLE Peripheral fixture over real RF from this host.
-verify-fixture *args:
-    python -m tools.rf.verify_fixture {{ args }}
+# Host-side BLE air-capture and sniffer helpers.
 
 # Capture BLE air traffic with the independent nRF52840 sniffer dongle.
 ble-sniffer-capture *args:

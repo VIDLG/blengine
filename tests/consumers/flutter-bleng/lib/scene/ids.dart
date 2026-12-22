@@ -95,6 +95,8 @@ abstract final class WorkbenchIds {
   static const String readRssi = 'read-rssi';
   static const String mtuQuery = 'mtu-query';
   static const String mtuRequest = 'mtu-request';
+  static const String phyQuery = 'phy-query';
+  static const String phyRequest = 'phy-request';
   static const String priorityHigh = 'priority-high';
   static const String refreshGatt = 'refresh-gatt';
   static const String devicesQuery = 'devices-query';

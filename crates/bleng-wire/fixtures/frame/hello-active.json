@@ -1,6 +1,6 @@
 {
   "type": "hello",
-  "protocolVersion": 11,
+  "protocolVersion": 12,
   "contractVersion": 1,
   "platform": "apple",
   "adapter": {

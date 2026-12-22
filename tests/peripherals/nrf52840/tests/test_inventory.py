@@ -9,9 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from nrfix.btp.jlink_probe import EnumeratedProbe
-
 from .. import inventory
+from ..inventory import EnumeratedProbe
 
 
 @patch.dict(os.environ, {}, clear=True)

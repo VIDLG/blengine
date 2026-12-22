@@ -5,8 +5,8 @@
 
 use bleng_core::{
     AdapterSnapshot, AdapterState, AndroidScanMode, AndroidScanPhy, AuthorizationState,
-    BleErrorCategory, BleEventError, BondState, CharacteristicProperties, ManufacturerData,
-    Platform, PlatformErrorDetails, ServiceData,
+    BleErrorCategory, BleEventError, BlePhy, BondState, CharacteristicProperties, CodedPhyOption,
+    ManufacturerData, PhyMask, Platform, PlatformErrorDetails, ServiceData,
 };
 
 /// `android.bluetooth.BluetoothAdapter.STATE_OFF`.
@@ -90,6 +90,40 @@ pub(crate) fn scan_phy(phy: AndroidScanPhy) -> i32 {
         AndroidScanPhy::Le1m => 1,
         AndroidScanPhy::Le2m => 2,
         AndroidScanPhy::LeCoded => 3,
+    }
+}
+
+/// `android.bluetooth.BluetoothDevice.PHY_LE_*_MASK`.
+pub(crate) fn phy_mask(mask: PhyMask) -> i32 {
+    let mut bits = 0;
+    if mask.le1m {
+        bits |= 1;
+    }
+    if mask.le2m {
+        bits |= 2;
+    }
+    if mask.le_coded {
+        bits |= 4;
+    }
+    bits
+}
+
+/// `android.bluetooth.BluetoothDevice.PHY_OPTION_*`.
+pub(crate) fn coded_phy_option(option: CodedPhyOption) -> i32 {
+    match option {
+        CodedPhyOption::NoPreferred => 0,
+        CodedPhyOption::S2 => 1,
+        CodedPhyOption::S8 => 2,
+    }
+}
+
+/// `android.bluetooth.BluetoothDevice.PHY_LE_*` reported by `onPhyRead` / `onPhyUpdate`.
+pub(crate) fn decode_phy(native: i32) -> Option<BlePhy> {
+    match native {
+        1 => Some(BlePhy::Le1m),
+        2 => Some(BlePhy::Le2m),
+        3 => Some(BlePhy::LeCoded),
+        _ => None,
     }
 }
 

@@ -49,12 +49,17 @@ export type {
 } from './types/BlengScan'
 
 export type {
+  BlengBlePhy,
   BlengCharacteristicProperties,
+  BlengCodedPhyOption,
   BlengGattCharacteristic,
   BlengGattDescriptor,
   BlengGattService,
   BlengGattSession,
   BlengMtuInfo,
+  BlengPhyInfo,
+  BlengPhyMask,
+  BlengPhyPreference,
   BlengServiceKind,
   BlengWriteType,
 } from './types/BlengGatt'

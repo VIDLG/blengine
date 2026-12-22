@@ -197,7 +197,7 @@ silently.
 - `gatt_invalidated` — wait for one discovered database to become invalid
 - `begin_read_characteristic`, `begin_write_characteristic`
 - `begin_read_descriptor`, `begin_write_descriptor`
-- `begin_read_rssi`, `begin_query_mtu`, `begin_request_mtu`
+- `begin_read_rssi`, `begin_query_mtu`, `begin_request_mtu`, `begin_query_phy`, `begin_request_phy`
 - `begin_set_connection_priority`, `begin_gatt_cache_refresh`
 
 **Bonding**
@@ -464,6 +464,15 @@ await (await bleng.beginWriteCharacteristic(where, bytes, "withResponse")).wait(
 const mtu = await (await bleng.beginQueryMtu(connection)).wait(5_000);
 await (await bleng.beginRequestMtu(connection, 247)).wait(5_000);
 
+const phy = await (await bleng.beginQueryPhy(connection)).wait(5_000);
+await (
+  await bleng.beginRequestPhy(connection, {
+    tx: { le1m: false, le2m: true, leCoded: false },
+    rx: { le1m: false, le2m: true, leCoded: false },
+    codedOption: "noPreferred",
+  })
+).wait(5_000);
+
 const rssi = await (await bleng.beginReadRssi(connection)).wait(5_000);   // 0 and negative are real
 ```
 
@@ -471,6 +480,9 @@ const rssi = await (await bleng.beginReadRssi(connection)).wait(5_000);   // 0 a
 - The API does not chunk: a payload longer than the negotiated limit must be split by the app.
 - `beginRequestMtu` is refused on Apple (`not_supported`); `beginQueryMtu` reports only the
   maximum write lengths there.
+- `beginQueryPhy` and `beginRequestPhy` are refused on Apple (`not_supported`) because CoreBluetooth
+  does not expose connection PHY readback or negotiation; on Android they serialize on the link I/O
+  lane and return the active TX/RX `PhyInfo` reported by the platform.
 - Each successful discovery returns a new session id. Use the exact `connection` and `gatt.session`
   from that discovery. Discard its attribute ids when it expires and rediscover on a live link.
 
@@ -637,7 +649,7 @@ export const isIdle = isBlengTimeout;
 | Object | Shape & fields |
 |---|---|
 | `Capability<T>` | `{ operation: number, wait(timeoutMs?): Promise<T>, cancel(): Promise<CancelOutcome> }` (default `timeoutMs = 10_000`) |
-| `wait()` / `run()` resolved `T` | `beginConnect` / `beginAutoConnect` → `{ connection: string }`; `beginDiscoverGatt` → `{ session: string, services: GattService[] }`; `beginReadCharacteristic` / `beginReadDescriptor` → `Uint8Array`; `beginReadRssi` → `number`; `beginQueryMtu` / `beginRequestMtu` → `MtuInfo`; `beginBond` / `beginRemoveBond` → `{ state: BondState }` (`nextState()` yields `BondProgress`: `{ kind: "state", state, ended } \| { kind: "ended" }`); `beginDeviceQuery` → `DeviceRecord[]`; `beginAdoptPlatform` → `{ peripheral: string }`; writes / stop / disconnect / priority / cache refresh / disable → `void` |
+| `wait()` / `run()` resolved `T` | `beginConnect` / `beginAutoConnect` → `{ connection: string }`; `beginDiscoverGatt` → `{ session: string, services: GattService[] }`; `beginReadCharacteristic` / `beginReadDescriptor` → `Uint8Array`; `beginReadRssi` → `number`; `beginQueryMtu` / `beginRequestMtu` → `MtuInfo`; `beginQueryPhy` / `beginRequestPhy` → `PhyInfo`; `beginBond` / `beginRemoveBond` → `{ state: BondState }` (`nextState()` yields `BondProgress`: `{ kind: "state", state, ended } \| { kind: "ended" }`); `beginDeviceQuery` → `DeviceRecord[]`; `beginAdoptPlatform` → `{ peripheral: string }`; writes / stop / disconnect / priority / cache refresh / disable → `void` |
 | `CancelOutcome` | `"requested" \| "alreadyTerminal" \| "notInFlight" \| "notCancellable" \| "ownerUnavailable"` |
 | `BlengError` (thrown on failure) | `extends Error implements Failure` with `.domain`, `.code` (branch on this), `.message` (display only), `.isTimeout`, `.platform?` |
 

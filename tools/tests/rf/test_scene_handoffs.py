@@ -6,11 +6,11 @@ import json
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from tools.platform.android import app_ipc as android_ipc
 from tools.platform.ios import app_ipc as ios_ipc
-from tools.rf import android_session, inproc_driver, probe
+from tools.rf import android_session, inproc_driver
 from tools.rf.plans import STATUS_ID, build_harness_plan, handoff_step
 from tools.tests.support.scene_semantics_harness import (
     ADVERTISED,
@@ -109,7 +109,7 @@ class InProcessHandoffTests(SceneSemanticsMixin, unittest.TestCase):
 
     def test_full_app_receipt_and_host_handoffs_pass_together(self):
         self.auto_connect()
-        self.assertEqual(self.peer.calls, ["withdraw", "resume:adoption-expected"])
+        self.assertEqual(self.peer.calls, ["withdraw", "resume"])
         self.assertEqual(self.options["observations"], list(AUTO_CONNECT_SCENE.trace))
 
     def test_full_app_receipt_without_host_actions_fails(self):
@@ -129,7 +129,7 @@ class InProcessHandoffTests(SceneSemanticsMixin, unittest.TestCase):
     def test_extra_handoff_invalidates_even_a_complete_prefix(self):
         with self.assertRaisesRegex(RuntimeError, "unexpected host handoff"):
             self.auto_connect(["withdraw", "resume", "resume"], swallow=True)
-        self.assertEqual(self.peer.calls, ["withdraw", "resume:adoption-expected"])
+        self.assertEqual(self.peer.calls, ["withdraw", "resume"])
         self.assertEqual(self.options["observations"], [])
 
     def test_swallowed_post_guard_error_cannot_replay_or_count_as_success(self):
@@ -156,29 +156,6 @@ class InProcessHandoffTests(SceneSemanticsMixin, unittest.TestCase):
             driver.drive(AUTO_CONNECT_SCENE, self.options)
         ipc.assert_not_called()
         self.assertEqual(self.now, 100)
-
-    def test_probe_first_scan_and_ipc_share_the_earlier_absolute_deadline(self):
-        args = SimpleNamespace(device="test-phone", use_root=True)
-        session = Mock(
-            spec=android_session.AndroidSceneSession,
-            app_id="test.bundle",
-            activity="test.Main",
-            phone=Mock(),
-            candidate=Mock(),
-        )
-        self.fill_window(5)
-        with patch.object(android_ipc, "run_harness_plan") as ipc:
-            for session_end, end in ((132, 140), (140, 132)):
-                session.deadline = session_end
-                with self.assertRaisesRegex(TimeoutError, "scan pacing"):
-                    probe._ipc(args, session, {}, self.fail, deadline=end)
-                self.assertEqual(self.now, 100)
-                ipc.assert_not_called()
-
-            probe._ipc(args, session, {}, self.fail, deadline=134)
-            self.assertEqual(self.now, 132)
-            self.assertEqual(ipc.call_args.kwargs["timeout"], 2)
-            self.assertEqual(ipc.call_args.kwargs["deadline"], 134)
 
     def test_android_resume_throttle_cannot_ack_a_late_scan(self):
         self.fill_window(4)
@@ -230,7 +207,7 @@ class InProcessHandoffTests(SceneSemanticsMixin, unittest.TestCase):
 
         def handoff(action):
             self.assertEqual(action, "withdraw")
-            self.peer.withdraw_advertising(deadline=101)
+            self.peer.update_advertising("RF-Test-A", connectable=False)
             self.advance(1)
 
         with (
@@ -255,7 +232,7 @@ class InProcessHandoffTests(SceneSemanticsMixin, unittest.TestCase):
             return "001-withdraw.req" if command.startswith("ls ") else ""
 
         def handoff(action):
-            self.peer.withdraw_advertising(deadline=101)
+            self.peer.update_advertising("RF-Test-A", connectable=False)
             raise RuntimeError("lease lost after withdrawal")
 
         with (
@@ -431,7 +408,7 @@ class InProcessHandoffTests(SceneSemanticsMixin, unittest.TestCase):
 
         def handoff(action):
             self.assertEqual(action, "withdraw")
-            self.peer.withdraw_advertising(deadline=101)
+            self.peer.update_advertising("RF-Test-A", connectable=False)
             self.advance(1)
 
         with (

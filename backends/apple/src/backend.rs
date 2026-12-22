@@ -13,7 +13,7 @@ use bleng_core::{
     CommandDispatchError, ConnectCommand, ConnectionId, ConnectionState, ConnectionStateResult,
     CreateBondCommand, DeviceQueryKind, DeviceRecord, DisconnectCommand, DiscoverGattCommand,
     GattCharacteristicId, GattDescriptorId, GattSessionId, InitializeCommand, MtuCommand, MtuInfo,
-    NotificationAction, Platform, QueryDevicesCommand, ReadCharacteristicCommand,
+    NotificationAction, PhyCommand, Platform, QueryDevicesCommand, ReadCharacteristicCommand,
     ReadDescriptorCommand, ReadRssiCommand, RefreshGattCacheCommand, RemoveBondCommand,
     SetConnectionPriorityCommand, SetNotificationsCommand, StartScanCommand, StopScanCommand,
     WriteCharacteristicCommand, WriteDescriptorCommand,
@@ -1147,6 +1147,16 @@ impl AppleBackend {
         })
     }
 
+    fn phy(&self, command: PhyCommand) -> Result<(), CommandDispatchError> {
+        self.shared.act(|state, _events| {
+            require_connection_not_supported(
+                state,
+                command.connection_id,
+                "CoreBluetooth does not expose connection PHY negotiation or readback",
+            )
+        })
+    }
+
     fn set_connection_priority(
         &self,
         command: SetConnectionPriorityCommand,
@@ -1237,6 +1247,7 @@ impl BleBackend for AppleBackend {
             BleCommand::SetNotifications(command) => self.set_notifications(command),
             BleCommand::ReadRssi(command) => self.read_rssi(command),
             BleCommand::Mtu(command) => self.mtu(command),
+            BleCommand::Phy(command) => self.phy(command),
             BleCommand::SetConnectionPriority(command) => self.set_connection_priority(command),
             BleCommand::CreateBond(command) => self.create_bond(command),
             BleCommand::RemoveBond(command) => self.remove_bond(command),

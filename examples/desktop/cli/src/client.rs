@@ -19,8 +19,8 @@ use bleng_server::frame::ClientCodec;
 use bleng_wire::{
     AdapterSnapshot, AdapterState, BondState, ClientRequest, ConnectionPriority, DeviceQueryKind,
     DeviceRecord, GattCharacteristic, GattService, NotificationEndReason, NotificationModeRequest,
-    PROTOCOL_VERSION, Platform, PlatformErrorDetails, ScanState, ServerFrame, WriteType,
-    base64_decode, base64_encode,
+    PROTOCOL_VERSION, PhyInfo, PhyPreference, Platform, PlatformErrorDetails, ScanState,
+    ServerFrame, WriteType, base64_decode, base64_encode,
 };
 
 /// How long one request/response exchange may take before the client gives up. The
@@ -910,6 +910,49 @@ async fn mtu_from_exchange(
             info.maximum_write_with_response,
             info.maximum_write_without_response,
         )),
+        _ => unreachable!("expect() only returns a matching frame"),
+    }
+}
+
+/// Ask the platform for the active TX/RX PHY on this connection.
+pub async fn query_phy(
+    session: &mut Session,
+    connection: &str,
+    timeout: Duration,
+) -> Result<PhyInfo, ClientError> {
+    session
+        .send(ClientRequest::QueryPhy {
+            connection: connection.to_owned(),
+        })
+        .await?;
+    phy_from_exchange(session, timeout).await
+}
+
+/// Request a preferred TX/RX PHY; the answer is the resulting active PHY, never an echo.
+pub async fn request_phy(
+    session: &mut Session,
+    connection: &str,
+    preference: PhyPreference,
+    timeout: Duration,
+) -> Result<PhyInfo, ClientError> {
+    session
+        .send(ClientRequest::RequestPhy {
+            connection: connection.to_owned(),
+            preference,
+        })
+        .await?;
+    phy_from_exchange(session, timeout).await
+}
+
+async fn phy_from_exchange(
+    session: &mut Session,
+    timeout: Duration,
+) -> Result<PhyInfo, ClientError> {
+    match session
+        .expect(timeout, |frame| matches!(frame, ServerFrame::Phy { .. }))
+        .await?
+    {
+        ServerFrame::Phy { info, .. } => Ok(info),
         _ => unreachable!("expect() only returns a matching frame"),
     }
 }

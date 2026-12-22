@@ -2,7 +2,8 @@ use super::{
     BluetoothUuid, CommandDispatchError, CommandId, ConnectionId, ConnectionPriority,
     DeviceQueryKind, GattCharacteristicId, GattDescriptorId, GattSessionId, MAX_MTU,
     MAX_PLATFORM_ID_BYTES, MAX_WRITE_VALUE_BYTES, MIN_MTU, NotificationAction, PeripheralId,
-    ScanOptions, ScanSessionId, SubscriptionId, WriteType, types::canonicalize_service_uuids,
+    PhyPreference, ScanOptions, ScanSessionId, SubscriptionId, WriteType,
+    types::canonicalize_service_uuids,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +218,34 @@ impl MtuCommand {
     }
 }
 
+/// One bounded connection PHY query or preference update. `request: None` queries the active
+/// TX/RX PHY (`readPhy`); `Some(preference)` requests the platform to negotiate a preferred PHY
+/// (`setPreferredPhy`) where supported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhyCommand {
+    pub command_id: CommandId,
+    pub connection_id: ConnectionId,
+    pub request: Option<PhyPreference>,
+}
+
+impl PhyCommand {
+    pub(crate) fn validated(self) -> Result<Self, CommandDispatchError> {
+        if let Some(pref) = self.request {
+            if pref.tx.is_empty() {
+                return Err(CommandDispatchError::InvalidRequest {
+                    detail: "tx phy mask must enable at least one PHY".to_owned(),
+                });
+            }
+            if pref.rx.is_empty() {
+                return Err(CommandDispatchError::InvalidRequest {
+                    detail: "rx phy mask must enable at least one PHY".to_owned(),
+                });
+            }
+        }
+        Ok(self)
+    }
+}
+
 /// One bounded connection-priority request.
 ///
 /// A successful terminal only means the platform accepted the request. It is not proof that the
@@ -327,6 +356,7 @@ define_ble_command!(
     SetNotifications(SetNotificationsCommand),
     ReadRssi(ReadRssiCommand),
     Mtu(MtuCommand),
+    Phy(PhyCommand),
     SetConnectionPriority(SetConnectionPriorityCommand),
     CreateBond(CreateBondCommand),
     RemoveBond(RemoveBondCommand),
@@ -344,6 +374,7 @@ impl BleCommand {
             }
             Self::WriteDescriptor(command) => Ok(Self::WriteDescriptor(command.validated()?)),
             Self::Mtu(command) => Ok(Self::Mtu(command.validated()?)),
+            Self::Phy(command) => Ok(Self::Phy(command.validated()?)),
             Self::CreateBond(command) => Ok(Self::CreateBond(command.validated()?)),
             other => Ok(other),
         }

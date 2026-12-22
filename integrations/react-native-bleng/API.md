@@ -426,7 +426,8 @@ plain `readonly` properties, and all four pull lanes also expose `events(options
   `beginConnect`, `beginAutoConnect`
 - `BlengConnection` — `peripheral.beginConnect().wait()` — `isConnected`, `localName`,
   `sameConnection`, `awaitEnd`, `beginDiscoverGatt`, `beginDisconnect`, `beginReadRssi`,
-  `beginQueryMtu`, `beginRequestMtu`, `beginSetConnectionPriority`, `beginBond`, `beginRemoveBond`,
+  `beginQueryMtu`, `beginRequestMtu`, `beginQueryPhy`, `beginRequestPhy`,
+  `beginSetConnectionPriority`, `beginBond`, `beginRemoveBond`,
   `beginGattCacheRefresh`
 - `BlengBond` (`extends BlengOperation<BlengBondState>`) — `connection.beginBond(pin?)` /
   `beginRemoveBond()` — `wait`, `cancel`, `nextState`
@@ -702,6 +703,27 @@ const negotiated = await connection.beginRequestMtu(247).wait(5_000)
 - Android reports negotiated MTU and payload limits; Apple reports only
   write limits (`mtu` is `undefined`) and refuses `beginRequestMtu` with
   `bleng.dispatch_rejected.not_supported`.
+
+## Connection PHY
+
+```ts
+const current = await connection.beginQueryPhy().wait(5_000)
+// { txPhy: 'le1m' | 'le2m' | 'leCoded', rxPhy: 'le1m' | 'le2m' | 'leCoded' }
+
+const updated = await connection
+  .beginRequestPhy({
+    tx: { le1m: false, le2m: true, leCoded: false },
+    rx: { le1m: false, le2m: true, leCoded: false },
+    codedOption: 'noPreferred',
+  })
+  .wait(5_000)
+```
+
+- Both `tx` and `rx` masks must enable at least one PHY; empty masks throw
+  `BlengOperationError` (`input` / `invalid_phy`) synchronously before native submission.
+- Android executes `readPhy` / `setPreferredPhy` on the serialized link I/O lane and returns the
+  active TX/RX PHY reported by the controller. Apple refuses both calls with
+  `bleng.dispatch_rejected.not_supported` because CoreBluetooth does not expose connection PHY APIs.
 
 ## Connection priority
 

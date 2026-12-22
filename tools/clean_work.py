@@ -268,18 +268,14 @@ ACTIVE_WORK_DIRS = frozenset(
         # Active runtime, fixture, lease & log roots
         "android-radio-leases",
         "apple-coordination-a",
-        "apple-coordination-b",
-        "apple-pair",
         "desktop-radio",
         "desktop-scenes",
         "freeze-closed-loop",
         "ios-radio-leases",
         "logs",
         "mutagen",
-        "peripheral",
         "react-native-bleng-ios-consumer",
         "sniffer",
-        "tauri-apple-pair",
         # Run-windowed sequence & driver evidence roots
         "android-native-sequence",
         "android-scene-driver",

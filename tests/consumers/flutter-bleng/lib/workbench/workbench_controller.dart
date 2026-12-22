@@ -90,6 +90,10 @@ class WorkbenchController extends ChangeNotifier {
   String? mtuValue;
   int mtuQueryTotal = 0;
   String mtuRequestPhase = runStatusNone;
+  String phyPhase = runStatusNone;
+  String? phyValue;
+  int phyQueryTotal = 0;
+  String phyRequestPhase = runStatusNone;
   String priorityPhase = runStatusNone;
   String refreshPhase = runStatusNone;
   String? rssiText;
@@ -305,6 +309,10 @@ class WorkbenchController extends ChangeNotifier {
       'mtuWrites': mtuValue ?? runStatusNone,
       'mtuQueryTotal': mtuQueryTotal,
       'mtuRequest': mtuRequestPhase,
+      'phy': phyPhase,
+      'phyValue': phyValue ?? runStatusNone,
+      'phyQueryTotal': phyQueryTotal,
+      'phyRequest': phyRequestPhase,
       'priority': priorityPhase,
       'refresh': refreshPhase,
       'descriptor': descriptorPhase,
@@ -365,6 +373,10 @@ class WorkbenchController extends ChangeNotifier {
     mtuValue = null;
     mtuQueryTotal = 0;
     mtuRequestPhase = runStatusNone;
+    phyPhase = runStatusNone;
+    phyValue = null;
+    phyQueryTotal = 0;
+    phyRequestPhase = runStatusNone;
     priorityPhase = runStatusNone;
     refreshPhase = runStatusNone;
     rssiText = null;
@@ -1105,6 +1117,99 @@ class WorkbenchController extends ChangeNotifier {
     }
   }
 
+  static String _phyLabel(BlePhy phy) {
+    switch (phy) {
+      case BlePhy.le1m:
+        return 'le1m';
+      case BlePhy.le2m:
+        return 'le2m';
+      case BlePhy.leCoded:
+        return 'leCoded';
+    }
+  }
+
+  Future<void> queryPhy() async {
+    final conn = _connection;
+    if (conn == null) return;
+    phyPhase = 'pending';
+    scanError = null;
+    final submitSeq = _beginAction('phy-query');
+    late final BlengOperation<PhyInfo> op;
+    try {
+      op = conn.beginQueryPhy();
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      phyPhase = isNotSupportedCode(error.failure.code)
+          ? 'unsupported'
+          : 'failed';
+      phyQueryTotal += 1;
+      scanError = formatted;
+      _settleAction(submitSeq, 'failed', formatted);
+      return;
+    }
+    _settleAction(submitSeq, 'succeeded');
+    final waitSeq = _beginAction('phy-query-wait');
+    try {
+      final info = await op.wait(_parsedTimeout());
+      phyPhase = 'done';
+      phyQueryTotal += 1;
+      scanError = null;
+      phyValue = '${_phyLabel(info.txPhy)}/${_phyLabel(info.rxPhy)}';
+      _settleAction(waitSeq, 'succeeded');
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      phyPhase = isNotSupportedCode(error.failure.code)
+          ? 'unsupported'
+          : 'failed';
+      phyQueryTotal += 1;
+      scanError = formatted;
+      _settleAction(waitSeq, 'failed', formatted);
+    }
+  }
+
+  Future<void> requestPhy() async {
+    final conn = _connection;
+    if (conn == null) return;
+    phyRequestPhase = 'pending';
+    scanError = null;
+    final submitSeq = _beginAction('phy-request');
+    late final BlengOperation<PhyInfo> op;
+    try {
+      final le2m = PhyMask(le1m: false, le2m: true, leCoded: false);
+      op = conn.beginRequestPhy(
+        PhyPreference(
+          tx: le2m,
+          rx: le2m,
+          codedOption: CodedPhyOption.noPreferred,
+        ),
+      );
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      phyRequestPhase = isNotSupportedCode(error.failure.code)
+          ? 'unsupported'
+          : 'failed';
+      scanError = formatted;
+      _settleAction(submitSeq, 'failed', formatted);
+      return;
+    }
+    _settleAction(submitSeq, 'succeeded');
+    final waitSeq = _beginAction('phy-request-wait');
+    try {
+      final info = await op.wait(_parsedTimeout());
+      phyRequestPhase = 'done';
+      scanError = null;
+      phyValue = '${_phyLabel(info.txPhy)}/${_phyLabel(info.rxPhy)}';
+      _settleAction(waitSeq, 'succeeded');
+    } on BlengOperationException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      phyRequestPhase = isNotSupportedCode(error.failure.code)
+          ? 'unsupported'
+          : 'failed';
+      scanError = formatted;
+      _settleAction(waitSeq, 'failed', formatted);
+    }
+  }
+
   Future<void> setPriorityHigh() async {
     final conn = _connection;
     if (conn == null) return;
@@ -1750,6 +1855,20 @@ class WorkbenchController extends ChangeNotifier {
       HarnessNode(
         disabled: () => !isLinked(),
         press: () => unawaited(requestMtu()),
+      ),
+    );
+    registry.registerNode(
+      WorkbenchIds.phyQuery,
+      HarnessNode(
+        disabled: () => !isLinked(),
+        press: () => unawaited(queryPhy()),
+      ),
+    );
+    registry.registerNode(
+      WorkbenchIds.phyRequest,
+      HarnessNode(
+        disabled: () => !isLinked(),
+        press: () => unawaited(requestPhy()),
       ),
     );
     registry.registerNode(

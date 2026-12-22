@@ -20,6 +20,7 @@ pub enum CommandEventKind {
     NotificationStateChanged,
     RssiRead,
     MtuRead,
+    PhyRead,
     DevicesListed,
     PlatformPeerAdopted,
     BondStateChanged,
@@ -346,6 +347,7 @@ pub(crate) fn command_event(event: &BleEvent) -> Option<(CommandId, CommandEvent
         }
         BleEvent::RssiRead { command_id, .. } => Some((*command_id, CommandEventKind::RssiRead)),
         BleEvent::MtuRead { command_id, .. } => Some((*command_id, CommandEventKind::MtuRead)),
+        BleEvent::PhyRead { command_id, .. } => Some((*command_id, CommandEventKind::PhyRead)),
         BleEvent::DevicesListed { command_id, .. } => {
             Some((*command_id, CommandEventKind::DevicesListed))
         }
@@ -607,6 +609,14 @@ pub(crate) fn command_matches_event(command: &RecordedCommand, event: &BleEvent)
         (
             RecordedCommand::Mtu(command),
             BleEvent::MtuRead {
+                command_id,
+                connection_id,
+                ..
+            },
+        ) => command.command_id == *command_id && command.connection_id == *connection_id,
+        (
+            RecordedCommand::Phy(command),
+            BleEvent::PhyRead {
                 command_id,
                 connection_id,
                 ..

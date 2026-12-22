@@ -1,28 +1,43 @@
-"""Run the installed Rust host's peer-free readiness check for the configured DK pair."""
+"""Run the pinned single-protocol Rust ``nrfix inspect`` readiness check for DK-A and DK-B."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tools.io.evidence_io import canonical, read_small, require, strict_json
+from tools.io.evidence_io import read_small, require, strict_json
 from tools.local_config import LOCAL_CONFIG_PATH, PROJECT_ROOT
 
 from .device_config import read_device_settings, select_devices
 
-SCOPE = "nrfix-native-readiness-v1"
+SCOPE = "nrfix-native-readiness-v2"
 SLOTS = ("a", "b")
+REQUIRED_HANDLES = (
+    "service_changed",
+    "service_changed_ccc",
+    "read_write",
+    "updates",
+    "updates_ccc",
+    "indications",
+    "indications_ccc",
+    "read_only",
+    "write_only",
+    "description",
+)
 
 
 def _digest(value: object) -> str:
     require(
-        type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None,
+        type(value) is str
+        and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+        and value != "0" * 64,
         "invalid SHA-256",
     )
     return value
@@ -38,10 +53,12 @@ def _inputs(args: argparse.Namespace) -> dict:
     for slot, device, (folder, pin) in zip(
         SLOTS, devices, (args.image, args.b_image), strict=True
     ):
+        image_dir = Path(folder).absolute()
+        manifest = image_dir / "manifest.json" if image_dir.is_dir() else image_dir
         request[slot] = {
             "port": device.port,
             "probe_serial": device.probe_serial,
-            "image": str(Path(folder).absolute()),
+            "manifest": str(manifest),
             "pin": _digest(pin),
             "profile_sha256": hashlib.sha256(
                 read_small(device.profile, 1024 * 1024)
@@ -50,112 +67,104 @@ def _inputs(args: argparse.Namespace) -> dict:
     return request
 
 
-def _proof(raw: bytes, request: dict) -> dict:
-    proof = strict_json(raw)
-    require(proof["scope"] == SCOPE, "unexpected readiness scope")
-    overlap = proof["overlap_ms_min"]
-    require(type(overlap) is int and overlap > 0, "no proven overlap")
-    # Only return the public fields needed by the next run. Never forward a process log.
-    result = {"scope": SCOPE, "overlap_ms_min": overlap}
-    snapshots = set()
+def _verify_inspection(raw: bytes, expected: dict) -> dict:
+    doc = strict_json(raw)
+    image_sha = _digest(doc.get("image_sha256"))
+    profile_sha = _digest(doc.get("profile_sha256"))
+    handles = doc.get("handles")
+    require(
+        profile_sha == expected["profile_sha256"]
+        and doc.get("mode") == 0
+        and doc.get("active_connections") == 0
+        and doc.get("active_fault_rules") == 0
+        and doc.get("active_burst_id") == 0
+        and doc.get("resyncs") == 0
+        and isinstance(handles, dict)
+        and all(
+            type(handles.get(name)) is int and handles[name] > 0
+            for name in REQUIRED_HANDLES
+        ),
+        "inconsistent readiness inspection",
+    )
+    return {
+        "manifest_sha256": expected["pin"],
+        "image_sha256": image_sha,
+        "profile_sha256": profile_sha,
+        "generation": doc["generation"],
+        "database_epoch": doc["database_epoch"],
+        "disconnects": doc["disconnects"],
+        "handles": {name: handles[name] for name in REQUIRED_HANDLES},
+    }
+
+
+def _proof(inspections: dict[str, bytes], request: dict) -> dict:
+    result: dict[str, object] = {"scope": SCOPE}
+    images: set[str] = set()
+    profiles: set[str] = set()
     for slot in SLOTS:
-        row = proof[slot]
-        cycle = row["advertising"]
-        before = _digest(cycle["opening_snapshot_sha256"])
-        after = _digest(row["snapshot_sha256"])
-        generation = row["generation"]
-        observed = cycle["observed_ms"]
-        require(
-            row["manifest_sha256"] == request[slot]["pin"]
-            and row["profile_sha256"] == request[slot]["profile_sha256"]
-            and row["idle"] is True
-            and row["observation_enabled"] is False
-            and type(generation) is int
-            and 2 <= generation <= 0xFFFFFFFF
-            and type(observed) is int
-            and observed >= max(2000, overlap)
-            and canonical(cycle)
-            == canonical(
-                {
-                    "opening_generation": generation - 1,
-                    "opening_snapshot_sha256": before,
-                    "requested_ms": 2000,
-                    "observed_ms": observed,
-                    "restarts": 0,
-                }
-            ),
-            "inconsistent readiness proof",
-        )
-        snapshots.update((before, after))
-        result[slot] = {
-            "manifest_sha256": request[slot]["pin"],
-            "image_sha256": _digest(row["image_sha256"]),
-            "profile_sha256": request[slot]["profile_sha256"],
-            "profile_bin_sha256": _digest(row["profile_bin_sha256"]),
-            "generation": generation,
-            "opening_snapshot_sha256": before,
-            "snapshot_sha256": after,
-            "observed_ms": observed,
-        }
-    require(len(snapshots) == 4, "reused board snapshot")
+        verified = _verify_inspection(inspections[slot], request[slot])
+        images.add(verified["image_sha256"])
+        profiles.add(verified["profile_sha256"])
+        result[slot] = verified
+    require(len(images) == 2 and len(profiles) == 2, "duplicate slot image or profile")
     return result
 
 
-def run(args: argparse.Namespace) -> dict:
-    require(args.authorize_advertising is True, "advertising authorization required")
-    request = _inputs(args)
-    binary, pin = args.native
-    program = read_small(Path(binary).absolute(), 128 * 1024 * 1024)
-    require(
-        bool(program) and hashlib.sha256(program).hexdigest() == _digest(pin),
-        "unverified native CLI",
-    )
-    with TemporaryDirectory() as tmp:
-        private = Path(tmp).resolve()
-        cli = private / "nrfix"
-        with cli.open("xb") as stream:
-            stream.write(program)
-        cli.chmod(0o500)
-        process = subprocess.run(
-            [cli, "dk", "readiness", "--authorize-advertising"],
-            input=canonical(request),
-            cwd=private,
-            env={"HOME": str(Path.home()), "PATH": str(private / "empty")},
-            capture_output=True,
-            timeout=45,
-            check=False,
-        )
-        require(process.returncode == 0 and not process.stderr, "native check failed")
-        require(
-            read_small(cli) == program and _inputs(args) == request,
-            "inputs changed during run",
-        )
-        return _proof(process.stdout, request) | {"native_sha256": pin}
-
-
-def main(argv=None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--native", nargs=2, required=True, metavar=("CLI", "SHA256"))
-    for flag in ("--image", "--b-image"):
-        parser.add_argument(
-            flag, nargs=2, required=True, metavar=("DIR", "MANIFEST_SHA256")
-        )
-    parser.add_argument("--authorize-advertising", required=True, action="store_true")
+    parser.add_argument(
+        "--image", nargs=2, required=True, metavar=("RUSTBUILD_OR_MANIFEST", "SHA256")
+    )
+    parser.add_argument(
+        "--b-image", nargs=2, required=True, metavar=("RUSTBUILD_OR_MANIFEST", "SHA256")
+    )
     args = parser.parse_args(argv)
     try:
-        result = run(args)
-    except (
-        OSError,
-        ValueError,
-        RuntimeError,
-        KeyError,
-        TypeError,
-        subprocess.TimeoutExpired,
-    ) as error:
-        print(f"native DK readiness failed ({type(error).__name__})", file=sys.stderr)
+        native_pin = _digest(args.native[1])
+        binary = read_small(Path(args.native[0]).absolute(), 64 * 1024 * 1024)
+        require(hashlib.sha256(binary).hexdigest() == native_pin, "native CLI mismatch")
+        request = _inputs(args)
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k in ("HOME", "PATH", "USER", "TMPDIR")
+        }
+        inspections: dict[str, bytes] = {}
+        with TemporaryDirectory(prefix="nrfix-readiness-") as tmp:
+            copied = Path(tmp) / "nrfix"
+            copied.write_bytes(binary)
+            copied.chmod(0o500)
+            for slot in SLOTS:
+                entry = request[slot]
+                completed = subprocess.run(
+                    [
+                        copied,
+                        "inspect",
+                        "--port",
+                        entry["port"],
+                        "--probe-serial",
+                        entry["probe_serial"],
+                        "--manifest",
+                        entry["manifest"],
+                        "--pin",
+                        entry["pin"],
+                    ],
+                    capture_output=True,
+                    env=env,
+                    timeout=30,
+                    check=False,
+                )
+                require(completed.returncode == 0, f"nrfix inspect failed for {slot}")
+                inspections[slot] = completed.stdout
+        require(_inputs(args) == request, "device config or profile drifted")
+        report = _proof(inspections, request)
+        report["native_sha256"] = native_pin
+        print(json.dumps(report, sort_keys=True))
+        return 0
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f"native_readiness=failed error={error}", file=sys.stderr)
         return 1
-    print(json.dumps(result, sort_keys=True))
-    return 0
 
 
 if __name__ == "__main__":

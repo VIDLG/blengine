@@ -53,10 +53,12 @@ protocol CentralConnectionProtocol {
     func beginDiscoverGatt() throws -> CentralGattDiscovery
     func beginCreateBond(pin: String?) throws -> CentralBond
     func beginQueryMtu() throws -> CentralMtu
+    func beginQueryPhy() throws -> CentralPhy
     func beginReadRssi() throws -> CentralRssi
     func beginRefreshGattCache() throws -> CentralRefreshGattCache
     func beginRemoveBond() throws -> CentralBond
     func beginRequestMtu(mtu: UInt16) throws -> CentralMtu
+    func beginRequestPhy(preference: PhyPreference) throws -> CentralPhy
     func beginSetConnectionPriority(priority: ConnectionPriority) throws -> CentralConnectionPriority
 }
 
@@ -152,6 +154,13 @@ protocol CentralPeripheralProtocol {
     func key() -> String
     func localName() -> String?
     func samePeripheral(other: CentralPeripheral) -> Bool
+}
+
+class CentralPhy : CentralPhyProtocol
+
+protocol CentralPhyProtocol {
+    func cancel() async throws -> CancelOutcome
+    func wait(timeoutMs: UInt32) async throws -> PhyInfo
 }
 
 class CentralPlatformAdoption : CentralPlatformAdoptionProtocol

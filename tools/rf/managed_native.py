@@ -1,61 +1,183 @@
-"""A managed mobile session backed by one explicitly selected Rust DK A."""
+"""Unified single-protocol mobile RF runner (`rn|flutter|tauri` x `ios|android`).
+
+Drives one or more scenes from `tools.rf.sequence.ORDER` against a physical iPhone or Android
+device and a single-protocol Rust/Embassy `nrfix` DK-A:
+1. Preflight `nrfix inspect` proves DK-A is idle (`mode == 0`) with verified image/profile digests.
+2. Opens one batched mobile session (`open_ios_session` / `open_android_session`) for the sequence.
+3. For each selected scene, runs a fresh `NrfixGattController` (`nrfix gatt`) alongside
+   `InProcessIosSceneDriver` / `InProcessAndroidSceneDriver`, verifies clean `finish` +
+   `require_clean_close()`, seals `<scene>/bundle.json`, and self-verifies offline.
+4. Closes the phone session, runs postflight `nrfix inspect`, seals `session.json`, and verifies
+   the full session bundle end-to-end.
+"""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
 import traceback
 import uuid
 from builtins import BaseExceptionGroup
+from collections.abc import Sequence
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from types import SimpleNamespace
+from typing import Any
 
-from tools.io.capture import publish_new_json
-from tools.io.evidence_io import check_deadline, no_links, require
-from tools.rf import (
-    android_runner,
-    ios_runner,
-    managed_evidence,
-    native_binding,
-    native_mobile,
-    probe,
-    runner,
+from tests.peripherals.nrf52840 import slot_config
+from tests.peripherals.nrf52840.fixture_profile import load_profile_view
+from tests.peripherals.nrf52840.nrfix_controller import (
+    GattOwnerSpec,
+    NrfixGattController,
+    require_clean_close,
 )
-from tools.rf import native_apple as native
+from tools.io import host_command
+from tools.io.digest import sha256_file
+from tools.io.evidence_io import check_deadline, require
+from tools.local_config import LOCAL_CONFIG_PATH, PROJECT_ROOT
+from tools.rf import android_session, evidence, ios_runner, targets
 from tools.rf import sequence as seq
-from tools.rf.candidate_replay import _hex
-from tools.rf.native_boundary import BoundaryVerifier
+from tools.rf.inproc_driver import (
+    ANDROID_SURFACE_SPECS,
+    IOS_SURFACE_SPECS,
+    InProcessAndroidSceneDriver,
+    InProcessIosSceneDriver,
+    Surface,
+)
+from tools.rf.native_codec import PROFILES_DIR, hex_digest
+
+MAX_SCENE_SECONDS = 2400
+DEFAULT_LEASE_SECONDS = 300
 
 
-def _arguments(surface, platform, mode, argv):
-    parser = argparse.ArgumentParser(
-        prog=f"python -m tools.rf {mode} --fixture-backend native", allow_abbrev=False
+def inspect_dk(spec: GattOwnerSpec, *, timeout: float = 30.0) -> dict[str, Any]:
+    """Run pinned single-protocol ``nrfix inspect`` and verify clean idle board state."""
+    spec.validate()
+    result = host_command.run(
+        [
+            str(spec.cli),
+            "inspect",
+            "--port",
+            spec.port,
+            "--probe-serial",
+            spec.probe_serial,
+            "--manifest",
+            str(spec.manifest),
+            "--pin",
+            spec.manifest_sha256,
+        ],
+        timeout=timeout,
+        check=True,
     )
-    probe.add_mobile_inputs(parser, platform)
-    for name in ("native", "frozen-host", "image", "worker", "binding"):
-        parser.add_argument(
-            "--" + name, nargs=2, required=True, metavar=("PATH", "SHA256")
+    try:
+        doc = json.loads(result.stdout)
+    except ValueError as error:
+        raise RuntimeError(f"nrfix inspect returned invalid JSON: {error}") from error
+    require_clean_close(doc, "nrfix inspect")
+    return doc
+
+
+def _resolve_dk_spec(args: argparse.Namespace) -> tuple[GattOwnerSpec, Path]:
+    cli_path = Path(args.native_cli[0]).resolve()
+    cli_pin = hex_digest(args.native_cli[1], "native-cli sha256")
+    manifest_path = Path(args.manifest[0]).resolve()
+    manifest_pin = hex_digest(args.manifest[1], "manifest sha256")
+    if args.port and args.probe_serial:
+        port, probe_serial = args.port, args.probe_serial
+        profile_path = (
+            Path(args.profile).resolve()
+            if args.profile
+            else PROFILES_DIR / "multifunction-rf-v2-a.json"
         )
-    native_binding.add_option(parser)
-    parser.add_argument("--snapshot", required=True)
-    parser.add_argument("--authorize-verify-flash", action="store_true", required=True)
+    else:
+        inputs = slot_config.resolve_inputs(args.config, "a")
+        port = args.port or inputs.port
+        probe_serial = args.probe_serial or inputs.probe_serial
+        profile_path = Path(args.profile).resolve() if args.profile else inputs.profile
+    spec = GattOwnerSpec(
+        cli=cli_path,
+        cli_sha256=cli_pin,
+        manifest=manifest_path,
+        manifest_sha256=manifest_pin,
+        port=port,
+        probe_serial=probe_serial,
+        seconds=args.lease_seconds,
+    )
+    spec.validate()
+    return spec, profile_path
+
+
+def _parse_args(
+    surface: Surface, platform: str, mode: str, argv: Sequence[str]
+) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog=f"python -m tools.rf {mode} --surface {surface} --platform {platform} --fixture-backend native",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--device", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--timeout", type=float, default=600.0)
+    parser.add_argument("--cleanup-seconds", type=float, default=90.0)
+    parser.add_argument("--lease-seconds", type=int, default=DEFAULT_LEASE_SECONDS)
+    parser.add_argument("--authorize-install", action="store_true", required=True)
+    parser.add_argument("--authorize-fixture-start", action="store_true", required=True)
+    parser.add_argument(
+        "--native-cli",
+        nargs=2,
+        required=True,
+        metavar=("PATH", "SHA256"),
+        help="Pinned Rust `nrfix` CLI binary and lowercase SHA-256.",
+    )
+    parser.add_argument(
+        "--manifest",
+        nargs=2,
+        required=True,
+        metavar=("PATH", "SHA256"),
+        help="Pinned Rust DK build manifest and lowercase SHA-256.",
+    )
+    parser.add_argument(
+        "--port", help="Explicit DK-A CDC port (else blengine.local.toml)."
+    )
+    parser.add_argument(
+        "--probe-serial",
+        help="Explicit DK-A J-Link serial (else blengine.local.toml).",
+    )
+    parser.add_argument("--profile", type=Path, help="Frozen DK-A profile JSON path.")
+    parser.add_argument("--config", type=Path, default=LOCAL_CONFIG_PATH)
+
+    if platform == "ios":
+        parser.add_argument("--app", type=Path, required=True)
+        parser.add_argument("--app-tree-sha256", required=True)
+        parser.add_argument("--app-id")
+        parser.add_argument("--executable")
+        parser.add_argument("--team", required=True)
+        parser.add_argument("--identity", required=True)
+        parser.add_argument("--release-before-install", action="store_true")
+    else:
+        parser.add_argument("--apk", type=Path, required=True)
+        parser.add_argument("--apk-sha256", required=True)
+        parser.add_argument("--app-id", required=True)
+        parser.add_argument("--activity", required=True)
+        parser.add_argument("--authorize-bluetooth-permissions", action="store_true")
+        parser.add_argument("--use-root", action="store_true")
+
     if mode == "scene":
         parser.add_argument("--scene", choices=seq.ORDER, required=True)
     else:
         parser.add_argument("--tier", choices=seq.TIERS)
         parser.add_argument("--only")
-    # An ambiguous selector or pin must never choose a different device by last-wins parsing.
+
     names = [arg.split("=", 1)[0] for arg in argv if arg.startswith("--")]
     if len(names) != len(set(names)):
         parser.error("repeated native argument")
     args = parser.parse_args(argv)
-    if not 0 < args.timeout <= runner.MAX_SCENE_SECONDS:
+    if not 0 < args.timeout <= MAX_SCENE_SECONDS:
         parser.error("invalid native scene timeout")
     args.output = args.output.absolute()
-    args.surface, args.platform, args.mode = surface, platform, mode
+    args.surface = surface
+    args.platform = platform
+    args.mode = mode
     args.selection = {
         name: getattr(args, name, None) for name in ("scene", "tier", "only")
     }
@@ -64,305 +186,279 @@ def _arguments(surface, platform, mode, argv):
         if mode == "scene"
         else seq.select_order(seq.select_tier(seq.ORDER, args.tier), args.only)
     )
-    if not args.order or not set(args.order).issubset(native_mobile.SCENES):
-        parser.error("selection is not covered by the native fixture")
+    if not args.order:
+        parser.error("no scenes selected")
     return args
 
 
-class _Batch:
-    def __init__(self, args, private):
-        self.args = args
-        self.root = args.output
-        self.private = self.root.with_name(self.root.name + ".private")
-        self.private.mkdir(mode=0o700)
-        self.session = None
-        self.bound = None
-        self.child_failure = None
-        self.stage = "admission"
-        self._last_ns = time.monotonic_ns()
-        self.runs = []
-        self.edges = []
-        self.snapshot = _hex(args.snapshot, "opening snapshot")
-        self.digest = "app_tree_sha256" if args.platform == "ios" else "apk_sha256"
-        self.app_pin = _hex(getattr(args, self.digest), "App")
-        self.peer, _ = native_mobile._peers(
-            private, args.native, (args.frozen_host, args.image, self.snapshot)
-        )
-        self.profile = native_mobile._admit(self.peer, args.dk_a_identity)
-        worker_dir = private / "worker"
-        worker_dir.mkdir(mode=0o700)
-        self.verifier = BoundaryVerifier(
-            self.peer,
-            Path(args.image[0]),
-            args.worker,
-            args.binding,
-            worker_dir,
-            **native_binding.options(args),
-        )
-        self.preparation = (
-            ios_runner.MINIMUM_SCENARIO_SECONDS + ios_runner.CLEANUP_SECONDS
-            if args.platform == "ios"
-            else android_runner.MINIMUM_SCENARIO_SECONDS
-        )
+def _run_one_scene(
+    *,
+    args: argparse.Namespace,
+    session: ios_runner.IosSceneSession | android_session.AndroidSceneSession,
+    spec: GattOwnerSpec,
+    profile_path: Path,
+    scene: evidence.SceneEvidence,
+    scene_dir: Path,
+    device_sha256: str,
+    app_sha256: str,
+    deadline: float,
+) -> dict[str, Any]:
+    check_deadline(deadline)
+    scene_dir.mkdir(parents=True, mode=0o700, exist_ok=False)
+    profile = load_profile_view(profile_path)
+    profile_sha256 = hashlib.sha256(profile_path.read_bytes()).hexdigest()
+    subscription, gatt, service_data, local_name = targets.derive_profile_targets(
+        profile, scene
+    )
+    manufacturer_data = targets.advertising_manufacturer_data(profile)
+    run_id = str(uuid.uuid4())
+    driver_dir = scene_dir / "driver"
 
-    def _phase(self, name, *, scene=None):
-        # Diagnostics only. Keep time out of the sealed per-scene and boundary schemas.
-        now = time.monotonic_ns()
-        seq.journal_line(
-            self.root / seq.JOURNAL_NAME,
-            event="phase",
-            phase=name,
+    if args.platform == "ios":
+        assert isinstance(session, ios_runner.IosSceneSession)
+        driver_kind = IOS_SURFACE_SPECS[args.surface][0]
+        driver = InProcessIosSceneDriver(
+            surface=args.surface,
             scene=scene,
-            duration_ms=(now - self._last_ns) // 1_000_000,
+            device=args.device,
+            app_id=session.app_id,
+            app_path=session.frozen,
+            output=driver_dir,
+            cwd=PROJECT_ROOT,
+            fresh_install=False,
+            expected_local_name=local_name,
+            service_filter=profile.service_uuid,
+            subscription=subscription,
+            gatt=gatt,
+            expected_service_data=service_data,
+            expected_manufacturer_data=manufacturer_data,
         )
-        self._last_ns = now
+    else:
+        assert isinstance(session, android_session.AndroidSceneSession)
+        driver_kind = ANDROID_SURFACE_SPECS[args.surface][0]
+        driver = InProcessAndroidSceneDriver(
+            surface=args.surface,
+            scene=scene,
+            device=args.device,
+            app_id=session.app_id,
+            activity=session.activity,
+            apk=session.frozen,
+            output=driver_dir,
+            cwd=PROJECT_ROOT,
+            fresh_install=False,
+            expected_local_name=local_name,
+            service_filter=profile.service_uuid,
+            subscription=subscription,
+            gatt=gatt,
+            expected_service_data=service_data,
+            expected_manufacturer_data=manufacturer_data,
+        )
 
-    def edge(self, snapshot, deadline):
-        path = self.root / "boundaries" / f"{len(self.edges):02d}.json"
-        _, pin = self.verifier.check(snapshot, path, deadline)
-        self.edges.append(pin)
-        self.snapshot = snapshot
+    observations: list[str] = []
 
-    def _owner(self, run_id, deadline):
-        session = self.session
-        runner.require_scene_owner(
-            session.phone,
-            session=session,
-            platform=self.args.platform,
-            device=self.args.device,
+    def require_app_authority() -> None:
+        check_deadline(deadline)
+        session.phone.require_owner()
+
+    with NrfixGattController(spec) as controller:
+        adv_event = controller.wait_advertising(
+            timeout=min(30.0, deadline - time.monotonic())
+        )
+        driver.require_handoff(
+            platform=args.platform,
+            candidate=session.candidate,
+            phone=session.phone,
             run_id=run_id,
             app_id=session.app_id,
-            sha256=self.app_pin,
             deadline=deadline,
         )
-        if self.bound is None:
-            self.bound = session.candidate.bind_native(
-                require_owner=session.phone.require_owner, deadline=deadline
-            )
-
-        def guard():
-            check_deadline(deadline)
-            session.phone.require_owner()
-            session.candidate.require_scan_authority()
-
-        owner_deadline = deadline
-
-        def checkpoint(*, deadline=owner_deadline):
-            end = min(owner_deadline, deadline)
-            guard()
-            check_deadline(end)
-            self.bound(deadline=end)
-            check_deadline(end)
-            guard()
-
-        checkpoint()
-        return guard, checkpoint
-
-    def child(self, argv):
-        self._last_ns = time.monotonic_ns()
-        scene = seq.flag_value(argv, seq.SCENE_FLAG)
-        require(scene == self.args.order[len(self.runs)], "out-of-order managed scene")
-        self.stage = f"{scene}/admission"
-        run_id = str(uuid.uuid4())
-        folder = self.root / scene / run_id
-        folder.mkdir(mode=0o700)
-        args = argparse.Namespace(
-            **(
-                vars(self.args)
-                | {"scene": scene, "snapshot": self.snapshot, "output": folder}
-            )
+        driver.bind(
+            session.candidate, require_owner=require_app_authority, deadline=deadline
         )
-        inputs = self.peer.inputs | {
-            "scope": native_mobile.MANAGED_SCOPE,
-            **native_binding.result(args),
-            "status": "failed",
-            "host_gate_status": "pending",
-            "surface": args.surface,
-            "platform": args.platform,
-            "scene": scene,
-            "run_id": run_id,
-            "session_id": self.session.session_id,
-            "app_id": self.session.app_id,
-            "device": args.device,
-            self.digest: self.app_pin,
-            "opening_snapshot_sha256": self.snapshot,
-        }
-        try:
-            if native_binding.options(args):
-                self.verifier.require_fresh(self.session.session_id, run_id)
-            budget = seq.scene_budget(
-                seq.SCENES[scene], args.timeout, preparation_seconds=self.preparation
-            )
-            end = runner.borrowed_scene_deadline(
-                time.monotonic() + budget, self.session.deadline
-            )
-            guard, checkpoint = self._owner(run_id, end)
-            self._phase("admission", scene=scene)
-            self.stage = f"{scene}/execution"
-            args.witness_dir = self.private / run_id
-            trace, snapshot = native_mobile.execute_managed_child(
-                args,
-                inputs,
-                self.peer,
-                self.profile,
-                self.session,
-                guard,
-                checkpoint,
-                end,
-            )
-            inputs["trace"] = trace
-            self._phase("execution", scene=scene)
-            self.stage = f"{scene}/readback"
-            guard()
-            self.edge(snapshot, end)
-            guard()
-            self._phase("readback", scene=scene)
-            inputs["status"] = "passed"
-        except BaseException as error:
-            inputs["pending_stage"] = self.stage
-            inputs["errors"] = native._errors(error)
-            # Retain only source locations. Exception messages may contain device selectors.
-            inputs["failure_sites"] = [
-                {"module": Path(frame.filename).stem, "line": frame.lineno}
-                for frame in traceback.extract_tb(error.__traceback__)
-                if Path(frame.filename).parent == Path(__file__).parent
-            ][-6:]
-            if not isinstance(error, Exception):
-                raise
-            self.child_failure = error
-        finally:
-            pin = probe._seal(folder, inputs)
-            self.runs.append({"scene": scene, "run_id": run_id, "manifest_sha256": pin})
-        if inputs["status"] != "passed":
-            print("native scene failed", self.stage, inputs["errors"])
-            return 1
-        self.session.scenes_run += 1
-        return 0
-
-    def run(self):
-        args = self.args
-        self._phase("staging")
-        self.stage = "initial-readback"
-        (self.root / "boundaries").mkdir(mode=0o700)
-        self.edge(self.snapshot, time.monotonic() + min(args.timeout, 210))
-        self._phase(self.stage)
-        self.stage = "open-phone"
-        session_timeout = seq.session_budget(
-            args.order,
-            args.timeout,
-            preparation_seconds=self.preparation,
-            max_total=ios_runner.MAX_TOTAL_SECONDS
-            if args.platform == "ios"
-            else android_runner.MAX_TOTAL_SECONDS,
+        driver.drive(
+            scene,
+            {
+                "run_id": run_id,
+                "fixture": controller,
+                "timeout": max(1.0, deadline - time.monotonic()),
+                "deadline": deadline,
+                "observations": observations,
+                "require_app_authority": require_app_authority,
+            },
         )
-        phone_args = argparse.Namespace(**(vars(args) | {"timeout": session_timeout}))
-        self.session = probe._open(phone_args, probe.HOSTS[args.surface])
-        try:
-            self._phase(self.stage)
-            outcomes = seq.run_sequence(
-                output=self.root,
-                arguments=(),
-                order=args.order,
-                run=self.child,
-                preparation_seconds=self.preparation,
-            )
-            if self.child_failure is not None:
-                raise self.child_failure
-            if tuple(item.scene for item in outcomes) != args.order:
-                skipped = [
-                    s for s in args.order if s not in {o.scene for o in outcomes}
-                ]
-                print(
-                    "scene_sequence=stopped skipped=" + ",".join(skipped),
-                    file=sys.stderr,
-                )
-                raise RuntimeError("incomplete managed session")
-            require(all(item.code == 0 for item in outcomes), "failed managed scene")
-        except BaseException as primary:
-            try:
-                probe._close(self.session, None)
-            except BaseException as cleanup:  # noqa: BLE001 - preserve the scene interruption too
-                raise BaseExceptionGroup(
-                    "scene and phone cleanup failed", [primary, cleanup]
-                ) from None
-            raise
-        self.stage = "release-phone"
-        self._last_ns = time.monotonic_ns()
-        probe._close(self.session, None)
-        self._phase(self.stage)
-        self.stage = "verify-session"
-        index = {
-            **managed_evidence.session_header(args),
-            "status": "passed",
-            "host_gate_status": "pending",
-            "mode": args.mode,
-            "surface": args.surface,
-            "platform": args.platform,
-            "selection": args.selection,
-            "session_id": self.session.session_id,
-            "session_sha256": managed_evidence.session_pin(
-                self.root, self.session.session_id
+        closing = require_clean_close(
+            controller.finish(
+                timeout=min(75.0, max(10.0, deadline - time.monotonic()))
             ),
-            "worker_sha256": args.worker[1],
-            "binding_sha256": args.binding[1],
-            "runs": self.runs,
-            "boundaries": self.edges,
-        }
-        replay = SimpleNamespace(
-            directory=self.root,
-            binary=Path(args.native[0]),
-            image=Path(args.image[0]),
-            source=Path(args.frozen_host[0]),
-            binding=args.binding,
-            **native_binding.options(args),
+            f"{scene.name} nrfix gatt",
         )
-        summary = managed_evidence.validate(index, replay)
-        self._phase(self.stage)
-        pin = publish_new_json(self.root / "index.json", index)
-        return summary | {"index_sha256": pin}, outcomes
+        fixture_doc = {
+            "protocol": "nrfix-gatt-v1",
+            "scene": scene.name,
+            "run_id": run_id,
+            "advertising_event": adv_event,
+            "host_actions": list(driver._host_actions),
+            "closing_inspection": closing,
+        }
+
+    bundle = evidence.publish_scene_bundle(
+        scene_dir,
+        scene=scene,
+        run_id=run_id,
+        surface=args.surface,
+        platform=args.platform,
+        driver_kind=driver_kind,
+        app_id=session.app_id,
+        app_sha256=app_sha256,
+        device_sha256=device_sha256,
+        profile_id=profile.profile_id,
+        profile_sha256=profile_sha256,
+        observations=observations,
+        fixture_document=fixture_doc,
+        driver_record_path=driver_dir / "record.json",
+        session_id=session.session_id,
+    )
+    evidence.verify_scene_bundle(scene_dir)
+    return {
+        "scene": scene.name,
+        "run_id": bundle["run_id"],
+        "path": scene_dir.name,
+        "bundle_sha256": sha256_file(scene_dir / "bundle.json"),
+        "verdict": bundle["verdict"],
+    }
 
 
-def run_cli(surface, platform, mode, argv):
-    args = _arguments(surface, platform, mode, argv)
-    root = args.output
-    no_links(root)
-    seq.create_root(root)
-    started = time.monotonic_ns()
-    batch = None
-    passed = False
+def run_managed(args: argparse.Namespace) -> dict[str, Any]:
+    """Execute one single-protocol mobile RF scene or batched sequence end-to-end."""
+    require(
+        not args.output.exists(), f"refusing to reuse output directory: {args.output}"
+    )
+    spec, profile_path = _resolve_dk_spec(args)
+    preflight = inspect_dk(spec)
+    args.output.mkdir(parents=True, mode=0o700, exist_ok=False)
+    device_sha256 = evidence.device_digest(args.device)
+
+    if args.platform == "ios":
+        app_path = args.app.resolve()
+        app_id, executable = ios_runner._app_identity(app_path)
+        if args.app_id:
+            app_id = args.app_id
+        if args.executable:
+            executable = args.executable
+        app_sha256 = hex_digest(args.app_tree_sha256, "app_tree_sha256")
+        session: ios_runner.IosSceneSession | android_session.AndroidSceneSession = (
+            ios_runner.open_ios_session(
+                device=args.device,
+                app=app_path,
+                app_tree_sha256=app_sha256,
+                app_id=app_id,
+                executable=executable,
+                team=args.team,
+                identity=args.identity,
+                output_root=args.output,
+                timeout=args.timeout,
+                authorize_install=args.authorize_install,
+                authorize_fixture_start=args.authorize_fixture_start,
+                cwd=PROJECT_ROOT,
+                release_before_install=args.release_before_install,
+            )
+        )
+    else:
+        app_sha256 = hex_digest(args.apk_sha256, "apk_sha256")
+        session = android_session.open_android_session(
+            device=args.device,
+            app_id=args.app_id,
+            activity=args.activity,
+            apk=args.apk.resolve(),
+            apk_sha256=app_sha256,
+            output_root=args.output,
+            timeout=args.timeout,
+            authorize_install=args.authorize_install,
+            authorize_fixture_start=args.authorize_fixture_start,
+            authorize_bluetooth_permissions=args.authorize_bluetooth_permissions,
+            use_root=args.use_root,
+            cwd=PROJECT_ROOT,
+            tauri_apk=args.surface == "tauri",
+            flutter_apk=args.surface == "flutter",
+        )
+
+    children: list[dict[str, Any]] = []
+    primary_error: BaseException | None = None
     try:
-        with TemporaryDirectory() as tmp:
-            batch = _Batch(args, Path(tmp).resolve())
-            summary, outcomes = batch.run()
-        passed = True
-    except BaseException as error:
-        failure = {
-            **managed_evidence.session_header(args),
-            "status": "failed",
-            "host_gate_status": "pending",
-            "pending_stage": batch.stage if batch else "admission",
-            "errors": native._errors(error),
-            "runs": batch.runs if batch else [],
-            "boundaries": batch.edges if batch else [],
-        }
-        publish_new_json(root / "failed.json", failure)
-        print(
-            "native session failed",
-            failure["pending_stage"],
-            failure["errors"],
-            file=sys.stderr,
-        )
-        if not isinstance(error, Exception):
-            raise
-        return 2
+        for scene_name in args.order:
+            scene = evidence.SCENES[scene_name]
+            child = _run_one_scene(
+                args=args,
+                session=session,
+                spec=spec,
+                profile_path=profile_path,
+                scene=scene,
+                scene_dir=args.output / scene_name,
+                device_sha256=device_sha256,
+                app_sha256=app_sha256,
+                deadline=session.deadline,
+            )
+            children.append(child)
+    except BaseException as error:  # noqa: BLE001 -- preserve primary error during cleanup
+        primary_error = error
     finally:
-        # The sequence's 'finished' event predates phone release and session replay.
-        seq.journal_line(
-            root / seq.JOURNAL_NAME,
-            event="managed",
-            status="passed" if passed else "failed",
-            duration_ms=(time.monotonic_ns() - started) // 1_000_000,
-        )
-    seq.report(outcomes, args.order, root)
-    print(json.dumps(summary, sort_keys=True))
+        cleanup_error: BaseException | None = None
+        phone_release: dict[str, Any] = {"status": "failed"}
+        try:
+            if args.platform == "ios":
+                assert isinstance(session, ios_runner.IosSceneSession)
+                phone_release = ios_runner.close_ios_session(
+                    session, cleanup_seconds=args.cleanup_seconds
+                )
+            else:
+                assert isinstance(session, android_session.AndroidSceneSession)
+                phone_release = android_session.close_android_session(
+                    session, cleanup_seconds=args.cleanup_seconds
+                )
+        except BaseException as err:  # noqa: BLE001 -- preserve both primary and cleanup
+            cleanup_error = err
+        if primary_error is not None and cleanup_error is not None:
+            raise BaseExceptionGroup(
+                "managed native RF and session cleanup failed",
+                [primary_error, cleanup_error],
+            ) from None
+        if primary_error is not None:
+            raise primary_error
+        if cleanup_error is not None:
+            raise cleanup_error
+
+    postflight = inspect_dk(spec)
+    document = evidence.publish_session_bundle(
+        args.output,
+        session_id=session.session_id,
+        surface=args.surface,
+        platform=args.platform,
+        app_id=session.app_id,
+        app_sha256=app_sha256,
+        device_sha256=device_sha256,
+        order=args.order,
+        selection=args.selection,
+        preflight_inspection=preflight,
+        postflight_inspection=postflight,
+        children=children,
+        phone_release=phone_release,
+    )
+    evidence.verify_session_bundle(args.output)
+    return document
+
+
+def run_cli(surface: Surface, platform: str, mode: str, argv: Sequence[str]) -> int:
+    args = _parse_args(surface, platform, mode, argv)
+    try:
+        doc = run_managed(args)
+    except BaseException as error:
+        if isinstance(error, (KeyboardInterrupt, SystemExit)):
+            raise
+        traceback.print_exc(file=sys.stderr)
+        print(f"managed_native=failed error={error}", file=sys.stderr)
+        return 2
+    print(
+        f"managed_native=passed surface={doc['surface']} platform={doc['platform']} "
+        f"scenes={len(doc['children'])} output={args.output}"
+    )
     return 0

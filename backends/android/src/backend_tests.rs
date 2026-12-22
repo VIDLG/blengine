@@ -770,3 +770,93 @@ fn an_unreadable_adapter_answers_from_what_was_published() {
     assert_eq!(adopt_adapter(&mut state, &mut events, None), Some(denied()));
     assert!(events.is_empty());
 }
+
+#[test]
+fn phy_read_and_update_callbacks_stay_isolated_from_unsolicited_updates() {
+    use super::*;
+    use crate::io::{
+        IoNativeCall, NativeAction, on_phy_read, on_phy_update, take_next_to_dispatch,
+    };
+    use bleng_core::{BlePhy, PhyInfo};
+
+    let client = ClientId(42);
+    let mut state = crate::state_tests::connected_state(9, client);
+    let mut events = Vec::new();
+
+    enqueue_io(&mut state, 9, Io::ReadPhy { command: 10.into() }).unwrap();
+    enqueue_io(
+        &mut state,
+        9,
+        Io::SetPreferredPhy {
+            command: 11.into(),
+            tx_mask: 2,
+            rx_mask: 2,
+            phy_options: 0,
+        },
+    )
+    .unwrap();
+
+    // Start ReadPhy: an unsolicited peer-initiated onPhyUpdate must NOT complete ReadPhy.
+    let first = take_next_to_dispatch(&mut state, 9).unwrap();
+    assert_eq!(
+        (first.command.value, first.call),
+        (10, IoNativeCall::ReadPhy)
+    );
+    assert!(on_phy_update(&mut state, 9, 2, 2, 0, &mut events).is_empty());
+    assert!(events.is_empty());
+
+    // Real onPhyRead completes command 10 and triggers next queued operation.
+    assert_eq!(
+        on_phy_read(&mut state, 9, 1, 1, 0, &mut events),
+        vec![NativeAction::DriveIo(9)]
+    );
+    let second = take_next_to_dispatch(&mut state, 9).unwrap();
+    assert_eq!(
+        (second.command.value, second.call),
+        (
+            11,
+            IoNativeCall::SetPreferredPhy {
+                tx_mask: 2,
+                rx_mask: 2,
+                phy_options: 0,
+            }
+        )
+    );
+
+    // Real onPhyUpdate completes SetPreferredPhy (command 11) with negotiated LE 2M PHY.
+    assert_eq!(
+        on_phy_update(&mut state, 9, 2, 2, 0, &mut events),
+        vec![NativeAction::DriveIo(9)]
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [
+            BleEvent::PhyRead {
+                command_id: c1,
+                info: PhyInfo {
+                    tx_phy: BlePhy::Le1m,
+                    rx_phy: BlePhy::Le1m,
+                },
+                ..
+            },
+            BleEvent::CommandCompleted {
+                command_id: c1_done,
+                error: None,
+            },
+            BleEvent::PhyRead {
+                command_id: c2,
+                info: PhyInfo {
+                    tx_phy: BlePhy::Le2m,
+                    rx_phy: BlePhy::Le2m,
+                },
+                ..
+            },
+            BleEvent::CommandCompleted {
+                command_id: c2_done,
+                error: None,
+            },
+        ] if c1.value == 10 && c1_done.value == 10 && c2.value == 11 && c2_done.value == 11
+    ));
+    assert!(state.links[&9].is_free() && state.links[&9].io.is_empty());
+    let _ = state.take_disposal();
+}

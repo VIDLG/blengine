@@ -11,10 +11,7 @@ TOOLS = ROOT / "tools"
 TESTS = ROOT / "tools/tests"
 OBSERVED = TESTS / "observed"
 PERIPHERAL = ROOT / "tests/peripherals/nrf52840"
-SUPPORT = (
-    TESTS / "support",
-    PERIPHERAL / "support",
-)
+SUPPORT = (TESTS / "support",)
 CLI = {
     "tools.rf.cli",
     "tools.react_native.ios_device_build",
@@ -172,10 +169,9 @@ class ToolingLayoutTests(unittest.TestCase):
                     for node in ast.walk(tree)
                     if isinstance(node, ast.Attribute)
                     and isinstance(node.value, ast.Name)
-                    and node.value.id in {"fixture", "self"}
+                    and node.value.id == "fixture"
                     and node.attr
                     in {"_lifecycle", "_peers", "_gap", "_session", "_gatt"}
-                    and (node.value.id == "fixture" or path.name == "direct_fixture.py")
                 }
                 forbidden = {
                     dep
@@ -238,13 +234,4 @@ class ToolingLayoutTests(unittest.TestCase):
                             for node in ast.walk(tree)
                         ),
                         "support must not instantiate or inherit a test case",
-                    )
-                if path.parent in SUPPORT[1:]:
-                    self.assertFalse(
-                        {
-                            name
-                            for name in dependencies
-                            if name.startswith("tools.tests")
-                        },
-                        "shared/provider support must not depend on RN-tooling-only support",
                     )

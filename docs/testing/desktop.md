@@ -94,41 +94,25 @@ device):
 ## 4. macOS CoreBluetooth & physical nRF52840 radio gates
 
 Physical radio gates require explicit session authorization. Peer scenes need an exclusive lease on each
-[nRF52840 Multifunction Fault v2 + BTP board](../../tests/peripherals/nrf52840/README.md) they use (`dk_a` or `dk_b`).
+[nRF52840 Rust/Embassy `nrfix` board](../../tests/peripherals/nrf52840/README.md) they use (`dk_a` or `dk_b`).
+
+Full macOS CoreBluetooth BLE protocol, fault-injection, subscription, watchdog, recovery, and dual-peer
+RF scenarios now run directly in Rust via Layer 1 (`pixi run just test::rf-rust-apple`, 21 hardware scenes).
+The desktop/Tauri Python RF surface is intentionally slimmed down to a thin UI/WebView/WebSocket smoke:
 
 | Recipe | Peer required | What it verifies |
 |---|---|---|
+| `test::rf-rust-apple` | 1–2 Rust DKs (`dk_a` / `dk_b`) | **Layer 1 Rust RF (21 live scenes)**: full macOS CoreBluetooth BLE I/O, ATT faults, CCC rejects, notify/indicate, held-read & queued-read cancel, 5 s Apple I/O watchdog retirement, mid-IO disconnect + `AbortFault`, Service Changed rediscovery, LE 2M PHY + large-MTU + `WriteWithoutResponse` flow, standing `auto_connect`, passive disconnect recovery, dual-DK peer loss, `adopt_platform`, dynamic adv/GATT mutation, and burst integrity. |
 | `tauri::apple-window-gate` | None | Builds Apple-linked `bleng-desktop-window` into `.work/cargo-target/tauri-apple` and verifies embedded assets. |
 | `tauri::scenes-radio` | None (Mac controller only) | Runs `radio-ready` (`powered_on` + authorizations) and `radio-scan` against live macOS CoreBluetooth. |
-| `tauri::radio-fixture <a\|b>` → `tauri::apple-radio-scenes` | 1 DK (`persistent` advertising) | Legacy/reference lane for the basic radio scenes; `radio-reconnect` remains here pending native multi-generation semantics. |
-| `tauri::apple-native-basic-scenes` | `dk_a` | Native candidate for `radio-connect`, `radio-gatt`, `radio-io`, and `radio-write-commit`; each scene uses a pinned Rust owner and passes its closing snapshot to the next scene. |
-| `tauri::radio-indication` | `dk_a` | Uses the pinned Rust subscription owner; [Indication plan](../../tests/scenes/radio-indication.json) requires delivery on the indicate-only route and the unsubscribe handoff. |
-| `tauri::radio-notification` | `dk_a` | Uses the pinned Rust subscription owner; [Notification plan](../../tests/scenes/radio-notification.json) requires delivery on the notify route and the unsubscribe handoff. |
-| `tauri::radio-recovery` | `dk_a` | Uses the pinned Rust `nrfix end-link` owner; [Recovery plan](../../tests/scenes/radio-recovery.json) requires a peer-initiated disconnect and a fresh GATT read on a new link. |
-| `tauri::apple-native-peer-loss` | `dk_a` + `dk_b` | Native candidate: Rust `GAP_DISCONNECT` on A, persistent restart proof, unrequested Central end, and B survivor readback. Fresh physical evidence passed on 2026-12-21; see the [peer-loss report](testing/reports/2026-12/2026-12-21-native-desktop-peer-loss.md). |
-| `tauri::apple-radio-faults` | 1 DK (fault modes) | Uses the pinned Rust `nrfix gatt` owner for `radio-write-reject`, `radio-ccc-enable-reject`, and `radio-ccc-disable-reject`, verifying both ATT `0x0E` receipts and peer state invariance. |
-| `tauri::apple-radio-write-reject` | `dk_a` | Uses the Rust owner with `--write-error CODE`; verifies the selected ATT code and unchanged peer value. |
-| `tauri::apple-two-peers` | 2 DKs (`dk_a` + `dk_b`) | Uses two pinned Rust owners. `radio-two-links` checks isolated per-tab GATT state, reads A with both links up, disconnects A, reads B and disconnects B. `radio-two-peers` checks sequential A → B switching. |
+| `tauri::apple-native-basic-scenes` | 1 Rust DK-A (`--native-cli`, `--native-manifest`, SHA-256 pins) | Thin Tauri WebView RF smoke (`radio-connect`, `radio-gatt`, `radio-io`, `radio-write-commit`) over the single-protocol Rust `nrfix gatt` owner. |
+| `desktop::apple-native-basic-scenes` | 1 Rust DK-A (`--native-cli`, `--native-manifest`, SHA-256 pins) | Thin desktop daemon + Playwright browser RF smoke (`radio-connect`, `radio-gatt`, `radio-io`, `radio-write-commit`) over the single-protocol Rust `nrfix gatt` owner. |
 | `tauri::bundle-radio-gate` / `bundle-radio-peer-gate` | None / 1 DK | Launches the packaged `.app` bundle via macOS LaunchServices (`open -g -W -n`) to verify bundle-attributed TCC Bluetooth authorization. |
 
-Before running `tauri::apple-radio-faults` or `desktop::apple-faults`, release any manual fixture you own. Each command starts a fresh `dk_a` session for each of the three rejection scenes and saves the plans, logs and receipts under `.work/desktop-radio/faults-<uuid>/`. A failure stops the sequence. Check the session and cleanup before retrying.
+Native smoke runs store their plan, host log, and receipts under `.work/desktop-radio/native-basic-<uuid>/`; missing CLI/manifest pins fail before opening a transport.
 
 For Tauri Android and iOS physical-phone 18-scene RF (`tauri::{android,ios}-managed-sequence`), see
 [Mobile in-process RF scene lanes](mobile-scene-lanes.md).
-
-### DK-A indication and recovery requirements
-
-Release any manual fixture you own first. `tauri::radio-recovery` now uses [tools/desktop/native_recovery.py](../../tools/desktop/native_recovery.py) and requires explicit Rust CLI, manifest, Profile and idle-snapshot pins. `tauri::radio-indication` and `tauri::radio-notification` use `tools/desktop/native_subscription.py`, which coordinates one pinned Rust owner through subscription enable, profile-derived value publish and subscription disable. The older generic `radio-fixture` notification mode remains an explicit reference lane until its callers are migrated. `tauri::apple-peer-loss` remains the legacy/reference lane; `tauri::apple-native-peer-loss` is the native candidate and has fresh physical evidence recorded in the [2026-12-21 report](testing/reports/2026-12/2026-12-21-native-desktop-peer-loss.md). Native runs store their plan, host log, native owner output and receipts under `.work/desktop-radio/`; missing pins fail before opening a transport.
-
-Both plans require `subscription-enabled` and the final window handoff to carry the session ID as `run_id`. Require `value-applied` and the frozen profile value (`ef`) on exactly one matching Dashboard row.
-
-- `radio-indication` uses `--mode indication` and targets `indications` (`fff50000`, `read indicate`). Unsubscribe on the same row. Require `subscription-disabled` and the fixture's `post-disable-triggered` acknowledgement.
-- `radio-notification` uses `--mode notification` and targets `updates` (`fff20000`, `read notify indicate`). Unsubscribe on the same row. Require `subscription-disabled` and the fixture's `post-disable-triggered` acknowledgement.
-- `radio-recovery` uses `--mode passive-disconnect` and targets `updates` (`fff20000`, `read notify indicate`). After delivery, `connected` lets the fixture drop the peer. The host observes an `unrequested` end naming the first link and waits for zero connections. It then requests `resume` and waits for the fixture to confirm advertising by controller readback before scanning again. Require both `fault-triggered` and `recovery-ready` plus the acknowledgement in the host receipt.
-
-For recovery, scan again and connect to `RF-Test-A` with a different link ID. Require an empty characteristic list before rediscovery. The `read-only` row (`fff30000`) must show no value in `before_read`. Tap `Read` and require `recovered_value` to match `READ_1` (`52 45 41 44 5f 31`). Both `readback_link` and the final disconnect must identify the second link. The `link-ends` count must be exactly `2`.
-
-Verify the fixture receipt against the same PID and process group before and after the window run. Require the Dashboard receipt to match every plan step, all resource counts to reach zero and the owned fixture to exit cleanly.
 
 ## macOS Bluetooth TCC grant attribution
 

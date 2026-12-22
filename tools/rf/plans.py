@@ -952,6 +952,8 @@ CONTROLS_REQUIRING_LINK = (
     "disconnect-peripheral",
     "mtu-query",
     "mtu-request",
+    "phy-query",
+    "phy-request",
     "priority-high",
     "refresh-gatt",
     "descriptor-read",
@@ -1121,18 +1123,24 @@ def _cancel_connect_settle() -> tuple[dict[str, Any], ...]:
     )
 
 
-def _answered(key: str, timeout: float = 90) -> dict[str, Any]:
+def _answered(
+    key: str,
+    timeout: float = 90,
+    *,
+    extra: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """One link fact's terminal, in either of its two honest shapes.
 
     `done` is the platform did it; `unsupported` is the platform said it has no such
     capability. Both are answers a scene may accept, and neither may be reached through
     `failed` or a timeout — which is why the plan names exactly these two.
     """
+    extra_fields = extra or {}
     return {
         "op": "waitAny",
         "any": [
-            {"id": STATUS_ID, "status": {key: "done"}},
-            {"id": STATUS_ID, "status": {key: "unsupported"}},
+            {"id": STATUS_ID, "status": {key: "done", **extra_fields}},
+            {"id": STATUS_ID, "status": {key: "unsupported", **extra_fields}},
         ],
         "timeout": timeout,
     }
@@ -1212,6 +1220,15 @@ def _link_facts(
                 "timeout": 90,
             },
             {"op": "read", "id": STATUS_ID, "as": "mtuAfter"},
+            {"op": "tap", "id": "phy-query"},
+            _answered("phy", extra={"phyQueryTotal": "1"}),
+            {"op": "read", "id": STATUS_ID, "as": "phy"},
+            {"op": "tap", "id": "phy-request"},
+            _answered("phyRequest"),
+            {"op": "read", "id": STATUS_ID, "as": "phyRequest"},
+            {"op": "tap", "id": "phy-query"},
+            _answered("phy", extra={"phyQueryTotal": "2"}),
+            {"op": "read", "id": STATUS_ID, "as": "phyAfter"},
             {"op": "tap", "id": "priority-high"},
             _answered("priority"),
             {"op": "read", "id": STATUS_ID, "as": "priority"},

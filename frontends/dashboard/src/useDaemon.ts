@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   PROTOCOL_VERSION,
   describeMtu,
+  describePhy,
   describeValue,
   requestIdError,
   scanSession,
@@ -221,7 +222,13 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
       }
       // Standalone facts can precede the initial snapshot. Once ownership is known, the live
       // table alone gates late results, even after arbitrarily many link ends.
-      if (frame.type !== "gatt" && frame.type !== "mtu" && frame.type !== "rssi" && frame.type !== "bondState") {
+      if (
+        frame.type !== "gatt" &&
+        frame.type !== "mtu" &&
+        frame.type !== "phy" &&
+        frame.type !== "rssi" &&
+        frame.type !== "bondState"
+      ) {
         return state;
       }
       state = {
@@ -465,6 +472,14 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
           values: { ...view.values, mtu: describeMtu(frame) },
         })),
         log: pushLog(state, `mtu: ${describeMtu(frame)}`),
+      };
+    case "phy":
+      return {
+        ...withView(state, frame.connection, (view) => ({
+          ...view,
+          values: { ...view.values, phy: describePhy(frame) },
+        })),
+        log: pushLog(state, `phy: ${describePhy(frame)}`),
       };
     case "prioritySet":
       return {

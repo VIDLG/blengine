@@ -328,6 +328,7 @@ impl ConnectionReservation {
                 .pending_progress_for_event_mut(event, connection_id),
             BleEvent::RssiRead { .. }
             | BleEvent::MtuRead { .. }
+            | BleEvent::PhyRead { .. }
             | BleEvent::BondStateChanged { .. }
             | BleEvent::CharacteristicRead { .. }
             | BleEvent::CharacteristicWritten { .. }
@@ -414,6 +415,7 @@ impl ConnectionReservation {
             }
             BleEvent::RssiRead { .. }
             | BleEvent::MtuRead { .. }
+            | BleEvent::PhyRead { .. }
             | BleEvent::BondStateChanged { .. }
             | BleEvent::CharacteristicRead { .. }
             | BleEvent::CharacteristicWritten { .. }

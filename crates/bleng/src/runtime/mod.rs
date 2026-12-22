@@ -17,8 +17,8 @@ pub(super) use command::{CommandDirectory, CommandRoute, TopLevelKind};
 pub(super) use lifecycle::{RuntimeLifecycle, RuntimePhase};
 pub(crate) use messages::{
     BeginAdoptPlatform, BeginBond, BeginConnect, BeginDisableNotifications, BeginDisconnect,
-    BeginDiscoverGatt, BeginEnableNotifications, BeginInitialize, BeginMtu, BeginQueryDevices,
-    BeginRead, BeginReadDescriptor, BeginRefreshGattCache, BeginRssi, BeginScan,
+    BeginDiscoverGatt, BeginEnableNotifications, BeginInitialize, BeginMtu, BeginPhy,
+    BeginQueryDevices, BeginRead, BeginReadDescriptor, BeginRefreshGattCache, BeginRssi, BeginScan,
     BeginSetConnectionPriority, BeginStop, BeginWrite, BeginWriteDescriptor, BondAction,
     OperationSpec,
 };

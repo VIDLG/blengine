@@ -126,7 +126,7 @@ D8 明确开发阶段不承诺版本兼容性。生成清单包含 D7 的 JS 导
 - **2026-12-06 同候选闭环（`5140c04f`）：离线门禁、双端产物与 RN 双端 17/17 真机 RF Gate 全部通过**。
   在四层架构收敛、ABI 重构与切换至 `VIDLG/uniffi-bindgen-react-native@0.32.2-vidlg.1` 后的同一提交
   `5140c04f` 上：6 份 `api-snapshots`、`freeze_inventory=fresh`、`api-parity`、`just lint`、`dist/` 5 包严格新鲜、
-  Android AAR 双架构 ELF 审计、Apple XCFramework 符号审计、Android R8 `BlengSeam` 28/28 混淆守卫、
+  Android AAR 双架构 ELF 审计、Apple XCFramework 符号审计、Android R8 `BlengSeam` 30/30 混淆守卫、
   Android `engine-reload` 与 `companion-presence`、iOS 模拟器 native contract，以及 **RN Android
   （R8 混淆 Release APK，`5e6667e4…`）17/17** 与 **RN iOS（签名真机 App，`74780b4c…`）17/17**
   均已同候选通过（`host_gate_status=pending`，ABI 仍未冻结）。详见

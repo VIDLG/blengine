@@ -1,7 +1,7 @@
 //! Link facts, connection parameters and bonding.
 
 use super::*;
-use bleng_core::ConnectionPriority;
+use bleng_core::{ConnectionPriority, PhyPreference};
 
 impl SessionContext<'_> {
     pub(super) async fn read_rssi(&self, id: ConnectionId) -> Result<ServerFrame, RequestError> {
@@ -23,6 +23,19 @@ impl SessionContext<'_> {
             None => bleng.begin_query_mtu(id),
         };
         Ok(mtu_frame(id.value, self.wait(op).await?))
+    }
+
+    pub(super) async fn phy(
+        &self,
+        id: ConnectionId,
+        requested: Option<PhyPreference>,
+    ) -> Result<ServerFrame, RequestError> {
+        let bleng = &self.daemon.bleng;
+        let op = match requested {
+            Some(preference) => bleng.begin_request_phy(id, preference),
+            None => bleng.begin_query_phy(id),
+        };
+        Ok(phy_frame(id.value, self.wait(op).await?))
     }
 
     pub(super) async fn set_priority(

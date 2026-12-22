@@ -43,6 +43,12 @@ enum class AuthorizationState {
     AUTHORIZED,
 }
 
+enum class BlePhy {
+    LE1M,
+    LE2M,
+    LE_CODED,
+}
+
 data class BluetoothUuid(
     var value: String,
 )
@@ -68,6 +74,12 @@ data class CharacteristicProperties(
     var notifiable: Boolean,
     var indicatable: Boolean,
 )
+
+enum class CodedPhyOption {
+    NO_PREFERRED,
+    S2,
+    S8,
+}
 
 data class CompanionPresence(
     /** * Whether the associated peer is now nearby. */ var present: Boolean,
@@ -157,6 +169,23 @@ data class OperationFailure(
     /** * Raw display text. Wording may change; never use it for control flow. */ var message: String,
     /** * What the platform itself reported,
     when it reported anything. */ var platformDetails: PlatformErrorDetails?,
+)
+
+data class PhyInfo(
+    var txPhy: BlePhy,
+    var rxPhy: BlePhy,
+)
+
+data class PhyMask(
+    var le1m: Boolean,
+    var le2m: Boolean,
+    var leCoded: Boolean,
+)
+
+data class PhyPreference(
+    var tx: PhyMask,
+    var rx: PhyMask,
+    var codedOption: CodedPhyOption,
 )
 
 enum class Platform {

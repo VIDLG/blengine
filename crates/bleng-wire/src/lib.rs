@@ -47,13 +47,13 @@ use ts_rs::TS;
 /// and this wire carries.
 pub use bleng_core::{
     AdapterSnapshot, AdapterState, AndroidScanMode, AndroidScanOptions, AndroidScanPhy,
-    AuthorizationState, BluetoothUuid, BondState, CancelOutcome, CharacteristicProperties,
-    CompanionPresence, ConnectionEndReason, ConnectionPriority, DeviceQueryKind, DeviceRecord,
-    FailureDomain, GattCharacteristic, GattDescriptor, GattService, ManufacturerDataFilter,
-    ManufacturerDataPredicate, MtuInfo, NotificationEndReason, NotificationMode,
-    NotificationModeRequest, OperationFailure, OperationKind, Platform, PlatformErrorDetails,
-    ScanFilterError, ScanFilters, ScanState, WriteType, base64_decode, base64_encode,
-    canonical_uuids, parse_id,
+    AuthorizationState, BlePhy, BluetoothUuid, BondState, CancelOutcome, CharacteristicProperties,
+    CodedPhyOption, CompanionPresence, ConnectionEndReason, ConnectionPriority, DeviceQueryKind,
+    DeviceRecord, FailureDomain, GattCharacteristic, GattDescriptor, GattService,
+    ManufacturerDataFilter, ManufacturerDataPredicate, MtuInfo, NotificationEndReason,
+    NotificationMode, NotificationModeRequest, OperationFailure, OperationKind, PhyInfo, PhyMask,
+    PhyPreference, Platform, PlatformErrorDetails, ScanFilterError, ScanFilters, ScanState,
+    WriteType, base64_decode, base64_encode, canonical_uuids, parse_id,
 };
 
 /// Client/server wire protocol revision.
@@ -62,7 +62,7 @@ pub use bleng_core::{
 /// connection are always the same build. That is why any shape change bumps it — adding a frame
 /// or renaming a field included — instead of negotiating compatibility that no local carrier
 /// needs.
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// A supplied connect or cancel requestId is a nonempty UTF-8 string.
 pub const MAX_REQUEST_ID_BYTES: usize = 64;
@@ -175,6 +175,13 @@ pub enum ClientRequest {
     RequestMtu {
         connection: String,
         mtu: u16,
+    },
+    QueryPhy {
+        connection: String,
+    },
+    RequestPhy {
+        connection: String,
+        preference: PhyPreference,
     },
     SetConnectionPriority {
         connection: String,
@@ -354,6 +361,11 @@ pub enum ServerFrame {
         connection: String,
         #[serde(flatten)]
         info: MtuInfo,
+    },
+    Phy {
+        connection: String,
+        #[serde(flatten)]
+        info: PhyInfo,
     },
     PrioritySet {
         connection: String,

@@ -2,13 +2,12 @@
 
 from copy import deepcopy
 
-from nrfix import profile as nrf_profile
-
+from tests.peripherals.nrf52840.fixture_profile import load_slot_profile
 from tools.scenes import receipts
 
 
 def pair_receipt(plan: dict) -> dict:
-    read = nrf_profile.multifunction_profile("a").characteristic_for_role("read-only")
+    read = load_slot_profile("a").characteristic_for_role("read-only")
     value = f'char {read.uuid} read "{read.initial_value.decode()}" ({read.initial_value.hex(" ")})Read'
     tabs = ["2", "3"]
     seen = {
@@ -66,7 +65,7 @@ def pair_receipt(plan: dict) -> dict:
 
 
 def native_receipt(plan: dict, driver: str) -> dict:
-    read = nrf_profile.multifunction_profile("a").characteristic_for_role("read-only")
+    read = load_slot_profile("a").characteristic_for_role("read-only")
     records = []
     for index, step in enumerate(plan["steps"]):
         if step["op"] == "handoff":

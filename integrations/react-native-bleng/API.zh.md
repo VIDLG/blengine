@@ -400,6 +400,7 @@ flowchart TD
 - `BlengPeripheral` — 扫描广播或 `adopt*()` — `key`、`localName`、`samePeripheral`、`beginConnect`、`beginAutoConnect`
 - `BlengConnection` — `peripheral.beginConnect().wait()` — `isConnected`、`localName`、`sameConnection`、`awaitEnd`、
   `beginDiscoverGatt`、`beginDisconnect`、`beginReadRssi`、`beginQueryMtu`、`beginRequestMtu`、
+  `beginQueryPhy`、`beginRequestPhy`、
   `beginSetConnectionPriority`、`beginBond`、`beginRemoveBond`、`beginGattCacheRefresh`
 - `BlengBond`（继承 `BlengOperation<BlengBondState>`）— `connection.beginBond(pin?)` /
   `beginRemoveBond()` — `wait`、`cancel`、`nextState`
@@ -607,6 +608,26 @@ const negotiated = await connection.beginRequestMtu(247).wait(5_000)
   `BlengOperationError`（`input` / `invalid_mtu`）。
 - Android 支持协商与查询；Apple 仅在 `beginQueryMtu()` 中返回写入上限
   （`mtu` 为 `undefined`），并对 `beginRequestMtu` 返回 `bleng.dispatch_rejected.not_supported`。
+
+## 连接 PHY
+
+```ts
+const current = await connection.beginQueryPhy().wait(5_000)
+// { txPhy: 'le1m' | 'le2m' | 'leCoded', rxPhy: 'le1m' | 'le2m' | 'leCoded' }
+
+const updated = await connection
+  .beginRequestPhy({
+    tx: { le1m: false, le2m: true, leCoded: false },
+    rx: { le1m: false, le2m: true, leCoded: false },
+    codedOption: 'noPreferred',
+  })
+  .wait(5_000)
+```
+
+- `tx` 与 `rx` 掩码均需至少启用一个 PHY；空掩码会在提交到原生层之前同步抛出
+  `BlengOperationError`（`input` / `invalid_phy`）。
+- Android 通过串行链路 I/O 队列执行 `readPhy` / `setPreferredPhy` 并返回控制器实际生效的 TX/RX PHY；
+  Apple 因 CoreBluetooth 不暴露连接 PHY 接口，两个操作均返回 `bleng.dispatch_rejected.not_supported`。
 
 ## 连接优先级
 

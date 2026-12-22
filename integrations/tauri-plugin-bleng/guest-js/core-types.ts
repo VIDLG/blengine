@@ -50,6 +50,12 @@ export type AuthorizationState = "notRequired" | "notDetermined" | "denied" | "r
 
 
 /**
+ * Active or preferred Bluetooth LE physical layer (PHY) modulation for a connection.
+ */
+export type BlePhy = "le1m" | "le2m" | "leCoded";
+
+
+/**
  * FFI-safe textual Bluetooth UUID.
  *
  * Command inputs may use supported short forms. `bleng-core` canonicalizes them to
@@ -84,6 +90,12 @@ export type CancelOutcome = "requested" | "alreadyTerminal" | "notInFlight" | "n
 
 
 export type CharacteristicProperties = { readable: boolean, writableWithResponse: boolean, writableWithoutResponse: boolean, notifiable: boolean, indicatable: boolean, };
+
+
+/**
+ * Coding scheme preference when LE Coded PHY is enabled in a [`PhyPreference`].
+ */
+export type CodedPhyOption = "noPreferred" | "s2" | "s8";
 
 
 /**
@@ -229,7 +241,35 @@ platform?: PlatformErrorDetails, };
 /**
  * Which operation a `cancel` names, and the kind a host records for the submission it is waiting on.
  */
-export type OperationKind = "scanStart" | "scanStop" | "connect" | "disconnect" | "discoverGatt" | "readCharacteristic" | "writeCharacteristic" | "readDescriptor" | "writeDescriptor" | "readRssi" | "mtu" | "setConnectionPriority" | "refreshGattCache" | "bond" | "queryDevices" | "adoptPlatform" | "subscribe" | "unsubscribe";
+export type OperationKind = "scanStart" | "scanStop" | "connect" | "disconnect" | "discoverGatt" | "readCharacteristic" | "writeCharacteristic" | "readDescriptor" | "writeDescriptor" | "readRssi" | "mtu" | "phy" | "setConnectionPriority" | "refreshGattCache" | "bond" | "queryDevices" | "adoptPlatform" | "subscribe" | "unsubscribe";
+
+
+/**
+ * Active TX and RX PHY reported by the platform for a connection.
+ *
+ * This is the platform's snapshot from a query or negotiation callback, never an echo of the
+ * caller's requested preference.
+ */
+export type PhyInfo = { txPhy: BlePhy, rxPhy: BlePhy, };
+
+
+/**
+ * Bit-free set of preferred PHYs for one link direction (TX or RX).
+ *
+ * At least one PHY must be enabled when submitting a [`PhyPreference`]; an all-false mask is
+ * refused by contract validation before reaching any backend.
+ */
+export type PhyMask = { le1m: boolean, le2m: boolean, leCoded: boolean, };
+
+
+/**
+ * Caller's preferred TX/RX PHY set and LE Coded option for an active connection.
+ *
+ * Platforms that do not expose connection PHY negotiation (CoreBluetooth manages LE 2M
+ * automatically with no public API) reject the command with `CommandDispatchError::NotSupported`
+ * rather than silently pretending the preference was applied.
+ */
+export type PhyPreference = { tx: PhyMask, rx: PhyMask, codedOption: CodedPhyOption, };
 
 
 export type Platform = "windows" | "android" | "apple" | "linux" | "test";

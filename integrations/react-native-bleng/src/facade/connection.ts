@@ -4,18 +4,25 @@ import type {
   BlengConnectionPriority,
 } from '../types/BlengConnection'
 import type { BlengEnd } from '../types/BlengEnd'
-import type { BlengGattSession, BlengMtuInfo } from '../types/BlengGatt'
+import type {
+  BlengGattSession,
+  BlengMtuInfo,
+  BlengPhyInfo,
+  BlengPhyPreference,
+} from '../types/BlengGatt'
 import type { BlengOperation } from '../types/BlengOperation'
 import { ConnectionPriority } from '../generated/bleng_core'
 import type { CentralConnectionLike } from '../generated/bleng_ffi'
 import { BlengOperationError } from '../operation'
-import { validateMtu } from '../shared-js'
+import { validateMtu, validatePhyPreference } from '../shared-js'
 import { resolveTimeoutMs, toConnectionEnd, toFfiFailure } from './errors'
 import {
+  phyPreferenceOf,
   wrapBond,
   wrapGattCacheRefresh,
   wrapGattDiscovery,
   wrapMtu,
+  wrapPhy,
   wrapPriority,
   wrapRssi,
 } from './gatt'
@@ -124,6 +131,23 @@ class CentralConnectionFacade implements BlengConnection {
     validateMtu(mtu, BlengOperationError)
     try {
       return wrapMtu(this.connection.beginRequestMtu(mtu))
+    } catch (error) {
+      throw new BlengOperationError(toFfiFailure(error, CONNECTION_BRIDGE_MESSAGE))
+    }
+  }
+
+  beginQueryPhy(): BlengOperation<BlengPhyInfo> {
+    try {
+      return wrapPhy(this.connection.beginQueryPhy())
+    } catch (error) {
+      throw new BlengOperationError(toFfiFailure(error, CONNECTION_BRIDGE_MESSAGE))
+    }
+  }
+
+  beginRequestPhy(preference: BlengPhyPreference): BlengOperation<BlengPhyInfo> {
+    validatePhyPreference(preference, BlengOperationError)
+    try {
+      return wrapPhy(this.connection.beginRequestPhy(phyPreferenceOf(preference)))
     } catch (error) {
       throw new BlengOperationError(toFfiFailure(error, CONNECTION_BRIDGE_MESSAGE))
     }

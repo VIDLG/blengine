@@ -15,10 +15,11 @@ pub use capabilities::{
 };
 pub use commands::{
     AdoptPlatformCommand, BleCommand, CancelOperationRequest, ConnectCommand, CreateBondCommand,
-    DisconnectCommand, DiscoverGattCommand, InitializeCommand, MtuCommand, QueryDevicesCommand,
-    ReadCharacteristicCommand, ReadDescriptorCommand, ReadRssiCommand, RefreshGattCacheCommand,
-    RemoveBondCommand, SetConnectionPriorityCommand, SetNotificationsCommand, StartScanCommand,
-    StopScanCommand, WriteCharacteristicCommand, WriteDescriptorCommand,
+    DisconnectCommand, DiscoverGattCommand, InitializeCommand, MtuCommand, PhyCommand,
+    QueryDevicesCommand, ReadCharacteristicCommand, ReadDescriptorCommand, ReadRssiCommand,
+    RefreshGattCacheCommand, RemoveBondCommand, SetConnectionPriorityCommand,
+    SetNotificationsCommand, StartScanCommand, StopScanCommand, WriteCharacteristicCommand,
+    WriteDescriptorCommand,
 };
 pub use errors::{
     BackendError, BleErrorCategory, BleEventError, CommandDispatchError, PlatformErrorDetails,
@@ -39,10 +40,11 @@ pub use ids::{
     GattSessionId, PeripheralId, ScanSessionId, SubscriptionId, parse_canonical_u64,
 };
 pub use types::{
-    AndroidScanMode, AndroidScanOptions, AndroidScanPhy, BondState, CancelOutcome,
-    ConnectionPriority, DEFAULT_BATCH_LIMIT, DeviceQueryKind, DeviceRecord, MAX_BATCH_LIMIT,
-    MAX_LOCAL_NAME_BYTES, MAX_MTU, MAX_OPERATION_TIMEOUT_MS, MAX_PENDING_IO_PER_CONNECTION,
-    MAX_PLATFORM_ID_BYTES, MAX_SCAN_REPORT_DELAY_MS, MAX_WRITE_VALUE_BYTES, MIN_MTU,
-    ManufacturerDataFilter, MtuInfo, NotificationAction, NotificationMode, NotificationModeRequest,
-    ScanOptions, WriteType,
+    AndroidScanMode, AndroidScanOptions, AndroidScanPhy, BlePhy, BondState, CancelOutcome,
+    CodedPhyOption, ConnectionPriority, DEFAULT_BATCH_LIMIT, DeviceQueryKind, DeviceRecord,
+    MAX_BATCH_LIMIT, MAX_LOCAL_NAME_BYTES, MAX_MTU, MAX_OPERATION_TIMEOUT_MS,
+    MAX_PENDING_IO_PER_CONNECTION, MAX_PLATFORM_ID_BYTES, MAX_SCAN_REPORT_DELAY_MS,
+    MAX_WRITE_VALUE_BYTES, MIN_MTU, ManufacturerDataFilter, MtuInfo, NotificationAction,
+    NotificationMode, NotificationModeRequest, PhyInfo, PhyMask, PhyPreference, ScanOptions,
+    WriteType,
 };

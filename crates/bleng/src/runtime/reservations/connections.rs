@@ -494,6 +494,7 @@ impl ConnectionReservations {
             BleEvent::ConnectionStateChanged { connection_id, .. }
             | BleEvent::RssiRead { connection_id, .. }
             | BleEvent::MtuRead { connection_id, .. }
+            | BleEvent::PhyRead { connection_id, .. }
             | BleEvent::BondStateChanged { connection_id, .. }
             | BleEvent::CharacteristicRead { connection_id, .. }
             | BleEvent::CharacteristicWritten { connection_id, .. }

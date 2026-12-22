@@ -40,11 +40,12 @@ class MultifunctionProfileIsolationTests(unittest.TestCase):
     def test_historical_indication_pair_keeps_its_original_roles_and_distinct_identity(
         self,
     ) -> None:
-        from nrfix.profile import load_profile
+        from tests.peripherals.nrf52840.fixture_profile import load_profile_view
 
         a, b = (
-            load_profile(
-                checker.SCENARIO_ROOT / f"blehub-nrf-indication-v2{suffix}.json"
+            load_profile_view(
+                checker.SCENARIO_ROOT / f"blehub-nrf-indication-v2{suffix}.json",
+                allow_historical=True,
             )
             for suffix in ("", "-b")
         )
@@ -62,7 +63,7 @@ class MultifunctionProfileIsolationTests(unittest.TestCase):
             ),
         )
         live = [
-            load_profile(path)
+            load_profile_view(path)
             for path in (
                 checker.NRF_MULTIFUNCTION_A_PATH,
                 checker.NRF_MULTIFUNCTION_PATH,
@@ -99,17 +100,18 @@ class MultifunctionProfileIsolationTests(unittest.TestCase):
                 ):
                     checker.main()
 
-    def test_identical_semantics_with_different_frozen_bytes_require_a_review(
+    def test_identical_semantics_with_different_frozen_bytes_change_source_digest(
         self,
     ) -> None:
+        import nrfix
+
+        original = nrfix.load_profile(checker.NRF_MULTIFUNCTION_A_PATH)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "a.json"
             path.write_bytes(checker.NRF_MULTIFUNCTION_A_PATH.read_bytes() + b"\n")
-            with (
-                patch.object(checker, "NRF_MULTIFUNCTION_A_PATH", path),
-                self.assertRaisesRegex(ValueError, "pinned nrfix inputs"),
-            ):
-                checker.main()
+            altered = nrfix.load_profile(path)
+        self.assertNotEqual(original["source_sha256"], altered["source_sha256"])
+        self.assertNotEqual(original["gat_sha256"], altered["gat_sha256"])
 
     def test_a_identity_gatt_and_authorization_drift_fail_closed(self) -> None:
         for field in (

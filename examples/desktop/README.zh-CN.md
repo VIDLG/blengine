@@ -42,7 +42,7 @@ flowchart LR
 | `examples/desktop/cli`（本目录） | 可运行示例 | 单次命令前端、常驻守护进程 `serve` 以及 macOS `launchd` 登录自启配置生成（`agent install/status/uninstall`） |
 | `frontends/dashboard` | 共享前端 | 由 `build.rs` 在编译期静态嵌入二进制的 React + Astryx 工作台页面（运行时无需 Node） |
 
-守护进程、CLI 和 Dashboard 需一起升级到内部线协议 v11，不要降级到会忽略定向取消 ID 的 v10。
+守护进程、CLI 和 Dashboard 需一起升级到内部线协议 v12，不要降级到会忽略定向取消 ID 的 v10。
 每个待处理连接可指定唯一的 `requestId`（1–64 个 UTF-8 字节），定向取消未命中时不会取消其他请求。
 通知按 `connection`、`session`、`characteristic` 和 `subscription` 四项身份匹配。这不改变公共 BLE ABI。
 
@@ -52,7 +52,7 @@ flowchart LR
 |---|---|---|
 | **进程内单次直连**（无需启动守护进程） | `doctor`、`scan` | 直接在当前进程装配后端、输出能力快照或执行定时扫描：`bleng-desktop scan --backend apple --timeout 5 --json` |
 | **守护进程常驻服务** | `serve` | 启动一个 `Bleng` 引擎。Unix Socket（`--socket`）与回环 WebSocket（`--http 127.0.0.1:7654`）可同时启用，标准管道（`--stdio`）单独服务一个客户端。`--verbose` 在 `stderr` 输出脱敏生命周期事件 |
-| **守护进程单次客户端**（每次调用建立独立租约） | `status`、`adapter`、`discover`、`gatt`、`read`、`write`、`subscribe`、`devices` | 通过 `--socket`（或 `BLENG_DESKTOP_SOCKET`）连接已运行的 `serve`，建链时可用 `--name <子串>` 自动扫描，或用 `--peripheral <id>` 指定同一守护进程上 `bleng-desktop discover --json` 返回的外设 ID |
+| **守护进程单次客户端**（每次调用建立独立租约） | `status`、`adapter`、`discover`、`gatt`、`read`、`write`、`subscribe`、`phy`、`devices` | 通过 `--socket`（或 `BLENG_DESKTOP_SOCKET`）连接已运行的 `serve`，建链时可用 `--name <子串>` 自动扫描，或用 `--peripheral <id>` 指定同一守护进程上 `bleng-desktop discover --json` 返回的外设 ID；`phy [--request 1m\|2m\|coded-s2\|coded-s8]` 用于查询或协商连接 PHY |
 | **macOS 登录自启管理** | `agent install \| status \| uninstall` | 生成或移除 `~/Library/LaunchAgents/dev.blengine.desktop.plist` 并打印 `launchctl` 命令（**绝不静默自动加载**，确保蓝牙 TCC 授权归属透明可控） |
 
 连接守护进程后，可用 `bleng-desktop discover --name-prefix RF-Test` 查找测试设备。

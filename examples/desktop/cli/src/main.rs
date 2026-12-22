@@ -23,8 +23,9 @@ use bleng_server::serve;
 use bleng_server::serve::OwnerSource;
 #[cfg(unix)]
 use bleng_wire::{
-    ClientRequest, ConnectionPriority, DeviceQueryKind, GattCharacteristic, GattService,
-    NotificationModeRequest, ScanFilters, ServerFrame, WriteType,
+    ClientRequest, CodedPhyOption, ConnectionPriority, DeviceQueryKind, GattCharacteristic,
+    GattService, NotificationModeRequest, PhyMask, PhyPreference, ScanFilters, ServerFrame,
+    WriteType,
 };
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
@@ -108,6 +109,9 @@ enum Command {
     /// Read the link's MTU facts, or request a larger one (daemon client)
     #[cfg(unix)]
     Mtu(MtuArgs),
+    /// Read the link's active TX/RX PHY, or request a preferred PHY (daemon client)
+    #[cfg(unix)]
+    Phy(PhyArgs),
     /// Ask for a connection priority; the answer is acceptance, not the mode
     #[cfg(unix)]
     Priority(PriorityArgs),
@@ -480,6 +484,47 @@ struct MtuArgs {
 
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, ValueEnum)]
+enum PhyChoice {
+    #[value(name = "1m")]
+    Le1m,
+    #[value(name = "2m")]
+    Le2m,
+    #[value(name = "coded-s2")]
+    CodedS2,
+    #[value(name = "coded-s8")]
+    CodedS8,
+}
+
+#[cfg(unix)]
+impl From<PhyChoice> for PhyPreference {
+    fn from(value: PhyChoice) -> Self {
+        match value {
+            PhyChoice::Le1m => Self {
+                tx: PhyMask::le_1m(),
+                rx: PhyMask::le_1m(),
+                coded_option: CodedPhyOption::NoPreferred,
+            },
+            PhyChoice::Le2m => Self::le_2m(),
+            PhyChoice::CodedS2 => Self::le_coded(CodedPhyOption::S2),
+            PhyChoice::CodedS8 => Self::le_coded(CodedPhyOption::S8),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[derive(Args)]
+struct PhyArgs {
+    #[command(flatten)]
+    client: ClientArgs,
+    #[command(flatten)]
+    peer: PeerArgs,
+    /// Request a preferred PHY instead of reading the active PHY
+    #[arg(long, value_enum)]
+    request: Option<PhyChoice>,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum PriorityKind {
     Low,
     Balanced,
@@ -664,6 +709,8 @@ async fn run(command: Command) -> Result<(), CliError> {
         Command::Rssi(args) => cmd_rssi(args).await,
         #[cfg(unix)]
         Command::Mtu(args) => cmd_mtu(args).await,
+        #[cfg(unix)]
+        Command::Phy(args) => cmd_phy(args).await,
         #[cfg(unix)]
         Command::Priority(args) => cmd_priority(args).await,
         #[cfg(unix)]
@@ -1988,6 +2035,37 @@ async fn cmd_mtu(args: MtuArgs) -> Result<(), CliError> {
                 mtu_text(report.maximum_write_with_response),
                 mtu_text(report.maximum_write_without_response),
             );
+        }
+        Ok(())
+    })
+}
+
+#[cfg(unix)]
+async fn cmd_phy(args: PhyArgs) -> Result<(), CliError> {
+    with_peer!(args.client, args.peer, |session, connection| {
+        let info = match args.request {
+            Some(choice) => {
+                client::request_phy(
+                    &mut session,
+                    &connection,
+                    choice.into(),
+                    operation_timeout(),
+                )
+                .await?
+            }
+            None => client::query_phy(&mut session, &connection, operation_timeout()).await?,
+        };
+        if args.client.json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "connection": connection,
+                    "txPhy": info.tx_phy,
+                    "rxPhy": info.rx_phy,
+                })
+            );
+        } else {
+            println!("phy: tx {} / rx {}", info.tx_phy, info.rx_phy);
         }
         Ok(())
     })

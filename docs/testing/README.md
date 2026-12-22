@@ -27,7 +27,7 @@ Run `pixi run just --list --list-submodules` for the complete list:
 - **`just flutter::*`**: `generated-check`, package/app static analysis and tests (`gate`), macOS app linkage (`consumer-macos-build`) and standalone dylib testing (`macos-smoke`), Android R8 minification audit (`consumer-android-minify`), signed iOS device build (`consumer-ios-device-build`), and managed Android/iOS 18-scene RF sequences.
 - **`just tauri::*`**: Tauri plugin, workbench, quickstart, macOS radio scenes, and Android/iOS managed RF sequences (`gate`, `scenes`, `apple-*`, `android-*`, `ios-*`).
 - **`just desktop::*`**: `bleng-desktop` CLI/daemon, shared `frontends/dashboard` build/freshness, and Playwright Chrome E2E (`desktop-e2e`).
-- **`just android::*` / `just apple::*` / `just peripheral::*`**: host SDK/signing preflight, stale lease recovery, and standalone **nRF52840 Multifunction Fault v2 + BTP** fixture checks.
+- **`just android::*` / `just apple::*` / `just peripheral::*`**: host SDK/signing preflight, stale lease recovery, and standalone **nRF52840 Rust/Embassy (`nrfix`)** fixture checks.
 - **`just package::*`**: local deliverable assembly and verification under `dist/` (`all`, `maven`, `apple`, `verify`, `stale`, `smoke`, `gate`, `release`).
 
 ## Cross-framework contracts

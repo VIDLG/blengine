@@ -126,7 +126,7 @@ sequenceDiagram
 | [`frontends/`](frontends/README.zh-CN.md) | 共享前端层：[`dashboard`](frontends/dashboard/README.zh-CN.md)（React + Astryx 工作台面板）与 [`scene-contract`](frontends/scene-contract/README.zh-CN.md)（跨框架场景测试 ID 与状态投影契约）。 |
 | [`examples/`](examples/README.zh-CN.md) | 最小可运行示例（永不随包发布）：[`desktop/cli`](examples/desktop/README.zh-CN.md)、[`tauri-quickstart`](examples/tauri-quickstart/README.zh-CN.md)、[`react-native-bleng-quickstart`](examples/react-native-bleng-quickstart/README.zh-CN.md)、[`flutter-bleng-quickstart`](examples/flutter-bleng-quickstart/README.zh-CN.md)。 |
 | [`testkits/`](testkits/README.zh-CN.md) | 测试支撑层：[`bleng-testkit`](testkits/bleng-testkit/README.zh-CN.md)（脚本化后端探针与一致性检查器，仅限 `[dev-dependencies]` 引用）。 |
-| [`tests/`](tests/README.zh-CN.md) | 验证资产与测试宿主：Central 侧声明式场景 [`scenes/`](tests/scenes/README.zh-CN.md)、历史外设契约 [`conformance/`](tests/conformance/README.zh-CN.md)、隔离消费者宿主 [`consumers/`](tests/consumers/README.zh-CN.md)（RN / Flutter / Tauri / Desktop / Packaged）及硬件测试外设 [`peripherals/`](tests/peripherals/README.zh-CN.md)（nRF52840 Multifunction Fault v2 + BTP）。 |
+| [`tests/`](tests/README.zh-CN.md) | 验证资产与测试宿主：Central 侧声明式场景 [`scenes/`](tests/scenes/README.zh-CN.md)、第一层直连 Rust RF 套件 [`rf-rust/`](tests/rf-rust/Cargo.toml)、历史外设契约 [`conformance/`](tests/conformance/README.zh-CN.md)、隔离消费者宿主 [`consumers/`](tests/consumers/README.zh-CN.md)（RN / Flutter / Tauri / Desktop / Packaged）及硬件测试外设 [`peripherals/`](tests/peripherals/README.zh-CN.md)（nRF52840 Rust/Embassy + `nrfix` 单轨协议）。 |
 | `api-snapshots/` | 经人工评审的 6 份公共 API 快照（`bleng-core-{rust,kotlin,swift}.txt` 与 `bleng-{rust,kotlin,swift}.txt`），作为 ABI 冻结的机械守卫。 |
 | `just/`、[`tools/`](tools/README.zh-CN.md) | 模块化 Just 命令集与无环分层 Python/Shell 宿主工具链（设备租约、统一 3×2 移动 RF 场景引擎、打包校验、ABI 对齐审计、`ubrn` 与 `uniffi-dart` 生成器构建）。 |
 | [`docs/`](docs/README.zh-CN.md) | 架构文档、专题设计研究、平台实测指南与按月归档的候选测试报告账本。 |
@@ -234,7 +234,7 @@ flowchart LR
 | `cargo test -p bleng-ffi` | 跨语言 UniFFI 导出表面、进程级 Owner 保留/退休注册表（`CentralLifetime` / C ABI）与句柄隔离。 |
 | [`tests/consumers/`](tests/consumers/README.zh-CN.md) | 下游应用以真实消费者视角编译、链接、R8 混淆审计并运行包产物（RN、Flutter、Tauri、Playwright 浏览器、独立 Tarball）。 |
 | 进程内声明式场景（In-Process Scenes） | 统一场景驱动器（`tools/rf/inproc_driver.py` + `frontends/scene-contract/`）通过原子文件 IPC 驱动手机/桌面端真实 App，无 Appium/WebDriverAgent 等脆弱外部 UI 注入服务器。 |
-| 真机射频门禁（Managed RF Lanes） | 在显式设备租约下，由真实 Mac / iPhone / Android 手机与独立 **nRF52840 Multifunction Fault v2 + BTP** 硬件外设完成端到端空中射频与故障注入验证。 |
+| 真机射频门禁（Managed RF Lanes） | 在显式设备租约下，由真实 Mac / iPhone / Android 手机与独立 **nRF52840 Rust/Embassy（`nrfix`）** 硬件外设完成端到端空中射频与故障注入验证。 |
 
 构建或模拟器通过不代表真机可用，单次真机通过也不越界宣称未测场景。所有实测记录按日期归档于 [`docs/testing/reports/`](docs/testing/reports/README.zh-CN.md)，保留原始上下文与结论。
 

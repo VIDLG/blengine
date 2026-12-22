@@ -48,6 +48,14 @@ impl ReservationCoordinator {
         self.reserve_io(peripheral_id, command_id, IoKind::Mtu);
     }
 
+    pub(in crate::runtime) fn reserve_phy(
+        &mut self,
+        peripheral_id: PeripheralId,
+        command_id: CommandId,
+    ) {
+        self.reserve_io(peripheral_id, command_id, IoKind::Phy);
+    }
+
     pub(in crate::runtime) fn reserve_set_connection_priority(
         &mut self,
         peripheral_id: PeripheralId,

@@ -170,6 +170,25 @@ BlengFailureInfo? validateMtu(int mtu) {
   return null;
 }
 
+/// Validates a requested PHY preference so both TX and RX masks enable at least one PHY.
+BlengFailureInfo? validatePhyPreference(core.PhyPreference preference) {
+  if (!preference.tx.le1m && !preference.tx.le2m && !preference.tx.leCoded) {
+    return const BlengFailureInfo(
+      domain: core.FailureDomain.input,
+      code: 'invalid_phy',
+      message: 'tx phy mask must enable at least one PHY',
+    );
+  }
+  if (!preference.rx.le1m && !preference.rx.le2m && !preference.rx.leCoded) {
+    return const BlengFailureInfo(
+      domain: core.FailureDomain.input,
+      code: 'invalid_phy',
+      message: 'rx phy mask must enable at least one PHY',
+    );
+  }
+  return null;
+}
+
 /// Shared by direct pulls and stream listeners on one facade cursor.
 final class LanePullGuard {
   LanePullGuard(this._message);

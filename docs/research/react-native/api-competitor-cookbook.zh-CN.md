@@ -72,19 +72,27 @@ BleManager.stopScan()
 ### `react-native-ble-nitro`
 
 ```ts
-const manager = new BleNitroManager()
-const state = await manager.state()
+import { AndroidScanMode, BleNitro } from 'react-native-ble-nitro'
 
-const scan = manager.startDeviceScan({
-  serviceUUIDs: ['180d'],
-  allowDuplicates: false,
-})
+const ble = BleNitro.instance()
+const state = ble.state()
 
-scan.onDevice((device) => {
-  // push callback 形状；由应用决定何时停止。
-})
+ble.startScan(
+  {
+    serviceUUIDs: ['180d'],
+    rssiThreshold: -80,
+    allowDuplicates: false,
+    androidScanMode: AndroidScanMode.Balanced,
+  },
+  (device) => {
+    // push callback 形状；由应用决定何时停止。
+  },
+  (error) => {
+    // Android 扫描错误通过 error callback 交付。
+  },
+)
 
-await scan.stop()
+ble.stopScan()
 ```
 
 ### BLEngine
@@ -148,11 +156,13 @@ const bytes = result // 库自己的字节表示
 ### `react-native-ble-nitro`
 
 ```ts
-const connection = await manager.connect(deviceId, {
-  autoConnectAndroid: false,
-})
-const services = await connection.discoverServices()
-const value = await connection.readCharacteristic(
+import { BleNitro } from 'react-native-ble-nitro'
+
+const ble = BleNitro.instance()
+const connectedId = await ble.connect(deviceId)
+await ble.discoverServices(connectedId)
+const value = await ble.readCharacteristic(
+  connectedId,
   serviceUuid,
   characteristicUuid,
 )
@@ -210,14 +220,18 @@ listener.remove()
 ### `react-native-ble-nitro`
 
 ```ts
-const subscription = await connection.subscribeToCharacteristic(
+import { BleNitro } from 'react-native-ble-nitro'
+
+const ble = BleNitro.instance()
+const subscription = await ble.subscribeToCharacteristic(
+  deviceId,
   serviceUuid,
   characteristicUuid,
-  (value) => consume(value),
+  (_characteristicId, value) => consume(value),
 )
 
 // 之后：
-subscription.dispose()
+await subscription.remove()
 ```
 
 ### BLEngine
@@ -270,7 +284,10 @@ await pending
 ### `react-native-ble-nitro`
 
 ```ts
-const pending = manager.connect(deviceId)
+import { BleNitro } from 'react-native-ble-nitro'
+
+const ble = BleNitro.instance()
+const pending = ble.connect(deviceId)
 // 取消取决于具体操作/回调表面，并不是全 API 统一的 receipt-bearing operation contract。
 await pending
 ```
@@ -321,6 +338,7 @@ try {
 ```ts
 const connection = await peripheral.beginConnect().wait(10_000)
 const session = await connection.beginDiscoverGatt().wait(10_000)
+const characteristic = session.services[0].characteristics[0]
 const endPromise = connection.awaitEnd(30_000)
 
 try {
@@ -356,16 +374,17 @@ const device = await manager.connectToDevice(savedId)
 ### BLEngine
 
 ```ts
-const inventory = await owner.beginDeviceQuery('connected', ['180d']).wait(5_000)
-const key = inventory.devices[0]?.key
+const inventory = await central.beginDeviceQuery('connected', ['180d']).wait(5_000)
+const key = inventory[0]?.key
 
 if (key) {
-  const peripheral = await owner.adoptPeripheral(key).wait(5_000)
+  // 同步创建 owner 作用域 capability；这里不会提交 native operation。
+  const peripheral = central.adoptPeripheral(key)
   const connection = await peripheral.beginConnect().wait(10_000)
 }
 
 // 平台身份是显式准入路径：
-const adopted = await owner.beginAdoptPlatform(platformId).wait(5_000)
+const adopted = await central.beginAdoptPlatform(platformId).wait(5_000)
 ```
 
 BLEngine 的普通 capability key 是 owner 作用域且不透明的。平台身份 adoption 是显式、后端校验、

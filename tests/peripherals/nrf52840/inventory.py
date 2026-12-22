@@ -5,16 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import tomllib
-from nrfix.btp.jlink_probe import (
-    EnumeratedProbe,
-    ProbeDetectionError,
-    canonical_probe_serial,
-    enumerate_probes,
-)
 
 from tools.local_config import LOCAL_CONFIG_PATH
 
@@ -24,6 +19,72 @@ from .device_config import (
     read_device_settings,
     select_devices,
 )
+
+
+class ProbeDetectionError(RuntimeError):
+    """Raised when J-Link USB probe enumeration fails."""
+
+
+@dataclass(frozen=True)
+class EnumeratedProbe:
+    serial_number: str
+    pid: int
+    location: str
+    ports: tuple[str, ...]
+
+
+def canonical_probe_serial(value: str) -> str:
+    if not isinstance(value, str) or not value.isdigit():
+        raise ValueError("probe_serial must be a positive decimal string")
+    number = int(value, 10)
+    if number <= 0:
+        raise ValueError("probe_serial must be a positive decimal string")
+    return str(number)
+
+
+def enumerate_probes() -> tuple[EnumeratedProbe, ...]:
+    """Enumerate attached J-Link OB DKs via native Rust ``nrfix._native.dk_inventory``."""
+    try:
+        from nrfix import _native  # type: ignore[attr-defined]
+
+        dk_inventory = getattr(_native, "dk_inventory", None)
+    except ImportError as error:
+        raise ProbeDetectionError(
+            "pure-Rust nrfix wheel is required for DK USB inventory"
+        ) from error
+    if not callable(dk_inventory):
+        raise ProbeDetectionError("nrfix._native.dk_inventory is unavailable")
+    try:
+        entries = dk_inventory()
+    except Exception as error:
+        raise ProbeDetectionError(str(error)) from error
+    result: list[EnumeratedProbe] = []
+    for entry in entries:
+        ports = tuple(str(p["port"]) for p in entry.get("ports", ()) if p.get("port"))
+        raw_identity = str(
+            entry.get("resource_identity") or entry.get("probe_serial") or ""
+        )
+        serial = raw_identity.removeprefix("jlink:")
+        bus_id = entry.get("bus_id")
+        chain = entry.get("port_chain")
+        location = (
+            f"{bus_id}-{'.'.join(str(x) for x in chain)}"
+            if bus_id is not None and chain
+            else str(
+                (entry["ports"][0] if entry.get("ports") else {}).get("location") or ""
+            )
+        )
+        result.append(
+            EnumeratedProbe(
+                serial_number=serial,
+                pid=int(
+                    (entry["ports"][0] if entry.get("ports") else {}).get("pid") or 0
+                ),
+                location=location,
+                ports=ports,
+            )
+        )
+    return tuple(result)
 
 
 def _canonical_serial(value: str) -> str:

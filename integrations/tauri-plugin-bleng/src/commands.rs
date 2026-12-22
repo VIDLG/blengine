@@ -17,8 +17,8 @@ use bleng_core::{
     AuthorizationState, BluetoothUuid, CompanionPresence, ConnectionId, ConnectionPriority,
     DEFAULT_BATCH_LIMIT, DeviceQueryKind, GattCharacteristicId, GattDescriptorId, GattSessionId,
     MAX_BATCH_LIMIT, MAX_OPERATION_TIMEOUT_MS, NotificationModeRequest, OperationFailure,
-    PeripheralId, ScanFilters, ScanOptions, ScanSessionId, ScanState, SubscriptionId, WriteType,
-    base64_decode, base64_encode, canonical_uuids, parse_id,
+    PeripheralId, PhyPreference, ScanFilters, ScanOptions, ScanSessionId, ScanState,
+    SubscriptionId, WriteType, base64_decode, base64_encode, canonical_uuids, parse_id,
 };
 use tauri::State;
 

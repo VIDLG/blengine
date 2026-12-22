@@ -59,7 +59,7 @@ flowchart TD
 
 | 目标平台 | 消费的原生产物 | 本地仓库前置构建命令 |
 |---|---|---|
-| **Android** (minSdk 31) | 本地 Maven 仓库中的 `dev.blengine:bleng:0.4.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | 本地 Maven 仓库中的 `dev.blengine:bleng:0.5.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
 | **iOS 与 macOS** | SwiftPM 二进制目标 `apple/BlengFfiNative.xcframework`，相对于各自的 `Package.swift` | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 
 > Apple 侧（iOS / macOS）全面采用 **Swift Package Manager**（`ios/flutter_bleng/Package.swift` 与 `macos/flutter_bleng/Package.swift`，要求 Flutter `>= 3.44.0`），已彻底移除 CocoaPods。发布态可通过 `just package::flutter-spm-manifest` 渲染 `url:` + `checksum:` 清单。
@@ -85,7 +85,7 @@ pixi run just flutter::generated-check          # 在临时目录全新生成并
 ```sh
 pixi run just flutter::gate                      # 绑定无漂移校验 + 三个工程静态分析 + 全部单元/组件测试
 pixi run just flutter::macos-smoke               # macOS 真实 CoreBluetooth FFI 启动与 retain/retire 冒烟
-pixi run just flutter::consumer-android-minify   # 构建 R8 混淆 Release APK 并校验 BlengSeam 28/28 JNI 方法保留
+pixi run just flutter::consumer-android-minify   # 构建 R8 混淆 Release APK 并校验 BlengSeam 30/30 JNI 方法保留
 pixi run just flutter::consumer-ios-device-build # 从 blengine.local.toml 读取本地 Team ID 构建签名真机 Runner.app
 ```
 

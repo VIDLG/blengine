@@ -182,7 +182,7 @@ it('offers no link fact before a link exists', async () => {
   render(<App />)
   await press('start-session')
   await press('workbench-current')
-  for (const identifier of ['mtu-query', 'mtu-request', 'priority-high', 'refresh-gatt']) {
+  for (const identifier of ['mtu-query', 'mtu-request', 'phy-query', 'phy-request', 'priority-high', 'refresh-gatt']) {
     expect(screen.getByTestId(identifier)).toBeDisabled()
   }
 })
@@ -199,4 +199,26 @@ it('keeps an accepted submission visible when its wait never settles', async () 
   await press('workbench-evidence')
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/mtu-query: succeeded/)
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/mtu-query-wait: pending/)
+})
+
+it('queries and requests LE 2M PHY and projects phyValue and phyQueryTotal', async () => {
+  const queryWait = jest.fn()
+    .mockResolvedValueOnce({ txPhy: 'le1m', rxPhy: 'le1m' })
+    .mockResolvedValueOnce({ txPhy: 'le2m', rxPhy: 'le2m' })
+  const requestWait = jest.fn().mockResolvedValue({ txPhy: 'le2m', rxPhy: 'le2m' })
+  await linked({
+    beginQueryPhy: () => ({ wait: queryWait, cancel: jest.fn() }),
+    beginRequestPhy: () => ({ wait: requestWait, cancel: jest.fn() }),
+  })
+  await press('phy-query')
+  expect(fact('phy')).toBe('done')
+  expect(fact('phyValue')).toBe('le1m/le1m')
+  expect(fact('phyQueryTotal')).toBe('1')
+  await press('phy-request')
+  expect(fact('phyRequest')).toBe('done')
+  expect(fact('phyValue')).toBe('le2m/le2m')
+  await press('phy-query')
+  expect(fact('phy')).toBe('done')
+  expect(fact('phyValue')).toBe('le2m/le2m')
+  expect(fact('phyQueryTotal')).toBe('2')
 })

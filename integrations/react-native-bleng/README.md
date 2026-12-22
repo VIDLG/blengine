@@ -67,7 +67,7 @@ BLE business logic and zero JSON bridge serialization:
 
 | Platform | Prebuilt native artifact consumed | Local staging command |
 |---|---|---|
-| **Android** (minSdk 31) | `dev.blengine:bleng:0.4.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | `dev.blengine:bleng:0.5.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
 | **iOS** (SwiftPM) | `BlengFfiNative.xcframework` binary target (`.work/staged/apple-bleng`) | `pixi run just react-native::stage-apple-bleng` |
 
 On Apple, `backends/apple` (`bleng-backend-apple`, pure-Rust CoreBluetooth via `objc2`) is linked
@@ -138,7 +138,7 @@ pixi run just react-native::formal-host-test         # Jest UI & state-machine s
 pixi run just react-native::quickstart-typecheck     # typecheck runnable quickstart against package source
 pixi run just react-native::quickstart-compile       # verify Babel + React Compiler transform on quickstart
 pixi run just react-native::api-site-check           # validate TypeDoc public API graph with zero warnings
-pixi run just react-native::formal-host-android-minify # R8 release APK build + 28/28 BlengSeam JNI audit
+pixi run just react-native::formal-host-android-minify # R8 release APK build + 30/30 BlengSeam JNI audit
 pixi run just react-native::formal-host-ios-build    # stage BlengFfi + SwiftPM parse + Simulator Xcode build
 ```
 

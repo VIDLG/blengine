@@ -136,6 +136,10 @@ export function CommandConsole({ scan, writeText, setWriteText }: {
           onPress={() => { void scan.queryMtu() }} disabled={!scan.canLinkFact} />
         <CommandButton identifier={Ids.controls.mtuRequest} title="MTU req"
           onPress={() => { void scan.requestMtu() }} disabled={!scan.canLinkFact} />
+        <CommandButton identifier={Ids.controls.phyQuery} title="PHY"
+          onPress={() => { void scan.queryPhy() }} disabled={!scan.canLinkFact} />
+        <CommandButton identifier={Ids.controls.phyRequest} title="PHY 2M"
+          onPress={() => { void scan.requestPhy() }} disabled={!scan.canLinkFact} />
         <CommandButton identifier={Ids.controls.priorityHigh} title="Priority"
           onPress={() => { void scan.requestHighPriority() }} disabled={!scan.canLinkFact} />
         <CommandButton identifier={Ids.controls.refreshGatt} title="Refresh"

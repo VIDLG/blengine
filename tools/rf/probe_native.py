@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from nrfix import profile
-
+from tests.peripherals.nrf52840.fixture_profile import ProfileView, load_slot_profile
 from tools.rf import targets
 from tools.rf.plans import build_harness_plan
 from tools.rf.receipt import require_receipt
@@ -23,14 +22,14 @@ def _handoff(action: str) -> Document:
 
 
 def build_plan(
-    probe: str, run_id: str, profiles: dict[str, profile.ProfilePlan] | None = None
+    probe: str, run_id: str, profiles: dict[str, ProfileView] | None = None
 ) -> Document:
     if not isinstance(run_id, str) or not run_id.strip():
         raise ValueError("native probe requires a run_id")
     if probe not in ("pair", "overlap"):
         raise ValueError(f"unknown native probe {probe}")
     if profiles is None:
-        profiles = {slot: profile.multifunction_profile(slot) for slot in ("a", "b")}
+        profiles = {slot: load_slot_profile(slot) for slot in ("a", "b")}
     if profiles.keys() != {"a", "b"}:
         raise ValueError("dual probe requires both fixture profiles")
     target = targets.probe_target(profiles["a"], profiles["b"])
@@ -60,7 +59,7 @@ def verify_pair(
     plan: Document,
     receipt: Document,
     driver: str,
-    profiles: dict[str, profile.ProfilePlan] | None = None,
+    profiles: dict[str, ProfileView] | None = None,
 ) -> None:
     probe = "overlap" if plan.get("scene") == "dual-att-progress" else "pair"
     run_id = plan.get("run_id")

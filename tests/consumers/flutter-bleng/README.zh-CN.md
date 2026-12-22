@@ -20,7 +20,7 @@ flowchart LR
 - **纯公开包消费边界**：`pubspec.yaml` 仅依赖公开包 `flutter_bleng`，零 `examples/` 或内部 Rust crate 依赖。
 - **跨框架一致的置顶机器表面（`lib/scene/` 与 `lib/workbench/`）**：
   - `ids.dart`（`WorkbenchIds`）由 `tools/tests/rf/test_workbench_ids.py` 自动与 `frontends/scene-contract/ids.ts` 逐项核对；
-  - `run_status.dart` 与 `action_ledger.dart` 输出与 React Native / Tauri 完全同构的 38 字段 `run-status` 投影与有界 `action-ledger`；
+  - `run_status.dart` 与 `action_ledger.dart` 输出与 React Native / Tauri 完全同构的 42 字段 `run-status` 投影与有界 `action-ledger`；
   - `workbench_controller.dart` 管理会话启停、有界扫描拉取防重入、跨轮次状态重置、断链控制回收与全套 GATT / 描述符 / 设备清点 / 配对操作。
 - **原子文件 IPC 进程内场景驱动（`scene_runner.dart` 与 `scene_bridge.dart`）**：
   - Android 侧通过 `MainActivity.kt` 提供 `applicationInfo.dataDir` 沙盒路径并剔除 `armeabi-v7a`/`x86` 干扰 ABI；
@@ -33,7 +33,7 @@ flowchart LR
 # 静态分析（--fatal-infos）+ 控制器与场景执行器单元测试：
 pixi run just flutter::apps-test
 
-# 构建 R8 混淆压缩 Release APK（arm64-v8a + x86_64）并校验 BlengSeam 28/28 个 JNI 静态入口完好保留：
+# 构建 R8 混淆压缩 Release APK（arm64-v8a + x86_64）并校验 BlengSeam 30/30 个 JNI 静态入口完好保留：
 pixi run just flutter::consumer-android-minify
 
 # 为两个 Apple 平台准备同一份静态 SwiftPM 二进制

@@ -80,30 +80,49 @@ plan, freeze ABI, or turn a pending gate into a pass.
     (use `--debug` for click-through bundles; see
     `docs/testing/reports/2026-11/2026-11-29-desktop-bundle-host-ld.md`).
 - **Fixture ownership:** [repository boundaries](docs/research/peripheral/peripheral-provider-ownership.md).
-  `nrfix` owns firmware declarations, provisioning, the physical lock, and the pure-Python
-  direct BTP runtime in `nrfix/src/nrfix/`. Zephyr owns board handlers. AutoPTS and `socat`
-  are retired. Use the reviewed test-only wheel under `tests/peripherals/wheels/<sha256>/`.
+  `nrfix` is pure-Rust single-track and owns the canonical COBS + CRC-32 protocol
+  (`crates/nrfix-protocol`), board state machine (`embedded/nrfix-board`), Rust/Embassy DK firmware
+  (`embedded/nrfix-dk`), physical lock, Rust native SDK/CLI (`crates/nrfix`), `probe-rs` SWD worker
+  (`crates/nrfix-probe`), and the sole PyO3 `abi3` Python binding (`bindings/python`). Legacy pure
+  Python `nrfix/src/nrfix/`, BTP, Zephyr setup/build/DFU/CLI paths, AutoPTS, and `socat` are
+  retired. Use the reviewed test-only wheel under `tests/peripherals/wheels/<sha256>/`.
   Run `python -m tools.fixture_runtime` before installation and
   `pixi run just peripheral::profiles-check` afterwards. Never link to a sibling checkout or
   modify the wheel in place. Follow [the dependency update procedure](tests/peripherals/README.md).
   BLEngine owns the test hosts, scenario handoffs, frozen inputs and final evidence. Never run a
-  second transport on a leased DK. The desktop native fixture slice covers write/CCC rejection, passive-disconnect/END_LINK and
-  two-peer scenes through pinned Rust `nrfix` owners; public desktop/Tauri rejection, indication,
-  recovery and two-peer recipes route to that slice. Peer-loss, caller-selected ATT error codes,
-  generic notification coordination and remaining desktop-specific soak stay explicit legacy/pending
-  until separately ported and evidenced.
-- **Active Peripheral & RF lanes:** standalone **nRF52840 Multifunction Fault v2 + BTP** (`dk_a` /
-  `dk_b` mapped in git-ignored `blengine.local.toml`). Build/simulator/fake-backend passes are never
+  second transport on a leased DK.
+- **Two-layer RF testing architecture:**
+  - **Layer 1 — Direct Rust RF harness (`tests/rf-rust`, `bleng-rf-rust`):** drives `bleng::Bleng`
+    in-process against `FakeBackend` (**18 offline contract scenes** via `just test::rf-rust`) and
+    against real macOS CoreBluetooth + nRF52840 DK-A/DK-B (**21 live hardware RF scenes** via
+    `just test::rf-rust-apple`, auto-discovering DK-A/DK-B from `blengine.local.toml`, including
+    LE 2M PHY negotiation + large MTU + WriteWithoutResponse flow, Service Changed rediscovery,
+    queued-read cancellation, mid-IO disconnect + `AbortFault`, standing `auto_connect`, and
+    5 s Apple I/O watchdog retirement on held reads) over the single canonical full-duplex
+    `nrfix gatt` protocol with zero hardcoded UUIDs, names, or handles.
+  - **Layer 2 — Python cross-platform integration orchestration (`tools/rf/`, `tools/desktop/`):**
+    shared single-protocol `nrfix gatt` controller
+    (`tests/peripherals/nrf52840/nrfix_controller.py`) and pure-Rust PyO3 profile loader
+    (`tests/peripherals/nrf52840/fixture_profile.py`), pinned to the pure-Rust PyO3 `abi3` `nrfix`
+    wheel under `tests/peripherals/wheels/<sha256>/`. Desktop Python RF is narrowed to the thin
+    UI/WebView/WebSocket smoke (`tools/desktop/native_basic.py` via
+    `{desktop,tauri}::apple-native-basic-scenes`); full macOS BLE protocol/fault/recovery/dual-peer/watchdog
+    RF runs directly in Layer 1 Rust. Mobile RF
+    gates run through the unified single-protocol harness
+    (`python -m tools.rf {scene,sequence} --surface {rn,flutter,tauri} --platform {ios,android}
+    --fixture-backend native` via `tools/rf/managed_native.py` + `tools/rf/driver.py` +
+    `tools/rf/evidence.py` v2 sealed `bundle.json` / `session.json` over `frontends/scene-contract/`
+    and `tools/rf/plans.py`); cross-language scene data specs live under
+    `tests/scenes/spec/{handoffs,receipts}.json`, static Dashboard plans under `tests/scenes/*.json`,
+    and pure-Python validators/catalog under `tools/scenes/`. iOS and Android sequences share one
+    App install/launch/lease per sequence, with preflight/postflight `nrfix inspect` and offline
+    fail-closed verification via `python -m tools.rf.evidence`.
+- **Active Peripheral & RF lanes:** standalone **nRF52840 Multifunction Fault v2** (`dk_a` /
+  `dk_b` mapped in git-ignored `blengine.local.toml`) running Rust/Embassy firmware. Build/simulator/fake-backend passes are never
   RF evidence. `tools.rf scene` and `tools.rf sequence` require an explicit
-  `--fixture-backend native` for production, or `--fixture-backend zephyr-v2 --reference-only` for explicit reference/history replay; never rely on a default backend.
+  `--fixture-backend native` (`zephyr-v2` and `--reference-only` are retired); never rely on a default backend.
   For managed native development, `--tier quick` is the three-scene feedback loop; it is not a
-  gate or release result. `--tier full` remains the complete 18-scene acceptance lane. Mobile RF
-  gates run through the unified in-process harness
-  (`python -m tools.rf {scene,sequence} --surface {rn,flutter,tauri} --platform {ios,android}` over
-  `frontends/scene-contract/` and `tools/rf/plans.py`); cross-language scene data specs live under
-  `tests/scenes/spec/{handoffs,receipts}.json`, static Dashboard plans under `tests/scenes/*.json`,
-  and pure-Python validators/catalog under `tools/scenes/`. iOS sequences support session batching
-  (one App install/launch/lease per sequence, `verify_ios_session` verifies the session + bundles).
+  gate or release result. `--tier full` remains the complete 18-scene acceptance lane.
 - **ABI status:** unfrozen. Review readiness or offline passes are not a freeze or release exit.
 
 Use `BLEngine` for the product, `Bleng` for the Rust engine, `BackendGate` for synchronous backend admission, and `ObservationRouter` for internal event routing. Keep host-only settings under `BLENG_`. Keep fixture identities and test data brand-neutral. Preserve installed image contracts and wire markers. Derive advertised names, readback bytes and descriptor values from the frozen session profile. Changes to reviewed profiles must update static scene selectors and coverage without rewriting past evidence. `tools/tests/test_naming.py` checks active sources during lint.

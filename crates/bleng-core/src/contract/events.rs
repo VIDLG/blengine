@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use super::{
     AdapterSnapshot, AdvertisementObservation, BleEventError, BondState, CommandId, ConnectionId,
     DeviceRecord, GattCharacteristicId, GattDatabase, GattDescriptorId, GattSessionId, MtuInfo,
-    NotificationMode, PeripheralId, ScanSessionId, SubscriptionId,
+    NotificationMode, PeripheralId, PhyInfo, ScanSessionId, SubscriptionId,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -128,6 +128,14 @@ pub enum BleEvent {
         connection_id: ConnectionId,
         info: MtuInfo,
     },
+    /// The link's active TX/RX PHY reported by a query or an accepted PHY update request.
+    ///
+    /// This is always the platform-reported active PHY, never an echo of the caller's preference.
+    PhyRead {
+        command_id: CommandId,
+        connection_id: ConnectionId,
+        info: PhyInfo,
+    },
     /// One read-only system inventory. `devices` are not connectable capabilities.
     DevicesListed {
         command_id: CommandId,
@@ -203,6 +211,7 @@ impl BleEvent {
             | Self::NotificationStateChanged { command_id, .. }
             | Self::RssiRead { command_id, .. }
             | Self::MtuRead { command_id, .. }
+            | Self::PhyRead { command_id, .. }
             | Self::DevicesListed { command_id, .. }
             | Self::PlatformPeerAdopted { command_id, .. }
             | Self::CommandCompleted { command_id, .. } => Some(*command_id),

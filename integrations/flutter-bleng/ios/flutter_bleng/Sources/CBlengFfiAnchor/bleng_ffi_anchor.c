@@ -139,10 +139,12 @@ extern void uniffi_bleng_ffi_checksum_method_centralconnection_begin_create_bond
 extern void uniffi_bleng_ffi_checksum_method_centralconnection_begin_disconnect(void);
 extern void uniffi_bleng_ffi_checksum_method_centralconnection_begin_discover_gatt(void);
 extern void uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_mtu(void);
+extern void uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_phy(void);
 extern void uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi(void);
 extern void uniffi_bleng_ffi_checksum_method_centralconnection_begin_refresh_gatt_cache(void);
 extern void uniffi_bleng_ffi_checksum_method_centralconnection_begin_remove_bond(void);
 extern void uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_mtu(void);
+extern void uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_phy(void);
 extern void uniffi_bleng_ffi_checksum_method_centralconnection_begin_set_connection_priority(void);
 extern void uniffi_bleng_ffi_checksum_method_centralconnection_is_connected(void);
 extern void uniffi_bleng_ffi_checksum_method_centralconnection_local_name(void);
@@ -182,6 +184,8 @@ extern void uniffi_bleng_ffi_checksum_method_centralperipheral_begin_connect(voi
 extern void uniffi_bleng_ffi_checksum_method_centralperipheral_key(void);
 extern void uniffi_bleng_ffi_checksum_method_centralperipheral_local_name(void);
 extern void uniffi_bleng_ffi_checksum_method_centralperipheral_same_peripheral(void);
+extern void uniffi_bleng_ffi_checksum_method_centralphy_cancel(void);
+extern void uniffi_bleng_ffi_checksum_method_centralphy_wait(void);
 extern void uniffi_bleng_ffi_checksum_method_centralplatformadoption_cancel(void);
 extern void uniffi_bleng_ffi_checksum_method_centralplatformadoption_wait(void);
 extern void uniffi_bleng_ffi_checksum_method_centralread_cancel(void);
@@ -219,6 +223,7 @@ extern void uniffi_bleng_ffi_fn_clone_centralmtu(void);
 extern void uniffi_bleng_ffi_fn_clone_centralnotificationdisable(void);
 extern void uniffi_bleng_ffi_fn_clone_centralnotifications(void);
 extern void uniffi_bleng_ffi_fn_clone_centralperipheral(void);
+extern void uniffi_bleng_ffi_fn_clone_centralphy(void);
 extern void uniffi_bleng_ffi_fn_clone_centralplatformadoption(void);
 extern void uniffi_bleng_ffi_fn_clone_centralread(void);
 extern void uniffi_bleng_ffi_fn_clone_centralrefreshgattcache(void);
@@ -245,6 +250,7 @@ extern void uniffi_bleng_ffi_fn_free_centralmtu(void);
 extern void uniffi_bleng_ffi_fn_free_centralnotificationdisable(void);
 extern void uniffi_bleng_ffi_fn_free_centralnotifications(void);
 extern void uniffi_bleng_ffi_fn_free_centralperipheral(void);
+extern void uniffi_bleng_ffi_fn_free_centralphy(void);
 extern void uniffi_bleng_ffi_fn_free_centralplatformadoption(void);
 extern void uniffi_bleng_ffi_fn_free_centralread(void);
 extern void uniffi_bleng_ffi_fn_free_centralrefreshgattcache(void);
@@ -279,10 +285,12 @@ extern void uniffi_bleng_ffi_fn_method_centralconnection_begin_create_bond(void)
 extern void uniffi_bleng_ffi_fn_method_centralconnection_begin_disconnect(void);
 extern void uniffi_bleng_ffi_fn_method_centralconnection_begin_discover_gatt(void);
 extern void uniffi_bleng_ffi_fn_method_centralconnection_begin_query_mtu(void);
+extern void uniffi_bleng_ffi_fn_method_centralconnection_begin_query_phy(void);
 extern void uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi(void);
 extern void uniffi_bleng_ffi_fn_method_centralconnection_begin_refresh_gatt_cache(void);
 extern void uniffi_bleng_ffi_fn_method_centralconnection_begin_remove_bond(void);
 extern void uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu(void);
+extern void uniffi_bleng_ffi_fn_method_centralconnection_begin_request_phy(void);
 extern void uniffi_bleng_ffi_fn_method_centralconnection_begin_set_connection_priority(void);
 extern void uniffi_bleng_ffi_fn_method_centralconnection_is_connected(void);
 extern void uniffi_bleng_ffi_fn_method_centralconnection_local_name(void);
@@ -322,6 +330,8 @@ extern void uniffi_bleng_ffi_fn_method_centralperipheral_begin_connect(void);
 extern void uniffi_bleng_ffi_fn_method_centralperipheral_key(void);
 extern void uniffi_bleng_ffi_fn_method_centralperipheral_local_name(void);
 extern void uniffi_bleng_ffi_fn_method_centralperipheral_same_peripheral(void);
+extern void uniffi_bleng_ffi_fn_method_centralphy_cancel(void);
+extern void uniffi_bleng_ffi_fn_method_centralphy_wait(void);
 extern void uniffi_bleng_ffi_fn_method_centralplatformadoption_cancel(void);
 extern void uniffi_bleng_ffi_fn_method_centralplatformadoption_wait(void);
 extern void uniffi_bleng_ffi_fn_method_centralread_cancel(void);
@@ -479,10 +489,12 @@ __attribute__((used)) static const void * const kBlengFfiSymbols[] = {
     (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_begin_disconnect,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_begin_discover_gatt,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_mtu,
+    (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_phy,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_begin_refresh_gatt_cache,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_begin_remove_bond,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_mtu,
+    (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_phy,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_begin_set_connection_priority,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_is_connected,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralconnection_local_name,
@@ -522,6 +534,8 @@ __attribute__((used)) static const void * const kBlengFfiSymbols[] = {
     (const void *)&uniffi_bleng_ffi_checksum_method_centralperipheral_key,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralperipheral_local_name,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralperipheral_same_peripheral,
+    (const void *)&uniffi_bleng_ffi_checksum_method_centralphy_cancel,
+    (const void *)&uniffi_bleng_ffi_checksum_method_centralphy_wait,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralplatformadoption_cancel,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralplatformadoption_wait,
     (const void *)&uniffi_bleng_ffi_checksum_method_centralread_cancel,
@@ -559,6 +573,7 @@ __attribute__((used)) static const void * const kBlengFfiSymbols[] = {
     (const void *)&uniffi_bleng_ffi_fn_clone_centralnotificationdisable,
     (const void *)&uniffi_bleng_ffi_fn_clone_centralnotifications,
     (const void *)&uniffi_bleng_ffi_fn_clone_centralperipheral,
+    (const void *)&uniffi_bleng_ffi_fn_clone_centralphy,
     (const void *)&uniffi_bleng_ffi_fn_clone_centralplatformadoption,
     (const void *)&uniffi_bleng_ffi_fn_clone_centralread,
     (const void *)&uniffi_bleng_ffi_fn_clone_centralrefreshgattcache,
@@ -585,6 +600,7 @@ __attribute__((used)) static const void * const kBlengFfiSymbols[] = {
     (const void *)&uniffi_bleng_ffi_fn_free_centralnotificationdisable,
     (const void *)&uniffi_bleng_ffi_fn_free_centralnotifications,
     (const void *)&uniffi_bleng_ffi_fn_free_centralperipheral,
+    (const void *)&uniffi_bleng_ffi_fn_free_centralphy,
     (const void *)&uniffi_bleng_ffi_fn_free_centralplatformadoption,
     (const void *)&uniffi_bleng_ffi_fn_free_centralread,
     (const void *)&uniffi_bleng_ffi_fn_free_centralrefreshgattcache,
@@ -619,10 +635,12 @@ __attribute__((used)) static const void * const kBlengFfiSymbols[] = {
     (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_begin_disconnect,
     (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_begin_discover_gatt,
     (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_begin_query_mtu,
+    (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_begin_query_phy,
     (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi,
     (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_begin_refresh_gatt_cache,
     (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_begin_remove_bond,
     (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu,
+    (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_begin_request_phy,
     (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_begin_set_connection_priority,
     (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_is_connected,
     (const void *)&uniffi_bleng_ffi_fn_method_centralconnection_local_name,
@@ -662,6 +680,8 @@ __attribute__((used)) static const void * const kBlengFfiSymbols[] = {
     (const void *)&uniffi_bleng_ffi_fn_method_centralperipheral_key,
     (const void *)&uniffi_bleng_ffi_fn_method_centralperipheral_local_name,
     (const void *)&uniffi_bleng_ffi_fn_method_centralperipheral_same_peripheral,
+    (const void *)&uniffi_bleng_ffi_fn_method_centralphy_cancel,
+    (const void *)&uniffi_bleng_ffi_fn_method_centralphy_wait,
     (const void *)&uniffi_bleng_ffi_fn_method_centralplatformadoption_cancel,
     (const void *)&uniffi_bleng_ffi_fn_method_centralplatformadoption_wait,
     (const void *)&uniffi_bleng_ffi_fn_method_centralread_cancel,

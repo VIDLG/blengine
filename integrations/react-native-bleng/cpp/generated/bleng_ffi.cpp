@@ -316,6 +316,10 @@ extern "C" {
         /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
     );
+    /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_query_phy(
+        /*handle*/ uint64_t ptr,
+        RustCallStatus *uniffi_out_err
+    );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi(
         /*handle*/ uint64_t ptr,
         RustCallStatus *uniffi_out_err
@@ -331,6 +335,11 @@ extern "C" {
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu(
         /*handle*/ uint64_t ptr,
         uint16_t mtu,
+        RustCallStatus *uniffi_out_err
+    );
+    /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_request_phy(
+        /*handle*/ uint64_t ptr,
+        RustBuffer preference,
         RustCallStatus *uniffi_out_err
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralconnection_begin_set_connection_priority(
@@ -526,6 +535,21 @@ extern "C" {
         /*handle*/ uint64_t ptr
     );
     /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralmtu_wait(
+        /*handle*/ uint64_t ptr,
+        uint32_t timeout_ms
+    );
+    /*handle*/ uint64_t uniffi_bleng_ffi_fn_clone_centralphy(
+        /*handle*/ uint64_t handle,
+        RustCallStatus *uniffi_out_err
+    );
+    void uniffi_bleng_ffi_fn_free_centralphy(
+        /*handle*/ uint64_t handle,
+        RustCallStatus *uniffi_out_err
+    );
+    /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralphy_cancel(
+        /*handle*/ uint64_t ptr
+    );
+    /*handle*/ uint64_t uniffi_bleng_ffi_fn_method_centralphy_wait(
         /*handle*/ uint64_t ptr,
         uint32_t timeout_ms
     );
@@ -950,6 +974,8 @@ extern "C" {
     );
     uint16_t uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_mtu(
     );
+    uint16_t uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_phy(
+    );
     uint16_t uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi(
     );
     uint16_t uniffi_bleng_ffi_checksum_method_centralconnection_begin_refresh_gatt_cache(
@@ -957,6 +983,8 @@ extern "C" {
     uint16_t uniffi_bleng_ffi_checksum_method_centralconnection_begin_remove_bond(
     );
     uint16_t uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_mtu(
+    );
+    uint16_t uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_phy(
     );
     uint16_t uniffi_bleng_ffi_checksum_method_centralconnection_begin_set_connection_priority(
     );
@@ -1013,6 +1041,10 @@ extern "C" {
     uint16_t uniffi_bleng_ffi_checksum_method_centralmtu_cancel(
     );
     uint16_t uniffi_bleng_ffi_checksum_method_centralmtu_wait(
+    );
+    uint16_t uniffi_bleng_ffi_checksum_method_centralphy_cancel(
+    );
+    uint16_t uniffi_bleng_ffi_checksum_method_centralphy_wait(
     );
     uint16_t uniffi_bleng_ffi_checksum_method_centralrefreshgattcache_cancel(
     );
@@ -3257,6 +3289,14 @@ NativeBlengFfi::NativeBlengFfi(
             return this->cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_query_mtu(rt, thisVal, args, count);
         }
     );
+    props["ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_query_phy"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_query_phy"),
+        1,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_query_phy(rt, thisVal, args, count);
+        }
+    );
     props["ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi"] = jsi::Function::createFromHostFunction(
         rt,
         jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi"),
@@ -3287,6 +3327,14 @@ NativeBlengFfi::NativeBlengFfi(
         2,
         [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_request_phy"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_request_phy"),
+        2,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_request_phy(rt, thisVal, args, count);
         }
     );
     props["ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_set_connection_priority"] = jsi::Function::createFromHostFunction(
@@ -3671,6 +3719,38 @@ NativeBlengFfi::NativeBlengFfi(
         2,
         [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_bleng_ffi_fn_method_centralmtu_wait(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_bleng_ffi_fn_clone_centralphy"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_fn_clone_centralphy"),
+        1,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_fn_clone_centralphy(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_bleng_ffi_fn_free_centralphy"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_fn_free_centralphy"),
+        1,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_fn_free_centralphy(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_bleng_ffi_fn_method_centralphy_cancel"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_fn_method_centralphy_cancel"),
+        1,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_fn_method_centralphy_cancel(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_bleng_ffi_fn_method_centralphy_wait"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_fn_method_centralphy_wait"),
+        2,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_fn_method_centralphy_wait(rt, thisVal, args, count);
         }
     );
     props["ubrn_uniffi_bleng_ffi_fn_clone_centralrefreshgattcache"] = jsi::Function::createFromHostFunction(
@@ -4633,6 +4713,14 @@ NativeBlengFfi::NativeBlengFfi(
             return this->cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_mtu(rt, thisVal, args, count);
         }
     );
+    props["ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_phy"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_phy"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_phy(rt, thisVal, args, count);
+        }
+    );
     props["ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi"] = jsi::Function::createFromHostFunction(
         rt,
         jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi"),
@@ -4663,6 +4751,14 @@ NativeBlengFfi::NativeBlengFfi(
         0,
         [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_mtu(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_phy"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_phy"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_phy(rt, thisVal, args, count);
         }
     );
     props["ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_set_connection_priority"] = jsi::Function::createFromHostFunction(
@@ -4887,6 +4983,22 @@ NativeBlengFfi::NativeBlengFfi(
         0,
         [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_bleng_ffi_checksum_method_centralmtu_wait(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_bleng_ffi_checksum_method_centralphy_cancel"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_checksum_method_centralphy_cancel"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_checksum_method_centralphy_cancel(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_bleng_ffi_checksum_method_centralphy_wait"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_bleng_ffi_checksum_method_centralphy_wait"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_bleng_ffi_checksum_method_centralphy_wait(rt, thisVal, args, count);
         }
     );
     props["ubrn_uniffi_bleng_ffi_checksum_method_centralrefreshgattcache_cancel"] = jsi::Function::createFromHostFunction(
@@ -5265,6 +5377,14 @@ NativeBlengFfi::NativeBlengFfi(
             return this->cpp_uniffi_internal_fn_method_centralmtu_ffi__bless_pointer(rt, thisVal, args, count);
         }
     );
+    props["ubrn_uniffi_internal_fn_method_centralphy_ffi__bless_pointer"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_internal_fn_method_centralphy_ffi__bless_pointer"),
+        1,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_internal_fn_method_centralphy_ffi__bless_pointer(rt, thisVal, args, count);
+        }
+    );
     props["ubrn_uniffi_internal_fn_method_centralrefreshgattcache_ffi__bless_pointer"] = jsi::Function::createFromHostFunction(
         rt,
         jsi::PropNameID::forAscii(rt, "ubrn_uniffi_internal_fn_method_centralrefreshgattcache_ffi__bless_pointer"),
@@ -5623,6 +5743,15 @@ jsi::Value NativeBlengFfi::cpp_uniffi_internal_fn_func_ffi__read_string_from_buf
     auto static destructor = [](uint64_t p) {
         RustCallStatus status = {0};
         uniffi_bleng_ffi_fn_free_centralmtu(p, &status);
+    };
+    auto ptrObj = std::make_shared<uniffi_jsi::DestructibleObject>(pointer, destructor);
+    auto obj = jsi::Object::createFromHostObject(rt, ptrObj);
+    return jsi::Value(rt, obj);
+}jsi::Value NativeBlengFfi::cpp_uniffi_internal_fn_method_centralphy_ffi__bless_pointer(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+    auto pointer = uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]);
+    auto static destructor = [](uint64_t p) {
+        RustCallStatus status = {0};
+        uniffi_bleng_ffi_fn_free_centralphy(p, &status);
     };
     auto ptrObj = std::make_shared<uniffi_jsi::DestructibleObject>(pointer, destructor);
     auto obj = jsi::Object::createFromHostObject(rt, ptrObj);
@@ -6125,6 +6254,16 @@ jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begi
 
         return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
 }
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_query_phy(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_query_phy(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
+            &status
+        );
+        uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
+
+
+        return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
+}
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
         auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_read_rssi(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
@@ -6158,6 +6297,16 @@ jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begi
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
         auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint16_t>::fromJs(rt, callInvoker, args[1]),
+            &status
+        );
+        uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
+
+
+        return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralconnection_begin_request_phy(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+        auto value = uniffi_bleng_ffi_fn_method_centralconnection_begin_request_phy(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi::bleng_ffi::Bridging<RustBuffer>::fromJs(rt, callInvoker, args[1]),
             &status
         );
         uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
@@ -6580,6 +6729,40 @@ jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralmtu_cancel(jsi:
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralmtu_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_fn_method_centralmtu_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
+        );
+
+
+        return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_clone_centralphy(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+        auto value = uniffi_bleng_ffi_fn_clone_centralphy(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
+            &status
+        );
+        uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
+
+
+        return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_free_centralphy(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        RustCallStatus status = uniffi::bleng_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+        uniffi_bleng_ffi_fn_free_centralphy(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]),
+            &status
+        );
+        uniffi::bleng_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
+
+
+        return jsi::Value::undefined();
+}
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralphy_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_bleng_ffi_fn_method_centralphy_cancel(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0])
+        );
+
+
+        return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_fn_method_centralphy_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_bleng_ffi_fn_method_centralphy_wait(uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker, args[0]), uniffi_jsi::Bridging<uint32_t>::fromJs(rt, callInvoker, args[1])
         );
 
 
@@ -7548,6 +7731,13 @@ jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnectio
 
         return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_phy(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_phy(
+        );
+
+
+        return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi(
         );
@@ -7571,6 +7761,13 @@ jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnectio
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_mtu(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_mtu(
+        );
+
+
+        return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_phy(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_phy(
         );
 
 
@@ -7767,6 +7964,20 @@ jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralmtu_cance
 }
 jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralmtu_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_bleng_ffi_checksum_method_centralmtu_wait(
+        );
+
+
+        return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralphy_cancel(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_bleng_ffi_checksum_method_centralphy_cancel(
+        );
+
+
+        return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeBlengFfi::cpp_uniffi_bleng_ffi_checksum_method_centralphy_wait(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_bleng_ffi_checksum_method_centralphy_wait(
         );
 
 

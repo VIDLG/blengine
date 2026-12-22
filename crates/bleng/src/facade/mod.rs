@@ -10,8 +10,8 @@ use std::{future::Future, sync::Arc, time::Duration};
 use bleng_core::{
     AdapterSnapshot, BackendCapabilities, BackendError, BleBackend, BluetoothUuid, CommandId,
     ConnectionId, ConnectionPriority, DeviceQueryKind, GattCharacteristicId, GattDescriptorId,
-    GattSessionId, NotificationModeRequest, OperationKind, PeripheralId, ScanOptions,
-    ScanSessionId, SubscriptionId, WriteType,
+    GattSessionId, NotificationModeRequest, OperationKind, PeripheralId, PhyPreference,
+    ScanOptions, ScanSessionId, SubscriptionId, WriteType,
 };
 use tokio::{sync::watch, time::Instant};
 
@@ -33,9 +33,9 @@ pub use operations::{
     AdoptPlatformOperation, BondOperation, CancelHandle, CancelOutcome, ConnectOperation,
     DisableNotificationsOperation, DisconnectOperation, DiscoverGattOperation,
     EnableNotificationsOperation, InitializeOperation, MtuOperation, NotificationSubscription,
-    Operation, QueryDevicesOperation, ReadDescriptorOperation, ReadOperation, ReadRssiOperation,
-    RefreshGattCacheOperation, SetConnectionPriorityOperation, StartScanOperation,
-    StopScanOperation, WriteDescriptorOperation, WriteOperation,
+    Operation, PhyOperation, QueryDevicesOperation, ReadDescriptorOperation, ReadOperation,
+    ReadRssiOperation, RefreshGattCacheOperation, SetConnectionPriorityOperation,
+    StartScanOperation, StopScanOperation, WriteDescriptorOperation, WriteOperation,
 };
 
 fn validate_timeout(milliseconds: u64) -> Result<Duration, BlengError> {
@@ -558,6 +558,33 @@ impl Bleng {
         request: Option<u16>,
     ) -> Result<Arc<MtuOperation>, BlengError> {
         self.begin_op(OperationKind::Mtu, |submission| runtime::BeginMtu {
+            submission,
+            connection,
+            request,
+        })
+    }
+
+    pub fn begin_query_phy(
+        &self,
+        connection: ConnectionId,
+    ) -> Result<Arc<PhyOperation>, BlengError> {
+        self.phy(connection, None)
+    }
+
+    pub fn begin_request_phy(
+        &self,
+        connection: ConnectionId,
+        preference: PhyPreference,
+    ) -> Result<Arc<PhyOperation>, BlengError> {
+        self.phy(connection, Some(preference))
+    }
+
+    fn phy(
+        &self,
+        connection: ConnectionId,
+        request: Option<PhyPreference>,
+    ) -> Result<Arc<PhyOperation>, BlengError> {
+        self.begin_op(OperationKind::Phy, |submission| runtime::BeginPhy {
             submission,
             connection,
             request,

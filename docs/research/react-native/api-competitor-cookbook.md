@@ -43,7 +43,6 @@ const manager = new BleManager()
 const state = await manager.state()
 if (state !== 'PoweredOn') throw new Error(`Bluetooth is ${state}`)
 
-const manager = new BleManager()
 const seen = new Map<string, Device>()
 
 manager.startDeviceScan(['180d'], null, (error, device) => {
@@ -79,19 +78,27 @@ BleManager.stopScan()
 ### `react-native-ble-nitro`
 
 ```ts
-const manager = new BleNitroManager()
-const state = await manager.state()
+import { AndroidScanMode, BleNitro } from 'react-native-ble-nitro'
 
-const scan = manager.startDeviceScan({
-  serviceUUIDs: ['180d'],
-  allowDuplicates: false,
-})
+const ble = BleNitro.instance()
+const state = ble.state()
 
-scan.onDevice((device) => {
-  // Push callback shape; application decides when to stop.
-})
+ble.startScan(
+  {
+    serviceUUIDs: ['180d'],
+    rssiThreshold: -80,
+    allowDuplicates: false,
+    androidScanMode: AndroidScanMode.Balanced,
+  },
+  (device) => {
+    // Push callback shape; application decides when to stop.
+  },
+  (error) => {
+    // Android scan errors arrive through the error callback.
+  },
+)
 
-await scan.stop()
+ble.stopScan()
 ```
 
 ### BLEngine
@@ -156,11 +163,13 @@ const bytes = result // library-specific byte representation
 ### `react-native-ble-nitro`
 
 ```ts
-const connection = await manager.connect(deviceId, {
-  autoConnectAndroid: false,
-})
-const services = await connection.discoverServices()
-const value = await connection.readCharacteristic(
+import { BleNitro } from 'react-native-ble-nitro'
+
+const ble = BleNitro.instance()
+const connectedId = await ble.connect(deviceId)
+await ble.discoverServices(connectedId)
+const value = await ble.readCharacteristic(
+  connectedId,
   serviceUuid,
   characteristicUuid,
 )
@@ -219,14 +228,18 @@ listener.remove()
 ### `react-native-ble-nitro`
 
 ```ts
-const subscription = await connection.subscribeToCharacteristic(
+import { BleNitro } from 'react-native-ble-nitro'
+
+const ble = BleNitro.instance()
+const subscription = await ble.subscribeToCharacteristic(
+  deviceId,
   serviceUuid,
   characteristicUuid,
-  (value) => consume(value),
+  (_characteristicId, value) => consume(value),
 )
 
 // Later:
-subscription.dispose()
+await subscription.remove()
 ```
 
 ### BLEngine
@@ -279,7 +292,10 @@ await pending
 ### `react-native-ble-nitro`
 
 ```ts
-const pending = manager.connect(deviceId)
+import { BleNitro } from 'react-native-ble-nitro'
+
+const ble = BleNitro.instance()
+const pending = ble.connect(deviceId)
 // Cancellation depends on the particular operation/callback surface and is not one uniform
 // receipt-bearing operation contract across the API.
 await pending
@@ -334,6 +350,7 @@ adapter reset.
 ```ts
 const connection = await peripheral.beginConnect().wait(10_000)
 const session = await connection.beginDiscoverGatt().wait(10_000)
+const characteristic = session.services[0].characteristics[0]
 
 const endPromise = connection.awaitEnd(30_000)
 
@@ -371,16 +388,17 @@ different application/session. The application usually owns the validity policy.
 ### BLEngine
 
 ```ts
-const inventory = await owner.beginDeviceQuery('connected', ['180d']).wait(5_000)
-const key = inventory.devices[0]?.key
+const inventory = await central.beginDeviceQuery('connected', ['180d']).wait(5_000)
+const key = inventory[0]?.key
 
 if (key) {
-  const peripheral = await owner.adoptPeripheral(key).wait(5_000)
+  // Synchronous owner-scoped capability creation; no native operation is submitted here.
+  const peripheral = central.adoptPeripheral(key)
   const connection = await peripheral.beginConnect().wait(10_000)
 }
 
 // Platform identity is a separate, explicitly admitted path:
-const adopted = await owner.beginAdoptPlatform(platformId).wait(5_000)
+const adopted = await central.beginAdoptPlatform(platformId).wait(5_000)
 ```
 
 BLEngine keeps normal capability keys owner-scoped and opaque. Platform identity adoption is explicit,

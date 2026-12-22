@@ -21,7 +21,13 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
-import { pullEvents, scanInteger, validateMtu, validateOptionalDuration } from "./shared-js";
+import {
+  pullEvents,
+  scanInteger,
+  validateMtu,
+  validateOptionalDuration,
+  validatePhyPreference,
+} from "./shared-js";
 
 // `binding::shared-js-update` projects the Rust-generated contract into this package
 // so source clients and installed guests resolve the same types.
@@ -29,8 +35,10 @@ import type {
   AdapterSnapshot,
   AdapterState,
   AuthorizationState,
+  BlePhy,
   BondState,
   CancelOutcome,
+  CodedPhyOption,
   CompanionPresence,
   ConnectionEndReason,
   ConnectionPriority,
@@ -43,6 +51,9 @@ import type {
   NotificationModeRequest,
   NotificationMode,
   OperationFailure,
+  PhyInfo,
+  PhyMask,
+  PhyPreference,
   PlatformErrorDetails,
   Platform,
   ScanFilters,
@@ -55,8 +66,10 @@ export type {
   AdapterSnapshot,
   AdapterState,
   AuthorizationState,
+  BlePhy,
   BondState,
   CancelOutcome,
+  CodedPhyOption,
   CompanionPresence,
   ConnectionEndReason,
   ConnectionPriority,
@@ -66,6 +79,9 @@ export type {
   NotificationEndReason,
   NotificationModeRequest,
   NotificationMode,
+  PhyInfo,
+  PhyMask,
+  PhyPreference,
   PlatformErrorDetails,
   Platform,
   ScanState,
@@ -103,6 +119,8 @@ export const COMMANDS = [
   "begin_read_rssi",
   "begin_query_mtu",
   "begin_request_mtu",
+  "begin_query_phy",
+  "begin_request_phy",
   "begin_set_connection_priority",
   "begin_gatt_cache_refresh",
   "begin_bond",
@@ -560,6 +578,9 @@ function validateArgs(args: Record<string, unknown>): void {
   if ("mtu" in args) {
     validateMtu(args.mtu as number, BlengError);
   }
+  if ("preference" in args) {
+    validatePhyPreference(args.preference, BlengError);
+  }
 }
 
 async function call<T>(command: Command, args: Record<string, unknown> = {}): Promise<T> {
@@ -978,6 +999,21 @@ export async function beginRequestMtu(
   mtu: number,
 ): Promise<Capability<MtuInfo>> {
   const submitted = await call<Operation>("begin_request_mtu", { connection, mtu });
+  return capability(submitted.operation);
+}
+
+/** Queries the link's active TX/RX PHY without asking the platform to negotiate. */
+export async function beginQueryPhy(connection: string): Promise<Capability<PhyInfo>> {
+  const submitted = await call<Operation>("begin_query_phy", { connection });
+  return capability(submitted.operation);
+}
+
+/** Requests a preferred TX/RX PHY; the result is the active PHY reported by the platform. */
+export async function beginRequestPhy(
+  connection: string,
+  preference: PhyPreference,
+): Promise<Capability<PhyInfo>> {
+  const submitted = await call<Operation>("begin_request_phy", { connection, preference });
   return capability(submitted.operation);
 }
 

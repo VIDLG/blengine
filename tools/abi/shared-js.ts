@@ -27,6 +27,52 @@ export function validateMtu(mtu: number, Failure: InputError): void {
   }
 }
 
+type PhyMaskLike = { le1m?: unknown; le2m?: unknown; leCoded?: unknown }
+type PhyPreferenceLike = { tx?: unknown; rx?: unknown; codedOption?: unknown }
+
+function validatePhyMask(mask: unknown, field: 'tx' | 'rx', Failure: InputError): void {
+  if (mask === null || typeof mask !== 'object') {
+    throw new Failure({
+      domain: 'input',
+      code: 'invalid_phy',
+      message: `${field} phy mask must enable at least one PHY`,
+    })
+  }
+  const { le1m, le2m, leCoded } = mask as PhyMaskLike
+  if (
+    typeof le1m !== 'boolean' ||
+    typeof le2m !== 'boolean' ||
+    typeof leCoded !== 'boolean' ||
+    (!le1m && !le2m && !leCoded)
+  ) {
+    throw new Failure({
+      domain: 'input',
+      code: 'invalid_phy',
+      message: `${field} phy mask must enable at least one PHY`,
+    })
+  }
+}
+
+export function validatePhyPreference(preference: unknown, Failure: InputError): void {
+  if (preference === null || typeof preference !== 'object') {
+    throw new Failure({
+      domain: 'input',
+      code: 'invalid_phy',
+      message: 'preference must be a valid PhyPreference object',
+    })
+  }
+  const { tx, rx, codedOption } = preference as PhyPreferenceLike
+  validatePhyMask(tx, 'tx', Failure)
+  validatePhyMask(rx, 'rx', Failure)
+  if (codedOption !== 'noPreferred' && codedOption !== 's2' && codedOption !== 's8') {
+    throw new Failure({
+      domain: 'input',
+      code: 'invalid_phy',
+      message: 'codedOption must be "noPreferred", "s2", or "s8"',
+    })
+  }
+}
+
 // Check before fixed-width encoding can truncate numbers or JSON can turn them into null.
 const scanBounds = {
   companyId: [0, 0xffff],

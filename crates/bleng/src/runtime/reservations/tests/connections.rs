@@ -443,6 +443,7 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
         GattDiscovered,
         RssiRead,
         MtuRead,
+        PhyRead,
         ConnectionPriority,
         BondState,
         BondRemoval,
@@ -464,6 +465,7 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
         Case::GattDiscovered,
         Case::RssiRead,
         Case::MtuRead,
+        Case::PhyRead,
         Case::ConnectionPriority,
         Case::BondState,
         Case::BondRemoval,
@@ -516,6 +518,9 @@ fn connection_dispatch_rejection_removes_only_the_released_command_entry() {
             }
             Case::MtuRead => {
                 reservations.reserve_mtu(PERIPHERAL, 4.into());
+            }
+            Case::PhyRead => {
+                reservations.reserve_phy(PERIPHERAL, 4.into());
             }
             Case::ConnectionPriority => {
                 reservations.reserve_set_connection_priority(PERIPHERAL, 4.into());
@@ -915,6 +920,7 @@ fn immediate_receipts_never_hide_native_discovery_blockers() {
 
     for kind in [
         IoKind::Mtu,
+        IoKind::Phy,
         IoKind::Rssi,
         IoKind::Refresh,
         IoKind::Bond(bleng_core::BondState::Bonded),

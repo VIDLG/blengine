@@ -109,7 +109,7 @@ provider 的 live receipt verifier 仍检查真实请求时间和当前时间；
 
 ## 正式 typed scan：准备交接与执行阶段
 
-[`tools.rf.runner.run_prepared_scene`](../../../tools/rf/runner.py) 仅消费已准备
+`tools.rf.runner.run_prepared_scene`（历史模块，已由单轨 `tools/rf/managed_native.py` 取代）仅消费已准备
 的 candidate、受 `ScanAutomationOwner`（早期模块，见 Git 历史）管理的
 attach-only WebDriver session、活动 attested `DirectFixture` 和同 run phone lease。
 调用方必须先完成真实设备选择、平台预检、leased fixture proof、受控安装/启动及自动化准备；本函数

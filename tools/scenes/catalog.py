@@ -51,21 +51,11 @@ class Scene:
 _TAURI_ALIASES = {
     "radio-ready": "link-ready",
     "radio-connect": "connect",
-    "radio-reconnect": "reconnect",
     "radio-gatt": "gatt",
     "radio-io": "io",
     "radio-scan": "scan",
-    # The same filter capability against a real radio: the service predicate is what selects the
-    # fixture instead of the room's ambient advertisements.
-    "radio-scan-filter": "scan-filter",
     "radio-write-commit": "write-commit",
-    "radio-write-reject": "write-fault",
     "radio-two-links": "multi-link",
-    "radio-two-peers": "multi-link",
-    "radio-indication": "indication",
-    "radio-recovery": "recovery",
-    "radio-ccc-enable-reject": "ccc-enable-reject",
-    "radio-ccc-disable-reject": "ccc-disable-reject",
     "io-hex": "io",
     "devices-query": "inventory-adopt",
     "devices-kinds": "inventory-adopt",
@@ -125,12 +115,6 @@ SCENES: tuple[Scene, ...] = (
         "connect to a peer",
         tauri=("connect",),
         reason="Tauri authors connect as its own plan; RN composes it into each scene",
-    ),
-    Scene(
-        "reconnect",
-        "connect again after a disconnect",
-        tauri=("reconnect",),
-        reason="same as `connect`: a reusable Tauri plan, an RN phase elsewhere",
     ),
     Scene(
         "gatt",

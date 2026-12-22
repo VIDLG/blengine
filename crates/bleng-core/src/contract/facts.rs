@@ -30,6 +30,8 @@ pub enum OperationKind {
     /// Both MTU queries: the platform reports one terminal for "ask", the caller decides whether it
     /// also requested a value.
     Mtu,
+    /// Both connection PHY operations (query active PHY and request preferred PHY).
+    Phy,
     SetConnectionPriority,
     RefreshGattCache,
     Bond,

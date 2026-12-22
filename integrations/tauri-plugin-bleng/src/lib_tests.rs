@@ -744,7 +744,7 @@ fn waiting_on_a_submission_after_retirement_is_bleng_closed() {
 fn the_command_surface_is_pinned() {
     assert_eq!(PLUGIN_NAME, "bleng");
     let names: Vec<&str> = commands().collect();
-    assert_eq!(names.len(), 45);
+    assert_eq!(names.len(), 47);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
@@ -1168,6 +1168,25 @@ fn descriptors_link_facts_and_a_cache_refresh_round_trip() {
         .expect("the fake submits an MTU request"),
     );
     assert_eq!(requested["mtu"].as_u64(), Some(247));
+
+    let queried_phy = terminal(
+        &app,
+        block(commands::begin_query_phy(state(&app), connection.clone()))
+            .expect("the fake submits a PHY query"),
+    );
+    assert_eq!(queried_phy["txPhy"].as_str(), Some("le1m"));
+    assert_eq!(queried_phy["rxPhy"].as_str(), Some("le1m"));
+    let requested_phy = terminal(
+        &app,
+        block(commands::begin_request_phy(
+            state(&app),
+            connection.clone(),
+            bleng_core::PhyPreference::le_2m(),
+        ))
+        .expect("the fake submits a PHY request"),
+    );
+    assert_eq!(requested_phy["txPhy"].as_str(), Some("le2m"));
+    assert_eq!(requested_phy["rxPhy"].as_str(), Some("le2m"));
 
     terminal(
         &app,

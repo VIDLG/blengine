@@ -151,6 +151,7 @@ function Workbench({ epoch }: { epoch: number }): React.JSX.Element {
     gattReads: scan.gattReads,
     gattReadTotal: scan.gattReadTotal,
     mtuQueryTotal: scan.mtuQueryTotal,
+    phyQueryTotal: scan.phyQueryTotal,
     // A monotonic settled-read count for the CCCD lane: the scene advances it so a read is
     // proven fresh even when the expected bytes equal the value already on screen.
     descriptorReadTotal: scan.descriptorReadTotal,

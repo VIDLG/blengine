@@ -6,7 +6,7 @@ use tokio::time::Instant;
 
 use bleng_core::{
     AdapterSnapshot, BondState, CommandId, ConnectionId, DeviceRecord, GattDatabase, MtuInfo,
-    NotificationMode, OperationKind, PeripheralId, ScanSessionId, SubscriptionId,
+    NotificationMode, OperationKind, PeripheralId, PhyInfo, ScanSessionId, SubscriptionId,
 };
 
 use crate::{error::BlengError, runtime};
@@ -180,6 +180,7 @@ pub type EnableNotificationsOperation = Operation<NotificationSubscription>;
 pub type DisableNotificationsOperation = Operation<()>;
 pub type ReadRssiOperation = Operation<i16>;
 pub type MtuOperation = Operation<MtuInfo>;
+pub type PhyOperation = Operation<PhyInfo>;
 pub type SetConnectionPriorityOperation = Operation<()>;
 pub type BondOperation = Operation<BondState>;
 pub type RefreshGattCacheOperation = Operation<()>;

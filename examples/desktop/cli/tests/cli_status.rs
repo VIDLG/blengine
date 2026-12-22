@@ -74,7 +74,7 @@ fn status_reports_a_running_daemon() {
     for expected in [
         "platform: test",
         "adapter: poweredOn",
-        "contract version: 8",
+        "contract version: 9",
         "scan: idle",
     ] {
         assert!(

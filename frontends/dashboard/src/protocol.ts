@@ -41,7 +41,7 @@ export type {
  * literal here — held equal to `crates/bleng-wire/src/lib.rs` by a test, not by memory.
  * A request is only dispatch acceptance, never a result.
  */
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 export const MAX_REQUEST_ID_BYTES = 64;
 
 /** Admission errors must not carry the original connect's terminal requestId. */
@@ -110,6 +110,10 @@ export function describeMtu(frame: Extract<ServerFrame, { type: "mtu" }>): strin
   return `mtu ${show(frame.mtu)} (write ${show(frame.maximumWriteWithResponse)}/${show(
     frame.maximumWriteWithoutResponse,
   )})`;
+}
+
+export function describePhy(frame: Extract<ServerFrame, { type: "phy" }>): string {
+  return `phy ${frame.txPhy}/${frame.rxPhy}`;
 }
 
 export function encodeText(text: string): string {

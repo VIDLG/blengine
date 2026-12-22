@@ -170,7 +170,7 @@ class SceneSemanticsInventoryTests(SceneSemanticsMixin, unittest.TestCase):
         driver, fixture, options = self._auto_connect()
         driver.drive(AUTO_CONNECT_SCENE, options)
         self.assertEqual(options["observations"], list(AUTO_CONNECT_SCENE.trace))
-        self.assertEqual(fixture.calls, ["withdraw", "resume:adoption-expected"])
+        self.assertEqual(fixture.calls, ["withdraw", "resume"])
 
     def test_an_unsupported_auto_connect_is_rejected_on_both_platforms(self) -> None:
         driver, _, options = self._auto_connect(

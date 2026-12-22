@@ -15,9 +15,11 @@ export 'src/generated/bleng_core.dart'
         AndroidScanOptions,
         AndroidScanPhy,
         AuthorizationState,
+        BlePhy,
         BondState,
         CancelOutcome,
         CharacteristicProperties,
+        CodedPhyOption,
         CompanionPresence,
         ConnectionEndReason,
         ConnectionPriority,
@@ -31,6 +33,9 @@ export 'src/generated/bleng_core.dart'
         NotificationMode,
         NotificationModeRequest,
         OperationFailure,
+        PhyInfo,
+        PhyMask,
+        PhyPreference,
         PlatformErrorDetails,
         WriteType;
 

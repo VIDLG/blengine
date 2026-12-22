@@ -1,9 +1,9 @@
 use super::*;
 use crate::{
-    AdapterState, AndroidScanMode, AndroidScanPhy, AuthorizationState, BondState,
-    ConnectionEndReason, ConnectionPriority, DeviceQueryKind, NotificationEndReason,
-    NotificationMode, NotificationModeRequest, OperationKind, Platform, PlatformErrorDetails,
-    WriteType,
+    AdapterState, AndroidScanMode, AndroidScanPhy, AuthorizationState, BlePhy, BondState,
+    CodedPhyOption, ConnectionEndReason, ConnectionPriority, DeviceQueryKind,
+    NotificationEndReason, NotificationMode, NotificationModeRequest, OperationKind, Platform,
+    PlatformErrorDetails, WriteType,
 };
 
 #[test]
@@ -250,6 +250,24 @@ fn every_core_wire_enum_matches_display_and_serde() {
     }
 
     let mut seen = Vec::new();
+    for (phy, label) in [
+        (BlePhy::Le1m, "le1m"),
+        (BlePhy::Le2m, "le2m"),
+        (BlePhy::LeCoded, "leCoded"),
+    ] {
+        pin(phy, label, &mut seen);
+    }
+
+    let mut seen = Vec::new();
+    for (opt, label) in [
+        (CodedPhyOption::NoPreferred, "noPreferred"),
+        (CodedPhyOption::S2, "s2"),
+        (CodedPhyOption::S8, "s8"),
+    ] {
+        pin(opt, label, &mut seen);
+    }
+
+    let mut seen = Vec::new();
     for (kind, label) in [
         (OperationKind::ScanStart, "scanStart"),
         (OperationKind::ScanStop, "scanStop"),
@@ -262,6 +280,7 @@ fn every_core_wire_enum_matches_display_and_serde() {
         (OperationKind::WriteDescriptor, "writeDescriptor"),
         (OperationKind::ReadRssi, "readRssi"),
         (OperationKind::Mtu, "mtu"),
+        (OperationKind::Phy, "phy"),
         (
             OperationKind::SetConnectionPriority,
             "setConnectionPriority",

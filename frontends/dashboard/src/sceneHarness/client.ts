@@ -23,6 +23,8 @@ export interface TauriBlengClient {
   beginReadRssi: typeof bleng.beginReadRssi;
   beginQueryMtu: typeof bleng.beginQueryMtu;
   beginRequestMtu: typeof bleng.beginRequestMtu;
+  beginQueryPhy: typeof bleng.beginQueryPhy;
+  beginRequestPhy: typeof bleng.beginRequestPhy;
   beginSetConnectionPriority: typeof bleng.beginSetConnectionPriority;
   beginGattCacheRefresh: typeof bleng.beginGattCacheRefresh;
   beginBond: typeof bleng.beginBond;
@@ -50,6 +52,8 @@ export const liveTauriBlengClient: TauriBlengClient = {
   beginReadRssi: bleng.beginReadRssi,
   beginQueryMtu: bleng.beginQueryMtu,
   beginRequestMtu: bleng.beginRequestMtu,
+  beginQueryPhy: bleng.beginQueryPhy,
+  beginRequestPhy: bleng.beginRequestPhy,
   beginSetConnectionPriority: bleng.beginSetConnectionPriority,
   beginGattCacheRefresh: bleng.beginGattCacheRefresh,
   beginBond: bleng.beginBond,

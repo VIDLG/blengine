@@ -143,10 +143,14 @@ plus the fallback when the old manager remains retained. Run them serially under
 pixi run cargo test -p bleng-backend-apple --lib recovery_rf_tests -- --ignored --test-threads=1
 ```
 
+All live CoreBluetooth + nRF52840 DK RF scenarios (including scan, GATT/descriptor I/O,
+notifications/indications, ATT fault injection, held-read cancellation, 5 s I/O watchdog retirement,
+passive disconnect recovery, dual-peer isolation, `adopt_platform` reconnect, dynamic advertising,
+and burst throughput) now live in the Layer 1 direct Rust RF harness (`tests/rf-rust`):
+
 ```sh
-pixi run cargo test -p bleng-backend-apple --test rf_scan -- --ignored --nocapture
-pixi run cargo test -p bleng-backend-apple --test rf_gatt -- --ignored --nocapture
-pixi run just peripheral::apple-watchdog
+pixi run just test::rf-rust-apple
 ```
 
-All three are `#[ignore]` integration tests requiring the Mac Bluetooth controller and are outside `just verify`. The GATT test needs an advertising fixture. `peripheral::apple-watchdog` owns a fresh, attested DK-A session. Run it with DK-A idle and Bluetooth permission granted to the test binary. It arms the read only after GATT discovery, requires the firmware to confirm HELD, checks the production 30 s watchdog and verifies link retirement and resource cleanup. Evidence stays in `.work/desktop-radio/watchdog-<uuid>/`. CoreBluetooth may end the link near the same 30 s ATT deadline. A `Connection` terminal fails the watchdog test. The separate `pixi run just peripheral::apple-watchdog control` run uses 5 s to exercise backend retirement ahead of that race. Both require the native link to end and the same ticket to retire before disposal.
+These `#[ignore]` hardware tests drive the Mac's real Bluetooth controller against nRF52840 DK-A/DK-B
+over the canonical single-protocol `nrfix gatt` channel and are outside offline `just verify`.

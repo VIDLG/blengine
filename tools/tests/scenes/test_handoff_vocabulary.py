@@ -167,15 +167,6 @@ class VocabularyTests(unittest.TestCase):
         self.assertEqual(
             found,
             {
-                "tests/peripherals/nrf52840/desktop_ccc_fault.py",
-                "tests/peripherals/nrf52840/direct_fixture.py",
-                "tests/peripherals/nrf52840/multi_fixture_peer_loss.py",
-                "tools/desktop/faults.py",
-                "tools/desktop/native_faults.py",
-                "tools/desktop/native_peer_loss.py",
-                "tools/desktop/native_recovery.py",
-                "tools/desktop/native_subscription.py",
-                "tools/desktop/peer_loss.py",
                 "tools/platform/handoff_bridge.py",
                 "tools/platform/ios/app_ipc.py",
             },
@@ -186,7 +177,7 @@ class VocabularyTests(unittest.TestCase):
         tree = ast.parse(
             "from tools.scenes import handoffs\n"
             "path / 'subscription-enabled'\n"
-            "ack = 'peer-withdraw-applied'\n"
+            "ack = 'withdraw-applied'\n"
         )
         flagged = {
             value
@@ -194,7 +185,7 @@ class VocabularyTests(unittest.TestCase):
             if value in handoffs.NAMES
             or value in {name + handoffs.ACK_SUFFIX for name in handoffs.NAMES}
         }
-        self.assertEqual(flagged, {"subscription-enabled", "peer-withdraw-applied"})
+        self.assertEqual(flagged, {"subscription-enabled", "withdraw-applied"})
 
     def test_the_spec_is_well_formed(self) -> None:
         self.assertTrue(handoffs.ENTRIES)
@@ -227,26 +218,24 @@ class VocabularyTests(unittest.TestCase):
                         f"using `handoffs.Marker`: the vocabulary has one source"
                     )
 
-    def test_every_marker_has_a_consumer(self) -> None:
+    def test_every_acked_marker_has_a_consumer(self) -> None:
         used: set[str] = set()
         for _, tree in _python_consumers():
             used |= _marker_members_used(tree)
-        expected = {entry.name.replace("-", "_").upper() for entry in handoffs.ENTRIES}
+        expected = {
+            entry.name.replace("-", "_").upper()
+            for entry in handoffs.ENTRIES
+            if entry.acked
+        }
         self.assertEqual(
             sorted(expected - used),
             [],
-            "a declared marker no module handles: a plan using it would time out on a device",
+            "an acked marker no module handles: a plan waiting for its ack would time out on a device",
         )
 
     def test_mobile_runners_embed_exact_spec_subset(self) -> None:
-        direct_only = {
-            handoffs.Marker.PEER_WITHDRAW,
-            handoffs.Marker.PEER_RETURN,
-            handoffs.Marker.FIXTURE_READY,
-            handoffs.Marker.FAULT_TERMINAL,
-        }
-        self.assertEqual(handoffs.ACKED - handoff_bridge.MOBILE_COMMANDS, direct_only)
-        mobile = [entry for entry in handoffs.ENTRIES if entry.name not in direct_only]
+        self.assertEqual(handoffs.ACKED, handoff_bridge.MOBILE_COMMANDS)
+        mobile = list(handoffs.ENTRIES)
         consumers = PROJECT_ROOT / "tests/consumers"
         rn = consumers / "react-native-bleng/src/sceneRunner.ts"
         flutter = consumers / "flutter-bleng/lib/scene/scene_runner.dart"

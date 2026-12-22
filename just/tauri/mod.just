@@ -8,7 +8,8 @@
 # Real-radio macOS workbench recipes live in `radio.just`.
 set working-directory := "../.."
 
-target_dir := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/.work/cargo-target")
+export CARGO_TARGET_DIR := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/.work/cargo-target")
+target_dir := CARGO_TARGET_DIR
 
 workbench_root := "tests/consumers/tauri-bleng"
 scene_root := "tests/scenes"
@@ -284,15 +285,3 @@ ios-managed-scene *args:
 [positional-arguments]
 ios-managed-sequence *args:
     python -m tools.rf sequence --surface tauri --platform ios "$@"
-
-# Interactive OS-popup bonding check (`CreateBond` / `RemoveBond`) on physical Android.
-# Excluded from unattended tiers; requires a human to approve the system pairing dialog.
-[positional-arguments]
-android-manual-bonding *args:
-    python -m tools.rf manual-bonding --surface tauri --platform android "$@"
-
-# Interactive bonding check on physical iPhone (verifies Apple `not_supported` refusal).
-[macos]
-[positional-arguments]
-ios-manual-bonding *args:
-    python -m tools.rf manual-bonding --surface tauri --platform ios "$@"

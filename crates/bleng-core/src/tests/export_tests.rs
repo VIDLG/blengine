@@ -20,8 +20,10 @@ fn render() -> String {
         .with_large_int("number");
 
     crate::AdapterSnapshot::export_all(&config).expect("export AdapterSnapshot");
+    crate::BlePhy::export_all(&config).expect("export BlePhy");
     crate::BondState::export_all(&config).expect("export BondState");
     crate::CancelOutcome::export_all(&config).expect("export CancelOutcome");
+    crate::CodedPhyOption::export_all(&config).expect("export CodedPhyOption");
     crate::CompanionPresence::export_all(&config).expect("export CompanionPresence");
     crate::ConnectionEndReason::export_all(&config).expect("export ConnectionEndReason");
     crate::ConnectionPriority::export_all(&config).expect("export ConnectionPriority");
@@ -34,6 +36,9 @@ fn render() -> String {
     crate::NotificationModeRequest::export_all(&config).expect("export NotificationModeRequest");
     crate::OperationFailure::export_all(&config).expect("export OperationFailure");
     crate::OperationKind::export_all(&config).expect("export OperationKind");
+    crate::PhyInfo::export_all(&config).expect("export PhyInfo");
+    crate::PhyMask::export_all(&config).expect("export PhyMask");
+    crate::PhyPreference::export_all(&config).expect("export PhyPreference");
     crate::Platform::export_all(&config).expect("export Platform");
     crate::PlatformErrorDetails::export_all(&config).expect("export PlatformErrorDetails");
     crate::ScanFilters::export_all(&config).expect("export ScanFilters");

@@ -22,22 +22,23 @@ flowchart LR
 
 | Item | Meaning |
 |---|---|
-| `PROTOCOL_VERSION`, `MAX_REQUEST_FRAME_BYTES`, `MAX_RESPONSE_FRAME_BYTES` | wire revision (11), inbound request guard (64 KiB), and outbound response guard (4 MiB); the daemon compares the version **exactly** at `hello`, so any shape change bumps it |
-| `ClientRequest` | everything a front end may ask for (`hello`, `status`, `cancel`, `scanStart`, `scanStop`, `scanWatch`, `connect`, `disconnect`, `discoverGatt`, read/write characteristic and descriptor, `readRssi`, `queryMtu`, `requestMtu`, `setConnectionPriority`, `refreshGattCache`, `createBond`, `removeBond`, `queryDevices`, `adoptPeripheral`, `adoptPlatform`, `subscribe`, `unsubscribe`, `quit`) |
+| `PROTOCOL_VERSION`, `MAX_REQUEST_FRAME_BYTES`, `MAX_RESPONSE_FRAME_BYTES` | wire revision (12), inbound request guard (64 KiB), and outbound response guard (4 MiB); the daemon compares the version **exactly** at `hello`, so any shape change bumps it |
+| `ClientRequest` | everything a front end may ask for (`hello`, `status`, `cancel`, `scanStart`, `scanStop`, `scanWatch`, `connect`, `disconnect`, `discoverGatt`, read/write characteristic and descriptor, `readRssi`, `queryMtu`, `requestMtu`, `queryPhy`, `requestPhy`, `setConnectionPriority`, `refreshGattCache`, `createBond`, `removeBond`, `queryDevices`, `adoptPeripheral`, `adoptPlatform`, `subscribe`, `unsubscribe`, `quit`) |
 | `ServerFrame` | everything a daemon answers with, one variant per answer kind |
 | `to_json`, `parse_request` | the one-JSON-object-per-message text form the WebSocket carrier uses; `parse_request` returns `serde_json`'s own error, because length-prefix framing belongs to `bleng-server` (`frame::JsonCodec`, `frame::FrameError`) |
 | `ScanFilters`, `ScanFilters::scan_options` | the advertisement predicates, converted into the BLE contract's `ScanOptions`; an unusable filter is an error, never an unfiltered scan |
-| the contract records this wire carries (`AdapterSnapshot`, `DeviceRecord`, `GattService`/`GattCharacteristic`/`GattDescriptor`/`CharacteristicProperties`, `MtuInfo`, `BondState`, `CancelOutcome`, `Platform`, …) | re-exported from `bleng-core`, not copied: the contract type **is** the wire type, and its serde spelling is defined once beside the ABI record |
+| the contract records this wire carries (`AdapterSnapshot`, `DeviceRecord`, `GattService`/`GattCharacteristic`/`GattDescriptor`/`CharacteristicProperties`, `MtuInfo`, `PhyInfo`/`PhyPreference`/`PhyMask`/`BlePhy`/`CodedPhyOption`, `BondState`, `CancelOutcome`, `Platform`, …) | re-exported from `bleng-core`, not copied: the contract type **is** the wire type, and its serde spelling is defined once beside the ABI record |
 | `base64_encode` / `base64_decode` | bytes on the wire (canonical base64, padding required; re-exported from `bleng-core`) |
 | the runtime vocabulary this wire carries (`OperationKind`, `ConnectionEndReason`, `NotificationEndReason`, `CompanionPresence`) | re-exported from `bleng-core`: the runtime produces the fact and the wire carries the same type, with its spelling written as a serde attribute |
 | the wire-only vocabulary (`ScanState`, `ErrorCategory`, `AdoptSource`, `Subscription`) | closed sets that are the client protocol's, not a runtime fact |
 | `ts/` | generated TypeScript — **one** `index.ts` for the whole schema |
 
-Upgrade both peers together. Version 11 adds targeted `requestId` cancellation, requires
-`subscription` on notification values and adds the unsolicited `gattInvalidated` frame. Its
+Upgrade both peers together. Version 12 adds connection PHY query and preference negotiation
+(`queryPhy`, `requestPhy`, and the `phy` frame). Version 11 adds targeted `requestId` cancellation,
+requires `subscription` on notification values and adds the unsolicited `gattInvalidated` frame. Its
 `connection` and `session` identify the exact topology to discard. The link can remain connected.
-Version 10 could silently ignore the target and cancel
-a different connect. Never retry a rejected handshake with an older version.
+Version 10 could silently ignore the target and cancel a different connect. Never retry a rejected
+handshake with an older version.
 
 Wire rules, in one sentence: **ids are decimal strings, bytes are base64, absent is `null`, every
 JSON key and every tagged-enum `type` is camelCase, and the label-bearing enums spell a variant the

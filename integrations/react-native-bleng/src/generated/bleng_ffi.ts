@@ -3,12 +3,12 @@
 import nativeModule from "./bleng_ffi-ffi";
 import { type UniffiRustFutureContinuationCallback,
 } from "./bleng_ffi-ffi";
-import { type AdapterSnapshot, type BluetoothUuid, type CharacteristicProperties, type CompanionPresence, type DeviceRecord, type ManufacturerData, type MtuInfo, type OperationFailure, type ScanOptions, type ServiceData, BondState, CancelOutcome, ConnectionEndReason, ConnectionPriority, DeviceQueryKind, NotificationMode, NotificationModeRequest, WriteType,
+import { type AdapterSnapshot, type BluetoothUuid, type CharacteristicProperties, type CompanionPresence, type DeviceRecord, type ManufacturerData, type MtuInfo, type OperationFailure, type PhyInfo, type PhyPreference, type ScanOptions, type ServiceData, BondState, CancelOutcome, ConnectionEndReason, ConnectionPriority, DeviceQueryKind, NotificationMode, NotificationModeRequest, WriteType,
 } from "./bleng_core";
 import { type Cursor as UniffiCursor, type FfiConverter, type UniffiByteArray, type UniffiGcObject, type UniffiHandle, type UniffiObjectFactory, AbstractFfiConverterByteArray, FfiConverterArray, FfiConverterArrayBuffer, FfiConverterBool, FfiConverterInt16, FfiConverterObject, FfiConverterOptional, FfiConverterUInt16, FfiConverterUInt32, FfiConverterUInt64, RustBuffer, UniffiAbstractObject, UniffiEnum, UniffiError, UniffiInternalError, UniffiRustCaller, destructorGuardSymbol, pointerLiteralSymbol, uniffiCreateFfiConverterString, uniffiCreateRecord, uniffiRustCallAsync, uniffiTypeNameSymbol, variantOrdinalSymbol,
 } from "@ubjs/core";
 import uniffiBlengCoreModule from "./bleng_core";
-const { FfiConverterTypeAdapterSnapshot, FfiConverterTypeBluetoothUuid, FfiConverterTypeBondState, FfiConverterTypeCancelOutcome, FfiConverterTypeCharacteristicProperties, FfiConverterTypeCompanionPresence, FfiConverterTypeConnectionEndReason, FfiConverterTypeConnectionPriority, FfiConverterTypeDeviceQueryKind, FfiConverterTypeDeviceRecord, FfiConverterTypeManufacturerData, FfiConverterTypeMtuInfo, FfiConverterTypeNotificationMode, FfiConverterTypeNotificationModeRequest, FfiConverterTypeOperationFailure, FfiConverterTypeScanOptions, FfiConverterTypeServiceData, FfiConverterTypeWriteType } = uniffiBlengCoreModule.converters;
+const { FfiConverterTypeAdapterSnapshot, FfiConverterTypeBluetoothUuid, FfiConverterTypeBondState, FfiConverterTypeCancelOutcome, FfiConverterTypeCharacteristicProperties, FfiConverterTypeCompanionPresence, FfiConverterTypeConnectionEndReason, FfiConverterTypeConnectionPriority, FfiConverterTypeDeviceQueryKind, FfiConverterTypeDeviceRecord, FfiConverterTypeManufacturerData, FfiConverterTypeMtuInfo, FfiConverterTypeNotificationMode, FfiConverterTypeNotificationModeRequest, FfiConverterTypeOperationFailure, FfiConverterTypePhyInfo, FfiConverterTypePhyPreference, FfiConverterTypeScanOptions, FfiConverterTypeServiceData, FfiConverterTypeWriteType } = uniffiBlengCoreModule.converters;
 const uniffiCaller = new UniffiRustCaller(() => ({ code: 0 }));
 
 const uniffiIsDebug =
@@ -3026,6 +3026,180 @@ const uniffiTypeCentralMtuObjectFactory: UniffiObjectFactory<CentralMtuLike> = (
 }})();
 const FfiConverterTypeCentralMtu = new FfiConverterObject(uniffiTypeCentralMtuObjectFactory);
 
+export interface CentralPhyLike {
+
+    cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
+    wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<PhyInfo>;
+}
+/**
+ * @deprecated Use `CentralPhyLike` instead.
+ */
+export type CentralPhyInterface = CentralPhyLike;
+
+
+export class CentralPhy extends UniffiAbstractObject implements CentralPhyLike {
+
+    readonly [uniffiTypeNameSymbol] = "CentralPhy";
+    readonly [destructorGuardSymbol]: UniffiGcObject;
+    readonly [pointerLiteralSymbol]: UniffiHandle;
+    // No primary constructor declared for this class.
+private constructor(pointer: UniffiHandle) {
+    super();
+    this[pointerLiteralSymbol] = pointer;
+    this[destructorGuardSymbol] = uniffiTypeCentralPhyObjectFactory.bless(pointer);
+}
+
+
+
+
+    async cancel(asyncOpts_?: { signal: AbortSignal }): Promise<CancelOutcome> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_bleng_ffi_fn_method_centralphy_cancel(
+                    uniffiTypeCentralPhyObjectFactory.clonePointer(this)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_poll_rust_buffer,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_cancel_rust_buffer,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_complete_rust_buffer,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_free_rust_buffer,
+            // Async returns always go through the JS-side converter: the
+            // completed future's value is deserialized here by the
+            // per-callable return-type converter.
+            // Borrowed view over foreign memory: the call site owns the free,
+            // as on the sync paths. Unconditional — a no-op where buffers are
+            // already JS-owned.
+            /*liftFunc:*/ (__rb) => {
+                try {
+                    return FfiConverterTypeCancelOutcome.lift(__rb);
+                } finally {
+                    nativeModule().rustbuffer_free(__rb);
+                }
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+
+    async wait(timeoutMs: number, asyncOpts_?: { signal: AbortSignal }): Promise<PhyInfo> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined;
+    try {
+        return await uniffiRustCallAsync(
+            /*rustCaller:*/ uniffiCaller,
+            /*rustFutureFunc:*/ () => {
+                return nativeModule().ubrn_uniffi_bleng_ffi_fn_method_centralphy_wait(
+                    uniffiTypeCentralPhyObjectFactory.clonePointer(this),FfiConverterUInt32.lower(timeoutMs, nativeModule().rustbuffer_alloc)
+                );
+            },
+            /*pollFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_poll_rust_buffer,
+            /*cancelFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_cancel_rust_buffer,
+            /*completeFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_complete_rust_buffer,
+            /*freeFunc:*/ nativeModule().ubrn_ffi_bleng_ffi_rust_future_free_rust_buffer,
+            // Async returns always go through the JS-side converter: the
+            // completed future's value is deserialized here by the
+            // per-callable return-type converter.
+            // Borrowed view over foreign memory: the call site owns the free,
+            // as on the sync paths. Unconditional — a no-op where buffers are
+            // already JS-owned.
+            /*liftFunc:*/ (__rb) => {
+                try {
+                    return FfiConverterTypePhyInfo.lift(__rb);
+                } finally {
+                    nativeModule().rustbuffer_free(__rb);
+                }
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+            /*asyncOpts:*/ asyncOpts_,
+            /*errorHandler:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError)
+        );
+    } catch (__error: any) {
+        if (uniffiIsDebug && __error instanceof Error) {
+            __error.stack = __stack;
+        }
+        throw __error;
+    }
+    }
+
+
+    uniffiDestroy(): void {
+        const ptr = (this as any)[destructorGuardSymbol];
+        if (ptr !== undefined) {
+            const pointer = uniffiTypeCentralPhyObjectFactory.pointer(this);
+            uniffiTypeCentralPhyObjectFactory.freePointer(pointer);
+            uniffiTypeCentralPhyObjectFactory.unbless(ptr);
+            delete (this as any)[destructorGuardSymbol];
+        }
+    }
+
+    static instanceOf(obj_: any): obj_ is CentralPhy {
+        return uniffiTypeCentralPhyObjectFactory.isConcreteType(obj_);
+    }
+
+
+}
+
+const uniffiTypeCentralPhyObjectFactory: UniffiObjectFactory<CentralPhyLike> = (() => {
+
+    return {
+    create(pointer: UniffiHandle): CentralPhyLike {
+        const instance = Object.create(CentralPhy.prototype);
+        instance[pointerLiteralSymbol] = pointer;
+        instance[destructorGuardSymbol] = this.bless(pointer);
+        instance[uniffiTypeNameSymbol] = "CentralPhy";
+        return instance;
+    },
+
+
+    bless(p: UniffiHandle): UniffiGcObject {
+        return uniffiCaller.rustCall(
+            /*caller:*/ (status) =>
+                nativeModule().ubrn_uniffi_internal_fn_method_centralphy_ffi__bless_pointer(p, status),
+            /*liftString:*/ FfiConverterString.lift
+        );
+    },
+
+    unbless(ptr_: UniffiGcObject) {
+        ptr_.markDestroyed();
+    },
+
+    pointer(obj_: CentralPhyLike): UniffiHandle {
+        if ((obj_ as any)[destructorGuardSymbol] === undefined) {
+            throw new UniffiInternalError.UnexpectedNullPointer();
+        }
+        return (obj_ as any)[pointerLiteralSymbol];
+    },
+
+    clonePointer(obj_: CentralPhyLike): UniffiHandle {
+        const pointer = this.pointer(obj_);
+        return uniffiCaller.rustCall(
+            /*caller:*/ (callStatus) => nativeModule().ubrn_uniffi_bleng_ffi_fn_clone_centralphy(pointer, callStatus),
+            /*liftString:*/ FfiConverterString.lift
+        );
+    },
+
+    freePointer(pointer: UniffiHandle): void {
+        uniffiCaller.rustCall(
+            /*caller:*/ (callStatus) => nativeModule().ubrn_uniffi_bleng_ffi_fn_free_centralphy(pointer, callStatus),
+            /*liftString:*/ FfiConverterString.lift
+        );
+    },
+
+    isConcreteType(obj_: any): obj_ is CentralPhyLike {
+        return obj_[destructorGuardSymbol] && obj_[uniffiTypeNameSymbol] === "CentralPhy";
+    },
+}})();
+const FfiConverterTypeCentralPhy = new FfiConverterObject(uniffiTypeCentralPhyObjectFactory);
+
 export interface CentralRssiLike {
 
     cancel(asyncOpts_?: { signal: AbortSignal }) /*throws*/: Promise<CancelOutcome>;
@@ -3534,10 +3708,12 @@ export interface CentralConnectionLike {
     beginDisconnect() /*throws*/: CentralDisconnectLike;
     beginDiscoverGatt() /*throws*/: CentralGattDiscoveryLike;
     beginQueryMtu() /*throws*/: CentralMtuLike;
+    beginQueryPhy() /*throws*/: CentralPhyLike;
     beginReadRssi() /*throws*/: CentralRssiLike;
     beginRefreshGattCache() /*throws*/: CentralRefreshGattCacheLike;
     beginRemoveBond() /*throws*/: CentralBondLike;
     beginRequestMtu(mtu: number) /*throws*/: CentralMtuLike;
+    beginRequestPhy(preference: PhyPreference) /*throws*/: CentralPhyLike;
     beginSetConnectionPriority(priority: ConnectionPriority) /*throws*/: CentralConnectionPriorityLike;
     isConnected(): boolean;
     localName(): string | undefined;
@@ -3658,6 +3834,18 @@ private constructor(pointer: UniffiHandle) {
     ));
     }
 
+    beginQueryPhy(): CentralPhyLike /*throws*/ {
+    return FfiConverterTypeCentralPhy.lift(uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
+            /*caller:*/ (callStatus) => {
+                return nativeModule().ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_query_phy(
+                uniffiTypeCentralConnectionObjectFactory.clonePointer(this),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    ));
+    }
+
     beginReadRssi(): CentralRssiLike /*throws*/ {
     return FfiConverterTypeCentralRssi.lift(uniffiCaller.rustCallWithError(
             /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
@@ -3701,6 +3889,19 @@ private constructor(pointer: UniffiHandle) {
                 return nativeModule().ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_request_mtu(
                 uniffiTypeCentralConnectionObjectFactory.clonePointer(this),
         FfiConverterUInt16.lower(mtu, nativeModule().rustbuffer_alloc),
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    ));
+    }
+
+    beginRequestPhy(preference: PhyPreference): CentralPhyLike /*throws*/ {
+    return FfiConverterTypeCentralPhy.lift(uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeBlengFfiError.lift.bind(FfiConverterTypeBlengFfiError),
+            /*caller:*/ (callStatus) => {
+                return nativeModule().ubrn_uniffi_bleng_ffi_fn_method_centralconnection_begin_request_phy(
+                uniffiTypeCentralConnectionObjectFactory.clonePointer(this),
+        FfiConverterTypePhyPreference.lower(preference, nativeModule().rustbuffer_alloc),
                 callStatus);
             },
             /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
@@ -7087,6 +7288,9 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_mtu() !== 40233) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_mtu");
     }
+    if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_phy() !== 49862) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralconnection_begin_query_phy");
+    }
     if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi() !== 36565) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralconnection_begin_read_rssi");
     }
@@ -7098,6 +7302,9 @@ function uniffiEnsureInitialized() {
     }
     if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_mtu() !== 23663) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_mtu");
+    }
+    if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_phy() !== 54080) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralconnection_begin_request_phy");
     }
     if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralconnection_begin_set_connection_priority() !== 11478) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralconnection_begin_set_connection_priority");
@@ -7216,6 +7423,12 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralperipheral_same_peripheral() !== 65002) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralperipheral_same_peripheral");
     }
+    if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralphy_cancel() !== 33403) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralphy_cancel");
+    }
+    if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralphy_wait() !== 21545) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralphy_wait");
+    }
     if (nativeModule().ubrn_uniffi_bleng_ffi_checksum_method_centralplatformadoption_cancel() !== 2444) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_bleng_ffi_checksum_method_centralplatformadoption_cancel");
     }
@@ -7301,6 +7514,7 @@ export default Object.freeze({
     FfiConverterTypeCentralNotificationDisable,
     FfiConverterTypeCentralNotifications,
     FfiConverterTypeCentralPeripheral,
+    FfiConverterTypeCentralPhy,
     FfiConverterTypeCentralPlatformAdoption,
     FfiConverterTypeCentralRead,
     FfiConverterTypeCentralRefreshGattCache,

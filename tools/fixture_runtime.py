@@ -84,7 +84,7 @@ def _check_native_binary(archive: zipfile.ZipFile) -> None:
             )
 
 
-def _resolve_wheel_entry(project: dict) -> Path:
+def _resolve_wheel_entry(project: dict) -> Path | None:
     target = _host_pixi_target()
     target_dep = None
     if target is not None:
@@ -96,6 +96,15 @@ def _resolve_wheel_entry(project: dict) -> Path:
         )
     common_dep = project.get("pypi-dependencies", {}).get("nrfix")
     entry = target_dep if target_dep is not None else common_dep
+    if entry is None:
+        has_any_target_pin = any(
+            isinstance(section, dict)
+            and section.get("pypi-dependencies", {}).get("nrfix") is not None
+            for section in project.get("target", {}).values()
+        )
+        if has_any_target_pin:
+            return None
+        raise ValueError("expected a pinned nrfix wheel in pixi.toml")
     try:
         return Path(entry["path"])
     except (KeyError, TypeError) as error:
@@ -140,6 +149,10 @@ def pinned_wheel(root: Path = ROOT) -> tuple[Path, str, str]:
     """The path itself pins content, including rebuilds with the same package version."""
     project = tomllib.loads((root / "pixi.toml").read_text("utf-8"))
     relative = _resolve_wheel_entry(project)
+    if relative is None:
+        raise ValueError(
+            f"no nrfix wheel is pinned for host platform {_host_pixi_target()!r}"
+        )
     try:
         under_wheels = relative.relative_to(WHEELS).as_posix()
     except ValueError as error:
@@ -158,6 +171,37 @@ def pinned_wheel(root: Path = ROOT) -> tuple[Path, str, str]:
     digest = (pure_match or native_match).group(1)  # type: ignore[union-attr]
     version, verified_digest, _kind = verify_wheel_file(path, digest)
     return path, version, verified_digest
+
+
+def verify_all_target_wheels(root: Path = ROOT) -> list[tuple[str, str, str]]:
+    """Verify SHA-256 and path integrity for all target-pinned wheels in ``pixi.toml``."""
+    project = tomllib.loads((root / "pixi.toml").read_text("utf-8"))
+    results: list[tuple[str, str, str]] = []
+    for target_name, section in sorted(project.get("target", {}).items()):
+        if not isinstance(section, dict):
+            continue
+        entry = section.get("pypi-dependencies", {}).get("nrfix")
+        if entry is None:
+            continue
+        relative = Path(entry["path"])
+        under_wheels = relative.relative_to(WHEELS).as_posix()
+        match = NATIVE_WHEEL_PATH.fullmatch(under_wheels) or PURE_WHEEL_PATH.fullmatch(
+            under_wheels
+        )
+        path = root / relative
+        if not match or path.resolve() != root.resolve() / relative:
+            raise ValueError(f"invalid nrfix wheel pin for {target_name}: {relative}")
+        digest = match.group(1)
+        version = match.group(2)
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(f"nrfix wheel is not a regular file: {path.name}")
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual != digest:
+            raise ValueError(f"nrfix wheel SHA-256 mismatch: {path.name}")
+        results.append((target_name, version, actual))
+    if not results:
+        raise ValueError("expected a pinned nrfix wheel in pixi.toml")
+    return results
 
 
 def runtime_identity(root: Path = ROOT) -> dict[str, str]:
@@ -228,8 +272,14 @@ if __name__ == "__main__":
         version, digest, kind = verify_wheel_file(Path(sys.argv[2]), sys.argv[3])
         print(f"nrfix={version} kind={kind} sha256={digest}")
     elif len(sys.argv) == 1:
-        _, version, digest = pinned_wheel()
-        print(f"nrfix={version} sha256={digest}")
+        project = tomllib.loads((ROOT / "pixi.toml").read_text("utf-8"))
+        if _resolve_wheel_entry(project) is not None:
+            _, version, digest = pinned_wheel()
+            print(f"nrfix={version} sha256={digest}")
+        else:
+            verified = verify_all_target_wheels()
+            for target_name, version, digest in verified:
+                print(f"nrfix={version} target={target_name} sha256={digest}")
     else:
         raise SystemExit(
             "usage: python -m tools.fixture_runtime [--verify-wheel <wheel> <sha256>]"

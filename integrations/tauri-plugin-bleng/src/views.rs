@@ -20,8 +20,8 @@ use bleng::lanes::{ConnectionEnd, ScanEvent};
 use bleng_core::{
     AdapterSnapshot, AuthorizationState, BluetoothUuid, BondState, CancelOutcome,
     ConnectionEndReason, ConnectionId, DeviceRecord, FailureDomain, GattDatabase, GattService,
-    MtuInfo, NotificationEndReason, NotificationMode, OperationFailure, PeripheralId, Platform,
-    ScanSessionId, ScanState, ScanStopReason, ScanStopResult, base64_encode,
+    MtuInfo, NotificationEndReason, NotificationMode, OperationFailure, PeripheralId, PhyInfo,
+    Platform, ScanSessionId, ScanState, ScanStopReason, ScanStopResult, base64_encode,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -396,6 +396,14 @@ impl Project for MtuInfo {
     type View = MtuInfo;
 
     fn into_view(self) -> MtuInfo {
+        self
+    }
+}
+
+impl Project for PhyInfo {
+    type View = PhyInfo;
+
+    fn into_view(self) -> PhyInfo {
         self
     }
 }

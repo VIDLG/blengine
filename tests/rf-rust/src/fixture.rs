@@ -1,0 +1,619 @@
+//! Unified single-protocol Rust client for driving `nrfix gatt` (canonical full-duplex COBS + CRC-32).
+//!
+//! Strictly mirrors `nrfix/crates/nrfix/src/session.rs` (`SessionCommand` / `OutEvent`).
+//! Every target identity, profile JSON, and timing bound comes from explicit environment variables
+//! (zero hardcoded UUIDs, names, handles, or serials); characteristic roles (`"read-write"`,
+//! `"updates"`, `"indications"`, `"read-only"`, `"write-only"`, `"description"`) are resolved
+//! automatically by `nrfix` from the board's live `Hello.handles`.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::profile::{FixtureProfile, ProfileError};
+
+const DEFAULT_LEASE_SECONDS: u16 = 120;
+
+#[derive(Debug, Error)]
+pub enum FixtureError {
+    #[error("missing required hardware environment variable: {0}")]
+    MissingEnv(String),
+    #[error("invalid environment value for {key}: {value}")]
+    InvalidEnv { key: String, value: String },
+    #[error("profile error: {0}")]
+    Profile(#[from] ProfileError),
+    #[error("failed to spawn nrfix process: {0}")]
+    Spawn(#[source] std::io::Error),
+    #[error("fixture I/O failure: {0}")]
+    Io(#[source] std::io::Error),
+    #[error("invalid fixture JSON event: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("unexpected fixture event: expected {expected}, got {actual}")]
+    UnexpectedEvent {
+        expected: &'static str,
+        actual: String,
+    },
+    #[error("fixture process exited with non-zero status: {0}")]
+    NonZeroExit(i32),
+}
+
+pub type Result<T> = std::result::Result<T, FixtureError>;
+
+/// Deterministic burst payload generator matching `nrfix_board::controller::BurstState::fill_payload`.
+pub fn expected_burst_payload(index: u16, payload_len: u8, seed: u32) -> Vec<u8> {
+    let len = usize::from(payload_len);
+    let mut out = vec![0u8; len];
+    if len >= 2 {
+        out[0..2].copy_from_slice(&index.to_le_bytes());
+    }
+    let mut x = seed ^ (u32::from(index).wrapping_mul(0x9E37_79B9));
+    for byte in out.iter_mut().skip(2) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        *byte = (x & 0xFF) as u8;
+    }
+    out
+}
+
+/// Explicit hardware target inputs for one pinned `nrfix` DK owner plus its frozen [`FixtureProfile`].
+#[derive(Debug, Clone)]
+pub struct NrfixTargetSpec {
+    pub cli: PathBuf,
+    pub manifest: PathBuf,
+    pub manifest_pin: String,
+    pub profile_json: PathBuf,
+    pub profile: FixtureProfile,
+    pub port: String,
+    pub probe_serial: String,
+    pub lease_seconds: u16,
+}
+
+/// Parse `[peripheral_nrf52840.devices.<slot>]` (`port`, `probe_serial`, `profile`) from
+/// `blengine.local.toml` without adding external TOML parser dependencies.
+pub fn parse_local_toml_device(
+    toml_text: &str,
+    slot_table: &str,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let target_header = format!("[peripheral_nrf52840.devices.{slot_table}]");
+    let mut in_section = false;
+    let mut port = None;
+    let mut probe_serial = None;
+    let mut profile = None;
+    for raw_line in toml_text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_section = line == target_header;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((key, raw_val)) = line.split_once('=') {
+            let k = key.trim();
+            let v = raw_val.trim();
+            if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+                let unquoted = v[1..v.len() - 1].trim().to_owned();
+                if !unquoted.is_empty() {
+                    match k {
+                        "port" => port = Some(unquoted),
+                        "probe_serial" => probe_serial = Some(unquoted),
+                        "profile" => profile = Some(unquoted),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    (port, probe_serial, profile)
+}
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+impl NrfixTargetSpec {
+    /// Load primary DK target from `BLENG_RF_*` env vars, falling back to `blengine.local.toml` (`dk_a`).
+    pub fn from_env() -> Result<Self> {
+        Self::from_env_prefix_with_slot("BLENG_RF", "dk_a")
+    }
+
+    /// Load secondary DK target from `BLENG_RF_B_*` env vars, falling back to `blengine.local.toml` (`dk_b`).
+    pub fn from_env_secondary() -> Result<Self> {
+        Self::from_env_prefix_with_slot("BLENG_RF_B", "dk_b")
+    }
+
+    pub fn from_env_prefix(prefix: &str) -> Result<Self> {
+        let slot = if prefix == "BLENG_RF_B" {
+            "dk_b"
+        } else {
+            "dk_a"
+        };
+        Self::from_env_prefix_with_slot(prefix, slot)
+    }
+
+    fn from_env_prefix_with_slot(prefix: &str, slot_table: &str) -> Result<Self> {
+        let root = workspace_root();
+        let (cfg_port, cfg_serial, cfg_profile) =
+            std::fs::read_to_string(root.join("blengine.local.toml"))
+                .map(|text| parse_local_toml_device(&text, slot_table))
+                .unwrap_or((None, None, None));
+
+        let env_opt = |suffix: &str| {
+            let key = format!("{prefix}_{suffix}");
+            std::env::var(&key).ok().filter(|v| !v.trim().is_empty())
+        };
+        let req = |suffix: &str| {
+            env_opt(suffix).ok_or_else(|| FixtureError::MissingEnv(format!("{prefix}_{suffix}")))
+        };
+        let req_or_shared = |suffix: &str| {
+            req(suffix).or_else(|_| {
+                let shared = format!("BLENG_RF_{suffix}");
+                std::env::var(&shared)
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .ok_or_else(|| FixtureError::MissingEnv(format!("{prefix}_{suffix}")))
+            })
+        };
+
+        let lease_key = format!("{prefix}_LEASE_SECS");
+        let lease_seconds =
+            match std::env::var(&lease_key).or_else(|_| std::env::var("BLENG_RF_LEASE_SECS")) {
+                Ok(raw) if !raw.trim().is_empty() => {
+                    let parsed: u16 = raw.trim().parse().map_err(|_| FixtureError::InvalidEnv {
+                        key: lease_key.clone(),
+                        value: raw.clone(),
+                    })?;
+                    if parsed == 0 {
+                        return Err(FixtureError::InvalidEnv {
+                            key: lease_key,
+                            value: raw,
+                        });
+                    }
+                    parsed
+                }
+                _ => DEFAULT_LEASE_SECONDS,
+            };
+
+        let profile_raw = env_opt("PROFILE_JSON")
+            .or(cfg_profile)
+            .ok_or_else(|| FixtureError::MissingEnv(format!("{prefix}_PROFILE_JSON")))?;
+        let profile_candidate = PathBuf::from(&profile_raw);
+        let profile_json = if profile_candidate.is_absolute() {
+            profile_candidate
+        } else {
+            root.join(profile_candidate)
+        };
+        let profile = FixtureProfile::load(&profile_json)?;
+
+        let port = env_opt("PORT")
+            .or(cfg_port)
+            .ok_or_else(|| FixtureError::MissingEnv(format!("{prefix}_PORT")))?;
+        let probe_serial = env_opt("PROBE_SERIAL")
+            .or(cfg_serial)
+            .ok_or_else(|| FixtureError::MissingEnv(format!("{prefix}_PROBE_SERIAL")))?;
+
+        Ok(Self {
+            cli: PathBuf::from(req_or_shared("NRFIX_CLI")?),
+            manifest: PathBuf::from(req("MANIFEST")?),
+            manifest_pin: req("MANIFEST_PIN")?,
+            profile_json,
+            profile,
+            port,
+            probe_serial,
+            lease_seconds,
+        })
+    }
+}
+
+/// Optional ATT error code override from `BLENG_RF_ATT_ERROR_CODE` (decimal or `0x` hex).
+pub fn configured_att_error_code(default_code: u8) -> u8 {
+    let Ok(raw) = std::env::var("BLENG_RF_ATT_ERROR_CODE") else {
+        return default_code;
+    };
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u8::from_str_radix(hex, 16).unwrap_or(default_code)
+    } else {
+        trimmed.parse::<u8>().unwrap_or(default_code)
+    }
+}
+
+/// Optional cycle count for repeated-recovery scenes (`BLENG_RF_RECOVERY_CYCLES`, default `3`).
+pub fn configured_recovery_cycles(default_cycles: usize) -> usize {
+    std::env::var("BLENG_RF_RECOVERY_CYCLES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(default_cycles)
+}
+
+/// Canonical NDJSON commands accepted by `nrfix gatt` on stdin (`nrfix/crates/nrfix/src/session.rs`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum FixtureCommand {
+    Ping {
+        nonce: u32,
+    },
+    QueryState,
+    RenewLease {
+        lease_seconds: u16,
+    },
+    UpdateAdvertising {
+        local_name: String,
+        mfg_company_id: u16,
+        mfg_payload_hex: String,
+        connectable: bool,
+        tx_power_dbm: i8,
+    },
+    ArmFault {
+        conn_id: u8,
+        seq: u32,
+        operation: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        handle: Option<u16>,
+        decision: String,
+        att_error_code: u8,
+        delay_ms: u16,
+        disconnect_on_capture: bool,
+        hold_ms: u16,
+    },
+    ResolveFault {
+        conn_id: u8,
+        seq: u32,
+        decision: String,
+        att_error_code: u8,
+    },
+    AbortFault {
+        conn_id: u8,
+        seq: u32,
+    },
+    Publish {
+        conn_id: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        handle: Option<u16>,
+        mode: String,
+        value_hex: String,
+    },
+    StartBurst {
+        conn_id: u8,
+        burst_id: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        handle: Option<u16>,
+        mode: String,
+        count: u16,
+        interval_ms: u16,
+        payload_len: u8,
+        progress_every: u16,
+        seed: u32,
+    },
+    StopBurst {
+        conn_id: u8,
+        burst_id: u16,
+    },
+    MutateGatt {
+        mutation: String,
+        service_uuid_hex: String,
+        service_changed_handle: u16,
+    },
+    ConfigureLink {
+        preferred_rx_mtu: u16,
+        preferred_phy: String,
+        conn_interval_min_1250us: u16,
+        conn_interval_max_1250us: u16,
+    },
+    ConfigureSecurity {
+        mode: String,
+        passkey: u32,
+    },
+    EndLink {
+        conn_id: u8,
+        reason: u8,
+    },
+    Finish {},
+}
+
+/// Canonical NDJSON events emitted by `nrfix gatt` on stdout (`nrfix/crates/nrfix/src/session.rs`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "event", rename_all = "kebab-case")]
+pub enum FixtureEvent {
+    Advertising {
+        generation: u32,
+        database_epoch: u32,
+    },
+    Pong {
+        nonce: u32,
+        timestamp_us: u64,
+    },
+    State {
+        generation: u32,
+        database_epoch: u32,
+        mode: u8,
+        active_connections: u8,
+        active_fault_rules: u8,
+        active_burst_id: u16,
+        disconnects: u32,
+        resyncs: u32,
+    },
+    Ack {
+        op: String,
+    },
+    BurstStarted {
+        burst_id: u16,
+        count: u16,
+    },
+    GattMutated {
+        database_epoch: u32,
+        service_count: u8,
+    },
+    PeerConnected {
+        timestamp_us: u64,
+        conn_id: u8,
+        generation: u32,
+        peer_hex: String,
+        mtu: u16,
+        conn_interval_1250us: u16,
+    },
+    PeerDisconnected {
+        timestamp_us: u64,
+        conn_id: u8,
+        generation: u32,
+        peer_hex: String,
+        reason: u8,
+    },
+    LinkUpdated {
+        timestamp_us: u64,
+        conn_id: u8,
+        generation: u32,
+        mtu: u16,
+        conn_interval_1250us: u16,
+        #[serde(default)]
+        tx_phy: String,
+        #[serde(default)]
+        rx_phy: String,
+    },
+    FaultHeld {
+        timestamp_us: u64,
+        conn_id: u8,
+        generation: u32,
+        seq: u32,
+        #[serde(default)]
+        operation: String,
+        handle: u16,
+        value_len: u16,
+    },
+    FaultCompleted {
+        timestamp_us: u64,
+        conn_id: u8,
+        generation: u32,
+        seq: u32,
+        outcome: u8,
+        #[serde(default)]
+        decision: String,
+        att_code: u8,
+    },
+    PublicationProgressed {
+        timestamp_us: u64,
+        conn_id: u8,
+        generation: u32,
+        handle: u16,
+        stage: u8,
+        database_epoch: u32,
+    },
+    BurstProgress {
+        timestamp_us: u64,
+        conn_id: u8,
+        generation: u32,
+        burst_id: u16,
+        sent: u16,
+        confirmed: u16,
+        failed: u16,
+        finished: bool,
+    },
+    GattChanged {
+        timestamp_us: u64,
+        database_epoch: u32,
+        #[serde(default)]
+        mutation: String,
+        service_uuid_hex: String,
+    },
+    CccdChanged {
+        timestamp_us: u64,
+        conn_id: u8,
+        generation: u32,
+        handle: u16,
+        value: u16,
+    },
+    AdvertisingUpdated {
+        timestamp_us: u64,
+        generation: u32,
+        connectable: bool,
+        tx_power_dbm: i8,
+    },
+    FrameResynced {
+        timestamp_us: u64,
+        dropped_bytes: u32,
+    },
+    Finished,
+}
+
+/// Live single-protocol `nrfix gatt` child owner.
+pub struct NrfixOwner {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl NrfixOwner {
+    pub fn spawn(spec: &NrfixTargetSpec) -> Result<Self> {
+        let mut child = Command::new(&spec.cli)
+            .args([
+                "gatt",
+                "--port",
+                &spec.port,
+                "--probe-serial",
+                &spec.probe_serial,
+                "--manifest",
+                &spec.manifest.to_string_lossy(),
+                "--pin",
+                &spec.manifest_pin,
+                "--seconds",
+                &spec.lease_seconds.to_string(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(FixtureError::Spawn)?;
+
+        let stdin = child.stdin.take().ok_or_else(|| {
+            FixtureError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "missing child stdin",
+            ))
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            FixtureError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "missing child stdout",
+            ))
+        })?;
+        Ok(Self {
+            child,
+            stdin: Some(stdin),
+            stdout: BufReader::new(stdout),
+        })
+    }
+
+    pub fn send(&mut self, cmd: &FixtureCommand) -> Result<()> {
+        let stdin = self.stdin.as_mut().ok_or_else(|| {
+            FixtureError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "fixture stdin already closed",
+            ))
+        })?;
+        let mut line = serde_json::to_string(cmd)?;
+        line.push('\n');
+        stdin.write_all(line.as_bytes()).map_err(FixtureError::Io)?;
+        stdin.flush().map_err(FixtureError::Io)
+    }
+
+    pub fn next_event(&mut self) -> Result<FixtureEvent> {
+        let mut line = String::new();
+        let read = self.stdout.read_line(&mut line).map_err(FixtureError::Io)?;
+        if read == 0 {
+            return Err(FixtureError::Io(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "nrfix gatt closed stdout",
+            )));
+        }
+        Ok(serde_json::from_str(line.trim())?)
+    }
+
+    pub fn wait_for(
+        &mut self,
+        mut predicate: impl FnMut(&FixtureEvent) -> bool,
+    ) -> Result<FixtureEvent> {
+        loop {
+            let evt = self.next_event()?;
+            if predicate(&evt) {
+                return Ok(evt);
+            }
+        }
+    }
+
+    pub fn wait_advertising(&mut self) -> Result<()> {
+        self.wait_for(|e| matches!(e, FixtureEvent::Advertising { .. }))?;
+        Ok(())
+    }
+
+    pub fn wait_connected(&mut self) -> Result<u8> {
+        match self.wait_for(|e| matches!(e, FixtureEvent::PeerConnected { .. }))? {
+            FixtureEvent::PeerConnected { conn_id, .. } => Ok(conn_id),
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn wait_disconnected(&mut self) -> Result<u8> {
+        match self.wait_for(|e| matches!(e, FixtureEvent::PeerDisconnected { .. }))? {
+            FixtureEvent::PeerDisconnected { reason, .. } => Ok(reason),
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn wait_fault_held(&mut self, expected_seq: u32) -> Result<u16> {
+        match self.wait_for(
+            |e| matches!(e, FixtureEvent::FaultHeld { seq, .. } if *seq == expected_seq),
+        )? {
+            FixtureEvent::FaultHeld { handle, .. } => Ok(handle),
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn wait_fault_completed(&mut self, expected_seq: u32) -> Result<(u8, u8)> {
+        match self.wait_for(
+            |e| matches!(e, FixtureEvent::FaultCompleted { seq, .. } if *seq == expected_seq),
+        )? {
+            FixtureEvent::FaultCompleted {
+                outcome, att_code, ..
+            } => Ok((outcome, att_code)),
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn finish(mut self) -> Result<serde_json::Value> {
+        self.send(&FixtureCommand::Finish {})?;
+        let _ = self.stdin.take();
+        let mut last = String::new();
+        let mut buf = String::new();
+        while self.stdout.read_line(&mut buf).map_err(FixtureError::Io)? > 0 {
+            if !buf.trim().is_empty() {
+                last = buf.trim().to_owned();
+            }
+            buf.clear();
+        }
+        let status = self.child.wait().map_err(FixtureError::Io)?;
+        if !status.success() {
+            return Err(FixtureError::NonZeroExit(status.code().unwrap_or(-1)));
+        }
+        Ok(serde_json::from_str(&last)?)
+    }
+}
+
+impl Drop for NrfixOwner {
+    fn drop(&mut self) {
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.write_all(b"{\"op\":\"finish\"}\n");
+            let _ = stdin.flush();
+            drop(stdin);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                if let Ok(Some(_)) = self.child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

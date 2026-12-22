@@ -20,7 +20,7 @@
 | 运行载体 | 执行入口 | 装配后端 | 验证的契约边界 |
 |---|---|---|---|
 | **macOS 桌面窗口（离线模拟）** | `just tauri::scene <name>` / `just tauri::scenes` | `backends/in-memory`（`fake`） | 真实 Tauri 窗口、`@blengine/tauri-bleng` IPC 与全部 20 条确定性场景闭环 |
-| **macOS 桌面窗口（真实蓝牙）** | `just tauri::scenes-radio` / `apple-radio-scenes` / `apple-radio-faults` / `apple-two-peers` | `backends/apple`（纯 Rust CoreBluetooth） | Mac 内置蓝牙控制器 + 1–2 块物理 nRF52840 v2 BTP 外设（含 `.app` LaunchServices 打包权限门禁） |
+| **macOS 桌面窗口（真实蓝牙）** | `just tauri::scenes-radio` / `apple-native-basic-scenes` | `backends/apple`（纯 Rust CoreBluetooth） | Mac 内置蓝牙控制器 + 对接单轨 Rust `nrfix gatt` DK-A 的轻量 UI 冒烟（含 `.app` LaunchServices 打包权限门禁；完整 16 场景 macOS 射频归口至 `just test::rf-rust-apple`） |
 | **Android 与 iOS 移动端** | 离线模拟门：`just tauri::{android,ios}-scenes`；真机射频：`just tauri::{android,ios}-managed-{scene,sequence}` | `fake`（模拟器/软件门）或 `backends/android` / `backends/apple`（真机 RF） | 移动壳命令通路（`fake`）以及与 RN、Flutter 完全对齐的 18 场景真机射频（`tools.rf`） |
 
 所有计划只操作 Dashboard 首屏固定的 `data-testid` 节点（`phase`、`adapter-state`、`advertisement`、`characteristic`、`log-line` 等），零滚动、零坐标猜测；首步强制校验宿主平台属性（`host-platform = test` vs `apple`、`adapter-state = powered_on`），杜绝假后端运行结果冒充真机射频证据。
@@ -29,17 +29,17 @@
 
 1. **20 条 `fake` 内存模拟场景**（`tauri::scenes`、`tauri::ios-scenes`、`tauri::android-scenes` 及浏览器 `desktop::desktop-e2e` 共用）：
    `scan`、`scan-filter`、`cancel-connect`、`connect-failure`、`gatt`、`io`、`io-hex`、`notify`、`descriptor`、`link-facts`、`bonds`、`devices-query`、`devices-kinds`、`adopt`、`adopt-platform`、`auto-connect`、`disconnect`、`passive-disconnect`、`recovery`、`recovery-ten`。（插件全部 41 条命令——含仅 Android 支持的伴随设备在场——亦由 `just tauri::plugin-test` 在 `MockRuntime` 下全覆盖。）
-2. **macOS CoreBluetooth `radio-*` 桌面射频场景**：
+2. **macOS CoreBluetooth `radio-*` 桌面轻量射频冒烟**：
    - 仅本机蓝牙控制器（`tauri::scenes-radio`）：`radio-ready`、`radio-scan`。
-   - 对接单块或双块 nRF52840 v2 BTP 开发板（`tauri::apple-radio-scenes`、`apple-radio-faults`、`apple-two-peers`）：`radio-connect`、`radio-reconnect`、`radio-gatt`、`radio-io`、`radio-indication`、`radio-recovery`、`radio-scan-filter`、`radio-write-reject`、`radio-write-commit`、`radio-ccc-enable-reject`、`radio-ccc-disable-reject`、`radio-two-peers`、`radio-two-links`。
+   - 对接单轨 Rust `nrfix gatt` DK-A 的轻量 UI 冒烟（`tauri::apple-native-basic-scenes`）：`radio-connect`、`radio-gatt`、`radio-io`、`radio-write-commit`。（完整的 16 场景 macOS 蓝牙协议/故障/订阅/看门狗/恢复/双板射频统一在 Layer 1 纯 Rust 套件 `just test::rf-rust-apple` 执行。）
 3. **18 条移动端统一真机 RF 场景（`tools/rf/plans.py`）**：
    通过 `just tauri::{android,ios}-managed-{scene,sequence}`（以及交互配对专项 `just tauri::{android,ios}-manual-bonding`）在物理 Android 手机与签名 iPhone 上执行，产出与 React Native、Flutter 完全同构的封存证据包。
 
 ## 三级证据边界
 
 1. **软件级证据（`fake` 后端 / `MockRuntime`）**：`tauri::gate`、`tauri::scenes`、`tauri::ios-scenes`、`tauri::android-scenes`，证明 IPC、ACL 权限与 UI 状态投影，**绝非射频证据**。
-2. **桌面射频证据**：`tauri::scenes-radio`、`tauri::apple-radio-*`、`tauri::bundle-radio-*`，覆盖 Mac 蓝牙控制器与物理 nRF52840 v2 BTP 外设。
-3. **移动真机射频证据**：`tauri::{android,ios}-managed-{scene,sequence}`，在亮屏解锁的 Android 真机或签名 iPhone 上与经鉴证的 nRF52840 v2 BTP 外设完成端到端交互并核验封存证据包。
+2. **桌面射频证据**：`tauri::scenes-radio`、`tauri::apple-native-basic-scenes`、`tauri::bundle-radio-*`（UI 与 TCC 冒烟）以及 `test::rf-rust-apple`（完整 16 场景 Rust BLE RF），覆盖 Mac 蓝牙控制器与物理 Rust/Embassy `nrfix` nRF52840 外设。
+3. **移动真机射频证据**：`tauri::{android,ios}-managed-{scene,sequence}`，在亮屏解锁的 Android 真机或签名 iPhone 上与经鉴证的 Rust/Embassy `nrfix` nRF52840 外设完成端到端交互并核验封存证据包。
 
 ## 常用检查与运行命令
 

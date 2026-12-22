@@ -55,7 +55,7 @@ apps-test:
 # Combined offline Flutter package + consumer verification gate.
 gate: generated-check analyze test apps-test
 
-# Build an R8-minified release APK for the formal Flutter consumer and verify the 28/28 JNI seam.
+# Build an R8-minified release APK for the formal Flutter consumer and verify the 30/30 JNI seam.
 consumer-android-minify:
     cd {{ flutter_host }} && flutter build apk --release --target-platform android-arm64,android-x64 --suppress-analytics
     pixi run -e android python -m tools.platform.android.minified_seam --expect-minified --apk {{ flutter_host }}/build/app/outputs/flutter-apk/app-release.apk
@@ -108,14 +108,3 @@ consumer-ios-managed-scene scene +args:
 [positional-arguments]
 consumer-ios-managed-sequence *args:
     python -m tools.rf sequence --surface flutter --platform ios "$@"
-
-# Interactive OS-popup bonding check (`CreateBond` / `RemoveBond`) on physical Android.
-[positional-arguments]
-consumer-android-manual-bonding *args:
-    python -m tools.rf manual-bonding --surface flutter --platform android "$@"
-
-# Interactive bonding check on physical iPhone (verifies Apple `not_supported` refusal).
-[macos]
-[positional-arguments]
-consumer-ios-manual-bonding *args:
-    python -m tools.rf manual-bonding --surface flutter --platform ios "$@"

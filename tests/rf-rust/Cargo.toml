@@ -1,0 +1,23 @@
+[package]
+name = "bleng-rf-rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Direct Rust RF integration harness driving bleng + AppleBackend against nrfix"
+
+[features]
+default = []
+apple-backend = ["bleng/apple-backend", "dep:bleng-backend-apple"]
+
+[dependencies]
+bleng = { workspace = true, features = ["in-memory-backend"] }
+bleng-backend-apple = { workspace = true, optional = true }
+bleng-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[dev-dependencies]
+bleng-backend-in-memory.workspace = true

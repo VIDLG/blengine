@@ -69,6 +69,7 @@ OWNED_RUST_CRATES = frozenset(
         "bleng-core",
         "bleng-desktop-cli",
         "bleng-ffi",
+        "bleng-rf-rust",
         "bleng-server",
         "bleng-tauri",
         "bleng-tauri-quickstart",

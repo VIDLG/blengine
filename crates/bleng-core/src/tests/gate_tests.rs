@@ -15,8 +15,9 @@ use crate::{
     CommandId, ConnectionId, CreateBondCommand, EventIngressStatus, EventSinkError,
     GattCharacteristic, GattCharacteristicId, GattDatabase, GattDescriptor, GattDescriptorId,
     GattService, GattServiceId, GattSessionId, InitializeCommand, MAX_LOCAL_NAME_BYTES, MAX_MTU,
-    MAX_WRITE_VALUE_BYTES, MIN_MTU, MtuCommand, PeripheralId, Platform, ScanOptions, ScanSessionId,
-    ServiceData, StartScanCommand, WriteCharacteristicCommand, WriteDescriptorCommand, WriteType,
+    MAX_WRITE_VALUE_BYTES, MIN_MTU, MtuCommand, PeripheralId, PhyCommand, PhyMask, PhyPreference,
+    Platform, ScanOptions, ScanSessionId, ServiceData, StartScanCommand,
+    WriteCharacteristicCommand, WriteDescriptorCommand, WriteType,
 };
 
 use super::BackendGate;
@@ -494,6 +495,65 @@ fn facade_validates_mtu_range_before_dispatch_and_preserves_query_and_bounds() {
     {
         assert!(matches!(
             gate.dispatch(MtuCommand {
+                command_id: CommandId {
+                    value: index as u64 + 10
+                },
+                connection_id: ConnectionId { value: 30 },
+                request,
+            }),
+            Err(CommandDispatchError::InvalidState { .. })
+        ));
+    }
+    assert_eq!(state.dispatch_count.load(Ordering::Acquire), 4);
+    assert_eq!(event_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+}
+
+#[test]
+fn facade_validates_phy_masks_before_dispatch_and_preserves_query_and_preferences() {
+    let (backend, state) = backend(Ok(BackendCapabilities::new(Platform::Test)), Ok(()), Ok(()));
+    let (event_tx, event_rx) = mpsc::channel();
+    let gate = BackendGate::new(backend, Arc::new(ChannelSink(event_tx))).unwrap();
+
+    for (index, pref) in [
+        PhyPreference {
+            tx: PhyMask::default(),
+            rx: PhyMask::le_2m(),
+            coded_option: Default::default(),
+        },
+        PhyPreference {
+            tx: PhyMask::le_2m(),
+            rx: PhyMask::default(),
+            coded_option: Default::default(),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(matches!(
+            gate.dispatch(PhyCommand {
+                command_id: CommandId {
+                    value: index as u64 + 1
+                },
+                connection_id: ConnectionId { value: 30 },
+                request: Some(pref),
+            }),
+            Err(CommandDispatchError::InvalidRequest { .. })
+        ));
+    }
+    assert_eq!(state.dispatch_count.load(Ordering::Acquire), 0);
+    assert_eq!(event_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+    for (index, request) in [
+        None,
+        Some(PhyPreference::le_1m()),
+        Some(PhyPreference::le_2m()),
+        Some(PhyPreference::le_coded(crate::CodedPhyOption::S8)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(matches!(
+            gate.dispatch(PhyCommand {
                 command_id: CommandId {
                     value: index as u64 + 10
                 },

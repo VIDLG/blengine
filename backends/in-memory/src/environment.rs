@@ -22,17 +22,17 @@ use bleng_backend_kit::shared::{CompletedHistory, EventSink, Shared};
 use bleng_core::{
     AdapterSnapshot, AdapterState, AdoptPlatformCommand, AdvertisementObservation,
     AuthorizationState, BackendCapabilities, BackendError, BackendEventIngressHandle, BleBackend,
-    BleCommand, BleErrorCategory, BleEvent, BleEventError, BluetoothUuid, BondState,
+    BleCommand, BleErrorCategory, BleEvent, BleEventError, BlePhy, BluetoothUuid, BondState,
     CancelOperationRequest, CancelOutcome, CharacteristicProperties, CommandDispatchError,
     ConnectCommand, ConnectionId, ConnectionState, ConnectionStateResult, CreateBondCommand,
     DeviceQueryKind, DeviceRecord, DisconnectCommand, DiscoverGattCommand, GattCharacteristic,
     GattCharacteristicId, GattDatabase, GattDescriptor, GattDescriptorId, GattService,
     GattServiceId, GattSessionId, InitializeCommand, MtuCommand, MtuInfo, NotificationAction,
-    NotificationMode, NotificationModeRequest, NotificationState, PeripheralId, Platform,
-    QueryDevicesCommand, ReadCharacteristicCommand, ReadDescriptorCommand, ReadRssiCommand,
-    RefreshGattCacheCommand, RemoveBondCommand, ScanStopReason, ScanStopResult,
-    SetConnectionPriorityCommand, SetNotificationsCommand, StartScanCommand, StopScanCommand,
-    WriteCharacteristicCommand, WriteDescriptorCommand,
+    NotificationMode, NotificationModeRequest, NotificationState, PeripheralId, PhyCommand,
+    PhyInfo, PhyMask, Platform, QueryDevicesCommand, ReadCharacteristicCommand,
+    ReadDescriptorCommand, ReadRssiCommand, RefreshGattCacheCommand, RemoveBondCommand,
+    ScanStopReason, ScanStopResult, SetConnectionPriorityCommand, SetNotificationsCommand,
+    StartScanCommand, StopScanCommand, WriteCharacteristicCommand, WriteDescriptorCommand,
 };
 
 const FAKE_SERVICE_UUID: &str = "fff0";
@@ -77,6 +77,7 @@ const FAKE_MAX_MTU: u16 = 517;
 struct FakeLinkState {
     peripheral_id: u64,
     mtu: u16,
+    phy: PhyInfo,
     gatt_session: Option<GattSessionId>,
     subscription: Option<bleng_core::SubscriptionId>,
     gatt_values: HashMap<u64, Vec<u8>>,
@@ -88,6 +89,10 @@ impl FakeLinkState {
         Self {
             peripheral_id,
             mtu: FAKE_MAX_MTU,
+            phy: PhyInfo {
+                tx_phy: BlePhy::Le1m,
+                rx_phy: BlePhy::Le1m,
+            },
             gatt_session: None,
             subscription: None,
             gatt_values: HashMap::new(),
@@ -876,6 +881,51 @@ impl FakeBackend {
         })
     }
 
+    fn phy(&self, command: PhyCommand) -> Result<(), CommandDispatchError> {
+        fn negotiate(mask: PhyMask) -> BlePhy {
+            if mask.le2m {
+                BlePhy::Le2m
+            } else if mask.le1m {
+                BlePhy::Le1m
+            } else {
+                BlePhy::LeCoded
+            }
+        }
+        self.shared.act(|state, events| {
+            state.require_open()?;
+            let default_phy = PhyInfo {
+                tx_phy: BlePhy::Le1m,
+                rx_phy: BlePhy::Le1m,
+            };
+            let info = match command.request {
+                Some(pref) => {
+                    let negotiated = PhyInfo {
+                        tx_phy: negotiate(pref.tx),
+                        rx_phy: negotiate(pref.rx),
+                    };
+                    if let Some(link) = state.links.get_mut(&command.connection_id.value) {
+                        link.phy = negotiated;
+                    }
+                    negotiated
+                }
+                None => state
+                    .links
+                    .get(&command.connection_id.value)
+                    .map_or(default_phy, |link| link.phy),
+            };
+            events.push(BleEvent::PhyRead {
+                command_id: command.command_id,
+                connection_id: command.connection_id,
+                info,
+            });
+            events.push(BleEvent::CommandCompleted {
+                command_id: command.command_id,
+                error: None,
+            });
+            Ok(())
+        })
+    }
+
     fn set_connection_priority(
         &self,
         command: SetConnectionPriorityCommand,
@@ -1009,6 +1059,7 @@ impl BleBackend for FakeBackend {
             BleCommand::SetNotifications(command) => self.set_notifications(command),
             BleCommand::ReadRssi(command) => self.read_rssi(command),
             BleCommand::Mtu(command) => self.mtu(command),
+            BleCommand::Phy(command) => self.phy(command),
             BleCommand::SetConnectionPriority(command) => self.set_connection_priority(command),
             BleCommand::CreateBond(command) => self.create_bond(command),
             BleCommand::RemoveBond(command) => self.remove_bond(command),

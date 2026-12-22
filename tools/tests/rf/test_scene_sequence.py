@@ -16,7 +16,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from tools.rf import sequence
-from tools.rf.android_runner import MINIMUM_SCENARIO_SECONDS
+from tools.rf.android_session import MINIMUM_SCENARIO_SECONDS
 from tools.rf.evidence import SCENES
 
 ARGUMENTS = ["--device", "3ac5cc09", "--use-root"]
@@ -134,8 +134,6 @@ class SceneBudgetTests(unittest.TestCase):
     def test_session_budget_covers_full_tier_floors_and_clamps_to_max_total(
         self,
     ) -> None:
-        from tools.rf import manual_bonding
-
         full_order = sequence.select_tier(sequence.ORDER, "full")
         budget = sequence.session_budget(
             full_order, 480.0, preparation_seconds=30.0, max_total=2400.0
@@ -153,21 +151,6 @@ class SceneBudgetTests(unittest.TestCase):
             sequence.session_budget(
                 ("scan", "scan"), 100.0, preparation_seconds=30.0, max_total=2400.0
             )
-        steps_android = manual_bonding.manual_bonding_steps(
-            platform="android",
-            expected_local_name="RF-Test-A",
-            service_filter="fd600000-0000-4000-8000-000000000000",
-        )
-        self.assertTrue(any(s.get("id") == "create-bond" for s in steps_android))
-        self.assertTrue(any(s.get("id") == "remove-bond" for s in steps_android))
-        steps_ios = manual_bonding.manual_bonding_steps(
-            platform="ios",
-            expected_local_name="RF-Test-B",
-            service_filter="fd700000-0000-4000-8000-000000000000",
-        )
-        self.assertTrue(
-            any((s.get("status") or {}).get("bond") == "unsupported" for s in steps_ios)
-        )
 
 
 class RunTests(unittest.TestCase):

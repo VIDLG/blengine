@@ -36,8 +36,8 @@ pub use gatt::{
     ForeignGattService,
 };
 pub use link::{
-    CentralBond, CentralConnectionPriority, CentralMtu, CentralRefreshGattCache, CentralRssi,
-    ForeignBondProgress,
+    CentralBond, CentralConnectionPriority, CentralMtu, CentralPhy, CentralRefreshGattCache,
+    CentralRssi, ForeignBondProgress,
 };
 pub use notification::{
     CentralNotificationDisable, CentralNotifications, ForeignNotificationBatch,

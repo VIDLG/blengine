@@ -25,7 +25,7 @@ sequenceDiagram
     participant Host as 宿主机编排器 (tools.rf)
     participant App as 手机端宿主 (RN / Flutter / Tauri)
     participant UI as 置顶机器节点 (run-status 与账本)
-    participant DK as nRF52840 v2 外设 (串口 BTP)
+    participant DK as nRF52840 外设 (nrfix COBS)
 
     Host->>DK: 获取独占租约 + 在线核验固件契约 + 开启广播
     Host->>App: 校验候选包身份 + 原子推送 bleng-scene.json
@@ -36,7 +36,7 @@ sequenceDiagram
             Host->>DK: 触发发包 / 预埋写拒绝 / 对端主动断链
             Host-->>App: 原子写入 handoff-ack
         end
-        UI-->>App: 读取 38 字段 run-status 与 action-ledger
+        UI-->>App: 读取 42 字段 run-status 与 action-ledger
     end
     App-->>Host: 原子落盘 bleng-scene-receipt.json
     Host->>Host: 归还双端租约 + 封存 result.json 与 manifest.json
@@ -52,7 +52,7 @@ flowchart TD
         Nav["全局导航与 Start / Close"]
         Cmd["场景操作按钮与输入框"]
         Out["最新单条观测摘要"]
-        Proj["38 字段状态与动作账本"]
+        Proj["42 字段状态与动作账本"]
     end
 
     subgraph Scroll["可滚动人类阅读区 (workbench-content ScrollView)"]

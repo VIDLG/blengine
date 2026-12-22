@@ -184,6 +184,8 @@ function createFakeClient(overrides: Partial<TauriBlengClient> = {}): {
       cap({ mtu: 247, maximumWriteWithResponse: 244, maximumWriteWithoutResponse: 244 }),
     beginRequestMtu: async () =>
       cap({ mtu: 247, maximumWriteWithResponse: 244, maximumWriteWithoutResponse: 244 }),
+    beginQueryPhy: async () => cap({ txPhy: "le1m", rxPhy: "le1m" }),
+    beginRequestPhy: async () => cap({ txPhy: "le2m", rxPhy: "le2m" }),
     beginSetConnectionPriority: async () => cap(undefined),
     beginGattCacheRefresh: async () => cap(undefined),
     beginDeviceQuery: async () => cap(devices),
@@ -498,6 +500,10 @@ describe("Tauri RN-aligned SceneHarness", () => {
     expect(parseRunStatus(ctrl.getSnapshot().runStatus).mtuQueryTotal).toBe("1");
     await ctrl.requestMtu();
     await ctrl.queryMtu();
+    await ctrl.queryPhy();
+    expect(parseRunStatus(ctrl.getSnapshot().runStatus).phyQueryTotal).toBe("1");
+    await ctrl.requestPhy();
+    await ctrl.queryPhy();
     await ctrl.requestHighPriority();
     await ctrl.refreshGattCache();
     status = parseRunStatus(ctrl.getSnapshot().runStatus);
@@ -505,6 +511,10 @@ describe("Tauri RN-aligned SceneHarness", () => {
     expect(status.mtuWrites).toBe("244/244");
     expect(status.mtuQueryTotal).toBe("2");
     expect(status.mtuRequest).toBe("done");
+    expect(status.phy).toBe("done");
+    expect(status.phyValue).toBe("le1m/le1m");
+    expect(status.phyQueryTotal).toBe("2");
+    expect(status.phyRequest).toBe("done");
     expect(status.priority).toBe("done");
     expect(status.refresh).toBe("done");
     expect(status.gatt).toBe("none");

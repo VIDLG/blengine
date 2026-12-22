@@ -78,6 +78,22 @@ fn scanner_tuning_keeps_the_callers_choice() {
 }
 
 #[test]
+fn connection_phy_masks_options_and_values_map_to_android_constants() {
+    assert_eq!(phy_mask(PhyMask::le_1m()), 1);
+    assert_eq!(phy_mask(PhyMask::le_2m()), 2);
+    assert_eq!(phy_mask(PhyMask::le_coded()), 4);
+    assert_eq!(phy_mask(PhyMask::all()), 7);
+    assert_eq!(coded_phy_option(CodedPhyOption::NoPreferred), 0);
+    assert_eq!(coded_phy_option(CodedPhyOption::S2), 1);
+    assert_eq!(coded_phy_option(CodedPhyOption::S8), 2);
+    assert_eq!(decode_phy(1), Some(BlePhy::Le1m));
+    assert_eq!(decode_phy(2), Some(BlePhy::Le2m));
+    assert_eq!(decode_phy(3), Some(BlePhy::LeCoded));
+    assert_eq!(decode_phy(0), None);
+    assert_eq!(decode_phy(4), None);
+}
+
+#[test]
 fn gatt_status_distinguishes_att_and_connection_codes() {
     let unlikely = gatt_status_error(0x0e, true);
     assert_eq!(unlikely.category, BleErrorCategory::Gatt);

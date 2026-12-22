@@ -43,6 +43,12 @@ pub enum AuthorizationState {
     Authorized,
 }
 
+pub enum BlePhy {
+    Le1m,
+    Le2m,
+    LeCoded,
+}
+
 pub struct BluetoothUuid {
     pub value: String,
 }
@@ -67,6 +73,12 @@ pub struct CharacteristicProperties {
     pub writable_without_response: bool,
     pub notifiable: bool,
     pub indicatable: bool,
+}
+
+pub enum CodedPhyOption {
+    NoPreferred,
+    S2,
+    S8,
 }
 
 pub struct CompanionPresence {
@@ -150,6 +162,23 @@ pub struct OperationFailure {
     pub code: String,
     pub message: String,
     pub platform_details: Option<PlatformErrorDetails>,
+}
+
+pub struct PhyInfo {
+    pub tx_phy: BlePhy,
+    pub rx_phy: BlePhy,
+}
+
+pub struct PhyMask {
+    pub le1m: bool,
+    pub le2m: bool,
+    pub le_coded: bool,
+}
+
+pub struct PhyPreference {
+    pub tx: PhyMask,
+    pub rx: PhyMask,
+    pub coded_option: CodedPhyOption,
 }
 
 pub enum Platform {

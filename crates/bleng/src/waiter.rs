@@ -15,7 +15,7 @@ use std::{
 use bleng_core::{
     AdapterSnapshot, BleEventError, BondState, CommandDispatchError, CommandId, ConnectionId,
     GattCharacteristicId, GattDatabase, GattDescriptorId, GattSessionId, MtuInfo, NotificationMode,
-    PeripheralId, SubscriptionId,
+    PeripheralId, PhyInfo, SubscriptionId,
 };
 use tokio::sync::oneshot;
 
@@ -32,6 +32,7 @@ pub(crate) enum WaiterSuccess {
     Disconnected(ConnectionId),
     RssiRead(ConnectionId, i16),
     MtuRead(ConnectionId, MtuInfo),
+    PhyRead(ConnectionId, PhyInfo),
     ConnectionPriorityAccepted(ConnectionId),
     GattCacheRefreshed(ConnectionId),
     BondState(ConnectionId, BondState),

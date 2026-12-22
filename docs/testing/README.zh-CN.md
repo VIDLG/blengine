@@ -20,7 +20,7 @@
 - **`just flutter::*`**：`generated-check`、离线全套门禁（`gate`：绑定新鲜度 + 三个工程 `dart analyze --fatal-infos` + 单测/组件测试）、macOS 应用链接检查（`consumer-macos-build`）与独立 dylib 测试（`macos-smoke`）、Android R8 混淆 DEX 接缝审计（`consumer-android-minify`）、iOS 真机自动签名构建（`consumer-ios-device-build`）及 Android/iOS 托管 18 场景 RF 序列。
 - **`just tauri::*`**：Tauri 插件与 workbench/quickstart 门禁（`gate`、`scenes`、`apple-*`、`android-*`、`ios-*`）。
 - **`just desktop::*`**：桌面 CLI/守护进程（`examples/desktop/cli`）、共享 `frontends/dashboard` 构建校验与 Playwright 真实 Chrome E2E（`desktop-e2e`）。
-- **`just android::*` / `just apple::*` / `just peripheral::*`**：SDK/签名预检、陈旧租约回收与独立 **nRF52840 Multifunction Fault v2 + BTP** 外设体检。
+- **`just android::*` / `just apple::*` / `just peripheral::*`**：SDK/签名预检、陈旧租约回收与独立 **nRF52840 Rust/Embassy（`nrfix`）** 外设体检。
 - **`just package::*`**：本地 `dist/` 交付包构建、新鲜度与下游安装冒烟（`all`、`maven`、`apple`、`verify`、`stale`、`smoke`、`gate`、`release`）。
 
 ## 三端行为契约

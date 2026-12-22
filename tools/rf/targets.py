@@ -1,9 +1,8 @@
-"""Scene targets derived from the fixture profile, never from a scene constant.
+"""Scene targets derived from the frozen fixture profile, never from a scene constant.
 
-Every managed scene has to name the characteristic it acts on and, where it writes, the
-payload it sends. Both are facts of the profile the host already leased: a scene that
-declared its own UUID, mode or byte would be asserting something the fixture may refuse,
-and a host that could not prove which role it drove.
+Every managed scene names the characteristic it acts on and, where it writes, the
+payload it sends. Both are facts of the frozen profile: a scene that declared its own
+UUID, mode or byte would be asserting something the fixture may refuse.
 
 Nothing here touches a device, a driver or an evidence bundle. The drivers consume these
 derivations; the profile stays the only source.
@@ -11,15 +10,14 @@ derivations; the profile stays the only source.
 
 from __future__ import annotations
 
-from nrfix.fixture.session import FixtureSession
-from nrfix.profile import PROPERTY_BITS, ProfilePlan
+from tests.peripherals.nrf52840.fixture_profile import PROPERTY_BITS, ProfileView
 
 # Deterministic 64-byte ASCII payload (> 20-byte default ATT MTU-3 limit, fits cleanly within
 # a single post-negotiation ATT PDU on both Android 248/248 and iOS 512/248).
 LARGE_MTU_PAYLOAD = "0123456789abcdef" * 4
 
 
-def probe_target(a: ProfilePlan, b: ProfilePlan | None = None) -> dict[str, str]:
+def probe_target(a: ProfileView, b: ProfileView | None = None) -> dict[str, str]:
     """Bind one probe to a read-only role and the exact names advertised by its peers."""
     read = a.characteristic_for_role("read-only")
     if (
@@ -48,20 +46,8 @@ def probe_target(a: ProfilePlan, b: ProfilePlan | None = None) -> dict[str, str]
     return target
 
 
-def subscription_target(
-    plan: FixtureSession, characteristic_role: str
-) -> tuple[str, str, str]:
-    """Derive one subscription target from the fixture profile alone.
-
-    The scene never hardcodes a characteristic UUID, a mode or a payload: the
-    profile is the only source. The App requests exactly the mode a characteristic
-    advertises, so the mode this scene must see follows those same properties.
-    """
-    return profile_subscription(plan.profile_plan, characteristic_role)
-
-
 def profile_subscription(
-    profile: ProfilePlan, characteristic_role: str
+    profile: ProfileView, characteristic_role: str
 ) -> tuple[str, str, str]:
     characteristic = profile.characteristic_for_role(characteristic_role)
     if characteristic.properties & PROPERTY_BITS["notify"]:
@@ -78,14 +64,14 @@ def profile_subscription(
     return characteristic.uuid, mode, profile.notification_value.hex()
 
 
-def read_only_target(
-    plan: FixtureSession, characteristic_role: str
-) -> tuple[str, bytes]:
-    """Derive a read-only target and its provisioned value from the fixture profile alone."""
-    return _read_target(plan.profile_plan, characteristic_role)
+def subscription_target(
+    profile: ProfileView, characteristic_role: str
+) -> tuple[str, str, str]:
+    """Derive one subscription target from the fixture profile alone."""
+    return profile_subscription(profile, characteristic_role)
 
 
-def _read_target(profile: ProfilePlan, characteristic_role: str) -> tuple[str, bytes]:
+def _read_target(profile: ProfileView, characteristic_role: str) -> tuple[str, bytes]:
     characteristic = profile.characteristic_for_role(characteristic_role)
     if not characteristic.properties & PROPERTY_BITS["read"]:
         raise ValueError(
@@ -98,24 +84,14 @@ def _read_target(profile: ProfilePlan, characteristic_role: str) -> tuple[str, b
     return characteristic.uuid, characteristic.initial_value
 
 
-def read_write_target(
-    plan: FixtureSession, characteristic_role: str
+def read_only_target(
+    profile: ProfileView, characteristic_role: str
 ) -> tuple[str, bytes]:
-    """Derive the read/write target and its provisioned value from the profile alone.
-
-    The scene never names a characteristic: the profile is the only source, and a role that
-    is not both readable and writable is a profile defect rather than something the scene
-    works around.
-
-    The provisioned value is returned for its *length*, not as an expected reading. The
-    tester stores an attribute value of one length and rejects a longer write with
-    `invalid attribute length`, so the fixture — not the scene — decides how many bytes a
-    legal write has. What the peer reports when read stays an observation.
-    """
-    return _write_target(plan.profile_plan, characteristic_role)
+    """Derive a read-only target and its provisioned value from the fixture profile alone."""
+    return _read_target(profile, characteristic_role)
 
 
-def _write_target(profile: ProfilePlan, characteristic_role: str) -> tuple[str, bytes]:
+def _write_target(profile: ProfileView, characteristic_role: str) -> tuple[str, bytes]:
     characteristic = profile.characteristic_for_role(characteristic_role)
     if not characteristic.properties & PROPERTY_BITS["read"]:
         raise ValueError(
@@ -134,19 +110,18 @@ def _write_target(profile: ProfilePlan, characteristic_role: str) -> tuple[str, 
     return characteristic.uuid, characteristic.initial_value
 
 
-# Printable ASCII the App's write input can carry, in preference order. The payload byte is
-# chosen from this set so the value written is never the value the peer already holds.
+def read_write_target(
+    profile: ProfileView, characteristic_role: str
+) -> tuple[str, bytes]:
+    """Derive the read/write target and its provisioned value from the profile alone."""
+    return _write_target(profile, characteristic_role)
+
+
 _WRITE_BYTES = b"789abcdef"
 
 
 def _io_write_payload(initial_value: bytes) -> bytes:
-    """A legal, printable payload of exactly the length this fixture provisions.
-
-    The length is a fixture fact: the tester rejects a write longer than the value it
-    currently holds, and a scene that chose its own length would be guessing. The byte is
-    chosen to differ from the peer's provisioned value so the read-back proves that the
-    write reached the peer's store rather than echoing it.
-    """
+    """A legal, printable payload of exactly the length this fixture provisions."""
     if not initial_value:
         raise ValueError("fixture provisions no value to write over")
     if len(initial_value) > 16:
@@ -182,32 +157,22 @@ def _io_write_no_response_payload(initial_value: bytes, first_payload: bytes) ->
     )
 
 
-def io_target(plan: FixtureSession, characteristic_role: str) -> tuple[str, bytes]:
-    """The read/write target and the exact payload a scene writes to it.
-
-    The characteristic is named by the profile, the write length is what the fixture
-    provisions, and the bytes differ from the provisioned value so a read-back can prove the
-    peer stored the write. A lane that repeated any part of this would be inventing a
-    payload the fixture may refuse.
-    """
+def io_target(profile: ProfileView, characteristic_role: str) -> tuple[str, bytes]:
+    """The read/write target and the exact payload a scene writes to it."""
     characteristic_uuid, provisioned_value = read_write_target(
-        plan, characteristic_role
+        profile, characteristic_role
     )
     return characteristic_uuid, _io_write_payload(provisioned_value)
 
 
-def advertising_service_data(plan: FixtureSession) -> tuple[str, bytes] | None:
-    """The service-data section the fixture advertises, straight from the profile.
-
-    A scene asserts what the peer really sent, so this is the profile's declaration rather than a
-    constant in the driver — the same rule the characteristic targets follow.
-    """
-    return plan.profile_plan.service_data
+def advertising_service_data(profile: ProfileView) -> tuple[str, bytes] | None:
+    """The service-data section the fixture advertises, straight from the profile."""
+    return profile.service_data
 
 
-def advertising_manufacturer_data(plan: FixtureSession) -> tuple[int, bytes] | None:
+def advertising_manufacturer_data(profile: ProfileView) -> tuple[int, bytes] | None:
     """The manufacturer-data section the fixture advertises, straight from the profile."""
-    return plan.profile_plan.manufacturer_data
+    return profile.manufacturer_data
 
 
 SceneTargets = tuple[
@@ -215,12 +180,8 @@ SceneTargets = tuple[
 ]
 
 
-def derive_scene_targets(plan: FixtureSession, scene: object) -> SceneTargets:
-    return derive_profile_targets(plan.profile_plan, scene)
-
-
-def derive_profile_targets(profile: ProfilePlan, scene: object) -> SceneTargets:
-    """Derive the same targets for a managed session and a frozen native profile."""
+def derive_profile_targets(profile: ProfileView, scene: object) -> SceneTargets:
+    """Derive the scene targets from a frozen profile."""
     from tools.rf.driver import GATT_TARGET_KEYS, SUBSCRIPTION_KINDS
 
     kind = scene.kind
@@ -275,6 +236,9 @@ def derive_profile_targets(profile: ProfilePlan, scene: object) -> SceneTargets:
     return sub, gatt, profile.service_data, profile.local_name
 
 
+derive_scene_targets = derive_profile_targets
+
+
 __all__ = [
     "LARGE_MTU_PAYLOAD",
     "advertising_manufacturer_data",
@@ -282,6 +246,8 @@ __all__ = [
     "derive_profile_targets",
     "derive_scene_targets",
     "io_target",
+    "probe_target",
+    "profile_subscription",
     "read_only_target",
     "read_write_target",
     "subscription_target",

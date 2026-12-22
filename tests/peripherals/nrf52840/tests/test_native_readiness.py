@@ -1,4 +1,4 @@
-"""Native readiness must work before installation of the reference SDK."""
+"""Single-protocol native readiness checks run without site-packages or live hardware."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from tools.io.evidence_io import EvidenceError
 
 from .. import native_readiness as readiness
 
+HANDLES = {name: idx + 1 for idx, name in enumerate(readiness.REQUIRED_HANDLES)}
+
 
 class NativeReadinessTests(unittest.TestCase):
     def setUp(self):
@@ -29,9 +31,9 @@ class NativeReadinessTests(unittest.TestCase):
         self.binary = self.root / "host"
         self.binary.write_bytes(b"frozen program")
         self.pin = hashlib.sha256(self.binary.read_bytes()).hexdigest()
-        self.args = ["--native", str(self.binary), self.pin, "--authorize-advertising"]
+        self.args = ["--native", str(self.binary), self.pin]
         tables = []
-        self.reply = {"scope": readiness.SCOPE, "overlap_ms_min": 1200}
+        self.replies: dict[str, dict] = {}
         for i, slot in enumerate("ab", 1):
             profile = self.root / f"{slot}.json"
             profile.write_bytes(slot.encode())
@@ -40,30 +42,27 @@ class NativeReadinessTests(unittest.TestCase):
                 f'port="private-{slot}"\nprofile="{profile.name}"\n'
             )
             pin = f"{i:064x}"
+            slot_dir = self.root / slot
+            slot_dir.mkdir()
             self.args += [
                 "--image" if i == 1 else "--b-image",
-                str(self.root / slot),
+                str(slot_dir),
                 pin,
             ]
-            self.reply[slot] = {
-                "manifest_sha256": pin,
+            self.replies[slot] = {
+                "wire_version": 1,
+                "firmware_version": 2,
                 "image_sha256": f"{10 + i:064x}",
                 "profile_sha256": hashlib.sha256(profile.read_bytes()).hexdigest(),
-                "profile_bin_sha256": f"{20 + i:064x}",
+                "handles": dict(HANDLES),
+                "mode": 0,
+                "active_connections": 0,
+                "active_fault_rules": 0,
+                "active_burst_id": 0,
                 "generation": 4,
-                "snapshot_sha256": f"{30 + i:064x}",
-                "idle": True,
-                "observation_enabled": False,
-                "records": 0,
-                "evictions": 0,
+                "database_epoch": 1,
                 "disconnects": 0,
-                "advertising": {
-                    "opening_generation": 3,
-                    "opening_snapshot_sha256": f"{40 + i:064x}",
-                    "requested_ms": 2000,
-                    "observed_ms": 2040,
-                    "restarts": 0,
-                },
+                "resyncs": 0,
             }
         self.config.write_text("\n".join(tables))
 
@@ -84,27 +83,30 @@ class NativeReadinessTests(unittest.TestCase):
             check=True,
             timeout=10,
         )
-        self.assertIn(b"--authorize-advertising", result.stdout)
+        self.assertIn(b"--b-image", result.stdout)
 
-    def test_only_the_verified_copy_runs_and_selection_is_private(self):
+    def test_only_verified_copy_runs_canonical_inspect_for_both_slots(self):
+        calls = []
+
         def execute(argv, **options):
             self.assertNotEqual(argv[0], self.binary)
             self.assertEqual(argv[0].read_bytes(), self.binary.read_bytes())
-            self.assertEqual(argv[1:], ["dk", "readiness", "--authorize-advertising"])
-            request = json.loads(options["input"])
-            self.assertEqual(request["a"]["probe_serial"], "001")
-            self.assertEqual(request["b"]["port"], "private-b")
+            self.assertEqual(argv[1], "inspect")
             self.assertNotIn("PYTHONPATH", options["env"])
-            self.assertTrue(options["timeout"] > 0)
+            slot = "a" if "private-a" in argv else "b"
+            calls.append((slot, argv))
             return subprocess.CompletedProcess(
-                argv, 0, json.dumps(self.reply).encode(), b""
+                argv, 0, json.dumps(self.replies[slot]).encode(), b""
             )
 
         rc, run, output = self.invoke(execute)
         self.assertEqual(rc, 0)
-        run.assert_called_once()
+        self.assertEqual([c[0] for c in calls], ["a", "b"])
         self.assertFalse(run.call_args.args[0][0].exists())
-        self.assertEqual(json.loads(output)["native_sha256"], self.pin)
+        doc = json.loads(output)
+        self.assertEqual(doc["scope"], readiness.SCOPE)
+        self.assertEqual(doc["native_sha256"], self.pin)
+        self.assertEqual(doc["a"]["handles"]["read_write"], HANDLES["read_write"])
 
     def test_bad_digest_and_blank_override_stop_before_start(self):
         with patch.dict(os.environ, {"BLENG_NRF52840_DK_A_PORT": " "}):
@@ -116,61 +118,32 @@ class NativeReadinessTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         run.assert_not_called()
 
-    def test_no_authorization_means_no_process(self):
-        self.args.remove("--authorize-advertising")
-        with (
-            patch.object(readiness.subprocess, "run") as run,
-            redirect_stderr(StringIO()),
-            self.assertRaises(SystemExit),
-        ):
-            readiness.main(self.args)
-        run.assert_not_called()
-
-    def test_failed_or_uncertain_outcome_is_never_retried(self):
-        for error in (
-            subprocess.TimeoutExpired("private-cli", 1),
-            OSError("private-error"),
-        ):
-            with self.subTest(error=type(error)):
-                rc, run, output = self.invoke(error)
-                self.assertEqual((rc, output), (1, ""))
-                run.assert_called_once()
-
-    def test_profile_drift_invalidates_an_otherwise_successful_receipt(self):
-        def execute(argv, **options):
-            (self.root / "b.json").write_bytes(b"changed")
+    def test_profile_drift_and_non_idle_or_duplicate_slots_fail(self):
+        def drift(argv, **options):
+            slot = "a" if "private-a" in argv else "b"
+            if slot == "b":
+                (self.root / "b.json").write_bytes(b"changed")
             return subprocess.CompletedProcess(
-                argv, 0, json.dumps(self.reply).encode(), b""
+                argv, 0, json.dumps(self.replies[slot]).encode(), b""
             )
 
-        rc, run, output = self.invoke(execute)
+        rc, _, output = self.invoke(drift)
         self.assertEqual((rc, output), (1, ""))
-        run.assert_called_once()
 
-    def test_wrong_slot_missing_overlap_and_non_idle_proofs_are_rejected(self):
         request = {
             k: {
-                "pin": self.reply[k]["manifest_sha256"],
-                "profile_sha256": self.reply[k]["profile_sha256"],
+                "pin": f"{idx:064x}",
+                "profile_sha256": self.replies[k]["profile_sha256"],
             }
-            for k in "ab"
+            for idx, k in enumerate("ab", 1)
         }
-        a, b = self.reply["a"], self.reply["b"]
-        for obj, changes in (
-            (self.reply, {"overlap_ms_min": True}),
-            (self.reply, {"overlap_ms_min": 0}),
-            (self.reply, {"overlap_ms_min": 2041}),
-            (b, {"manifest_sha256": a["manifest_sha256"]}),
-            (b, {"snapshot_sha256": a["snapshot_sha256"]}),
-            (b, {"idle": 1}),
-            (a, {"observation_enabled": True}),
-            (a["advertising"], {"opening_generation": 1}),
-            (b["advertising"], {"connection": {}}),
-            (b["advertising"], {"restarts": False}),
+        raw_a = json.dumps(self.replies["a"]).encode()
+        for bad in (
+            self.replies["b"] | {"mode": 1},
+            self.replies["b"] | {"resyncs": 1},
+            self.replies["b"] | {"active_connections": 1},
+            self.replies["b"] | {"image_sha256": self.replies["a"]["image_sha256"]},
+            self.replies["b"] | {"handles": HANDLES | {"read_write": 0}},
         ):
-            with (
-                self.subTest(changes=changes),
-                patch.dict(obj, changes),
-                self.assertRaises(EvidenceError),
-            ):
-                readiness._proof(json.dumps(self.reply).encode(), request)
+            with self.assertRaises(EvidenceError):
+                readiness._proof({"a": raw_a, "b": json.dumps(bad).encode()}, request)

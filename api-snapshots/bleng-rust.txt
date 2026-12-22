@@ -65,6 +65,8 @@ impl CentralConnection {
     pub fn begin_read_rssi(&self) -> Result<Arc<CentralRssi>, BlengFfiError>;
     pub fn begin_request_mtu(&self, mtu: u16) -> Result<Arc<CentralMtu>, BlengFfiError>;
     pub fn begin_query_mtu(&self) -> Result<Arc<CentralMtu>, BlengFfiError>;
+    pub fn begin_query_phy(&self) -> Result<Arc<CentralPhy>, BlengFfiError>;
+    pub fn begin_request_phy(&self, preference: PhyPreference,) -> Result<Arc<CentralPhy>, BlengFfiError>;
     pub fn begin_set_connection_priority(&self, priority: ConnectionPriority,) -> Result<Arc<CentralConnectionPriority>, BlengFfiError>;
     pub fn begin_create_bond(&self, pin: Option<String>,) -> Result<Arc<CentralBond>, BlengFfiError>;
     pub fn begin_remove_bond(&self) -> Result<Arc<CentralBond>, BlengFfiError>;
@@ -170,6 +172,13 @@ impl CentralPeripheral {
     pub fn same_peripheral(&self, other: Arc<Self>) -> bool;
     pub fn key(&self) -> String;
     pub fn local_name(&self) -> Option<String>;
+}
+
+pub struct CentralPhy;
+
+impl CentralPhy {
+    pub async fn wait(&self, timeout_ms: u32) -> Result<PhyInfo, BlengFfiError>;
+    pub async fn cancel(&self) -> Result<CancelOutcome, BlengFfiError>;
 }
 
 pub struct CentralPlatformAdoption;

@@ -351,6 +351,152 @@ pub struct MtuInfo {
     pub maximum_write_without_response: Option<u16>,
 }
 
+/// Active or preferred Bluetooth LE physical layer (PHY) modulation for a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum::Display)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[strum(serialize_all = "camelCase")]
+pub enum BlePhy {
+    /// 1 Msym/s uncoded PHY (baseline BLE 4.x/5.x).
+    Le1m,
+    /// 2 Msym/s uncoded PHY (BLE 5.0 high-throughput mode).
+    Le2m,
+    /// Long-range forward-error-corrected PHY (BLE 5.0 Coded PHY).
+    LeCoded,
+}
+
+/// Coding scheme preference when LE Coded PHY is enabled in a [`PhyPreference`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, strum::Display)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[strum(serialize_all = "camelCase")]
+pub enum CodedPhyOption {
+    /// No coding preference between S=2 and S=8.
+    #[default]
+    NoPreferred,
+    /// Prefer S=2 coding (500 kbps).
+    S2,
+    /// Prefer S=8 coding (125 kbps, longest range).
+    S8,
+}
+
+/// Bit-free set of preferred PHYs for one link direction (TX or RX).
+///
+/// At least one PHY must be enabled when submitting a [`PhyPreference`]; an all-false mask is
+/// refused by contract validation before reaching any backend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PhyMask {
+    #[cfg_attr(feature = "wire", serde(default))]
+    pub le1m: bool,
+    #[cfg_attr(feature = "wire", serde(default))]
+    pub le2m: bool,
+    #[cfg_attr(feature = "wire", serde(default))]
+    pub le_coded: bool,
+}
+
+impl PhyMask {
+    pub const fn le_1m() -> Self {
+        Self {
+            le1m: true,
+            le2m: false,
+            le_coded: false,
+        }
+    }
+
+    pub const fn le_2m() -> Self {
+        Self {
+            le1m: false,
+            le2m: true,
+            le_coded: false,
+        }
+    }
+
+    pub const fn le_coded() -> Self {
+        Self {
+            le1m: false,
+            le2m: false,
+            le_coded: true,
+        }
+    }
+
+    pub const fn all() -> Self {
+        Self {
+            le1m: true,
+            le2m: true,
+            le_coded: true,
+        }
+    }
+
+    pub const fn is_empty(self) -> bool {
+        !self.le1m && !self.le2m && !self.le_coded
+    }
+}
+
+/// Caller's preferred TX/RX PHY set and LE Coded option for an active connection.
+///
+/// Platforms that do not expose connection PHY negotiation (CoreBluetooth manages LE 2M
+/// automatically with no public API) reject the command with `CommandDispatchError::NotSupported`
+/// rather than silently pretending the preference was applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PhyPreference {
+    pub tx: PhyMask,
+    pub rx: PhyMask,
+    #[cfg_attr(feature = "wire", serde(default))]
+    pub coded_option: CodedPhyOption,
+}
+
+impl PhyPreference {
+    pub const fn symmetric(mask: PhyMask) -> Self {
+        Self {
+            tx: mask,
+            rx: mask,
+            coded_option: CodedPhyOption::NoPreferred,
+        }
+    }
+
+    pub const fn le_1m() -> Self {
+        Self::symmetric(PhyMask::le_1m())
+    }
+
+    pub const fn le_2m() -> Self {
+        Self::symmetric(PhyMask::le_2m())
+    }
+
+    pub const fn le_coded(coded_option: CodedPhyOption) -> Self {
+        Self {
+            tx: PhyMask::le_coded(),
+            rx: PhyMask::le_coded(),
+            coded_option,
+        }
+    }
+}
+
+/// Active TX and RX PHY reported by the platform for a connection.
+///
+/// This is the platform's snapshot from a query or negotiation callback, never an echo of the
+/// caller's requested preference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PhyInfo {
+    pub tx_phy: BlePhy,
+    pub rx_phy: BlePhy,
+}
+
 /// Requested link scheduling preference. This is the caller's request, not a measured link mode.
 ///
 /// Platforms that do not expose connection priority reject the command with

@@ -10,6 +10,104 @@
 > [`CHANGELOG.md`](CHANGELOG.md) 抽取对应版本说明，拼装进 GitHub Release 正文
 > （`dist/release/<version>/RELEASE.md`，英文置顶 + 中文折叠块）。
 
+## [Unreleased]
+
+## [0.5.0] - 2026-12-22
+
+### 新增
+
+- **全栈 BLE 连接 PHY 查询与协商 API（L0–L3，`BLENG_CONTRACT_VERSION` `8 → 9`，`PROTOCOL_VERSION` `11 → 12`）**：
+  - **L0（`bleng-core`）与 L2（`bleng`）**：新增 `BlePhy`（`Le1m`、`Le2m`、`LeCoded`）、
+    `CodedPhyOption`（`NoPreferred`、`S2`、`S8`）、`PhyMask`、`PhyPreference`、`PhyInfo`、双模式
+    `PhyCommand` / `BleCommand::Phy`、`BleEvent::PhyRead`、`OperationKind::Phy`、`PhyOperation`
+    及 `Bleng::begin_query_phy` / `Bleng::begin_request_phy`（经由串行链路 I/O 通道 `IoKind::Phy`）。
+  - **L1 平台后端**：Android 后端在 `BlengSeam.java`（R8 守护的 JNI 入口 `30/30`）上接入
+    `BluetoothGatt.readPhy()` / `setPreferredPhy()` 与 `onPhyRead` / `onPhyUpdate`，通过独立
+    `IoKey::{PhyRead, PhyUpdate}` 隔离对端自发 PHY 变更；Apple CoreBluetooth 诚实返回类型化
+    `CommandDispatchError::NotSupported`；`bleng-backend-in-memory` 维护每条连接的活跃 PHY 状态。
+  - **L3 集成、CLI、Dashboard 与移动端 RF**：在 `bleng-ffi`（`CentralPhy`）、`bleng-wire` /
+    `bleng-server`（`queryPhy` / `requestPhy` / `phy` 帧）、`bleng-desktop phy`、Tauri
+    （`begin_query_phy` / `begin_request_phy`，共 47 条命令）、React Native 与 Flutter 中统一暴露
+    `beginQueryPhy` / `beginRequestPhy` 及共享 `validatePhyPreference` 校验；重新生成 `ubrn`、
+    `uniffi-dart`、Apple C 符号锚点（`348` 个符号）、6 份受审 `api-snapshots/` 与
+    `abi-freeze-inventory.md`；并将 LE 2M PHY 查询与协商接入 RN / Flutter / Tauri 三端共享
+    `link-facts` 移动端 RF 场景（42 字段 `run-status`）与桌面 `tests/scenes/link-facts.json`
+    （Tauri + Playwright 端到端）场景。
+- **双层 RF 测试架构 — 第一层单轨 Rust 直连 RF 套件（`tests/rf-rust`，`bleng-rf-rust`）**：新增完全由
+  冻结 Profile 驱动的 Tokio 原生 Rust RF 集成测试 crate，唯一使用 `nrfix gatt` 全双工 COBS + CRC-32
+  协议并基于板端实时 `Hello.handles` 按角色名自动解析句柄，支持自动读取 `blengine.local.toml` 中的
+  DK-A/DK-B 配置，且 `Drop` 异常退出时自动优雅发送 `finish` 释放板端会话：
+  - `just test::rf-rust` 运行 **18 个与 `tools/scenes/catalog.py` 对齐的离线 `FakeBackend` 契约场景**，
+    覆盖 Profile 解析、`blengine.local.toml` 自动发现、扫描与负向服务过滤、GATT 与描述符读写、通知/指示、
+    `IndependentSnapshots` / `Exclusive` 冲突矩阵、GATT 会话失效、连接取消零幽灵链路、挂起读取消与通道恢复、
+    连接拒绝、`auto_connect` 契约、被动断链、双连接对端丢失、`adopt_platform` 免扫描重连、MTU/RSSI/
+    连接优先级/缓存刷新/配对绑定、单轨 `nrfix gatt` 协议与突发流 PRNG 校验及 `shutdown_checked()` 资源归零。
+  - `just test::rf-rust-apple`（`--features apple-backend`）运行 **21 个 macOS CoreBluetooth +
+    nRF52840 DK-A/DK-B 真机 RF 场景**，覆盖基础读写与写拒绝、写提交与读拒绝、CCC 启停拒绝、通知/指示流、
+    订阅期并发读、描述符读写与链路信息、挂起读取消（`NotCancellable` + `ResolveFault`）与通道恢复、
+    排队读取消（`CancelOutcome::Requested`）、5 秒 Apple I/O 看门狗超时退役、传输中被动断链
+    （`disconnect_on_capture`）与 `AbortFault`、Service Changed 失效与动态增删服务重发现、
+    LE 2M PHY 提速协商 + 大 MTU 读写/通知 + 16 包 `WriteWithoutResponse` 吞吐、不可连接恢复时的
+    `auto_connect` 自动重连、不可连接广播与连接取消、`adopt_platform` 免扫描重连、租约续期与突发流中止、
+    被动断链恢复、多轮重复恢复、双板对端丢失、32 包硬件突发流吞吐与完整性及动态广播/动态 GATT 变更。
+- **第二层共享单轨控制器与 Profile 加载器（`tests/peripherals/nrf52840/nrfix_controller.py`、
+  `tests/peripherals/nrf52840/fixture_profile.py`）**：
+  抽离跨桌面与 RF 编排共用的全双工 `nrfix gatt` NDJSON 控制器（`NrfixGattController` / `NativeGattOwner`，
+  覆盖 `arm-fault`、`resolve-fault`、`publish`、`end-link`、`renew-lease`、`update-advertising`、
+  `mutate-gatt` 与优雅 `finish`）以及优先对接纯 Rust PyO3 `nrfix.load_profile` 的 Profile 加载器，
+  并补充完整单元测试（`tools/tests/rf/test_nrfix_controller.py`），使 `tools/desktop/`、`probe_tauri.py`
+  与 `probe_native.py` 彻底解除对旧纯 Python `nrfix.profile` 的依赖。
+
+### 变更
+
+- **切换纯 Rust PyO3 `nrfix` wheel 并统一移动端单轨 RF 证据链**：
+  - 移除旧版纯 Python `nrfix-0.2.0-py3-none-any.whl` 与历史 `nrftest-0.2.0-py3-none-any.whl`，在
+    `pixi.toml`（`[target.osx-arm64.pypi-dependencies]`）固定纯 Rust PyO3 `abi3` wheel
+    （`nrfix-0.3.0-cp312-abi3-macosx_11_0_arm64.whl`）；全仓库生产 Python 代码彻底消除对旧
+    `nrfix.btp` / `nrfix.fixture` / `nrfix.profile` / `nrfix.resource_lease` 的全部依赖。
+  - 将 `tools/rf/driver.py`、`tools/rf/targets.py`、`tools/rf/managed_native.py`、`tools/rf/probe.py`、
+    `tools/rf/ios_runner.py`、`tools/rf/android_runner.py` 与 `tools/rf/evidence.py` 统一收口到
+    单轨 `nrfix gatt` + `nrfix inspect` 与 v2 封存证据链（每场景 `bundle.json` + 批次 `session.json`，
+    含前后置空闲巡检、SHA-256 制品钉死、故障终态校验与脱敏设备摘要）。
+  - 删除 25 个已退役的 BTP / DirectFixture / P0–P5 迁移对比模块（`tools/rf/{runner,fixture,
+    fault_evidence,peer_hold,probe_fixture,probe_service_changed,probe_subscribed,manual_bonding,
+    apple_watchdog,candidate_replay,candidate_apple,candidate_compare,native_apple,native_compare,
+    native_boundary,native_binding,native_advertising,native_reconnect,native_recovery,native_dual,
+    native_mobile,verify_native_mobile,managed_evidence}.py` 及 `tests/peripherals/nrf52840/support/
+    {hold_fixture,session_receipts}.py`）与对应过期测试，并移除退役的 `manual-bonding` 与
+    `apple-watchdog` Just 配方。
+- **桌面 RF 瘦身、移除 `bleak` 与双板就绪检查单轨化**：将桌面 Python RF 收敛为轻量级
+  UI/WebView/WebSocket 冒烟（`tools/desktop/native_basic.py` 与精简版 `tools/desktop/scene_host.py`），
+  退役 5 个与 Layer 1 Rust 套件重复的桌面 Python BLE 故障/订阅/恢复/双板运行器
+  （`tools/desktop/{native_faults,native_subscription,native_recovery,native_two_peers,
+  native_peer_loss}.py`）、9 个孤立的 `tests/scenes/radio-*.json` 计划、两层薄转发垫片
+  （`tools/desktop/native_fixture.py`、`tools/rf/android_runner.py`）及对应冗余 Just 配方；
+  从 `pixi.toml` 移除历史第三方蓝牙依赖 `bleak` 及旧脚本 `tools/rf/{scan_ble,verify_fixture}.py`；
+  删除 1,848 行孤立的旧文件标记 Apple RF 测试（`backends/apple/tests/{rf_gatt,rf_scan,
+  rf_timeout}.rs` 及 `common/`）；将 `tests/peripherals/nrf52840/native_readiness.py` 升级至单轨
+  `nrfix gatt` / `nrfix inspect`，移除指向已删除 `nrfix.fixture.capture` 的失效配方，并适配纯 Rust
+  PyO3 `nrfix.load_profile`（槽位身份漂移策略收口至 BLEngine 侧校验）。
+- **收紧 BLEngine 与 `nrfix` 职责边界**：将仅属 Central 侧的桌面宿主与回执校验收口到
+  `tools/desktop/scene_host.py`，将原生摘要与 JSON 校验收口到 `tools/rf/native_codec.py`，并将
+  多板本机配置校验迁入 `tests/peripherals/nrf52840/device_config.py`；移除旧版 DirectFixture 桌面
+  运行器（`tools/desktop/faults.py`、`tools/desktop/peer_loss.py`），解除活动原生 RF 入口对退役
+  迁移脚手架的耦合。
+
+### 移除
+
+- **清理退役 DirectFixture / 旧 BTP 封装、迁移期实验脚本与失效握手标记**：删除
+  `tests/peripherals/nrf52840/{direct_fixture,provider,multi_fixture,multi_fixture_peer_loss,desktop_fault,desktop_ccc_fault,candidate_peer}.py`、
+  P0–P5 迁移期实验与对比运行器（`tools/rf/{candidate_stream,mobile_compare,native_ack,native_change,native_retirement,native_stream,probe_ios_loss,probe_ios_restore,pyo3_apple,pyo3_held,pyo3_worker}.py`）
+  及 23 套过期单测、重复适配层 `tests/rf-rust/src/wire_fixture.rs`，并从
+  `tests/scenes/spec/handoffs.json` 移除无消费者使用的 `peer-withdraw` / `peer-return` 标记；
+  同步对齐 `tests/peripherals/nrf52840/inventory.py` 与纯 Rust `nrfix._native.dk_inventory()` 返回结构。
+- **P7 正式退役 Zephyr 测试夹具后端**：从 `python -m tools.rf` 移除 `--fixture-backend zephyr-v2`
+  与 `--reference-only`，并清理旧版手动 Zephyr/DirectFixture Just 入口（`desktop::apple-fixture`、
+  `tauri::radio-fixture*`、`tauri::apple-radio-scenes`、`tauri::apple-scene-coordinated`、
+  `tauri::apple-peer-loss`、`peripheral::nrf52840-zephyr-readiness`、`peripheral::nrf52840-direct-*`、
+  `peripheral::nrf52840-{doctor,ready,status,stop,desktop-session}`）。全部活动移动端与 macOS
+  桌面/Tauri RF 入口现唯一路由至固定摘要的 Rust/Embassy `nrfix` 原生夹具（`--fixture-backend native`）。
+
 ## [0.4.0] - 2026-12-21
 
 ### 变更

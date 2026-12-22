@@ -75,3 +75,29 @@ export interface BlengMtuInfo {
   maximumWriteWithResponse?: number
   maximumWriteWithoutResponse?: number
 }
+
+/** Active BLE physical layer reported by the platform. */
+export type BlengBlePhy = 'le1m' | 'le2m' | 'leCoded'
+
+/** Preferred LE Coded PHY coding scheme when `leCoded` is requested. */
+export type BlengCodedPhyOption = 'noPreferred' | 's2' | 's8'
+
+/** Bitmask of preferred BLE PHYs for one direction (at least one flag must be true). */
+export interface BlengPhyMask {
+  le1m: boolean
+  le2m: boolean
+  leCoded: boolean
+}
+
+/** Preferred TX/RX PHYs and optional LE Coded scheme for connection PHY negotiation. */
+export interface BlengPhyPreference {
+  tx: BlengPhyMask
+  rx: BlengPhyMask
+  codedOption: BlengCodedPhyOption
+}
+
+/** Active TX/RX PHYs reported by the platform for a live connection. */
+export interface BlengPhyInfo {
+  txPhy: BlengBlePhy
+  rxPhy: BlengBlePhy
+}

@@ -218,6 +218,14 @@ impl SessionContext<'_> {
             RequestMtu { connection, mtu } => {
                 self.mtu(self.connection(&connection)?, Some(mtu)).await?
             }
+            QueryPhy { connection } => self.phy(self.connection(&connection)?, None).await?,
+            RequestPhy {
+                connection,
+                preference,
+            } => {
+                self.phy(self.connection(&connection)?, Some(preference))
+                    .await?
+            }
             SetConnectionPriority {
                 connection,
                 priority,

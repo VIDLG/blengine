@@ -52,7 +52,7 @@ use bleng::{BackendChoice, Bleng, BlengError, ProviderError, ResourceSnapshot};
 use bleng_core::{
     AdapterSnapshot, AdvertisementObservation, BackendCapabilities, BackendError, BleBackend,
     ConnectionId, GattCharacteristicId, GattDescriptorId, GattSessionId, MAX_OPERATION_TIMEOUT_MS,
-    MtuInfo, OperationFailure, PeripheralId, ScanOptions, ScanSessionId, SubscriptionId,
+    MtuInfo, OperationFailure, PeripheralId, PhyInfo, ScanOptions, ScanSessionId, SubscriptionId,
 };
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, Stream, StreamExt};
@@ -842,6 +842,14 @@ pub(crate) fn parse_ids<const N: usize>(fields: [(&str, &str); N]) -> Result<[u6
 /// One MTU/payload snapshot. `None` means the platform did not report it, not `0`.
 fn mtu_frame(connection_id: u64, info: MtuInfo) -> ServerFrame {
     ServerFrame::Mtu {
+        connection: connection_id.to_string(),
+        info,
+    }
+}
+
+/// One active TX/RX PHY snapshot.
+fn phy_frame(connection_id: u64, info: PhyInfo) -> ServerFrame {
+    ServerFrame::Phy {
         connection: connection_id.to_string(),
         info,
     }

@@ -6,7 +6,7 @@ public static methods disappeared; on the RN host the same seam lost 29 of 30 an
 object could not be constructed. No compiler checks any of that — this reads the shipped dex.
 
 Input is an APK and a Java source file that declares the surface; output is one evidence line
-(`minified_seam=passed class=… methods=28/28`) and a non-zero exit when anything is missing.
+(`minified_seam=passed class=… methods=30/30`) and a non-zero exit when anything is missing.
 
 `--expect-minified` guards the gate itself: a non-minified APK would pass trivially, so the run
 also requires R8's obfuscated class names to be present.

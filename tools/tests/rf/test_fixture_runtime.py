@@ -72,7 +72,7 @@ class FixtureRuntimeTests(unittest.TestCase):
             site = Path(sys.argv[1]) / "site"
             sys.path.insert(0, str(site))
             sys.pycache_prefix = str(site / "old-cache")
-            src = site / "nrfix/btp/fault/types.py"
+            src = site / "nrfix/__init__.py"
             original = src.read_bytes()
             stale = b"raise AssertionError('stale SDK cache')"
             src.write_bytes(stale.ljust(len(original)))
@@ -82,18 +82,13 @@ class FixtureRuntimeTests(unittest.TestCase):
             os.utime(src, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             spec = importlib.util.spec_from_file_location("control", src)
             assert "stale SDK cache" in spec.loader.get_code("control").co_consts
-            sys.argv = ["tools.rf", "--help"]
-            try:
-                main()
-            except SystemExit as exit:
-                assert exit.code == 0
-            else:
-                raise AssertionError("the CLI never reached argument parsing")
-            from nrfix.btp.fault import types
-            assert Path(types.__file__) == src
-            assert types.REJECT_ATT_RESULT == 14
+            from tools import fixture_runtime as rt
+            with rt.rf_runtime():
+                import nrfix
+                assert Path(nrfix.__file__) == src
+                assert callable(nrfix.load_profile)
             assert sys.pycache_prefix == str(site / "old-cache")
-            assert not Path(types.__cached__).exists()
+            assert not Path(nrfix.__cached__).exists()
         """)
 
     def test_both_entry_points_diagnose_preimported_sdk(self):
@@ -157,8 +152,8 @@ class FixtureRuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "files differ"):
                 runtime.runtime_identity(self.repo)
             extra.unlink()
-            (site / "nrfix/btp/session.py").write_text("# stale runtime\n", "utf-8")
-            with self.assertRaisesRegex(ValueError, "session.py differs"):
+            (site / "nrfix/__init__.py").write_text("# stale runtime\n", "utf-8")
+            with self.assertRaisesRegex(ValueError, "__init__.py differs"):
                 runtime.runtime_identity(self.repo)
 
     def _build_synthetic_native_wheel(

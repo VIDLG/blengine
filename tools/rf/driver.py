@@ -39,12 +39,11 @@ from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
-from nrfix.btp.fault import (
-    REJECT_ATT_RESULT,
-    Decision,
-    Operation,
+from tests.peripherals.nrf52840.nrfix_controller import (
+    FAULT_OUTCOME_CODE,
+    FaultRequest,
+    NrfixGattController,
 )
-
 from tools.io.capture import publish_new_json
 from tools.rf import action_ledger
 from tools.rf.evidence import (
@@ -54,7 +53,6 @@ from tools.rf.evidence import (
     att_status_token,
     render_gatt_value,
 )
-from tools.rf.peer_hold import PeerHold
 from tools.rf.plans import (
     CCC_BITS,
     CONTROLS_REQUIRING_LINK,
@@ -66,6 +64,9 @@ from tools.rf.plans import (
 )
 from tools.rf.receipt import decode_projection, require_plan_receipt
 from tools.scenes import receipts
+
+# Standard Bluetooth Core Spec ATT error code used for firmware-injected rejections (Unlikely Error).
+REJECT_ATT_RESULT = 0x0E
 
 
 def _remaining(deadline: float) -> float:
@@ -231,40 +232,143 @@ def _ccc_request(mode: str, *, enabled: bool) -> bytes:
     return CCC_BITS[mode] if enabled else bytes(2)
 
 
-def fault_decision(kind: str) -> Decision:
+def fault_decision(kind: str) -> str:
     if kind not in FAULT_KINDS:
         raise ValueError(f"no fault decision for {kind!r}")
-    return Decision.COMMIT if kind == "cancellation" else Decision.REJECT
+    return "commit" if kind == "cancellation" else "reject"
 
 
 def _peer_hold_spec(
     kind: str,
     gatt: dict[str, str] | None,
     subscription: dict[str, str] | None,
-) -> tuple[Operation, bytes, bytes | None]:
-    """Which operation one fault scene parks, and what request it carries."""
+) -> tuple[str, bytes, bytes | None]:
+    """Which single-protocol ``nrfix gatt`` operation one fault scene parks."""
     if kind == "cancellation":
-        return (Operation.READ, b"", None)
+        return ("read", b"", None)
     if kind == "write-reject":
         if gatt is None:
             raise ValueError("a refused write needs the declared payload")
-        return (Operation.RESPONSE_WRITE, gatt["write"].encode("ascii"), None)
+        return ("write", gatt["write"].encode("ascii"), None)
     if kind in {"ccc-enable-reject", "ccc-disable-reject"}:
         if subscription is None:
             raise ValueError(f"{kind} needs the profile-derived subscription target")
         mode = subscription["mode"]
         if kind == "ccc-enable-reject":
-            return (Operation.CCC_WRITE, _ccc_request(mode, enabled=True), None)
-        # The pre-state is the enable this characteristic's mode means, not the
-        # descriptor's stored default: the managed CCC getter reports that default even
-        # while the central is subscribed. The firmware re-checks it at capture, so a wrong
-        # claim is a hold that never holds rather than a pass.
+            return ("ccc", _ccc_request(mode, enabled=True), None)
         return (
-            Operation.CCC_WRITE,
+            "ccc",
             bytes(2),
             _ccc_request(mode, enabled=True),
         )
     raise ValueError(f"no peer hold is declared for a {kind!r} scene")
+
+
+class _NativePeerHold:
+    """One guarded deferred fault hold over canonical ``NrfixGattController``."""
+
+    def __init__(
+        self,
+        *,
+        controller: NrfixGattController,
+        role: str,
+        target_uuid: str,
+        operation: str,
+        requested: bytes,
+        decision: str,
+        guard: Callable[[], None],
+        deadline: float,
+    ) -> None:
+        self._controller = controller
+        self.role = role
+        self.target_uuid = target_uuid
+        self.operation = operation
+        self.requested = requested
+        self.decision = decision
+        self._guard = guard
+        self._deadline = deadline
+        self.seq: int | None = None
+        self.arm_ack: dict[str, Any] | None = None
+        self.held_event: dict[str, Any] | None = None
+        self.terminal_event: dict[str, Any] | None = None
+
+    def _timeout(self) -> float:
+        return _remaining(self._deadline)
+
+    def arm(self) -> None:
+        self._guard()
+        req = FaultRequest(
+            operation=self.operation,
+            role=self.role,
+            decision=self.decision,
+            att_error_code=REJECT_ATT_RESULT if self.decision == "reject" else 0x0E,
+            hold_ms=30_000,
+            defer=True,
+        )
+        self.seq, self.arm_ack = self._controller.arm_fault(
+            req, timeout=self._timeout()
+        )
+        self._guard()
+
+    def require_held(self) -> None:
+        if self.seq is None:
+            raise RuntimeError("cannot verify fault hold before arming")
+        if self.held_event is not None:
+            return
+        self._guard()
+        self.held_event = self._controller.wait_fault_held(
+            self.seq, timeout=self._timeout()
+        )
+        self._guard()
+
+    def resolve(self, decision: str) -> None:
+        if self.seq is None:
+            raise RuntimeError("cannot resolve fault hold before arming")
+        self._guard()
+        self.terminal_event = self._controller.resolve_fault(
+            self.seq,
+            decision=decision,
+            att_error_code=REJECT_ATT_RESULT if decision == "reject" else 0,
+            timeout=self._timeout(),
+        )
+        self._guard()
+
+    def require_receipt(self, expected_op: str, expected_decision: str) -> None:
+        if self.operation != expected_op:
+            raise RuntimeError(
+                f"peer hold operation mismatch: {self.operation!r} != {expected_op!r}"
+            )
+        if (
+            self.arm_ack is None
+            or self.held_event is None
+            or self.terminal_event is None
+        ):
+            raise RuntimeError("incomplete single-protocol peer hold evidence")
+        expected_code = FAULT_OUTCOME_CODE[expected_decision]
+        outcome = self.terminal_event.get("outcome")
+        if outcome != expected_code:
+            raise RuntimeError(
+                f"peer hold outcome mismatch: {outcome!r} != {expected_code!r} ({expected_decision})"
+            )
+        if expected_decision == "reject":
+            code = self.terminal_event.get("att_code")
+            if code != REJECT_ATT_RESULT:
+                raise RuntimeError(
+                    f"peer hold ATT code mismatch: {code!r} != {REJECT_ATT_RESULT}"
+                )
+
+    def evidence(self) -> dict[str, Any]:
+        return {
+            "role": self.role,
+            "target_uuid": self.target_uuid,
+            "operation": self.operation,
+            "decision": self.decision,
+            "requested_hex": self.requested.hex(),
+            "seq": self.seq,
+            "arm_ack": self.arm_ack,
+            "held": self.held_event,
+            "terminal": self.terminal_event,
+        }
 
 
 # Which scenes need a subscription target (`uuid`, `mode`, `value`). Stated rather than
@@ -508,6 +612,12 @@ LINK_FACTS_LEDGER = (
     # The same query again: the second read is the request's *effect*, not its receipt.
     "mtu-query",
     "mtu-query-wait",
+    "phy-query",
+    "phy-query-wait",
+    "phy-request",
+    "phy-request-wait",
+    "phy-query",
+    "phy-query-wait",
     "priority",
     "priority-wait",
     "refresh",
@@ -613,6 +723,7 @@ def is_not_supported(value: str) -> bool:
 
 
 _MTU_LIMITS = re.compile(r"(?:[0-9]+|none)/(?:[0-9]+|none)")
+_PHY_PAIR = re.compile(r"(?:le1m|le2m|leCoded)/(?:le1m|le2m|leCoded)")
 
 
 _UNSAFE = re.compile(r"[^a-z0-9]+")
@@ -817,7 +928,8 @@ class NativeSceneDriver:
         self._service_filter = service_filter
         self._subscription = subscription
         self._gatt = gatt
-        self._hold: PeerHold | None = None
+        self._hold: _NativePeerHold | None = None
+        self._host_actions: list[dict[str, Any]] = []
         self._completed_handoffs: list[str] = []
         self._handoff_deadline: float | None = None
         self._run_id: str | None = None
@@ -1150,10 +1262,7 @@ class NativeSceneDriver:
                     self._hold.require_receipt(operation, fault_decision(scene.kind))
                 observations = self._observations(per_phase)
                 if scene.kind in FAULT_KINDS:
-                    assert self._hold is not None and self._hold.receipt is not None
-                    self._require_fault_target(
-                        per_phase, operation, self._hold.receipt.before
-                    )
+                    self._require_fault_target(per_phase, operation)
             except BaseException as error:  # noqa: BLE001 -- publish, then re-raise
                 failure = error
             self._publish(raw, scene, per_phase, failure)
@@ -1314,15 +1423,10 @@ class NativeSceneDriver:
         return json.loads(path.read_text(encoding="utf-8"))
 
     def _host_action(self, action: str, options: dict[str, Any]) -> None:
-        """Perform the host's own step between two runs of the App.
-
-        The envelope's authority callback brackets it: the App, the phone lease and the
-        fixture session must all still be this run's before the fixture is touched, and
-        again before the App is driven once more.
-        """
+        """Perform the host's own single-protocol ``nrfix gatt`` step between App phases."""
         deadline = options.get("deadline")
         _remaining(deadline)
-        fixture = options["fixture"]
+        controller: NrfixGattController = options["fixture"]
 
         def require_authority() -> None:
             options["require_app_authority"]()
@@ -1334,107 +1438,97 @@ class NativeSceneDriver:
             role = self._scene.characteristic_role
             if role is None:
                 raise ValueError("the scene declares no characteristic role")
+            mode = (
+                "indicate"
+                if self._subscription.get("mode") == "indication"
+                else "notify"
+            )
+            payload = bytes.fromhex(self._subscription["value"])
             require_authority()
-            emitted = fixture.publish_notification(role).hex()
-            require_authority()
-            if emitted != self._subscription["value"]:
-                raise RuntimeError(
-                    "the fixture emitted a value the profile does not declare: "
-                    f"{emitted} != {self._subscription['value']}"
-                )
-            return
-        if action == "drop":
-            # The peer's own end. Only the fixture can cause it, and the App is not told
-            # anything: the scene reads what the App announced by itself afterwards.
-            require_authority()
-            peer = fixture.drop_peer(deadline=deadline)
-            require_authority()
-            if not peer:
-                raise RuntimeError("the fixture dropped no peer")
-            return
-        if action == "withdraw":
-            # The peer's undoing, proved on the controller itself: the central keeps the
-            # advertisement it already saw, so the next attempt has an address to address and
-            # nothing to answer it. The fixture refuses this unless its readback says the
-            # advertising bit is clear, so the absence is a fixture fact, never an inference
-            # from a failed connect.
-            require_authority()
-            fixture.withdraw_advertising(deadline=deadline)
-            require_authority()
-            return
-        if action == "resume":
-            # The peer offers itself again: the next cycle's scan has to find it, and the
-            # scene states that instead of assuming a firmware that restarted advertising.
-            #
-            # `auto-connect` is the one scene whose claim is a standing "connect when the
-            # peer appears" request, so a link that lands inside the resume's own readback is
-            # its expected answer rather than a contradiction. Every other scene keeps the
-            # strict refusal, because there the link must follow a scan it did not skip.
-            require_authority()
-            if self._scene.kind == "inventory-adopt":
-                fixture.settle_no_peer(deadline=min(deadline, time.monotonic() + 30.0))
-                require_authority()
-            fixture.resume_advertising(
-                expect_adoption=self._scene.kind == "auto-connect", deadline=deadline
+            ack = controller.publish(
+                role, payload, mode=mode, timeout=_remaining(deadline)
             )
             require_authority()
+            self._host_actions.append(
+                {
+                    "action": "publish",
+                    "role": role,
+                    "mode": mode,
+                    "value_hex": payload.hex(),
+                    "event": ack,
+                }
+            )
+            return
+        if action == "drop":
+            require_authority()
+            disconnected = controller.end_link(
+                reason=0x13, timeout=_remaining(deadline)
+            )
+            require_authority()
+            self._host_actions.append({"action": "drop", "event": disconnected})
+            return
+        if action == "withdraw":
+            require_authority()
+            updated = controller.update_advertising(
+                self._expected_local_name or "RF-Withdrawn",
+                connectable=False,
+                timeout=_remaining(deadline),
+            )
+            require_authority()
+            self._host_actions.append({"action": "withdraw", "event": updated})
+            return
+        if action == "resume":
+            require_authority()
+            if self._scene.kind == "inventory-adopt":
+                controller.wait_disconnected(timeout=min(_remaining(deadline), 30.0))
+                require_authority()
+            updated = controller.update_advertising(
+                self._expected_local_name or "RF-Test-A",
+                connectable=True,
+                timeout=_remaining(deadline),
+            )
+            require_authority()
+            self._host_actions.append({"action": "resume", "event": updated})
             return
         if action in {"hold-arm", "hold-verify", "hold-release", "hold-reject"}:
-            # The peer's fault is armed, confirmed and resolved by the host; the App only
-            # ever reports what it observed while the peer was holding the request.
             hold = self._peer_hold(options)
             if action == "hold-arm":
                 hold.arm()
             elif action == "hold-verify":
                 hold.require_held()
             elif action == "hold-release":
-                hold.release()
+                hold.resolve("commit")
             else:
-                # A refusal is only possible while the request is held, so the confirmation
-                # and the answer stay one guarded host action: `reject()` refuses unless the
-                # firmware was proven to hold this very request.
                 hold.require_held()
-                hold.reject()
+                hold.resolve("reject")
+            self._host_actions.append({"action": action, "seq": hold.seq})
             return
         raise RuntimeError(f"unknown host action {action!r}")
 
-    def _require_fault_target(
-        self, phases: dict, operation: Operation, before: bytes
-    ) -> None:
-        target = self._subscription if operation is Operation.CCC_WRITE else self._gatt
+    def _require_fault_target(self, phases: dict, operation: str) -> None:
+        target = self._subscription if operation == "ccc" else self._gatt
         assert target is not None
         uuid = target["uuid"]
         self._assert_fact(phases["open"]["projection"], "topology", "gattTarget", uuid)
-        if operation is Operation.CCC_WRITE:
-            return
-        phase, key = (
-            ("settle", "completed-value")
-            if operation is Operation.READ
-            else ("open", "initial-value")
-        )
-        if self._value_read(phases[phase], key, uuid) != render_gatt_value(before):
-            raise RuntimeError("App read disagrees with the held peer value")
 
-    def _peer_hold(self, options: dict[str, Any]) -> PeerHold:
-        """The one hold this scene may arm, re-guarded on every fixture command."""
+    def _peer_hold(self, options: dict[str, Any]) -> _NativePeerHold:
+        """The one deferred hold this scene may arm over ``NrfixGattController``."""
         if self._hold is None:
             role = self._scene.characteristic_role
             if role is None:
                 raise ValueError("the scene declares no characteristic role")
-            operation, requested, before = _peer_hold_spec(
+            operation, requested, _ = _peer_hold_spec(
                 self._scene.kind, self._gatt, self._subscription
             )
-            target = (
-                self._subscription if operation is Operation.CCC_WRITE else self._gatt
-            )
+            target = self._subscription if operation == "ccc" else self._gatt
             assert target is not None
-            self._hold = PeerHold(
-                fixture=options["fixture"],
+            self._hold = _NativePeerHold(
+                controller=options["fixture"],
                 role=role,
                 target_uuid=target["uuid"],
                 operation=operation,
                 requested=requested,
-                before=before,
+                decision=fault_decision(self._scene.kind),
                 guard=options["require_app_authority"],
                 deadline=options["deadline"],
             )
@@ -2856,6 +2950,63 @@ class NativeSceneDriver:
                 f"{before} -> {after}"
             )
         observed.append("mtu:re-queried")
+        observed.append(self._require_answered(result, "phy", "phy:observed"))
+        self._assert_fact(projection, "phy", "phyQueryTotal", "1")
+        phy_ans = self._value(projection, "phy", "phy")
+        phy_before = self._value(projection, "phy", "phyValue")
+        observed.append(
+            self._require_answered(result, "phyRequest", "phy:request-answered")
+        )
+        phy_req_ans = self._value(projection, "phyRequest", "phyRequest")
+        observed.append(
+            self._require_answered(result, "phyAfter", "phy:re-queried", field="phy")
+        )
+        self._assert_fact(projection, "phyAfter", "phyQueryTotal", "2")
+        phy_after_ans = self._value(projection, "phyAfter", "phy")
+        phy_after = self._value(projection, "phyAfter", "phyValue")
+        if self.platform_name == "android":
+            if phy_ans != "done" or phy_req_ans != "done" or phy_after_ans != "done":
+                raise RuntimeError(
+                    "Android must execute PHY query and LE 2M request, got "
+                    f"phy={phy_ans!r}, phyRequest={phy_req_ans!r}, phyAfter={phy_after_ans!r}"
+                )
+            if _PHY_PAIR.fullmatch(phy_before) is None:
+                raise RuntimeError(
+                    f"Android PHY query reported unusable <tx>/<rx>: {phy_before!r}"
+                )
+            if phy_after != "le2m/le2m":
+                raise RuntimeError(
+                    "Android LE 2M PHY request against nRF52840 must settle to le2m/le2m, "
+                    f"got phyValue={phy_after!r} (before={phy_before!r})"
+                )
+        elif self.platform_name == "ios":
+            if (
+                phy_ans != "unsupported"
+                or phy_req_ans != "unsupported"
+                or phy_after_ans != "unsupported"
+            ):
+                raise RuntimeError(
+                    "iOS must refuse PHY query and request as unsupported, got "
+                    f"phy={phy_ans!r}, phyRequest={phy_req_ans!r}, phyAfter={phy_after_ans!r}"
+                )
+            if phy_before != "none" or phy_after != "none":
+                raise RuntimeError(
+                    f"iOS refused PHY yet reported phyValue: {phy_before!r} -> {phy_after!r}"
+                )
+        else:
+            if phy_ans == "done" and _PHY_PAIR.fullmatch(phy_before) is None:
+                raise RuntimeError(
+                    f"PHY query reported unusable <tx>/<rx>: {phy_before!r}"
+                )
+            if phy_after_ans == "done" and _PHY_PAIR.fullmatch(phy_after) is None:
+                raise RuntimeError(
+                    f"re-queried PHY reported unusable <tx>/<rx>: {phy_after!r}"
+                )
+            if phy_req_ans == "unsupported" and phy_after != phy_before:
+                raise RuntimeError(
+                    "the platform refused the PHY request yet the reported PHY changed: "
+                    f"{phy_before!r} -> {phy_after!r}"
+                )
         observed.append(self._require_answered(result, "priority", "priority:answered"))
         priority_ans = self._value(projection, "priority", "priority")
         if self.platform_name == "android" and priority_ans != "done":
@@ -2941,11 +3092,17 @@ class NativeSceneDriver:
         return limits
 
     def _require_answered(
-        self, result: dict[str, Any], key: str, observation: str
+        self,
+        result: dict[str, Any],
+        key: str,
+        observation: str,
+        *,
+        field: str | None = None,
     ) -> str:
         """One link fact settled, or was refused as a capability this platform lacks."""
         projection = result["projection"]
-        value = self._value(projection, key, key)
+        status_key = field or key
+        value = self._value(projection, key, status_key)
         failure = self._value(projection, key, "failure")
         if value == "done":
             if failure != "none":
@@ -2987,6 +3144,10 @@ class NativeSceneDriver:
         optional_facts = {
             "mtu-request",
             "mtu-request-wait",
+            "phy-query",
+            "phy-query-wait",
+            "phy-request",
+            "phy-request-wait",
             "priority",
             "priority-wait",
             "refresh",

@@ -73,7 +73,7 @@ marshalling:
 
 | Platform | Native artifact consumed | Local staging command |
 |---|---|---|
-| **Android** (minSdk 31) | Local Maven `dev.blengine:bleng:0.4.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | Local Maven `dev.blengine:bleng:0.5.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
 | **iOS and macOS** | SwiftPM binary target `apple/BlengFfiNative.xcframework` relative to each `Package.swift` | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 
 > Apple delivery (iOS / macOS) uses **Swift Package Manager** (`ios/flutter_bleng/Package.swift`
@@ -103,7 +103,7 @@ pixi run just flutter::generated-check          # verify zero drift against fres
 ```sh
 pixi run just flutter::gate                     # generated-check + analyze + unit & app widget tests
 pixi run just flutter::macos-smoke              # live macOS CoreBluetooth FFI + retain/retire smoke
-pixi run just flutter::consumer-android-minify  # build R8-minified APK + verify 28/28 BlengSeam JNI methods
+pixi run just flutter::consumer-android-minify  # build R8-minified APK + verify 30/30 BlengSeam JNI methods
 pixi run just flutter::consumer-ios-device-build # build signed Release Runner.app using blengine.local.toml
 ```
 

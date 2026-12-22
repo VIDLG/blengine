@@ -515,6 +515,18 @@ describe("daemon frames fold into UI state", () => {
     ]);
     expect(view(state, "4").values["mtu"]).toBe("mtu unknown (write unknown/unknown)");
   });
+
+  it("renders connection PHY updates onto the link view", () => {
+    const state = fold([
+      {
+        type: "phy",
+        connection: "4",
+        txPhy: "le2m",
+        rxPhy: "le2m",
+      },
+    ]);
+    expect(view(state, "4").values["phy"]).toBe("phy le2m/le2m");
+  });
 });
 
 describe("transport loss and lease reattachment", () => {

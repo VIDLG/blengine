@@ -364,30 +364,17 @@ More run against the **real Mac controller** (`--features apple-backend`): `radi
 (platform `apple`, adapter `powered_on`, both authorizations recorded) and `radio-scan` (real
 advertisements, `scan finished`). `pixi run just tauri::scenes-radio`.
 
-`radio-connect`, `radio-reconnect`, `radio-gatt`, `radio-io`, `radio-write-commit`,
-`radio-write-reject` and `radio-two-links` drive the physical nRF52840 fixture, and one
-fixture process carries all of them: the tester image resumes the same advertisement after a
-link ends when the session declares the `persistent` policy. Bring the peer up with one
-command, which freezes a fresh session and starts the fixture:
+For single-peer UI/WebView RF smoke against a physical Rust/Embassy `nrfix gatt` DK-A, run:
 
 ```sh
-pixi run just tauri::radio-fixture a          # mint persistent session + start fixture
-pixi run just tauri::apple-radio-scenes       # connect, GATT, io, write-commit, reconnect
-pixi run just tauri::apple-radio-faults       # write-reject, ccc-enable-reject, ccc-disable-reject
-pixi run just peripheral::nrf52840-stop       # release the fixture
+pixi run just tauri::apple-native-basic-scenes \
+  --native-cli PATH --native-cli-sha256 SHA \
+  --native-manifest PATH --native-manifest-sha256 SHA
 ```
 
-`radio-two-peers` connects to A, disconnects, then connects to B, so it needs both DKs
-advertising at once. The pair has its own lifecycle, which records exactly the processes it
-started (a state file under `.work/desktop-radio/pair/`) and refuses to signal a process
-group whose identity changed:
-
-```sh
-pixi run just tauri::radio-fixtures            # mint a session per DK + start both peers
-pixi run just tauri::scene-radio radio-two-peers
-pixi run just tauri::radio-fixtures-status     # non-zero if a peer is gone
-pixi run just tauri::radio-fixtures-stop        # stop exactly the recorded pair
-```
+Full 16-scene macOS CoreBluetooth BLE RF (faults, CCC rejections, notifications/indications,
+watchdog timeout retirement, passive disconnect recovery, and two-peer isolation) runs directly
+in Layer 1 Rust via `pixi run just test::rf-rust-apple`.
 
 ### Authorization
 

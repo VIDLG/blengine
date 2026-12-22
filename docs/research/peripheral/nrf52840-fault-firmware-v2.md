@@ -177,7 +177,7 @@ u8 outcome, u8 infrastructure_error
 | 广播名 | `RF-Test-A` | `RF-Test-B` |
 | 主服务 UUID | `fd600000-0000-4000-8000-000000000000` | `fd700000-0000-4000-8000-000000000000` |
 
-BLEngine 通过 `pixi.toml` / `pixi.lock` 安装打包交付的 `nrfix` wheel。`pixi run just peripheral::profiles-check` 通过 `nrfix.resources` 逐字节比对本地冻结的 [profiles](../../../tests/peripherals/nrf52840/firmware/profiles/) 和 [contracts](../../../tests/peripherals/nrf52840/firmware/contracts/) 与包内副本，并核对槽位身份和 GATT 语义。刷新和只读校验命令见[测试包说明](../../../tests/peripherals/README.zh-CN.md)。
+BLEngine 通过 `pixi.toml` / `pixi.lock` 安装打包交付的 `nrfix` wheel。`pixi run just peripheral::profiles-check` 校验本地冻结的 [profiles](../../../tests/peripherals/nrf52840/firmware/profiles/)（历史 Zephyr 阶段的 `firmware/contracts/` 已随 Zephyr/BTP 退役）。刷新和只读校验命令见[测试包说明](../../../tests/peripherals/README.zh-CN.md)。
 
 现行契约为 `contracts/multifunction-rf-v2-{a,b}.json`。旧版 v1 / 旧品牌契约与 `installed-v2.json` 兼容层已退役。实时会话回执严格使用 schema 2 保留能力顺序；镜像证明 TLV 和独立 JSON 使用 schema 1。
 
@@ -215,7 +215,7 @@ Tester 的 BTP MTU 为 1024 字节，扣除 5 字节头部，证明载荷最多 
 
 ## 6. 场景验收与历史证据
 
-BLEngine 的 [DirectFixture 子类](../../../tests/peripherals/nrf52840/direct_fixture.py)只扩展场景文件交接。应用连接并发现目标属性后，宿主核验当前对端、句柄、初始状态和预算，收到 `ARMED` 后放行操作。只有匹配的 `HELD` 回执证明外设捕获了请求。请求字节、回调结果和 Central 的唯一终态须分别关联，不能从相同载荷推断命令 ID。
+早期 BLEngine 的 `direct_fixture.py`（已由单轨 `tests/peripherals/nrf52840/nrfix_controller.py` 取代）只扩展场景文件交接。应用连接并发现目标属性后，宿主核验当前对端、句柄、初始状态和预算，收到 `ARMED` 后放行操作。只有匹配的 `HELD` 回执证明外设捕获了请求。请求字节、回调结果和 Central 的唯一终态须分别关联，不能从相同载荷推断命令 ID。
 
 | 场景 | 验收条件 |
 |---|---|

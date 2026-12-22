@@ -123,6 +123,8 @@ export const Ids = frozen({
     readRssi: 'read-rssi',
     mtuQuery: 'mtu-query',
     mtuRequest: 'mtu-request',
+    phyQuery: 'phy-query',
+    phyRequest: 'phy-request',
     priorityHigh: 'priority-high',
     refreshGatt: 'refresh-gatt',
     devicesQuery: 'devices-query',

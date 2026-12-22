@@ -138,6 +138,10 @@ public final class BlengSeam {
 
     private static native void nativeMtu(long connection, int mtu, int status);
 
+    private static native void nativePhyRead(long connection, int txPhy, int rxPhy, int status);
+
+    private static native void nativePhyUpdate(long connection, int txPhy, int rxPhy, int status);
+
     private static native void nativeDescriptorRead(
             long connection, int instance, int descriptor, int status, byte[] value);
 
@@ -580,6 +584,24 @@ public final class BlengSeam {
     public static boolean requestMtu(long connection, int mtu) {
         BluetoothGatt gatt = gatts.get(connection);
         return gatt != null && gatt.requestMtu(mtu);
+    }
+
+    public static boolean readPhy(long connection) {
+        BluetoothGatt gatt = gatts.get(connection);
+        if (gatt == null) {
+            return false;
+        }
+        gatt.readPhy();
+        return true;
+    }
+
+    public static boolean setPreferredPhy(long connection, int txPhy, int rxPhy, int phyOptions) {
+        BluetoothGatt gatt = gatts.get(connection);
+        if (gatt == null) {
+            return false;
+        }
+        gatt.setPreferredPhy(txPhy, rxPhy, phyOptions);
+        return true;
     }
 
     public static boolean setCharacteristicNotification(
@@ -1263,6 +1285,16 @@ public final class BlengSeam {
         @Override
         public void onMtuChanged(BluetoothGatt gatt, int mtu, int status) {
             nativeMtu(connection, mtu, status);
+        }
+
+        @Override
+        public void onPhyRead(BluetoothGatt gatt, int txPhy, int rxPhy, int status) {
+            nativePhyRead(connection, txPhy, rxPhy, status);
+        }
+
+        @Override
+        public void onPhyUpdate(BluetoothGatt gatt, int txPhy, int rxPhy, int status) {
+            nativePhyUpdate(connection, txPhy, rxPhy, status);
         }
 
         @Override

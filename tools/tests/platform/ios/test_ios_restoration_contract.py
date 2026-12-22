@@ -9,8 +9,7 @@ silently, with every test still green.
 
 These offline checks establish plist prerequisites only. Apple TN3115 lists both a crash and
 removal from memory as eligible for background relaunch when a pending Core Bluetooth request
-receives its matching event. The opt-in Tauri probe (`tools.rf.probe_ios_restore`) checks for a
-new process and a matching `willRestoreState` callback. Termination alone proves neither.
+receives its matching event. Termination alone does not prove restoration or `willRestoreState`.
 """
 
 from __future__ import annotations

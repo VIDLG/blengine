@@ -102,7 +102,7 @@ flowchart LR
 
 | Shape | Examples | How to observe / settle |
 |---|---|---|
-| **Operation (`BlengOperation<T>`)** | `beginConnect`, `beginDiscoverGatt`, `beginRead`, `beginWrite`, `beginReadRssi`, `beginQueryMtu`, `beginRequestMtu`, `beginBond`, `beginDeviceQuery`, `beginStop`, `beginDisable` | `.wait([Duration])` consumes one terminal result; wait again on the same operation after `bleng.timeout`. Call `.cancel()` independently to receive `Future<CancelOutcome>` |
+| **Operation (`BlengOperation<T>`)** | `beginConnect`, `beginDiscoverGatt`, `beginRead`, `beginWrite`, `beginReadRssi`, `beginQueryMtu`, `beginRequestMtu`, `beginQueryPhy`, `beginRequestPhy`, `beginBond`, `beginDeviceQuery`, `beginStop`, `beginDisable` | `.wait([Duration])` consumes one terminal result; wait again on the same operation after `bleng.timeout`. Call `.cancel()` independently to receive `Future<CancelOutcome>` |
 | **Bounded Pull Lane + `Stream<T>`** | `BlengScan`, `BlengSubscription`, `BlengAdapterObservation`, `BlengCompanionPresence` | Pull one sealed event via `.nextEvent([Duration])` or subscribe to `.events()`; cancelling a stream subscription calls `.detach()` only and **never** stops the underlying radio scan or remote notification |
 | **Retained End** | `connection.awaitEnd([Duration])`, `session.awaitInvalidated([Duration])`, `bond.nextState([Duration])` | Late or repeated calls can observe the link-end reason, GATT session invalidation, or the end of bond progress. |
 
@@ -198,6 +198,7 @@ results for the longer of the requested delay and 5,000 ms, but may deliver them
 | `connection.beginDiscoverGatt()` | `BlengOperation<BlengGattSession>` | Discovers services/characteristics/descriptors in a fresh session generation. |
 | `connection.beginReadRssi()` | `BlengOperation<int>` | Reads live link RSSI in dBm (`0` and negative values are valid readings). |
 | `connection.beginQueryMtu()` / `beginRequestMtu(int mtu)` | `BlengOperation<MtuInfo>` | Queries current ATT MTU or requests negotiation (`23..517`; throws `*.not_supported` on Apple). |
+| `connection.beginQueryPhy()` / `beginRequestPhy(PhyPreference preference)` | `BlengOperation<PhyInfo>` | Queries active TX/RX PHY or requests preferred PHY negotiation on Android (throws `*.not_supported` on Apple; empty TX/RX masks throw `input` / `invalid_phy`). |
 | `connection.beginSetConnectionPriority(priority)` | `BlengOperation<void>` | Requests Android connection interval priority (`balanced`, `high`, `lowPower`). |
 | `connection.beginGattCacheRefresh()` | `BlengOperation<void>` | Requests Android GATT cache refresh (throws `*.not_supported` on Apple). |
 | `connection.beginBond({pin})` / `beginRemoveBond()` | `BlengBond` (`extends BlengOperation<BondState>`) | Initiates or removes system bond; await `.wait([Duration])` and observe sealed `BlengBondProgress` (`BlengBondStateProgress` / `BlengBondEndedProgress`) via `.nextState([Duration])`. |

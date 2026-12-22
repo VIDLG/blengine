@@ -2,12 +2,16 @@ import type { BlengBond, BlengBondProgress, BlengBondState } from '../types/Blen
 import type { BlengEndReason } from '../types/BlengEnd'
 import type { BlengCancelOutcome } from '../types/BlengFailure'
 import type {
+  BlengBlePhy,
   BlengCharacteristicProperties,
+  BlengCodedPhyOption,
   BlengGattCharacteristic,
   BlengGattDescriptor,
   BlengGattService,
   BlengGattSession,
   BlengMtuInfo,
+  BlengPhyInfo,
+  BlengPhyPreference,
   BlengServiceKind,
   BlengWriteType,
 } from '../types/BlengGatt'
@@ -19,12 +23,14 @@ import type {
   BlengSubscriptionEvent,
 } from '../types/BlengSubscription'
 import {
+  BlePhy,
   BondState,
+  CodedPhyOption,
   NotificationMode,
   NotificationModeRequest,
   WriteType,
 } from '../generated/bleng_core'
-import type { CharacteristicProperties } from '../generated/bleng_core'
+import type { CharacteristicProperties, PhyPreference } from '../generated/bleng_core'
 import {
   ForeignBondProgress_Tags,
   ForeignNotificationEndReason,
@@ -36,6 +42,7 @@ import type {
   CentralGattSessionLike,
   CentralMtuLike,
   CentralNotificationsLike,
+  CentralPhyLike,
   CentralRefreshGattCacheLike,
   CentralRssiLike,
   ForeignBondProgress,
@@ -109,6 +116,51 @@ export function wrapMtu(mtu: CentralMtuLike): BlengOperation<BlengMtuInfo> {
     mtu: info.mtu,
     maximumWriteWithResponse: info.maximumWriteWithResponse,
     maximumWriteWithoutResponse: info.maximumWriteWithoutResponse,
+  }))
+}
+
+function toBlePhy(value: BlePhy): BlengBlePhy {
+  switch (value) {
+    case BlePhy.Le1m:
+      return 'le1m'
+    case BlePhy.Le2m:
+      return 'le2m'
+    case BlePhy.LeCoded:
+      return 'leCoded'
+  }
+}
+
+function codedPhyOptionOf(value: BlengCodedPhyOption): CodedPhyOption {
+  switch (value) {
+    case 'noPreferred':
+      return CodedPhyOption.NoPreferred
+    case 's2':
+      return CodedPhyOption.S2
+    case 's8':
+      return CodedPhyOption.S8
+  }
+}
+
+export function phyPreferenceOf(preference: BlengPhyPreference): PhyPreference {
+  return {
+    tx: {
+      le1m: preference.tx.le1m,
+      le2m: preference.tx.le2m,
+      leCoded: preference.tx.leCoded,
+    },
+    rx: {
+      le1m: preference.rx.le1m,
+      le2m: preference.rx.le2m,
+      leCoded: preference.rx.leCoded,
+    },
+    codedOption: codedPhyOptionOf(preference.codedOption),
+  }
+}
+
+export function wrapPhy(phy: CentralPhyLike): BlengOperation<BlengPhyInfo> {
+  return wrapOperation(phy, GATT_BRIDGE_MESSAGE, (info) => ({
+    txPhy: toBlePhy(info.txPhy),
+    rxPhy: toBlePhy(info.rxPhy),
   }))
 }
 

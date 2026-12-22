@@ -124,8 +124,7 @@ STEPS: tuple[Step, ...] = (
         "artifacts",
         ("pixi", "run", "just", "react-native", "formal-host-android-minify"),
     ),
-    # The closed loop is the production candidate path. Zephyr remains an explicit
-    # reference/replay backend outside this checklist.
+    # The closed loop runs exclusively against the pinned Rust/Embassy native fixture.
     Step(
         "android-sequence",
         "Android managed native scene sequence (one run)",

@@ -6,7 +6,7 @@ use super::BackendError;
 /// a changed command/event/error shape, or a removed public item — never for an additive change a
 /// previously built backend can still serve. Assembly compares it before binding, so a stale backend
 /// fails with a typed contract error instead of surfacing as a missing callback at first use.
-pub const BLENG_CONTRACT_VERSION: u32 = 8;
+pub const BLENG_CONTRACT_VERSION: u32 = 9;
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn bleng_contract_version() -> u32 {

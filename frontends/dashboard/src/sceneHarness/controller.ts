@@ -93,6 +93,9 @@ export interface ScanView {
   mtuPhase: LinkFact;
   mtuValue?: string | undefined;
   mtuRequestPhase: LinkFact;
+  phyPhase: LinkFact;
+  phyValue?: string | undefined;
+  phyRequestPhase: LinkFact;
   priorityPhase: LinkFact;
   refreshPhase: LinkFact;
   descriptorPhase: DescriptorPhase;
@@ -147,6 +150,7 @@ interface ScanRun {
   reads: OutstandingRead[];
   readTotal: number;
   mtuQueryTotal: number;
+  phyQueryTotal: number;
   descriptorReadTotal: number;
   cancelReadPending: boolean;
   notifications?: SubscriptionLane | undefined;
@@ -250,6 +254,8 @@ function emptyView(): ScanView {
     gattRead: "none",
     mtuPhase: "none",
     mtuRequestPhase: "none",
+    phyPhase: "none",
+    phyRequestPhase: "none",
     priorityPhase: "none",
     refreshPhase: "none",
     descriptorPhase: "none",
@@ -741,6 +747,7 @@ export class SceneHarnessController {
       reads: [],
       readTotal: 0,
       mtuQueryTotal: 0,
+      phyQueryTotal: 0,
       descriptorReadTotal: 0,
       cancelReadPending: false,
       notifyTerminal: false,
@@ -1439,8 +1446,14 @@ export class SceneHarnessController {
   };
 
   private linkFact = async <T>(
-    action: "mtu-query" | "mtu-request" | "priority" | "refresh",
-    field: "mtuPhase" | "mtuRequestPhase" | "priorityPhase" | "refreshPhase",
+    action: "mtu-query" | "mtu-request" | "phy-query" | "phy-request" | "priority" | "refresh",
+    field:
+      | "mtuPhase"
+      | "mtuRequestPhase"
+      | "phyPhase"
+      | "phyRequestPhase"
+      | "priorityPhase"
+      | "refreshPhase",
     submit: (connection: string) => Promise<Capability<T>>,
     applied: (receipt: T) => Partial<ScanView>,
   ): Promise<void> => {
@@ -1471,6 +1484,7 @@ export class SceneHarnessController {
         capability = await submit(connection.id);
         this.settle(submission, "succeeded");
       } catch (cause) {
+        if (action === "phy-query") run.phyQueryTotal += 1;
         const detail = errorMessage(cause);
         this.settle(submission, "failed", detail);
         if (!this.currentLink(run, connection)) return;
@@ -1481,6 +1495,7 @@ export class SceneHarnessController {
       try {
         const receipt = await capability.wait(timeout);
         if (action === "mtu-query") run.mtuQueryTotal += 1;
+        if (action === "phy-query") run.phyQueryTotal += 1;
         this.settle(sequence, "succeeded");
         if (!this.currentLink(run, connection)) return;
         // Refresh has no session in its receipt. Only retire work present at submission.
@@ -1497,6 +1512,7 @@ export class SceneHarnessController {
         } as Partial<ScanView>);
       } catch (cause) {
         if (action === "mtu-query") run.mtuQueryTotal += 1;
+        if (action === "phy-query") run.phyQueryTotal += 1;
         const detail = errorMessage(cause);
         this.settle(sequence, "failed", detail);
         if (!this.currentLink(run, connection)) return;
@@ -1529,6 +1545,27 @@ export class SceneHarnessController {
       "mtuRequestPhase",
       (connection) => this.client.beginRequestMtu(connection, EXPECTED_MTU),
       () => ({}),
+    );
+
+  queryPhy = (): Promise<void> =>
+    this.linkFact(
+      "phy-query",
+      "phyPhase",
+      (connection) => this.client.beginQueryPhy(connection),
+      (info) => ({ phyValue: `${info.txPhy}/${info.rxPhy}` }),
+    );
+
+  requestPhy = (): Promise<void> =>
+    this.linkFact(
+      "phy-request",
+      "phyRequestPhase",
+      (connection) =>
+        this.client.beginRequestPhy(connection, {
+          tx: { le1m: false, le2m: true, leCoded: false },
+          rx: { le1m: false, le2m: true, leCoded: false },
+          codedOption: "noPreferred",
+        }),
+      (info) => ({ phyValue: `${info.txPhy}/${info.rxPhy}` }),
     );
 
   requestHighPriority = (): Promise<void> =>
@@ -1766,6 +1803,9 @@ export class SceneHarnessController {
       mtuPhase: "none",
       mtuValue: undefined,
       mtuRequestPhase: "none",
+      phyPhase: "none",
+      phyValue: undefined,
+      phyRequestPhase: "none",
       priorityPhase: "none",
       refreshPhase: "none",
       descriptorPhase: "none",
@@ -2199,6 +2239,7 @@ export class SceneHarnessController {
         gattReads: this.runRef?.reads.length ?? 0,
         gattReadTotal: this.runRef?.readTotal ?? 0,
         mtuQueryTotal: this.runRef?.mtuQueryTotal ?? 0,
+        phyQueryTotal: this.runRef?.phyQueryTotal ?? 0,
         descriptorReadTotal: this.runRef?.descriptorReadTotal ?? 0,
         failureText:
           this.view.error ?? this.view.notifyError ?? this.view.gattError ?? "",

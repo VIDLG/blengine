@@ -38,7 +38,7 @@ flowchart LR
 # Static analysis + controller & scene-runner unit/widget tests:
 pixi run just flutter::apps-test
 
-# Build R8-minified Release APK (arm64-v8a + x86_64) and verify 28/28 BlengSeam JNI methods:
+# Build R8-minified Release APK (arm64-v8a + x86_64) and verify 30/30 BlengSeam JNI methods:
 pixi run just flutter::consumer-android-minify
 
 # Stage the shared static SwiftPM image for both Apple platforms.

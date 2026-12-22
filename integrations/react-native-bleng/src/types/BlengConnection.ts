@@ -1,5 +1,10 @@
 import type { BlengEnd } from './BlengEnd'
-import type { BlengGattSession, BlengMtuInfo } from './BlengGatt'
+import type {
+  BlengGattSession,
+  BlengMtuInfo,
+  BlengPhyInfo,
+  BlengPhyPreference,
+} from './BlengGatt'
 import type { BlengOperation } from './BlengOperation'
 
 /**
@@ -35,6 +40,10 @@ export interface BlengConnection {
   beginRequestMtu(mtu: number): BlengOperation<BlengMtuInfo>
   /** Queries current MTU/payload limits without requesting native negotiation. */
   beginQueryMtu(): BlengOperation<BlengMtuInfo>
+  /** Queries the active TX/RX PHY without requesting native negotiation. */
+  beginQueryPhy(): BlengOperation<BlengPhyInfo>
+  /** Requests a preferred TX/RX PHY where supported; the result is the active platform PHY. */
+  beginRequestPhy(preference: BlengPhyPreference): BlengOperation<BlengPhyInfo>
   /**
    * Requests a link scheduling preference where the platform supports it.
    *

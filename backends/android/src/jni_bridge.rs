@@ -376,6 +376,12 @@ fn execute_io_dispatch(shared: &Shared, dispatch: &IoDispatch) -> Result<(), Bri
         }
         IoNativeCall::Rssi => read_rssi(dispatch.client),
         IoNativeCall::Mtu { request } => request_mtu(dispatch.client, *request),
+        IoNativeCall::ReadPhy => read_phy(dispatch.client),
+        IoNativeCall::SetPreferredPhy {
+            tx_mask,
+            rx_mask,
+            phy_options,
+        } => set_preferred_phy(dispatch.client, *tx_mask, *rx_mask, *phy_options),
     }
 }
 
@@ -614,6 +620,32 @@ pub(crate) fn request_mtu(client: ClientId, mtu: u16) -> Result<(), BridgeError>
             &[JValue::Long(client.0), JValue::Int(i32::from(mtu))],
         );
         accept_bool(env, "requestMtu", "request mtu", called)
+    })
+}
+
+pub(crate) fn read_phy(client: ClientId) -> Result<(), BridgeError> {
+    dispatch_bool(client, "readPhy", "read phy")
+}
+
+pub(crate) fn set_preferred_phy(
+    client: ClientId,
+    tx_mask: i32,
+    rx_mask: i32,
+    phy_options: i32,
+) -> Result<(), BridgeError> {
+    with_context("set preferred phy", |env, class, _context| {
+        let called = env.call_static_method(
+            class,
+            "setPreferredPhy",
+            "(JIII)Z",
+            &[
+                JValue::Long(client.0),
+                JValue::Int(tx_mask),
+                JValue::Int(rx_mask),
+                JValue::Int(phy_options),
+            ],
+        );
+        accept_bool(env, "setPreferredPhy", "set preferred phy", called)
     })
 }
 
@@ -1164,6 +1196,38 @@ pub extern "system" fn Java_dev_blengine_bleng_rust_BlengSeam_nativeMtu(
         let mtu = mtu.clamp(0, i32::from(u16::MAX)) as u16;
         forward_gatt_actions(ClientId(client), |state, connection, events| {
             crate::io::on_mtu(state, connection, mtu, status, events)
+        });
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_blengine_bleng_rust_BlengSeam_nativePhyRead(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    client: jlong,
+    tx_phy: jint,
+    rx_phy: jint,
+    status: jint,
+) {
+    entry("nativePhyRead", &mut env, |_env| {
+        forward_gatt_actions(ClientId(client), |state, connection, events| {
+            crate::io::on_phy_read(state, connection, tx_phy, rx_phy, status, events)
+        });
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_blengine_bleng_rust_BlengSeam_nativePhyUpdate(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    client: jlong,
+    tx_phy: jint,
+    rx_phy: jint,
+    status: jint,
+) {
+    entry("nativePhyUpdate", &mut env, |_env| {
+        forward_gatt_actions(ClientId(client), |state, connection, events| {
+            crate::io::on_phy_update(state, connection, tx_phy, rx_phy, status, events)
         });
     });
 }

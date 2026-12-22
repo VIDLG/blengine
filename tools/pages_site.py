@@ -763,8 +763,8 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
             <span class="i18n-zh">18 场景真机射频门禁</span>
           </h3>
           <p>
-            <span class="i18n-en">Verified in-process across Android &amp; iPhone against standalone nRF52840 Multifunction Fault v2 + BTP hardware fixtures.</span>
-            <span class="i18n-zh">通过进程内原子文件 IPC 驱动 Android 与 iPhone 真机对接 nRF52840 v2 BTP 故障注入固件，覆盖断链恢复与 ATT 拒绝。</span>
+            <span class="i18n-en">Verified in-process across Android &amp; iPhone against standalone nRF52840 Multifunction Fault v2 (`nrfix` COBS + CRC-32) hardware fixtures.</span>
+            <span class="i18n-zh">通过进程内原子文件 IPC 驱动 Android 与 iPhone 真机对接 nRF52840 Rust/Embassy（`nrfix`）故障注入固件，覆盖断链恢复与 ATT 拒绝。</span>
           </p>
         </div>
       </div>

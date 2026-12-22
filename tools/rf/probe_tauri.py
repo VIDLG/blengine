@@ -7,17 +7,16 @@ from os.path import commonprefix
 from pathlib import Path
 from typing import Any
 
-from nrfix import profile
-
-from tools.rf import android_runner, targets
+from tests.peripherals.nrf52840.fixture_profile import ProfileView, load_slot_profile
+from tools.rf import android_session, targets
 from tools.rf.receipt import require_receipt
 from tools.scenes import dashboard, receipts
 
 TESTS = Path(__file__).resolve().parents[2] / "tests"
 SCENES = TESTS / "scenes"
 ANDROID_APP = (
-    android_runner.DEFAULT_TAURI_APP_ID,
-    android_runner.DEFAULT_TAURI_ACTIVITY,
+    android_session.DEFAULT_TAURI_APP_ID,
+    android_session.DEFAULT_TAURI_ACTIVITY,
 )
 
 
@@ -31,20 +30,20 @@ def _handoff(action: str) -> dict[str, Any]:
 
 
 def build_plan(
-    probe: str, run_id: str, profiles: dict[str, profile.ProfilePlan] | None = None
+    probe: str, run_id: str, profiles: dict[str, ProfileView] | None = None
 ) -> dict[str, Any]:
     plan, _ = _plan_and_target(probe, run_id, profiles)
     return plan
 
 
 def _plan_and_target(
-    probe: str, run_id: str, profiles: dict[str, profile.ProfilePlan] | None
+    probe: str, run_id: str, profiles: dict[str, ProfileView] | None
 ) -> tuple[dict[str, Any], dict[str, str]]:
     if not isinstance(run_id, str) or not run_id.strip():
         raise ValueError("Dashboard probe requires a run_id")
     slots = ("a",) if probe == "permission" else ("a", "b")
     if profiles is None:
-        profiles = {slot: profile.multifunction_profile(slot) for slot in slots}
+        profiles = {slot: load_slot_profile(slot) for slot in slots}
     if profiles.keys() != set(slots):
         raise ValueError(f"wrong fixture slots for {probe}")
     target = targets.probe_target(profiles["a"], profiles.get("b"))
@@ -119,7 +118,7 @@ def verify_pair(
     plan: dict[str, Any],
     receipt: dict[str, Any],
     driver: str = receipts.TAURI.driver_name,
-    profiles: dict[str, profile.ProfilePlan] | None = None,
+    profiles: dict[str, ProfileView] | None = None,
 ) -> None:
     probe = "overlap" if plan.get("scene") == "dual-att-progress" else "pair"
     run_id = plan.get("run_id")

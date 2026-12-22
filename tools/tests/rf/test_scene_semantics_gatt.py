@@ -246,6 +246,20 @@ class SceneSemanticsGattTests(SceneSemanticsMixin, unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "iOS must refuse MTU request"):
             ios_driver.drive(LINK_FACTS_SCENE, ios_options)
 
+        # Android must negotiate LE 2M PHY to le2m/le2m against nRF52840.
+        phy_projections = _link_facts_projection()
+        phy_projections["facts"]["phyAfter"] = _frame(
+            state="started",
+            link="connected",
+            phy="done",
+            phyValue="le1m/le1m",
+            phyQueryTotal="2",
+        )
+        phy_driver, _, phy_options = self._link_facts(projections=phy_projections)
+        phy_driver.platform_name = "android"
+        with self.assertRaisesRegex(RuntimeError, "must settle to le2m/le2m"):
+            phy_driver.drive(LINK_FACTS_SCENE, phy_options)
+
     # -- the CCCD scene -----------------------------------------------------------
 
     def _descriptor_io(

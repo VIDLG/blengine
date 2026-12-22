@@ -22,7 +22,7 @@ flowchart TD
 | `tools/platform/{android,ios}/` | ADB / Android SDK 与 CoreDevice / Xcode 驱动、物理手机独占射频租约、R8 混淆 DEX 接缝审计（`minified_seam.py`）、候选包进程身份绑定及宿主↔App 原子文件 IPC（`app_ipc.py`）。 |
 | `tools/abi/` | 6 份公共 API 快照校验（`snapshots.py`）、RN / Tauri / Flutter 三端方法面与错误码机械对齐（`parity.py`）、人可读冻结清单生成（`freeze_inventory.py`）、冻结闭环检查器（`closed_loop.py`）及官方平台文档抓取（`platform_docs.py`）。 |
 | `tools/desktop/` | 前端构建产物内容指纹印章（`assets.py`）、macOS `.app` 包结构校验（`bundle.py`）与窗口图标一致性检查（`icon.py`）。 |
-| `tools/rf/` | **统一移动真机 RF 场景内核**（`python -m tools.rf {scene,sequence,manual-bonding} --surface {rn,tauri,flutter} --platform {android,ios}`）：覆盖全部 18 个托管场景计划生成（`plans.py`）、进程内文件 IPC 驱动（`inproc_driver.py`）、nRF52840 抓包辅助与离线封存证据包回放校验（`evidence.py`）。 |
+| `tools/rf/` | **统一移动真机单轨 RF 场景内核**（`python -m tools.rf {scene,sequence,probe} --surface {rn,tauri,flutter} --platform {android,ios}`）：覆盖全部 18 个托管场景计划生成（`plans.py`）、进程内文件 IPC 驱动（`inproc_driver.py`）、nRF52840 抓包辅助与离线 v2 封存证据链校验（`evidence.py`）。 |
 | `tools/packaging/` | 本地可交付包构建与新鲜度/洁净度校验（`dist/` 下的 npm tarball、Flutter `pub` 包、`dev.blengine:bleng` Maven 仓库、`BlengFfi` SwiftPM 目录树及 GitHub Release 清单）。 |
 | [`tools/react_native/`](react_native/README.zh-CN.md) | React Native 专用 SwiftPM 暂存与构建驱动、Autolinking 缓存清理、Quickstart Babel/React Compiler 验证与 Android 引擎热重载测试驱动。 |
 | `tools/tauri_mobile/` | Tauri Android / iOS 移动端启动校验与场景运行器。 |

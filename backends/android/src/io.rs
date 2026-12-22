@@ -9,11 +9,11 @@ use bleng_backend_kit::lane::QueuedOperation;
 use bleng_core::{
     BleErrorCategory, BleEvent, BleEventError, CancelOutcome, CharacteristicProperties, CommandId,
     ConnectionId, GattCharacteristicId, GattDescriptorId, GattSessionId, MtuInfo, NotificationMode,
-    NotificationModeRequest, NotificationState, SubscriptionId,
+    NotificationModeRequest, NotificationState, PhyInfo, SubscriptionId,
 };
 
 use crate::link::{ClientId, GATT_SUCCESS, LinkPhase, Subscription, WatchdogKind};
-use crate::mapper::gatt_status_error;
+use crate::mapper::{decode_phy, gatt_status_error};
 use crate::topology::DescriptorTarget;
 
 /// One side effect to run against the Java seam *after* releasing the state lock.
@@ -195,6 +195,12 @@ pub(crate) enum IoNativeCall {
     Mtu {
         request: u16,
     },
+    ReadPhy,
+    SetPreferredPhy {
+        tx_mask: i32,
+        rx_mask: i32,
+        phy_options: i32,
+    },
 }
 
 /// One exchange waiting for its callback.
@@ -241,12 +247,22 @@ pub(crate) enum Io {
         command: CommandId,
         request: u16,
     },
+    ReadPhy {
+        command: CommandId,
+    },
+    SetPreferredPhy {
+        command: CommandId,
+        tx_mask: i32,
+        rx_mask: i32,
+        phy_options: i32,
+    },
 }
 
 /// What a framework callback must name to complete exactly the active operation.
 ///
-/// RSSI and MTU are keyed apart: Android delivers `onMtuChanged` for a peer-initiated exchange too,
-/// so an MTU callback must never be able to complete an RSSI read that happens to be active.
+/// RSSI, MTU, PHY read, and PHY update are keyed apart: Android delivers `onMtuChanged` and
+/// `onPhyUpdate` for peer-initiated exchanges too, so unsolicited link callbacks must never
+/// complete another active operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IoKey {
     CharacteristicRead(i32),
@@ -255,6 +271,8 @@ pub(crate) enum IoKey {
     DescriptorWrite(DescriptorTarget),
     Rssi,
     Mtu,
+    PhyRead,
+    PhyUpdate,
 }
 
 impl QueuedOperation for Io {
@@ -266,7 +284,9 @@ impl QueuedOperation for Io {
             | Self::WriteDescriptor { command, .. }
             | Self::Subscribe { command, .. }
             | Self::Rssi { command }
-            | Self::Mtu { command, .. } => *command,
+            | Self::Mtu { command, .. }
+            | Self::ReadPhy { command }
+            | Self::SetPreferredPhy { command, .. } => *command,
         }
     }
 }
@@ -282,13 +302,21 @@ impl Io {
             }
             Self::Rssi { .. } => IoKey::Rssi,
             Self::Mtu { .. } => IoKey::Mtu,
+            Self::ReadPhy { .. } => IoKey::PhyRead,
+            Self::SetPreferredPhy { .. } => IoKey::PhyUpdate,
         }
     }
 
     /// Whether this exchange addresses an attribute of the committed GATT session (and therefore
     /// dies with it), rather than the link itself.
     pub(crate) fn is_session_bound(&self) -> bool {
-        !matches!(self, Self::Rssi { .. } | Self::Mtu { .. })
+        !matches!(
+            self,
+            Self::Rssi { .. }
+                | Self::Mtu { .. }
+                | Self::ReadPhy { .. }
+                | Self::SetPreferredPhy { .. }
+        )
     }
 
     fn to_native_call(&self) -> IoNativeCall {
@@ -323,6 +351,17 @@ impl Io {
             },
             Self::Rssi { .. } => IoNativeCall::Rssi,
             Self::Mtu { request, .. } => IoNativeCall::Mtu { request: *request },
+            Self::ReadPhy { .. } => IoNativeCall::ReadPhy,
+            Self::SetPreferredPhy {
+                tx_mask,
+                rx_mask,
+                phy_options,
+                ..
+            } => IoNativeCall::SetPreferredPhy {
+                tx_mask: *tx_mask,
+                rx_mask: *rx_mask,
+                phy_options: *phy_options,
+            },
         }
     }
 }
@@ -814,6 +853,105 @@ pub(crate) fn on_mtu(
             };
             events.push(bleng_backend_kit::command_completed(command, terminal));
         },
+    )
+}
+
+fn finish_phy_callback(
+    state: &mut crate::model::State,
+    connection: u64,
+    key: IoKey,
+    tx_phy: i32,
+    rx_phy: i32,
+    status: i32,
+    events: &mut Vec<BleEvent>,
+) -> Vec<NativeAction> {
+    finish_active_io(
+        state,
+        connection,
+        key,
+        events,
+        |_state, active, events, _actions| {
+            let command = match active {
+                Io::ReadPhy { command } | Io::SetPreferredPhy { command, .. } => command,
+                other => {
+                    push_unexpected(other, events);
+                    return;
+                }
+            };
+            let terminal = if status == GATT_SUCCESS {
+                match (decode_phy(tx_phy), decode_phy(rx_phy)) {
+                    (Some(tx), Some(rx)) => {
+                        events.push(BleEvent::PhyRead {
+                            command_id: command,
+                            connection_id: ConnectionId { value: connection },
+                            info: PhyInfo {
+                                tx_phy: tx,
+                                rx_phy: rx,
+                            },
+                        });
+                        None
+                    }
+                    _ => Some(bleng_backend_kit::event_error(
+                        BleErrorCategory::Internal,
+                        format!(
+                            "Android reported an unknown connection PHY (tx={tx_phy}, rx={rx_phy})"
+                        ),
+                    )),
+                }
+            } else {
+                Some(gatt_status_error(status, false))
+            };
+            events.push(bleng_backend_kit::command_completed(command, terminal));
+        },
+    )
+}
+
+/// Handles `BluetoothGattCallback.onPhyRead`.
+pub(crate) fn on_phy_read(
+    state: &mut crate::model::State,
+    connection: u64,
+    tx_phy: i32,
+    rx_phy: i32,
+    status: i32,
+    events: &mut Vec<BleEvent>,
+) -> Vec<NativeAction> {
+    finish_phy_callback(
+        state,
+        connection,
+        IoKey::PhyRead,
+        tx_phy,
+        rx_phy,
+        status,
+        events,
+    )
+}
+
+/// Handles `BluetoothGattCallback.onPhyUpdate`.
+///
+/// The callback also fires for peer-initiated PHY updates (for example when a peripheral requests
+/// LE 2M PHY), so unsolicited updates are ignored when no `SetPreferredPhy` operation is active.
+pub(crate) fn on_phy_update(
+    state: &mut crate::model::State,
+    connection: u64,
+    tx_phy: i32,
+    rx_phy: i32,
+    status: i32,
+    events: &mut Vec<BleEvent>,
+) -> Vec<NativeAction> {
+    let Some(link) = state.links.get(&connection) else {
+        return Vec::new();
+    };
+    if link.io.active().map(Io::key) != Some(IoKey::PhyUpdate) {
+        return Vec::new();
+    }
+    finish_phy_callback(
+        state,
+        connection,
+        IoKey::PhyUpdate,
+        tx_phy,
+        rx_phy,
+        status,
+        events,
     )
 }
 

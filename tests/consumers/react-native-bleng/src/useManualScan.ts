@@ -15,6 +15,7 @@ import type {
   BlengNotificationModeRequest,
   BlengOperation,
   BlengPeripheral,
+  BlengPhyInfo,
   BlengScan,
   BlengScanAdvertisement,
   BlengSubscription,
@@ -100,6 +101,10 @@ interface ScanView {
   /** `<withResponse>/<withoutResponse>` from a completed MTU query, if the platform reported any. */
   mtuValue?: string
   mtuRequestPhase: LinkFact
+  phyPhase: LinkFact
+  /** `<txPhy>/<rxPhy>` from a completed PHY query or request, if reported. */
+  phyValue?: string
+  phyRequestPhase: LinkFact
   priorityPhase: LinkFact
   refreshPhase: LinkFact
   /** The resolved target characteristic's CCCD, as the peer reports it. */
@@ -213,6 +218,8 @@ interface ScanRun {
    * monotonic counter so `wait(mtu=done)` never matches the pre-request query's stale status.
    */
   mtuQueryTotal: number
+  /** How many PHY queries this run has settled, any terminal. */
+  phyQueryTotal: number
   /**
    * How many descriptor reads this run has settled, any terminal.
    *
@@ -278,7 +285,9 @@ const emptyView = (): ScanView => ({
   phase: 'idle', link: 'none', linkEnd: 'none', gattPhase: 'none', notifyPhase: 'none',
   accepted: false, retained: false, total: 0, samples: [], notifyTotal: 0, notifySamples: [],
   gattRead: 'none',
-  mtuPhase: 'none', mtuRequestPhase: 'none', priorityPhase: 'none', refreshPhase: 'none',
+  mtuPhase: 'none', mtuRequestPhase: 'none',
+  phyPhase: 'none', phyRequestPhase: 'none',
+  priorityPhase: 'none', refreshPhase: 'none',
   descriptorPhase: 'none', descriptorWritePhase: 'none',
   deviceQueryPhase: 'none',
   adoptPhase: 'none',
@@ -519,7 +528,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       autoPending: false,
       bondPending: false,
       platformAdoptPending: false,
-      reads: [], readTotal: 0, mtuQueryTotal: 0, descriptorReadTotal: 0, cancelReadPending: false,
+      reads: [], readTotal: 0, mtuQueryTotal: 0, phyQueryTotal: 0, descriptorReadTotal: 0, cancelReadPending: false,
       notifyTerminal: false, unverifiedNotification: false }
     runRef.current = run
     setView({ ...emptyView(), phase: 'accepted', accepted: true, retained: true })
@@ -690,6 +699,9 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     mtuPhase: 'none',
     mtuValue: undefined,
     mtuRequestPhase: 'none',
+    phyPhase: 'none',
+    phyValue: undefined,
+    phyRequestPhase: 'none',
     priorityPhase: 'none',
     refreshPhase: 'none',
     descriptorPhase: 'none',
@@ -1127,8 +1139,14 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
    * without accepting a timeout or a failure in its place.
    */
   const linkFact = async <TResult,>(
-    action: 'mtu-query' | 'mtu-request' | 'priority' | 'refresh',
-    field: 'mtuPhase' | 'mtuRequestPhase' | 'priorityPhase' | 'refreshPhase',
+    action: 'mtu-query' | 'mtu-request' | 'phy-query' | 'phy-request' | 'priority' | 'refresh',
+    field:
+      | 'mtuPhase'
+      | 'mtuRequestPhase'
+      | 'phyPhase'
+      | 'phyRequestPhase'
+      | 'priorityPhase'
+      | 'refreshPhase',
     submit: (connection: BlengConnection) => BlengOperation<TResult>,
     applied: (result: TResult) => Partial<ScanView>,
   ): Promise<void> => {
@@ -1149,6 +1167,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
         operation = submit(connection)
         settle(submission, 'succeeded')
       } catch (cause) {
+        if (action === 'phy-query') run.phyQueryTotal += 1
         const detail = operationFailureText(cause)
         settle(submission, 'failed', detail)
         if (!current(run, observation)) return
@@ -1160,11 +1179,13 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       try {
         const result = await operation.wait(timeout)
         if (action === 'mtu-query') run.mtuQueryTotal += 1
+        if (action === 'phy-query') run.phyQueryTotal += 1
         settle(sequence, 'succeeded')
         if (!current(run, observation)) return
         publish(run, { ...applied(result), [field]: 'done', error: undefined } as Partial<ScanView>)
       } catch (cause) {
         if (action === 'mtu-query') run.mtuQueryTotal += 1
+        if (action === 'phy-query') run.phyQueryTotal += 1
         const detail = operationFailureText(cause)
         settle(sequence, 'failed', detail)
         if (!current(run, observation)) return
@@ -1196,6 +1217,22 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     'mtuRequestPhase',
     connection => connection.beginRequestMtu(EXPECTED_MTU),
     () => ({}),
+  )
+  const queryPhy = (): Promise<void> => linkFact(
+    'phy-query',
+    'phyPhase',
+    connection => connection.beginQueryPhy(),
+    (info: BlengPhyInfo) => ({ phyValue: `${info.txPhy}/${info.rxPhy}` }),
+  )
+  const requestPhy = (): Promise<void> => linkFact(
+    'phy-request',
+    'phyRequestPhase',
+    connection => connection.beginRequestPhy({
+      tx: { le1m: false, le2m: true, leCoded: false },
+      rx: { le1m: false, le2m: true, leCoded: false },
+      codedOption: 'noPreferred',
+    }),
+    (info: BlengPhyInfo) => ({ phyValue: `${info.txPhy}/${info.rxPhy}` }),
   )
   const requestHighPriority = (): Promise<void> => linkFact(
     'priority',
@@ -1872,6 +1909,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     gattReads: runRef.current?.reads.length ?? 0,
     gattReadTotal: runRef.current?.readTotal ?? 0,
     mtuQueryTotal: runRef.current?.mtuQueryTotal ?? 0,
+    phyQueryTotal: runRef.current?.phyQueryTotal ?? 0,
     canCancelGattRead: !!linkable() && view.gattRead === 'waiting'
       && !runRef.current?.cancelReadPending,
     canWriteGatt: linked() && validTimeout
@@ -1921,7 +1959,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     start, pull, stop, cancel, connect, cancelConnect, disconnect, discover, read, write,
     writeNoResponse, readRssi,
     cancelRead,
-    queryMtu, requestMtu, requestHighPriority, refreshGattCache,
+    queryMtu, requestMtu, queryPhy, requestPhy, requestHighPriority, refreshGattCache,
     queryDevices, adoptPeripheral, adoptPlatform, autoConnect,
     createBond, removeBond,
     readDescriptor, writeDescriptor,
