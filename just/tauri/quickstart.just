@@ -1,35 +1,30 @@
 # The Tauri usage quickstart (`examples/tauri-quickstart`).
-#
-# A minimal sample app with its own React + Astryx front end (`ui/`), kept separate from the
-# workbench's dashboard so integrators never inherit test-host scaffolding.
-
 apple_quickstart_dir := target_dir + "/quickstart-apple"
 
-# Install the quickstart UI's build-time dependencies.
+# Install locked pnpm dependencies for `examples/tauri-quickstart/ui`.
 quickstart-ui-deps:
     cd examples/tauri-quickstart/ui && pnpm install --frozen-lockfile
 
-# Build the quickstart UI into `examples/tauri-quickstart/ui/dist` and stamp its inputs.
+# Build `examples/tauri-quickstart/ui/dist` and stamp its source content fingerprint.
 quickstart-ui:
     cd examples/tauri-quickstart/ui && pnpm run build
     python -m tools.desktop.assets stamp --ui quickstart
 
-# Verify the built quickstart UI still matches its sources by content hash.
+# Verify `examples/tauri-quickstart/ui/dist` matches its sources by content hash.
 quickstart-ui-stale:
     python -m tools.desktop.assets check --ui quickstart
 
-# Type-check the quickstart.
+# Type-check `examples/tauri-quickstart`.
 quickstart-check:
     just tauri::quickstart-ui
     cargo check --locked --manifest-path {{ quickstart_root }}/Cargo.toml
 
-# Build the quickstart window binary (not bundled).
+# Build the Tauri quickstart window binary (unbundled).
 quickstart-build:
     just tauri::quickstart-ui
     cargo build --locked --manifest-path {{ quickstart_root }}/Cargo.toml
 
-# Build and then run the quickstart: it takes over your screen. Same target-directory rule as the
-# workbench: a backend that needs the Apple feature resolves the binary that has it.
+# Run the built Tauri quickstart window (`backend`: fake | apple).
 quickstart-run backend="fake":
     #!/usr/bin/env sh
     set -eu
@@ -39,17 +34,16 @@ quickstart-run backend="fake":
     esac
     BLENG_DESKTOP_BACKEND={{ quote(backend) }} "$dir/debug/bleng-tauri-quickstart"
 
-# The quickstart with the production Apple backend linked (no bundle, no launch).
+# Build the Tauri quickstart with the Rust Apple backend into its isolated target directory.
 quickstart-apple-build:
     just tauri::quickstart-ui
     CARGO_TARGET_DIR={{ quote(apple_quickstart_dir) }} cargo build --locked --manifest-path {{ quickstart_root }}/Cargo.toml --features apple-backend
 
-# Fail-closed check that the built quickstart carries its own front end.
+# Verify the built quickstart binary embeds its stamped UI assets.
 quickstart-window-verify:
     python -m tools.desktop.window verify {{ quote(target_dir + "/debug/bleng-tauri-quickstart") }}
 
-# Build the macOS `.app` (unsigned). `tauri build` is a human-installed CLI and signing is a
-# human step: this fails closed with the exact command instead of installing or signing.
+# Build the unsigned macOS `.app` bundle for `examples/tauri-quickstart` (requires `cargo-tauri`).
 quickstart-bundle:
     #!/usr/bin/env sh
     set -eu
@@ -64,8 +58,7 @@ quickstart-bundle:
     echo "or run it from the UI project: pnpm --dir examples/tauri-quickstart/ui dlx @tauri-apps/cli build" >&2
     exit 1
 
-# Verify the quickstart's Android **release** APK still carries the keep rules R8 would otherwise
-# strip. Offline otherwise: SDK build-tools only, no device, and the APK is never signed.
+# Verify the quickstart's R8-minified Android release APK preserves the JNI seam.
 quickstart-android-minify apk="":
     #!/usr/bin/env sh
     set -eu

@@ -3,9 +3,8 @@
 # BLENG_ANDROID_ROOT overrides android_root for one-off runs. Android also honors
 # ANDROID_HOME and ANDROID_SDK_ROOT, then defaults to the platform's shared Android SDK
 # location. Project-managed toolchains fall back to ~/.cache/blengine/toolchains/<name>.
-# BLENG_MUTAGEN_EXE/HOST/USER/REMOTE_PATH/SESSION_NAME override the corresponding
-# [mutagen] values. BLENG_NRF52840_PORT and BLENG_NRF52840_SNIFFER_PORT
-# override the external nRF52840 provider and independent sniffer. BLENG_NRFUTIL_HOME overrides the nrfutil installation root.
+# BLENG_NRF52840_PORT and BLENG_NRF52840_SNIFFER_PORT override the external nRF52840
+# provider and independent sniffer. BLENG_NRFUTIL_HOME overrides the nrfutil installation root.
 # Pass the physical iPhone via --device. BLENG_APPLE_DEVELOPMENT_TEAM overrides
 # [apple].development_team for development signing.
 
@@ -40,10 +39,3 @@
 # probe_serial = "001000000100"
 # port = "/dev/cu.usbmodem0010000001001"
 # profile = "tests/peripherals/nrf52840/firmware/profiles/multifunction-rf-v2-b.json"
-
-[mutagen]
-executable = "mutagen"
-host = "dev-host.example"
-user = "developer"
-remote_path = "~/projects/blengine"
-session_name = "blengine"

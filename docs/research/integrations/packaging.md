@@ -137,8 +137,8 @@ Tauri 归档只含 guest。宿主还需从同版本 Git 标签或对应源码路
 
 `.work/` 是 Git 忽略的本机工作缓存。[tools/clean_work.py](../../../tools/clean_work.py) 用 `ACTIVE_WORK_DIRS`、`ACTIVE_WORK_FILES` 和 `POLICY` 管理顶层目录、文件与回收策略。
 
-- `just work-clean` 自动回收超过保留窗口的设备 run、已退役的 `.work/staged/*` 目录以及 `.work/cargo-target/` 内已退役旧 crate 目标目录。
-- `just work-audit` 列出未登记的顶层目录与散落文件，`just work-clean-orphans` 回收孤儿目录与散落文件。默认保护文档引用的证据目录。
+- `just dev::work-clean` 自动回收超过保留窗口的设备 run、已退役的 `.work/staged/*` 目录以及 `.work/cargo-target/` 内已退役旧 crate 目标目录。
+- `just dev::work-audit` 列出未登记的顶层目录与散落文件，`just dev::work-clean --include-orphans` 回收孤儿目录与散落文件。默认保护文档引用的证据目录。
 - 新增 `tools/` 或 `just/` 入口不得直接向 `.work/` 顶层写散落 `.log`/`.json`/`.txt`（日志一律进 `.work/logs/`，新目录必须在 `ACTIVE_WORK_DIRS` 登记并声明回收策略）。
 
 ## 6. 明确推迟的决定

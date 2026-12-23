@@ -273,7 +273,6 @@ ACTIVE_WORK_DIRS = frozenset(
         "freeze-closed-loop",
         "ios-radio-leases",
         "logs",
-        "mutagen",
         "react-native-bleng-ios-consumer",
         "sniffer",
         # Run-windowed sequence & driver evidence roots

@@ -32,6 +32,6 @@ pixi run just peripheral::nrf52840-test
 
 ## 使用 Rust CLI 的受管场景
 
-- **第一层（直连 Rust RF）**：`pixi run just test::rf-rust`（18 个 `FakeBackend` 离线场景）与 `pixi run just test::rf-rust-apple`（21 个 macOS CoreBluetooth + nRF52840 DK-A/DK-B 真机场景，自动从 `blengine.local.toml` 读取 `dk_a` / `dk_b`）。
-- **第二层（移动端 RF）**：`pixi run python -m tools.rf {scene,sequence} --surface {rn,flutter,tauri} --platform {ios,android} --fixture-backend native --native-cli <CLI> <SHA256> --manifest <MANIFEST> <SHA256> ...`（详见 [`docs/testing/mobile-scene-lanes.zh-CN.md`](../../docs/testing/mobile-scene-lanes.zh-CN.md)）。
-- **离线证据复验**：`pixi run python -m tools.rf.evidence <scene_or_session_dir>`。
+- **第一层（直连 Rust RF）**：`pixi run just rf::rust`（18 个 `FakeBackend` 离线场景）与 `pixi run just rf::rust-apple`（21 个 macOS CoreBluetooth + nRF52840 DK-A/DK-B 真机场景，自动从 `blengine.local.toml` 读取 `dk_a` / `dk_b`）。
+- **第二层（移动端 RF）**：`pixi run just rf::{scene,sequence} <rn|flutter|tauri> <ios|android> ...`（封装 `python -m tools.rf {scene,sequence} --fixture-backend native`，详见 [`docs/testing/mobile-scene-lanes.zh-CN.md`](../../docs/testing/mobile-scene-lanes.zh-CN.md)）。
+- **离线证据复验**：`pixi run just rf::verify <scene_or_session_dir>`（`python -m tools.rf.evidence`）。

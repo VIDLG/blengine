@@ -18,15 +18,16 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(base[:4], ["python", "-m", "pytest", "tools/tests"])
         self.assertNotIn("-k", base)
         self.assertEqual(base[base.index("--dist") + 1], "loadfile")
-        for recipe, pattern in (
-            ("tools", "candidate and deadline"),
-            ("tools-android-safety", "android_"),
-            ("tools-lifecycle", "lifecycle"),
-            ("tools-observed", "regression_"),
+        for pattern in (
+            "candidate and deadline",
+            "android_",
+            "lifecycle",
+            "regression_",
         ):
-            with self.subTest(recipe=recipe):
-                args = [pattern] if recipe == "tools" else []
-                self.assertEqual(_test_command(recipe, *args), [*base, "-k", pattern])
+            with self.subTest(pattern=pattern):
+                self.assertEqual(
+                    _test_command("tools", pattern), [*base, "-k", pattern]
+                )
 
     def test_fixture_includes_both_unittest_roots(self) -> None:
         # Peripheral helpers named test_* would be collected as cases by pytest.

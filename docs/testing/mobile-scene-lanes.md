@@ -29,7 +29,7 @@ external UI-automation server.
 |---|---|---|---|
 | **React Native** (`rn`) | [`tests/consumers/react-native-bleng`](../../tests/consumers/react-native-bleng/README.md) | `just react-native::formal-host-{android,ios}-managed-{scene,sequence}` | `src/sceneRunner.ts` + `SceneBridgeModule.kt` / iOS `Documents/` |
 | **Flutter** (`flutter`) | [`tests/consumers/flutter-bleng`](../../tests/consumers/flutter-bleng/README.md) | `just flutter::consumer-{android,ios}-managed-{scene,sequence}` | `lib/scene/scene_runner.dart` + atomic file IPC |
-| **Tauri 2** (`tauri`) | [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.md) | `just tauri::{android,ios}-managed-{scene,sequence}` (+ fake-backend software gate `just tauri::{android,ios}-scenes`) | Tauri WebView + `tauri-plugin-bleng` + atomic file IPC |
+| **Tauri 2** (`tauri`) | [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.md) | `just rf::{scene,sequence} tauri {android,ios}` (+ fake-backend software gate `just tauri::{android,ios}-scenes`) | Tauri WebView + `tauri-plugin-bleng` + atomic file IPC |
 
 Keep the three evidence boundaries distinct:
 
@@ -122,7 +122,7 @@ scan; `managed-sequence` automatically spaces scan-heavy scenes to stay clear of
 
 ```sh
 # 1. Daily quick tier (io + disconnect + write-reject; repeat for each surface)
-pixi run just flutter::consumer-android-managed-sequence \
+pixi run just rf::sequence flutter android \
   --fixture-backend native --tier quick \
   --output .work/flutter-android-managed/$(date +%F)-quick-a <admission flags>
 
@@ -133,15 +133,15 @@ pixi run python -m tools.rf scene --surface flutter --platform android \
   <device / candidate / fixture / --authorize-* flags; see --help>
 
 # 3. Unattended 17-scene gate tier (`--tier gate`, excludes `recovery-ten` & OS-popup bonding)
-pixi run just react-native::formal-host-android-managed-sequence \
+pixi run just rf::sequence rn android \
   --fixture-backend native --tier gate \
   --output .work/android-native-sequence/$(date +%F)-rn-a <admission flags>
 
-pixi run just flutter::consumer-android-managed-sequence \
+pixi run just rf::sequence flutter android \
   --fixture-backend native --tier gate \
   --output .work/flutter-android-managed/$(date +%F)-gate-a <admission flags>
 
-pixi run just tauri::android-managed-sequence \
+pixi run just rf::sequence tauri android \
   --fixture-backend native --tier gate \
   --output .work/tauri-android-managed/$(date +%F)-gate-a <admission flags>
 
@@ -162,20 +162,20 @@ sealed into `session.json`. See §4 for offline verification on both platforms.
 
 ```sh
 # Run the 17-scene gate tier or full 18-scene suite in one batched iPhone session:
-pixi run just react-native::formal-host-ios-managed-sequence \
+pixi run just rf::sequence rn ios \
   --fixture-backend native --tier full \
   --output .work/ios-native-sequence/$(date +%F)-rn-a <admission flags>
 
-pixi run just flutter::consumer-ios-managed-sequence \
+pixi run just rf::sequence flutter ios \
   --fixture-backend native --tier full \
   --output .work/flutter-ios-managed/$(date +%F)-full-a <admission flags>
 
-pixi run just tauri::ios-managed-sequence \
+pixi run just rf::sequence tauri ios \
   --fixture-backend native --tier full \
   --output .work/tauri-ios-managed/$(date +%F)-full-a <admission flags>
 
 # Re-run specific scenes in canonical dependency order:
-pixi run just flutter::consumer-ios-managed-sequence \
+pixi run just rf::sequence flutter ios \
   --fixture-backend native --only inventory-adopt,cancel-connect,recovery \
   --output .work/flutter-ios-managed/$(date +%F)-subset-a <admission flags>
 ```
@@ -207,7 +207,7 @@ Record the candidate digest, phone, firmware, scene results and unexecuted scope
 ### Offline replay
 
 Run `pixi run python -m tools.rf.evidence <scene_or_session_dir>` (or
-`just react-native::formal-host-scan-verify <dir>`) to perform fail-closed offline verification of
+`just rf::verify <dir>`) to perform fail-closed offline verification of
 either a single scene bundle (`bundle.json`) or a batched sequence (`session.json` + every child
 `bundle.json`). Verification checks:
 

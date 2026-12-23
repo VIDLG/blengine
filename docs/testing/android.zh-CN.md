@@ -24,7 +24,7 @@ flowchart LR
 | **预编译 `dev.blengine:bleng` AAR** | `pixi run just ffi::android-bleng-build`（复审：`just ffi::android-bleng-audit`） | 产出并审计单一原生镜像（`libbleng_ffi.so` 仅导出 `bleng_core` + `bleng_ffi`）+ `BlengSeam.java` + `CentralLifetime.java` |
 | **R8 混淆 DEX 字节码接缝审计** | `just react-native::formal-host-android-minify`、`just flutter::consumer-android-minify`、`just tauri::quickstart-android-minify` | 强制开启 R8 混淆构建 Release APK 并离线扫描 DEX（`minified_seam --expect-minified`），断言 `BlengSeam` 全部 **30/30** 个 JNI 方法未被裁剪 |
 | **引擎热重载与 CDM 在场门禁** | `just react-native::formal-host-android-engine-reload <serial>`、`formal-host-android-companion-presence <serial>` | 真机验证 `ReactHost.reload()` 旧 Owner 退役不阻塞新会话，以及 `CompanionDeviceService` 在场/离场事件流转 |
-| **托管 18 场景真机射频（RN / Flutter / Tauri）** | `just react-native::formal-host-android-managed-sequence`、`just flutter::consumer-android-managed-sequence`、`just tauri::android-managed-sequence` | 物理 Android 蓝牙控制器对接经 `nrfix inspect` 实时鉴证的 nRF52840 Rust/Embassy 外设，跑通全部 18 个共享场景 |
+| **托管 18 场景真机射频（RN / Flutter / Tauri）** | `just rf::sequence rn android`、`just rf::sequence flutter android`、`just rf::sequence tauri android` | 物理 Android 蓝牙控制器对接经 `nrfix inspect` 实时鉴证的 nRF52840 Rust/Embassy 外设，跑通全部 18 个共享场景 |
 
 ## 为什么离线 R8 `minified_seam` 门禁必不可少
 

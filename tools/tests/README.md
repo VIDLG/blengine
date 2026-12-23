@@ -45,22 +45,19 @@ accepts an optional `-k` name filter without changing discovery roots or install
 An omitted/empty filter runs the full tooling suite; a filtered pass is only a targeted
 regression, not a full pass.
 
-Stable responsibility slices use the same canonical discovery and do not install dependencies or
-touch a device:
+Responsibility slices use the same canonical discovery via `-k` filters and do not install
+dependencies or touch a device:
 
 ```sh
-pixi run just test::tools-android-safety
-pixi run just test::tools-lifecycle
-pixi run just test::tools-observed
-```
-
-These slices intentionally overlap at shared evidence/lease boundaries. Their counts must not
-be added as a coverage claim. For one-off narrowing, the raw filter remains available:
-
-```sh
+pixi run just test::tools android_
+pixi run just test::tools lifecycle
+pixi run just test::tools regression_
 pixi run just test::tools 'candidate or deadline'
 BLENG_VERBOSE=true pixi run just test::tools lifecycle
 ```
+
+Filtered slices intentionally overlap at shared evidence/lease boundaries. Their counts must not
+be added as a coverage claim.
 
 Use canonical discovery from the repository root. Its direct equivalent for the full tooling suite is:
 

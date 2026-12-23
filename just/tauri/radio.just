@@ -1,11 +1,8 @@
 # macOS real-radio workbench UI smoke scenes and desktop bundle RF gates (`backends/apple`).
-#
-# Full macOS CoreBluetooth BLE fault/subscription/recovery/dual-peer/watchdog RF runs directly
-# in Rust via `just test::rf-rust-apple` (`tests/rf-rust`). Physical control: never an offline gate.
-
+# Full 21-scene macOS CoreBluetooth BLE RF runs directly in Rust via `just rf::rust-apple`.
 bundle_target_dir := target_dir + "/workbench-bundle"
 
-# Real-radio lane that needs no DK: macOS CoreBluetooth adapter + passive advertising observation.
+# Run passive macOS CoreBluetooth radio scenes (`radio-ready`, `radio-scan`) in the workbench.
 scenes-radio: apple-window-build
     #!/usr/bin/env sh
     set -eu
@@ -18,19 +15,18 @@ scenes-radio: apple-window-build
     done
     exit "$status"
 
-# One radio scene in the workbench window (pair with an active Rust DK session when targeting a peer).
+# Run one real-radio scene in the Tauri workbench window (pair with a live Rust DK when needed).
 scene-radio name="radio-connect": apple-window-build
     BLENG_DESKTOP_BACKEND=apple {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} \
         --scene {{ scene_root }}/{{ name }}.json \
         --scene-out .work/desktop-scenes/{{ name }}.json
 
-# Thin Tauri WebView RF smoke (`radio-connect`, `radio-gatt`, `radio-io`, `radio-write-commit`)
-# against a pinned Rust `nrfix gatt` DK-A owner.
+# Run thin Tauri WebView RF smoke against a pinned Rust `nrfix gatt` DK-A (full 21-scene RF: `just rf::rust-apple`).
 [macos]
 apple-native-basic-scenes *args: apple-window-build
     python -m tools.desktop.native_basic --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} {{ args }}
 
-# Build the workbench as an unsigned debug macOS `.app` bundle.
+# Build the Tauri workbench as an unsigned debug macOS `.app` bundle.
 workbench-bundle:
     #!/usr/bin/env sh
     set -eu
@@ -45,7 +41,7 @@ workbench-bundle:
         cargo-tauri build --debug --features apple-backend --bundles app
     echo "{{ bundle_target_dir }}/debug/bundle/macos/${product}.app"
 
-# Prove the bundled app's own macOS Bluetooth TCC grant automatically.
+# Prove the bundled `.app`'s macOS Bluetooth TCC grant automatically via LaunchServices.
 bundle-radio-gate: workbench-bundle
     #!/usr/bin/env sh
     set -eu
@@ -55,7 +51,7 @@ bundle-radio-gate: workbench-bundle
         --scene {{ quote(scene_root + "/radio-ready.json") }} \
         --scene-out {{ quote(".work/desktop-scenes/bundle-radio-ready.json") }}
 
-# Same bundle identity against an active Rust DK peer: scan, connect, read.
+# Run the LaunchServices `.app` bundle identity gate against an active Rust DK peer.
 bundle-radio-peer-gate: workbench-bundle
     #!/usr/bin/env sh
     set -eu

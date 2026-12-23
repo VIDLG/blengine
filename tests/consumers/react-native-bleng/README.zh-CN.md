@@ -95,7 +95,7 @@ pixi run just react-native::formal-host-android-companion-presence <ADB_SERIAL>
 pixi run just react-native::formal-host-android-engine-reload <ADB_SERIAL>
 
 # 4. 真机 18 场景射频序列与封存证据包离线复核：
-pixi run just react-native::formal-host-android-managed-sequence --help
-pixi run just react-native::formal-host-ios-managed-sequence --help
-pixi run just react-native::formal-host-scan-verify <ATTEMPT_DIR>
+pixi run just rf::sequence rn android --help
+pixi run just rf::sequence rn ios --help
+pixi run just rf::verify <ATTEMPT_DIR>
 ```

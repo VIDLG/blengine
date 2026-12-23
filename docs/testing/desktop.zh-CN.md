@@ -84,11 +84,11 @@ Dashboard 在 WebSocket 和 Tauri 上都独立跟踪每次尝试。`cancelResult
 
 物理射频门禁须在当前会话获授权。外设交互场景须独占所用的每块 [nRF52840 Rust/Embassy `nrfix` 开发板](../../tests/peripherals/nrf52840/README.zh-CN.md)（`dk_a` 或 `dk_b`）。
 
-完整的 macOS CoreBluetooth BLE 协议、故障注入、订阅、看门狗超时、断链恢复与双外设射频场景均归口至 Layer 1 纯 Rust 套件（`pixi run just test::rf-rust-apple`，21 个真机场景）；桌面/Tauri Python 侧仅保留轻量级 UI/WebView/WebSocket 射频冒烟：
+完整的 macOS CoreBluetooth BLE 协议、故障注入、订阅、看门狗超时、断链恢复与双外设射频场景均归口至 Layer 1 纯 Rust 套件（`pixi run just rf::rust-apple`，21 个真机场景）；桌面/Tauri Python 侧仅保留轻量级 UI/WebView/WebSocket 射频冒烟：
 
 | 命令 | 所需物理外设 | 验证的射频契约 |
 |---|---|---|
-| `test::rf-rust-apple` | 1–2 块 Rust DK（`dk_a` / `dk_b`） | **Layer 1 纯 Rust RF（21 个真机场景）**：覆盖 macOS CoreBluetooth 读写、ATT 故障注入、CCC 拒写、通知/指示、挂起读/排队读取消、5 秒 I/O 看门狗退役、传输中被动断链与 `AbortFault`、Service Changed 重发现、LE 2M PHY 提速与大 MTU / `WriteWithoutResponse` 吞吐、`auto_connect` 自动重连、被动断链恢复、双板对端丢失、`adopt_platform` 免扫描重连、动态广播/GATT 变更与突发流校验。 |
+| `rf::rust-apple` | 1–2 块 Rust DK（`dk_a` / `dk_b`） | **Layer 1 纯 Rust RF（21 个真机场景）**：覆盖 macOS CoreBluetooth 读写、ATT 故障注入、CCC 拒写、通知/指示、挂起读/排队读取消、5 秒 I/O 看门狗退役、传输中被动断链与 `AbortFault`、Service Changed 重发现、LE 2M PHY 提速与大 MTU / `WriteWithoutResponse` 吞吐、`auto_connect` 自动重连、被动断链恢复、双板对端丢失、`adopt_platform` 免扫描重连、动态广播/GATT 变更与突发流校验。 |
 | `tauri::apple-window-gate` | 无需开发板 | 编译链接真实 CoreBluetooth 的 `bleng-desktop-window` 至 `.work/cargo-target/tauri-apple` 并校验嵌入资源。 |
 | `tauri::scenes-radio` | 无需开发板（仅 Mac 控制器） | 运行 `radio-ready`（`powered_on` 与双项授权）与 `radio-scan` 真实空中扫描。 |
 | `tauri::apple-native-basic-scenes` | 1 块 Rust DK-A（显式 `--native-cli`、`--native-manifest` 及 SHA-256 摘要） | 基于单轨 Rust `nrfix gatt` 的轻量 Tauri WebView 射频冒烟（`radio-connect`、`radio-gatt`、`radio-io`、`radio-write-commit`）。 |

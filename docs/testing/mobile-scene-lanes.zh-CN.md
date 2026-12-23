@@ -23,7 +23,7 @@ React Native、Flutter 与 Tauri 2 共享 `tools/rf/plans.py` 中的 18 场景�
 |---|---|---|---|
 | **React Native**（`rn`） | [`tests/consumers/react-native-bleng`](../../tests/consumers/react-native-bleng/README.zh-CN.md) | `just react-native::formal-host-{android,ios}-managed-{scene,sequence}` | `src/sceneRunner.ts` + `SceneBridgeModule.kt` / iOS `Documents/` |
 | **Flutter**（`flutter`） | [`tests/consumers/flutter-bleng`](../../tests/consumers/flutter-bleng/README.zh-CN.md) | `just flutter::consumer-{android,ios}-managed-{scene,sequence}` | `lib/scene/scene_runner.dart` + 原子文件 IPC |
-| **Tauri 2**（`tauri`） | [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.zh-CN.md) | `just tauri::{android,ios}-managed-{scene,sequence}`（另有离线模拟门 `just tauri::{android,ios}-scenes`） | Tauri WebView + `tauri-plugin-bleng` + 原子文件 IPC |
+| **Tauri 2**（`tauri`） | [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.zh-CN.md) | `just rf::{scene,sequence} tauri {android,ios}`（另有离线模拟门 `just tauri::{android,ios}-scenes`） | Tauri WebView + `tauri-plugin-bleng` + 原子文件 IPC |
 
 严格区分三类证据边界：
 
@@ -97,7 +97,7 @@ Android 系统对同一应用施加 **30 秒内最多启动 5 次扫描** 的节
 
 ```sh
 # 1. 日常 quick 档（io + disconnect + write-reject；每个 Surface 分别执行）
-pixi run just flutter::consumer-android-managed-sequence \
+pixi run just rf::sequence flutter android \
   --fixture-backend native --tier quick \
   --output .work/flutter-android-managed/$(date +%F)-quick-a <准入参数>
 
@@ -108,15 +108,15 @@ pixi run python -m tools.rf scene --surface flutter --platform android \
   <设备 / 候选哈希 / 外设 / --authorize-* 参数，详见 --help>
 
 # 3. 无人值守核心门禁序列（--tier gate：17 个自动化场景，不含 recovery-ten 与配对弹窗）
-pixi run just react-native::formal-host-android-managed-sequence \
+pixi run just rf::sequence rn android \
   --fixture-backend native --tier gate \
   --output .work/android-native-sequence/$(date +%F)-rn-a <准入参数>
 
-pixi run just flutter::consumer-android-managed-sequence \
+pixi run just rf::sequence flutter android \
   --fixture-backend native --tier gate \
   --output .work/flutter-android-managed/$(date +%F)-gate-a <准入参数>
 
-pixi run just tauri::android-managed-sequence \
+pixi run just rf::sequence tauri android \
   --fixture-backend native --tier gate \
   --output .work/tauri-android-managed/$(date +%F)-gate-a <准入参数>
 
@@ -132,20 +132,20 @@ pixi run python -m tools.rf sequence --surface flutter --platform android \
 
 ```sh
 # 在单一批处理会话内跑完 18 场景完整套件（--tier full）或 17 场景核心套件（--tier gate）：
-pixi run just react-native::formal-host-ios-managed-sequence \
+pixi run just rf::sequence rn ios \
   --fixture-backend native --tier full \
   --output .work/ios-native-sequence/$(date +%F)-rn-a <准入参数>
 
-pixi run just flutter::consumer-ios-managed-sequence \
+pixi run just rf::sequence flutter ios \
   --fixture-backend native --tier full \
   --output .work/flutter-ios-managed/$(date +%F)-full-a <准入参数>
 
-pixi run just tauri::ios-managed-sequence \
+pixi run just rf::sequence tauri ios \
   --fixture-backend native --tier full \
   --output .work/tauri-ios-managed/$(date +%F)-full-a <准入参数>
 
 # 按依赖拓扑顺序仅补跑指定场景子集（--only）：
-pixi run just flutter::consumer-ios-managed-sequence \
+pixi run just rf::sequence flutter ios \
   --fixture-backend native --only inventory-adopt,cancel-connect,recovery \
   --output .work/flutter-ios-managed/$(date +%F)-subset-a <准入参数>
 ```
@@ -162,7 +162,7 @@ pixi run just flutter::consumer-ios-managed-sequence \
 
 ### 离线复验
 
-运行 `pixi run python -m tools.rf.evidence <scene_or_session_dir>`（或 `just react-native::formal-host-scan-verify <dir>`）即可对**单个封存场景**（`bundle.json`）或**整批序列**（`session.json` + 全部子场景 `bundle.json`）执行失败即闭环（fail-closed）离线复验，校验内容包括：
+运行 `pixi run python -m tools.rf.evidence <scene_or_session_dir>`（或 `just rf::verify <dir>`）即可对**单个封存场景**（`bundle.json`）或**整批序列**（`session.json` + 全部子场景 `bundle.json`）执行失败即闭环（fail-closed）离线复验，校验内容包括：
 
 - 通过 `tools.fixture_runtime.rf_runtime()` 校验当前固定的纯 Rust PyO3 `nrfix` wheel；
 - 核对前后置 `nrfix inspect` 空闲状态以及 `image_sha256`、`profile_sha256` 一致性；

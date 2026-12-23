@@ -18,7 +18,7 @@ Legacy Zephyr toolchains, BTP, AutoPTS, `socat`, pure-Python `nrfix/src/nrfix/`,
 
 Every native Rust CLI (`nrfix`) and PyO3 (`DeviceLease`) caller shares the same physical lock root (`~/.cache/nrfix/resource-locks/`) keyed by the canonical J-Link / nRF USB serial. A busy board or identity mismatch fails closed before opening the serial port. Never open a second transport on a leased DK or adopt an unknown peer.
 
-- **Layer 1 (direct Rust RF, `tests/rf-rust`):** drives `bleng::Bleng` in-process against `FakeBackend` (18 offline contract scenes) and real macOS CoreBluetooth + DK-A/DK-B (21 live hardware scenes via `just test::rf-rust-apple`) over `nrfix gatt`, resolving all 10 characteristic/CCCD/descriptor handles dynamically from `ProfileHandles`.
+- **Layer 1 (direct Rust RF, `tests/rf-rust`):** drives `bleng::Bleng` in-process against `FakeBackend` (18 offline contract scenes) and real macOS CoreBluetooth + DK-A/DK-B (21 live hardware scenes via `just rf::rust-apple`) over `nrfix gatt`, resolving all 10 characteristic/CCCD/descriptor handles dynamically from `ProfileHandles`.
 - **Layer 2 (Python cross-platform integration, `tools/rf/` + `tools/desktop/`):** uses the shared single-protocol `NrfixGattController` (`tests/peripherals/nrf52840/nrfix_controller.py`) and `fixture_profile.py` over `nrfix gatt` + `nrfix inspect` to drive mobile test hosts (RN, Flutter, Tauri on iOS/Android) and thin desktop UI smoke tests, sealing v2 `bundle.json` / `session.json` evidence verified offline by `python -m tools.rf.evidence`.
 
 ## Refresh and verify the test dependency
@@ -32,7 +32,7 @@ pixi run just python-native-check <MATURIN_PATH> <DK_ARTIFACT_DIR> <MANIFEST_PIN
 
 Follow [the dependency update procedure](../../../tests/peripherals/README.md). BLEngine pins the reviewed wheel by SHA-256 under `tests/peripherals/wheels/<sha256>/`. Verify the wheel bytes before installation with `python -m tools.fixture_runtime`, then run `pixi run just peripheral::profiles-check` to verify the installed PyO3 package and frozen A/B profiles (`tools/rf/check_profiles.py`). Production packages have no fixture dependency.
 
-Run `pixi run just test::tools-fixture` (or `pixi run just test::nrf52840`) to exercise the [peripheral controller, inventory, readiness, and slot-config tests](../../../tests/peripherals/nrf52840/tests/) directly against the pinned wheel — no sibling checkout path or `sys.path` hook is required.
+Run `pixi run just test::tools-fixture` (or `pixi run just peripheral::nrf52840-test`) to exercise the [peripheral controller, inventory, readiness, and slot-config tests](../../../tests/peripherals/nrf52840/tests/) directly against the pinned wheel — no sibling checkout path or `sys.path` hook is required.
 
 ## Firmware and live evidence
 

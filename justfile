@@ -10,7 +10,7 @@ mod binding "just/binding/mod.just"
 # Desktop daemon/CLI sample and the shared dashboard (macOS-first).
 mod desktop "just/desktop/mod.just"
 
-# Local workstation utilities (toolchain report, sccache, Mutagen sync).
+# Local workstation utilities (toolchain report, sccache, `.work/` hygiene).
 mod dev "just/dev/mod.just"
 
 # Stable UniFFI prebuilt binary builds (Android AAR & Apple XCFramework).
@@ -22,13 +22,16 @@ mod flutter "just/flutter/mod.just"
 # Distributable packages under `dist/` (the deliverable an integrator consumes).
 mod package "just/package/mod.just"
 
-# Test Peripheral providers (nRF52840) and host BLE sniffer/scan utilities.
+# Test peripheral providers (nRF52840 Rust/Embassy via `nrfix`).
 mod peripheral "just/peripheral/mod.just"
 
 # React Native BLEngine integration and formal consumer gates.
 mod react-native "just/react-native/mod.just"
 
-# Tauri plugin, workbench, quickstart, macOS radio, and 2x2 mobile RF lanes.
+# Single-protocol RF execution (Layer 1 Rust + Layer 2 mobile), evidence verification, and sniffer.
+mod rf "just/rf/mod.just"
+
+# Tauri plugin, workbench, quickstart, and desktop radio smoke lanes.
 mod tauri "just/tauri/mod.just"
 
 # Rust workspace and Python tooling unit/conformance test suites.
@@ -37,6 +40,7 @@ mod test "just/test/mod.just"
 default:
     @just --list --list-submodules
 
+# Format Rust workspaces, Python tooling, and Justfiles in place.
 fmt:
     cargo fmt --all
     # The plugin, the quickstart and the workbench are separate workspaces, so `--all` above does
@@ -49,11 +53,12 @@ fmt:
     ruff format tools tests/peripherals/nrf52840
     just --fmt
 
+# Type-check the root Rust workspace.
 check:
     cargo check --workspace
 
-[private]
-lint-common:
+# Run formatting, Clippy (`-D warnings`), Ruff, profile, layering, and naming checks.
+lint:
     just --fmt --check
     cargo fmt --all -- --check
     cargo fmt --manifest-path integrations/tauri-plugin-bleng/Cargo.toml -- --check
@@ -67,25 +72,16 @@ lint-common:
     # `tests/consumers/`, `testkits/`) are declared Cargo edges, not prose.
     python -m unittest tools.tests.test_layering tools.tests.test_naming -q
 
-lint: lint-common
+# Run the combined offline verification gate across Rust, Tauri, Dashboard, ABI, and packaging.
+verify: check lint test::all tauri::plugin-test tauri::plugin-lint desktop::web-test desktop::tool-test test::facade-contract binding::shared-js-check binding::ts-check binding::snapshot-compare binding::freeze-inventory-check package::version-check package::gate
 
-# desktop::tool-test includes all of tools/tests/abi, including parity and the snapshot checker.
-verify: check lint test::all tauri::plugin-test tauri::plugin-lint desktop::web-test desktop::tool-test test::facade-contract binding::shared-js-check binding::ts-check binding::snapshot-compare binding::freeze-inventory-check package::gate
-
+# Refresh downloaded upstream platform documentation snapshots.
 docs-update:
     python -m tools.abi.platform_docs
 
 # Install locked Node dependencies used by documentation checks.
 docs-install:
     npm ci --ignore-scripts --no-audit --no-fund
-
-# Install local Git pre-commit and pre-push hooks via lefthook.
-hooks-install:
-    lefthook install
-
-# Run a lefthook hook manually (default: pre-commit; e.g. `just hooks-run pre-push`).
-hooks-run hook="pre-commit":
-    lefthook run {{ quote(hook) }}
 
 # Validate Mermaid syntax in project-authored Markdown.
 docs-check-mermaid:
@@ -100,22 +96,10 @@ pages-build:
 loc *args:
     python -m tools.loc {{ args }}
 
-# Audit `.work/` top-level hygiene (active allowlisted roots vs unreferenced orphans).
-work-audit:
-    python -m tools.clean_work audit
+# Install local Git pre-commit and pre-push hooks via lefthook.
+hooks-install:
+    lefthook install
 
-# Report reclaimable generated artifacts without deleting anything.
-work-report:
-    python -m tools.clean_work report
-
-# Remove stale RN artifact runs, retired staging/cargo subdirs, and generated scratch, retaining one run.
-work-clean keep_runs="1":
-    python -m tools.clean_work apply --keep-runs {{ quote(keep_runs) }}
-
-# Also remove unreferenced top-level `.work/` orphan directories and loose files.
-work-clean-orphans keep_runs="1":
-    python -m tools.clean_work apply --keep-runs {{ quote(keep_runs) }} --include-orphans
-
-# Explicitly remove the local archived copies and rebuildable Cargo target cache too.
-work-clean-all keep_runs="1":
-    python -m tools.clean_work apply --keep-runs {{ quote(keep_runs) }} --include-archive-local --include-cargo-target
+# Run a lefthook hook manually (default: pre-commit; e.g. `just hooks-run pre-push`).
+hooks-run hook="pre-commit":
+    lefthook run {{ quote(hook) }}

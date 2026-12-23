@@ -18,7 +18,7 @@
 
 所有原生 Rust CLI（`nrfix`）与 PyO3（`DeviceLease`）调用方共享同一物理锁目录（`~/.cache/nrfix/resource-locks/`），按规范化的 J-Link / nRF USB 序列号互斥。设备被占用或身份不符时在打开串口前立即失败退出。禁止在已租用的 DK 上另开第二条传输通道或接管归属不明的连接。
 
-- **Layer 1（纯 Rust 直连 RF，`tests/rf-rust`）**：进程内直接驱动 `bleng::Bleng` 对接 `FakeBackend`（18 个离线契约场景）及真实 macOS CoreBluetooth + DK-A/DK-B（`just test::rf-rust-apple`，21 个实机射频场景），通过 `nrfix gatt` 与板端宣告的 `ProfileHandles` 动态解析全部 10 个特征/CCCD/描述符句柄（零硬编码）。
+- **Layer 1（纯 Rust 直连 RF，`tests/rf-rust`）**：进程内直接驱动 `bleng::Bleng` 对接 `FakeBackend`（18 个离线契约场景）及真实 macOS CoreBluetooth + DK-A/DK-B（`just rf::rust-apple`，21 个实机射频场景），通过 `nrfix gatt` 与板端宣告的 `ProfileHandles` 动态解析全部 10 个特征/CCCD/描述符句柄（零硬编码）。
 - **Layer 2（Python 跨平台集成编排，`tools/rf/` + `tools/desktop/`）**：通过统一单轨 `NrfixGattController`（`tests/peripherals/nrf52840/nrfix_controller.py`）和 `fixture_profile.py` 经由 `nrfix gatt` + `nrfix inspect` 驱动移动端测试宿主（iOS / Android 上的 RN、Flutter、Tauri）及薄桌面 UI 冒烟，写出 v2 封存 `bundle.json` / `session.json` 并由 `python -m tools.rf.evidence` 离线验签。
 
 ## 刷新与校验测试依赖
@@ -32,7 +32,7 @@ pixi run just python-native-check <MATURIN_PATH> <DK_ARTIFACT_DIR> <MANIFEST_PIN
 
 按照[测试依赖更新流程](../../../tests/peripherals/README.zh-CN.md)，BLEngine 将受审 wheel 按 SHA-256 固定在 `tests/peripherals/wheels/<sha256>/`。安装前执行 `python -m tools.fixture_runtime` 校验字节，安装后运行 `pixi run just peripheral::profiles-check` 核对已安装 PyO3 绑定及冻结的 A/B Profile（`tools/rf/check_profiles.py`）。生产发布包不依赖任何测试夹具。
 
-执行 `pixi run just test::tools-fixture`（或 `pixi run just test::nrf52840`）可直接针对已固定 wheel 运行[外设控制器、盘点、就绪与槽位测试](../../../tests/peripherals/nrf52840/tests/)，无需相邻源码检出或 `sys.path` 钩子。
+执行 `pixi run just test::tools-fixture`（或 `pixi run just peripheral::nrf52840-test`）可直接针对已固定 wheel 运行[外设控制器、盘点、就绪与槽位测试](../../../tests/peripherals/nrf52840/tests/)，无需相邻源码检出或 `sys.path` 钩子。
 
 ## 固件与实机证据
 

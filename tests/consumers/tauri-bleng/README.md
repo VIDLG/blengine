@@ -29,8 +29,8 @@ minimal human-clickable demo lives separately in
 | Carrier | Entry points | Backend | What it proves |
 |---|---|---|---|
 | **macOS window (fake)** | `just tauri::scene <name>` / `just tauri::scenes` | `backends/in-memory` (`fake`) | Real Tauri window, `@blengine/tauri-bleng` IPC, and all 20 deterministic scene plans |
-| **macOS window (radio)** | `just tauri::scenes-radio` / `apple-native-basic-scenes` | `backends/apple` (pure-Rust CoreBluetooth) | Live Mac Bluetooth controller + thin UI RF smoke against a Rust `nrfix gatt` DK-A (+ LaunchServices `.app` bundle TCC gates; full 16-scene macOS BLE RF runs in `just test::rf-rust-apple`) |
-| **Android & iOS mobile** | Software fake gate: `just tauri::{android,ios}-scenes`; Physical RF: `just tauri::{android,ios}-managed-{scene,sequence}` | `fake` (simulator/software gate) or `backends/android` & `backends/apple` (physical RF) | Simulator/APK command routing (`fake`) and unified 18-scene physical-phone RF (`tools.rf`) |
+| **macOS window (radio)** | `just tauri::scenes-radio` / `apple-native-basic-scenes` | `backends/apple` (pure-Rust CoreBluetooth) | Live Mac Bluetooth controller + thin UI RF smoke against a Rust `nrfix gatt` DK-A (+ LaunchServices `.app` bundle TCC gates; full 16-scene macOS BLE RF runs in `just rf::rust-apple`) |
+| **Android & iOS mobile** | Software fake gate: `just tauri::{android,ios}-scenes`; Physical RF: `just rf::{scene,sequence} tauri {android,ios}` | `fake` (simulator/software gate) or `backends/android` & `backends/apple` (physical RF) | Simulator/APK command routing (`fake`) and unified 18-scene physical-phone RF (`tools.rf`) |
 
 Every plan drives the dashboard's pinned `data-testid` surface (`phase`, `adapter-state`,
 `advertisement`, `characteristic`, `log-line`, …) without scrolling or coordinate guessing. Carrier
@@ -51,10 +51,10 @@ backend run can never masquerade as a physical radio pass.
    - Thin single-peer UI smoke (`tauri::apple-native-basic-scenes` over Rust `nrfix gatt`):
      `radio-connect`, `radio-gatt`, `radio-io`, `radio-write-commit`. (Full 16-scene macOS BLE
      protocol/fault/subscription/watchdog/recovery/dual-peer RF runs directly in Layer 1 Rust via
-     `just test::rf-rust-apple`.)
+     `just rf::rust-apple`.)
 3. **18 unified mobile RF scenes (`tools/rf/plans.py`)**:
    Driven on physical Android phones and signed iPhones via
-   `just tauri::{android,ios}-managed-{scene,sequence}` (plus `just tauri::{android,ios}-manual-bonding`),
+   `just rf::{scene,sequence} tauri {android,ios}` (plus `just tauri::{android,ios}-manual-bonding`),
    producing the exact same sealed offline-verifiable evidence bundles as React Native and Flutter.
 
 ## Evidence levels
@@ -62,9 +62,9 @@ backend run can never masquerade as a physical radio pass.
 1. **Software (`fake` backend / `MockRuntime`)**: `tauri::gate`, `tauri::scenes`, `tauri::ios-scenes`,
    `tauri::android-scenes`. Proves IPC, ACLs, and UI pins — **never RF**.
 2. **macOS desktop radio**: `tauri::scenes-radio`, `tauri::apple-native-basic-scenes`,
-   `tauri::bundle-radio-*` (UI/TCC smoke) and `test::rf-rust-apple` (full 16-scene Rust BLE RF)
+   `tauri::bundle-radio-*` (UI/TCC smoke) and `rf::rust-apple` (full 16-scene Rust BLE RF)
    against the Mac's CoreBluetooth controller and physical Rust/Embassy `nrfix` nRF52840 fixtures.
-3. **Mobile physical RF**: `tauri::{android,ios}-managed-{scene,sequence}` on an unlocked Android
+3. **Mobile physical RF**: `rf::{scene,sequence} tauri {android,ios}` on an unlocked Android
    phone or signed physical iPhone paired with an attested Rust/Embassy `nrfix` nRF52840 fixture.
 
 ## Commands
@@ -87,6 +87,6 @@ pixi run just tauri::scene-radio radio-gatt
 pixi run just peripheral::nrf52840-stop
 
 # Physical Android & iPhone 18-scene managed RF entry points:
-pixi run just tauri::android-managed-sequence --help
-pixi run just tauri::ios-managed-sequence --help
+pixi run just rf::sequence tauri android --help
+pixi run just rf::sequence tauri ios --help
 ```

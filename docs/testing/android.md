@@ -27,7 +27,7 @@ flowchart LR
 | **Precompiled `dev.blengine:bleng` AAR** | `pixi run just ffi::android-bleng-build` (re-audit: `just ffi::android-bleng-audit`) | Single audited native image (`bleng_core` + `bleng_ffi` inside `libbleng_ffi.so`) + `BlengSeam.java` + `CentralLifetime.java` |
 | **R8 / ProGuard DEX seam audit** | `just react-native::formal-host-android-minify`, `just flutter::consumer-android-minify`, `just tauri::quickstart-android-minify` | Forces R8 minification and inspects shipped DEX bytecode (`tools.platform.android.minified_seam --expect-minified`) to prove all **30/30** `BlengSeam` JNI methods survive shrinking |
 | **Engine reload & CDM instrumented gates** | `just react-native::formal-host-android-engine-reload <serial>`, `formal-host-android-companion-presence <serial>` | Multi-slot owner retirement across live `ReactHost.reload()` and `CompanionDeviceService` appear/disappear transitions |
-| **Managed 18-scene RF (RN / Flutter / Tauri)** | `just react-native::formal-host-android-managed-sequence`, `just flutter::consumer-android-managed-sequence`, `just tauri::android-managed-sequence` | Physical Android Bluetooth controller + attested nRF52840 Rust/Embassy (`nrfix`) peer across all 18 shared RF scenes |
+| **Managed 18-scene RF (RN / Flutter / Tauri)** | `just rf::sequence rn android`, `just rf::sequence flutter android`, `just rf::sequence tauri android` | Physical Android Bluetooth controller + attested nRF52840 Rust/Embassy (`nrfix`) peer across all 18 shared RF scenes |
 
 ## Why the offline R8 `minified_seam` gate is mandatory
 

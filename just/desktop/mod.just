@@ -1,123 +1,85 @@
-# The desktop daemon sample: `bleng-desktop` (one-shot CLI + `serve`) and the dashboard
-# the browser carrier serves. The Tauri lane (window, iOS, Android, plugin, consumer scenes)
-# is `just/tauri`.
-#
-# The only wired backend today is the Rust CoreBluetooth one (`backends/apple`) or the
-# development fake: the fake never touches a radio and is not RF evidence.
-#
-# Just runs a module's recipes from the module's own directory, and every path below
-# (examples/…, integrations/…, .work/…) is repo-relative, so pin the working directory to
-# the repository root, exactly as `just/apple/mod.just` does.
+# Desktop daemon sample (`bleng-desktop` CLI + `serve`) and shared Dashboard UI.
+# The Tauri window/mobile lane lives in `just/tauri`.
 set working-directory := "../.."
 
-# Type-check the desktop protocol, engine, session and CLI for every target.
+export CARGO_TARGET_DIR := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/.work/cargo-target")
+target_dir := CARGO_TARGET_DIR
+apple_target_dir := target_dir + "/apple"
+
+# Type-check the desktop wire, engine, server, and CLI crates for every target.
 check:
     cargo check -p bleng-wire -p bleng -p bleng-server -p bleng-desktop-cli --all-targets
 
-# Run the desktop wire, engine, session and CLI unit tests (fake backend, no radio).
-# The wire crate is listed explicitly: its round-trip tests are the wire contract,
-# and resolving it only as a dependency would run none of them.
+# Run desktop wire, engine, server, and CLI unit tests (fake backend, no radio).
 test:
     @python -m tools.io.run_quiet --test .work/logs/desktop-test.log -- cargo test -p bleng-wire -p bleng -p bleng-server -p bleng-desktop-cli
 
-# Lint the desktop wire, engine, server and CLI.
+# Lint the desktop wire, engine, server, and CLI crates with `-D warnings`.
 lint:
     cargo clippy -p bleng-wire -p bleng -p bleng-server -p bleng-desktop-cli --all-targets --no-deps -- -D warnings
 
-# Type-check the Apple-linked engine against the Rust CoreBluetooth backend.
+# Type-check `bleng` with the Rust CoreBluetooth Apple backend enabled.
 check-apple:
     cargo check -p bleng --features apple-backend --all-targets
 
-# `pixi run` exports CARGO_TARGET_DIR=.work/cargo-target, so the recipes resolve binaries
-# through it: a gate must inspect the binary the build just wrote, not one left in a
-# workspace-local `target/` by an out-of-pixi build.
-export CARGO_TARGET_DIR := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/.work/cargo-target")
-target_dir := CARGO_TARGET_DIR
-
-
-# Unit tests for the desktop tooling (window asset gate, bundle invariants)
-# And the Tauri lane's tools (iOS/Android bootstrap + scene, the consumer scene plans against the
-# dashboard's `data-testid` vocabulary, and the RN↔Tauri operation table). Shared by
-# `desktop::check-apple` callers and `tauri::gate`.
+# Run desktop, Tauri, scene, ABI, work-hygiene, and layout Python unit tests.
 tool-test:
     @python -m tools.io.run_quiet --test .work/logs/desktop-tools.log -- python -m pytest -q tools/tests/desktop tools/tests/tauri tools/tests/scenes tools/tests/abi tools/tests/test_clean_work.py tools/tests/test_layout.py
 
-# Assemble the fake host and print capabilities plus the adapter snapshot.
+# Print desktop CLI capabilities and adapter snapshot against the fake backend.
 cli-doctor:
     cargo run -q -p bleng-desktop-cli --bin bleng-desktop -- doctor --backend fake
 
-# Scan for a few seconds against the fake backend (development only, not RF).
+# Run a short fake-backend CLI scan (development only, not RF).
 cli-scan seconds="3":
     cargo run -q -p bleng-desktop-cli --bin bleng-desktop -- scan --backend fake --timeout {{ seconds }}
 
-# Serve the dashboard + WebSocket on loopback (fake backend, no radio).
-# Prints the URL to open; the token file defaults to <socket>.token.
+# Serve the shared Dashboard + WebSocket over loopback using the fake backend.
 cli-serve-http addr="127.0.0.1:7654":
     cargo run -q -p bleng-desktop-cli --bin bleng-desktop -- serve --backend fake --http {{ addr }}
 
-# Install the dashboard's build-time toolchain (Node and pnpm are provided by
-# pixi; Node is not needed at runtime). `pnpm install` is the one command that
-# may reach the network; `--frozen-lockfile` makes a dependency drift a failure.
+# Install locked pnpm dependencies for `frontends/dashboard`.
 web-deps:
     cd frontends/dashboard && pnpm install --frozen-lockfile
 
-# Type-check the dashboard.
+# Type-check `frontends/dashboard`.
 web-check:
     cd frontends/dashboard && pnpm run typecheck
 
-# Build the dashboard into frontends/dashboard/dist; both Rust hosts that embed it (the
-# daemon and the Tauri window) read it at compile time. The stamp records which inputs produced
-# this build, so an embed cannot silently be older than the sources (`web-stale`).
+# Build `frontends/dashboard/dist` and stamp its source content fingerprint.
 web:
     cd frontends/dashboard && pnpm run build
     python -m tools.desktop.assets stamp --ui dashboard
 
-# Is the built dashboard still the one these sources produce? Content, not timestamps.
+# Verify `frontends/dashboard/dist` matches its sources by content hash.
 web-stale:
     python -m tools.desktop.assets check --ui dashboard
 
-# Run the dashboard's unit tests (pure reducers and the transport contract).
+# Run `frontends/dashboard` Vitest unit tests.
 web-test:
     @python -m tools.io.run_quiet --test --cwd frontends/dashboard .work/logs/dashboard.log -- pnpm test
 
-# Type-check and test the dashboard, then build it.
+# Type-check, unit-test, and build `frontends/dashboard`.
 web-gate: web-check web-test web
 
-# Install the desktop consumer's own dependencies (Playwright; the system Chrome is used, so no
-# browser download). One reviewed decision, like the UI package's install.
+# Install locked pnpm dependencies for the Playwright desktop consumer suite.
 consumer-deps:
     cd tests/consumers/desktop && pnpm install --frozen-lockfile
 
-# The desktop lane's complete test: build the real `bleng-desktop` and drive the shared dashboard
-# in a real browser over its browser carrier (system Chrome, headless): hello -> host/adapter,
-# scan -> advertisement, connect -> GATT, cancel, CSP intact, and the no-token refusal. The suite
-# lives in `tests/consumers/desktop` because it spawns the binary, and the UI package may not.
-# The Tauri window cannot be driven this way (WKWebView has no WebDriver/CDP endpoint); that lane
-# is `tauri::scenes`.
+# Build `bleng-desktop` and run end-to-end Playwright browser tests against the fake backend.
 desktop-e2e: web
     cargo build -q -p bleng-desktop-cli --bin bleng-desktop
     @python -m tools.io.run_quiet --test --cwd tests/consumers/desktop .work/logs/desktop-e2e.log -- pnpm run test
 
-# The Apple-linked build gets its **own** target directory: every other recipe compiles the same
-# binary name from the same sources, so a shared artifact path means whichever build ran last
-# silently wins and the failure only shows up later as "the Apple backend is not linked into
-# this build" (`docs/testing/reports/2026-11/2026-11-28-desktop-agent-load.md`).
-apple_target_dir := target_dir + "/apple"
-
-# Build the CLI with the Rust Apple backend. No Swift toolchain, no UniFFI staging and no
-# backend handoff; the host constructs `bleng_backend_apple::AppleBackend` directly.
+# Build `bleng-desktop` with the Rust Apple backend into its isolated target directory.
 apple-build:
-    CARGO_TARGET_DIR={{quote(apple_target_dir)}} cargo build -p bleng-desktop-cli --bin bleng-desktop --features apple-backend
+    CARGO_TARGET_DIR={{ quote(apple_target_dir) }} cargo build -p bleng-desktop-cli --bin bleng-desktop --features apple-backend
 
-# Scan for a few seconds through the Rust Apple backend. Real radio: the binary needs the Mac's
-# Bluetooth permission, and this is never part of a gate.
+# Run a real macOS CoreBluetooth CLI scan (requires macOS Bluetooth permission).
 apple-scan seconds="5":
-    CARGO_TARGET_DIR={{quote(apple_target_dir)}} cargo run -q -p bleng-desktop-cli --bin bleng-desktop --features apple-backend -- scan --backend apple --timeout {{ seconds }}
+    CARGO_TARGET_DIR={{ quote(apple_target_dir) }} cargo run -q -p bleng-desktop-cli --bin bleng-desktop --features apple-backend -- scan --backend apple --timeout {{ seconds }}
 
-# Run passive radio plans (`radio-ready`, `radio-scan`) in a real browser against the Rust Apple
-# backend. Use `apple-native-basic-scenes` for the thin UI/WebSocket smoke against a Rust DK peer,
-# and `just test::rf-rust-apple` for the full 16-scene macOS CoreBluetooth BLE RF suite.
-# Optional `filter` is a Playwright `-g` regex.
+# Run passive browser radio scenes (`radio-ready`, `radio-scan`) against the Rust Apple backend.
 [macos]
 apple-scenes filter="":
     #!/usr/bin/env sh
@@ -135,9 +97,7 @@ apple-scenes filter="":
     BLENG_RADIO_COORDINATION="$root/.work/apple-coordination-a" \
     pnpm run test {{ if filter != "" { "-g " + quote(filter) } else { "" } }}
 
-# Thin UI/WebSocket RF smoke (`radio-connect`, `radio-gatt`, `radio-io`, `radio-write-commit`)
-# through the desktop daemon/browser carrier against a pinned Rust `nrfix gatt` DK-A owner.
-# Full BLE fault/subscription/recovery/dual-peer/watchdog RF runs in Rust (`just test::rf-rust-apple`).
+# Run thin desktop daemon/browser RF smoke against a pinned Rust `nrfix gatt` DK-A (full 21-scene RF: `just rf::rust-apple`).
 [macos]
 apple-native-basic-scenes *args: web apple-build
     python -m tools.desktop.native_basic --daemon {{ quote(apple_target_dir + "/debug/bleng-desktop") }} {{ args }}

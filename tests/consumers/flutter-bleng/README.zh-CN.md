@@ -55,11 +55,10 @@ pixi run just flutter::consumer-ios-device-build
 真机运行需在当前会话获明确授权，并独占测试手机与 nRF52840 Multifunction Fault v2 开发板租约：
 
 ```sh
-pixi run just flutter::consumer-android-managed-scene scan --help
-pixi run just flutter::consumer-android-managed-sequence --help
-pixi run just flutter::consumer-ios-managed-scene scan --help
-pixi run just flutter::consumer-ios-managed-sequence --help
-pixi run just flutter::consumer-android-manual-bonding --help
+pixi run just rf::scene flutter android scan --help
+pixi run just rf::sequence flutter android --help
+pixi run just rf::scene flutter ios scan --help
+pixi run just rf::sequence flutter ios --help
 pixi run just flutter::consumer-ios-manual-bonding --help
 ```
 

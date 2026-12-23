@@ -1,6 +1,6 @@
 //! Direct Rust RF integration scenes aligned with BLEngine's logical scene catalog (`tools/scenes/catalog.py`).
 //!
-//! - **18 offline contract scenes** run by default (`pixi run just test::rf-rust`) against
+//! - **18 offline contract scenes** run by default (`pixi run just rf::rust`) against
 //!   `FakeBackend` covering profile loading, `blengine.local.toml` discovery, scan + negative
 //!   service filtering, GATT & descriptor I/O, notifications & indications,
 //!   `IndependentSnapshots` vs `Exclusive` conflict matrix, stale GATT session invalidation,
@@ -9,7 +9,7 @@
 //!   `adopt_platform` reconnect without scan, and canonical single-protocol `nrfix gatt` + burst
 //!   PRNG contracts.
 //! - **21 hardware RF scenes** (`#[ignore]`) run on macOS against real CoreBluetooth + nRF52840 DK
-//!   via `pixi run just test::rf-rust-apple` (auto-discovering DK-A / DK-B from
+//!   via `pixi run just rf::rust-apple` (auto-discovering DK-A / DK-B from
 //!   `blengine.local.toml`), all speaking the single canonical full-duplex `nrfix gatt` COBS +
 //!   CRC-32 protocol with zero hardcoded UUIDs, names, handles, or payloads.
 

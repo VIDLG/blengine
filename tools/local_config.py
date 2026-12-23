@@ -11,13 +11,6 @@ import tomllib
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 LOCAL_CONFIG_PATH = PROJECT_ROOT / "blengine.local.toml"
 DEFAULT_TOOLCHAIN_ROOT = Path.home() / ".cache" / "blengine" / "toolchains"
-MUTAGEN_SETTINGS = {
-    "executable": ("BLENG_MUTAGEN_EXE", "mutagen"),
-    "host": ("BLENG_MUTAGEN_HOST", None),
-    "user": ("BLENG_MUTAGEN_USER", None),
-    "remote_path": ("BLENG_MUTAGEN_REMOTE_PATH", None),
-    "session_name": ("BLENG_MUTAGEN_SESSION_NAME", "blengine"),
-}
 
 
 @dataclass(frozen=True)
@@ -192,12 +185,6 @@ def report() -> None:
         value = configured.value if configured.value is not None else "<unset>"
         print(f"{table}_{key}={value}")
         print(f"{table}_{key}_source={configured.source}")
-
-    for key, (environment_variable, default) in MUTAGEN_SETTINGS.items():
-        configured = resolve_local_value("mutagen", key, environment_variable, default)
-        value = configured.value if configured.value is not None else "<unset>"
-        print(f"mutagen_{key}={value}")
-        print(f"mutagen_{key}_source={configured.source}")
 
 
 def parse_args() -> argparse.Namespace:

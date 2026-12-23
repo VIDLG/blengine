@@ -54,12 +54,21 @@ class ClosedLoopPlanTests(unittest.TestCase):
                 self.assertEqual(step.hint, "", step.key)
 
     def test_production_device_steps_use_the_native_fixture_backend(self) -> None:
+        rf_just = (Path(__file__).resolve().parents[3] / "just/rf/mod.just").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("--fixture-backend native", rf_just)
+        self.assertNotIn("zephyr-v2", rf_just)
         for step in freeze_closed_loop.STEPS:
             if step.key not in {"android-sequence", "ios-sequence"}:
                 continue
+            platform = "android" if step.key == "android-sequence" else "ios"
             with self.subTest(step=step.key):
-                backend_index = step.base.index("--fixture-backend")
-                self.assertEqual(step.base[backend_index + 1], "native", step.command())
+                self.assertEqual(
+                    step.base,
+                    ("pixi", "run", "just", "rf", "sequence", "rn", platform),
+                    step.command(),
+                )
                 self.assertNotIn("zephyr-v2", step.base)
 
     def test_plan_json_is_an_ordered_well_formed_list(self) -> None:
@@ -163,7 +172,7 @@ class ClosedLoopPlanTests(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 self.assertEqual(freeze_closed_loop.run(cfg, execute=False), 0)
             self.assertIn(
-                "pixi run just react-native formal-host-android-managed-sequence --fixture-backend native 3ac5cc09",
+                "pixi run just rf sequence rn android 3ac5cc09",
                 out.getvalue(),
             )
 
@@ -181,7 +190,7 @@ class ClosedLoopPlanTests(unittest.TestCase):
 
             def fake_run(argv, cwd=None, check=None):
                 calls.append(list(argv))
-                failed = "formal-host-android-managed-sequence" in argv
+                failed = argv[-2:] == ["rn", "android"]
                 return mock.Mock(returncode=9 if failed else 0)
 
             with (
@@ -196,9 +205,7 @@ class ClosedLoopPlanTests(unittest.TestCase):
             executed = [" ".join(argv) for argv in calls]
             # Offline gates run first, and nothing past the failing device step runs.
             self.assertIn("binding snapshot-check", executed[0])
-            self.assertFalse(
-                any("formal-host-ios-managed-sequence" in line for line in executed)
-            )
+            self.assertFalse(any("rf sequence rn ios" in line for line in executed))
             summaries = list(
                 (root / ".work" / "freeze-closed-loop").rglob("summary.json")
             )
@@ -254,7 +261,7 @@ class ClosedLoopPlanTests(unittest.TestCase):
                 {
                     "key": "android-sequence",
                     "kind": "device",
-                    "command": "pixi run just react-native formal-host-android-managed-sequence --fixture-backend native",
+                    "command": "pixi run just rf sequence rn android",
                     "status": "skipped",
                     "seconds": 0.0,
                     "exit_code": None,

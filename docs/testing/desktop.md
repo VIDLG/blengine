@@ -97,12 +97,12 @@ Physical radio gates require explicit session authorization. Peer scenes need an
 [nRF52840 Rust/Embassy `nrfix` board](../../tests/peripherals/nrf52840/README.md) they use (`dk_a` or `dk_b`).
 
 Full macOS CoreBluetooth BLE protocol, fault-injection, subscription, watchdog, recovery, and dual-peer
-RF scenarios now run directly in Rust via Layer 1 (`pixi run just test::rf-rust-apple`, 21 hardware scenes).
+RF scenarios now run directly in Rust via Layer 1 (`pixi run just rf::rust-apple`, 21 hardware scenes).
 The desktop/Tauri Python RF surface is intentionally slimmed down to a thin UI/WebView/WebSocket smoke:
 
 | Recipe | Peer required | What it verifies |
 |---|---|---|
-| `test::rf-rust-apple` | 1–2 Rust DKs (`dk_a` / `dk_b`) | **Layer 1 Rust RF (21 live scenes)**: full macOS CoreBluetooth BLE I/O, ATT faults, CCC rejects, notify/indicate, held-read & queued-read cancel, 5 s Apple I/O watchdog retirement, mid-IO disconnect + `AbortFault`, Service Changed rediscovery, LE 2M PHY + large-MTU + `WriteWithoutResponse` flow, standing `auto_connect`, passive disconnect recovery, dual-DK peer loss, `adopt_platform`, dynamic adv/GATT mutation, and burst integrity. |
+| `rf::rust-apple` | 1–2 Rust DKs (`dk_a` / `dk_b`) | **Layer 1 Rust RF (21 live scenes)**: full macOS CoreBluetooth BLE I/O, ATT faults, CCC rejects, notify/indicate, held-read & queued-read cancel, 5 s Apple I/O watchdog retirement, mid-IO disconnect + `AbortFault`, Service Changed rediscovery, LE 2M PHY + large-MTU + `WriteWithoutResponse` flow, standing `auto_connect`, passive disconnect recovery, dual-DK peer loss, `adopt_platform`, dynamic adv/GATT mutation, and burst integrity. |
 | `tauri::apple-window-gate` | None | Builds Apple-linked `bleng-desktop-window` into `.work/cargo-target/tauri-apple` and verifies embedded assets. |
 | `tauri::scenes-radio` | None (Mac controller only) | Runs `radio-ready` (`powered_on` + authorizations) and `radio-scan` against live macOS CoreBluetooth. |
 | `tauri::apple-native-basic-scenes` | 1 Rust DK-A (`--native-cli`, `--native-manifest`, SHA-256 pins) | Thin Tauri WebView RF smoke (`radio-connect`, `radio-gatt`, `radio-io`, `radio-write-commit`) over the single-protocol Rust `nrfix gatt` owner. |

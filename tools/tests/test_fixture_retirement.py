@@ -22,6 +22,10 @@ NATIVE_RECIPE_WIRING = {
     "just/tauri/radio.just": (
         ("apple-native-basic-scenes *args", "tools.desktop.native_basic"),
     ),
+    "just/rf/mod.just": (
+        ("scene surface platform name +args", "--fixture-backend native"),
+        ("sequence surface platform *args", "--fixture-backend native"),
+    ),
 }
 
 RETIRED_RECIPES = {
@@ -49,7 +53,7 @@ RETIRED_RECIPES = {
         "apple-radio-faults",
         "apple-radio-write-reject",
     ),
-    "just/peripheral/nrf.just": (
+    "just/peripheral/mod.just": (
         "nrf52840-zephyr-readiness",
         "nrf52840-direct-start",
         "nrf52840-direct-serve",
@@ -58,6 +62,12 @@ RETIRED_RECIPES = {
         "nrf52840-status",
         "nrf52840-stop",
         "nrf52840-desktop-session",
+    ),
+    "just/dev/mod.just": (
+        "mutagen-sync-create",
+        "mutagen-sync-status",
+        "mutagen-sync-flush",
+        "mutagen-sync-terminate",
     ),
 }
 
@@ -86,11 +96,15 @@ class FixtureRetirementTests(unittest.TestCase):
     def test_closed_loop_device_steps_are_native(self) -> None:
         from tools.abi import freeze_closed_loop
 
-        for key in ("android-sequence", "ios-sequence"):
+        rf_just = (ROOT / "just/rf/mod.just").read_text(encoding="utf-8")
+        self.assertIn("--fixture-backend native", rf_just)
+        self.assertNotIn("zephyr-v2", rf_just)
+        for key, platform in (("android-sequence", "android"), ("ios-sequence", "ios")):
             step = next(item for item in freeze_closed_loop.STEPS if item.key == key)
             with self.subTest(step=key):
                 self.assertEqual(
-                    step.base[step.base.index("--fixture-backend") + 1], "native"
+                    step.base,
+                    ("pixi", "run", "just", "rf", "sequence", "rn", platform),
                 )
                 self.assertNotIn("zephyr-v2", step.base)
 

@@ -29,4 +29,4 @@ flowchart TD
 | [`tools/ubrn/`](ubrn/README.zh-CN.md) | 锁定版 `VIDLG/uniffi-bindgen-react-native`（`0.32.2-vidlg.1`）构建脚本与上游分支同步规范。 |
 | [`tools/uniffi-dart/`](uniffi-dart/README.zh-CN.md) | 锁定版 `VIDLG/uniffi-dart`（`0.32.2-vidlg.1`）构建脚本与上游同步规范（驱动 `flutter_bleng` 绑定生成）。 |
 | [`tools/tests/`](tests/README.zh-CN.md) | 零硬件依赖的 Python 工具链全量回归测试套件（`pixi run just test::tools`，含基于真机历史报文提取的 `observed/` 回归集）。 |
-| `clean_work.py`、`loc.py`、`local_config.py`、`mutagen_sync.py`、`check_mermaid.mjs` | `.work/` 窗口化保留与孤儿目录审计（`just work-audit`）、发布源码行数统计（`just loc`）、本地配置 `blengine.local.toml` 读取、Mutagen 远端同步配置生成及 Markdown Mermaid 语法校验（`just docs-check-mermaid`）。 |
+| `clean_work.py`、`loc.py`、`local_config.py`、`check_mermaid.mjs` | `.work/` 窗口化保留与孤儿目录审计（`just dev::work-audit`）、发布源码行数统计（`just loc`）、本地配置 `blengine.local.toml` 读取（`just dev::toolchain-paths`）及 Markdown Mermaid 语法校验（`just docs-check-mermaid`）。 |

@@ -28,9 +28,9 @@ pixi run just test::tools-fixture  # 使用 unittest discover 联合运行 tools
 每次执行默认显示摘要和 `.work/logs/` 下的独立日志路径。失败时保留进程退出码和简短的错误片段。需要实时输出时设置 `BLENG_VERBOSE=true`。
 
 ```sh
-pixi run just test::tools-android-safety
-pixi run just test::tools-lifecycle
-pixi run just test::tools-observed
+pixi run just test::tools android_
+pixi run just test::tools lifecycle
+pixi run just test::tools regression_
 pixi run just test::tools 'candidate or deadline'
 BLENG_VERBOSE=true pixi run just test::tools lifecycle
 ```

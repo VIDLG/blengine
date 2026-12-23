@@ -184,7 +184,7 @@ pub async fn begin_request_mtu(
     mtu: u16,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    let mtu = bleng_core::validate_mtu(mtu).map_err(|failure| Failure::from(*failure))?;
+    let mtu = bleng_core::validate_mtu(mtu).map_err(|failure| *failure)?;
     submit(&state, |bleng| {
         bleng.begin_request_mtu(ConnectionId { value: connection }, mtu)
     })
@@ -212,7 +212,7 @@ pub async fn begin_request_phy(
     preference: PhyPreference,
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
-    bleng_core::validate_phy_preference(&preference).map_err(|failure| Failure::from(*failure))?;
+    bleng_core::validate_phy_preference(&preference).map_err(|failure| *failure)?;
     submit(&state, |bleng| {
         bleng.begin_request_phy(ConnectionId { value: connection }, preference)
     })

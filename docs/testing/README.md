@@ -19,16 +19,17 @@ React Native, and Flutter lanes.
 
 Run `pixi run just --list --list-submodules` for the complete list:
 
-- **Root aggregates**: `pixi run just fmt`, `check`, `lint`, `verify`, `docs-check-mermaid`, `work-audit`, `work-report`, `work-clean`.
-- **`just test::*`**: Rust workspace suites (`all`, `core`, `bleng-core`, `bleng`, `uniffi`, `conformance`), hardware-free Python tooling tests (`tools`), and nRF52840 host tests (`nrf52840`).
+- **Root aggregates**: `pixi run just fmt`, `check`, `lint`, `verify`, `docs-check-mermaid`, `pages-build`, `loc`.
+- **`just test::*`**: Rust workspace suites (`all`, `core`, `bleng-core`, `bleng`, `uniffi`, `conformance`, `facade-contract`, `offline-stress`), and hardware-free Python tooling tests (`tools`, `tools-fixture`).
+- **`just rf::*`**: Layer 1 direct Rust RF (`rust`, `rust-apple`), Layer 2 unified 3×2 mobile RF (`scene`, `sequence`), offline sealed evidence verification (`verify`), and passive BLE air-capture sniffer helpers (`sniffer-*`).
 - **`just binding::*`**: 6-file reviewed API snapshots (`snapshot-check`), human freeze inventory (`freeze-inventory-check`), mechanical RN / Tauri / Flutter API parity (`api-parity`), and closed-loop verification (`closed-loop`, `closed-loop-offline`).
 - **`just ffi::*`**: two-component (`bleng_core` + `bleng_ffi`) prebuilt Apple XCFramework and Android AAR staging plus symbol/ELF audits (`apple-bleng-package`, `android-bleng-build`, `android-bleng-audit`).
-- **`just react-native::*`**: `ubrn-generated-check`, formal consumer typecheck/tests/minify, managed Android/iOS 18-scene RF sequences, and TypeDoc site verification.
-- **`just flutter::*`**: `generated-check`, package/app static analysis and tests (`gate`), macOS app linkage (`consumer-macos-build`) and standalone dylib testing (`macos-smoke`), Android R8 minification audit (`consumer-android-minify`), signed iOS device build (`consumer-ios-device-build`), and managed Android/iOS 18-scene RF sequences.
-- **`just tauri::*`**: Tauri plugin, workbench, quickstart, macOS radio scenes, and Android/iOS managed RF sequences (`gate`, `scenes`, `apple-*`, `android-*`, `ios-*`).
+- **`just react-native::*`**: `ubrn-generated-check`, formal consumer typecheck/tests/minify, iOS/Android native host gates, and TypeDoc site verification.
+- **`just flutter::*`**: `generated-check`, package/app static analysis and tests (`gate`), macOS app linkage (`consumer-macos-build`) and standalone dylib testing (`macos-smoke`), Android R8 minification audit (`consumer-android-minify`), and signed iOS device build (`consumer-ios-device-build`).
+- **`just tauri::*`**: Tauri plugin, workbench, quickstart, and macOS desktop radio smoke lanes (`gate`, `scenes`, `apple-*`, `android-*`, `ios-*`).
 - **`just desktop::*`**: `bleng-desktop` CLI/daemon, shared `frontends/dashboard` build/freshness, and Playwright Chrome E2E (`desktop-e2e`).
-- **`just android::*` / `just apple::*` / `just peripheral::*`**: host SDK/signing preflight, stale lease recovery, and standalone **nRF52840 Rust/Embassy (`nrfix`)** fixture checks.
-- **`just package::*`**: local deliverable assembly and verification under `dist/` (`all`, `maven`, `apple`, `verify`, `stale`, `smoke`, `gate`, `release`).
+- **`just android::*` / `just apple::*` / `just peripheral::*` / `just dev::*`**: host SDK/signing preflight, stale lease recovery, standalone **nRF52840 Rust/Embassy (`nrfix`)** fixture checks, and `.work/` maintenance (`dev::work-*`).
+- **`just package::*`**: local deliverable assembly and verification under `dist/` (`all`, `maven`, `apple`, `verify`, `stale`, `smoke`, `gate`, `release`, `bump-version`, `version-check`).
 
 ## Cross-framework contracts
 

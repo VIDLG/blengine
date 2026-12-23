@@ -36,7 +36,7 @@ plan, freeze ABI, or turn a pending gate into a pass.
   `package::maven`, `package::apple`, `package::release`, `package::rn-spm-manifest`,
   `package::flutter-spm-manifest`,
   `package::verify`, `package::stale`, `package::smoke` and `package::gate`. `.work/` is governed
-  by `tools/clean_work.py` (`just work-audit`, `just work-clean`, `just work-clean-orphans`).
+  by `tools/clean_work.py` (`just dev::work-audit`, `just dev::work-report`, `just dev::work-clean`).
   `VERSION` is the single version source of truth (read dynamically by build scripts/Gradle and
   enforced across manifests, lockfiles, and bilingual changelogs by `just package::version-check`
   and `tools/tests/packaging/test_versions.py`); license is MIT.
@@ -93,9 +93,9 @@ plan, freeze ABI, or turn a pending gate into a pass.
   second transport on a leased DK.
 - **Two-layer RF testing architecture:**
   - **Layer 1 — Direct Rust RF harness (`tests/rf-rust`, `bleng-rf-rust`):** drives `bleng::Bleng`
-    in-process against `FakeBackend` (**18 offline contract scenes** via `just test::rf-rust`) and
+    in-process against `FakeBackend` (**18 offline contract scenes** via `just rf::rust`) and
     against real macOS CoreBluetooth + nRF52840 DK-A/DK-B (**21 live hardware RF scenes** via
-    `just test::rf-rust-apple`, auto-discovering DK-A/DK-B from `blengine.local.toml`, including
+    `just rf::rust-apple`, auto-discovering DK-A/DK-B from `blengine.local.toml`, including
     LE 2M PHY negotiation + large MTU + WriteWithoutResponse flow, Service Changed rediscovery,
     queued-read cancellation, mid-IO disconnect + `AbortFault`, standing `auto_connect`, and
     5 s Apple I/O watchdog retirement on held reads) over the single canonical full-duplex

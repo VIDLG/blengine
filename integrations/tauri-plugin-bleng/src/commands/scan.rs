@@ -16,8 +16,7 @@ pub async fn begin_scan(
 ) -> CommandResult<OperationView> {
     state.ask_permission();
     if let Some(ms) = millis {
-        bleng_core::validate_timeout_ms(ms, "scan duration")
-            .map_err(|failure| Failure::from(*failure))?;
+        bleng_core::validate_timeout_ms(ms, "scan duration").map_err(|failure| *failure)?;
     }
     let options: ScanOptions = filters
         .unwrap_or_default()

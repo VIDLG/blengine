@@ -1,113 +1,99 @@
-# Distributable packages: one directory per package name and version under `dist/`.
-#
-# `.work/staged/` stays a build cache (machine-local, no manifest, deletable at any time);
-# `dist/` is what an integrator consumes. Four package kinds exist: npm tarballs (`pnpm pack`),
-# a Flutter pub archive (`flutter_bleng`), a local Maven repository (`dev.blengine:bleng`), and an
-# Apple SwiftPM tree (`BlengFfi`) for internal checks. Only its XCFramework ZIP ships publicly.
-# Core and wire TS sources stay internal. Reject absolute paths, checkout-relative references,
-# build caches and missing entries. See `docs/research/integrations/packaging.md`.
+# Distributable packages under `dist/` (npm tarballs, Flutter pub archive, Maven repo,
+# Apple SwiftPM tree, release bundle, version sync, and bilingual changelogs).
 set working-directory := "../.."
 
 dist_root := env_var_or_default("BLENG_DIST", justfile_directory() + "/dist")
+default_tag := "v" + trim(read(justfile_directory() + "/VERSION"))
 
-# Pack the React Native package (`@blengine/react-native-bleng`) into dist/ and verify it.
+# Pack `@blengine/react-native-bleng` into `dist/` and verify it.
 rn:
-    python -m tools.packaging.dist npm integrations/react-native-bleng --dist {{quote(dist_root)}}
+    python -m tools.packaging.dist npm integrations/react-native-bleng --dist {{ quote(dist_root) }}
 
-# Pack the guest and its verified, package-local TypeScript projection.
+# Pack `@blengine/tauri-bleng` guest with its verified package-local TypeScript projection.
 tauri-guest:
     python -m tools.abi.shared_js check
-    python -m tools.packaging.dist npm integrations/tauri-plugin-bleng/guest-js --dist {{quote(dist_root)}}
+    python -m tools.packaging.dist npm integrations/tauri-plugin-bleng/guest-js --dist {{ quote(dist_root) }}
 
-# Pack the Flutter FFI plugin (`flutter_bleng`) into dist/ and verify it.
+# Pack `flutter_bleng` into `dist/` and verify it.
 flutter:
-    python -m tools.packaging.dist pub integrations/flutter-bleng --dist {{quote(dist_root)}}
+    python -m tools.packaging.dist pub integrations/flutter-bleng --dist {{ quote(dist_root) }}
 
-# Merge the staged Android Maven repositories into one local repository package. Gradle consumers
-# add a single `maven { url }`; the coordinates (`dev.blengine:*`) are the ones the RN module already
-# declares. Requires the Android staging recipes to have run.
+# Pack the staged `dev.blengine:bleng` Android Maven repository into `dist/`.
 maven:
-    python -m tools.packaging.dist maven --repo .work/staged/android-bleng-maven --dist {{quote(dist_root)}}
+    python -m tools.packaging.dist maven --repo .work/staged/android-bleng-maven --dist {{ quote(dist_root) }}
 
-# Pack the staged Apple SwiftPM tree (`Package.swift` + `BlengFfiNative.xcframework` + Swift
-# sources) into one package. Requires Apple staging (`just ffi::apple-bleng-package`).
+# Pack the staged Apple SwiftPM tree (`BlengFfi` + `BlengFfiNative.xcframework`) into `dist/`.
 apple:
-    python -m tools.packaging.dist swiftpm --source .work/staged/apple-bleng --dist {{quote(dist_root)}}
+    python -m tools.packaging.dist swiftpm --source .work/staged/apple-bleng --dist {{ quote(dist_root) }}
 
-# Build the already packed SwiftPM tree outside the checkout, without signing or booting a simulator.
+# Build the packed Apple SwiftPM tree outside the checkout without signing or booting a simulator.
 [macos]
 apple-smoke:
-    python -m tools.packaging.apple_smoke --dist {{quote(dist_root)}}
+    python -m tools.packaging.apple_smoke --dist {{ quote(dist_root) }}
 
-# Every package line that can be built without a native staging prerequisite.
+# Pack all packages that require no native staging prerequisite (`rn`, `tauri-guest`, `flutter`).
 all: rn tauri-guest flutter
 
-# Re-check every package already under dist/, by kind (manifest, sha256, delivery rules).
+# Re-check every package under `dist/` against its manifest, SHA-256, and delivery rules.
 verify:
-    python -m tools.packaging.dist verify {{quote(dist_root)}}
+    python -m tools.packaging.dist verify {{ quote(dist_root) }}
 
-# Would a rebuild change what is published? Each package's *recorded* input is packed again into a
-# scratch dist and the two payloads are compared file by file (content, not timestamps). Writes
-# nothing under dist/ and never reaches the network. `unverifiable` means a recorded input
-# (`.work/staged/…`) is gone, so freshness cannot be proven — `stale-strict` fails on that too.
+# Check whether any packed artifact under `dist/` is stale relative to its recorded inputs.
 stale:
-    python -m tools.packaging.dist stale {{quote(dist_root)}}
+    python -m tools.packaging.dist stale {{ quote(dist_root) }}
 
+# Strict staleness check that also fails when recorded staging inputs are missing.
 stale-strict:
-    python -m tools.packaging.dist stale --strict {{quote(dist_root)}}
+    python -m tools.packaging.dist stale --strict {{ quote(dist_root) }}
 
-# Install development tarballs in a fresh consumer. Pass --offline for a warm pnpm store.
+# Install development tarballs in an isolated consumer (pass `--offline` for a warm pnpm store).
 smoke mode="--allow-registry": all
     python -m tools.packaging.release_smoke --development --dist {{quote(dist_root)}} {{quote(mode)}}
 
-# The release-shape gate: tooling rules for every package already under dist/.
-# Passes on a fresh checkout where nothing was packed yet; `smoke` is the artifact proof.
+# Run packaging unit tests and verify any artifacts already present under `dist/`.
 gate: test
-    python -m tools.packaging.dist verify --allow-empty {{quote(dist_root)}}
+    python -m tools.packaging.dist verify --allow-empty {{ quote(dist_root) }}
 
-# Print what dist/ holds, in the form an integrator reads: kind, name@version, payload, size.
+# Print a concise table of packages currently staged under `dist/`.
 list:
-    python -m tools.packaging.dist list {{quote(dist_root)}}
+    python -m tools.packaging.dist list {{ quote(dist_root) }}
 
-# Export five public archives, SHA256SUMS, release.json and the release body.
+# Export the five public release archives, `SHA256SUMS`, `release.json`, and `RELEASE.md`.
 release:
-    python -m tools.packaging.dist release {{quote(dist_root)}}
+    python -m tools.packaging.dist release {{ quote(dist_root) }}
 
-# Consume the exported npm assets without rebuilding. CI may opt into registry dependencies.
+# Smoke-test exported public npm release archives without rebuilding.
 release-smoke mode="":
-    python -m tools.packaging.release_smoke --dist {{quote(dist_root)}} {{if mode == "" { "" } else { quote(mode) }}}
+    python -m tools.packaging.release_smoke --dist {{ quote(dist_root) }} {{ if mode == "" { "" } else { quote(mode) } }}
 
-default_tag := "v" + trim(read(justfile_directory() + "/VERSION"))
-
-# Render the React Native `Package.swift` rewritten from its local checkout symlink to a published
-# SwiftPM `.binaryTarget(url:, checksum:)` pointing at a GitHub Release tag (read-only preview).
+# Preview the React Native `Package.swift` rewritten to a published GitHub Release XCFramework URL.
 rn-spm-manifest tag=default_tag:
-    python -m tools.packaging.dist spm-release --base-url {{quote("https://github.com/VIDLG/blengine/releases/download/" + tag)}} --dist {{quote(dist_root)}}
+    python -m tools.packaging.dist spm-release --base-url {{ quote("https://github.com/VIDLG/blengine/releases/download/" + tag) }} --dist {{ quote(dist_root) }}
 
-# Render the Flutter iOS `Package.swift` rewritten to a published SwiftPM `.binaryTarget(url:, checksum:)`.
+# Preview the Flutter iOS `Package.swift` rewritten to a published GitHub Release XCFramework URL.
 flutter-spm-manifest tag=default_tag:
-    python -m tools.packaging.dist spm-release --base-url {{quote("https://github.com/VIDLG/blengine/releases/download/" + tag)}} --manifest integrations/flutter-bleng/ios/flutter_bleng/Package.swift --dist {{quote(dist_root)}}
+    python -m tools.packaging.dist spm-release --base-url {{ quote("https://github.com/VIDLG/blengine/releases/download/" + tag) }} --manifest integrations/flutter-bleng/ios/flutter_bleng/Package.swift --dist {{ quote(dist_root) }}
 
-# Structurally synchronize `VERSION` and all owned manifests/lockfiles without touching 3rd-party deps.
+# Synchronize `VERSION` and all owned manifests, lockfiles, and package READMEs.
 bump-version version:
-    python -m tools.packaging.bump_version {{quote(version)}}
+    python -m tools.packaging.bump_version {{ quote(version) }}
 
-# Verify every owned manifest, lockfile, doc declaration, and CHANGELOG*.md matches `VERSION`.
+# Verify every owned manifest, lockfile, and bilingual changelog matches `VERSION`.
 version-check:
     python -m tools.packaging.bump_version --check
 
-# Print a commit summary and draft skeleton since the latest `v*` tag for curating CHANGELOG*.md.
+# Print a commit summary and draft changelog skeleton since the latest `v*` tag.
 changelog-draft version:
-    python -m tools.packaging.changelog draft {{quote(version)}}
+    python -m tools.packaging.changelog draft {{ quote(version) }}
 
 # Verify `CHANGELOG.md` and `CHANGELOG.zh-CN.md` are synchronized and cover `VERSION`.
 changelog-check:
     python -m tools.packaging.changelog check
 
-# Preview the exact bilingual GitHub Release notes block rendered for `version`.
+# Preview the bilingual GitHub Release notes rendered for `version`.
 release-notes version=trim(read(justfile_directory() + "/VERSION")):
-    python -m tools.packaging.changelog render {{quote(version)}}
+    python -m tools.packaging.changelog render {{ quote(version) }}
 
-# Tooling tests (no pnpm, no network).
+# Run offline packaging unit tests (no pnpm, no network).
 test:
     @python -m tools.io.run_quiet --test .work/logs/packaging.log -- python -m unittest discover -s tools/tests/packaging -t . -q

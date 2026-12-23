@@ -20,7 +20,7 @@
 | FFI 与生成物 | `test::uniffi`、`binding::snapshot-check`、`binding::ts-check`、`binding::freeze-inventory-check` | 仅 `crates/bleng-ffi` 交付外部 FFI 镜像，含 `bleng_core` 和 `bleng_ffi` 两个组件；快照不等于冻结或独立 Swift/Kotlin SDK |
 | 跨框架接口 | `binding::api-parity`、`test::facade-contract` | 前者检查成员与命令清单；后者验证真实 facade 的参数、错误、等待和取消。原生层仍由测试替身提供 |
 | Tauri 与桌面 | `tauri::plugin-test`、`desktop::test`、`desktop::web-test` | 插件 owner 重开、游标身份、命令回执、daemon 的 lease 与请求关联、断开后的清理、界面状态 |
-| 主机工具 | `test::tools`、`test::nrf52840` | 模拟真实 SDK 调用边界，验证设备选择、租约、deadline、scene、receipt、失败封存与清理。不能证明安装或 RF 已发生 |
+| 主机工具 | `test::tools`、`peripheral::nrf52840-test` | 模拟真实 SDK 调用边界，验证设备选择、租约、deadline、scene、receipt、失败封存与清理。不能证明安装或 RF 已发生 |
 | 交付包 | `package::test`、`package::gate`，另行显式执行 `package::smoke` | 结构与来源、符号、头文件、依赖解析；只有安装 tarball 的独立消费者能验证打包后可用性。空 `dist/` 可通过结构门禁，不是交付证据 |
 | 真实平台和 RF | [移动端场景](../../testing/mobile-scene-lanes.md)和各平台指南 | 仅按授权在指定设备、候选、真实 backend 和已租用外设上确认系统回调、远端交付、故障和恢复；App 成功不替代 host 验证 |
 | 压力与资源 | 在有证据的对应链路上复用已有测试宿主 | 先定义持续时间、速率、重连节奏、基线、增长阈值、失败预算和停止条件；循环次数不能替代长期负载，逻辑计数不代表系统内存趋势 |

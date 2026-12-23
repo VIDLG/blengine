@@ -1,3 +1,5 @@
+# React Native BLEngine integration (`integrations/react-native-bleng`) and formal consumer gates.
+# Managed mobile RF scenes live in `just/rf/mod.just` (`just rf::scene rn ...`).
 set working-directory := "../.."
 
 bleng_integration := "integrations/react-native-bleng"
@@ -8,124 +10,80 @@ formal_host := "tests/consumers/react-native-bleng"
 formal-host-install:
     npm ci --ignore-scripts --no-audit --no-fund
 
-# Read-only dependency use: bootstrap/lock changes require explicit formal-host-install.
+# Type-check the formal React Native host and verify Android autolinking isolation.
 [working-directory("tests/consumers/react-native-bleng")]
 formal-host-check:
     npm run typecheck
     node -e 'const {execFileSync}=require("node:child_process"); const config=JSON.parse(execFileSync("./node_modules/.bin/react-native",["config","--platform","android"],{encoding:"utf8"})); const dependency=config.dependencies["@blengine/react-native-bleng"]; if (!dependency?.platforms?.android) throw new Error("RN Test Host Android dependency was not autolinked"); if (config.dependencies["@blehub/react-native-internal"]) throw new Error("transitional internal dependency leaked into formal host"); console.log("BLEngine RN Test Host autolinking passed")'
 
-# Explicit maintainer setup: fetch and build the pinned JSI generator under .work/ubrn-port.
+# Fetch and build the pinned `ubrn` JSI generator under `.work/ubrn-port`.
 ubrn-build-port:
     sh tools/ubrn/build-port.sh
 
-# Rebuild the host metadata image and regenerate the JSI bindings and their SHA256SUMS.
+# Rebuild host metadata and regenerate `ubrn` JSI bindings and SHA256SUMS.
 ubrn-generate:
     sh {{ bleng_integration }}/scripts/regenerate-ubrn.sh
 
-# Fail when the checked-in `src/generated/` or `cpp/generated/` tree drifts from a fresh generation
-# with the pinned generator. The output is checked in because consumers never run the generator;
-# this recipe is what makes "checked in" mean "reproducible".
+# Verify checked-in `src/generated/` and `cpp/generated/` match a fresh `ubrn` run.
 ubrn-generated-check:
     sh {{ bleng_integration }}/scripts/check-ubrn-generated.sh
 
-# Debug includes native contract tests; explicit release packages JS without Metro.
+# Build the formal React Native Android host (`variant`: debug | release).
 formal-host-android-build variant="debug": formal-host-check
-    # A cache generated from another checkout makes Gradle configure projects under the old
-    # absolute path; clear it so the next configuration regenerates it from this root.
     python -m tools.react_native.autolinking_cache
     python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ quote(".work/logs/formal-host-android-" + variant + "-build.log") }} -- pixi run -e android {{ formal_host }}/android/gradlew -p {{ formal_host }}/android {{ if variant == "debug" { ":app:assembleDebug :app:assembleDebugAndroidTest" } else if variant == "release" { ":app:assembleRelease" } else { error("formal-host-android-build variant must be debug or release") } }} --no-daemon
 
-# A minified release is a different program: R8 drops whatever is only named at run time. This
-# builds the host with `enableProguardInReleaseBuilds` forced on and reads the shipped dex, so a
-# keep rule that goes missing fails here instead of on a phone. Offline: SDK build-tools only, no
-# device. The same verifier applies to any other minified APK (`--apk`, `--surface`).
+# Build an R8-minified release APK for the RN host and verify the JNI seam survives R8.
 formal-host-android-minify:
     python -m tools.react_native.autolinking_cache
     python -m tools.io.run_quiet --no-tty --progress-seconds 20 .work/logs/formal-host-android-minify-build.log -- pixi run -e android {{ formal_host }}/android/gradlew -p {{ formal_host }}/android :app:assembleRelease -PblengMinifyRelease=true --no-daemon
     pixi run -e android python -m tools.platform.android.minified_seam --expect-minified --apk {{ formal_host }}/android/app/build/outputs/apk/release/app-release.apk
 
-# Formal App tests mock only the public package boundary.
+# Run the formal React Native consumer Jest unit test suite.
 formal-host-test:
     @python -m tools.io.run_quiet --test --cwd {{ formal_host }} .work/logs/rn-host.log -- npm test
 
-# Ordinary builds sync SwiftPM offline (`--download skip`); explicit true allows fetching RN XCFramework caches.
+# Build the formal React Native iOS simulator app via RN 0.89+ SwiftPM (`refresh_spm`: false | true).
 formal-host-ios-build refresh_spm="false": stage-apple-bleng spm-manifest-check bleng-check formal-host-check
     python -m tools.io.run_quiet --no-tty --progress-seconds 20 .work/logs/formal-host-ios-build.log -- pixi run -e apple-ci python -m tools.react_native.ios_consumer {{ if refresh_spm == "true" { "--refresh-spm" } else if refresh_spm == "false" { "" } else { error("refresh_spm must be true or false") } }}
 
-# Signed App for one physical iPhone using RN 0.89+ SwiftPM. Uses only signing material already on
-# this Mac (Team, Apple Development identity, downloaded development profile) and never requests
-# a provisioning update, registers a device or touches an Apple account.
+# Build a signed React Native Release `.app` for one physical iPhone using local signing credentials.
 [macos]
 formal-host-ios-device-build device refresh_spm="false": stage-apple-bleng spm-manifest-check bleng-check formal-host-check
     python -m tools.io.run_quiet --no-tty --progress-seconds 20 .work/logs/formal-host-ios-device-build.log -- pixi run -e apple-ci python -m tools.react_native.ios_consumer --device {{ quote(device) }} {{ if refresh_spm == "true" { "--refresh-spm" } else if refresh_spm == "false" { "" } else { error("refresh_spm must be true or false") } }}
 
-# Platform-simulated companion presence through the real backend and the library's own
-# CompanionDeviceService. CDM creates a synthetic association for this package and simulates
-# appear/disappear; no chooser, no physical peer and no RF. The test creates and removes the
-# association itself, and asserts the presence lane reports both transitions with one key.
+# Run the Android CompanionDeviceManager presence instrumentation test on a physical device.
 formal-host-android-companion-presence device: formal-host-android-build
     test -n {{ quote(device) }}
     pixi run -e android python -m tools.platform.android.run_instrumentation --device physical --serial {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --test-component dev.blengine.reactnative.host.test/androidx.test.runner.AndroidJUnitRunner --test-class dev.blengine.reactnative.host.BlengCompanionPresenceInstrumentedTest --log {{ formal_host }}/android/build/companion-presence-test.log --timeout 180
 
-# Real-device engine reload gate: start a session, reload the React host, and start a second
-# session. A successor refused by the "one Android owner per process" guard means the old
-# owner was not retired on JS teardown. No fixture and no Bluetooth permission are needed.
+# Run the real-device Android ReactHost reload owner-retirement gate.
 formal-host-android-engine-reload device: formal-host-android-build
     test -n {{ quote(device) }}
     pixi run -e android python -m tools.react_native.engine_reload --device {{ quote(device) }} --app-apk {{ formal_host }}/android/app/build/outputs/apk/debug/app-debug.apk --test-apk {{ formal_host }}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --log {{ formal_host }}/android/build/engine-reload-test.log --authorize-bluetooth-permissions --use-root
 
+# Run iOS simulator native JSI bridge tests (`BlengHostNativeTests`).
 formal-host-ios-native-test simulator: formal-host-ios-build
     test -n {{ quote(simulator) }}
     python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/native-test-run.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BlengHost.xcodeproj -scheme BlengHost -configuration Debug -destination {{ quote("platform=iOS Simulator,id=" + simulator) }} -derivedDataPath {{ formal_host }}/ios/build/simulator-derived CODE_SIGNING_ALLOWED=NO -only-testing:BlengHostNativeTests -parallel-testing-enabled NO -collect-test-diagnostics never test-without-building
 
-# Release bundled UI gate. The UI-only scheme builds App + UI tests without the
-# native @testable target, so no testability override enters the production App.
+# Build and run the Release bundled iOS simulator UI test suite (`BlengHostUITests`).
 formal-host-ios-ui-test simulator: formal-host-ios-build
     test -n {{ quote(simulator) }}
     python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/ui-test-build.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BlengHost.xcodeproj -scheme BlengHostUISimulator -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath {{ formal_host }}/ios/build/simulator-ui-derived CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build-for-testing
     python -m tools.io.run_quiet --no-tty --progress-seconds 20 {{ formal_host }}/ios/build/ui-test-run.log -- pixi run -e apple-ci xcodebuild -quiet -project {{ formal_host }}/ios/BlengHost.xcodeproj -scheme BlengHostUISimulator -configuration Release -destination {{ quote("platform=iOS Simulator,id=" + simulator) }} -derivedDataPath {{ formal_host }}/ios/build/simulator-ui-derived CODE_SIGNING_ALLOWED=NO -only-testing:BlengHostUITests -parallel-testing-enabled NO -collect-test-diagnostics never test-without-building
 
-# Run one managed Android RF scene (`scan`, `notification`, `io`, etc.) on a physical device.
-# No build, firmware provisioning or reset is a prerequisite.
-[positional-arguments]
-formal-host-android-managed-scene scene +args:
-    shift
-    python -m tools.rf scene --surface rn --platform android --scene {{ quote(scene) }} "$@"
-
-# Run managed Android RF scenes in dependency order (`--tier gate|full`, `--only a,b`).
-[positional-arguments]
-formal-host-android-managed-sequence *args:
-    python -m tools.rf sequence --surface rn --platform android "$@"
-
-# Run one managed iOS RF scene (`scan`, `notification`, `io`, etc.) on a physical iPhone.
-# No build, firmware provisioning or reset is a prerequisite.
-[positional-arguments]
-formal-host-ios-managed-scene scene +args:
-    shift
-    python -m tools.rf scene --surface rn --platform ios --scene {{ quote(scene) }} "$@"
-
-# Produce the signed Debug device App from the formal host project using local signing material.
-# Never installs, launches or registers.
+# Build a signed Debug iOS device `.app` for local testing (never installs or launches).
 [macos]
 [positional-arguments]
 formal-host-ios-device-test-build *args: stage-apple-bleng spm-manifest-check bleng-check formal-host-check
     python -m tools.react_native.ios_device_build "$@"
 
-# Release this repository's own formal iOS App if it is still running.
+# Release this repository's formal iOS App if it is still running on a device.
 [positional-arguments]
 formal-host-ios-release-app *args:
     python -m tools.platform.ios.app_cleanup "$@"
 
-# Run managed iOS RF scenes in one batched session (`--tier gate|full`, `--only a,b`).
-[positional-arguments]
-formal-host-ios-managed-sequence *args:
-    python -m tools.rf sequence --surface rn --platform ios "$@"
-
-# Offline scan replay cannot authorize hardware or upgrade the RF verdict.
-formal-host-scan-verify attempt:
-    python -m tools.rf.evidence {{ quote(attempt) }}
-
-# Stage the combined Apple BLEngine UniFFI image into the RN and Flutter SwiftPM packages.
 [private]
 stage-apple-bleng:
     just ffi::apple-bleng-package
@@ -136,33 +94,26 @@ stage-apple-bleng:
     python -m tools.react_native.stage_apple
     test -d {{ bleng_integration }}/apple/BlengFfiNative.xcframework
 
-# Verify the RN package's SwiftPM manifest (`Package.swift`) parses cleanly.
 [private]
 spm-manifest-check:
     pixi run -e apple-ci swift package dump-package --package-path {{ bleng_integration }} > /dev/null
 
-# Validate the formal BLEngine spec surface and prove the checked-in ubrn bindings are fresh.
 [private]
 bleng-check:
     npm --prefix {{ bleng_integration }} run check
 
-# The runnable example's type layer is its contract: it compiles against the same package source a
-# consumer resolves. Reuses the formal host's installed toolchain (no second install, nothing
-# written into the example) and fails closed when that toolchain is absent.
+# Type-check `examples/react-native-bleng-quickstart` against the package source.
 quickstart-typecheck:
     python -m tools.react_native.quickstart_typecheck
 
-# The example's Babel config is executed, not assumed: every source must compile with it and every
-# component must actually be transformed by React Compiler. Same host toolchain, example read-only.
+# Verify `examples/react-native-bleng-quickstart` transforms cleanly under Babel + React Compiler.
 quickstart-compile:
     python -m tools.react_native.quickstart_compile
 
-# Signature-level reference generated from the package's public entry point (`src/index.ts`). The
-# site is derived from the specs, never hand-edited, and behaviour contracts stay in API.md /
-# API.zh.md — see docs/research/react-native/typedoc-site.md.
+# Generate TypeDoc signature reference from `integrations/react-native-bleng/src/index.ts`.
 api-site:
     npm run docs:api
 
-# Same entry point validated without writing a site; any TypeDoc warning fails the check.
+# Validate TypeDoc signature generation without writing output (warnings fail).
 api-site-check:
     npm run docs:api:check

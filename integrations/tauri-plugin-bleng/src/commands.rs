@@ -64,7 +64,7 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 
 fn timeout_of(timeout_ms: Option<u64>) -> CommandResult<u64> {
     bleng_core::validate_timeout_ms(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS), "timeout")
-        .map_err(|failure| Failure::from(*failure))
+        .map_err(|failure| *failure)
 }
 
 fn batch_limit_of(max_items: Option<u32>, field: &'static str) -> CommandResult<usize> {

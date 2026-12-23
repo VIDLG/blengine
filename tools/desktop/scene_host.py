@@ -2,7 +2,7 @@
 
 Owns only BLEngine's Central-side window/daemon invocation (`run_host`);
 full macOS CoreBluetooth BLE protocol/fault/recovery/dual-peer RF runs directly in Rust via
-`tests/rf-rust` (`just test::rf-rust-apple`).
+`tests/rf-rust` (`just rf::rust-apple`).
 """
 
 from __future__ import annotations

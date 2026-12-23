@@ -32,4 +32,4 @@ flowchart TD
 | [`tools/ubrn/`](ubrn/README.md) | Pinned `VIDLG/uniffi-bindgen-react-native` (`0.32.2-vidlg.1`) builder and fork sync policy. |
 | [`tools/uniffi-dart/`](uniffi-dart/README.md) | Pinned `VIDLG/uniffi-dart` (`0.32.2-vidlg.1`) builder and fork sync policy for `flutter_bleng`. |
 | [`tools/tests/`](tests/README.md) | Hardware-free unit, layout, layering, packaging, ABI, and device-observed regression suite (`pixi run just test::tools`). |
-| `clean_work.py`, `loc.py`, `local_config.py`, `mutagen_sync.py`, `check_mermaid.mjs` | `.work/` retention & orphan audit (`just work-audit`), shipped source LOC counter (`just loc`), `blengine.local.toml` reader, Mutagen sync generator, and Mermaid syntax checker (`just docs-check-mermaid`). |
+| `clean_work.py`, `loc.py`, `local_config.py`, `check_mermaid.mjs` | `.work/` retention & orphan audit (`just dev::work-audit`), shipped source LOC counter (`just loc`), `blengine.local.toml` reader (`just dev::toolchain-paths`), and Mermaid syntax checker (`just docs-check-mermaid`). |

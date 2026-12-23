@@ -61,11 +61,10 @@ Requires explicit user authorization in the current session plus exclusive phone
 Multifunction Fault v2 (`dk_a` / `dk_b`) leases:
 
 ```sh
-pixi run just flutter::consumer-android-managed-scene scan --help
-pixi run just flutter::consumer-android-managed-sequence --help
-pixi run just flutter::consumer-ios-managed-scene scan --help
-pixi run just flutter::consumer-ios-managed-sequence --help
-pixi run just flutter::consumer-android-manual-bonding --help
+pixi run just rf::scene flutter android scan --help
+pixi run just rf::sequence flutter android --help
+pixi run just rf::scene flutter ios scan --help
+pixi run just rf::sequence flutter ios --help
 pixi run just flutter::consumer-ios-manual-bonding --help
 ```
 

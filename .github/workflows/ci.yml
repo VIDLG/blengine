@@ -40,8 +40,10 @@ jobs:
           restore-keys: |
             rust-linux-
 
-      - name: Formatting, Clippy, Layering & Profile Checks
-        run: pixi run just lint
+      - name: Formatting, Clippy, Layering, Version Sync & Profile Checks
+        run: |
+          pixi run just lint
+          pixi run just package::version-check
 
       - name: Rust Workspace & Conformance Tests
         run: pixi run just test::all

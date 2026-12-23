@@ -32,6 +32,6 @@ pixi run just peripheral::nrf52840-test
 
 ## Managed Scenes with the Rust CLI
 
-- **Layer 1 (direct Rust RF)**: `pixi run just test::rf-rust` (18 offline `FakeBackend` scenes) and `pixi run just test::rf-rust-apple` (21 live macOS CoreBluetooth + nRF52840 DK-A/DK-B scenes; auto-discovers `dk_a`/`dk_b` from `blengine.local.toml`).
-- **Layer 2 (mobile RF)**: `pixi run python -m tools.rf {scene,sequence} --surface {rn,flutter,tauri} --platform {ios,android} --fixture-backend native --native-cli <CLI> <SHA256> --manifest <MANIFEST> <SHA256> ...` (see [`docs/testing/mobile-scene-lanes.md`](../../docs/testing/mobile-scene-lanes.md)).
-- **Offline evidence verification**: `pixi run python -m tools.rf.evidence <scene_or_session_dir>`.
+- **Layer 1 (direct Rust RF)**: `pixi run just rf::rust` (18 offline `FakeBackend` scenes) and `pixi run just rf::rust-apple` (21 live macOS CoreBluetooth + nRF52840 DK-A/DK-B scenes; auto-discovers `dk_a`/`dk_b` from `blengine.local.toml`).
+- **Layer 2 (mobile RF)**: `pixi run just rf::{scene,sequence} <rn|flutter|tauri> <ios|android> ...` (invoking `python -m tools.rf {scene,sequence} --fixture-backend native`, see [`docs/testing/mobile-scene-lanes.md`](../../docs/testing/mobile-scene-lanes.md)).
+- **Offline evidence verification**: `pixi run just rf::verify <scene_or_session_dir>` (`python -m tools.rf.evidence`).

@@ -30,7 +30,7 @@ pixi run just desktop::desktop-e2e     # builds bleng-desktop, then playwright t
 The real-radio plans are a separate, explicit run; they need the Mac's Bluetooth permission and,
 for peer scenes, a pinned Rust/Embassy `nrfix gatt` DK-A session. Full macOS CoreBluetooth BLE
 fault, subscription, watchdog, recovery, and dual-peer RF runs directly in Layer 1 Rust
-(`pixi run just test::rf-rust-apple`, 16 live scenes); this browser consumer keeps only the thin
+(`pixi run just rf::rust-apple`, 21 live scenes); this browser consumer keeps only the thin
 UI/WebSocket RF smoke (`desktop::apple-native-basic-scenes`) and passive controller scans
 (`desktop::apple-scenes`):
 

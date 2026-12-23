@@ -15,7 +15,7 @@ pixi run just desktop::consumer-deps   # 首次安装本目录 Playwright 依赖
 pixi run just desktop::desktop-e2e     # 编译 bleng-desktop 并在真实 Chrome 中跑完所有 fake 场景与安全拒绝用例
 ```
 
-该门禁同时验证了 WebSocket 子协议令牌握手、无令牌/跨源连接拒绝、严格 CSP 无内联违规以及完整的前后端协议帧交互。默认使用 `fake` 模拟后端（不构成射频证据）；完整的 macOS CoreBluetooth 故障、订阅、看门狗、断链恢复与双板射频场景统一在 Layer 1 纯 Rust 套件执行（`pixi run just test::rf-rust-apple`，16 个真机场景），本浏览器消费者仅保留轻量级 UI/WebSocket 射频冒烟（`desktop::apple-native-basic-scenes`）与被动扫描（`desktop::apple-scenes`）：
+该门禁同时验证了 WebSocket 子协议令牌握手、无令牌/跨源连接拒绝、严格 CSP 无内联违规以及完整的前后端协议帧交互。默认使用 `fake` 模拟后端（不构成射频证据）；完整的 macOS CoreBluetooth 故障、订阅、看门狗、断链恢复与双板射频场景统一在 Layer 1 纯 Rust 套件执行（`pixi run just rf::rust-apple`，21 个真机场景），本浏览器消费者仅保留轻量级 UI/WebSocket 射频冒烟（`desktop::apple-native-basic-scenes`）与被动扫描（`desktop::apple-scenes`）：
 
 ```sh
 pixi run just desktop::apple-native-basic-scenes \

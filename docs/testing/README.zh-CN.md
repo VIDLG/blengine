@@ -12,16 +12,17 @@
 
 运行 `pixi run just --list --list-submodules` 可查看完整列表，核心入口如下：
 
-- **根级聚合**：`pixi run just fmt`、`check`、`lint`、`verify`、`docs-check-mermaid`、`work-audit`、`work-report` / `work-clean`。
-- **`just test::*`**：Rust 工作区测试（`all`、`core`、`bleng-core`、`bleng`、`uniffi`、`conformance`）、零硬件 Python 工具链测试（`tools`）、nRF52840 宿主协议测试（`nrf52840`）。
+- **根级聚合**：`pixi run just fmt`、`check`、`lint`、`verify`、`docs-check-mermaid`、`pages-build`、`loc`。
+- **`just test::*`**：Rust 工作区测试（`all`、`core`、`bleng-core`、`bleng`、`uniffi`、`conformance`、`facade-contract`、`offline-stress`）与零硬件 Python 工具链测试（`tools`、`tools-fixture`）。
+- **`just rf::*`**：第一层直连 Rust RF（`rust`、`rust-apple`）、第二层统一 3×2 移动端真机 RF（`scene`、`sequence`）、离线证据链验签（`verify`）与被动 BLE 抓包辅助（`sniffer-*`）。
 - **`just binding::*`**：核对 6 份已审 API 快照（`snapshot-check`）、人可读冻结清单（`freeze-inventory-check`）、RN / Tauri / Flutter 三端接口成员和命令清单核对（`api-parity`）以及冻结闭环检查（`closed-loop`、`closed-loop-offline`）。
 - **`just ffi::*`**：两组件（`bleng_core` + `bleng_ffi`）Apple XCFramework 与 Android AAR 构建及 ELF/符号审计（`apple-bleng-package`、`android-bleng-build`、`android-bleng-audit`）。
-- **`just react-native::*`**：`ubrn-generated-check`、正式消费者类型与组件测试、R8 混淆验证、Android/iOS 托管 18 场景 RF 序列与 TypeDoc 站点检查。
-- **`just flutter::*`**：`generated-check`、离线全套门禁（`gate`：绑定新鲜度 + 三个工程 `dart analyze --fatal-infos` + 单测/组件测试）、macOS 应用链接检查（`consumer-macos-build`）与独立 dylib 测试（`macos-smoke`）、Android R8 混淆 DEX 接缝审计（`consumer-android-minify`）、iOS 真机自动签名构建（`consumer-ios-device-build`）及 Android/iOS 托管 18 场景 RF 序列。
-- **`just tauri::*`**：Tauri 插件与 workbench/quickstart 门禁（`gate`、`scenes`、`apple-*`、`android-*`、`ios-*`）。
+- **`just react-native::*`**：`ubrn-generated-check`、正式消费者类型与组件测试、R8 混淆验证、iOS/Android 原生桥接门禁与 TypeDoc 站点检查。
+- **`just flutter::*`**：`generated-check`、离线全套门禁（`gate`：绑定新鲜度 + 三个工程 `dart analyze --fatal-infos` + 单测/组件测试）、macOS 应用链接检查（`consumer-macos-build`）与独立 dylib 测试（`macos-smoke`）、Android R8 混淆 DEX 接缝审计（`consumer-android-minify`）及 iOS 真机自动签名构建（`consumer-ios-device-build`）。
+- **`just tauri::*`**：Tauri 插件与 workbench/quickstart 门禁及桌面射频冒烟（`gate`、`scenes`、`apple-*`、`android-*`、`ios-*`）。
 - **`just desktop::*`**：桌面 CLI/守护进程（`examples/desktop/cli`）、共享 `frontends/dashboard` 构建校验与 Playwright 真实 Chrome E2E（`desktop-e2e`）。
-- **`just android::*` / `just apple::*` / `just peripheral::*`**：SDK/签名预检、陈旧租约回收与独立 **nRF52840 Rust/Embassy（`nrfix`）** 外设体检。
-- **`just package::*`**：本地 `dist/` 交付包构建、新鲜度与下游安装冒烟（`all`、`maven`、`apple`、`verify`、`stale`、`smoke`、`gate`、`release`）。
+- **`just android::*` / `just apple::*` / `just peripheral::*` / `just dev::*`**：SDK/签名预检、陈旧租约回收、独立 **nRF52840 Rust/Embassy（`nrfix`）** 外设体检及 `.work/` 维护（`dev::work-*`）。
+- **`just package::*`**：本地 `dist/` 交付包构建、新鲜度与下游安装冒烟（`all`、`maven`、`apple`、`verify`、`stale`、`smoke`、`gate`、`release`、`bump-version`、`version-check`）。
 
 ## 三端行为契约
 
