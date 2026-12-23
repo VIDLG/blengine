@@ -69,7 +69,7 @@ BLE business logic and zero JSON bridge serialization:
 
 | Platform | Prebuilt native artifact consumed | Local staging command |
 |---|---|---|
-| **Android** (minSdk 31) | `dev.blengine:bleng:0.5.1` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | `dev.blengine:bleng:0.5.2` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
 | **iOS** (SwiftPM) | `BlengFfiNative.xcframework` binary target (`.work/staged/apple-bleng`) | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 
 On Apple, `backends/apple` (`bleng-backend-apple`, pure-Rust CoreBluetooth via `objc2`) is linked

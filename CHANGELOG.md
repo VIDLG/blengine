@@ -12,6 +12,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-24
+
+### Fixed
+
+- **Core Rust engine, FFI lifecycle & platform backends (`bleng`, `bleng-ffi`, `bleng-backend-kit`, `backends/apple`, `backends/android`)**:
+  - Split `bleng` ingress permits into independent control, advertisement, and per-subscription notification budgets so noisy scans or flooding peers cannot starve healthy subscriptions; preserved ready operation handles across aborted `wait()` calls via `SlotState` + `DeliveryGuard`, ensured shutdown drain never skips backend disposal on publish errors, and isolated `ScanDelivery::wait_native_ended()` onto its own notification channel.
+  - Hardened `crates/bleng-ffi` cross-language owner retirement and reload barriers: added `InFlightStart`/`InFlightShutdown` force-retire with shared `watch` disposal barriers (`ForceRetireGuard`), exported C-ABI `bleng_central_finalize_owner` for synchronous Dart `NativeFinalizer` cleanup (349 Apple FFI anchor symbols, enforced in Android AAR JNI audits), and removed stale `LIVE_CENTRALS` entries immediately upon shutdown admission.
+  - Hardened `backends/apple`: rejected oversized `WriteWithoutResponse` payloads before CoreBluetooth dispatch, guarded `cancelPeripheralConnection:` when the adapter is not `PoweredOn` (quarantining disconnected links until drain/recovery), cleared invalidated restored scan state before evaluating manager replacement, and serialized `dispose_inner()` with delegate-queue draining and re-entrancy protection.
+  - Hardened `backends/android` & `BlengSeam.java` (`33` R8-kept static JNI entry points): enforced cache-only GATT characteristic lookup on active sessions, serialized legacy API < 33 writes onto `gattCallbackHandler` with cancellation claims, fenced concurrent `refreshGattCache` against discovery/I/O, queued post-invalidation discovery behind in-flight notification cleanup, added monotonic `removeBond` tokens and bounded LRU bond token watermarks, added `closeAllGatts`/`stopAnyScan`/`drainGattCallbacks` teardown before lease release, and guarded OEM null callbacks.
+- **Cross-platform integrations, server, CLI, Dashboard & Quickstarts**:
+  - **Flutter & React Native**: Added per-isolate Flutter Hot Restart retirement barriers across Android/iOS/macOS plugins, preserved explicit buffered/post-await native terminal events on owner teardown in RN and Flutter scan/subscription facades, fixed Swift Release ARC deinit ordering, and fell back cleanly when `BLENG_MACOS_DYLIB` is empty in `hook/build.dart`.
+  - **Tauri (`tauri-plugin-bleng` + `@blengine/tauri-bleng`)**: Added `beginStopScan` + webview reload fallback, switched Android permission caching to a 5 s TTL, resolved `BackendChoice` before Android plugin/permission setup (so `dev-fake-backend` skips OS dialogs), retired open lanes as `OwnerRetired` on shutdown, guarded `adapter_next` against missing state, and bounded `RunEvent::Exit` shutdown waits.
+  - **Server, CLI, Dashboard & Quickstarts (`bleng-server`, `bleng-desktop`, `frontends/dashboard`, `examples/*`)**: Enforced `BoundedHttpStream` deadlines across HTTP write/flush/shutdown to prevent slow-reader permit exhaustion, broke `Arc<Daemon>` reference cycles on dropped server futures, preserved client grace leases on abrupt channel closes and capacity reconnects, unlinked HTTP token files on shutdown, skipped `--no-socket` default token clobbering, validated CLI `scan` options before opening Bluetooth, validated Dashboard WS tokens and all `ServerFrame` variants recursively with prototype-safe lookups, and fixed scan/connect/subscription teardown races across all three Quickstart examples (and aligned `examples/flutter-bleng-quickstart` to `flutter: '>=3.44.0'`).
+- **Packaging security, CI/Release & RF tooling (`tools/packaging`, `tools/rf`, `tools/platform`, `.github/workflows`)**:
+  - Repacked `@blengine/react-native-bleng` and `@blengine/tauri-bleng` npm archives to include root `LICENSE` (verified by `verify_npm`), banned `.kotlin` caches from pub archives, verified exact per-slice `_uniffi_`/`_ffi_` header parity and retention symbols in `apple_uniffi.py`, hardened symlink/traversal/ZIP64/stale-lease checks across packaging and platform tooling, and added Apple FFI anchor and checked-in binding `SHA256SUMS` verification to CI and Release workflows.
+  - Hardened mobile RF session orchestration and offline verification (`tools/rf/{evidence,ios_runner,managed_native}.py`, `tools/platform/{ios,android}/candidate.py`) with strict ordered `host_actions`, recursive raw-identifier redaction checks, bounded `Info.plist` reads, pre-copytree `.app` fingerprinting, foreign bundle process isolation, and live per-scene identity checkpoints.
+
+### Changed
+
+- **Recipe unification & documentation alignment**:
+  - Unified Layer 1 and Layer 2 RF recipes under `just/rf/mod.just`, retired legacy `mutagen` helpers and obsolete recipes, and aligned 28 live English and Simplified Chinese testing, ABI-freeze, integration, API, and Quickstart documents with the current single-protocol architecture (`BlengSeam` 33/33, wire `v12`, 47 Tauri commands, SwiftPM-only Apple delivery).
+
 ## [0.5.1] - 2026-12-23
 
 ### Fixed
